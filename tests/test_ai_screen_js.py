@@ -297,6 +297,7 @@ def _screen() -> dict:
         "const " + SHELL[SHELL.index("MODEL_OPTIONS = {"):SHELL.index("\n  };", SHELL.index("MODEL_OPTIONS = {"))] + "\n};",
         _function("_errorMessage(resp)", "async "),
         _function("_renderAi(ai, claudeState, codexState)"),
+        _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', attrs = '', cardAttrs = '' } = {})"),
         _function("_renderCodexBlock(cx)"),
         _function("renderAI(root, { look = true } = {})", "async "),
     ])

@@ -200,10 +200,13 @@ const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const copyButtonHtml = (attr, label) => `<button ${attr}>${label}</button>`;
 const hqpHereWaits = () => false;
+const hqpHereState = () => null;
+const HQP_HERE_WORDS = {}, HQP_CHEVRON = '>';
 const window = { Sautium: {} };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
 %(html)s
+%(link)s
 %(here)s
 const said = { agent: true, here: true, controllable: false, host: {}, requests: {} };
 const out = { unknown: hqpHereHtml(said, {}), none: hqpHereHtml({ agent: false, here: true }, {}) };
@@ -220,6 +223,7 @@ def test_before_the_setup_the_intro_says_what_it_gives_where_and_as_whom():
     draft, HQP-HERE-2 § 0.5). Where: the folder the host agent said, in
     the command to copy (B-303); before it says one, in words."""
     out = _run(HERE_INTRO_DRIVER % {"console": console_command_js(), "html": _function("consoleCommandHtml(args)"),
+                                    "link": _function("hqpHereLinkRow(said)"),
                                     "here": _function("hqpHereHtml(said, refused)")})
     assert out["unknown"]["settings"] == ""
     head = ("Sautium can start, stop and restart HQPlayer here, and change HQPlayer's own settings — its start "
@@ -231,7 +235,8 @@ def test_before_the_setup_the_intro_says_what_it_gives_where_and_as_whom():
     unknown = " ".join(out["unknown"]["here"].split())
     assert (head + "<code>./sautium hqplayer</code> in the folder Sautium was installed in "
             '<button data-copy-text="./sautium hqplayer">Copy</button></p>') in unknown
-    assert out["none"] == {"here": "", "settings": ""}
+    assert "HQPlayer on this machine" in out["known"]["link"] and "data-go-here" in out["known"]["link"]
+    assert out["none"] == {"here": "", "settings": "", "link": ""}
 
 
 HERE_ROWS_DRIVER = r"""
@@ -243,8 +248,9 @@ const hqpHereFailure = () => '';
 const hqpHereState = () => %(state)s;
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
-const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
+const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' }, HQP_CHEVRON = '>';
 %(switch)s
+%(link)s
 %(here)s
 const rows = %(rows)s;
 const settings = { 'auto-family': 'grayed', 'dac-bits': '20', 'dsd-48k': 'on', log: 'off', 'dsd-6db': 'off',
@@ -262,8 +268,10 @@ def test_the_settings_block_draws_the_nodes_one_list():
     its own place on the screen)."""
     html = _here_rows("'running'")
     here = _here_rows("'running'", part="here")
-    assert "HQPlayer's own settings" in html and "HQPlayer on this computer" not in html
-    assert "HQPlayer on this computer" in here and "data-here-set" not in here and "data-here-start" not in here
+    assert "HQPlayer's own settings" in html and "data-here-act" not in html
+    # the acts are This machine › HQPlayer on this machine's (the owner's word, 2026-12-08)
+    assert 'data-here-act="restart"' in here and "data-here-set" not in here and "data-here-start" not in here
+    assert "Running" in _here_rows("'running'", part="link")
     assert 'data-here-set="auto-family">Default or lower</button>' in html
     assert 'data-here-set="dac-bits">20</button>' in html
     assert 'data-here-set="buffer-time">10 ms</button>' in html
@@ -292,6 +300,7 @@ def _here_rows(state: str, part: str = "settings") -> str:
     import host_channel
     rows = json.dumps([{**r, "values": [list(v) for v in r["values"]]} for r in host_channel.HQP_ROWS])
     return " ".join(_run(HERE_ROWS_DRIVER % {"state": state, "switch": _const("hqpHereSwitch"),
+                                             "link": _function("hqpHereLinkRow(said)"),
                                              "here": _function("hqpHereHtml(said, refused)"),
                                              "rows": rows})[part].split())
 
@@ -301,30 +310,44 @@ def _renderer_part(head: str, end: str) -> str:
     return SOURCE[start:SOURCE.index(end, start) + len(end)]
 
 
-def test_the_settings_follow_filter_and_hqplayer_on_this_computer_is_last():
+def test_the_settings_follow_filter_and_hqplayer_on_this_computer_is_a_row_under_connection():
     """HQP-ORDER-1, the owner's word of 2026-12-08: "HQPlayer's own settings"
-    right after the Filter section, "HQPlayer on this computer" at the very
-    bottom, below Library; both holders take the same taps."""
+    right after the Filter section. "HQPlayer on this computer" left the
+    screen for This machine (his word of the same day, MORE-BUILD-1 Q6): the
+    screen keeps a row to it inside Connection. Both holders take the same
+    taps."""
     body = _renderer_part("\n      hereShown = hqpHereHtml(here, hereRefused);\n      body.innerHTML = `",
                           "\n      `;\n")
     at = [body.index(mark) for mark in (
-        '<div class="hqp-section-label">Connection</div>',
-        '<div class="hqp-section-label">Output</div>',
-        '<div class="hqp-section-label">Filter</div>',
-        '<div data-hqp-here-settings>${hereShown.settings}</div>',
-        '<div class="hqp-section-label">Matrix profile</div>',
+        '<div class="profile-group-label">Connection</div>',
+        '<div class="stack-holder" data-hqp-here-link>${hereShown.link}</div>',
+        '<div class="profile-group-label">Output</div>',
+        '<div class="profile-group-label">Filter</div>',
+        '<div class="stack-holder" data-hqp-here-settings>${hereShown.settings}</div>',
+        '<div class="profile-group-label">Matrix profile</div>',
         "${hqpBenchmarkBlock(",
         "${hqpDiagnosticsBlock(",
-        "${libraryBlock}",
-        '<div data-hqp-here>${hereShown.here}</div>')]
+        "${libraryBlock}")]
     assert at == sorted(at)
-    filter_to_settings = body[at[2]:at[3]]
-    assert filter_to_settings.count("</section>") == 1 and "<section" not in filter_to_settings
-    assert body.rstrip().removesuffix("`;").rstrip().endswith('<div data-hqp-here>${hereShown.here}</div>')
-    assert body.count("data-hqp-here") == 2
-    after = SOURCE.index("<div data-hqp-here>${hereShown.here}</div>")
+    # the row is inside Connection's card: nothing closes between its label and the row
+    assert "</section>" not in body[at[0]:at[1]]
+    filter_to_settings = body[at[3]:at[4]]
+    # from its label the Filter group holds its card alone, and closes (the card, then the group) before the
+    # settings' holder: nothing else opens between them
+    assert filter_to_settings.count("</section>") == 2 and filter_to_settings.count("<section") == 1
+    assert "data-hqp-here>" not in body and "data-here-act" not in SOURCE[SOURCE.index("async function renderHqplayerSettings"):]
+    after = SOURCE.index('<div class="stack-holder" data-hqp-here-settings>${hereShown.settings}</div>')
     listen = SOURCE[after:SOURCE.index("onHereClick));\n", after)]
-    assert "body.querySelectorAll('[data-hqp-here], [data-hqp-here-settings]')" in listen
+    assert "body.querySelectorAll('[data-hqp-here-link], [data-hqp-here-settings]')" in listen
+    # the row leads to the page; the page takes the acts
+    assert "if (e.target.closest('[data-go-here]')) { navigate('more/machine-hqplayer'); return; }" in SOURCE
+    page = SOURCE[SOURCE.index("  async function renderMachineHqplayer(root) {"):]
+    page = page[:page.index("\n  }\n")]
+    assert "sectionFrame(root, 'HQPlayer on this machine', { back: 'more/machine' })" in page
+    # nothing drawn until the host's first word (review round 1, L2), then its `here` part
+    drawn = page[page.index("const html = hqpHereHtml(here, hereRefused);"):]
+    assert drawn.index("if (html.waits) return;") < drawn.index("const drawn = html.here ||")
+    assert "hereAct(act.dataset.hereAct)" in page
     # an empty holder is a bare block: no rule gives it a margin or a padding
     css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
     assert "[data-hqp-here" not in css
@@ -338,9 +361,10 @@ const hqpHereWaits = () => false;
 const hqpHereFailure = () => '';
 const noticeState = () => '';
 const HQP_HERE_ACTS = [];
-const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' };
+const HQP_HERE_WORDS = { running: 'Running', stopped: 'Stopped' }, HQP_CHEVRON = '>';
 %(switch)s
 %(state)s
+%(link)s
 %(here)s
 // The screen as renderBody leaves it: the two holders, each counting its writes
 const holder = () => {
@@ -348,8 +372,8 @@ const holder = () => {
   Object.defineProperty(h, 'innerHTML', { get: () => h.html, set: (v) => { h.writes += 1; h.html = v; } });
   return h;
 };
-const holders = { here: holder(), settings: holder() };
-const screen = { querySelector: (sel) => ({ '[data-hqp-here]': holders.here,
+const holders = { link: holder(), settings: holder() };
+const screen = { querySelector: (sel) => ({ '[data-hqp-here-link]': holders.link,
                                             '[data-hqp-here-settings]': holders.settings })[sel] || null };
 const document = { contains: () => true };
 const views = [];
@@ -363,10 +387,10 @@ let hereShown = hqpHereHtml(here, hereRefused);
 %(paint)s
 %(watch)s
 const rows = [{ key: 'log', label: 'Log', values: [['on', 'On'], ['off', 'Off']] }];
-const said = (present, settings) => ({ agent: true, here: true, controllable: true, answer: 'running', rows,
+const said = (present, settings, answer = 'running') => ({ agent: true, here: true, controllable: true, answer, rows,
   host: settings ? { settings, cards: [] } : {}, requests: {}, dac: { card: 'DAC', heard: true, present } });
 const look = () => ({
-  here: [holders.here.writes, holders.here.html.includes('on this computer'), holders.here.html.includes('disconnected')],
+  link: [holders.link.writes, holders.link.html.includes('on this machine'), holders.link.html.includes('Stopped')],
   settings: [holders.settings.writes, holders.settings.html.includes('own settings'),
              holders.settings.html.includes('aria-pressed="true"')],
 });
@@ -378,25 +402,31 @@ tell(said(true, { log: 'on' })); out.settings_only = look();
 tell(said(false, { log: 'on' })); out.here_only = look();
 tell(said(false, null)); out.no_settings = look();
 out.loads = loads;
+tell(said(false, null, 'stopped')); out.stopped = look();
+out.stoppedLoads = loads;
 process.stdout.write(JSON.stringify(out));
 """
 
 
 def test_one_watch_event_paints_both_holders_each_only_where_it_changed():
-    """HQP-ORDER-1: the two blocks sit apart, yet one `hqpHere.watch` and one
-    paintHere draw both, each compared with its own last HTML — a block that
+    """HQP-ORDER-1: the row to HQPlayer on this computer (inside Connection)
+    and its own settings sit apart, yet one `hqpHere.watch` and one
+    paintHere draw both, each compared with its own last HTML — a part that
     did not change keeps its elements (a pressed button stays the same
     element); a node whose host has not read HQPlayer's files leaves the
-    settings holder empty."""
+    settings holder empty. The DAC's state is the page's, not the row's."""
     out = _run(HERE_PAINT_DRIVER % {
         "switch": _const("hqpHereSwitch"),
-        "state": _function("hqpHereState(said)"), "here": _function("hqpHereHtml(said, refused)"),
+        "state": _function("hqpHereState(said)"), "link": _function("hqpHereLinkRow(said)"),
+        "here": _function("hqpHereHtml(said, refused)"),
         "paint": _renderer_part("\n    function paintHere() {\n", "\n    }\n"),
         "watch": _renderer_part("\n    const hereView = hqpHere.watch(", "\n    });\n")})
     assert out["watchers"] == 1
-    assert out["first"] == {"here": [1, True, False], "settings": [1, True, False]}
+    assert out["first"] == {"link": [1, True, False], "settings": [1, True, False]}
     assert out["same"] == out["first"]                                       # nothing redrawn
-    assert out["settings_only"] == {"here": [1, True, False], "settings": [2, True, True]}
-    assert out["here_only"] == {"here": [2, True, True], "settings": [2, True, True]}
-    assert out["no_settings"] == {"here": [2, True, True], "settings": [3, False, False]}
+    assert out["settings_only"] == {"link": [1, True, False], "settings": [2, True, True]}
+    assert out["here_only"] == {"link": [1, True, False], "settings": [2, True, True]}    # the DAC: not here
+    assert out["no_settings"] == {"link": [1, True, False], "settings": [3, False, False]}
     assert out["loads"] == 0                                                 # it ran throughout
+    assert out["stopped"] == {"link": [2, True, True], "settings": [3, False, False]}
+    assert out["stoppedLoads"] == 1                                          # it stopped: the screen reads again

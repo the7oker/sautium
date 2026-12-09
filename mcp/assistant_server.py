@@ -698,7 +698,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                     "status": "network_off",
                     "note": ("P2P sharing is off on this node, so it asks no "
                              "other node about artists; the owner can turn it "
-                             "on in More → Sync & P2P, or load the MusicBrainz "
+                             "on in More → Network, or load the MusicBrainz "
                              "database in More → Offline databases"),
                 })
             if mb_state == "searching":

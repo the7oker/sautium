@@ -730,8 +730,9 @@ def test_the_encoder_given_back_is_parted_from_its_model_card(monkeypatch, no_co
     assert (gone() is None) == parted and text_embedder._cache == {}
 
 
-def test_an_mps_node_caps_the_threads_of_its_cpu_inference():
+def test_an_mps_node_caps_the_threads_of_its_cpu_inference(monkeypatch):
     import hardware_profile
+    monkeypatch.setattr(hardware_profile, "has_share", lambda: False)    # a Mac: no background share
 
     def threads(device, name="full"):
         return hardware_profile.HardwareProfile(

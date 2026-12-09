@@ -134,7 +134,7 @@ def public_addresses(upnp, dht) -> frozenset:
 # port, nothing else into the log or the verdict's detail.
 _SEEN_AT = re.compile(r"\[?[0-9A-Fa-f:.]{2,45}\]?:[0-9]{1,5}")
 
-# The verdict's detail (shown on the Sync & P2P screen's reachability row)
+# The verdict's detail (shown on the Network screen's reachability row)
 # when the only node that could look stands behind this node's own router
 SAME_ROUTER_DETAIL = ("Cannot be checked from here: the only node that could look is behind "
                       "this node's own router.")

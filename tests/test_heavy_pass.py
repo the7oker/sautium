@@ -85,6 +85,135 @@ class Pass(threading.Thread):
         assert not self.is_alive()
 
 
+def test_a_background_thread_takes_the_share_as_it_is_now_at_each_model_pass(monkeypatch):
+    """B-302 (a): a supply read weak, or a dip, after a background thread
+    began narrows the share from its next model pass (the lane's entry) —
+    the thread and the pool its work made earlier (torch's OpenMP team keeps
+    the CPUs it was made on: review round 1, L4, measured), every thread on
+    the old share, another share thread's among them, whose batch then reads
+    the share it runs on (round 2, M-a); a thread that is no background's —
+    a person's search, on every CPU — is never moved."""
+    import hardware_profile
+    from desktop import machine_tier
+    affinity = {}                                  # tid → its CPUs; the process (getpid) on all four
+    moved = []
+    me = lambda: threading.get_native_id()         # noqa: E731
+
+    def setaff(tid, cpus):
+        affinity[tid] = set(cpus)
+        moved.append((tid, sorted(cpus)))
+    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", setaff)
+    monkeypatch.setattr(hardware_profile.os, "sched_getaffinity",
+                        lambda tid: set(affinity.get(me() if tid == 0 else tid, {0, 1, 2, 3})))
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(models_on_cpu=True, cores=4, name="lite"))
+    POOL, PERSON = 901, 902
+    monkeypatch.setattr(hardware_profile, "_tasks", lambda: [POOL, PERSON, *affinity])
+    affinity[POOL] = {2, 3}                         # the team the background's first region made
+    seen = {}
+    other_began, other_go, other_done = threading.Event(), threading.Event(), threading.Event()
+
+    def other():
+        """A second share thread (the streaming preview's): moved by the
+        first's reshare while its batch runs."""
+        affinity[me()] = {2, 3}
+        hardware_profile._share_threads.inside = True
+        seen["other_began"] = hardware_profile.thread_share()
+        other_began.set()
+        other_go.wait(WAIT)
+        seen["other_ended"] = hardware_profile.thread_share()        # its batch: recorded under neither
+        calls = len(moved)
+        with device.heavy_pass("loop"):
+            seen["other_pass"] = moved[calls:]                          # already moved: no call of its own
+        other_done.set()
+
+    def background():
+        affinity[me()] = {2, 3}
+        hardware_profile._share_threads.inside = True          # what into_the_share left
+        with device.heavy_pass("loop") as held:
+            seen["before"] = (held, list(moved))
+        began = hardware_profile.thread_share()
+        hardware_profile.note_supply_read(3000)
+        seen["batch"] = (began, hardware_profile.thread_share(), hardware_profile.share_width())
+        with device.heavy_pass("loop") as held:
+            seen["weak"] = (held, sorted(t for t, cpus in moved if cpus == [3]) == sorted([me(), POOL, side.native_id]),
+                            sorted(affinity[PERSON]) if PERSON in affinity else "untouched")
+        other_go.set()
+        other_done.wait(WAIT)
+        moved.clear()
+        with device.heavy_pass("loop"):
+            seen["again"] = list(moved)                          # no change: no call
+        hardware_profile.note_supply_read(5000)
+        with device.heavy_pass("loop"):
+            seen["widened"] = (sorted(affinity[me()]), sorted(affinity[POOL]), sorted(affinity[side.native_id]))
+
+    def person():
+        with device.heavy_pass("search"):
+            seen["person"] = PERSON not in affinity
+        seen["person_share"] = hardware_profile.thread_share()      # no share of its own: the machine's
+
+    side = threading.Thread(target=other)
+    side.start()
+    other_began.wait(WAIT)
+    for target in (background, person):
+        t = threading.Thread(target=target)
+        t.start()
+        t.join()
+    side.join(WAIT)
+    assert seen == {"other_began": 2, "before": (True, []), "batch": (2, 2, 1), "weak": (True, True, "untouched"),
+                    "other_ended": 1, "other_pass": [], "again": [], "widened": ([2, 3], [2, 3], [2, 3]),
+                    "person": True, "person_share": 2}
+
+
+def test_a_run_holding_the_lane_takes_the_share_again_at_each_batch_seam(lane, monkeypatch):
+    """Review round 3 (H1): an analysis run holds the lane for its whole
+    audio half — hours on a Pi — and steps aside only at its batch seams. A
+    dip or a weak read under way narrows it from its next batch: the seam
+    takes the share as it is now, whether others waited or not; a thread
+    that holds nothing takes nothing."""
+    import hardware_profile
+    calls = []
+    monkeypatch.setattr(hardware_profile, "reshare", lambda: calls.append(threading.get_native_id()))
+    seen = {}
+
+    def run():
+        with device.heavy_pass("the analysis run's audio half") as held:
+            seen["entry"] = (held, len(calls))
+            seen["seam"] = (device.give_way(), len(calls))
+            seen["stepped"] = (device.step_out(lambda: None), len(calls))
+
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(WAIT)
+    seen["elsewhere"] = (device.give_way(), len(calls))
+    assert seen == {"entry": (True, 1), "seam": (True, 2), "stepped": (True, 3), "elsewhere": (True, 3)}
+
+
+def test_a_share_thread_a_changed_cpuset_moved_goes_back_alone(monkeypatch):
+    """Review round 3 (M1): `docker update --cpuset-cpus` under way moves a
+    share thread off its share onto the process's CPUs (the kernel's
+    fallback) — where every other thread of the process is: that one thread
+    goes back to the share, nothing else moves."""
+    import hardware_profile
+    from desktop import machine_tier
+    moved = []
+    monkeypatch.setattr(hardware_profile.os, "sched_getaffinity", lambda tid: {0, 1})
+    monkeypatch.setattr(hardware_profile.os, "sched_setaffinity", lambda tid, cpus: moved.append((tid, list(cpus))))
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 2)
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(models_on_cpu=True, cores=2, name="lite"))
+    monkeypatch.setattr(hardware_profile, "_tasks", lambda: [901, 902])
+
+    def background():
+        hardware_profile._share_threads.inside = True
+        hardware_profile.reshare()
+    t = threading.Thread(target=background)
+    t.start()
+    t.join(WAIT)
+    assert moved == [(0, [1])]
+
+
 def test_a_pass_waits_until_the_one_that_holds_the_accelerator_has_ended(lane):
     first = Pass("first").begin()
     second = Pass("second")

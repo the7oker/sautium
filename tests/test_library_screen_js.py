@@ -149,7 +149,7 @@ def test_the_numbers_are_written_where_they_stand_and_only_when_they_moved():
 def test_an_empty_librarys_first_scan_is_shown_with_its_cancel_and_no_run_first_scan():
     start = SOURCE.index("const emptyState = ")
     block = SOURCE[start:SOURCE.index("const actions = ''", start)]
-    assert "</div>`) + (scanRunning ? scanActions : '');" in block
+    assert "</div>`) + (scanRunning ? settingsGroup({ extra: scanActions }) : '');" in block
     assert "${scanRunning ? '' : `<button class=\"empty-cta\" data-action=\"scan\">" in block
 
 

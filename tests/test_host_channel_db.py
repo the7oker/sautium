@@ -44,7 +44,13 @@ def node(scratch_dsn, tmp_path, monkeypatch):
     monkeypatch.setattr(host_channel, "REQUESTS_DIR", requests)
     monkeypatch.setattr(host_channel, "_KEY", KEY.encode())
     woken = []
-    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append(1))
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: woken.append("wake"))
+    told = settings_router._tell_library_streams
+
+    def tell(kind):
+        woken.append(kind)
+        told(kind)
+    monkeypatch.setattr(settings_router, "_tell_library_streams", tell)
     monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
     app = FastAPI()
     app.include_router(host.router)
@@ -75,7 +81,7 @@ def test_a_request_is_an_empty_file_of_the_verbs_name_and_a_row(node):
     with conn.cursor() as cur:
         cur.execute("SELECT verb::text, asked_at IS NOT NULL, outcome FROM host_requests")
         assert cur.fetchall() == [("update", True, None)]
-    assert woken
+    assert woken[:2] == ["wake", "host"]           # This machine reads the host's side at `host`, not every wake
     assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 404
     assert [p.name for p in requests.iterdir()] == ["update"]
 
@@ -108,7 +114,7 @@ def test_the_answer_is_taken_under_the_channels_key_alone(node):
     assert state["available"] is True
     check = state["requests"]["check"]
     assert (check["outcome"], check["release"], check["has_report"]) == ("offered", "v0.3.0", False)
-    assert woken
+    assert woken == ["wake", "host"]
     # the channel's key signs nothing else
     assert _signed(client, "/api/host/update", {}, KEY.encode()).status_code == 401
 
@@ -329,3 +335,39 @@ def test_a_pages_connection_is_told_the_folder_at_its_start(node, monkeypatch):
     finally:
         settings_router.close_library_stream(stream)
         loop.close()
+
+
+def test_the_supplys_read_is_kept_and_the_share_runs_by_the_newest(node, monkeypatch):
+    """MORE-BUILD-1: the node asks the agent to read the power supply once a
+    start; the answer's report is kept for the next start, and this
+    process's supply state — what the share runs by and This machine says —
+    takes this start's read over the kept one, said as such."""
+    import hardware_profile
+    client, requests, conn, woken = node
+    from routers import host as host_router
+    kept = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 3000,
+                       "usb_high": False})
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at) "
+                    "VALUES ('power', now() - interval '2 days', 'done', %s, now() - interval '2 days')", (kept,))
+    hardware_profile.supply_from_kept()
+    read = hardware_profile.supply_read()
+    assert (read["max_current_ma"], read["kept"]) == (3000, True) and hardware_profile.supply_weak()
+    assert host_router.ask_power() is True
+    assert [p.name for p in requests.iterdir()] == ["power"]
+    assert hardware_profile.supply_read()["kept"]               # asked, not answered yet: the kept read stands
+    report = json.dumps({"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0", "max_current_ma": 5000,
+                         "usb_high": True})
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "done", "detail": "read",
+                                                      "report": report}, KEY.encode()).status_code == 200
+    read = hardware_profile.supply_read()
+    assert (read["max_current_ma"], read["usb_high"], read["kept"]) == (5000, True, False)
+    assert not hardware_profile.supply_weak()
+    with conn.cursor() as cur:
+        cur.execute("SELECT report FROM host_requests WHERE verb = 'power'")
+        assert json.loads(cur.fetchone()[0])["max_current_ma"] == 5000    # the next start's kept read
+    assert "host" in woken
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "power", "outcome": "floor", "detail": ""},
+                   KEY.encode()).status_code == 422
+    monkeypatch.setattr(host_channel, "_KEY", None)
+    assert host_router.ask_power() is False                   # no agent: nothing asked

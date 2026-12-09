@@ -3072,7 +3072,7 @@ def test_the_last_screen_says_what_a_nano_node_does(monkeypatch, capsys):
     assert ("This machine: 4 GB RAM, 4 cores, a microSD card → Nano. Nothing is analysed here; sound features "
             "arrive from other Sautium nodes. Your node asks other Sautium nodes about your artists and "
             "recordings and takes the sound features they hold, and answers them in turn — you can switch "
-            "that off in Sautium (More › Sync & P2P).") in said
+            "that off in Sautium (More › Network).") in said
     assert "passes nothing on" not in said and "Swap" not in said
     # … and a swap file on the card is said there, with its step
     monkeypatch.setattr(setup, "RPI_SWAP_CONF", "/nonexistent/swap.conf")

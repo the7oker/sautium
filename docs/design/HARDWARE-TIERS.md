@@ -310,8 +310,8 @@ cold-loads (CPU, one-off); the segment-MAX block runs on imported segments.
 ## 5. User-facing configurations
 
 **Smallest ("Nano", since 2026-11-19):** the lite tier with no model running
-— the owner's switch "AI models on this machine" off (More › Profile ›
-Hardware profile; `compute.models`, applied at a restart), or an image built
+— the owner's switch "AI models on this machine" off (More › This machine
+› AI models since 2026-12-08; `compute.models`, applied at a restart), or an image built
 without the model stack (`backend/Dockerfile.mac`, `MODELS=0`). A node the
 console setup (`./sautium`) makes is born so on a machine with under 8 GB of
 memory, or whose Docker data sits on a microSD card or a USB stick (since
@@ -319,7 +319,7 @@ memory, or whose Docker data sits on a microSD card or a USB stick (since
 (`desktop/machine_tier.py`), with the streaming library off and relaying
 for nobody; each is a switch afterwards. Since 2026-11-22 it passes on what
 it holds, like every node (a node born Nano before that keeps the off its
-birth wrote, the owner's switch in More › Sync & P2P). It analyses nothing and embeds no
+birth wrote, the owner's switch in More › Network). It analyses nothing and embeds no
 query: sound features and artist recognition arrive from other nodes, and
 Sound, Bio and Lyrics search are not offered. Its identity comes from a
 verified email, never a mined proof. Measured at rest on a 16 GB Raspberry
@@ -455,7 +455,7 @@ min and 7 h 2 min.
    user_settings picker was built and then REMOVED same day per Valerii's
    call), `/api/settings/hardware` GET (read-only), Library-screen info block.
    (Since moved and widened — 2026-12-05: the block is on More › Profile ›
-   Hardware profile, and the owner's two model switches write through
+   Hardware profile, since 2026-12-08 on More › This machine, and the owner's two model switches write through
    `PUT /api/settings/hardware/models` and `/hardware/models/kept`.)
 6. ✅ Prewarm list is profile-driven (full = all 4; standard leaves the
    translator lazy — since §6.17 it loads on the first non-ASCII Sound
@@ -480,7 +480,9 @@ min and 7 h 2 min.
     files a scan added after the sonic pass read its queue. Both passes
     register before they compute and skip what the material group holds at a
     rank no lower. Each records its pace after every batch (`analysis_pace`:
-    wall seconds per minute of audio, per device and core count), and the
+    wall seconds per minute of audio, per device, core count and — since
+    2026-12-08, delta 097 — the CPUs the background's model work runs on,
+    so a weak supply's one CPU is a pace of its own), and the
     Library screen shows the instrument pass's pending audio at that pace
     beside the switch — before the first instrument batch, the sonic pace ×
     the tagger-to-sonic ratio: on a CPU by the tagger's torch threads,
@@ -674,7 +676,15 @@ their extra workers again for each — the Pi master's 340 % of 2026-12-06),
 the sonic pass's decode pool, ffmpeg. numpy's and scipy's OpenBLAS pools,
 made by the main thread at the backend's import (both libraries are loaded
 by then), do one thread of work there (`threadpoolctl`); lite's torch team
-is the share's size. A person's thread — a search's or the assistant's
+is the share's size, and since 2026-12-08 (MORE-BUILD-1 § 0.13) every
+profile's whose models run on the CPU where the share exists (Linux): from
+QUIET-PI-1 (B-291) until then standard, curator and full kept a team of the
+cores less two, wider than their share — on an 8-core x86 box a team of 6
+on 4 CPUs, whose spinning workers cost the pass 19 % (7.0 against 5.65 s a
+minute of audio) and a person's search during it 117 against 77 ms at the
+median. The team is process-wide, so a person's search with nothing running
+takes it too: 52 against 44 ms there. macOS and Windows, with no share,
+keep the cores less two. A person's thread — a search's or the assistant's
 query encode — keeps every CPU at nice 0. PostgreSQL's processes are not
 reached: the quiet hours are their lever. Nice ranks the share against the
 threads of its own control group — the container's, on a Docker node —;
@@ -692,6 +702,58 @@ during it 626 → 352 ms at the median; with the pass alone the search took
 (Hyper-V's wake of a halted vCPU made it 230–250 ms otherwise). The
 arm64 torch under qemu on four CPUs, a forward loop on a thread of its
 own: 399 → 209 % of one CPU, its churned teams in the share with it.
+
+**A weak supply narrows the share to one CPU** (since 2026-12-08,
+MORE-BUILD-1, B-302 (a)): under 5 A negotiated (the host agent's `power`
+read, a Raspberry Pi 5's official supply being 5 A) or after a dip of the
+voltage this start (`power_watch`), the share is the last CPU alone
+(`hardware_profile.supply_weak`) — a board that browns out under load draws
+less with one core busy; a person's thread is untouched. Until this start's
+read the kept answer of the last one decides (a supply is changed with the
+power off, so it is almost always this one's); this start's answer corrects
+it either way, a dip only narrows; a node with no agent now takes no kept
+read (none would correct it). A background thread takes the share as it is
+now at each model pass's entry and at each of its batch seams
+(`device.heavy_pass`, `give_way`, `step_out` → `hardware_profile.reshare`:
+an analysis run holds the lane for its whole audio half, hours on a Pi):
+what it makes after — a batch's decode pool, ffmpeg — follows, and every
+thread of the process on the old share moves with it, since torch's OpenMP
+team is made at its first parallel region and keeps the CPUs it was made on
+(measured 2026-12-08 in MORE-BUILD-1's review). The CLI's
+analysis reads the kept answer at its start (its process hears no dip). The
+share's width keys the kept pace (`analysis_pace.share`, delta 097): the
+narrowed share's slower pace is a pace of its own, and a batch whose share
+moved under it is recorded under neither (`hardware_profile.thread_share`,
+read off the thread's own affinity: another share thread's pass may have
+moved it). The share is cut from the process's CPUs as they were before its
+first thread entered it (`machine_tier.remember_process_cpus`): the CLI's
+analysis enters with its main thread, whose affinity is what the process's
+reads as, and read after that the share was half of itself — one CPU on a
+good supply (review of MORE-BUILD-1, 2026-12-08); a node's own main thread
+never enters, so its reads follow a cpuset changed under way, and a share
+thread such a change moved onto the process's CPUs goes back alone. A node of one or two CPUs,
+or one capped to them, has a share of one either way: there the row says
+nothing narrowed (`hardware_profile.share_narrowed`). This
+machine's Power supply row says "Background work uses one processor;
+playback and what you ask for are untouched." while it holds; the row
+never says a supply is fine (B-297), only what it offers and whether the
+voltage dipped since Sautium started.
+The narrowing is the affinity alone: torch's team stays the profile's,
+process-wide, so a person's search keeps it (torch 2.12 reads no
+per-thread OpenMP count). Measured 2026-12-08 (MORE-BUILD-1 § 0.12): on
+x86 a team of two on the one CPU costs the instrument pass about 52 % of
+its throughput against a team of one (33–36 against 16–17 s a minute of
+audio: libgomp's spin-wait, two workers time-sharing a CPU); the Pi's torch
+(aarch64, the Arm Compute Library's per-op teams, measured under qemu as a
+Cortex-A76, not on a real board) loses nothing (39–42 forwards a minute
+against 41–42). No x86 path narrows: the power read and the dip flag are a
+Raspberry Pi's. `OMP_WAIT_POLICY=PASSIVE` gave the x86 throughput back but
+slowed a person's search beyond the run's noise (+20 to +30 ms at the
+median during a pass), so it is not set. The check on a real board is the
+product's own: a narrowed share's pace is its own row (`analysis_pace`,
+`share` 1) beside the good supply's, so the first Pi that reads weak
+records its true cost — read there (the owner's or a node in support); a
+loss over a third reopens the question (B-302).
 
 **The quiet hours** (since 2026-12-07, QUIET-PI-1): a second reason on the
 same switch. A hold of the heavy class (`hold(quiet=True)`,

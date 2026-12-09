@@ -46,9 +46,10 @@ HQPlayer and change the settings its control protocol does not reach.
 5. Pick HQPlayer in **More → Audio output**. If the scan does not list it,
    turn on **Allow control from network** in HQPlayer and press **Rescan
    network**, or use **Add device by address** with `localhost`.
-6. With the host agent installed (`./sautium` does it), HQPlayer's screen
-   shows **HQPlayer on this computer** — Start, Stop and Restart — and
-   **HQPlayer's own settings**: Output (the DAC it plays to), its start
+6. With the host agent installed (`./sautium` does it), **More → This
+   machine → HQPlayer on this machine** starts, stops and restarts it
+   (HQPlayer's screen has a row to it under Connection), and HQPlayer's
+   screen shows **HQPlayer's own settings**: Output (the DAC it plays to), its start
    settings (**Use what it plays with now** — the filters, shaper and rate it
    comes back with after a restart or a reboot), DAC bits, Adaptive rate, the
    output's DSD and buffer settings, Direct SDM, Multicore DSP, Log, and

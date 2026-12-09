@@ -180,6 +180,17 @@ def scan(no_skip, path, prune, yes):
         click.echo(f"   • Analysis re-linked: {removed['relinked']} files")
 
 
+def _into_the_analysis_share() -> None:
+    """An analysis run of the CLI's: the profile's torch threads (the paces
+    are kept per them) on the background's share, where it is kept — one
+    CPU where the supply's last read was weak (B-302 (a)); the CLI's
+    process hears no dip of its own."""
+    import hardware_profile
+    hardware_profile.cap_torch_threads()
+    hardware_profile.supply_from_kept()
+    hardware_profile.into_the_share()
+
+
 @cli.command("sonic-pass")
 @click.option("--limit", "-l", type=int, default=None, help="Limit number of tracks to process (for testing)")
 @click.option("--batch-size", "-b", type=int, default=None, help="Override batch size (default from config)")
@@ -193,9 +204,7 @@ def sonic_pass(limit, batch_size, newest_first, max_duration,
                worker_id, worker_count, force,
                filters):
     """The sonic pass: CLAP segments and librosa features, one decode a track."""
-    import hardware_profile
-    hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
-    hardware_profile.into_the_share()      # and in the background's share, where they are kept
+    _into_the_analysis_share()
     from embeddings import sonic_pass as do_generate
 
     click.echo("🎵 Starting the sonic pass...")
@@ -757,9 +766,7 @@ def instrument_pass(limit, force, newest_first, max_duration,
                     filters):
     """The instrument pass: the AST+PaSST tagger, one decode a track — whatever
     the Recognise instruments switch says (a run by hand is the owner's)."""
-    import hardware_profile
-    hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
-    hardware_profile.into_the_share()      # and in the background's share, where they are kept
+    _into_the_analysis_share()
     from audio_analysis import AudioAnalyzer
 
     click.echo("🎵 Starting the instrument pass...")
@@ -872,9 +879,7 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
     Only processes missing data unless --force flags are used.
     Supports all filter options for targeted processing.
     """
-    import hardware_profile
-    hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
-    hardware_profile.into_the_share()      # and in the background's share, where they are kept
+    _into_the_analysis_share()
     from track_enrichment import refused_said, run_parallel_enrichment
 
     # Validate worker parameters
@@ -1671,9 +1676,7 @@ def bench(tracks):
     prints tracks/hour plus a whole-library ETA —
     the honest number behind the "analyze locally vs import via P2P"
     decision (docs/design/HARDWARE-TIERS.md)."""
-    import hardware_profile
-    hardware_profile.cap_torch_threads()   # the paces are kept per the profile's threads
-    hardware_profile.into_the_share()      # and in the background's share, where they are kept
+    _into_the_analysis_share()
     import time as _time
 
     from sqlalchemy import text as sql_text

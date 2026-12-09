@@ -58,7 +58,7 @@ and interaction patterns for the mobile-first Sautium web UI. It is
 | 🏠 | Home | Personalised entry: favourite artists, recommendations, new in library, listening history |
 | 🔍 | Discovery | Search + advanced filters + shuffle-mosaic |
 | 👥 | Friends | Chat + invite flows (MVP == current interface) |
-| ☰ | More | HQPlayer / Audio output / Profile / Library / Streaming library / Offline databases / AI assistant / Sync & P2P — bottom-sheet drawer |
+| ☰ | More | HQPlayer / Audio output / Profile / My gear / Library / Streaming library / Offline databases / AI assistant / Network / This machine / Support — bottom-sheet drawer |
 
 ### AI — FAB only
 
@@ -122,7 +122,27 @@ gesture was designed and is not built.
 
 ### More drawer
 
-A **bottom-up sheet** with a vertical list of entries:
+A **bottom-up sheet** in composition B (since 2026-12-08, MORE-BUILD-1 —
+MORE-IA-2 § 4.1): two rows, HQPlayer and Audio output — daily, their value
+a line wide — then the other sections as tiles, three a line: an icon over
+its label (two lines at most) and a state line in the rows' hint style
+where the section has something to say. A state appearing never moves the
+grid (the line keeps its height empty, the columns are equal and cannot
+widen, a line of tiles takes its tallest tile's height), and a capped list
+scrolls without shrinking its rows or tiles. The tiles: Library, Streaming
+library, Offline databases (not drawn on a Nano node holding none: eight
+tiles), Profile, My gear, AI assistant, Network, This machine, Support.
+This machine says the most urgent of the DAC gone, HQPlayer on it stopped
+or stuck, an update offered ("Update 0.3.6"), else the board ("Raspberry
+Pi 5"); Support says a request waiting ("1 request"). The states follow
+events the page already hears — the notices' snapshot (`update.available`,
+`support.request.*`, `hqplayer.dac_gone`) and HQPlayer here's reads, which
+the drawer hears without asking HQPlayer itself — and the hardware answer
+read at the drawer's build and each open; never a poll. The guidance
+trail's dot marks a tile as it marks a row: This machine for `this_node`
+and `update`, Support for `support_request`, Profile for `verify_email`,
+Library for `music_folder` and `analyse_library`, AI assistant for
+`ai_signin`. The sections:
 
 - HQPlayer (status of the selected HQPlayer, quick-access to DSP, and —
   last, for an HQPlayer on another machine — its library: import/sync,
@@ -152,7 +172,15 @@ A **bottom-up sheet** with a vertical list of entries:
   (FLAC, the default), Opus 192k, Opus 96k — for listening away from
   home; HQPlayer and local outputs are always lossless, and a change
   applies from the next track.
-- Profile (identity, account, hardware profile, audio chain)
+- Profile (`#more/profile`) — you: identity, Account (email, nickname &
+  password), Devices (Add a device, Sign out), Backup, Listening services
+  (Last.fm and scrobbling, ListenBrainz and its submissions), Listening
+  history (since 2026-12-08; the hardware profile went to This machine,
+  the audio chain to My gear)
+- My gear (`#more/gear`) — the audio chain: the gear list and Add gear,
+  each device's page under it (`#more/gear/<id>`, its Back to My gear),
+  and with a device in it System analysis and the Upgrade advisor (Profile's
+  "My setup" until 2026-12-08)
 - Library (`#more/library`) — the music folders (since 2026-11-26,
   LIBRARY-FOLDERS-1: every folder the library was given, each with its
   state — a dot, "Not connected" dimmed, never red — its albums and tracks,
@@ -166,7 +194,9 @@ A **bottom-up sheet** with a vertical list of entries:
   wherever the node has the ML stack, owned tracks or not). (Node backup and restore are launcher
   functions — `BACKUP.md`; since 2026-11-19 the Web UI makes a backup too,
   Profile › Account › Backup › "Back up now", the file kept on the node;
-  restore stays the launcher's and the CLI's.)
+  restore stays the launcher's and the CLI's.) Since 2026-12-08 its
+  Enrichment holds "Re-analyze synced audio" where sharing is on and this
+  machine analyses, and its line leads to This machine › Background work.
 - Streaming library (`#more/phantoms`) — the catalog the node knows but
   does not own; its own screen because it is its own catalog, with the
   owner's `discovery.phantom_layer` switch ("Discover new"), under it — since
@@ -184,15 +214,37 @@ A **bottom-up sheet** with a vertical list of entries:
   Streaming library: the dumps are neither the user's files nor a catalog
   of music — they are reference data the whole node reads, and the set of
   them grows. A Nano node holding none is not offered them (since
-  2026-11-25): the drawer has no row there (`/api/settings/hardware`'s
+  2026-11-25): the drawer has no tile there (`/api/settings/hardware`'s
   `dumps_held`), the screen reached by its address says why, and More ›
-  Profile says under the models row that a full node is offered them
+  This machine says under the models row that a full node is offered them
 - AI assistant (`#more/ai`) — which agent answers the chat and its sign-in;
   also Claude Code's sign-in whenever gear research waits for it, since
   research runs on Claude Code whichever agent answers the chat
-- Sync & P2P (`#more/sync`) — the network's state, the P2P settings, the
-  network's own background lines (since 2026-11-27 every other notice is a
-  toast and its state on its own domain's screen)
+- Network (`#more/network`; Sync & P2P at `#more/sync` until 2026-12-08,
+  no shim: that address lands Home) — the network's own background lines
+  (since 2026-11-27 every other notice is a toast and its state on its own
+  domain's screen), Sharing (P2P sharing, Pass on, Auto-sync interval,
+  Rare-artist keys, Carry for others), Relay, Now (last sync, friends
+  online, reachable, identity, market), Learn more
+- This machine (`#more/machine`, since 2026-12-08) — keeping the box well:
+  Sautium (the version and Check / Update through the host agent, Restart
+  where the image holds the node), Hardware (Machine, the hardware profile
+  and its line, Headroom where sharing is on), HQPlayer on this machine
+  (where the HQPlayer the node drives is here and a host agent can act on
+  it: a row to its page), AI models (the switch, Models in memory), Quiet
+  hours (and the databases' night window, named and linked), Background
+  work (Background enrichment and its lines), Disk (Downloaded models).
+  Its page HQPlayer on this machine (`#more/machine-hqplayer`, the owner's
+  word of 2026-12-08) holds HQPlayer's state, the DAC row with its notice,
+  Start / Stop / Restart or the `./sautium hqplayer` line — reached whatever
+  the output
+- Support (`#more/support`, since 2026-12-08) — Ask for help (Write to
+  Support, opening the Support contact's chat under the line Friends gives
+  it; a request waiting with its Review, or what went), What Support sees
+  (Share diagnostics with support, What leaves your machine), Diagnostics
+  (Diagnostics from this machine, where a host agent is installed), Guides
+  (sautium.net's guides; HQPlayer › Diagnostics while HQPlayer is the
+  output)
 
 The drawer's header carries the title and, on its baseline at the right
 edge, a link to the website (sautium.net). The About screen that held the
@@ -204,7 +256,7 @@ the URL fragment, so the site can offer "Open my Sautium" without the
 address ever reaching a server log or a Referer (`rel="noreferrer"` on the
 links plus the page-wide `no-referrer` policy). The same `siteLink()`
 helper feeds the header link and the three contextual "Learn more" rows:
-Audio output → the phone-as-speaker guide, Sync & P2P → the privacy page,
+Audio output → the phone-as-speaker guide, Network → the privacy page,
 Streaming library → the streaming-library guide. A link to sautium.net
 navigates in place — the site is the other half of this system, and its
 "Open my Sautium" brings the user back; any other outbound link opens a
@@ -214,9 +266,13 @@ inside it.
 
 The Web UI carries the Sautium mark as favicon and touch icon and a
 web-app manifest (`site.webmanifest`, `display: standalone`, since
-2026-09-22), so "Add to Home Screen" installs it under its own name and
-opens it without the browser's chrome — a pushed screen's own chevron
-(`goBack`) is then the visible way back.
+2026-09-22). On an iPhone "Add to Home Screen" opens it as a web app
+without the browser's chrome (WebKit opens every site added there so) —
+a pushed screen's own chevron (`goBack`) is then the visible way back.
+Chrome on Android installs only a secure origin: over the LAN's plain
+HTTP its "Add to Home screen" makes a shortcut that opens in a tab, the
+browser's bars kept (Chromium's installable_evaluator; MORE-IA-2's
+frames, 2026-12-07); a TLS front with a real name installs it.
 
 The drawer is dismissed by a tap on the scrim, its handle or its close
 button, by the More tab again, or by any other tab. A row closes the
@@ -254,15 +310,19 @@ into `history.state`. The routes:
 #more                        → redirects to #home (the drawer toggles in place, it is not a route)
 #more/hqplayer               → HQPlayer screen
 #more/output                 → Audio output (the Output picker)
-#more/profile                → Profile (own — identity, account, audio chain)
-#more/gear/<id>              → Gear item detail, pushed from Profile
-#more/gear-system            → System analysis (pair matrix), from Profile
-#more/gear-advisor           → Upgrade advisor, from Profile
+#more/profile                → Profile (own — identity, account, devices, backup, listening)
+#more/gear                   → My gear (the audio chain)
+#more/gear/<id>              → Gear item detail, pushed from My gear
+#more/gear-system            → System analysis (pair matrix), from My gear
+#more/gear-advisor           → Upgrade advisor, from My gear
 #more/library                → Library (owned counts, enrichment, scan)
 #more/phantoms               → Streaming library (phantom counts, enrichment)
 #more/databases              → Offline databases (MusicBrainz, ListenBrainz)
 #more/ai                     → AI assistant (agent, sign-in)
-#more/sync                   → Sync & P2P (network state, settings, the network's lines)
+#more/network                → Network (the network's lines, sharing, relay, its state now)
+#more/machine                → This machine (update, restart, hardware, models, quiet hours, background, disk)
+#more/machine-hqplayer       → HQPlayer on this machine (state, DAC, Start / Stop / Restart)
+#more/support                → Support (ask for help, what Support sees, diagnostics, guides)
 #profile/<pubkey-prefix>     → Profile (viewing other, read-only)
 ```
 
@@ -305,7 +365,7 @@ current tab stack (changes hash).
 | **Home** | `#home` | Four horizontal-scroll shelves in this order: Favourite artists · Recommendations · New in my collection (hidden while the node owns nothing) · Listening history (the queues this node played and, since 2026-09-24, cards generated from the imported Last.fm history; hidden while empty). No "See all": a shelf pages along its own row. |
 | **Discovery** | `#discovery` | Search bar (default visible), advanced filters (collapsed), below: horizontal-scroll shuffle mosaic (infinite, random albums from library) |
 | **Friends** | `#friends` | Identity card (invite code), add-by-code form, email-invite form, "Added you" (whoever added our code by plain code: Add back, or dismiss; since 2026-11-07), friends list. (Chat is a pushed detail per-friend.) |
-| **More** | — (a drawer, not a route) | Bottom-up sheet listing HQPlayer · Audio output · Profile · Library · Streaming library · Offline databases · AI assistant · Sync & P2P |
+| **More** | — (a drawer, not a route) | Bottom-up sheet: the HQPlayer and Audio output rows, then the tiles Library · Streaming library · Offline databases · Profile · My gear · AI assistant · Network · This machine · Support |
 
 ### Pushed detail screens (within a tab stack)
 
@@ -316,7 +376,7 @@ current tab stack (changes hash).
 | **Genre** | Tap on a genre chip (from Album / Artist / Discovery) | Hero (the top artist's photo behind the genre name), counts line, description prose, Popular tracks, Artists grid, credit end-cap (Last.fm; ListenBrainz when its counts ranked the tracks). Top albums and a related-genre strip were designed and are not built |
 | **Queue** (current playlist) | Queue button on Now Playing's transport row | The canonical queue with the playing row highlighted (an equaliser glyph where the other rows carry ×), drag-reorder by the handle, × to remove a row, summary "N tracks · time left". A tap jumps to the row (on the playing row it toggles play/pause); a long press plays the row from its start. The full list is rendered — no "and N more" truncation. Clear and Shuffle were designed and are not built |
 | **Listening session** | Tap on a Listening history card | Artists, the tracklist grouped by album, Play / Queue replaying the stored slots; one dot at a time (since 2026-11-25): while the session plays, the amber dot on the playing row (a tap jumps there); otherwise a blue dot where the listen stopped — the track and its second, "2:13 / 4:47" — moved by a tap (no play), and **Resume** (at the stop) or **Play** replays the session from it. A card generated from the Last.fm history carries a last.fm chip linking the owner's library |
-| **HQPlayer** | From More (the row is listed while HQPlayer is the selected output) or the gear on the selected HQPlayer row in Audio output | Connection (read-only: the HQPlayer's name, address · version · platform, a state dot; a tap leads to Audio output, where another one is picked or added — no editor here since 2026-09-28), Output (mode, rate — a DSD rate named "DSD256", "DSD512 (48k)" since 2026-10-17 —, volume ±1 dB with the Meter chip and HQPlayer's Limited count, the DSP speed factor), Filter (HQPlayer's filter with its facts under it and the full-list picker with the favourites, dither / modulator; since 2026-10-17 each picker row shows its facts — HQPlayer's ratio class, focus words and rating tag and, with an atlas file, the measured chips, a twin's line, an identical group's bracket under the sheet's engine line — with ⓘ opening the name's card over the sheet, and in SDM the modulator opens a sheet of its own like the filter picker, while a PCM dither keeps the plain picker; since 2026-11-17 (AB-1) the two filter slots as two rows when they differ — "PCM filter · 1x" and "· Nx", the one the track runs marked, each opening the picker for its slot; since 2026-12-05 (B-264) both rows whenever HQPlayer reports its slots (one row, "Filter", where it reports none: HQPlayer 5), each with its hint line ("44.1 and 48 kHz sources", "88.2 kHz and above"), the slot in use marked "playing" — or "next", the slot of the track Play would start —, and the headroom marks on the slot in use alone (its row and its picker: the marks are read for the source heard) — the picker's rows with "your pick · N" (the person's own picks in the track's context); since 2026-12-07 (B-305, his word) the favourites live only in each slot's picker (its ★ and Favourites group) — the strip under the rows, which set the slot in use whatever row it sat under, is gone; under the filter rows a "Compare by ear" row: the comparison sheet — a warm-up first (HQPlayer turned down), then the passage chosen on a bar of the track and learned with ▶ Play, Find my filter or Two filters, blind, the steps, the result; the same sheet from a pair in a name's card ("Compare by ear") and from the assistant's `hqp_ab` block; since 2026-10-18, when the queue meets a rate HQPlayer cannot reach (or, since 2026-10-22, may not: a filter described "up" that was not tried), a line in the limiter's colour under the row it names — the filter's after its facts, the modulator's under its row; sinc-M's note (a source of its family above the output rate), which names no stop, is drawn the same way; since 2026-10-23 sinc-Mx, compared with sinc-M only into 705.6 and 768 kHz, is a filter described "up" that was not tried), HQPlayer's own settings (where the HQPlayer is on this computer and the host agent has read its files; right after Filter since 2026-12-08, HQP-ORDER-1, the owner's word), Matrix profile, Benchmark (last run, CUDA offload, this computer, Run / Measure PCM·SDM / Cancel / Results, the run's progress; since 2026-10-02), Diagnostics, for an HQPlayer on another machine Library (import / sync, rescan, forget), and — last, below Library, since 2026-12-08 — HQPlayer on this computer (with a host agent: before `./sautium hqplayer` the command that records how HQPlayer runs, then its state, the DAC, Start / Stop / Restart; never drawn with Library). Every knob opens the app's own picker, not the OS select dialog (2026-09-26); a picker entry measured on this HQPlayer carries its headroom mark (a dot and its speed), the knob itself only when its setting is tight or too slow, and every knob waits while a benchmark run has HQPlayer. There is no separate DSP screen. The Meter chip opens the peak meter, a sheet over the screen: an analog true-peak needle per channel (the peak before HQPlayer's limiter), OVER, Max, Limited and its own ±1 dB, for setting gain (since 2026-10-07) |
+| **HQPlayer** | From More (the row is listed while HQPlayer is the selected output) or the gear on the selected HQPlayer row in Audio output | Connection (read-only: the HQPlayer's name, address · version · platform, a state dot; a tap leads to Audio output, where another one is picked or added — no editor here since 2026-09-28), Output (mode, rate — a DSD rate named "DSD256", "DSD512 (48k)" since 2026-10-17 —, volume ±1 dB with the Meter chip and HQPlayer's Limited count, the DSP speed factor), Filter (HQPlayer's filter with its facts under it and the full-list picker with the favourites, dither / modulator; since 2026-10-17 each picker row shows its facts — HQPlayer's ratio class, focus words and rating tag and, with an atlas file, the measured chips, a twin's line, an identical group's bracket under the sheet's engine line — with ⓘ opening the name's card over the sheet, and in SDM the modulator opens a sheet of its own like the filter picker, while a PCM dither keeps the plain picker; since 2026-11-17 (AB-1) the two filter slots as two rows when they differ — "PCM filter · 1x" and "· Nx", the one the track runs marked, each opening the picker for its slot; since 2026-12-05 (B-264) both rows whenever HQPlayer reports its slots (one row, "Filter", where it reports none: HQPlayer 5), each with its hint line ("44.1 and 48 kHz sources", "88.2 kHz and above"), the slot in use marked "playing" — or "next", the slot of the track Play would start —, and the headroom marks on the slot in use alone (its row and its picker: the marks are read for the source heard) — the picker's rows with "your pick · N" (the person's own picks in the track's context); since 2026-12-07 (B-305, his word) the favourites live only in each slot's picker (its ★ and Favourites group) — the strip under the rows, which set the slot in use whatever row it sat under, is gone; under the filter rows a "Compare by ear" row: the comparison sheet — a warm-up first (HQPlayer turned down), then the passage chosen on a bar of the track and learned with ▶ Play, Find my filter or Two filters, blind, the steps, the result; the same sheet from a pair in a name's card ("Compare by ear") and from the assistant's `hqp_ab` block; since 2026-10-18, when the queue meets a rate HQPlayer cannot reach (or, since 2026-10-22, may not: a filter described "up" that was not tried), a line in the limiter's colour under the row it names — the filter's after its facts, the modulator's under its row; sinc-M's note (a source of its family above the output rate), which names no stop, is drawn the same way; since 2026-10-23 sinc-Mx, compared with sinc-M only into 705.6 and 768 kHz, is a filter described "up" that was not tried), HQPlayer's own settings (where the HQPlayer is on this computer and the host agent has read its files; right after Filter since 2026-12-08, HQP-ORDER-1, the owner's word), Matrix profile, Benchmark (last run, CUDA offload, this computer, Run / Measure PCM·SDM / Cancel / Results, the run's progress; since 2026-10-02), Diagnostics, and for an HQPlayer on another machine Library (import / sync, rescan, forget). HQPlayer on this computer (with a host agent: before `./sautium hqplayer` the command that records how HQPlayer runs, then its state, the DAC, Start / Stop / Restart) is This machine's page since 2026-12-08 (the owner's word, MORE-BUILD-1 Q6), reached whatever the output; the screen keeps a row to it inside Connection, with its state. Every knob opens the app's own picker, not the OS select dialog (2026-09-26); a picker entry measured on this HQPlayer carries its headroom mark (a dot and its speed), the knob itself only when its setting is tight or too slow, and every knob waits while a benchmark run has HQPlayer. There is no separate DSP screen. The Meter chip opens the peak meter, a sheet over the screen: an analog true-peak needle per channel (the peak before HQPlayer's limiter), OVER, Max, Limited and its own ±1 dB, for setting gain (since 2026-10-07) |
 | **Profile (own)** | From More → Profile entry | Identity card (avatar, name, @login, invite, city, bio), account (email + verify, password, Last.fm — the connected username links to its Last.fm page, scrobbling, Listening history), hardware profile, audio chain (gear list) |
 | **Profile (viewing other)** | Tap on a user from friend chat header / friend list / future Discover-people (as of 2026-12-05 no control links here: the route opens from its URL alone, and a friend opens the chat thread) | Read-only identity card and CTAs (Send message · Add as friend). The audio chain is not shown — the screen says sharing is private for now |
 | **Gear item detail** | Tap on a gear card from Profile | Routed screen (`#more/gear/<id>`): header (brand · model · category · status), research panel (3 states), AI personalised take (only if agent active), My notes |
@@ -628,14 +688,19 @@ Top to bottom:
   unknown title) — the last sync, Sync, Remove imported (2026-09-24). The
   row is labelled "From Last.fm", the name linking the owner's Last.fm
   library (since 2026-09-26, in place of a separate credit line).
+- **Devices, Backup, Listening services, Listening history** — since
+  2026-12-08 (MORE-BUILD-1) each a group of its own; Last.fm and its
+  scrobbling, ListenBrainz and its submissions under Listening services.
 - **Hardware profile** — read-only: the auto-detected tier
   (full/standard/lite, shown by its display name — Curator / Standard /
-  Lite — since 2026-09-21) and what the machine was measured at. Sits with
-  the account because it describes THIS node, not the library; it
-  governs compute only, never retention (see CLAUDE.md).
-- **Audio chain (My setup)** — header with Add button, item list,
-  empty-state copy ("Add your audio chain. Search by brand or model —
-  we'll fill in details.").
+  Lite — since 2026-09-21) and what the machine was measured at. On This
+  machine › Hardware since 2026-12-08: it describes THIS node, which a
+  person's identity is not; it governs compute only, never retention (see
+  CLAUDE.md).
+- **Audio chain** — My gear (`#more/gear`) since 2026-12-08, a section of
+  its own: header with Add button, item list, empty-state copy ("Add your
+  audio chain. Search by brand or model — we'll fill in details."), and
+  "Your chain as a whole" (System analysis, Upgrade advisor).
 
 The Sociability placeholder — a disabled "Open to meet other audiophiles"
 toggle and a profile-completion bar — was **removed from the screen**: a

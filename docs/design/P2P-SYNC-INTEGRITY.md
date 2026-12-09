@@ -977,7 +977,7 @@ certificate, channel), the first sighting of each.
   deliverer. The certificates are public, but which authors' the node holds,
   and which come with a proof, tells a little of whom it has met and whom
   its identity gate checked. The Web UI says that the record stays and that
-  certificates and proofs travel with the analysis (Sync & P2P). Whether
+  certificates and proofs travel with the analysis (More › Network). Whether
   witness statements are ever shared is a decision of its own.
 - **Beside the registry, not instead of it.** `p2p_identities` stays what
   it is — mutable, evicted past its cap, rewritten by succession, filled

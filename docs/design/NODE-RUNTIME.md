@@ -178,7 +178,17 @@ read back, put back on a failed start; no volume key; since 2026-12-07
 forms), and no write makes a combination HQPlayer 6.3 stops to ask about
 on its own screen; the node hears its
 DAC leave and return by the kernel's uevents and restarts a wedged
-HQPlayer at the return, `backend/hqp_here.py`) — asked by the NAME
+HQPlayer at the return, `backend/hqp_here.py`), and since 2026-12-08
+(MORE-BUILD-1) `power`: the supply's negotiated current a Raspberry Pi 5's
+firmware writes to `/proc/device-tree/chosen/power` (4-byte big-endian
+cells; Docker masks the device tree in every container), asked once a
+start with no floor, its answer said on This machine's Power supply row
+(until it comes, the last start's kept read, said as such) and never sent
+again if the node missed it (a read is of its moment). A start's asks —
+`check`, `power`, `hqplayer` — wait for the Web UI's server to listen
+(`main._ask_the_host`): the agent answers within a second over it, and an
+answer refused while the lifespan still ran lost its report; the background
+pass's daily check asks nothing before then either. Each is asked by the NAME
 of an empty file in `./run/requests`,
 the one folder of the agent's a container writes. **The host's side never
 opens a path a container can write**: the folder is emptied by handles

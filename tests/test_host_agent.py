@@ -445,6 +445,55 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
         assert said <= allowed | {"current", "refused"}, verb
 
 
+@pytest.mark.parametrize("files, said", [
+    ({"max_current": (3000).to_bytes(4, "big"), "usb_max_current_enable": (0).to_bytes(4, "big")}, (3000, False)),
+    ({"max_current": (5000).to_bytes(4, "big"), "usb_max_current_enable": (1).to_bytes(4, "big")}, (5000, True)),
+    ({"max_current": (1500).to_bytes(4, "big")}, (1500, None)),                    # no USB cell
+    ({}, (None, None)),                                                             # no such node: not a Pi 5
+    ({"max_current": b"5000\n", "usb_max_current_enable": b"\x01"}, (None, None)),  # text, a short cell: no value
+])
+def test_the_power_read_takes_the_firmwares_cells_and_nothing_else(tmp_path, files, said):
+    """MORE-BUILD-1: a Raspberry Pi 5's firmware writes the supply's
+    negotiated current into the device tree as 4-byte big-endian cells; any
+    other length, or no file, is no value. The answer is `done` whatever it
+    found, its report the node's to read (host_channel.read_power)."""
+    power = tmp_path / "power"
+    power.mkdir()
+    for name, raw in files.items():
+        (power / name).write_bytes(raw)
+    model = tmp_path / "model"
+    model.write_bytes(b"Raspberry Pi 5 Model B Rev 1.0\0")
+    report = ha.power_report(power, model)
+    assert report == {"v": 1, "model": "Raspberry Pi 5 Model B Rev 1.0",
+                      "max_current_ma": said[0], "usb_high": said[1]}
+    sys.path.insert(0, str(REPO / "backend"))
+    import host_channel
+    assert host_channel.read_power(json.dumps(report)) == {k: report[k] for k in ("model", "max_current_ma", "usb_high")}
+
+
+def test_the_power_verb_answers_done_with_its_report_and_has_no_floor(monkeypatch, tmp_path):
+    monkeypatch.setattr(ha, "POWER_DIR", tmp_path / "none")
+    monkeypatch.setattr(ha, "BOARD_MODEL", tmp_path / "none-model")
+    state = {}
+    for now in (1.0, 2.0):                                   # asked twice in a second: read twice
+        outcome, detail, release, report = ha.verb_power(state, now)
+        assert (outcome, release) == ("done", None) and "no supply's current" in detail
+        assert json.loads(report) == {"v": 1, "model": None, "max_current_ma": None, "usb_high": None}
+    assert state == {}
+
+
+def test_the_node_keeps_the_known_fields_of_a_power_report_alone():
+    sys.path.insert(0, str(REPO / "backend"))
+    import host_channel
+    assert host_channel.read_power(None) is None and host_channel.read_power("[]") is None
+    assert host_channel.read_power(json.dumps({"v": 2, "max_current_ma": 5000})) is None
+    assert host_channel.read_power(json.dumps({"v": 1, "model": "x" * 300, "max_current_ma": True,
+                                               "usb_high": 1, "extra": "kept?"})) == {
+        "model": "x" * 120, "max_current_ma": None, "usb_high": None}
+    assert host_channel.read_power(json.dumps({"v": 1, "max_current_ma": -5})) == {
+        "model": None, "max_current_ma": None, "usb_high": None}
+
+
 # -- the starter -----------------------------------------------------------------
 
 def _install_copy(root: Path, body_text: str = None) -> None:
@@ -1090,6 +1139,18 @@ def test_an_answer_the_node_did_not_take_is_said_first_at_the_next_run(checkout,
            start_probe=lambda: None)
     assert [(json.loads(b)["verb"], json.loads(b)["replayed"]) for _, _, b in handler.seen] == \
         [("update", True), ("check", False)]        # the earlier run's, said again: no answer to this one
+    assert "unsent" not in ha.load_state(checkout)
+
+
+def test_a_power_read_the_node_did_not_take_is_never_said_again(checkout, monkeypatch):
+    """Review round 1 (H1): a read is of its moment and a replay carries no
+    report — said at the next run it would date the last read as new. The
+    node asks again at its next start."""
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "power").write_text("")
+    report = json.dumps({"v": 1, "model": "Raspberry Pi 5", "max_current_ma": 3000, "usb_high": False})
+    ha.run(checkout, "http://127.0.0.1:9", now=10.0, verbs={"power": lambda s, n, r: ("done", "read", None, report)},
+           start_probe=lambda: None)
     assert "unsent" not in ha.load_state(checkout)
 
 

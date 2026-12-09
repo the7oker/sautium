@@ -405,7 +405,11 @@ body.sautium-base {
   cursor: pointer;
   color: var(--color-text-muted);
   font-family: inherit;
-  min-height: calc(56 * var(--px));
+  /* One height for one bar (MORE-IA-2 F22): the drawer's cap and every
+     screen's clearance count --nav-h, so a label grown by a text zoom
+     stays inside it instead of making the bar taller than they count */
+  height: var(--nav-h);
+  padding-block: 0;
   transition: color var(--dur-fast) var(--ease-standard),
               filter var(--dur-base) var(--ease-standard);
 }
@@ -4385,8 +4389,70 @@ a.am-kind { text-decoration: none; }
   font-family: inherit;
   color: var(--color-text);
   width: 100%;
+  /* A capped list scrolls; its rows never shrink under their content
+     (MORE-IA-2 F21, the handle's rule) */
+  flex-shrink: 0;
 }
-.more-row:last-child { border-bottom: none; }
+.more-row:last-of-type { border-bottom: none; }
+/* Composition B (MORE-IA-2 § 4.1): the sections past the two daily rows as
+   tiles, three a line, hairlines between them as between rows (the grid's
+   1 px gap over the divider's colour). A state appearing never moves the
+   grid: the state line keeps its height empty, a column cannot widen
+   (minmax(0, 1fr): a long state ends in "…"), every line takes its tallest
+   tile's height (grid-auto-rows: 1fr), and a capped list scrolls rather
+   than shrinking them (F21). */
+.more-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 1px;
+  flex-shrink: 0;
+  background: var(--color-divider);
+  border-top: 1px solid var(--color-divider);
+  border-bottom: 1px solid var(--color-divider);
+}
+.more-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: calc(5 * var(--px));
+  min-height: calc(84 * var(--px));
+  padding: calc(12 * var(--px)) calc(6 * var(--px)) calc(10 * var(--px));
+  border: 0;
+  background: var(--color-surface);
+  color: var(--color-text);
+  text-align: center;
+  font-family: inherit;
+  cursor: pointer;
+}
+.more-tile[hidden] { display: none; }
+.more-tile .more-icon { margin-bottom: calc(1 * var(--px)); }
+/* two lines at most (the words sitting holds labels to ~18 characters) */
+.more-tile-label {
+  font-size: calc(13 * var(--px));
+  font-weight: 500;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.more-tile-state {
+  text-align: center;
+  max-width: 100%;
+  min-height: 1.25em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.more-tile-state.attn { color: var(--color-amber); }
+.more-tile-state.bad { color: var(--color-negative); }
+/* A row's value that names a fault (This machine's "Too weak" supply): the
+   tile's fault colour, so the row and the tile say it alike */
+.form-value.is-fault { color: var(--color-negative); }
 .more-row[disabled] { opacity: 0.45; cursor: default; }
 .more-icon {
   display: grid; place-items: center;
@@ -4415,6 +4481,8 @@ a.am-kind { text-decoration: none; }
   margin-right: calc(4 * var(--px));
 }
 .more-status-dot.off { background: var(--color-text-dim); }
+.more-status-dot.attn { background: var(--color-amber); }
+.more-status-dot.bad { background: var(--color-negative); }
 .more-chev { color: var(--color-text-dim); display: inline-flex; }
 
 /* ---- HQPlayer settings ---- */
@@ -4460,11 +4528,14 @@ a.am-kind { text-decoration: none; }
 .hqp-error { color: var(--color-negative, #C46552); }
 
 .hqp-section {
-  margin: 0 calc(16 * var(--px)) calc(16 * var(--px));
+  margin: 0 calc(16 * var(--px));
   background: var(--color-surface);
   border-radius: calc(10 * var(--px));
   overflow: hidden;
 }
+/* In the comparison sheet a section is followed by its notes, not by a
+   group of the settings stack: it keeps the gap it had under it */
+.ab-body .hqp-section { margin-bottom: calc(16 * var(--px)); }
 .hqp-section-label {
   padding: calc(16 * var(--px)) calc(16 * var(--px)) calc(6 * var(--px));
   font-family: var(--font-mono);
@@ -5069,7 +5140,7 @@ a.am-kind { text-decoration: none; }
 .hqp-facts-twin { color: var(--color-text-muted); }
 /* Under the screen's Filter row the facts stand right, under the name. */
 .hqp-row-facts .hqp-facts { justify-content: flex-end; }
-.hqp-row-facts .hqp-facts-caption { display: block; }
+.hqp-row-facts .hqp-facts-caption { display: block; margin-top: calc(6 * var(--px)); }
 
 /* The atlas's head lines, above the list: the engine, the chips' context,
    where an SDM list's properties come from. */
@@ -5935,12 +6006,6 @@ a.am-kind { text-decoration: none; }
   border-radius: var(--radius-md);
   overflow: hidden;
 }
-/* Sections are spaced by the leading padding of .profile-group-label, so a
-   group that continues the previous one without a label of its own (Audio
-   output: Exclusive mode under the device list and its Rescan button) has
-   to carry that gap. */
-.form-group + .form-group,
-.btn-row + .form-group { margin-top: calc(22 * var(--px)); }
 .form-row {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -6265,12 +6330,6 @@ a.am-kind { text-decoration: none; }
   font-size: var(--text-caption); color: var(--color-text-dim);
 }
 .gsys-legend { color: var(--color-text-dim); font-size: var(--text-caption); margin-top: calc(16 * var(--px)); }
-.gsys-entry {
-  width: calc(100% - 32 * var(--px)); font: inherit; color: inherit; text-align: left;
-  border: 0; background: var(--color-surface);
-  border-radius: var(--radius-md); margin: calc(8 * var(--px)) calc(16 * var(--px)) 0;
-}
-.gear-list + .gsys-entry { margin-top: calc(24 * var(--px)); }
 
 /* ---- Upgrade advisor ---- */
 .tiles-row {
@@ -7369,6 +7428,28 @@ html { -webkit-tap-highlight-color: transparent; }
    screen's own did before it had one (a .screen is a flex column). */
 .section-body { display: contents; }
 
+/* The settings stack (MORE-IA-2 § 5.3, the owner's Q9: 24): a settings
+   screen is a stack of groups (app-shell.js settingsGroup), one gap
+   between groups whatever wraps them. The gap is the stack's, never a
+   neighbour's margin: an element between two groups — a standing state,
+   a holder a block is drawn into — is no box (display: contents), so it
+   neither breaks the gap nor adds one while it is empty. Inside a group
+   the reference's own steps: label → card 10 (the label's padding), card →
+   line 6 (.helper-line), card or line → buttons 14 (.btn-row). */
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  row-gap: var(--space-5);
+  padding-top: calc(22 * var(--px));
+}
+[data-notice-state],
+.stack-holder { display: contents; }
+.settings-group { display: flex; flex-direction: column; }
+.settings-group > .profile-group-label { padding-top: 0; }
+.settings-group > .profile-section-head { padding-top: 0; }
+/* Listening history holds a card per source: the second steps down as a group's second card does */
+.stack-holder[data-history]:not(:empty) ~ .stack-holder[data-history] > .form-group { margin-top: calc(14 * var(--px)); }
+
 /* Stacked-row modifier: label row on top, value/CTA row below. */
 .form-row.stacked {
   display: block;
@@ -7683,6 +7764,8 @@ html { -webkit-tap-highlight-color: transparent; }
    reason, smaller. A pick the name guard refused stays visible with the
    target struck through, since a rejection is the interesting event. */
 .form-group.canon-log { margin-top: calc(10 * var(--px)); }
+/* A second card of one group (the music folders' unread disks): the card's own step, inside the group */
+.form-group.disks-unread { margin-top: calc(10 * var(--px)); }
 .canon-log-row {
   display: flex;
   flex-direction: column;
@@ -8012,6 +8095,7 @@ html { -webkit-tap-highlight-color: transparent; }
    colour (POSITIONING §"Colour palette (v1)"). */
 .nav-tab.is-guided::after,
 .more-row.is-guided .more-label::after,
+.more-tile.is-guided::after,
 .btn.is-guided::after {
   content: '';
   width: calc(7 * var(--px));
@@ -8027,6 +8111,12 @@ html { -webkit-tap-highlight-color: transparent; }
   top: calc(6 * var(--px));
   left: 50%;
   margin-left: calc(6 * var(--px));
+}
+.more-tile.is-guided::after {
+  position: absolute;
+  top: calc(10 * var(--px));
+  left: 50%;
+  margin-left: calc(12 * var(--px));
 }
 .more-row.is-guided .more-label::after {
   display: inline-block;
@@ -8151,6 +8241,8 @@ html { -webkit-tap-highlight-color: transparent; }
  * here changes a size; only where the chrome sits.
  * ===================================================================== */
 @media (min-width: 600px) {
+  /* The rail's tabs stack; --nav-h is the phone bar's (0 here) */
+  .nav-tab { height: auto; min-height: calc(56 * var(--px)); padding-block: var(--space-2); }
   .bottom-nav {
     top: 0;
     bottom: 0;

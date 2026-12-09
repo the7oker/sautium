@@ -1801,12 +1801,15 @@ CREATE TABLE IF NOT EXISTS analysis_pace (
     pass analysis_pass NOT NULL,
     device compute_device NOT NULL,
     cores SMALLINT NOT NULL,
+    -- the CPUs the background's model work ran on (hardware_profile
+    -- .share_width): a weak supply's one CPU is a pace of its own (097)
+    share SMALLINT NOT NULL,
     batches INTEGER NOT NULL,
     audio_seconds DOUBLE PRECISION NOT NULL,
     wall_seconds DOUBLE PRECISION NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (pass, device, cores),
-    CONSTRAINT chk_analysis_pace CHECK (cores > 0 AND batches > 0
+    PRIMARY KEY (pass, device, cores, share),
+    CONSTRAINT chk_analysis_pace CHECK (cores > 0 AND share > 0 AND batches > 0
                                         AND audio_seconds > 0 AND wall_seconds >= 0)
 );
 
@@ -1954,9 +1957,10 @@ CREATE TABLE IF NOT EXISTS user_settings (
 
 DO $$ BEGIN
     -- hqplayer*: HQPlayer on this machine (HQP-SERVICE-1) — a look, the acts on
-    -- the one unit the host recorded, and its settings written to its files
+    -- the one unit the host recorded, and its settings written to its files;
+    -- power: the supply's negotiated current, read by the host (MORE-BUILD-1)
     CREATE TYPE host_verb AS ENUM ('check', 'update', 'diagnostics', 'hqplayer', 'hqplayer-start',
-                                   'hqplayer-stop', 'hqplayer-restart', 'hqplayer-set');
+                                   'hqplayer-stop', 'hqplayer-restart', 'hqplayer-set', 'power');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN

@@ -19,6 +19,7 @@ The models are fakes (CLAP one unit vector, librosa a fixed map, the tagger
 fixed scores), as fpcalc and ffprobe are where a registration would decode."""
 
 import asyncio
+import json
 import gc
 import logging
 import math
@@ -80,7 +81,7 @@ def cur(scratch_dsn, monkeypatch):
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE tracks, albums, embedding_models, signing_batches, stream_providers, "
+        c.execute("TRUNCATE tracks, albums, embedding_models, signing_batches, stream_providers, host_requests, "
                   "analysis_pace, user_settings CASCADE")
         c.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
                   (MODEL,))
@@ -624,9 +625,10 @@ def _pending_files(cur, durations):
         _file(cur, _track(cur), f"/music/p{i}.flac", duration=d)
 
 
-def _estimate(device="cpu", cores=4, threads=2):
+def _estimate(device="cpu", cores=4, threads=2, share=None):
+    share = share or (max(1, cores // 2) if device == "cpu" else cores)
     with database.get_db_context() as db:
-        analysis_pace._machine = lambda: (device, cores)
+        analysis_pace._machine = lambda: (device, cores, share)
         analysis_pace._tagger_threads = lambda: threads
         return analysis_pace.estimate(db, reanalyze=False)
 
@@ -640,7 +642,7 @@ def machine(monkeypatch):
 
 @pytest.mark.parametrize("name,cores,threads,pace", [
     ("lite", 4, 2, 18.9),                                          # the Pi 5 measured
-    ("standard", 6, 4, 18.9 + (2.89 - 18.9) / 3),
+    ("standard", 6, 3, 18.9 + (2.89 - 18.9) * math.log(1.5) / math.log(8)),   # the share's 3 (Linux)
     ("lite", 32, 16, 2.89),                                        # the 32-core x86 measured
 ])
 def test_the_estimate_before_any_batch_is_the_taggers_measured_pace_at_this_machines_threads(
@@ -651,7 +653,7 @@ def test_the_estimate_before_any_batch_is_the_taggers_measured_pace_at_this_mach
     _pending_files(cur, [240, 120, None])     # an unknown length counts as five minutes
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile(name, cores=cores))
     assert analysis_pace._tagger_threads() == threads
-    analysis_pace._machine = lambda: ("cpu", cores)
+    analysis_pace._machine = lambda: ("cpu", cores, max(1, cores // 2))
     with database.get_db_context() as db:
         e = analysis_pace.estimate(db, reanalyze=False)
     assert (e["tracks"], e["audio_seconds"], e["basis"]) == (3, 660.0, "reference")
@@ -663,7 +665,7 @@ def test_the_estimate_takes_the_sonic_pace_then_the_instrument_pace_of_this_mach
         cur, no_model, machine):
     _pending_files(cur, [600])
     with database.get_db_context() as db:
-        analysis_pace._machine = lambda: ("cpu", 4)
+        analysis_pace._machine = lambda: ("cpu", 4, 2)
         analysis_pace.record(db, analysis_pace.SONIC, 30.0, 600.0)          # 3 s a minute
         analysis_pace.record(db, analysis_pace.SONIC, 10.0, 600.0)          # 1 s a minute
     e = _estimate()
@@ -681,10 +683,105 @@ def test_the_estimate_takes_the_sonic_pace_then_the_instrument_pace_of_this_mach
     assert _estimate(cores=8)["basis"] == "reference"
 
 
+def test_a_pace_on_a_narrowed_share_is_its_own_and_leaves_the_good_supplys_row(cur, no_model, machine):
+    """MORE-BUILD-1 (Q7): the pace is kept per share — a weak supply's one
+    CPU records under share 1 and its slower pace never pulls the good
+    supply's estimate, kept under the share's usual width."""
+    _pending_files(cur, [600])
+    with database.get_db_context() as db:
+        analysis_pace._machine = lambda: ("cpu", 4, 2)
+        analysis_pace.record(db, analysis_pace.INSTRUMENTS, 200.0, 600.0)   # 20 s a minute on two CPUs
+        analysis_pace._machine = lambda: ("cpu", 4, 1)
+        analysis_pace.record(db, analysis_pace.INSTRUMENTS, 400.0, 600.0)   # 40 s a minute on one
+    cur.execute("SELECT share, batches, wall_seconds FROM analysis_pace ORDER BY share")
+    assert cur.fetchall() == [(1, 1, 400.0), (2, 1, 200.0)]
+    assert _estimate()["pace"] == pytest.approx(20.0)
+    assert _estimate(share=1)["pace"] == pytest.approx(40.0)
+
+
+def test_a_weak_supplys_run_records_its_pace_under_one_cpu_from_the_kept_read(cur, no_model, machine, monkeypatch):
+    """B-302 (a), the design session's word on Q7: the CLI's analysis reads
+    the kept power answer at its start (its process hears no dip): a 3 A
+    supply records under share 1, and the good supply's row is untouched."""
+    from desktop import machine_tier
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("lite", cores=4))
+    monkeypatch.setattr(machine_tier.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3})
+    monkeypatch.setattr(machine_tier, "usable_cores", lambda *a: 4)
+    with database.get_db_context() as db:
+        analysis_pace.record(db, analysis_pace.SONIC, 30.0, 600.0)           # the good supply's: two CPUs
+    cur.execute("""INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at)
+                   VALUES ('power', now(), 'done', %s, now())""",
+                (json.dumps({"v": 1, "model": "Raspberry Pi 5", "max_current_ma": 3000, "usb_high": False}),))
+    import host_channel
+    monkeypatch.setattr(host_channel, "available", lambda: False)
+    hardware_profile.supply_from_kept()
+    assert not hardware_profile.supply_weak()        # no agent now to correct it: an old read governs nothing
+    monkeypatch.setattr(host_channel, "available", lambda: True)
+    hardware_profile.supply_from_kept()
+    assert hardware_profile.supply_weak() and hardware_profile.share_width() == 1
+    assert hardware_profile.supply_read()["kept"]
+    with database.get_db_context() as db:
+        analysis_pace.record(db, analysis_pace.SONIC, 60.0, 600.0)
+    cur.execute("SELECT share, batches, wall_seconds FROM analysis_pace ORDER BY share")
+    assert cur.fetchall() == [(1, 1, 60.0), (2, 1, 30.0)]
+    # this start's answer corrects it either way: a 5 A read widens the share again
+    hardware_profile.note_supply_read(5000)
+    assert not hardware_profile.supply_weak() and hardware_profile.share_width() == 2
+    hardware_profile.note_supply_dip()
+    assert hardware_profile.supply_weak()
+
+
+def test_the_delta_keys_the_kept_paces_by_their_share_once(scratch_dsn):
+    """Delta 097 on a database at 096's schema: the kept rows take the
+    share's width of today (half the cores, at least one, on the CPU; the
+    cores elsewhere), the key and the check take the share, and a second run
+    changes nothing; host_requests takes a `power` row."""
+    from tests import conftest
+    name = "sautium_test_delta_097"
+    if not conftest._recreate(name, create=True):
+        pytest.skip("no PostgreSQL for a scratch database")
+    from desktop import db_init
+    conn = psycopg2.connect(dbname=name, **conftest.PG)
+    try:
+        db_init.apply_migrations(conn)
+        conn.commit()
+        conn.autocommit = True
+        cur = conn.cursor()
+        # back to 096's analysis_pace
+        cur.execute("""ALTER TABLE analysis_pace DROP CONSTRAINT analysis_pace_pkey;
+                       ALTER TABLE analysis_pace DROP CONSTRAINT chk_analysis_pace;
+                       ALTER TABLE analysis_pace DROP COLUMN share;
+                       ALTER TABLE analysis_pace ADD PRIMARY KEY (pass, device, cores);
+                       ALTER TABLE analysis_pace ADD CONSTRAINT chk_analysis_pace CHECK (cores > 0 AND batches > 0
+                           AND audio_seconds > 0 AND wall_seconds >= 0)""")
+        cur.execute("""INSERT INTO analysis_pace (pass, device, cores, batches, audio_seconds, wall_seconds)
+                       VALUES ('sonic', 'cpu', 4, 3, 600, 30), ('sonic', 'cpu', 1, 1, 60, 9),
+                              ('instruments', 'cuda', 16, 2, 600, 4)""")
+        delta = (REPO / "desktop" / "migrations" / "097_host_power.sql").read_text()
+
+        def shape():
+            cur.execute("""SELECT pg_get_constraintdef(oid), oid FROM pg_constraint
+                            WHERE conrelid = 'analysis_pace'::regclass ORDER BY conname""")
+            return cur.fetchall()
+        cur.execute(delta)
+        first = shape()
+        assert "PRIMARY KEY (pass, device, cores, share)" in [d for d, _ in first]
+        assert any("share > 0" in d for d, _ in first)
+        cur.execute(delta)
+        assert shape() == first                                  # the same constraints, not made again
+        cur.execute("SELECT pass::text, device::text, cores, share FROM analysis_pace ORDER BY device, cores")
+        assert sorted(cur.fetchall()) == [("instruments", "cuda", 16, 16), ("sonic", "cpu", 1, 1),
+                                          ("sonic", "cpu", 4, 2)]
+        cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('power', now())")
+    finally:
+        conn.close()
+        conftest._recreate(name, create=False)
+
+
 def test_with_no_ratio_for_the_device_class_the_row_says_it_is_measuring(cur, no_model, machine):
     _pending_files(cur, [240])
     with database.get_db_context() as db:
-        analysis_pace._machine = lambda: ("mps", 16)
+        analysis_pace._machine = lambda: ("mps", 16, 16)
         analysis_pace.record(db, analysis_pace.SONIC, 4.0, 240.0)
     e = _estimate(device="mps", cores=16)
     assert (e["tracks"], e["basis"], e["pace"], e["seconds"]) == (1, "measuring", None, None)
@@ -697,7 +794,7 @@ def test_on_cuda_the_estimate_waits_for_a_sonic_batch_then_takes_its_ratio(cur, 
     _pending_files(cur, [240])
     assert _estimate(device="cuda", cores=16)["basis"] == "measuring"
     with database.get_db_context() as db:
-        analysis_pace._machine = lambda: ("cuda", 16)
+        analysis_pace._machine = lambda: ("cuda", 16, 16)
         analysis_pace.record(db, analysis_pace.SONIC, 2.0, 240.0)          # 0.5 s a minute
     e = _estimate(device="cuda", cores=16)
     assert (e["basis"], e["pace"]) == ("sonic", pytest.approx(0.5 * analysis_pace.CUDA_RATIO))
@@ -1685,7 +1782,7 @@ def test_the_first_seam_of_the_sonic_pass_holds_no_open_write(cur, prints, model
 
 def test_the_running_mean_forgets_the_machine_it_was(cur, machine):
     with database.get_db_context() as db:
-        analysis_pace._machine = lambda: ("cuda", 16)
+        analysis_pace._machine = lambda: ("cuda", 16, 16)
         analysis_pace.record(db, analysis_pace.SONIC, 36000.0, 360000.0)     # 6 s a minute
         for _ in range(30):
             analysis_pace.record(db, analysis_pace.SONIC, 60.0, 3600.0)      # 1 s a minute
@@ -2160,6 +2257,7 @@ def test_enrich_tracks_says_and_exits_on_a_failed_audio_half(monkeypatch):
     import cli
     import track_enrichment
     monkeypatch.setattr(hardware_profile, "cap_torch_threads", lambda *a: None)
+    monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: None)    # no node's database here
     monkeypatch.setattr(track_enrichment, "run_parallel_enrichment",
                         lambda **kw: {"gpu": {"error": "ForeignKeyViolation"}})
     result = CliRunner().invoke(cli.cli, ["enrich-tracks", "--skip-lastfm", "--skip-lyrics"])
@@ -2215,7 +2313,7 @@ def test_a_resident_model_is_not_reserved(monkeypatch):
     import model_cache
     text_embedder = pytest.importorskip("text_embedder")
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("standard"))
-    monkeypatch.setattr(analysis_pace, "_machine", lambda: ("cpu", 4))
+    monkeypatch.setattr(analysis_pace, "_machine", lambda: ("cpu", 4, 2))
     sonic, instruments = [analysis_pace.SONIC], [analysis_pace.INSTRUMENTS]
     assert analysis_pace.reserve_gb(sonic) == pytest.approx(1.0 + 2.1 + 3.0)
     monkeypatch.setitem(clap_model._cache, ("clap", "cpu"), (None, None))
@@ -2328,6 +2426,7 @@ def test_a_failed_sample_of_the_sonic_pass_is_logged(monkeypatch, caplog):
     def unreadable():
         raise RuntimeError("the database went away")
     monkeypatch.setattr(hardware_profile, "cap_torch_threads", lambda *a: None)
+    monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: None)    # no node's database here
     monkeypatch.setattr(embeddings, "sonic_pass", lambda **_kw: {
         "processed": 1, "success": 1, "failed": 0, "skipped": 0, "embeddings": 1, "features": 1,
         "too_long": 0})

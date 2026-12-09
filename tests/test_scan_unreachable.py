@@ -347,6 +347,19 @@ def test_opening_the_library_looks_and_wakes_the_notices_on_a_change(
     assert heard() == ["sautium_notices"]
 
 
+def test_the_library_says_sharing_and_re_analysis_for_its_enrichment_row(cur, library, main_module):
+    """MORE-BUILD-1: "Re-analyze synced audio" moved from Sync & P2P to the
+    Library's Enrichment, drawn where sharing is on: the Library's own answer
+    carries both, read from the settings the sync screen writes."""
+    settings_router._write("sync.p2p_enabled", False)
+    said = asyncio.run(settings_router._library_state())
+    assert (said["sharing"], said["reanalyze_imported"]) == (False, False)
+    settings_router._write("sync.p2p_enabled", True)
+    settings_router._write("enrichment.reanalyze_imported", True)
+    said = asyncio.run(settings_router._library_state())
+    assert (said["sharing"], said["reanalyze_imported"]) == (True, True)
+
+
 def test_scan_start_refuses_an_unreachable_folder_and_wakes_the_notices(
         cur, library, main_module, heard):
     from fastapi import HTTPException

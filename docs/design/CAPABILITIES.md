@@ -235,7 +235,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 - [auto] Sync runs on events and a timer; there is no sync button — `desktop/p2p/sync_walk.py: dispatch_loop`, `interval_loop`
 - [auto] Every record is signed by its author, batched into a Merkle tree and timestamped; an import drops what does not verify — `sign_audio.py: sign`, `stamp`; `desktop/sync_client.py: _verify_enrichment`
 - [auto] MusicBrainz and ListenBrainz data travel as signed slices, per artist name and per artist MBID — `desktop/p2p/mb_slice_queries.py`; `desktop/p2p/lb_slice_queries.py`
-- [UI] Sync & P2P settings: sharing, background enrichment, re-analysis of synced audio, relay role, diagnostics, sync interval, rare-artist keys, carry budget — `PUT /api/settings/sync`
+- [UI] Network settings: sharing, relay role, sync interval, rare-artist keys, carry budget; their switches elsewhere since 2026-12-08 — background enrichment on This machine, re-analysis of synced audio on Library, diagnostics on Support — `PUT /api/settings/sync`
 - [UI] Friends by invite code, invite link (token with rights, uses, expiry) or email; rename, pin, block, delete — `POST /api/p2p/friends/add`; `POST /api/p2p/tokens`; `POST /api/p2p/invite-by-email`; `PATCH /api/p2p/friends/{id}`
 - [UI] Whoever added your code by plain code waits in Friends for one click, Add back, or a dismissal — `GET /api/p2p/friend-requests`; `POST /api/p2p/friend-requests/{id}/add`; `desktop/p2p/chat_wire.py: take_add`
 - [UI] Chat is end-to-end encrypted text, delivered directly or through a relay — `desktop/p2p/chat_service.py: encrypt_envelope`; `POST /api/relay/forward`

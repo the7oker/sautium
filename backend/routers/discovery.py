@@ -313,7 +313,7 @@ def mb_search(q: str = Query(..., min_length=2, max_length=255),
 
 
 _SHARING_OFF = ("P2P sharing is off, so this node asks no other node about artists. "
-                "Turn it on in More → Sync & P2P to add artists from the network.")
+                "Turn it on in More → Network to add artists from the network.")
 
 
 @router.post("/mb-mint")

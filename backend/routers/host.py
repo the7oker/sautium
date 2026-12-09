@@ -36,6 +36,7 @@
 import asyncio
 import logging
 import secrets
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -134,6 +135,11 @@ def check_if_due() -> bool:
     at the node's start and by the background pass it already runs."""
     if not host_channel.available():
         return False
+    import serving
+    if not serving.WEB_LISTENING.is_set():
+        # Its answer would come before the server takes it, and be lost: the
+        # start asks once it listens (main._ask_the_host)
+        return False
     row = db_query("SELECT 1 FROM host_requests WHERE verb = 'check' "
                    "AND asked_at > now() - make_interval(secs => %s)", (CHECK_EVERY_S,))
     if row:
@@ -159,6 +165,22 @@ async def diagnostics_report() -> dict:
     return {"report": page["report"], "answered_at": page["made_at"] or row[0]["answered_at"]}
 
 
+# The supply's read asked at this start (MORE-BUILD-1): its answer is this
+# start's, and a kept answer of an earlier start is never said as this one's
+def ask_power() -> bool:
+    """Ask the agent to read the power supply, once a start (the read has no
+    floor: three small files); its answer lands in hardware_profile's supply
+    state (answer below). False where no agent is."""
+    if not host_channel.available():
+        return False
+    try:
+        leave_request("power")
+    except (host_channel.NoChannel, OSError) as e:
+        logger.warning("the power supply's read was not asked: %s", e)
+        return False
+    return True
+
+
 def leave_request(verb: str) -> None:
     """The request left for the agent and on record, the page woken — a
     page's ask and the support worker's (backend/diag_node.py)."""
@@ -171,6 +193,7 @@ def _asked(verb: str) -> None:
                "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at", (verb,))
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
+    _tell_library_streams("host")
     if verb in host_channel.HQP_VERBS:
         _tell_library_streams("hqplayer_here")
 
@@ -193,6 +216,9 @@ async def answer(body: Answer, request: Request) -> dict:
         "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
         # What the host sees of HQPlayer, said by every answer of its verbs
         "WHEN EXCLUDED.verb::text LIKE 'hqplayer%%' AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
+        # The supply's read, as the agent found it
+        "WHEN EXCLUDED.verb = 'power' AND EXCLUDED.outcome = 'done' "
+        "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
         "ELSE host_requests.report END",
         body.model_dump(exclude={"replayed"}))
     if body.verb == "check" and body.outcome in ("current", "rewrite", "refused"):
@@ -214,8 +240,19 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
+    if body.verb == "power" and body.outcome == "done" and body.report is not None:
+        # The supply as this start read it: a weak one narrows the
+        # background's share from its next model pass (B-302 (a))
+        import hardware_profile
+        view = host_channel.read_power(body.report)
+        if view is not None:
+            hardware_profile.note_supply_read(view["max_current_ma"], usb_high=view["usb_high"],
+                                              read_at=datetime.now(timezone.utc))
     from routers.settings import _tell_library_streams, notify_library_subscribers, tell_folder
     notify_library_subscribers()
+    # This machine reads the host's side at this word, not at every wake (a
+    # scan's progress wakes several times a second)
+    _tell_library_streams("host")
     if body.root is not None and body.root != folder_before:
         tell_folder(body.root)
     if body.verb in host_channel.HQP_VERBS:

@@ -508,7 +508,7 @@ def identity_event() -> Dict[str, Any]:
 
 
 def _identity_row() -> Dict[str, Any]:
-    """The worker's state as the Sync & P2P Identity row shows it."""
+    """The worker's state as Network's Identity row shows it."""
     from routers.p2p import support_known
     return {**(_read("p2p.identity") or {}), "support_known": support_known()}
 
@@ -1327,6 +1327,10 @@ async def _library_state() -> Dict[str, Any]:
         "lastfm_total":       stats.get("library_artists", 0),
         "analysis_available": bool(stats.get("analysis_available")),
         "local_analysis":     bool(stats.get("local_analysis")),
+        # Enrichment's "Re-analyze synced audio", where sharing brings
+        # analysis in and this machine makes its own (MORE-IA-2 F13)
+        "sharing":            bool(_read("sync.p2p_enabled")),
+        "reanalyze_imported": bool(_read("enrichment.reanalyze_imported")),
         # Last scan + runtime workers
         "last_scan_at":       _read("library.last_scan_at"),
         "scan":               scan,
@@ -2141,7 +2145,7 @@ def _notice_items() -> List[Dict[str, Any]]:
     wakes the channel itself.
 
     Each item: `key` (stable — what toasts coalesce on), `kind`, `domain`
-    (whose screen holds it: `network` alone is a row of Sync & P2P; every
+    (whose screen holds it: `network` alone is a row of Network; every
     other state shows on its own domain's screen), `since` (the onset: a
     re-arm bumps it), `until` (when the condition clears or is retried, or
     null), `data` (facts for the copy), `seen` (a report the person has
@@ -2621,7 +2625,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host"):
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:
@@ -3331,6 +3335,25 @@ def _hardware_state() -> Dict[str, Any]:
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
     state["quiet"] = _quiet_state()
+    # This machine names the databases' night window beside the quiet hours
+    # (B-291: the two windows meet), where the databases are offered
+    if not state.get("nano") or state["dumps_held"]:
+        state["dumps_window"] = _window_state()
+    # The power supply as the background's share runs by it (MORE-BUILD-1,
+    # hardware_profile's supply state): the host's read of what it
+    # negotiated — this start's, or until it comes the last start's, said as
+    # such — and the first dip; no key where neither says anything (a
+    # machine with no such reads has no row)
+    import power_watch
+    read, dip = hardware_profile.supply_read(), power_watch.notice()
+    if (read and read["max_current_ma"] is not None) or dip:
+        state["power"] = {"max_current_ma": read and read["max_current_ma"],
+                          "usb_high": read and read["usb_high"],
+                          "read_at": read and read["read_at"] and read["read_at"].isoformat(),
+                          "kept": bool(read and read["kept"]),
+                          "undervoltage_since": dip and dip["since"],
+                          # B-302 (a): the background's model work on one CPU
+                          "narrowed": hardware_profile.share_narrowed(profile)}
     return state
 
 
@@ -3791,7 +3814,7 @@ def load_hqplayer_from_db() -> None:
 
 
 # ============================================================
-# Sync & P2P preferences
+# Network preferences (Sync & P2P's until 2026-12-08)
 # ============================================================
 
 class SyncPrefs(BaseModel):

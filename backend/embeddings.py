@@ -601,6 +601,7 @@ class AudioEmbeddingGenerator:
             # librosa runs beside the decodes and the accelerator: at most the
             # profile's prefetch workers at once, as the features stage ran it
             # (2 on lite — a Pi's four cores also carry the torch threads)
+            import hardware_profile
             from hardware_profile import resolve as _hw
             librosa_slots = threading.BoundedSemaphore(_hw().prefetch_workers)
 
@@ -708,6 +709,7 @@ class AudioEmbeddingGenerator:
                 # Pre-submit first batch loading; its registrations commit
                 # first, so the seam below holds no open write
                 batch_began = time.monotonic()
+                share = hardware_profile.thread_share()
                 planned, outcomes, longest = _plan(batch_slices[0])
                 db.commit()
                 prefetch_future, prefetch_abandon = _decode(planned, longest)
@@ -800,11 +802,14 @@ class AudioEmbeddingGenerator:
 
                     # A batch's wall time runs from the end of the one before:
                     # the batches overlap, and their walls add up to the pass's
-                    if whole:
+                    # A batch whose share moved under it (a dip, the supply's
+                    # read) is a pace of neither
+                    if whole and hardware_profile.thread_share() == share:
                         analysis_pace.record(db, analysis_pace.SONIC,
-                                             time.monotonic() - batch_began, analysed)
+                                             time.monotonic() - batch_began, analysed, share)
                     db.commit()
                     batch_began = time.monotonic()
+                    share = hardware_profile.thread_share()
                     if wrote_any:
                         notary.wake("sonic pass")
                     if on_batch:

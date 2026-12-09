@@ -326,6 +326,7 @@ def heavy_pass(name: str, *, wait: bool = True,
     try:
         if waited:
             on_wait(False)
+        _reshare()
         yield True
     finally:
         # A pass that gave way and found the node stopping holds nothing now
@@ -340,17 +341,25 @@ def give_way(stop: Optional[Callable[[], bool]] = None) -> bool:
     the pass's own `stop()` is set while it waits (interrupt_waits()): the
     pass ends there, holding nothing (asked again, it has nothing to give).
     A seam must not hold a write open: a pass that goes meanwhile may wait
-    for it, and this one for that pass."""
+    for it, and this one for that pass. Going on, the pass takes the
+    background's share as it is now (_reshare)."""
     lane = _lane
     with lane.cv:
-        if lane.thread != threading.get_ident() or (not lane.queue and not lane.closed):
-            return not lane.closed
-        name = lane.holder
+        holds = lane.thread == threading.get_ident()
+        go_on = not lane.closed
+        name = lane.holder if holds and (lane.queue or lane.closed) else None
+    if name is None:
+        if holds and go_on:
+            _reshare()
+        return go_on
     _give_back()
     with lane.cv:
         lane.holder = lane.thread = None
         lane.cv.notify_all()
-        return lane.wait_turn(name, stop=stop)
+        again = lane.wait_turn(name, stop=stop)
+    if again:
+        _reshare()
+    return again
 
 
 def step_out(wait: Callable[[], None], stop: Optional[Callable[[], bool]] = None) -> bool:
@@ -370,7 +379,19 @@ def step_out(wait: Callable[[], None], stop: Optional[Callable[[], bool]] = None
     _leave(lane)
     wait()
     with lane.cv:
-        return lane.wait_turn(name, stop=stop)
+        again = lane.wait_turn(name, stop=stop)
+    if again:
+        _reshare()
+    return again
+
+
+def _reshare() -> None:
+    """A background pass takes the share as it is now (B-302 (a)) at its
+    entry and at each batch seam: an analysis run holds the lane for its
+    whole audio half, hours on a Pi, and a dip or a weak read under way
+    narrows it from its next batch."""
+    import hardware_profile
+    hardware_profile.reshare()
 
 
 def _leave(lane: _Lane) -> None:
