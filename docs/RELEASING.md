@@ -228,7 +228,12 @@ the Linux side can reach (on WSL that needs `usbipd`):
    agent tests in the lab — `tests/test_agent_tools.py` whole, its hostile
    homes among them, so a file a candidate newly reads fails the bump; a
    lockfile's move runs the whole suite under `--changed`), merged with its
-   reading in the commit body.
+   reading in the commit body. A Codex bump also reads the new platform
+   packages' native files into `scripts/bundled_libraries.json` (Codex's own
+   programs', bubblewrap's and ripgrep's builds by their SHA-256, bubblewrap's
+   source the new tag's
+   tarball): `tests/test_image_sources.py` holds the Codex rows to the pinned
+   tag, and an unread file stops `images build` by name.
    `held`: read the vendor's message the script prints before deciding.
 3. The node's images (below, "The node's images"):
 
@@ -407,7 +412,27 @@ from the tree, and the setup and the host agent say so.
   with the blob at the commit soundfile's tag names, read that commit's
   `linux_build.sh`, and the versions the file's own strings say) and added.
   `tag` refuses sources whose package list names a copyleft library — one a
-  wheel carries or one linked into it — its `/bundled/` layer does not hold.
+  wheel or an npm package carries, or one linked into it — its `/bundled/`
+  layer does not hold.
+- **The native files the npm packages carry** (since 2026-12-09,
+  LGPL-NPM-1, B-322). An npm package's declared licence says as little: the
+  Codex CLI's platform package (Apache-2.0) carries its own programs (musl
+  1.2.5 linked in), bubblewrap (LGPL-2.0-or-later, built from the copy its source tree
+  vendors, libcap 2.75 and musl 1.2.5 linked in) and ripgrep (PCRE2 10.45
+  linked in, and musl in its x86_64 build). The list reads every ELF file
+  under each package's folder — a nested
+  package's are its own — through the same table, its rows named `of` the
+  package; a package has no extension modules, so each file needs a row. A
+  package's NOTICE and `licenses/` are licence files the rows' texts are
+  searched in. bubblewrap's source is the Codex release's tag tarball. Codex
+  (0.172.0 and 0.173.0 at least) also carries `codex-resources/voice/`
+  (GStreamer, GLib and their kin, LGPL-2.1 among them, for the TUI's
+  realtime voice): the images
+  remove it in the step that installs Codex, `codex exec` — the node's
+  one use — measured to run without it on both architectures, so no
+  image holds it. The images published before (0.3.5–0.3.7) carried
+  bubblewrap and the voice runtime without naming them in their sources (B-322; the owner's word on what
+  is owed for them is pending, 2026-12-09).
 - **The image says where its sources are** (since 2026-12-04,
   IMAGES-PREP-1). `/usr/local/share/doc/sautium/NOTICE` in every CPU image
   (`backend/image_notice.txt`) says what the image is, where each
@@ -478,7 +503,9 @@ copyleft one the source of the build it carries, by digest; an unknown
 library or version stops `images build` by name; since 2026-12-04,
 IMAGES-PREP-1, the libraries linked statically into one — mpg123, LAME and
 the Xiph codecs in soundfile's libsndfile — named by the build, the file's
-own digest) into `/bundled/`, one
+own digest; since 2026-12-09, LGPL-NPM-1, the native files the npm packages
+carry — bubblewrap in the Codex CLI's, its source the Codex release's tag
+tarball) into `/bundled/`, one
 artifact `<variant>-<key12>-sources` in the image's repository, its digest
 the entry's `sources` — still format 1: a box's reader passes over the key
 and never pulls it; `tag` refuses an image without it, one whose

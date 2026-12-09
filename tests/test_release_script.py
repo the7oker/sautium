@@ -702,6 +702,25 @@ PNG_TEXT = {"url": "https://raw.githubusercontent.com/pnggroup/libpng/v1.6.43/LI
 MPG123 = {"url": "https://www.mpg123.de/download/mpg123-1.32.3.tar.bz2", "sha256": "2d" * 32}
 OGG_TEXT = {"url": "https://raw.githubusercontent.com/xiph/ogg/v1.3.5/COPYING", "sha256": "d2" * 32,
             "file": "libogg-1.3.5-COPYING"}
+CODEX_SOURCE = {"url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.173.0.tar.gz", "sha256": "75" * 32}
+LIBCAP_TEXT = {"url": "https://sources.debian.org/data/main/libc/libcap2/1:2.75-10+deb13u1/License",
+               "sha256": "68" * 32, "file": "libcap-2.75-License"}
+MUSL_TEXT = {"url": "https://sources.debian.org/data/main/m/musl/1.2.5-3/COPYRIGHT",
+             "sha256": "f9" * 32, "file": "musl-1.2.5-COPYRIGHT"}
+
+
+def _codex_libraries(arch) -> list:
+    """The native files the Codex CLI's platform package carries, as
+    image_sources.py inventory lists them: bubblewrap with its source and
+    libcap and musl linked into it."""
+    triple = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    return [{"file": f"vendor/{triple}-unknown-linux-musl/codex-resources/bwrap", "name": "bwrap",
+             "project": "bubblewrap (as the Codex CLI builds it)", "licence": "LGPL-2.0-or-later", "copyleft": True,
+             "version": "rust-v0.173.0", "source": CODEX_SOURCE,
+             "static": [{"project": "libcap", "licence": "BSD-3-Clause OR GPL-2.0-only", "copyleft": False,
+                         "version": "2.75", "licence_text": LIBCAP_TEXT},
+                        {"project": "musl", "licence": "MIT", "copyleft": False,
+                         "version": "1.2.5", "licence_text": MUSL_TEXT}]}]
 
 
 def _wheel_libraries(arch, unknown=None) -> list:
@@ -744,10 +763,11 @@ def _layer(files: dict) -> dict:
 def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tuple:
     """One artifact of an image's sources in the served registry: (its
     digest, the size of its layers). `bundled`: "held" — the package list
-    names copyleft libraries its wheels carry and /bundled/ holds their
-    sources; "short" — it lacks one; "static-short" — it lacks the one of a
-    library linked into another; "absent" — an artifact with no /bundled/
-    layer; "unidentified" — the libraries listed by name alone."""
+    names copyleft libraries its wheels and npm packages carry and /bundled/
+    holds their sources; "short" — it lacks one; "static-short" — it lacks
+    the one of a library linked into another; "npm-short" — it lacks the one
+    of a library an npm package carries; "absent" — an artifact with no
+    /bundled/ layer; "unidentified" — the libraries listed by name alone."""
     config, raw = _blob({"architecture": "amd64", "os": "linux", "config": {"Labels": labels or {
         "org.sautium.sources-of": image, release_images.LABEL_RUNTIME: runtime,
         release_images.LABEL_VARIANT: variant}}})
@@ -755,10 +775,14 @@ def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tu
     libraries = (["libgomp-e985bcbb.so.1.0.0"] if bundled == "unidentified" else _wheel_libraries("amd64"))
     packages = {"image": image, "variant": variant, "runtime": runtime, "platforms": {"amd64": {
         "python": [{"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
-                    "bundled": libraries}]}}}
+                    "bundled": libraries}],
+        "npm": [{"name": "@openai/codex", "version": "0.173.0-linux-x64", "licence": "Apache-2.0", "gpl": False,
+                 "bundled": _codex_libraries("amd64")}]}}}
     fetched = [{"file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm", **GOMP},
                {"file": "libsndfile-1.2.2.tar.xz", **SNDFILE},
                {"file": "mpg123-1.32.3.tar.bz2", **MPG123}][:{"short": 1, "static-short": 2}.get(bundled, 3)]
+    if bundled != "npm-short":
+        fetched.append({"file": "rust-v0.173.0.tar.gz", **CODEX_SOURCE})
     big = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
     layers = [*big[:2 if bundled == "absent" else 3],
               *([] if bundled == "absent" else [_layer({"bundled/fetched.json": json.dumps(fetched).encode()})]),
@@ -855,7 +879,7 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
     its sources beside it (`sources`: "published", "absent" from the list,
     "unserved" by the registry, "misnamed" — labelled for another image —,
     or one of _publish_sources' `bundled` cases: "short", "static-short",
-    "unbundled" (its "absent"), "unidentified")."""
+    "npm-short", "unbundled" (its "absent"), "unidentified")."""
     backend = stand.repo / "backend"
     (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
     for path in INPUTS:
@@ -879,7 +903,7 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
             images[variant]["sources"] = "sha256:" + "8" * 64
         elif sources == "misnamed":
             images[variant]["sources"] = _publish_sources("sha256:" + "7" * 64, key, variant)[0]
-        elif sources in ("short", "static-short", "unbundled", "unidentified"):
+        elif sources in ("short", "static-short", "npm-short", "unbundled", "unidentified"):
             images[variant]["sources"] = _publish_sources(
                 index, key, variant, bundled={"unbundled": "absent"}.get(sources, sources))[0]
     listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
@@ -914,7 +938,9 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     (dict(sources="short"), "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: libsndfile.so.1 1.2.2"),
     (dict(sources="static-short"),
      "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: mpg123 (libmpg123) 1.32.3"),
-    (dict(sources="unbundled"), "name copyleft libraries the image's wheels carry, and hold no /bundled/ layer"),
+    (dict(sources="npm-short"),
+     "/bundled/ layer lacks the sources of: amd64 @openai/codex 0.173.0-linux-x64: bwrap rust-v0.173.0"),
+    (dict(sources="unbundled"), "name copyleft libraries the image's packages carry, and hold no /bundled/ layer"),
     (dict(sources="unidentified"), "list scikit-learn's libraries by name alone"),
     (dict(move="node_user.py"), "built for other inputs"),
     (dict(move="agents/claude-code/package-lock.json"), "built for other inputs"),
@@ -923,7 +949,8 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
     (dict(sizes_off=1), "and the file says"),
 ], ids=["Claude Code in the image", "an image that does not say", "no sources named", "sources nobody serves",
         "sources of another image", "a bundled library's source missing",
-        "the source of a library linked into a bundled one missing", "sources with no /bundled/ layer",
+        "the source of a library linked into a bundled one missing",
+        "the source of a library an npm package carries missing", "sources with no /bundled/ layer",
         "sources made before the bundled libraries were identified", "an input moved", "a file added under an input", "no image named",
         "a digest nobody serves", "other sizes than the file's"])
 def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
@@ -1040,7 +1067,9 @@ def _held(arch, npm_gpl=False, unknown=None) -> dict:
                        {"name": "fastapi", "version": "0.115.0", "licence": "MIT", "gpl": False},
                        {"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
                         "bundled": _wheel_libraries(arch, unknown if arch == "arm64" else None)}],
-            "npm": [{"name": "@openai/codex", "version": "0.166.0", "licence": "Apache-2.0", "gpl": False},
+            "npm": [{"name": "@openai/codex", "version": "0.173.0", "licence": "Apache-2.0", "gpl": False},
+                    {"name": "@openai/codex", "version": f"0.173.0-linux-{'x64' if arch == 'amd64' else 'arm64'}",
+                     "licence": "Apache-2.0", "gpl": False, "bundled": _codex_libraries(arch)},
                     *([{"name": "left-pad-gpl", "version": "1.0.0", "licence": "GPL-3.0", "gpl": True}]
                       if npm_gpl else [])]}
 
@@ -1111,11 +1140,14 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     # — and of what is linked statically into one of them: mpg123's source, libogg's text
     assert json.loads((made / "bundled.json").read_text()) == [
         {**GOMP, "file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm"}, {**SNDFILE, "file": "libsndfile-1.2.2.tar.xz"},
+        {"url": LIBCAP_TEXT["url"], "sha256": LIBCAP_TEXT["sha256"], "file": "licences/libcap-2.75-License"},
         {"url": OGG_TEXT["url"], "sha256": OGG_TEXT["sha256"], "file": "licences/libogg-1.3.5-COPYING"},
         {"url": PNG_TEXT["url"], "sha256": PNG_TEXT["sha256"], "file": "licences/libpng-1.6.43-LICENSE"},
-        {**MPG123, "file": "mpg123-1.32.3.tar.bz2"}]
+        {"url": MUSL_TEXT["url"], "sha256": MUSL_TEXT["sha256"], "file": "licences/musl-1.2.5-COPYRIGHT"},
+        {**MPG123, "file": "mpg123-1.32.3.tar.bz2"}, {**CODEX_SOURCE, "file": "rust-v0.173.0.tar.gz"}]
     assert "COPY --link --from=bundled /sources/ /bundled/" in (made / "Dockerfile").read_text()
-    assert "8 libraries their wheels carry (3 copyleft sources, 2 licence texts)" in result.stdout
+    assert ("10 libraries their wheels and npm packages carry (4 copyleft sources, 4 licence texts)"
+            in result.stdout)
     held = json.loads((made / "packages.json").read_text())
     assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
     assert sorted(held["platforms"]) == ["amd64", "arm64"] and len(held["platforms"]["arm64"]["ubuntu"]) == 3
@@ -1225,7 +1257,7 @@ def test_every_npm_package_is_listed_nested_ones_too(tmp_path):
     package("node_modules/a", {"name": "a", "version": "1.0.0", "license": "MIT"})
     package("node_modules/a/node_modules/b", {"name": "b", "version": "2.0.0", "license": {"type": "LGPL-2.1"}})
     package("node_modules/a/lib", {"name": "not-a-package-root", "version": "0"})
-    found = sources.npm_packages([tmp_path / "node_modules"])
+    found = sources.npm_packages([tmp_path / "node_modules"], [])
     assert [(p["name"], p["version"], p["gpl"]) for p in found] == [
         ("@openai/codex", "0.166.0", False), ("a", "1.0.0", False), ("b", "2.0.0", True)]
 

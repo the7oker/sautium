@@ -537,15 +537,15 @@ def layer_file(registry: Registry, layer: dict, name: str) -> Optional[bytes]:
 
 def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) -> None:
     """The sources artifact's package list, and — where it names copyleft
-    libraries the image's wheels carry, or that are linked statically into
-    one they carry — each one's source in its /bundled/ layer, as that
-    layer's list says it was fetched and checked."""
+    libraries the image's wheels or npm packages carry, or that are linked
+    statically into one they carry — each one's source in its /bundled/
+    layer, as that layer's list says it was fetched and checked."""
     listed = layer_file(registry, layers[-1], "packages.json")
     if listed is None:
         raise Refused(f"the sources {digest[:19]}… hold no package list in their last layer")
     copyleft = set()
     for arch, held in sorted(json.loads(listed)["platforms"].items()):
-        for dist in held["python"]:
+        for dist in (*held["python"], *held["npm"]):
             for library in dist.get("bundled", []):
                 if not isinstance(library, dict):
                     raise Refused(f"the sources {digest[:19]}… list {dist['name']}'s libraries by name alone: "
@@ -560,7 +560,7 @@ def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) ->
         return
     fetched = layer_file(registry, layers[-2], "bundled/fetched.json") if len(layers) > 1 else None
     if fetched is None:
-        raise Refused(f"the sources {digest[:19]}… name copyleft libraries the image's wheels carry, and hold no "
+        raise Refused(f"the sources {digest[:19]}… name copyleft libraries the image's packages carry, and hold no "
                       "/bundled/ layer with their sources — run images build again")
     held = {(f["url"], f["sha256"]) for f in json.loads(fetched)}
     missing = sorted(what for url, sha256, what in copyleft if (url, sha256) not in held)
@@ -693,7 +693,8 @@ def sources_reference(registry_name: str, variant: str, key: str) -> str:
 
 def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
     """What the sources' /bundled/ layer must hold for the libraries the
-    image's wheels carry, and for those linked statically into one of them:
+    image's wheels and npm packages carry, and for those linked statically
+    into one of them:
     each copyleft one's source, and each permissive one's licence text the
     wheel does not carry — every file once, by the digest the table pins. A
     library the table could not identify, a copyleft one whose version or
@@ -702,7 +703,7 @@ def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
     passed over."""
     unknown, wanted = [], {}
     for arch, each in sorted(held.items()):
-        for dist in each["python"]:
+        for dist in (*each["python"], *each["npm"]):
             for library in dist.get("bundled", []):
                 if "unknown" in library:
                     unknown.append(f"    {arch} {dist['name']} {dist['version']}: {library['file']} "
@@ -770,11 +771,12 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
             indent=1, sort_keys=True) + "\n", encoding="utf-8")
         (context / "Dockerfile").write_text(SOURCES_DOCKERFILE.format(base=base), encoding="utf-8")
         metadata = scratch / "metadata.json"
+        carried = sum(len(p.get("bundled", [])) for each in held.values() for p in (*each["python"], *each["npm"]))
         print(f"    {variant}: {sum(len(each['ubuntu']) for each in held.values())} Ubuntu packages "
               f"({len(ubuntu)} source packages under the GPL or the LGPL), "
               f"{sum(len(each['python']) for each in held.values())} Python packages ({len(pypi)}), "
-              f"{sum(len(p.get('bundled', [])) for each in held.values() for p in each['python'])} libraries "
-              f"their wheels carry ({sum(1 for b in bundled if not b['file'].startswith('licences/'))} copyleft "
+              f"{carried} libraries their wheels and npm packages carry "
+              f"({sum(1 for b in bundled if not b['file'].startswith('licences/'))} copyleft "
               f"sources, {sum(1 for b in bundled if b['file'].startswith('licences/'))} licence texts), "
               f"over {', '.join(platforms)}\n", flush=True)
         _run_shown(["docker", "buildx", "build", "--builder", builder, "--platform", f"linux/{platforms[0]}",
