@@ -11010,7 +11010,8 @@
   // (hqp_load.covered)
   const HQP_BENCH_TWINS = 'Each filter is measured from a 44.1 kHz test signal (in PCM, a 96 kHz one too), '
     + 'and your own setting from 48 kHz. For a track at 48 kHz, Compare by ear starts from the 44.1 kHz '
-    + 'results at the same multiple (768 kHz from 705.6 kHz) and measures each filter before it plays it.';
+    + 'results at the same multiple (768 kHz from 705.6 kHz) and, where it can, measures each filter before it '
+    + 'plays it.';
   const HQP_BENCH_RESUME = 'You can cancel a run at any time: the next run goes on from where it stopped.';
 
   // The HQPlayer screen's line on a build: one HQPlayer is silent in holds
@@ -12946,7 +12947,7 @@
     if (!lines.length) return '';
     return `${lines.map(l => `<span class="ab-cap ab-hist">${escapeHtml(l)}</span>`).join('')}
       <span class="ab-cap">Earlier answers only set the order here. <button class="ab-link" type="button" data-ab="fresh"${
-        ab.local.fresh != null ? ' disabled' : ''}>Start again ›</button></span>`;
+        ab.local.fresh != null || !ab.view || ab.view.phase !== 'ready' ? ' disabled' : ''}>Start again ›</button></span>`;
   }
 
   function abHeardRow(name, badge, pick, speed, sub = '') {
@@ -13173,7 +13174,7 @@
           escapeHtml(lt.name)} is lighter here: it runs at ${abNum(abSpeed(lt.speed))}, yours at ${abNum(abSpeed(lt.yours_speed))}.`);
       }
       if (e.more) {
-        lines.push(`Each kind of difference got a "No difference" in this sitting, and ${abNum(e.unheard)} ${
+        lines.push(`Each kind of difference was answered in this sitting, and ${abNum(e.unheard)} ${
           e.unheard === 1 ? 'filter is' : 'filters are'} not heard yet. Keep listening to hear them.`);
       }
       const chip = 'hqp-chip-btn ab-foot-chip';
@@ -13184,7 +13185,7 @@
         : btn('btn-primary', 'data-more="1"', 'Keep listening') + btn(chip, 'data-more="0"', 'See the result');
       return `${abBar('Find my filter')}
         <div class="ab-body"><div class="ab-pad ab-res-head"><h3>${
-          lt ? 'Keep yours, or take the lighter one?' : 'Every kind of difference was heard as none.'}</h3>
+          lt ? 'Keep yours, or take the lighter one?' : 'Every kind of difference has had its answer.'}</h3>
           ${lines.map(l => `<p class="ab-line">${l}</p>`).join('')}${abSay(ab)}</div></div>
         <div class="ab-foot">${foot}</div>`;
     },
@@ -15266,15 +15267,16 @@
   NOTICE_COPY['hqplayer.ab_refused'] = n => {
     const d = n.data || {};
     const where = `${escapeHtml(String(d.mode || '').toUpperCase())} ${escapeHtml(d.slot || '')}`;
-    const volume = d.volume == null ? ''
-      : `<span class="num">${escapeHtml(String(Math.round(d.volume * 10) / 10))}</span> dB`;
+    const parts = [];
+    if (d.filter) parts.push(`${escapeHtml(d.filter)} back for ${where}`);
+    if (d.volume != null) {
+      parts.push(`its volume back to <span class="num">${escapeHtml(String(Math.round(d.volume * 10) / 10))}</span> dB`);
+    }
+    // the output rate a sitting set for a stopped HQPlayer at Auto (AB-4)
+    if (d.rate) parts.push('its output rate back to Auto');
     return {
       title: 'Comparing filters: not put back',
-      text: d.filter && volume
-        ? `HQPlayer would not take ${escapeHtml(d.filter)} back for ${where}, nor its volume back to ${volume}. Set them in HQPlayer yourself.`
-        : d.filter
-          ? `HQPlayer would not take ${escapeHtml(d.filter)} back for ${where}. Set it in HQPlayer yourself.`
-          : `HQPlayer would not take its volume back to ${volume}. Set it in HQPlayer yourself.`,
+      text: `HQPlayer would not take ${parts.join(', nor ')}. Set ${parts.length > 1 ? 'them' : 'it'} in HQPlayer yourself.`,
     };
   };
   // A benchmark run HQPlayer went away under — it closed, reset or refused

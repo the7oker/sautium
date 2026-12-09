@@ -248,7 +248,7 @@ def test_the_chains_end_asks_keep_yours_by_default_and_offers_to_keep_listening(
         {"screen": "end", "view": view({"more": True, "unheard": 1, "lighter": None})})
     assert _text(both) == ("Find my filter Keep yours, or take the lighter one? You heard no difference between "
                            "yours, sinc-MG, and xtr-mp. xtr-mp is lighter here: it runs at 9.1×, yours at 5.1×. "
-                           "Each kind of difference got a \"No difference\" in this sitting, and 4 filters are not "
+                           "Each kind of difference was answered in this sitting, and 4 filters are not "
                            "heard yet. Keep listening to hear them. Keep mine: sinc-MG Take xtr-mp Keep listening")
     assert re.search(r'class="btn-primary"[^>]*data-lighter="0"', both)
     assert "Keep listening" not in lighter

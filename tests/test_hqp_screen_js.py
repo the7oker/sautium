@@ -461,7 +461,8 @@ def test_the_benchmark_block_says_how_a_48k_track_is_judged_and_that_a_run_resum
     out = _run(BENCH_DRIVER % {"block": SOURCE[start:end]})
     twins = ("Each filter is measured from a 44.1 kHz test signal (in PCM, a 96 kHz one too), and your own "
              "setting from 48 kHz. For a track at 48 kHz, Compare by ear starts from the 44.1 kHz results at "
-             "the same multiple (768 kHz from 705.6 kHz) and measures each filter before it plays it.")
+             "the same multiple (768 kHz from 705.6 kHz) and, where it can, measures each filter before it "
+             "plays it.")
     resume = "You can cancel a run at any time: the next run goes on from where it stopped."
     assert twins in out["ready"] and resume in out["ready"]
     assert twins in out["running"] and resume in out["running"]

@@ -1372,17 +1372,22 @@ the owner's design.
   has "Try it" (the same speed play). A start too heavy at a prior's key
   (an earlier build's, the twin's) keeps it out of what the sitting plays
   on its own, said at that key and build, with "Try it"; one at this build
-  and key has none. Where no play can read it (a
+  and key has none. Kept up, a tried filter meets each list's own rules (the
+  rate, an output identical to his or to a candidate's). Where no play can read it (a
   multichannel track, a fixed volume, a conversion across families), a
   prior measured as a mark is — a benchmark point or three listens — that
-  keeps up admits. *One verdict*: a key that dropped out is class "no" in
+  keeps up admits, and one that does not is said at its key ("Too slow at
+  48 kHz → 705.6 kHz on 6.3.2: 1.2×"). *One verdict*: a key that dropped out is class "no" in
   the picker as in the sheet ("drops out"); a filter the picker shows green
   is never left out as slow. *The chain's end*: his filter replaced on "No
   difference" alone is asked back (keep yours, the default, or the lighter
-  one), and with every axis closed and filters unheard "Keep listening"
+  one) — however the sitting ends, a halt, a failure or a crash included,
+  it leaves him on his own unless he took the lighter one — and with every axis closed and filters unheard "Keep listening"
   opens them again for the sitting. *Stopped at Auto*: the sheet offers the
   queue's track played or an output rate from HQPlayer's list, set for the
-  sitting and put back at its end (`set_rate`, `before_rate`). Play on the
+  sitting and put back at its end (`set_rate`, `before_rate`, written before
+  the SetRate is sent); refused twice alike, Auto is left to the person and
+  the notice says so (`refused_rate`), as a filter or a volume is. Play on the
   first screen plays his filter alone in either form (the owner,
   2026-12-09); the pair's Start waits for a second.
 - **The fragment** is a FLAC cut of the track's own file — the passage the

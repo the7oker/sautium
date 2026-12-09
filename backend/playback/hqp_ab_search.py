@@ -123,7 +123,9 @@ class Filter:
     # Asked by a benchmark and answered with no speed: 'refused' | 'unstarted'
     # | 'slow_start' | 'too_heavy' (hqp_load.headroom's `refused`), or
     # 'heavy_before' — one of the last two at a prior's key (hqp_load.priors'
-    # `heavy`); None: not asked, or measured
+    # `heavy`); 'slow_before' — where no speed play can read it, a prior
+    # measured too slow or dropping out at its key; None: not asked, or
+    # measured
     asked: Optional[str] = None
     # Never asked, a neighbour on its ladder answering for it: that rate (Hz)
     implied_from: Optional[int] = None
@@ -148,7 +150,8 @@ class Filter:
 
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
-REASONS = ("not_measured_here", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas", "heavy_before",
+REASONS = ("not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas",
+           "heavy_before",
            "too_heavy", "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 # The reasons a speed play may take back ("Try it", AB-4): a speed moves with
@@ -156,8 +159,8 @@ REASONS = ("not_measured_here", "too_slow", "drops_out", "warm_slow", "rate", "n
 # HQPlayer answered at this build and key do not. A heavy start at a prior's
 # key keeps a filter out of what the sitting plays on its own (AB-3, a Pi's
 # memory), never out of his deliberate try (the design session, 2026-12-09)
-TRYABLE = frozenset({"not_measured_here", "too_slow", "drops_out", "warm_slow", "unread", "unstarted",
-                     "heavy_before"})
+TRYABLE = frozenset({"not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "unread",
+                     "unstarted", "heavy_before"})
 
 
 @dataclass
@@ -348,6 +351,11 @@ class Search:
         for b in self.brackets.values():
             b.closed = False
         self.axis = None
+
+    def reachable(self) -> List[str]:
+        """The filters an open axis can still reach: what "Keep listening"
+        hears, asked of a reopened copy."""
+        return list(dict.fromkeys(n for a in AXES for n in self._open(a)))
 
     def _hearable(self, n: str) -> bool:
         champ_group = self.by_name[self.champion].group
@@ -548,9 +556,8 @@ class Chain:
         self.ended: Optional[str] = None      # 'done' | 'break'
         self.note: Optional[Dict[str, Any]] = None
         self._check_due = False
-        # A swap on "better" this sitting: his filter was replaced by a pick,
-        # not by "no difference" alone (AB-4, item 4)
-        self.picked_better = False
+        # "Take {lighter}" answered at the end (AB-4, item 4)
+        self.lighter = False
 
     def speed(self, name: str) -> Optional[float]:
         return self.search.by_name[name].speed
@@ -644,16 +651,25 @@ class Chain:
                            champion=d.second if make else self.champion)
         if make:
             self.champion = d.second
-            self.picked_better = True
 
     def only_same(self) -> bool:
         """His filter replaced by "no difference" alone (AB-4, item 4): the
-        end asks whether to keep his own or the lighter one, his the default."""
-        return self.champion != self.start and not self.picked_better
+        end asks whether to keep his own or the lighter one, his the default.
+        Read off the duels still counted: a swap on "better" a failed check
+        set aside is no pick (review round 2)."""
+        return self.champion != self.start and not any(
+            d.counted and not d.check and d.swapped and d.answer == _ANSWER["better"] for d in self.duels)
 
     def keep_start(self) -> None:
         """"Keep mine" at the end: his own filter is the champion again."""
         self.champion = self.start
+
+    def kept(self) -> str:
+        """The filter the sitting leaves him on, however it ends (a halt, a
+        failure, a crash too — review round 2): the champion, but his own
+        while "no difference" alone replaced it and he has not taken the
+        lighter one at the end."""
+        return self.start if self.only_same() and not self.lighter else self.champion
 
     def more(self) -> bool:
         """"Keep listening" after the axes closed before the steps ran out

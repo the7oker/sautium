@@ -204,6 +204,27 @@ def test_keep_listening_opens_the_axes_again_for_a_full_round():
     assert c.step() is None and c.ended == "done" and not c.can_more() and not c.more()
 
 
+def test_a_better_swap_a_failed_check_set_aside_is_no_pick():
+    """Review round 2 (AB-4 item 4): a swap on "same", a check passed, a
+    swap on "better", then a failed check — the champion back on the "same"
+    swap while a flag still said "picked better": the break kept the
+    lighter one unasked. Read off the duels still counted, it is "no
+    difference" alone, and the sitting leaves him on his own."""
+    field = [F(f.name, f.order, speed=10.0, phase=f.at["phase"], cutoff=f.at["cutoff"],
+               ringing=f.at["ringing"]) for f in FIELD]
+    c = S.Chain(S.Search(field, CHAMP), CHAMP)
+    for a in ("same", "worse", "better", "better", "worse", "same"):
+        if c.step() is None:
+            break
+        c.answer(a)
+        if c.deciding is not None:
+            c.decide(True)
+    assert c.ended == "break" and c.champion != c.start
+    assert c.only_same() and c.kept() == c.start
+    c.lighter = True
+    assert c.kept() == c.champion
+
+
 def test_a_chain_that_spent_its_steps_is_not_offered_more():
     """Review round 1: "Keep listening" is for every axis closed before the
     steps ran out — never after a sitting took all of them."""

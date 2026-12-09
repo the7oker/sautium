@@ -205,6 +205,7 @@ AUTO_STOPPED = ("HQPlayer is stopped and its output rate is Auto, so the rate to
 # "Try it" (AB-4): where no speed play can read the filter, and a tried one kept
 TRY_NO_PLAY = "{name} cannot be tried here: its speed cannot be measured during a comparison, as {why}."
 TRIED = "{name} keeps up here, so it is in the comparison now."
+TRIED_OUT = "{name} keeps up here, but it stays out: {why}"
 # "Start again", said once tapped (the design session, 2026-12-09: one tap, no confirm)
 FRESH = "Earlier answers here set aside: this sitting starts fresh."
 # The pair's round whose pauses came out uneven (A3-7)
@@ -238,6 +239,11 @@ WORDS = {
     # AB-4 (the design session, 2026-12-09): a heavy start at a prior's key
     "heavy_before": "Took too much to build at {at_src} → {at_out} on {at_engine}",
     "heavy_before_ended": "Ended HQPlayer building it at {at_src} → {at_out} on {at_engine}",
+    # where no speed play can read it: a prior measured as a mark is, at its key (review round 2)
+    "slow_before": "Too slow at {at_src} → {at_out} on {at_engine}: {at_speed}×, and it cannot be "
+                   "measured during a comparison here: {no_play}",
+    "slow_before_dropout": "Dropped out at {at_src} → {at_out} on {at_engine}, and it cannot be "
+                           "measured during a comparison here: {no_play}",
     "refused": "HQPlayer refuses it at this setting",
     "unstarted": "HQPlayer never got it going on this computer",
     "identical": "The same output as {other}, so one of them is offered.",
@@ -260,6 +266,8 @@ EMPTY = {
     "too_heavy": "Every other filter ended HQPlayer here.",
     "heavy_before": "Every other filter took too much to build before on this computer: Try it on one "
                     "measures it now.",
+    "slow_before": "Every other filter was too slow before on this computer, and none can be measured "
+                   "during a comparison here.",
     "refused": "HQPlayer refuses every other filter at this setting.",
     "unstarted": "HQPlayer never got the other filters going on this computer.",
     "identical": "Every other filter gives the same output as yours here.",
@@ -458,6 +466,11 @@ def shutdown(timeout: float) -> None:
     s.thread.join(timeout)
 
 
+# What a put-back HQPlayer did not take (_refusal): the filter, the volume,
+# the output rate a sitting set at Auto
+_Refusal = Tuple[Optional[str], Optional[float], bool]
+
+
 class Sitting:
     def __init__(self) -> None:
         self.thread: Optional[threading.Thread] = None
@@ -505,7 +518,7 @@ class Sitting:
         self.step_view: Optional[Dict[str, Any]] = None
         self.set_now: Optional[str] = None
         self.sending: Optional[str] = None
-        self.refused: Optional[Tuple[Optional[str], Optional[float]]] = None
+        self.refused: Optional[_Refusal] = None
         self.link = None
         self._halt = threading.Event()
         self._tokens: Tuple[str, ...] = ()
@@ -1016,27 +1029,38 @@ class Sitting:
         if name in self._gone:
             return
         f = self._filter(name)
-        added = False
-        # its pauses too long beside his for the pair alone (`long_pause`):
-        # left out of the pair's list, kept for the chain
+        atlas = self.atlas is not None
+        # Kept up: each list's own rules then, as at the open (review round
+        # 2) — its speed outranked the rate and an identical output to his
+        pair = search.seconds([f], self.champion, atlas=atlas)
+        chain = search.screen([f], self.champion, atlas=atlas)
+        # an identical group is heard once in the chain: one of it already a
+        # candidate stands for it
+        if not chain.left_out and f.group is not None and any(
+                c.group == f.group for c in self.screened.candidates):
+            chain.left_out, chain.candidates = {"identical": [name]}, []
+        # its pauses too long beside his for the pair alone (`long_pause`,
+        # read by the play): left out of the pair's list already
+        in_pair = False
         if not any(name in names for names in self.second_list.left_out.values()):
-            self.second_list.candidates = sorted(self.second_list.candidates + [f],
+            in_pair = bool(pair.candidates)
+            for reason, names in pair.left_out.items():
+                self.second_list.leave(reason, name)
+            self.second_list.candidates = sorted(self.second_list.candidates + pair.candidates,
                                                  key=lambda x: x.name.casefold())
-            added = True
-        # an identical group is heard once: one of it already a candidate
-        # stands for it
-        twin = f.group is not None and any(c.group == f.group for c in self.screened.candidates)
-        if twin:
-            self.screened.leave("identical", name)
-        elif f.at is not None and f.reaches:
+        for reason, names in chain.left_out.items():
+            self.screened.leave(reason, name)
+        if chain.candidates:
             self.screened.candidates.append(f)
             if "search" in self.__dict__:
                 self.search.add(f, first=True)
                 if name not in self.pool:
                     self.pool.append(name)
-            added = True
-        if added:
+        if in_pair or chain.candidates:
             self.say = {"line": TRIED.format(name=name)}
+        else:
+            reason = next(iter(chain.left_out or pair.left_out))
+            self.say = {"line": TRIED_OUT.format(name=name, why=self._reason_words(reason, name))}
 
     def _fresh(self) -> None:
         """"Start again" (AB-4, item 1): this context's earlier answers are
@@ -1848,7 +1872,9 @@ class Sitting:
         if not (more or only_same):
             return False
         speeds = {f.name: f.speed for f in self.all_filters}
-        unheard = sum(1 for n in chain.search.pool if chain.search._hearable(n))
+        trial = chain.search.copy()
+        trial.reopen()
+        unheard = len(trial.reachable())
         self.step_view = None
         self.say = None
         self.end_view = {"more": more, "unheard": unheard if more else 0,
@@ -1864,7 +1890,8 @@ class Sitting:
             return True
         if only_same and not args.get("lighter"):
             chain.keep_start()
-            self._note_row(champion=chain.champion)
+        chain.lighter = bool(only_same and args.get("lighter"))
+        self._note_row(champion=chain.kept())
         return False
 
     def _test_pair(self) -> Tuple[str, Optional[str]]:
@@ -1899,7 +1926,9 @@ class Sitting:
         champion, and its row says so."""
         if name != self.set_now:
             self._set(name)
-        self._note_row(champion=name)
+        # the row names what a put-back leaves him on (recover): his own while
+        # "no difference" alone put this one in its place (AB-4, item 4)
+        self._note_row(champion=self.chain.kept() if self.chain is not None else name)
 
     # -- put back ------------------------------------------------------------------------
 
@@ -1916,7 +1945,7 @@ class Sitting:
         link = self.link
         if not self._tokens and self.set_rate is None:
             return True         # ended before its first Stop: it changed nothing to put back
-        want = self.chain.champion if self.chain is not None else self.yours
+        want = self.chain.kept() if self.chain is not None else self.yours
         nx, x1 = self._slots(want)
         # Slots the sitting set: the filter it set last, or the one it was
         # setting (a SetFilter whose answer was lost) — whatever phase it was
@@ -1946,9 +1975,8 @@ class Sitting:
             st = link("get_state")
             if st is None:
                 return False
-            self.refused = _refusal(st, (nx, x1), want, self.volume if lowered else None)
-            # the rate still the one it set: owed, put back at the next answer
-            return self.refused is None and (self.set_rate is None or st["rate"] != self.set_rate)
+            self.refused = _refusal(st, (nx, x1), want, self.volume if lowered else None, self.set_rate)
+            return self.refused is None
         try:
             return _again(once)
         except (_Lost, OSError) as e:
@@ -1991,7 +2019,7 @@ class Sitting:
         own = own or ended
         picked = None
         if self.chain is not None and own in ("done", "stopped") and self.chain.duels:
-            picked = self.chain.champion
+            picked = self.chain.kept()
         elif self.pair is not None and own == "done":
             picked = self.pair.winner()
         # Not put back: the row owes it (recover) — the answers stand
@@ -2002,7 +2030,7 @@ class Sitting:
                    champion = coalesce(%(champ)s, champion)
              WHERE id = %(id)s
         """, {"put": put or ended == "left", "ended": ended, "picked": picked,
-              "champ": self.chain.champion if self.chain is not None else None, "id": self.row})
+              "champ": self.chain.kept() if self.chain is not None else None, "id": self.row})
 
     def _duel(self, d: search.Duel, silence_s: Optional[float], replays: Sequence[int],
               played: Sequence[Played]) -> None:
@@ -2044,11 +2072,14 @@ class Sitting:
             reason = "too_slow_implied"
         if reason == "not_measured_here" and not self.verifies:
             reason = "not_measured_no_play"
-        before = self.priors.get(name) if reason == "heavy_before" else None
+        before = self.priors.get(name) if reason in ("heavy_before", "slow_before") else None
         if before is not None and before["heavy"] == "too_heavy":
             reason = "heavy_before_ended"
+        if before is not None and before["dropout"]:
+            reason = "slow_before_dropout"
         words = WORDS[reason]
-        return words.format(at_src=rate_name(before["src"] or self.ctx["src_rate"]) if before else "",
+        return words.format(at_speed=f"{before['speed']:.1f}" if before and before["speed"] else "?",
+                                    at_src=rate_name(before["src"] or self.ctx["src_rate"]) if before else "",
                                     at_out=rate_name(before["out"] or self.ctx["rate_out"]) if before else "",
                                     at_engine=(before["engine"] or self.engine) if before else "",speed=f"{f.speed:.1f}" if f and f.speed else "?",
                                     no_play=self.no_play,
@@ -2298,6 +2329,10 @@ def _screen(s: Sitting, filters: List[dict], own: str, shaper: str, mode_name: s
         here = None if pr is None else pr["speed"] / pr["k"]
         prior = (None if pr is None
                  else "ok" if pr["measured"] and not pr["dropout"] and here >= s.line["ok"] else "slow")
+        # where no play can read it, a prior measured as a mark is that does
+        # not keep up is said as that, at its key (review round 2)
+        if prior == "slow" and pr["measured"] and not s.verifies:
+            asked = "slow_before"
         out.append(search.Filter(f["name"], f["index"], mark.get("speed"), mark.get("class"),
                                  # the class's arithmetic alone (no measurement passed): a stop
                                  # HQPlayer was measured making is the rate check's to say
@@ -2486,12 +2521,8 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
     if after is None:
         again()
         return False
-    if row["set_rate"] is not None and after["rate"] == row["set_rate"]:
-        logger.warning("Comparison %s not put back yet: HQPlayer kept the output rate it set", row["id"])
-        again()
-        return False
     refused = _refusal(after, (nx, x1) if nx is not None else None, names.get(want),
-                       float(row["before_volume"]) if lowered else None)
+                       float(row["before_volume"]) if lowered else None, row["set_rate"])
     if refused is not None:
         if _refused_again(row["id"], refused):
             _close_refused(row, refused)
@@ -2507,16 +2538,18 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
 
 
 def _refusal(st: dict, slots: Optional[Tuple[int, int]], name: Optional[str],
-             volume: Optional[float]) -> Optional[Tuple[Optional[str], Optional[float]]]:
+             volume: Optional[float], set_rate: Optional[int]) -> Optional[_Refusal]:
     """What HQPlayer, as `st` reads after a put-back, did not take: (the
     filter's `name` when the slots do not hold `slots`, the `volume` when it
-    does not read it) — or None when it took both."""
+    does not read it, whether it still reads `set_rate` — the output rate a
+    sitting set at Auto, AB-4) — or None when it took them all."""
     filt = name if slots is not None and (st["filterNx"], st["filter1x"]) != slots else None
     vol = volume if volume is not None and abs(st["volume"] - volume) > _DB_EPS else None
-    return None if filt is None and vol is None else (filt, vol)
+    rate = set_rate is not None and st["rate"] == set_rate
+    return None if filt is None and vol is None and not rate else (filt, vol, rate)
 
 
-def _refused_again(row_id: int, refused: Tuple[Optional[str], Optional[float]]) -> bool:
+def _refused_again(row_id: int, refused: _Refusal) -> bool:
     """Note a refusal of this row's put-back; True when it is the same as
     the one before — the second (AB-1-DESIGN §17): no third is sent. A
     volume is the same within a read's step: the live put-back holds
@@ -2524,33 +2557,33 @@ def _refused_again(row_id: int, refused: Tuple[Optional[str], Optional[float]]) 
     with _lock:
         last = _refusals.get(row_id)
         _refusals[row_id] = refused
-    return (last is not None and last[0] == refused[0]
+    return (last is not None and last[0] == refused[0] and last[2] == refused[2]
             and (last[1] is None) == (refused[1] is None)
             and (last[1] is None or abs(last[1] - refused[1]) <= _DB_EPS))
 
 
-def _close_refused(row: dict, refused: Tuple[Optional[str], Optional[float]]) -> None:
+def _close_refused(row: dict, refused: _Refusal) -> None:
     """Refused twice alike: the row is closed as left however the sitting
     ended — nothing owed, the person sets it in HQPlayer, its pick kept —
     and said once (refused_notice)."""
-    filt, volume = refused
+    filt, volume, rate = refused
     db_execute(f"""UPDATE hqp_ab_sittings
                     SET ended = 'left', ended_at = coalesce(ended_at, now()),
                         owed = FALSE, refused_at = now(),
-                        refused_filter = %(f)s, refused_volume = %(v)s
-                  WHERE id = %(id)s AND {_OWED}""", {"id": row["id"], "f": filt, "v": volume})
+                        refused_filter = %(f)s, refused_volume = %(v)s, refused_rate = %(r)s
+                  WHERE id = %(id)s AND {_OWED}""", {"id": row["id"], "f": filt, "v": volume, "r": rate})
     with _lock:
         _refusals.pop(row["id"], None)
     db_execute("NOTIFY sautium_notices")
-    logger.warning("Comparison %s: HQPlayer refused its put-back twice (filter %s, volume %s) — "
-                   "left to the owner", row["id"], filt, volume)
+    logger.warning("Comparison %s: HQPlayer refused its put-back twice (filter %s, volume %s, "
+                   "output rate %s) — left to the owner", row["id"], filt, volume, rate)
 
 
 def refused_notice() -> Optional[dict]:
     """The newest put-back HQPlayer refused twice: a report (the notices
     channel drops it once seen) naming what to set in HQPlayer and where."""
     row = db_query_one("""
-        SELECT s.refused_at, s.refused_filter, s.refused_volume, s.mode::text AS mode,
+        SELECT s.refused_at, s.refused_filter, s.refused_volume, s.refused_rate, s.mode::text AS mode,
                s.slot::text AS slot, e.name AS hqplayer
           FROM hqp_ab_sittings s JOIN hqp_endpoints e ON e.id = s.hqp_endpoint_id
          WHERE s.refused_at IS NOT NULL ORDER BY s.refused_at DESC LIMIT 1""")
@@ -2559,6 +2592,7 @@ def refused_notice() -> Optional[dict]:
     return {"since": row["refused_at"],
             "data": {"filter": row["refused_filter"],
                      "volume": None if row["refused_volume"] is None else float(row["refused_volume"]),
+                     "rate": row["refused_rate"],
                      "mode": row["mode"], "slot": row["slot"], "hqplayer": row["hqplayer"]}}
 
 

@@ -128,6 +128,7 @@ class TimedHqp(FakeHqp):
         self.auto = False
         self.rate_index = 0
         self.rate_answer_lost = False  # SetRate carried out, its answer an error
+        self.rate_stuck = False        # SetRate answered and not carried out
         self.src_rate = 44100          # what its Status says it decodes
         self.volume_range = '<VolumeRange min="-60" max="0" enabled="1" adaptive="0"/>'
         self.seg = [(0.0, "off", 0.0, None, None)]
@@ -331,6 +332,8 @@ class TimedHqp(FakeHqp):
                             f'<RatesItem index="1" rate="{self.out_rate}"/></GetRates>')
                 return f'<GetRates><RatesItem index="0" rate="{self.out_rate}"/></GetRates>'
             if cmd == "SetRate":
+                if self.rate_stuck:
+                    return '<SetRate result="OK"/>'
                 self.rate_index = int(attrs["value"])
                 return '<SetRate result="Error"/>' if self.rate_answer_lost else '<SetRate result="OK"/>'
             if cmd == "VolumeRange":
@@ -1344,6 +1347,55 @@ def test_the_app_stopping_mid_sitting_puts_hqplayer_back(ab):
     assert ab.q("SELECT ended::text, owed FROM hqp_ab_sittings") == [("failed", False)]
 
 
+def test_the_app_stopping_after_a_no_difference_swap_puts_his_own_filter_back(ab):
+    """Review round 2 (AB-4 item 4): his filter replaced on "no difference"
+    alone, then the app stopped — the lighter one stayed in HQPlayer, and
+    the row named it for a put-back after a crash. However the sitting
+    ends, his own comes back unless he took the lighter one at the end."""
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    fake = ab.fake
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    ab.answer("same")
+    assert ab.wait(lambda: hqp_ab._sitting.chain.champion != "xla", 60)
+    assert ab.q("SELECT champion FROM hqp_ab_sittings") == [("xla",)]
+    hqp_ab.shutdown(20)
+    assert fake.FILTERS[fake.slots["x1"]] == "xla"
+    assert ab.q("SELECT ended::text, owed, champion FROM hqp_ab_sittings") == [("failed", False, "xla")]
+
+
+def test_auto_hqplayer_will_not_take_back_twice_is_left_to_the_person_and_said(ab):
+    """Review round 2 (AB-4 item 5): HQPlayer answering SetRate and staying
+    at the rate the sitting set kept the row owed at every answer, and no
+    comparison could open. The same two refusals as a filter's close it,
+    the notice naming the output rate."""
+    fake = ab.fake
+    with ab.conn.cursor() as cur:
+        cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
+                                                    from_s, length_s, tolerance_s, before_filter_nx,
+                                                    before_filter_1x, before_volume, muted_to, champion,
+                                                    set_rate, before_rate)
+                       VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
+                               -10, -60, 'hires', 1, 0)""", (ab.endpoint_id,))
+    fake.slots["x1"] = TimedHqp.FILTERS.index("hires")
+    fake.volume = -10.0
+    fake.auto, fake.rate_index, fake.rate_stuck = True, 1, True
+    tries = []
+
+    def again():
+        tries.append("again")
+        hqp_ab.recover(ab.endpoint_id, hl.selected(), again=again)
+    hqp_ab.recover(ab.endpoint_id, hl.selected(), again=again)
+    assert _wait(lambda: ab.q("SELECT ended::text, owed, refused_rate FROM hqp_ab_sittings")
+                 == [("left", False, True)], 10)
+    _put_backs_over()
+    assert len(tries) == 1 and hqp_ab.owed(ab.endpoint_id) is None
+    notice = hqp_ab.refused_notice()
+    assert notice["data"]["rate"] is True and notice["data"]["filter"] is None
+
+
 def test_the_track_the_person_was_hearing_tails_out_before_the_warm_up(ab):
     """Review round 1, H1: the person taps Compare while listening. HQPlayer
     sends all-zero frames through its output delay after the Stop; taken
@@ -1554,7 +1606,7 @@ def test_a_put_back_hqplayer_refuses_twice_is_left_to_the_person_and_said_once(a
     assert fake.refused == ["volume", "hires", "volume", "hires"] and len(tries) == 1
     assert fake.FILTERS[fake.slots["x1"]] == "ringy"
     notice = hqp_ab.refused_notice()
-    assert notice["data"] == {"filter": "hires", "volume": -10.0, "mode": "pcm", "slot": "1x",
+    assert notice["data"] == {"filter": "hires", "volume": -10.0, "rate": False, "mode": "pcm", "slot": "1x",
                               "hqplayer": "fake"}
     assert "hqplayer.ab_refused" in settings_router._REPORTS      # gone once seen: said once
 
@@ -1582,9 +1634,11 @@ def test_a_live_put_back_refused_then_refused_at_the_attach_is_left(ab):
 def test_a_volume_refused_alike_is_the_same_within_a_reads_step():
     # The live put-back holds HQPlayer's float, the row its NUMERIC(6,2)
     hqp_ab._refusals.pop(-1, None)
-    assert not hqp_ab._refused_again(-1, (None, -10.004))
-    assert hqp_ab._refused_again(-1, (None, -10.0))
-    assert not hqp_ab._refused_again(-1, ("hires", -10.0))
+    assert not hqp_ab._refused_again(-1, (None, -10.004, False))
+    assert hqp_ab._refused_again(-1, (None, -10.0, False))
+    assert not hqp_ab._refused_again(-1, ("hires", -10.0, False))
+    # the output rate a sitting set, still held (AB-4): a refusal of its own
+    assert not hqp_ab._refused_again(-1, ("hires", -10.0, True))
     hqp_ab._refusals.pop(-1, None)
 
 
@@ -1635,7 +1689,7 @@ def test_two_put_backs_of_one_row_send_one_setfilter_never_a_third(ab):
     stale = hqp_ab.owed(ab.endpoint_id)
     hqp_ab._refusals[stale["id"]] = hqp_ab._refusal(          # the live put-back's
         {"filterNx": 0, "filter1x": TimedHqp.FILTERS.index("ringy"), "volume": -10.0},
-        (0, TimedHqp.FILTERS.index("hires")), "hires", None)
+        (0, TimedHqp.FILTERS.index("hires")), "hires", None, None)
     for _ in range(2):
         hqp_ab._recover(dict(stale), link, lambda: None)
     assert fake.refused == ["hires"]
@@ -2441,6 +2495,21 @@ def test_across_rate_families_a_48k_track_keeps_the_exact_rule(ab, monkeypatch, 
         "No filter is speed-tested on this computer for PCM on HQPlayer 6.3.3 yet: run the "
         "Benchmark across rate families, then compare.")
     assert ab.q("SELECT count(*) FROM hqp_dsp_samples WHERE source = 'sitting'") == [(0,)]
+
+
+def test_where_no_play_can_read_it_a_prior_measured_slow_is_said_at_its_key(ab, monkeypatch, tmp_path):
+    """Review round 2 (the brief: "sinc-MG: slow here at 5.05× on 6.4.0"):
+    where no speed play can read a filter (here a conversion across rate
+    families), a prior measured too slow left it out as "Speed not tested
+    on this computer". It is said as what was measured, where."""
+    _twin_room(ab, monkeypatch, tmp_path, out_rate=705600)
+    ab.q("UPDATE hqp_endpoints SET hqp_engine = '6.3.2' WHERE id = %s RETURNING id", ab.endpoint_id)
+    _mark(ab, "sinc-M", 1.2, rate_out=705600, src_rate=48000)
+    ab.q("UPDATE hqp_endpoints SET hqp_engine = '6.3.3' WHERE id = %s RETURNING id", ab.endpoint_id)
+    v = hqp_ab.open_sitting("pair")
+    left = {r["name"]: (r["why"], r["try"]) for r in v["seconds"]["left_out"]}
+    assert left["sinc-M"] == ("Too slow at 48 kHz → 705.6 kHz on 6.3.2: 1.2×, and it cannot be measured "
+                              "during a comparison here: the track converts across rate families", True)
 
 
 def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_read_once(ab, monkeypatch):
