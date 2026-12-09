@@ -76,6 +76,7 @@ import os
 import platform
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -446,9 +447,11 @@ def inventory(table: Path, out: Path) -> None:
 
 # -- the sources -------------------------------------------------------------------
 
-# What a request fails with: a urllib.error (an OSError) for the answer or the
-# connection, a socket's timeout or reset, a body cut short
-_FAILED = (OSError, http.client.HTTPException)
+# What a request fails with as an unwell service does: a urllib.error for the
+# connection (a 5xx answer is an HTTPError, sorted by _transient), a socket's
+# timeout or reset or TLS failure mid-body, a body cut short. Not a local
+# OSError — a full disk is no reason to ask another server
+_FAILED = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
 _T = TypeVar("_T")
 
 

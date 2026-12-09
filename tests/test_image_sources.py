@@ -18,6 +18,7 @@ import re
 import struct
 import threading
 import urllib.error
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -559,8 +560,8 @@ def test_the_bundled_sources_are_fetched_once_each_and_checked_against_their_dig
 
 ORIG, DEBIAN = b"the upstream tarball", b"the packaging"
 DSC = ("Format: 3.0 (quilt)\nSource: {source}\nChecksums-Sha256:\n"
-       f" {hashlib.sha256(ORIG).hexdigest()} {len(ORIG)} {{source}}_1.0.orig.tar.gz\n"
-       f" {hashlib.sha256(DEBIAN).hexdigest()} {len(DEBIAN)} {{source}}_1.0-1ubuntu1.debian.tar.xz\n")
+       f" {hashlib.sha256(ORIG).hexdigest()} {len(ORIG)} {{source}}_{{upstream}}.orig.tar.gz\n"
+       f" {hashlib.sha256(DEBIAN).hexdigest()} {len(DEBIAN)} {{source}}_{{version}}.debian.tar.xz\n")
 PUBLICATIONS = "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub"
 
 
@@ -583,15 +584,28 @@ class _Web:
         if isinstance(answer, int):
             raise urllib.error.HTTPError(url, answer, {404: "Not Found", 502: "Bad Gateway",
                                                        503: "Service Unavailable"}.get(answer, ""), {}, None)
-        return io.BytesIO(answer)
+        return io.BytesIO(answer) if isinstance(answer, bytes) else answer
 
 
-def _superseded(source, component="main"):
+class _CutShort(io.BytesIO):
+    """An answer whose body stops after its first bytes: the socket's
+    timeout mid-read, after the file was opened and written to."""
+
+    def read(self, size=-1):
+        if self.tell():
+            raise TimeoutError("The read operation timed out")
+        return super().read(4)
+
+
+def _superseded(source, component="main", version="1.0-1ubuntu1"):
     """A source package Launchpad published twice (security, then updates)
-    and superseded in both: its answers, and the files of its version."""
-    files = {f"{source}_1.0-1ubuntu1.dsc": DSC.format(source=source).encode(),
-             f"{source}_1.0.orig.tar.gz": ORIG, f"{source}_1.0-1ubuntu1.debian.tar.xz": DEBIAN}
-    librarian = f"https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/{source}/1.0-1ubuntu1"
+    and superseded in both: its answers, and the files of its version —
+    named in the librarian's URLs as Launchpad quotes them."""
+    upstream = version.rsplit("-", 1)[0]
+    files = {f"{source}_{version}.dsc": DSC.format(source=source, upstream=upstream, version=version).encode(),
+             f"{source}_{upstream}.orig.tar.gz": ORIG, f"{source}_{version}.debian.tar.xz": DEBIAN}
+    librarian = (f"https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/{source}/"
+                 + urllib.parse.quote(version))
     entries = [{"self_link": f"{PUBLICATIONS}/1", "component_name": component, "pocket": "Security",
                 "date_published": "2022-10-27T13:08:16.550783+00:00",
                 "date_made_pending": "2026-12-07T12:59:37.913029+00:00"},
@@ -601,12 +615,12 @@ def _superseded(source, component="main"):
                {"self_link": f"{PUBLICATIONS}/3", "component_name": component, "pocket": "Proposed",
                 "date_published": None, "date_made_pending": None}]
     query = (f"https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedSources&source_name={source}"
-             "&version=1.0-1ubuntu1&exact_match=true")
-    listing = [{"url": f"{librarian}/{name}", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
-               for name, body in files.items()]
+             f"&{urllib.parse.urlencode({'version': version})}&exact_match=true")
+    listing = [{"url": f"{librarian}/{urllib.parse.quote(name)}", "size": len(body),
+                "sha256": hashlib.sha256(body).hexdigest()} for name, body in files.items()]
     answers = {query: json.dumps({"entries": entries}).encode(),
                f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true": json.dumps(listing).encode(),
-               **{f"{librarian}/{name}": body for name, body in files.items()}}
+               **{f"{librarian}/{urllib.parse.quote(name)}": body for name, body in files.items()}}
     return answers, files, librarian
 
 
@@ -695,10 +709,58 @@ def test_a_dsc_from_the_snapshot_is_held_to_launchpads_digest(tmp_path, web):
     itself, against the digest Launchpad's record states."""
     answers, files, librarian = _superseded("dbus")
     answers[f"{librarian}/dbus_1.0-1ubuntu1.dsc"] = 503
-    answers[f"{SNAPSHOT_DBUS}/dbus_1.0-1ubuntu1.dsc"] = DSC.format(source="dbus").encode() + b"Extra: 1\n"
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0-1ubuntu1.dsc"] = (
+        DSC.format(source="dbus", upstream="1.0", version="1.0-1ubuntu1").encode() + b"Extra: 1\n")
     web(answers)
     with pytest.raises(SystemExit, match="dbus_1.0-1ubuntu1.dsc: other bytes than its digest names"):
         sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+
+
+def test_a_body_cut_short_comes_whole_from_the_snapshot(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = _CutShort(ORIG)
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = ORIG
+    web(answers)
+    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert came_from["dbus_1.0.orig.tar.gz"] == f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"
+    assert (tmp_path / "dbus_1.0.orig.tar.gz").read_bytes() == ORIG
+
+
+def test_a_body_cut_short_by_both_leaves_no_file(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = _CutShort(ORIG)
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [_CutShort(ORIG), _CutShort(ORIG)]
+    web(answers)
+    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(The read operation timed out\) nor "
+                                         r"Ubuntu's snapshot \(.*: The read operation timed out\)"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
+
+
+def test_a_local_failure_is_no_reason_to_ask_the_snapshot(tmp_path, web, monkeypatch):
+    """A file that cannot be written fails as itself, never as the services."""
+    answers, files, librarian = _superseded("dbus")
+    fake = web(answers)
+    monkeypatch.setattr(sources, "open", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")),
+                        raising=False)
+    with pytest.raises(OSError, match="No space left on device"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert not [url for url in fake.asked if "snapshot" in url]
+
+
+def test_a_debian_versions_file_names_are_kept_and_quoted_for_the_snapshot(tmp_path, web):
+    version = "6.2.1+dfsg-3ubuntu1~22.04.1"
+    answers, files, librarian = _superseded("gmp", version=version)
+    assert "%2Bdfsg" in librarian and "~22.04.1" in librarian       # Launchpad's own quoting
+    for name in files:
+        answers[f"{librarian}/{urllib.parse.quote(name)}"] = 503
+    snapshot = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/g/gmp"
+    answers.update({f"{snapshot}/{urllib.parse.quote(name)}": body for name, body in files.items()})
+    web(answers)
+    came_from = sources.from_launchpad("gmp", version, tmp_path)
+    assert came_from[f"gmp_{version}.dsc"] == f"{snapshot}/gmp_6.2.1%2Bdfsg-3ubuntu1~22.04.1.dsc"
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(files)
+    assert "gmp_6.2.1+dfsg.orig.tar.gz" in files
 
 
 def test_a_file_the_librarian_says_is_not_there_stops_the_step_without_the_snapshot(tmp_path, web):
