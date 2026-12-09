@@ -193,6 +193,25 @@ def test_a_filter_left_out_by_its_speed_has_try_it_and_a_refusal_has_none():
     assert '<button class="hqp-chip-btn" type="button" data-ab="try" data-name="sinc-MG">Try it</button>' in html
 
 
+def test_stopped_at_auto_gives_both_ways_on_one_page():
+    """AB-4 item 5: one page, two ways in — play the track, or choose a rate
+    from HQPlayer's list; nothing else to tap but Cancel."""
+    html, waiting = _ab4(
+        {"screen": "autoRate", "refusal": {"message": "HQPlayer is stopped and its output rate is Auto.",
+                                           "code": "auto_rate",
+                                           "rates": [{"index": 3, "rate": 705600, "words": "705.6 kHz"},
+                                                     {"index": 4, "rate": 768000, "words": "768 kHz"}]}},
+        {"screen": "autoRate", "waitPlay": True,
+         "refusal": {"message": "m", "code": "auto_rate", "rates": []}})
+    assert _text(html).startswith("Compare by ear HQPlayer is stopped and its output rate is Auto. Either Play the "
+                                  "track HQPlayer chooses the rate as it plays, and the comparison starts at it. "
+                                  "▶ Play and compare Or Choose an output rate The comparison uses it, and sets "
+                                  "Auto back when it ends. 705.6 kHz 768 kHz")
+    assert re.findall(r'data-ab="rate" data-index="(\d+)"', html) == ["3", "4"]
+    assert 'data-ab="play-first"' in html and "Waiting for HQPlayer" not in html
+    assert "Waiting for HQPlayer to play…" in waiting and "HQPlayer lists no rate for this track." in waiting
+
+
 def test_the_chains_end_asks_keep_yours_by_default_and_offers_to_keep_listening():
     """AB-4 item 4 and the end's words (the design session, 2026-12-09)."""
     view = lambda end: {"phase": "end", "seq": 9, "end": end, "say": None}

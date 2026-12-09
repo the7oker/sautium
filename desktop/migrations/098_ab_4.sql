@@ -4,4 +4,6 @@
 -- crash); "Start again" marks the sitting from which the context's earlier
 -- answers are no longer read, as hints neither. Idempotent.
 
+ALTER TABLE hqp_ab_sittings ADD COLUMN IF NOT EXISTS set_rate SMALLINT;
+ALTER TABLE hqp_ab_sittings ADD COLUMN IF NOT EXISTS before_rate SMALLINT;
 ALTER TABLE hqp_ab_sittings ADD COLUMN IF NOT EXISTS fresh BOOLEAN NOT NULL DEFAULT FALSE;

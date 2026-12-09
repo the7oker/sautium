@@ -108,6 +108,11 @@ and keeps the person's answers.
   refusal, the rate arithmetic, a missing atlas reading or a start too
   heavy leaves one out unheard; each one left out by its speed has "Try
   it", the same speed play (_try).
+- **Stopped at Auto** (AB-4 item 5) the output rate is unknown: the sheet
+  offers the queue's track played (the sitting then opens on the rate it
+  plays at) or an output rate of HQPlayer's list, set for the sitting and
+  put back at its end (`set_rate`/`before_rate` on its row, so recover puts
+  it back too).
 - **Earlier sittings inform, never block** (AB-4 item 1): their counted
   duels order the search (search.hint) and show as the history's lines;
   "Start again" (`fresh` on the row) forgets them from this sitting on. A
@@ -194,6 +199,9 @@ NEVER_HOLDS = ("This HQPlayer starts the music before its pause takes hold, so t
 # The same after one held: the answers given stand (A3-9)
 HELD_THEN_NOT = ("HQPlayer started the music before its pause took hold, so the comparison stops "
                  "here. Your answers are kept.")
+# Stopped at Auto (AB-4, item 5): the sheet offers the two ways under it
+AUTO_STOPPED = ("HQPlayer is stopped and its output rate is Auto, so the rate to compare at is not "
+                "known yet. Either play the track, or choose an output rate for the comparison.")
 # "Try it" (AB-4): where no speed play can read the filter, and a tried one kept
 TRY_NO_PLAY = "{name} cannot be tried here: its speed cannot be measured during a comparison, as {why}."
 TRIED = "{name} keeps up here, so it is in the comparison now."
@@ -266,10 +274,13 @@ class Refused(RuntimeError):
     """Why a sitting cannot start, in words for the person; `code` for the
     sheet where it offers something (fixed_volume: Go on)."""
 
-    def __init__(self, words: str, code: Optional[str] = None, way: Optional[str] = None):
+    def __init__(self, words: str, code: Optional[str] = None, way: Optional[str] = None,
+                 rates: Optional[List[Dict[str, Any]]] = None):
         super().__init__(words)
         self.code = code
         self.way = way
+        # code 'auto_rate': HQPlayer's output rates the sheet offers (AB-4, item 5)
+        self.rates = rates
 
 
 class _Stopped(Exception):
@@ -369,16 +380,19 @@ def picks(endpoint_id: int, engine: str, ctx: Dict[str, Any]) -> Dict[str, int]:
 # -- the door ------------------------------------------------------------------------
 
 def open_sitting(form: str, second: Optional[str] = None, *,
-                 fixed_volume_ok: bool = False) -> Dict[str, Any]:
+                 fixed_volume_ok: bool = False, rate: Optional[int] = None) -> Dict[str, Any]:
     """The door's tap: read the track and HQPlayer, screen the filters and
-    start the sitting's thread — the warm-up first (§14.2). Raises Refused."""
+    start the sitting's thread — the warm-up first (§14.2). `rate`: the
+    output rate (HQPlayer's index) the person chose for a stopped HQPlayer at
+    Auto — the sitting sets it and puts Auto back at its end (AB-4, item 5).
+    Raises Refused."""
     global _sitting
     if form not in ("chain", "pair"):
         raise Refused("Choose Find my filter or Two filters, blind")
     with _lock:
         if running():
             raise Refused("A comparison is already going on")
-        s = Sitting.read(form, second, fixed_volume_ok)
+        s = Sitting.read(form, second, fixed_volume_ok, rate)
         _sitting = s
         s.start()
     return s.view()
@@ -518,7 +532,8 @@ class Sitting:
     # -- reading the door -------------------------------------------------------------
 
     @classmethod
-    def read(cls, form: str, second: Optional[str], fixed_volume_ok: bool) -> "Sitting":
+    def read(cls, form: str, second: Optional[str], fixed_volume_ok: bool,
+             rate: Optional[int] = None) -> "Sitting":
         from playback import hqp_link
         from playback.manager import manager
         from hqplayer_client import PlaybackState
@@ -577,9 +592,24 @@ class Sitting:
         s.was_playing = playing
         rate_out = (status.active_rate if playing and status.active_rate
                     else next((r["rate"] for r in rates if r["index"] == st["rate"]), 0))
+        # Stopped at Auto, the output rate is unknown until a track plays: one
+        # way or the other (AB-4, item 5) — the queue's track played, or a
+        # rate chosen here, which the sitting sets and puts back at its end
+        # (never under the source's own rate: HQPlayer stops a track it would
+        # have to convert down)
+        s.set_rate, s.before_rate = None, st["rate"]
+        if not rate_out and rate is not None:
+            rate_out = next((r["rate"] for r in rates if r["index"] == rate
+                             and r["rate"] >= s.track["rate"]), 0)
+            if not rate_out:
+                raise Refused("HQPlayer does not list that output rate now — choose another")
+            s.set_rate = rate
         if not rate_out:
-            raise Refused("HQPlayer is stopped and its output rate is Auto: press Play, then "
-                          "compare — or choose a fixed output rate in HQPlayer.")
+            from hqp_atlas import rate_name
+            raise Refused(AUTO_STOPPED, code="auto_rate",
+                          rates=[{"index": r["index"], "rate": r["rate"], "words": rate_name(r["rate"])}
+                                 for r in sorted(rates, key=lambda r: r["rate"])
+                                 if r["rate"] >= s.track["rate"]])
         s.vr, s.volume = vr, st["volume"]
         s.mute = _mute_level(vr, st["volume"])
         if (vr is None or not vr["enabled"]) and not fixed_volume_ok:
@@ -849,6 +879,8 @@ class Sitting:
     def _sitting(self) -> Tuple[str, Optional[str]]:
         link = self.link
         link("stop")
+        if self.set_rate is not None:
+            self._set_rate(self.set_rate)
         self.lead_s = _lead(self.form)
         self._cut()
         self._note_row(lead_s=self.lead_s)
@@ -1472,6 +1504,17 @@ class Sitting:
         self.set_now, self.sending = name, None
         self._note_row(last_set=name)
 
+    def _set_rate(self, index: int) -> None:
+        """The output rate chosen for a stopped HQPlayer at Auto (AB-4): set,
+        read back, its row saying what to put back."""
+        link = self.link
+        if not link("set_rate", index):
+            raise Refused(f"HQPlayer refused the output rate ({link.refusal()})")
+        st = link("get_state")
+        if st is None or st["rate"] != index:
+            raise Refused("HQPlayer did not take the output rate")
+        self._note_row(set_rate=index, before_rate=self.before_rate)
+
     def _slots(self, name: str) -> Tuple[int, int]:
         i = self.index[name]
         return (self.before_nx, i) if self.ctx["slot"] == "1x" else (i, self.before_x1)
@@ -1871,6 +1914,9 @@ class Sitting:
             lowered = self.mute is not None and abs(st["volume"] - self.mute) <= _DB_EPS
             if lowered:
                 link("set_volume", self.volume)
+            # the rate it chose at Auto, still the one it set (AB-4)
+            if self.set_rate is not None and st["rate"] == self.set_rate:
+                link("set_rate", self.before_rate)
             if (st["filterNx"], st["filter1x"]) != (nx, x1):
                 link("set_filter", nx, x1 if x1 is not None and x1 >= 0 else None)
             st = link("get_state")
@@ -2387,6 +2433,9 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
                 not any(uris) or any(t in u for u in uris for t in tokens)):
             c.stop()
         c.set_volume(float(row["before_volume"]))
+    # The rate it chose for a stopped HQPlayer at Auto, still the one it set (AB-4)
+    if row["set_rate"] is not None and st["rate"] == row["set_rate"]:
+        c.set_rate(row["before_rate"])
     index = {f["name"]: f["index"] for f in filters}
     names = {i: n for n, i in index.items()}
     holds = names.get(st["filter1x"] if row["slot"] == "1x" else st["filterNx"])

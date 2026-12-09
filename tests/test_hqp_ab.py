@@ -123,6 +123,10 @@ class TimedHqp(FakeHqp):
         self.params = {n: Params() for n in self.FILTERS}
         self.volume = -10.0
         self.out_rate = 705600         # its one listed output rate
+        # Auto listed first, before it (AB-4): State's rate is then the index
+        # its SetRate last took — 0, Auto, until one is set
+        self.auto = False
+        self.rate_index = 0
         self.src_rate = 44100          # what its Status says it decodes
         self.volume_range = '<VolumeRange min="-60" max="0" enabled="1" adaptive="0"/>'
         self.seg = [(0.0, "off", 0.0, None, None)]
@@ -259,7 +263,7 @@ class TimedHqp(FakeHqp):
 
     # -- the control port ------------------------------------------------------
 
-    MINE = {"State", "SetFilter", "GetModes", "GetRates", "VolumeRange", "Volume", "PlaylistAdd",
+    MINE = {"State", "SetFilter", "GetModes", "GetRates", "SetRate", "VolumeRange", "Volume", "PlaylistAdd",
             "Play", "Pause", "Stop", "Status", "GetInfo"}
 
     def _dispatch(self, cmd, attrs):
@@ -305,7 +309,7 @@ class TimedHqp(FakeHqp):
             self.commands.append((cmd, attrs))
             if cmd == "State":
                 sl = self.slots
-                return (f'<State mode="1" active_mode="0" rate="0" active_rate="{self.out_rate}" '
+                return (f'<State mode="1" active_mode="0" rate="{self.rate_index}" active_rate="{self.out_rate}" '
                         f'filter="{sl["x1"]}" filter1x="{sl["x1"]}" filterNx="{sl["nx"]}" shaper="0" '
                         f'volume="{self.volume}" convolution="0" adaptive="0" invert="0" matrix_profile=""/>')
             if cmd == "SetFilter":
@@ -321,7 +325,13 @@ class TimedHqp(FakeHqp):
                 return ('<GetModes><ModesItem index="0" name="[source]" value="-1"/>'
                         '<ModesItem index="1" name="PCM" value="0"/></GetModes>')
             if cmd == "GetRates":
+                if self.auto:
+                    return (f'<GetRates><RatesItem index="0" rate="0"/>'
+                            f'<RatesItem index="1" rate="{self.out_rate}"/></GetRates>')
                 return f'<GetRates><RatesItem index="0" rate="{self.out_rate}"/></GetRates>'
+            if cmd == "SetRate":
+                self.rate_index = int(attrs["value"])
+                return '<SetRate result="OK"/>'
             if cmd == "VolumeRange":
                 return self.volume_range
             if cmd == "Volume":
@@ -2059,6 +2069,27 @@ def test_a_filter_the_picker_shows_dropping_out_is_said_as_that(ab, monkeypatch)
                            rate_out=705600, filter="xla", shaper="s0", src_rate=44100, src_channels=2)
     assert hr["filters"]["mp"]["class"] == "no" and hr["filters"]["mp"]["dropout"]
     assert hr["filters"]["sinc-M"]["class"] == "ok"
+
+
+def test_stopped_at_auto_offers_both_ways_and_a_chosen_rate_is_put_back(ab):
+    """AB-4 item 5: HQPlayer stopped at Auto refused with text and a Done
+    button. Now the refusal carries HQPlayer's rates; one chosen is set for
+    the sitting and Auto put back at its end."""
+    fake = ab.fake
+    fake.auto = True
+    with pytest.raises(hqp_ab.Refused) as e:
+        hqp_ab.open_sitting("pair", "ext2")
+    assert e.value.code == "auto_rate" and str(e.value) == hqp_ab.AUTO_STOPPED
+    assert e.value.rates == [{"index": 1, "rate": 705600, "words": "705.6 kHz"}]
+    v = hqp_ab.open_sitting("pair", "ext2", rate=1)
+    assert v["context"]["rate_out"] == 705600
+    ab.wait_phase("ready")
+    assert fake.rate_index == 1
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert fake.rate_index == 0
+    assert ab.q("SELECT set_rate, before_rate FROM hqp_ab_sittings") == [(1, 0)]
 
 
 

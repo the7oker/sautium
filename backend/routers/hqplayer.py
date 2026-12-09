@@ -947,6 +947,8 @@ class AbOpen(BaseModel):
     form: Literal["chain", "pair"] = "chain"
     second: Optional[str] = None          # the pair's other filter: the card's or the block's
     fixed_volume_ok: bool = False         # W5 read: the warm-up's bursts at their volume
+    # A stopped HQPlayer at Auto: the output rate chosen for the sitting (HQPlayer's index, AB-4)
+    rate: Optional[int] = Field(default=None, ge=0)
 
 
 class AbAsk(BaseModel):
@@ -971,7 +973,8 @@ class AbClose(BaseModel):
 
 def _ab_refused(e: Exception) -> HTTPException:
     return HTTPException(status_code=409, detail={"message": str(e), "code": getattr(e, "code", None),
-                                                  "way": getattr(e, "way", None)})
+                                                  "way": getattr(e, "way", None),
+                                                  "rates": getattr(e, "rates", None)})
 
 
 @router.get("/ab")
@@ -988,7 +991,7 @@ def open_ab(req: AbOpen) -> Dict[str, Any]:
     reason (and a `code` where the sheet offers a way on) when it cannot."""
     from playback import hqp_ab
     try:
-        return hqp_ab.open_sitting(req.form, req.second, fixed_volume_ok=req.fixed_volume_ok)
+        return hqp_ab.open_sitting(req.form, req.second, fixed_volume_ok=req.fixed_volume_ok, rate=req.rate)
     except hqp_ab.Refused as e:
         raise _ab_refused(e)
 

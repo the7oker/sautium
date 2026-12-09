@@ -12597,7 +12597,7 @@
     }
     if (r.ok) return { ok: true, view: out };
     const d = out.detail;
-    return { ok: false, code: (d && d.code) || null, way: (d && d.way) || null,
+    return { ok: false, code: (d && d.code) || null, way: (d && d.way) || null, rates: (d && d.rates) || null,
              message: (d && d.message) || (typeof d === 'string' ? d : `HTTP ${r.status}`) };
   }
 
@@ -12613,7 +12613,7 @@
 
   async function abStart(wish, fixedOk) {
     const body = (form) => ({ form, second: form === 'pair' ? wish.second || null : null,
-                              fixed_volume_ok: fixedOk });
+                              fixed_volume_ok: fixedOk, rate: wish.rate == null ? null : wish.rate });
     let res = await abFetch('', body(wish.form));
     let chainRefused = null;
     // Find my filter waits for Sautium's measurements (W15), or finds none
@@ -12666,11 +12666,18 @@
   function abTake(ab, res) {
     ab.chainRefused = res.chainRefused || ab.chainRefused;
     if (res.ok) { ab.refusal = null; abApply(ab, res.view); return; }
-    ab.refusal = { message: res.message, code: res.code };
+    ab.refusal = { message: res.message, code: res.code, rates: res.rates };
     abPaint(ab);
   }
 
   function abOnStatus(ab, st) {
+    // "Play and compare" (AB-4): once HQPlayer sounds, its rate is known —
+    // the sitting opens on it
+    if (ab.waitPlay && st && st.state === 'playing' && !st.starting && !st.building) {
+      ab.waitPlay = false;
+      abStart(ab.wish, false).then(res => { if (abSheet === ab) abTake(ab, res); });
+      return;
+    }
     const hold = st && st.hold;
     if (hold && hold.by === 'ab') {
       ab.held = true;
@@ -12813,7 +12820,7 @@
 
   function abScreenOf(ab) {
     const v = ab.view;
-    if (!v) return ab.refusal.code === 'fixed_volume' ? 'fixed' : 'refused';
+    if (!v) return ab.refusal.code === 'fixed_volume' ? 'fixed' : ab.refusal.code === 'auto_rate' ? 'autoRate' : 'refused';
     if (v.phase === 'warming') return 'warming';
     if (v.phase === 'ready' || v.phase === 'learning') return 'open';
     if (v.phase === 'testing') return v.form === 'pair' ? 'pair' : 'chain';
@@ -12942,6 +12949,30 @@
       <div class="ab-body"><div class="ab-pad is-top"><p class="ab-line">${escapeHtml(ab.refusal.message)}</p></div></div>
       <div class="ab-foot"><button class="btn-primary" type="button" data-ab="go-on">Go on</button>
         <button class="hqp-chip-btn ab-foot-chip" type="button" data-ab="close">Cancel</button></div>`,
+
+    // HQPlayer stopped at Auto (AB-4, item 5): the rate to compare at comes
+    // either from playing the track or from one chosen here
+    autoRate: (ab) => {
+      const rates = ab.refusal.rates || [];
+      const chips = rates.map(r => `<button class="hqp-chip-btn" type="button" data-ab="rate" data-index="${r.index}">${
+        abNum(r.words)}</button>`).join('');
+      return `${abBar('Compare by ear')}
+        <div class="ab-body"><div class="ab-pad is-top"><p class="ab-line">${escapeHtml(ab.refusal.message)}</p></div>
+          <section class="hqp-section ab-how">
+            <div class="hqp-section-label">Either</div>
+            <div class="ab-way"><b>Play the track</b>
+              <span class="ab-cap">HQPlayer chooses the rate as it plays, and the comparison starts at it.</span>
+              <div><button class="hqp-chip-btn ab-learn-play" type="button" data-ab="play-first">▶ Play and compare</button></div>
+              ${ab.waitPlay ? '<span class="ab-cap">Waiting for HQPlayer to play…</span>' : ''}</div>
+            <div class="hqp-section-label">Or</div>
+            <div class="ab-way"><b>Choose an output rate</b>
+              <span class="ab-cap">The comparison uses it, and sets Auto back when it ends.</span>
+              <div class="ab-chips">${chips || '<span class="ab-cap">HQPlayer lists no rate for this track.</span>'}</div></div>
+          </section>
+          <div class="ab-pad">${abSay(ab)}</div>
+        </div>
+        <div class="ab-foot"><button class="hqp-chip-btn ab-foot-chip" type="button" data-ab="close">Cancel</button></div>`;
+    },
 
     refused: (ab) => `${abBar('Compare by ear')}
       <div class="ab-body"><div class="ab-pad is-top"><p class="ab-line">${escapeHtml(ab.refusal.message)}</p></div></div>
@@ -13261,6 +13292,16 @@
       case 'fresh': abAsk(ab, { name: 'fresh' }, { fresh: seq }); break;
       case 'end': abAsk(ab, { name: 'end', more: t.dataset.more === '1', lighter: t.dataset.lighter === '1' },
                         { ended: seq }); break;
+      case 'play-first': onceInFlight(t, async () => {
+        ab.waitPlay = true;
+        abPaint(ab);
+        await window.playerCmd('play');
+      }); break;
+      case 'rate': onceInFlight(t, async () => {
+        ab.waitPlay = false;
+        ab.wish = { ...ab.wish, rate: Number(t.dataset.index) };
+        abTake(ab, await abStart(ab.wish, false));
+      }); break;
       case 'begin': abAsk(ab, { name: 'begin' }, { begin: seq }); break;
       case 'answer': abAsk(ab, { name: 'answer', answer: t.dataset.answer }, { answered: seq }); break;
       case 'replay': abAsk(ab, { name: 'replay', side: t.dataset.side }, { replay: seq }); break;

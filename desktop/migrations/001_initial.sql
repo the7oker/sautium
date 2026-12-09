@@ -874,6 +874,10 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     before_volume NUMERIC(6,2),
     muted_to NUMERIC(6,2),
     last_set TEXT,                          -- the filter it set last: its mark, which a put-back after a crash stands on
+    -- A stopped HQPlayer at Auto: the output rate (HQPlayer's index) the
+    -- person chose for the sitting, and the one it puts back (AB-4)
+    set_rate SMALLINT,
+    before_rate SMALLINT,
     -- "Start again": the context's earlier answers are not read from this
     -- sitting on, as hints neither (AB-4)
     fresh BOOLEAN NOT NULL DEFAULT FALSE,

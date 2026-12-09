@@ -5665,6 +5665,13 @@ a.am-kind { text-decoration: none; }
   gap: var(--space-3);
 }
 .ab-reason .hqp-chip-btn { padding: calc(6 * var(--px)) var(--space-3); font-size: calc(12 * var(--px)); }
+/* Stopped at Auto: the two ways in, one or the other (AB-4) */
+.ab-way {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) calc(14 * var(--px));
+}
+.ab-way b { font-size: calc(14 * var(--px)); font-weight: 500; color: var(--color-text); }
 .ab-cap.ab-hist { color: var(--color-text-muted); }
 .ab-pick-row {
   display: grid;
