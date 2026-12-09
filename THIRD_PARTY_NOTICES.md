@@ -38,9 +38,10 @@ carried in the published CPU images' variants with the assistant, at the
 version `backend/agents/codex/` pins, with its licence and notice at
 `/opt/agents/codex/`. Its npm platform package carries bubblewrap
 (LGPL-2.0-or-later, built from the copy Codex's source tree vendors, with
-libcap 2.75 linked in) and ripgrep 15.2.0 (MIT OR Unlicense, with PCRE2
-10.45 linked in); the images leave out its voice runtime (GStreamer, GLib
-and their kin), which only Codex's interactive TUI starts.
+libcap 2.75 and musl 1.2.5 linked in) and ripgrep 15.2.0 (MIT OR Unlicense,
+with PCRE2 10.45 linked in, and musl 1.2.5 in its x86_64 build); the
+images leave out its voice runtime (GStreamer, GLib and their kin), which
+only Codex's interactive TUI starts.
 
 Build tooling (not shipped): Inno Setup (Inno Setup License), rcedit (MIT,
 edits the resources of the copied `pythonw.exe`).

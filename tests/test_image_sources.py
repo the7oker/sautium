@@ -434,7 +434,7 @@ CODEX_TAG = re.search(r"^ARG CODEX_RELEASE_TAG=(\S+)$", DOCKERFILE.read_text(enc
 def test_the_codex_rows_are_the_pinned_releases():
     """The Codex CLI's platform package carries its own programs, bubblewrap
     (LGPL-2.0-or-later, built from the Codex tree's vendored copy with libcap
-    linked in) and ripgrep (PCRE2 linked in), measured on rust-v0.173.0's
+    and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.173.0's
     linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09). bubblewrap's
     rows name builds by their bytes, so a Codex bump that moves the pin
     without them stops here, before images build would."""
@@ -447,10 +447,13 @@ def test_the_codex_rows_are_the_pinned_releases():
                                                   f"{CODEX_TAG}.tar.gz")
     (build,) = bwrap["static"]
     assert build["digests"] == list(bwrap["digests"]) and CODEX_TAG in build["build"]
-    assert [(p["project"], p["version"], p["copyleft"]) for p in build["linked"]] == [("libcap", "2.75", False)]
-    (build,) = rows["rg"]["static"]
-    assert CODEX_TAG in build["build"] and len(build["digests"]) == 2
-    assert [(p["project"], p["version"], p["copyleft"]) for p in build["linked"]] == [("PCRE2", "10.45", False)]
+    assert [(p["project"], p["version"], p["copyleft"]) for p in build["linked"]] == [
+        ("libcap", "2.75", False), ("musl", "1.2.5", False)]
+    # ripgrep: the x86_64 build static on musl, the aarch64 one ripgrep's own glibc build
+    x86_64, aarch64 = rows["rg"]["static"]
+    assert all(CODEX_TAG in build["build"] and len(build["digests"]) == 1 for build in (x86_64, aarch64))
+    assert [(p["project"], p["version"]) for p in x86_64["linked"]] == [("PCRE2", "10.45"), ("musl", "1.2.5")]
+    assert [(p["project"], p["version"]) for p in aarch64["linked"]] == [("PCRE2", "10.45")]
     assert rows["codex|codex-code-mode-host"]["text"]["sha256"] == re.search(
         r"^ARG CODEX_LICENSE_SHA256=(\S+)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)[1]
     assert not any(re.fullmatch(row["name"], "codex-voice-host") for row in rows.values())
@@ -469,11 +472,13 @@ def test_the_images_leave_codexs_voice_runtime_out(dockerfile):
 
 
 def _text_pins(rows) -> list:
-    """Every licence text the table pins: a permissive library's own, and
-    those of the permissive libraries linked into another."""
-    return [*[row["text"] for row in rows if "text" in row],
+    """Every licence text the table pins, once: a permissive library's own,
+    and those of the permissive libraries linked into another (musl into
+    two builds, the same pin)."""
+    pins = [*[row["text"] for row in rows if "text" in row],
             *[part["text"] for row in rows for build in row.get("static", []) for part in build["linked"]
               if "text" in part]]
+    return [dict(pin) for pin in {tuple(sorted(pin.items())): pin for pin in pins}]
 
 
 def test_soundfiles_libsndfile_names_what_its_build_links_in():
@@ -511,7 +516,7 @@ def test_the_image_lays_in_every_licence_text_the_table_pins():
     assert 'fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; }' in stage
     pins = _text_pins(sources.load_table(TABLE))
     assert sorted(laid) == sorted((pin["sha256"], pin["file"], pin["url"]) for pin in pins)
-    assert len({pin["file"] for pin in pins}) == len(pins) == 25
+    assert len({pin["file"] for pin in pins}) == len(pins) == 26
 
 
 class _Files(http.server.BaseHTTPRequestHandler):

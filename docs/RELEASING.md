@@ -411,26 +411,32 @@ from the tree, and the setup and the host agent say so.
   with the blob at the commit soundfile's tag names, read that commit's
   `linux_build.sh`, and the versions the file's own strings say) and added.
   `tag` refuses sources whose package list names a copyleft library — one a
-  wheel carries or one linked into it — its `/bundled/` layer does not hold.
+  wheel or an npm package carries, or one linked into it — its `/bundled/`
+  layer does not hold.
 - **The native files the npm packages carry** (since 2026-12-09,
   LGPL-NPM-1, B-322). An npm package's declared licence says as little: the
   Codex CLI's platform package (Apache-2.0) carries its own programs,
   bubblewrap (LGPL-2.0-or-later, built from the copy its source tree
-  vendors, libcap 2.75 linked in) and ripgrep (PCRE2 10.45 linked in). The
-  list reads every ELF file under each package's folder — a nested
+  vendors, libcap 2.75 and musl 1.2.5 linked in) and ripgrep (PCRE2 10.45
+  linked in, and musl in its x86_64 build). The list reads every ELF file
+  under each package's folder — a nested
   package's are its own — through the same table, its rows named `of` the
   package; a package has no extension modules, so each file needs a row. A
   package that states its parts' sources itself (a `sources.json` of schema
   1 beside or above the file) is read: a row's `sources_json` names the
   part, whose version and source come from there, and its NOTICE and
   `licenses/` are licence files the rows' texts are searched in.
-  bubblewrap's source is the Codex release's tag tarball. Since 0.173.0
-  Codex also carries `codex-resources/voice/` (GStreamer, GLib and their
-  kin, LGPL-2.1 among them, for the TUI's realtime voice): the images
+  bubblewrap's source is the Codex release's tag tarball. A package's
+  own `sources.json` is read for the shape Codex's voice runtime has; no
+  shipped row uses it while the images leave that runtime out. Codex
+  (0.172.0 and 0.173.0 at least) also carries `codex-resources/voice/`
+  (GStreamer, GLib and their kin, LGPL-2.1 among them, for the TUI's
+  realtime voice): the images
   remove it in the step that installs Codex, `codex exec` — the node's
   one use — measured to run without it on both architectures, so no
   image holds it. The images published before (0.3.5–0.3.7) carried both
-  without naming them (LGPL-NPM-1's record).
+  without naming them in their sources (B-322; the owner's word on what
+  is owed for them is pending, 2026-12-09).
 - **The image says where its sources are** (since 2026-12-04,
   IMAGES-PREP-1). `/usr/local/share/doc/sautium/NOTICE` in every CPU image
   (`backend/image_notice.txt`) says what the image is, where each

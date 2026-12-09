@@ -545,7 +545,7 @@ def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) ->
         raise Refused(f"the sources {digest[:19]}… hold no package list in their last layer")
     copyleft = set()
     for arch, held in sorted(json.loads(listed)["platforms"].items()):
-        for dist in (*held["python"], *held.get("npm", [])):
+        for dist in (*held["python"], *held["npm"]):
             for library in dist.get("bundled", []):
                 if not isinstance(library, dict):
                     raise Refused(f"the sources {digest[:19]}… list {dist['name']}'s libraries by name alone: "

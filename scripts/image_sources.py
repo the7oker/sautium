@@ -395,7 +395,10 @@ def npm_packages(roots: Iterable[Path], table: List[dict]) -> List[dict]:
     """Every package under each `node_modules` root, nested ones included,
     with the native files each carries (bundled_libraries): its own
     licence files are those at its top, and its NOTICE and licenses/
-    folders are searched for its parts' texts."""
+    folders are searched for its parts' texts. The roots are `npm ci`'s of
+    a lockfile from the registry: every folder under them is a package's,
+    and none is a link to elsewhere (npm links only for `file:` and
+    workspace dependencies, which no pinned lockfile has)."""
     found = {}
     for root in roots:
         for folder, dirs, files in os.walk(root):
@@ -418,7 +421,8 @@ def npm_packages(roots: Iterable[Path], table: List[dict]) -> List[dict]:
                 entry["bundled"] = bundled
             if texts:
                 entry["licence_texts"] = texts
-            found[(meta.get("name"), meta.get("version"))] = entry
+            # by folder: two copies of one name and version each say what they carry
+            found[folder] = entry
     return sorted(found.values(), key=lambda p: (p["name"] or "", p["version"] or ""))
 
 

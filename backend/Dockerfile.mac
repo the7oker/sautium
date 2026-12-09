@@ -425,6 +425,8 @@ RUN mkdir /licences && cd /licences \
         https://raw.githubusercontent.com/webmproject/libwebp/v1.4.0/COPYING \
     && fetch 190b5a9c8d9723fe958ad33916bd7346d96fab3c5ea90832bb02d854f620fcff openblas-0.3.28-LICENSE \
         https://raw.githubusercontent.com/OpenMathLib/OpenBLAS/v0.3.28/LICENSE \
+    && fetch f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af musl-1.2.5-COPYRIGHT \
+        https://sources.debian.org/data/main/m/musl/1.2.5-3/COPYRIGHT \
     && fetch 310fe25c858a9515fc8c8d7d1f24a67c9496f84a91e0a0e41ea9975b1371e569 openldap-2.6.6-LICENSE \
         https://raw.githubusercontent.com/openldap/openldap/OPENLDAP_REL_ENG_2_6_6/LICENSE \
     && fetch c32913b33252e71190af2066f08115c69bc9fddadf3bf29296e20c835389841c openssl-1.1.1k-LICENSE \
