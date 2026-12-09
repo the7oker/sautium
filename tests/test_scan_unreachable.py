@@ -1706,7 +1706,9 @@ def test_a_cover_asked_for_a_copy_away_is_deferred_and_nothing_pinned(
     mf = cur.fetchone()[0]
 
     with get_db_context() as db:
-        assert covers.resolve_cover_for_folder(db, mf) is None
+        def no_outside_art(source, url):
+            raise AssertionError(f"a copy away asked {source} for {url}")
+        assert covers.resolve_cover_for_folder(db, mf, no_outside_art) is None
 
     cur.execute("SELECT count(*) FROM media_files WHERE cover_id IS NOT NULL")
     assert cur.fetchone()[0] == 0

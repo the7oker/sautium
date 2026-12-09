@@ -23,7 +23,7 @@ attempts but allowing manual retry after a re-scan / metadata fix.
 
 Public entry points:
   resolve_cover_for_media_file(db, media_file_id) -> Optional[UUID]
-  resolve_cover_for_folder(db, media_file_id) -> Optional[UUID]
+  resolve_cover_for_folder(db, media_file_id, ask_art) -> Optional[UUID]
   process_pending(db, media_file_id) -> Optional[UUID]   # + marks row processed
   art_source(url) / fetch_art(source, url)   # outside art, by ART_SOURCES only
 """
