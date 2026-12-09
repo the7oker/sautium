@@ -1351,7 +1351,8 @@ the owner's design.
   for the atlas. Since 2026-12-09 (AB-4) an earlier sitting's answers only
   order the next one — an axis heard as no difference goes last, never
   closed; a filter picked as better in any build is heard first — and show
-  as the history's lines with "Start again", which forgets them. *Two filters,
+  as the history's lines with "Start again", one tap that sets them aside
+  from that sitting on (the rows stay; the sheet says it was done). *Two filters,
   blind*: their filter against one they choose from what this computer keeps
   up with, "1 / 2" in blocks of two rounds (each side first once a block),
   stopped by two "no difference", a clear pick (a flat Beta prior,
@@ -1368,7 +1369,10 @@ the owner's design.
   build or the twin key says, read by the warm-up's speed play before it
   plays; only a refusal, the rate arithmetic, a missing atlas reading or a
   start too heavy leaves one out unheard, and each left out by its speed
-  has "Try it" (the same speed play). Where no play can read it (a
+  has "Try it" (the same speed play). A start too heavy at a prior's key
+  (an earlier build's, the twin's) keeps it out of what the sitting plays
+  on its own, said at that key and build, with "Try it"; one at this build
+  and key has none. Where no play can read it (a
   multichannel track, a fixed volume, a conversion across families), a
   prior measured as a mark is — a benchmark point or three listens — that
   keeps up admits. *One verdict*: a key that dropped out is class "no" in
@@ -1378,8 +1382,9 @@ the owner's design.
   one), and with every axis closed and filters unheard "Keep listening"
   opens them again for the sitting. *Stopped at Auto*: the sheet offers the
   queue's track played or an output rate from HQPlayer's list, set for the
-  sitting and put back at its end (`set_rate`, `before_rate`). *The pair
-  with no second*: Play learns the passage with his filter alone.
+  sitting and put back at its end (`set_rate`, `before_rate`). Play on the
+  first screen plays his filter alone in either form (the owner,
+  2026-12-09); the pair's Start waits for a second.
 - **The fragment** is a FLAC cut of the track's own file — the passage the
   person chose on the sheet, 20 ms fades, after a lead that carries a mark
   (since 2026-11-23: the 24-bit pattern 0, +4, 0, −4, a tone at

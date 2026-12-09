@@ -121,8 +121,9 @@ class Filter:
     group: Optional[str] = None        # the atlas's identical group
     at: Optional[Mapping[str, float]] = None   # axis → value; None: not measured in the context
     # Asked by a benchmark and answered with no speed: 'refused' | 'unstarted'
-    # | 'slow_start' | 'too_heavy' (hqp_load.headroom's `refused`); None: not
-    # asked, or measured
+    # | 'slow_start' | 'too_heavy' (hqp_load.headroom's `refused`), or
+    # 'heavy_before' — one of the last two at a prior's key (hqp_load.priors'
+    # `heavy`); None: not asked, or measured
     asked: Optional[str] = None
     # Never asked, a neighbour on its ladder answering for it: that rate (Hz)
     implied_from: Optional[int] = None
@@ -147,13 +148,16 @@ class Filter:
 
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
-REASONS = ("not_measured_here", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas", "too_heavy",
-           "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
+REASONS = ("not_measured_here", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas", "heavy_before",
+           "too_heavy", "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 # The reasons a speed play may take back ("Try it", AB-4): a speed moves with
 # the host's state; a refusal, the rate arithmetic, the atlas and a start
-# HQPlayer itself answered do not
-TRYABLE = frozenset({"not_measured_here", "too_slow", "drops_out", "warm_slow", "unread", "unstarted"})
+# HQPlayer answered at this build and key do not. A heavy start at a prior's
+# key keeps a filter out of what the sitting plays on its own (AB-3, a Pi's
+# memory), never out of his deliberate try (the design session, 2026-12-09)
+TRYABLE = frozenset({"not_measured_here", "too_slow", "drops_out", "warm_slow", "unread", "unstarted",
+                     "heavy_before"})
 
 
 @dataclass
@@ -533,6 +537,12 @@ class Chain:
         self.duels: List[Duel] = []
         self.last: Optional[str] = None       # the fragment heard last
         self.steps_left = steps
+        # The steps this sitting may take: CHAIN_STEPS, a round more for each
+        # "Keep listening" — what the sheet counts its steps against
+        self.budget = steps
+        # Why it ended "done": 'probes' (none left to hear — every axis
+        # closed) or 'steps' (the budget spent); only the first offers more
+        self.out_of: Optional[str] = None
         self.pending: Optional[Step] = None
         self.deciding: Optional[Duel] = None
         self.ended: Optional[str] = None      # 'done' | 'break'
@@ -561,11 +571,11 @@ class Chain:
             self.pending = Step("check", [self.last, self.champion])
             return self.pending
         if self.steps_left <= 0:
-            self.ended = "done"
+            self.ended, self.out_of = "done", "steps"
             return None
         probe = self.search.next_probe()
         if probe is None:
-            self.ended = "done"
+            self.ended, self.out_of = "done", "probes"
             return None
         plays = [self.last or self.champion, probe.name]
         self.pending = Step("first" if self.last is None else "next", plays, probe)
@@ -652,14 +662,19 @@ class Chain:
         if not self.can_more():
             return False
         self.search.reopen()
-        self.ended = None
-        self.steps_left = max(self.steps_left, CHAIN_STEPS)
+        self.ended = self.out_of = None
+        self.budget += CHAIN_STEPS - self.steps_left
+        self.steps_left = CHAIN_STEPS
         return True
 
     def can_more(self) -> bool:
+        """Every axis closed with steps still to take (review round 1: never
+        after the steps ran out) and a filter left that reopening reaches."""
+        if self.ended != "done" or self.out_of != "probes":
+            return False
         trial = self.search.copy()
         trial.reopen()
-        return self.ended == "done" and trial.next_probe() is not None
+        return trial.next_probe() is not None
 
     def stop(self) -> None:
         """Stop tapped: a step still owed its answer is not counted, and a

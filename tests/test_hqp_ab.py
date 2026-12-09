@@ -127,6 +127,7 @@ class TimedHqp(FakeHqp):
         # its SetRate last took — 0, Auto, until one is set
         self.auto = False
         self.rate_index = 0
+        self.rate_answer_lost = False  # SetRate carried out, its answer an error
         self.src_rate = 44100          # what its Status says it decodes
         self.volume_range = '<VolumeRange min="-60" max="0" enabled="1" adaptive="0"/>'
         self.seg = [(0.0, "off", 0.0, None, None)]
@@ -331,7 +332,7 @@ class TimedHqp(FakeHqp):
                 return f'<GetRates><RatesItem index="0" rate="{self.out_rate}"/></GetRates>'
             if cmd == "SetRate":
                 self.rate_index = int(attrs["value"])
-                return '<SetRate result="OK"/>'
+                return '<SetRate result="Error"/>' if self.rate_answer_lost else '<SetRate result="OK"/>'
             if cmd == "VolumeRange":
                 return self.volume_range
             if cmd == "Volume":
@@ -1968,6 +1969,8 @@ def test_earlier_answers_never_block_and_start_again_forgets_them(ab):
     ab.wait_phase("ready")
     hqp_ab.command("fresh")
     ab.wait(lambda: hqp_ab.view()["phase"] == "ready" and hqp_ab.view()["chain"]["history"] == [], 60)
+    # one tap, said once done (the design session, 2026-12-09)
+    assert (hqp_ab.view()["say"] or {}).get("line") == hqp_ab.FRESH
     assert s.search.first == [] and set(s.search.rank.values()) == {S.UNASKED}
     assert ab.q("SELECT fresh FROM hqp_ab_sittings WHERE id = %s", s.row) == [(True,)]
     hqp_ab.close()
@@ -2030,6 +2033,39 @@ def test_a_stop_after_swaps_on_no_difference_alone_puts_his_own_back(ab):
     assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
 
 
+def test_a_break_never_leaves_him_on_a_filter_no_difference_alone_put_in_his_place(ab):
+    """Review round 1 (AB-4 item 4): his filter swapped on "no difference",
+    a check passed, then one failed — the break kept the faster one in
+    HQPlayer without asking. It puts his own back."""
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    for a in ("same", "worse", "better", "worse", "same"):
+        if ab.phase() != "testing":
+            break
+        ab.answer(a)
+    ab.wait_phase("break")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+    assert ab.q("SELECT champion FROM hqp_ab_sittings") == [("xla",)]
+
+
+def test_an_output_rate_whose_answer_was_lost_is_put_back_all_the_same(ab):
+    """Review round 1 (AB-4 item 5): HQPlayer carried the SetRate out and its
+    answer said otherwise — the sitting ended before its first cut and put
+    nothing back, and its row held nothing for recover. The row says what
+    to put back before the send; the put-back sets Auto again."""
+    fake = ab.fake
+    fake.auto, fake.rate_answer_lost = True, True
+    hqp_ab.open_sitting("pair", "ext2", rate=1)
+    ab.wait_phase("ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert fake.rate_index == 0
+    assert ab.q("SELECT set_rate, before_rate, owed FROM hqp_ab_sittings") == [(1, 0, False)]
+
+
 def test_a_filter_left_out_by_its_speed_can_be_tried_and_the_play_decides(ab, monkeypatch):
     """AB-4 item 2: "Try it" reads the speed of a filter left out by one —
     kept, it joins both forms and the chain hears it first; a refusal is
@@ -2051,6 +2087,61 @@ def test_a_filter_left_out_by_its_speed_can_be_tried_and_the_play_decides(ab, mo
     assert s.search.first[0] == "long-lp" and "long-lp" in s.timings
     assert "long-lp" in {f["name"] for f in hqp_ab.view()["seconds"]["list"]}
     assert {r["name"] for r in hqp_ab.view()["chain"]["left_out"]} == {"ringy"}
+
+
+def test_a_heavy_start_at_a_priors_key_is_said_there_and_can_be_tried(ab, monkeypatch):
+    """Q-M3 (the design session, 2026-12-09): a start over the build limit
+    at an earlier build's key keeps the filter out of what the sitting plays
+    on its own (AB-3, a Pi's memory) — said at that key and build, with
+    "Try it", his deliberate act; one at this build and key stays out."""
+    from playback import hqp_load
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+
+    def build(engine, speeds, asked):
+        ab.q("UPDATE hqp_endpoints SET hqp_engine = %s WHERE id = %s RETURNING id", engine, ab.endpoint_id)
+        for name, speed in speeds.items():
+            _mark(ab, name, speed, rate_out=705600, src_rate=44100)
+        run = ab.q("""INSERT INTO hqp_benchmark_runs (hqp_endpoint_id, hqp_engine, mode, points_planned,
+                             pre_mode, pre_rate, pre_filter, pre_filter1x, pre_shaper, pre_volume, cuda,
+                             convolution)
+                      SELECT id, %s, 'PCM', 1, 0, 0, 0, 0, 0, -3.0, cuda, FALSE
+                        FROM hqp_endpoints WHERE id = %s RETURNING id""", engine, ab.endpoint_id)[0][0]
+        for name, result in asked.items():
+            ab.q("""INSERT INTO hqp_benchmark_points (run_id, rate_hz, filter, shaper, src_rate, src_channels,
+                                                      result)
+                    VALUES (%s, 705600, %s, 's0', 44100, 2, %s) RETURNING id""", run, name, result)
+    build("6.3.2", {"xla": 2.0}, {"ringy": "slow_start"})
+    build("6.3.3", {n: 2.0 for n in TimedHqp.FILTERS if n not in ("ringy", "mp")}, {"mp": "slow_start"})
+    v = hqp_ab.open_sitting("chain")
+    left = {r["name"]: (r["why"], r["try"]) for r in v["chain"]["left_out"]}
+    assert left == {"ringy": ("Took too much to build at 44.1 kHz → 705.6 kHz on 6.3.2", True),
+                    "mp": ("Over a minute to start here", False)}, left
+    assert ab.q("SELECT count(*) FROM hqp_dsp_samples WHERE source = 'sitting' AND filter = 'ringy'") == [(0,)]
+    ab.wait_phase("ready")
+    hqp_ab.command("try", filter="ringy")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line")
+                   == "ringy keeps up here, so it is in the comparison now.", 120), hqp_ab.view()
+    assert {r["name"] for r in hqp_ab.view()["chain"]["left_out"]} == {"mp"}
+
+
+def test_a_tried_filter_whose_identical_output_is_a_candidate_is_not_heard_twice(ab, monkeypatch):
+    """Review round 1 (AB-4 item 2): "Try it" put a filter into the chain
+    beside a candidate of its identical group, heard once each. One of a
+    group stands for it: the tried one joins the pair's list, and the chain
+    says it is the same output."""
+    monkeypatch.setattr(StubAtlas, "twins", {"sinc-M": "g1", "long-lp": "g1"})
+    _marks(monkeypatch, {n: {"class": "ok", "speed": 2.0} for n in TimedHqp.FILTERS if n != "long-lp"}
+           | {"long-lp": {"class": "no", "speed": 0.9}})
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.fake.params["long-lp"].speed = 3.0
+    hqp_ab.command("try", filter="long-lp")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line")
+                   == "long-lp keeps up here, so it is in the comparison now.", 120), hqp_ab.view()
+    s = hqp_ab._sitting
+    assert "long-lp" not in {f.name for f in s.screened.candidates} and "long-lp" not in s.pool
+    assert "long-lp" in {f["name"] for f in hqp_ab.view()["seconds"]["list"]}
+    assert {r["name"]: r["try"] for r in hqp_ab.view()["chain"]["left_out"]} == {"long-lp": False}
 
 
 def test_a_filter_the_picker_shows_dropping_out_is_said_as_that(ab, monkeypatch):

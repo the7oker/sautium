@@ -195,11 +195,25 @@ def test_keep_listening_opens_the_axes_again_for_a_full_round():
     assert c.step() is None and c.ended == "done" and c.steps_left == S.CHAIN_STEPS - 3
     heard = {d.second for d in c.duels}
     assert c.more() and c.ended is None and c.steps_left == S.CHAIN_STEPS
+    # its steps counted on from the first round's (review round 1)
+    assert c.budget == 3 + S.CHAIN_STEPS
     step = c.step()
     assert step is not None and step.probe.name not in heard
     c = _chain([F("only", 1, phase=1.0)])
     _play(c, "same")
     assert c.step() is None and c.ended == "done" and not c.can_more() and not c.more()
+
+
+def test_a_chain_that_spent_its_steps_is_not_offered_more():
+    """Review round 1: "Keep listening" is for every axis closed before the
+    steps ran out — never after a sitting took all of them."""
+    field = [F(f"f{i}", i, phase=i / 20, cutoff=(i * 7 % 20) / 20, ringing=float(i * 13 % 20))
+             for i in range(1, 20)]
+    c = _chain(field)
+    while c.step() is not None:
+        c.answer("better")
+    assert c.ended == "done" and c.out_of == "steps" and c.steps_left == 0
+    assert not c.can_more() and not c.more()
 
 
 def test_his_filter_replaced_by_no_difference_alone_is_asked_back_at_the_end():

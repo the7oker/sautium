@@ -13307,7 +13307,11 @@
       case 'play-first': onceInFlight(t, async () => {
         ab.waitPlay = true;
         abPaint(ab);
-        await window.playerCmd('play');
+        // refused, it was said by the player's reporter: nothing to wait for
+        if (await window.playerCmd('play') === false && abSheet === ab) {
+          ab.waitPlay = false;
+          abPaint(ab);
+        }
       }); break;
       case 'rate': onceInFlight(t, async () => {
         ab.waitPlay = false;

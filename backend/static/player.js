@@ -407,6 +407,8 @@
   // next/previous used to become a second skip. A tap after the reply is
   // a new intent and goes through.
   const _cmdInFlight = new Set();
+  // True once the output took it, false when it was refused (and said);
+  // undefined for a tap while the same command is in flight
   async function playerCmd(cmd) {
     if (_cmdInFlight.has(cmd)) return;
     _cmdInFlight.add(cmd);
@@ -414,7 +416,7 @@
     try {
       const resp = await fetch('/api/player/' + cmd, { method: 'POST' }).catch(() => null);
       const body = await taken(resp);
-      if (resp && resp.ok && !(body && body.ok === false)) return;
+      if (resp && resp.ok && !(body && body.ok === false)) return true;
       // A word the route refused, or the output refused in its own words
       // (HTTP 200, ok false), gets its explanation from the shell's one
       // reporter (a dozing output, streaming, HQPlayer held, building or not
@@ -425,6 +427,7 @@
       } else {
         console.warn('Player command failed:', cmd, resp ? 'HTTP ' + resp.status : 'no response');
       }
+      return false;
     } finally { _cmdInFlight.delete(cmd); }
   }
 
