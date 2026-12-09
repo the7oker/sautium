@@ -3,15 +3,21 @@ distribution's RECORD names that is not one of its extension modules is
 identified through scripts/bundled_libraries.json — a copyleft one with the
 source of the version it carries, a permissive one with its licence text —
 and whatever the table does not know is listed as unknown, by name. ELF
-files made here, byte by byte; the table's own rows checked whole."""
+files made here, byte by byte; the table's own rows checked whole.
+
+And the sources fetched for them: a superseded Ubuntu source package by
+Launchpad's publishing record, from its librarian or Ubuntu's snapshot,
+against a fake web."""
 
 import hashlib
 import http.server
 import importlib.util
+import io
 import json
 import re
 import struct
 import threading
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -547,3 +553,193 @@ def test_the_bundled_sources_are_fetched_once_each_and_checked_against_their_dig
         sources.bundled_sources(wanted[:1], tmp_path / "again", tmp_path / "again-listing")
     assert not (tmp_path / "again" / "libsndfile-1.2.2.tar.xz").exists()
     assert not (tmp_path / "again-listing").exists()
+
+
+# -- a superseded Ubuntu source package: Launchpad's librarian, else Ubuntu's snapshot ----------
+
+ORIG, DEBIAN = b"the upstream tarball", b"the packaging"
+DSC = ("Format: 3.0 (quilt)\nSource: {source}\nChecksums-Sha256:\n"
+       f" {hashlib.sha256(ORIG).hexdigest()} {len(ORIG)} {{source}}_1.0.orig.tar.gz\n"
+       f" {hashlib.sha256(DEBIAN).hexdigest()} {len(DEBIAN)} {{source}}_1.0-1ubuntu1.debian.tar.xz\n")
+PUBLICATIONS = "https://api.launchpad.net/1.0/ubuntu/+archive/primary/+sourcepub"
+
+
+class _Web:
+    """The services as urllib meets them, with no network: each URL answers
+    with its bytes, an HTTP status or an exception; a list is one answer per
+    asking. Every URL asked is kept, in order."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def __call__(self, request, timeout=None):
+        url = request if isinstance(request, str) else request.full_url
+        self.asked.append(url)
+        answer = self.answers.get(url, 404)
+        if isinstance(answer, list):
+            answer = answer.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(url, answer, {404: "Not Found", 502: "Bad Gateway",
+                                                       503: "Service Unavailable"}.get(answer, ""), {}, None)
+        return io.BytesIO(answer)
+
+
+def _superseded(source, component="main"):
+    """A source package Launchpad published twice (security, then updates)
+    and superseded in both: its answers, and the files of its version."""
+    files = {f"{source}_1.0-1ubuntu1.dsc": DSC.format(source=source).encode(),
+             f"{source}_1.0.orig.tar.gz": ORIG, f"{source}_1.0-1ubuntu1.debian.tar.xz": DEBIAN}
+    librarian = f"https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/{source}/1.0-1ubuntu1"
+    entries = [{"self_link": f"{PUBLICATIONS}/1", "component_name": component, "pocket": "Security",
+                "date_published": "2022-10-27T13:08:16.550783+00:00",
+                "date_made_pending": "2026-12-07T12:59:37.913029+00:00"},
+               {"self_link": f"{PUBLICATIONS}/2", "component_name": component, "pocket": "Updates",
+                "date_published": "2022-10-27T14:29:09.794790+00:00",
+                "date_made_pending": "2026-12-07T16:01:35.100165+00:00"},
+               {"self_link": f"{PUBLICATIONS}/3", "component_name": component, "pocket": "Proposed",
+                "date_published": None, "date_made_pending": None}]
+    query = (f"https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedSources&source_name={source}"
+             "&version=1.0-1ubuntu1&exact_match=true")
+    listing = [{"url": f"{librarian}/{name}", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+               for name, body in files.items()]
+    answers = {query: json.dumps({"entries": entries}).encode(),
+               f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true": json.dumps(listing).encode(),
+               **{f"{librarian}/{name}": body for name, body in files.items()}}
+    return answers, files, librarian
+
+
+SNAPSHOT_DBUS = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/d/dbus"
+
+
+@pytest.fixture
+def web(monkeypatch):
+    def install(answers):
+        fake = _Web(answers)
+        monkeypatch.setattr(sources.urllib.request, "urlopen", fake)
+        return fake
+    return install
+
+
+def test_a_superseded_version_comes_from_launchpads_librarian(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    fake = web(answers)
+    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert came_from == {name: f"{librarian}/{name}" for name in files}
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == files
+    assert not [url for url in fake.asked if "snapshot" in url]
+
+
+def test_what_the_librarian_fails_to_serve_comes_from_the_snapshot_at_the_last_moment_it_was_published(
+        tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = TimeoutError("timed out")
+    answers[f"{librarian}/dbus_1.0-1ubuntu1.debian.tar.xz"] = 503
+    answers[f"{librarian}/dbus_1.0-1ubuntu1.dsc"] = urllib.error.URLError(ConnectionRefusedError("refused"))
+    answers.update({f"{SNAPSHOT_DBUS}/{name}": body for name, body in files.items()})
+    web(answers)
+    came_from = sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    # the updates pocket's record, superseded last: its moment, its component
+    assert came_from == {name: f"{SNAPSHOT_DBUS}/{name}" for name in files}
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == files
+
+
+def test_the_snapshot_is_asked_once_more_and_never_a_third_time(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 502
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [503, ORIG]
+    fake = web(answers)
+    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 2
+    assert (tmp_path / "dbus_1.0.orig.tar.gz").read_bytes() == ORIG
+
+
+def test_a_file_neither_serves_stops_the_step_naming_both(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = TimeoutError("timed out")
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = [503, 503, ORIG]
+    fake = web(answers)
+    with pytest.raises(SystemExit) as stopped:
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    said = str(stopped.value)
+    assert "dbus 1.0-1ubuntu1: dbus_1.0.orig.tar.gz" in said
+    assert "Launchpad's librarian (timed out)" in said
+    assert f"Ubuntu's snapshot ({SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz: HTTP 503 Service Unavailable)" in said
+    assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 2
+    assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
+
+
+def test_a_file_the_snapshot_does_not_hold_stops_the_step_naming_both(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
+    fake = web(answers)
+    with pytest.raises(SystemExit, match=r"neither Launchpad's librarian \(HTTP 503 Service Unavailable\) nor "
+                                         r"Ubuntu's snapshot \(.*: HTTP 404 Not Found\)"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert fake.asked.count(f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz") == 1
+
+
+def test_other_bytes_from_the_snapshot_stop_the_step(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 503
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0.orig.tar.gz"] = b"other bytes"
+    web(answers)
+    with pytest.raises(SystemExit, match="other bytes than its digest names"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert not (tmp_path / "dbus_1.0.orig.tar.gz").exists()
+
+
+def test_a_dsc_from_the_snapshot_is_held_to_launchpads_digest(tmp_path, web):
+    """The .dsc is what the other files are checked against: it is checked
+    itself, against the digest Launchpad's record states."""
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0-1ubuntu1.dsc"] = 503
+    answers[f"{SNAPSHOT_DBUS}/dbus_1.0-1ubuntu1.dsc"] = DSC.format(source="dbus").encode() + b"Extra: 1\n"
+    web(answers)
+    with pytest.raises(SystemExit, match="dbus_1.0-1ubuntu1.dsc: other bytes than its digest names"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+
+
+def test_a_file_the_librarian_says_is_not_there_stops_the_step_without_the_snapshot(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    answers[f"{librarian}/dbus_1.0.orig.tar.gz"] = 404
+    fake = web(answers)
+    with pytest.raises(SystemExit, match="dbus_1.0.orig.tar.gz: Launchpad's librarian answered HTTP 404"):
+        sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert not [url for url in fake.asked if "snapshot" in url]
+
+
+def test_launchpads_api_is_asked_once_more_when_it_fails(tmp_path, web):
+    answers, files, librarian = _superseded("dbus")
+    listing = f"{PUBLICATIONS}/2?ws.op=sourceFileUrls&include_meta=true"
+    answers[listing] = [502, answers[listing]]
+    fake = web(answers)
+    sources.from_launchpad("dbus", "1.0-1ubuntu1", tmp_path)
+    assert fake.asked.count(listing) == 2
+
+
+def test_a_lib_packages_snapshot_is_under_its_four_letter_prefix(tmp_path, web):
+    answers, files, librarian = _superseded("libxml2")
+    answers[f"{librarian}/libxml2_1.0.orig.tar.gz"] = 503
+    snapshot = "https://snapshot.ubuntu.com/ubuntu/20261207T160135Z/pool/main/libx/libxml2"
+    answers[f"{snapshot}/libxml2_1.0.orig.tar.gz"] = ORIG
+    web(answers)
+    came_from = sources.from_launchpad("libxml2", "1.0-1ubuntu1", tmp_path)
+    assert came_from["libxml2_1.0.orig.tar.gz"] == f"{snapshot}/libxml2_1.0.orig.tar.gz"
+
+
+@pytest.mark.parametrize("source, component, path", [
+    ("dbus", "main", "pool/main/d/dbus"),
+    ("libxml2", "main", "pool/main/libx/libxml2"),
+    ("lib3ds", "universe", "pool/universe/lib3/lib3ds"),
+    ("glibc", "main", "pool/main/g/glibc"),
+])
+def test_the_pool_path_is_the_archives(source, component, path):
+    assert sources.pool_path(source, component) == path
+
+
+def test_a_record_still_published_is_in_the_snapshot_of_now():
+    assert sources.published_until({"date_made_pending": None}).tzinfo is not None
+    assert (sources.published_until({"date_made_pending": "2026-12-07T16:01:35.100165+00:00"})
+            .strftime("%Y%m%dT%H%M%SZ") == "20261207T160135Z")
