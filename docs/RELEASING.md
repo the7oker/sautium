@@ -375,7 +375,17 @@ from the tree, and the setup and the host agent say so.
   2026-12-09 (SOURCES-SNAPSHOT-1), when the librarian times out, drops the
   connection or answers 5xx, from snapshot.ubuntu.com at the moment the
   record stopped being published), the Python packages' sdists from
-  PyPI by their digests. They are pushed as one artifact to the image's own
+  PyPI by their digests. Since 2026-12-09 (SOURCES-RESUME-1) a file fetched
+  by a digest known beforehand — Launchpad's, PyPI's, the bundled table's —
+  is kept under its SHA-256 in a BuildKit cache mount of the builder's node
+  (`id=sautium-sources-sha256`) once checked, and a rerun takes it from there,
+  checked again: a build a failing server stopped resumes where it stopped,
+  and the artifact holds the same bytes either way (`fetched.json` says
+  `cache` for such a file instead of a URL). A server that fails as an
+  unwell one does — a timeout, a dropped connection, a 5xx — is asked again
+  on a schedule bounded in total (`ROUND_WAITS_S`, `PATIENCE_S`: four rounds
+  5, 15 and 45 s apart, the librarian and the snapshot in turn, no attempt
+  after 180 s); a 4xx or other bytes stop at once. They are pushed as one artifact to the image's own
   repository, `<variant>-<key12>-sources`, and its digest goes into the
   file as the entry's `sources`; `tag` checks each answers and names its
   image. A GPL package whose sources the step cannot fetch stops it.

@@ -1146,6 +1146,13 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
         {"url": MUSL_TEXT["url"], "sha256": MUSL_TEXT["sha256"], "file": "licences/musl-1.2.5-COPYRIGHT"},
         {**MPG123, "file": "mpg123-1.32.3.tar.bz2"}, {**CODEX_SOURCE, "file": "rust-v0.173.0.tar.gz"}]
     assert "COPY --link --from=bundled /sources/ /bundled/" in (made / "Dockerfile").read_text()
+    # every fetching step keeps what it checked in the one cache of the builder's node, which outlives a failed run
+    steps = [line for line in (made / "Dockerfile").read_text().splitlines() if "image_sources.py" in line]
+    assert steps[0] == "COPY image_sources.py /usr/local/lib/image_sources.py"
+    assert [line.split()[3] for line in steps[1:]] == ["ubuntu", "pypi", "bundled"]
+    assert all(line.endswith(" /cache") for line in steps[1:])
+    assert (made / "Dockerfile").read_text().count(
+        "RUN --mount=type=cache,id=sautium-sources-sha256,target=/cache \\\n    python3 -I ") == 3
     assert ("10 libraries their wheels and npm packages carry (4 copyleft sources, 4 licence texts)"
             in result.stdout)
     held = json.loads((made / "packages.json").read_text())
