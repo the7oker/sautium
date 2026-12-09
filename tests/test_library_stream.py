@@ -683,6 +683,20 @@ def test_names_an_owners_run_left_waiting_run_when_their_answers_come_whatever_t
     assert not settings_router.start_aicanon_job(artists={"v"})
 
 
+def test_a_run_held_for_the_music_or_the_hours_says_why_under_its_strip(aicanon, monkeypatch):
+    """B-296: what the run's hold says is the job's `held` while it waits,
+    said to every page as the run's events are; the hold's end clears it."""
+    told, seen = [], []
+    monkeypatch.setattr(settings_router, "_tell_library_streams", told.append)
+    line = "Waits for the quiet hours to end at 08:00"
+    aicanon.script = [[lambda: aicanon.kw["said"](line), lambda: seen.append(settings_router._aicanon["held"]),
+                       lambda: aicanon.kw["said"](None), lambda: seen.append(settings_router._aicanon["held"]),
+                       {"event": "done"}]]
+    _go(aicanon, (None, ["a"]))
+    assert seen == [line, None]
+    assert told[:2] == ["canonization", "canonization"]
+
+
 def test_a_run_the_algorithmic_canon_preempted_runs_again_when_it_lets_go(aicanon):
     """A run yields to the algorithmic canon and puts its own ask back —
     woken artists, the whole residue alike; it runs when the last

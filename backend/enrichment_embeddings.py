@@ -60,8 +60,9 @@ class _BaseEnrichmentGenerator:
         self.model_name = model_name or settings.text_embedding_model
         self.batch_size = batch_size or settings.text_embedding_batch_size
         self.dimension = settings.text_embedding_dimension
-        from device import get_device
+        from device import get_device, text_batch_rows
         self.device = device or get_device()
+        self.rows = text_batch_rows(self.device, self.batch_size)
 
     # Read from the module's cache at each use, never kept here: that cache
     # is the encoder's one owner, which model_cache's give-back empties
@@ -154,7 +155,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
         stopped = None
         # Process in batches
         for batch_start in tqdm(
-            range(0, len(rows), self.batch_size),
+            range(0, len(rows), self.rows),
             desc="Artist bio embeddings",
             unit="batch",
         ):
@@ -167,7 +168,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
             self.load_model()
-            batch_rows = rows[batch_start:batch_start + self.batch_size]
+            batch_rows = rows[batch_start:batch_start + self.rows]
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
 
             for row in batch_rows:
@@ -224,7 +225,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             stats["processed"] += len(batch_rows)
             db.commit()
             if progress_cb:
-                done = min(batch_start + self.batch_size, len(rows))
+                done = min(batch_start + self.rows, len(rows))
                 progress_cb(f"Phase 2: artist bios {done}/{len(rows)}")
 
         elapsed = time.time() - start
@@ -296,7 +297,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
         from text_embedder import OutOfMemory, chunked
         stopped = None
         for batch_start in tqdm(
-            range(0, len(rows), self.batch_size),
+            range(0, len(rows), self.rows),
             desc="Genre desc embeddings",
             unit="batch",
         ):
@@ -309,7 +310,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             # first load, or again where a wait gave it back — and a load that
             # fails ends the pass, never once a batch inside the batch's own try
             self.load_model()
-            batch_rows = rows[batch_start:batch_start + self.batch_size]
+            batch_rows = rows[batch_start:batch_start + self.rows]
             all_chunks = []
 
             for row in batch_rows:
@@ -360,7 +361,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             stats["processed"] += len(batch_rows)
             db.commit()
             if progress_cb:
-                done = min(batch_start + self.batch_size, len(rows))
+                done = min(batch_start + self.rows, len(rows))
                 progress_cb(f"Phase 2: genre descriptions {done}/{len(rows)}")
 
         elapsed = time.time() - start

@@ -32,6 +32,7 @@ import os
 import subprocess
 import tempfile
 import threading
+from collections import deque
 from typing import Any, Dict, Optional
 
 import librosa
@@ -523,6 +524,7 @@ class AudioAnalyzer:
         cancel_flag=None,
         on_batch=None,
         attempted: Optional[set] = None,
+        end_batch=None,
     ) -> Dict[str, int]:
         """The instrument pass over the tracks whose instruments record is
         pending (analysis_pace.INSTRUMENTS_PENDING_SQL): each track's
@@ -537,7 +539,9 @@ class AudioAnalyzer:
         Architecture: a batch is registered in the main thread, decoded in
         the profile's prefetch pool, tagged one whole track at a time on the
         accelerator (its windows are batched inside), saved with a savepoint
-        per track and committed per batch.
+        per track and committed per batch. A batch ends early at a track
+        `end_batch` stops (B-295): what it tagged is committed, and its
+        untagged rest goes first in the queue after the seam, decoded again.
 
         Args:
             limit: Max tracks to process.
@@ -554,6 +558,18 @@ class AudioAnalyzer:
                 leaves out as too long, is added: a pass resumed after giving
                 way does not try again a file it could not address or decode,
                 nor count again one past reach.
+            end_batch: `end_batch(worked)`, asked before each track a batch
+                tags with how many of it were worked, never waiting: True ends
+                the batch there, and the seam (`cancel_flag`) is asked at once
+                — the music, the quiet hours or a Stop holds the pass at its
+                next track, not its next batch (a Pi tags a track in
+                154-230 s, a batch in up to an hour). Given only with a
+                `cancel_flag` that waits for or ends on every reason it reads:
+                the rest comes back after the seam, and would be cut again at
+                once. The rest's decode is what a cut costs, a couple of
+                seconds a track there: held through the wait, its audio would
+                keep up to the batch's whole budget in memory for a listening
+                or a night.
 
         Returns:
             processed, success (saved), failed, skipped (the group holds
@@ -653,8 +669,10 @@ class AudioAnalyzer:
 
             pbar = tqdm(total=total, desc="Instrument pass", unit="track")
             io_pool = ThreadPoolExecutor(max_workers=prefetch_workers)
+            batches = deque(batches)
             try:
-                for batch_rows in batches:
+                while batches:
+                    batch_rows = batches.popleft()
                     # The seam holds no transaction: the flag may wait there
                     # while HQPlayer plays (LISTEN-YIELD-1)
                     db.commit()
@@ -683,23 +701,19 @@ class AudioAnalyzer:
                     # The registrations commit before the long part, so no
                     # other pass waits on them while the batch is tagged
                     db.commit()
-                    if todo and not self.model_loaded():
-                        # loaded once there is something to tag: a queue the
-                        # groups hold whole never takes the pair's memory —
-                        # and again after a wait for the music gave it back;
-                        # the load is no part of the batch's pace
-                        load_began = time.monotonic()
-                        self.load_model()
-                        batch_began += time.monotonic() - load_began
 
                     decoded = list(io_pool.map(lambda row: self._decode(row, longest),
                                                [row for row, _ in todo]))
                     analysed = 0.0
                     wrote = False
+                    rest = []
                     # a decode that failed spent time on no audio: the batch
                     # says nothing true about the pace (nor one a tagging failed)
                     whole = all(isinstance(audio, np.ndarray) for audio in decoded)
                     for worked, ((row, src_id), audio) in enumerate(zip(todo, decoded)):
+                        if end_batch is not None and end_batch(worked):
+                            rest = [r for r, _ in todo[worked:]]
+                            break
                         if audio is TrackTooLong:
                             stats["too_long"] += 1
                             continue
@@ -710,6 +724,15 @@ class AudioAnalyzer:
                         if audio is None:
                             stats["failed"] += 1
                             continue
+                        if not self.model_loaded():
+                            # loaded at the first track to tag, the batch not
+                            # ended before it: a queue the groups hold whole
+                            # never takes the pair's memory — and again after
+                            # a wait for the music gave it back; the load is
+                            # no part of the batch's pace
+                            load_began = time.monotonic()
+                            self.load_model()
+                            batch_began += time.monotonic() - load_began
                         try:
                             outcome = self._tag_track(db, row, src_id, audio)
                         except DeviceFull as e:
@@ -742,9 +765,18 @@ class AudioAnalyzer:
                             on_batch(stats["processed"], total)
                         break
 
+                    if rest:
+                        # The batch ended at a track (end_batch): the rest goes
+                        # first after the seam — counted then, and not yet
+                        # attempted, should the seam end the pass. Its decode
+                        # covered tracks it did not tag: no pace
+                        stats["processed"] -= len(rest)
+                        if attempted is not None:
+                            attempted.difference_update(r.media_file_id for r in rest)
+                        batches.appendleft(rest)
                     # A batch whose share moved under it (a dip, the supply's
                     # read) is a pace of neither
-                    if whole and hardware_profile.thread_share() == share:
+                    elif whole and hardware_profile.thread_share() == share:
                         analysis_pace.record(db, analysis_pace.INSTRUMENTS,
                                              time.monotonic() - batch_began, analysed, share)
                     db.commit()
@@ -752,7 +784,7 @@ class AudioAnalyzer:
                         notary.wake("instrument pass")
                     if on_batch:
                         on_batch(stats["processed"], total)
-                    pbar.update(len(batch_rows))
+                    pbar.update(len(batch_rows) - len(rest))
             finally:
                 io_pool.shutdown(wait=True, cancel_futures=True)
                 pbar.close()

@@ -213,6 +213,7 @@ _aicanon: Dict[str, Any] = {
     "running": False, "total": 0, "processed": 0, "canonized": 0,
     "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0, "model": None, "items": [],
     "stopped": None,     # why a run ended before its residue did, in words
+    "held": None,        # why a run waits now: the music's or the quiet hours' line (B-296)
 }
 _aicanon_lock = threading.Lock()
 
@@ -386,12 +387,18 @@ def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool
         with _aicanon_lock:
             _aicanon_owed[artist_id] = unsure
 
+    def held(line: Optional[str]) -> None:
+        # The run's hold began, changed its reason or ended: the strip says it
+        with _aicanon_lock:
+            _aicanon["held"] = line
+        _tell_library_streams("canonization")
+
     ended = False
     try:
         while True:
             try:
                 for ev in ai_canonize_stream(dry_run=False, since=since, artists=artists, unsure=unsure,
-                                             on_wait=owe if forced else None):
+                                             on_wait=owe if forced else None, said=held):
                     with _aicanon_lock:
                         if ev["event"] == "start":
                             _aicanon.update(running=True, total=ev["total"], model=ev.get("model"))
