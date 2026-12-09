@@ -13855,7 +13855,7 @@
     }
     return '<span class="research-pending">Awaiting research</span>';
   }
-  const RESEARCH_WAITS = { music: 'Waits while HQPlayer plays', quiet: 'Waits for the quiet hours' };
+  const RESEARCH_WAITS = { music: 'Waits while HQPlayer plays', quiet: 'Waits out the quiet hours' };
 
   function emailRowHTML(account, emailStatus) {
     const email = (emailStatus && emailStatus.email) || (account && account.email) || '';

@@ -2517,7 +2517,7 @@ def test_the_instrument_pass_ends_its_batch_at_the_track_a_reason_came_before(
         seams.append({n: "instruments" in h for n, h in _held(cur, tracks).items()})
         came.clear()
         return False
-    stats = models.instruments(cancel_flag=seam, end_batch=lambda: bool(came))
+    stats = models.instruments(cancel_flag=seam, end_batch=lambda worked: bool(came))
     assert seams == [{"a": False, "b": False, "c": False}, {"a": True, "b": False, "c": False}]
     assert sorted(_decodes(models)) == [("instrument", n) for n in (
         "a.flac", "b.flac", "b.flac", "c.flac", "c.flac")]
@@ -2540,7 +2540,7 @@ def test_a_reason_that_came_during_the_decode_holds_the_pass_before_its_first_tr
         at_the_seams.append((models.tagger.calls, ("load", "AST+PaSST") in models.calls))
         came[:] = [True] if len(at_the_seams) == 1 else []      # it begins after the first seam
         return False
-    stats = models.instruments(cancel_flag=seam, end_batch=lambda: bool(came))
+    stats = models.instruments(cancel_flag=seam, end_batch=lambda worked: bool(came))
     assert at_the_seams == [(0, False), (0, False)]
     assert (stats["processed"], stats["success"]) == (3, 3)
     assert all(h == ("embeddings", "features", "instruments") for h in _held(cur, tracks).values())
@@ -2555,7 +2555,7 @@ def test_a_stop_at_a_cut_batch_leaves_its_rest_for_a_pass_resumed_after_a_give_w
     stop = []
     models.tagger.on_tag = lambda call: stop.append(True)
     taken = set()
-    stats = models.instruments(cancel_flag=lambda: bool(stop), end_batch=lambda: bool(stop),
+    stats = models.instruments(cancel_flag=lambda: bool(stop), end_batch=lambda worked: bool(stop),
                                attempted=taken)
     cur.execute("SELECT id FROM media_files WHERE track_id = %s", (tracks["a"],))
     assert taken == {cur.fetchone()[0]}
@@ -2578,7 +2578,7 @@ def test_the_sonic_pass_ends_its_batch_at_the_next_track_and_keeps_the_rests_fea
         seams.append(_held(cur, tracks))
         came.clear()
         return False
-    stats = models.sonic(cancel_flag=seam, end_batch=lambda: bool(came))
+    stats = models.sonic(cancel_flag=seam, end_batch=lambda worked: bool(came))
     assert len(seams) == 2 and sorted(seams[1].values()) == [
         ("embeddings", "features"), ("features",), ("features",)]
     again = sorted(f"{n}.flac" for n, h in seams[1].items() if h == ("features",))
@@ -2593,11 +2593,14 @@ def test_the_sonic_pass_ends_its_batch_at_the_next_track_and_keeps_the_rests_fea
     assert cur.fetchone() == (0,)
 
 
+@pytest.mark.parametrize("forward", ["made", "failed"])
 def test_at_a_sonic_cut_a_track_of_features_alone_is_done_and_clap_loads_after_the_seam(
-        cur, prints, models, one_batch):
+        cur, prints, models, one_batch, forward):
     """Of a cut batch's rest, a track whose features alone were to be made
     is finished at the cut; CLAP is asked before the first track too, and
-    loads after the seam."""
+    loads after the seam. A track whose features the cut saved is a success
+    whatever its forward after it does (review round 1, L5)."""
+    models.clap_fails = {1} if forward == "failed" else set()
     a, f = _track(cur, "a"), _track(cur, "f")
     _file(cur, a, "/music/a.flac")
     prints["/music/a.flac"] = FP
@@ -2611,12 +2614,12 @@ def test_at_a_sonic_cut_a_track_of_features_alone_is_done_and_clap_loads_after_t
         seams.append((_held(cur, tracks), ("load", "CLAP") in models.calls))
         came[:] = [True] if len(seams) == 1 else []
         return False
-    stats = models.sonic(cancel_flag=seam, end_batch=lambda: bool(came))
+    stats = models.sonic(cancel_flag=seam, end_batch=lambda worked: bool(came))
     assert seams[1] == ({"a": ("features",), "f": ("embeddings", "features")}, False)
     assert sorted(name for _k, name in _decodes(models)) == ["a.flac", "a.flac", "f.flac"]
     assert [c[0] for c in models.calls].count("librosa") == 2
-    assert {k: stats[k] for k in ("processed", "success", "embeddings", "features")} == {
-        "processed": 2, "success": 2, "embeddings": 1, "features": 2}
+    assert {k: stats[k] for k in ("processed", "success", "failed", "embeddings", "features")} == {
+        "processed": 2, "success": 2, "failed": 0, "embeddings": int(forward == "made"), "features": 2}
 
 
 @pytest.mark.parametrize("reason", ["the music", "the quiet hours"])
@@ -2632,19 +2635,53 @@ def test_a_run_holds_its_instrument_pass_at_the_next_track_not_the_next_batch(
     monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 10_000)
     _three(cur, prints, fixed=True)
     switch = load_meter.listening
-    begins, ends = {"the music": (lambda: switch.set(True), lambda: switch.set(False)),
-                    "the quiet hours": (lambda: switch.set_quiet("08:00"),
-                                        lambda: switch.set_quiet(None))}[reason]
+    begins, ends, line = {
+        "the music": (lambda: switch.set(True), lambda: switch.set(False), load_meter.LISTENING_WAIT),
+        "the quiet hours": (lambda: switch.set_quiet("08:00"), lambda: switch.set_quiet(None),
+                            "Waits for the quiet hours to end at 08:00")}[reason]
     models.tagger.on_tag = lambda call: begins() if call == 1 else None
-    at_the_wait = []
+    said, at_the_wait = [], []
 
     def watch():
-        assert _until(lambda: switch._cond._waiters)
+        # the run's own hold says its line where it waits (its progress line)
+        assert _until(lambda: any(line in m for m in said))
         at_the_wait.append(models.tagger.calls)
         ends()
     watcher = threading.Thread(target=watch, daemon=True)
     watcher.start()
-    result = run.go()
+    result = run.go(progress_cb=said.append)
     watcher.join(10)
     assert at_the_wait == [1]
+    assert result["gpu"]["instruments"]["success"] == 3 and models.tagger.calls == 3
+
+
+def test_a_pass_waiting_for_the_lane_takes_its_turn_after_a_track_of_the_run_each_time(
+        cur, prints, models, run, monkeypatch):
+    """Review round 1, M1: a stream's analysis asks for the lane again the
+    moment its job ends; were it to cut the run's batch before its first
+    track, the run would decode its rest again every turn and tag nothing
+    until the streams ran out. It cuts a batch only once the batch has worked
+    a track: between two stream jobs the run tags one."""
+    import threading
+    import device
+    monkeypatch.setattr(device, "audio_batch_budget_seconds", lambda **kw: 10_000)
+    _three(cur, prints, fixed=True)
+    seen = []
+
+    def streams(jobs=4):
+        for _ in range(jobs):
+            with device.heavy_pass("a stream's analysis") as held:
+                assert held
+                seen.append(models.tagger.calls)
+
+    def the_first_stream_asks(call):
+        if call == 1:
+            # the decode after each give-way takes long enough for the next job to ask
+            models.decode_seconds = 0.2
+            threading.Thread(target=streams, daemon=True).start()
+            assert _until(lambda: device.heavy_pass_wanted())
+    models.tagger.on_tag = the_first_stream_asks
+    result = run.go()
+    assert _until(lambda: len(seen) == 4)
+    assert seen[:2] == [1, 2]
     assert result["gpu"]["instruments"]["success"] == 3 and models.tagger.calls == 3

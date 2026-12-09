@@ -540,8 +540,8 @@ class AudioAnalyzer:
         the profile's prefetch pool, tagged one whole track at a time on the
         accelerator (its windows are batched inside), saved with a savepoint
         per track and committed per batch. A batch ends early at a track
-        `end_batch()` stops (B-295): what it tagged is committed, and its
-        untagged rest goes first in the queue, decoded again after the seam.
+        `end_batch` stops (B-295): what it tagged is committed, and its
+        untagged rest goes first in the queue after the seam, decoded again.
 
         Args:
             limit: Max tracks to process.
@@ -558,14 +558,18 @@ class AudioAnalyzer:
                 leaves out as too long, is added: a pass resumed after giving
                 way does not try again a file it could not address or decode,
                 nor count again one past reach.
-            end_batch: Asked before each track a batch tags, never waiting:
-                True ends the batch there, and the seam (`cancel_flag`) is
-                asked at once — the music, the quiet hours or a Stop holds
-                the pass at its next track, not its next batch (a Pi tags a
-                track in 154-230 s, a batch in up to an hour). The rest's
-                decode is what that costs, a couple of seconds a track there:
-                held through the wait, its audio would keep up to the batch's
-                whole budget in memory for a listening or a night.
+            end_batch: `end_batch(worked)`, asked before each track a batch
+                tags with how many of it were worked, never waiting: True ends
+                the batch there, and the seam (`cancel_flag`) is asked at once
+                — the music, the quiet hours or a Stop holds the pass at its
+                next track, not its next batch (a Pi tags a track in
+                154-230 s, a batch in up to an hour). Given only with a
+                `cancel_flag` that waits for or ends on every reason it reads:
+                the rest comes back after the seam, and would be cut again at
+                once. The rest's decode is what a cut costs, a couple of
+                seconds a track there: held through the wait, its audio would
+                keep up to the batch's whole budget in memory for a listening
+                or a night.
 
         Returns:
             processed, success (saved), failed, skipped (the group holds
@@ -707,7 +711,7 @@ class AudioAnalyzer:
                     # says nothing true about the pace (nor one a tagging failed)
                     whole = all(isinstance(audio, np.ndarray) for audio in decoded)
                     for worked, ((row, src_id), audio) in enumerate(zip(todo, decoded)):
-                        if end_batch is not None and end_batch():
+                        if end_batch is not None and end_batch(worked):
                             rest = [r for r, _ in todo[worked:]]
                             break
                         if audio is TrackTooLong:
@@ -763,7 +767,7 @@ class AudioAnalyzer:
 
                     if rest:
                         # The batch ended at a track (end_batch): the rest goes
-                        # first, after the seam — counted then, and not yet
+                        # first after the seam — counted then, and not yet
                         # attempted, should the seam end the pass. Its decode
                         # covered tracks it did not tag: no pace
                         stats["processed"] -= len(rest)

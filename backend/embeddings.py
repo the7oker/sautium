@@ -488,15 +488,17 @@ class AudioEmbeddingGenerator:
             since_file_id: only files newer than this media_files id — the
                 files a scan added since the run's sonic pass read its queue,
                 when the instrument pass gave way to them.
-            end_batch: Asked before each track a batch works on, never
-                waiting: True ends the batch there (B-295), and the seam
-                (`cancel_flag`) is asked at once. Nothing made is thrown
-                away: of the rest, a track whose features alone were to be
-                made is saved, the features of one that waits for CLAP are
-                saved and it goes first in the queue for its embedding alone
-                (the two records are two needs, PENDING_SQL), decoded again
-                after the seam; the batch decoded ahead is planned again at
-                its turn.
+            end_batch: `end_batch(worked)`, asked before each track a batch
+                works on with how many of it were worked, never waiting: True
+                ends the batch there (B-295), and the seam (`cancel_flag`,
+                which must wait for or end on every reason it reads) is asked
+                at once. Nothing made is thrown away: of the rest, a track
+                whose features alone were to be made is saved, the features
+                of one that waits for CLAP are saved and it goes first after
+                the seam for its embedding alone (the two records are two
+                needs, PENDING_SQL), decoded again; the batch decoded ahead is
+                planned again at its turn. Such a track is a success whatever
+                its embedding's outcome: its features are this pass's record.
 
         Returns:
             processed, success (a record saved), failed, skipped (nothing to
@@ -784,7 +786,7 @@ class AudioEmbeddingGenerator:
 
                     analysed, wrote_any, rest = 0.0, False, []
                     for worked, (item, audio, features) in enumerate(loaded):
-                        if end_batch is not None and end_batch():
+                        if end_batch is not None and end_batch(worked):
                             rest = loaded[worked:]
                             break
                         if item[2] and not self.model_loaded():
@@ -801,6 +803,10 @@ class AudioEmbeddingGenerator:
                             stats["stopped"] = str(e)
                             stats["processed"] -= len(loaded) - worked
                             break
+                        if outcome == "failed" and item[0].media_file_id in described:
+                            # its features, saved where a batch ended at it,
+                            # are this pass's record (a forward that failed)
+                            outcome = "success"
                         stats["not_unit"] += not_unit
                         stats[outcome] += 1
                         stats["embeddings"] += made.count("embeddings")

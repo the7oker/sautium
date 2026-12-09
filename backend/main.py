@@ -1431,7 +1431,7 @@ async def lifespan(app: FastAPI):
     end_peer_exchanges("the node is stopping")
     # The accelerator's heavy passes as well (device.heavy_pass): none goes
     # from now on, a stream's analysis waiting for the run is told so, the
-    # run ends at its next batch, and the queued streams go with the process.
+    # run ends at its next track, and the queued streams go with the process.
     # (the module is loaded only where a model ran: it imports torch)
     device = sys.modules.get("device")
     if device is not None:

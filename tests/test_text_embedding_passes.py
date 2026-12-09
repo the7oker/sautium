@@ -1589,11 +1589,11 @@ def test_a_merge_that_commits_while_the_batch_is_written_is_waited_for_and_skipp
     assert not _lines(caplog, "track metadata", logging.ERROR)
 
 
-@pytest.mark.parametrize("kind", PASSES)
+@pytest.mark.parametrize("kind", ["genre wikis", "artist bios", "lyrics"])
 def test_on_a_cpu_a_batch_takes_four_rows_and_the_music_holds_the_pass_after_them(db, kind):
-    """B-295 (T1): on a CPU a text pass's batch is four rows, the encoder's
-    forwards as large as its batch size says — so music that begins during a
-    batch holds the pass after four rows, not sixteen (a batch of 16 ran
+    """B-295 (T1): on a CPU a chunked text pass's batch is four rows, their
+    chunks in forwards of up to the batch size — so music that begins during
+    a batch holds the pass after four rows, not sixteen (a batch of 16 ran
     5-15 min at a Pi's 20-30 s a bio)."""
     from desktop.p2p import load_meter
     PASSES[kind][0](db, _texts())
@@ -1625,6 +1625,21 @@ def test_on_a_cpu_a_batch_takes_four_rows_and_the_music_holds_the_pass_after_the
     assert at_the_wait == [[(4, 16)], [(4, 16), (4, 16)]]
     assert encoder.calls == [(4, 16), (4, 16), (2, 16)]
     assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
+
+
+def test_the_track_metadata_pass_keeps_its_batch_on_a_cpu(db):
+    """A short text a row: sixteen of them run well inside a minute."""
+    PASSES["track metadata"][0](db, _texts())
+    db.commit()
+    from text_embeddings import TextEmbeddingGenerator
+    gen, encoder = TextEmbeddingGenerator(batch_size=16, device="cpu"), Encoder()
+    import text_embedder
+    text_embedder._cache[(gen.model_name, gen.device)] = encoder
+    try:
+        assert gen.generate_all(db)["success"] == 10
+    finally:
+        text_embedder._cache.pop((gen.model_name, gen.device), None)
+    assert encoder.calls == [(10, 16)]
 
 
 def test_a_text_batch_is_four_rows_on_a_cpu_alone():

@@ -786,12 +786,15 @@ instruments): each pass asks before every track of a batch
 (`end_batch`, the run's `_ends_batch`, never waiting) whether a reason its seam
 holds for or ends on has come — those, a pass waiting for the lane, the node
 stopping — and the batch ends there, what it made committed; the rest goes
-first after the seam, decoded again (a couple of seconds a track on a Pi; held
+first after the seam, should the pass go on, decoded again (a couple of seconds a track on a Pi; held
 through the wait, its audio would keep the batch's budget for a night), and
 the sonic pass saves the rest's features at the cut, those tracks going again
-for CLAP alone. A cut batch records no pace. The text half's passes take four
-rows a batch on a CPU (`device.text_batch_rows`; 16 elsewhere), their forwards
-as large as before, so their seam comes after a minute or two. Each heavy
+for CLAP alone. A cut batch records no pace; a pass waiting for the lane cuts a batch only
+once it has worked a track, so the run works a track a turn however soon the
+next pass asks. The chunked text passes (bios, genre texts, lyrics) take four
+rows a batch on a CPU (`device.text_batch_rows`; 16 elsewhere), their chunks
+still in forwards of up to 16, so their seam comes after a minute or two; the
+track metadata pass, a short text a row, keeps 16. Each heavy
 hold's line is said where its work is shown (B-296): AI canon's under its
 "Canonizing" strip (`job.held`), the gear research drain's on a queued model's
 chip and sheet in place of "Awaiting research" (`research_waits`, woken

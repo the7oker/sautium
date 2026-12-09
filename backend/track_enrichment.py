@@ -140,8 +140,9 @@ def run_parallel_enrichment(
         return result_parts
 
     # The run's halves hold the accelerator for hours on a fresh library: at
-    # each batch seam - its generators ask the cancel flag before every batch -
-    # a stream's analysis or lyrics waiting for it go first (device.give_way).
+    # each seam - its generators ask the cancel flag before every batch, and a
+    # batch of the audio half ends at a track for it (_ends_batch) - a stream's
+    # analysis or lyrics waiting for it go first (device.give_way).
     # A node that stops ends the run there, the accelerator no longer its own:
     # no stage after it begins, and what the run would release is not its own
     left_the_lane = []
@@ -206,14 +207,18 @@ def run_parallel_enrichment(
     def _halted():
         return bool(left_the_lane) or cancel_flag()
 
-    def _ends_batch():
-        """Before each track of a pass's batch, never waiting: a reason the
-        seam holds for or ends on has come — a Stop, the music or the quiet
-        hours, a pass waiting for the lane or the node stopping. True ends
-        the batch there and the seam is asked at once: the run holds at its
-        next track (B-295; a Pi's batch of instruments runs up to an hour)."""
-        from device import heavy_pass_wanted
-        return cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_pass_wanted()
+    def _ends_batch(worked):
+        """Before each track of a pass's batch, `worked` of it worked, never
+        waiting: a reason the seam holds for or ends on has come — a Stop,
+        the music or the quiet hours, the node stopping, and once the batch
+        has worked a track, a pass waiting for the lane. True ends the batch
+        there and the seam is asked at once: the run holds at its next track
+        (B-295; a Pi's batch of instruments runs up to an hour). A waiting
+        pass cuts no batch before its first track: the run, given the lane
+        back behind it, works a track a turn however soon the next asks."""
+        from device import heavy_pass_wanted, heavy_passes_closed
+        return (cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_passes_closed()
+                or (worked > 0 and heavy_pass_wanted()))
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
     def _run_gpu_pipeline():

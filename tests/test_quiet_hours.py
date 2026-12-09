@@ -848,6 +848,6 @@ def test_the_strip_and_the_gear_chip_say_the_wait_while_it_lasts():
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {
         "canonHeld": "Waits for the quiet hours to end at 08:00", "canonGoes": None,
-        "chipQuiet": "Waits for the quiet hours", "chipMusic": "Waits while HQPlayer plays",
+        "chipQuiet": "Waits out the quiet hours", "chipMusic": "Waits while HQPlayer plays",
         "chipQueued": "Awaiting research",
     }
