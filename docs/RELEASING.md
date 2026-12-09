@@ -369,8 +369,12 @@ from the tree, and the setup and the host agent say so.
   and LGPL packages at their exact versions. `images build` makes them right
   after the image (`scripts/image_sources.py`): the list in the pushed image
   itself, on each architecture's node; the Ubuntu source packages fetched in
-  the image's own base (`apt-get source`, Launchpad's librarian for a
-  version the archive no longer holds), the Python packages' sdists from
+  the image's own base (`apt-get source`; for a version the archive no
+  longer holds, the files Launchpad's publishing record names, by the
+  digests it states and the .dsc's, from Launchpad's librarian — or, since
+  2026-12-09 (SOURCES-SNAPSHOT-1), when the librarian times out, drops the
+  connection or answers 5xx, from snapshot.ubuntu.com at the moment the
+  record stopped being published), the Python packages' sdists from
   PyPI by their digests. They are pushed as one artifact to the image's own
   repository, `<variant>-<key12>-sources`, and its digest goes into the
   file as the entry's `sources`; `tag` checks each answers and names its

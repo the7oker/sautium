@@ -54,8 +54,12 @@ texts, each checked against its digest.
 
 `ubuntu` downloads each marked source package at its exact version with
 `apt-get source --download-only` (apt checks every file against the signed
-index), and a version the archive no longer holds from Launchpad's
-librarian, checked against its .dsc. `pypi` downloads the sdist of each
+index), and a version the archive no longer holds by Launchpad's
+publishing record: the files it names, each checked against the SHA-256 it
+states and against the .dsc among them, from Launchpad's librarian — or,
+when the librarian times out, drops the connection or answers 5xx, from
+Ubuntu's snapshot of the archive at the last moment it published the
+version. `pypi` downloads the sdist of each
 marked Python package at its exact version from PyPI, by the digest PyPI
 states. Whatever cannot be fetched stops the step: a published image's
 sources are complete or the image is not published.
@@ -65,19 +69,23 @@ others under the base's python3.
 """
 
 import hashlib
+import http.client
 import importlib.metadata
 import json
 import os
 import platform
 import re
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 # The GPL's family as copyright files and package metadata spell it: SPDX-ish
 # identifiers (GPL-2+, LGPL-2.1, AGPL-3.0-or-later) and the licences' own names
@@ -87,8 +95,11 @@ _LICENCE_FILE = re.compile(r"(?:^|/)(?:LICEN[CS]E|COPYING)[^/]*$", re.IGNORECASE
 # What an npm package keeps its parts' notices in besides: a NOTICE, and a
 # licenses/ folder of texts named for each part (Codex's voice runtime)
 _NPM_LICENCE_FILE = re.compile(r"(?:^|/)(?:(?:LICEN[CS]E|COPYING|NOTICE)[^/]*|licen[cs]es/[^/]+)$", re.IGNORECASE)
-HTTP_TIMEOUT_S = 120
+# Per connect and per read: what a stalled server costs before its one
+# retry or the other source is asked
+HTTP_TIMEOUT_S = 60
 LAUNCHPAD = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
+SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu"
 PYPI = "https://pypi.org/pypi"
 
 
@@ -436,10 +447,49 @@ def inventory(table: Path, out: Path) -> None:
 
 # -- the sources -------------------------------------------------------------------
 
+# What a request fails with as an unwell service does: a urllib.error for the
+# connection (a 5xx answer is an HTTPError, sorted by _transient), a socket's
+# timeout or reset or TLS failure mid-body, a body cut short. Not a local
+# OSError — a full disk is no reason to ask another server
+_FAILED = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
+_T = TypeVar("_T")
+
+
+def _transient(error: BaseException) -> bool:
+    """Whether a failed request failed as an unwell service does — a
+    timeout, a refused or dropped connection, a 5xx — rather than saying
+    the thing asked for is not there (a 4xx)."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    return isinstance(error, _FAILED)
+
+
+def _said(error: BaseException) -> str:
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code} {error.reason}"
+    if isinstance(error, urllib.error.URLError):
+        return str(error.reason)
+    return str(error) or type(error).__name__
+
+
+def _once_more(what: str, request: Callable[[], _T]) -> _T:
+    """`request`, asked once more at once when it fails as an unwell service
+    does: the one retry, never a wait."""
+    try:
+        return request()
+    except _FAILED as e:
+        if not _transient(e):
+            raise
+        print(f"{what}: {_said(e)}; asking once more", flush=True)
+    return request()
+
+
 def _get(url: str) -> bytes:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}),
-                                timeout=HTTP_TIMEOUT_S) as response:
-        return response.read()
+    def request() -> bytes:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}),
+                                    timeout=HTTP_TIMEOUT_S) as response:
+            return response.read()
+    return _once_more(url, request)
 
 
 def _download(url: str, target: Path, sha256: Optional[str] = None) -> str:
@@ -463,24 +513,70 @@ def _dsc_checksums(dsc: Path) -> Dict[str, str]:
     return {name: sha for sha, _, name in (line.split() for line in block.group(1).splitlines())}
 
 
-def from_launchpad(source: str, version: str, folder: Path) -> None:
-    """A source package the archive no longer serves, from Launchpad's
-    librarian: the files its publishing record names, each checked against
-    the .dsc among them."""
+def pool_path(source: str, component: str) -> str:
+    """Where the archive keeps a source package's files: under its
+    component, the first letter of its name (the first four for a lib*
+    one), its name."""
+    return f"pool/{component}/{source[:4] if source.startswith('lib') else source[0]}/{source}"
+
+
+def published_until(entry: dict) -> datetime:
+    """The last moment the archive published a Launchpad publishing record:
+    when it was superseded or deleted, else now. Its files are in the pool
+    then, and in the pool until it is removed, at least a day later."""
+    pending = entry.get("date_made_pending")
+    return datetime.fromisoformat(pending) if pending else datetime.now(timezone.utc)
+
+
+def _source_file(what: str, librarian: str, snapshot: str, target: Path, sha256: str) -> str:
+    """One file of a source package, held to the digest Launchpad states:
+    from the librarian, or — when it fails as an unwell service does
+    (_transient) — from the snapshot, asked once more if it fails so too.
+    The URL it came from."""
+    try:
+        _download(librarian, target, sha256)
+        return librarian
+    except _FAILED as e:
+        target.unlink(missing_ok=True)
+        if not _transient(e):
+            raise SystemExit(f"{what}: Launchpad's librarian answered {_said(e)}") from None
+        failed = e
+    print(f"{what}: Launchpad's librarian failed ({_said(failed)}); asking Ubuntu's snapshot", flush=True)
+    try:
+        _once_more(snapshot, lambda: _download(snapshot, target, sha256))
+    except _FAILED as e:
+        target.unlink(missing_ok=True)
+        raise SystemExit(f"{what}: neither Launchpad's librarian ({_said(failed)}) nor Ubuntu's snapshot "
+                         f"({snapshot}: {_said(e)}) served it") from None
+    return snapshot
+
+
+def from_launchpad(source: str, version: str, folder: Path) -> Dict[str, str]:
+    """A source package the archive no longer serves: the files Launchpad's
+    publishing record names, each checked against the SHA-256 the record
+    states, then against the .dsc among them; from Launchpad's librarian, or
+    Ubuntu's snapshot of the archive at the last moment the record was
+    published (_source_file). Each file's URL it came from."""
     query = urllib.parse.urlencode({"ws.op": "getPublishedSources", "source_name": source, "version": version,
                                     "exact_match": "true"})
-    entries = json.loads(_get(f"{LAUNCHPAD}?{query}")).get("entries") or []
+    entries = [e for e in json.loads(_get(f"{LAUNCHPAD}?{query}")).get("entries") or [] if e.get("date_published")]
     if not entries:
         raise SystemExit(f"{source} {version}: neither the archive nor Launchpad has it")
-    urls = json.loads(_get(entries[0]["self_link"] + "?ws.op=sourceFileUrls"))
-    for url in urls:
-        _download(url, folder / urllib.parse.unquote(url.rsplit("/", 1)[1]))
+    record = max(entries, key=published_until)
+    snapshot = (f"{SNAPSHOT}/{published_until(record).astimezone(timezone.utc):%Y%m%dT%H%M%SZ}/"
+                f"{pool_path(source, record['component_name'])}")
+    came_from = {}
+    for listed in json.loads(_get(record["self_link"] + "?ws.op=sourceFileUrls&include_meta=true")):
+        name = urllib.parse.unquote(listed["url"].rsplit("/", 1)[1])
+        came_from[name] = _source_file(f"{source} {version}: {name}", listed["url"],
+                                       f"{snapshot}/{urllib.parse.quote(name)}", folder / name, listed["sha256"])
     dsc = next(folder.glob("*.dsc"), None)
     if dsc is None:
         raise SystemExit(f"{source} {version}: Launchpad lists no .dsc")
     for name, sha in _dsc_checksums(dsc).items():
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != sha:
             raise SystemExit(f"{source} {version}: {name} is not the file its .dsc names")
+    return came_from
 
 
 def enable_sources(apt: Path) -> None:
@@ -506,15 +602,14 @@ def ubuntu_sources(wanted: List[dict], apt: Path, dest: Path) -> None:
         folder.mkdir(parents=True)
         got = subprocess.run(["apt-get", "source", "--download-only", "-qq", "-o", "APT::Sandbox::User=root",
                               f"{source}={version}"], cwd=folder, capture_output=True, text=True)
-        origin = "archive"
+        origin: dict = {"from": "archive"}
         if got.returncode != 0:
             print(f"{source} {version}: not in the archive ({got.stderr.strip()[-200:]}); asking Launchpad",
                   flush=True)
             for leftover in folder.iterdir():
                 leftover.unlink()
-            from_launchpad(source, version, folder)
-            origin = "launchpad"
-        fetched.append({"source": source, "version": version, "from": origin,
+            origin = {"from": "launchpad", "urls": from_launchpad(source, version, folder)}
+        fetched.append({"source": source, "version": version, **origin,
                         "files": sorted(p.name for p in folder.iterdir())})
     (dest / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
 
