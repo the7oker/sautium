@@ -263,7 +263,7 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   its licence page named there; no audio). The list of MusicBrainz's
   special-purpose artists in `backend/canon/positional.py` is the one
   musicbrainz-server's `Constants.pm` holds (`SPECIAL_ARTIST_GIDS`). The
-  English names of thirty of its languages, by their ids
+  English names of 29 of its languages, by their ids
   (`backend/artist_kin.py`, `LANGUAGE_NAMES`; since 2026-12-09), are its CC0
   core data's.
 - **Cover Art Archive** — album art, fetched by the node and served to its

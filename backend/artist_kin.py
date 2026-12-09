@@ -90,9 +90,9 @@ INSTRUMENT_LINE_NEVER = frozenset({"theremin", "accordion"})
 ERA_LINE_YEARS = 5
 # A line names at most this many tags, moods or instruments.
 DETAIL_NAMES = 2
-# How many of a seed's library neighbours radio's kin arm and Discovery's
-# seed_kin take (Last.fm gave at most 20; the slice's probes, § 6 of its
-# record, show 30 against 50).
+# How many of a seed's neighbours of each side, and of its links of each
+# reason, radio's kin arm and Discovery's seed_kin take (Last.fm gave at
+# most 20; the slice's probes show 30 against 50).
 KIN_ARM_NEIGHBOURS = 30
 # A seed's links kept of each reason, the most attested first: an artist of
 # fifty years has recorded with hundreds.
@@ -168,13 +168,16 @@ def _counts(triples: Sequence[Tuple[int, int, float]], rows: int):
     return sp.coo_matrix((v, (r, c)), shape=(rows, len(keys)), dtype=np.float64).tocsr(), keys
 
 
-def vote_graph(T: np.ndarray, art: np.ndarray, n: int):
+def vote_graph(T: np.ndarray, art: np.ndarray, track: np.ndarray, n: int):
     """Sound (§ 2.4, C4): every track votes for the artists of its KNN_K
     nearest tracks by centred cosine, a vote weighing its similarity;
     votes(a, b) = (a's for b + b's for a) / sqrt(tracks of a * tracks of b).
     `T` (track means, float32) is centred and normalised IN PLACE; `art` is
-    each row's artist. The one step quadratic in tracks: it goes in blocks of
-    KNN_CELLS similarities, so its memory does not grow with the library."""
+    each row's artist, `track` its analysed track: one two artists are
+    primarily by is a row of each, and the two never vote for each other —
+    that they share it is a link's fact, never a sound. The one step
+    quadratic in tracks: it goes in blocks of KNN_CELLS similarities, so its
+    memory does not grow with the library."""
     import scipy.sparse as sp
     rows = len(T)
     votes = sp.csr_matrix((n, n), dtype=np.float64)
@@ -185,6 +188,12 @@ def vote_graph(T: np.ndarray, art: np.ndarray, n: int):
     T /= np.maximum(np.linalg.norm(T, axis=1, keepdims=True), 1e-12)
     step = max(1, KNN_CELLS // rows)
     cast: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    _, of, shared = np.unique(track, return_inverse=True, return_counts=True)
+    by_track: Dict[int, List[int]] = {}
+    for r in np.flatnonzero(shared[of] > 1):
+        by_track.setdefault(int(of[r]), []).append(int(r))
+    twins = np.array([(a, b) for same in by_track.values() for a in same for b in same if a != b],
+                     dtype=np.int64).reshape(-1, 2)
 
     def counted():
         a, b, v = (np.concatenate(part) for part in zip(*cast))
@@ -195,6 +204,8 @@ def vote_graph(T: np.ndarray, art: np.ndarray, n: int):
         S = T[lo:lo + step] @ T.T
         here = np.arange(len(S))
         S[here, lo + here] = -np.inf
+        mine = twins[(twins[:, 0] >= lo) & (twins[:, 0] < lo + len(S))]
+        S[mine[:, 0] - lo, mine[:, 1]] = -np.inf
         near = np.argpartition(S, rows - k, axis=1)[:, rows - k:]
         sims = np.take_along_axis(S, near, axis=1)
         a, b = np.repeat(art[lo:lo + step], k), art[near.ravel()]
@@ -314,6 +325,7 @@ class Library:
     tags: Any                        # unit tf-idf rows
     has_tags: np.ndarray
     tag_names: List[Optional[str]]   # a column's name where MusicBrainz lists the tag as a genre
+    tag_named: np.ndarray
     langs: Any                       # unit rows of release counts by language
     lang_shares: Any
     has_lang: np.ndarray
@@ -331,13 +343,13 @@ class Library:
 
 
 def build_library(ids: List[str], tracks: np.ndarray, sings: np.ndarray,
-                  T: np.ndarray, art: np.ndarray,
+                  T: np.ndarray, art: np.ndarray, track: np.ndarray,
                   tags: Sequence[Tuple[int, int, float]], tag_genres: Dict[int, str],
                   langs: Sequence[Tuple[int, int, float]], years: np.ndarray,
                   moods: Sequence[Tuple[int, str, float]],
                   instruments: Sequence[Tuple[int, str, float, int]], instrument_rows: Dict[int, int]) -> Library:
-    """The library side from its inputs: `T`/`art` the track means and each
-    one's artist index; `tags` (artist, MusicBrainz tag, votes) with
+    """The library side from its inputs: `T`/`art`/`track` the track means,
+    each one's artist index and its track; `tags` (artist, MusicBrainz tag, votes) with
     `tag_genres` naming the tags that are genres; `langs` (artist, language,
     releases); `moods` (artist, mood, mean score); `instruments` (artist,
     label, the sum of its scores, the tracks showing it) over
@@ -379,9 +391,10 @@ def build_library(ids: List[str], tracks: np.ndarray, sings: np.ndarray,
 
     return Library(
         ids=ids, tracks=tracks, sings=sings, pool=pool,
-        votes=vote_graph(T, art, n),
+        votes=vote_graph(T, art, track, n),
         tags=tfidf(C, pool), has_tags=np.diff(C.indptr) > 0,
         tag_names=[tag_genres.get(t) for t in tag_ids],
+        tag_named=np.array([t in tag_genres for t in tag_ids], dtype=bool),
         langs=_unit_sparse(L), lang_shares=shares, has_lang=np.diff(L.indptr) > 0, lang_ids=lang_ids,
         years=years,
         mood=_unit_rows(mood_z), mood_z=mood_z, has_mood=has_mood, mood_names=mood_names,
@@ -399,8 +412,7 @@ def _library_line(lib: Library, reason: str, i: int, k: int) -> Optional[List[st
     if reason == "sound":
         return []
     if reason == "genres":
-        named = np.array([name is not None for name in lib.tag_names], dtype=bool)
-        cols = _shared(*_row(lib.tags, i), *_row(lib.tags, k), named)
+        cols = _shared(*_row(lib.tags, i), *_row(lib.tags, k), lib.tag_named)
         return [lib.tag_names[c] for c in cols] or None
     if reason == "language":
         return _language_line(lib.lang_shares, lib.sings, lib.lang_ids, i, k)
@@ -755,14 +767,16 @@ SELECT ta.artist_id::text AS id, count(*) AS n
 
 
 class _VectorSink:
-    """COPY's binary stream of (artist uuid, vector) tuples, parsed as it
-    arrives into arrays made once: the track means are never held twice."""
+    """COPY's binary stream of (artist uuid, embedding id, vector) tuples,
+    parsed as it arrives into arrays made once: the track means are never
+    held twice."""
 
     _HEADER = 19    # the signature, the flags, an empty header extension
 
     def __init__(self, rows: int) -> None:
         self.rows, self.read = rows, 0
         self.artists = np.empty((rows, 16), dtype=np.uint8)
+        self.tracks = np.empty(rows, dtype=np.int64)
         self.T: Optional[np.ndarray] = None
         self._buf = bytearray()
         self._header = True
@@ -776,12 +790,14 @@ class _VectorSink:
             del self._buf[:self._HEADER]
             self._header = False
         if self._tuple is None:
-            if len(self._buf) < 30:
+            if len(self._buf) < 38:
                 return len(data)
             # a tuple: its field count; the uuid's length and bytes; the
-            # vector's length, dimension, a spare word and its float4s
-            dim = int.from_bytes(self._buf[26:28], "big")
+            # int4's; the vector's length, dimension, a spare word and its
+            # float4s
+            dim = int.from_bytes(self._buf[34:36], "big")
             self._tuple = np.dtype([("fields", ">i2"), ("id_len", ">i4"), ("id", np.uint8, (16,)),
+                                    ("e_len", ">i4"), ("e", ">i4"),
                                     ("v_len", ">i4"), ("dim", ">i2"), ("spare", ">i2"), ("v", ">f4", (dim,))])
             self.T = np.empty((self.rows, dim), dtype=np.float32)
         whole = min(len(self._buf) // self._tuple.itemsize, self.rows - self.read)
@@ -789,6 +805,7 @@ class _VectorSink:
             size = whole * self._tuple.itemsize
             block = np.frombuffer(bytes(self._buf[:size]), dtype=self._tuple)
             self.artists[self.read:self.read + whole] = block["id"]
+            self.tracks[self.read:self.read + whole] = block["e"]
             self.T[self.read:self.read + whole] = block["v"]
             self.read += whole
             del self._buf[:size]
@@ -857,12 +874,13 @@ def load_library(cur, facts: Facts) -> Library:
 
     cur.execute(f"SELECT count(*) AS n {_LIBRARY_TRACKS_FROM}")
     sink = _VectorSink(cur.fetchone()["n"])
-    cur.copy_expert(f"COPY (SELECT ta.artist_id, e.vector {_LIBRARY_TRACKS_FROM} ORDER BY e.id, ta.artist_id) "
+    cur.copy_expert(f"COPY (SELECT ta.artist_id, e.id, e.vector {_LIBRARY_TRACKS_FROM} ORDER BY e.id, ta.artist_id) "
                     "TO STDOUT (FORMAT binary)", sink)
     if sink.read != sink.rows:
         raise RuntimeError(f"artist kin: {sink.read} track means read of {sink.rows}")
     T = sink.T if sink.T is not None else np.empty((0, 1), dtype=np.float32)
     art = np.array([index[str(uuid.UUID(bytes=row.tobytes()))] for row in sink.artists], dtype=np.int64)
+    track = sink.tracks
     del sink
 
     _temp_for(cur, ids)
@@ -881,7 +899,7 @@ def load_library(cur, facts: Facts) -> Library:
     instruments = [(index[r["id"]], r["label"], r["total"], r["shown"]) for r in cur.fetchall()]
 
     return build_library(ids, np.array([r["n"] for r in artists], dtype=np.int64),
-                         np.array([r["sings"] for r in artists], dtype=bool), T, art,
+                         np.array([r["sings"] for r in artists], dtype=bool), T, art, track,
                          tags, tag_genres, langs, years, moods, instruments, instrument_rows)
 
 
@@ -916,32 +934,41 @@ def _digest(sql: str) -> str:
 
 
 # A digest of everything the scored rows are a function of: the formula; the
-# analysed tracks (an embedding, when it was written, its track's primary
-# artists — a merge that moves a track moves it); the instrument rows; the
-# zero-shot labels; who is owned and who sings; the MBIDs; MusicBrainz's rows
-# here. None of it scans a table the phantom layer fills.
+# library's analysed tracks — an OWNED artist's (an embedding, when it was
+# written, its track's primary artists: a merge that moves a track moves
+# it), their instrument rows, the zero-shot labels as they read today; who
+# is owned and which of them sing; the MBIDs; MusicBrainz's rows here. An
+# analysis of a track nobody owns (a stream's, a peer's) is no input and
+# moves nothing. One input is left out on purpose: whether an artist NOT
+# owned sings decides only if a line may say "sung in" of it, and a bio that
+# arrives for one opened page is no reason to compute every seed again — the
+# line follows at the next round another input asks for.
 _SCORED_MARK_SQL = "SELECT decode(md5(" + " || '|' || ".join((
     "%(formula)s",
     _digest(f"""SELECT md5(string_agg(e.id || ':' || extract(epoch FROM e.updated_at) || ':' || ta.artist_id,
-                                      ',' ORDER BY e.id, ta.artist_id)) {_TRACKS_FROM}"""),
-    _digest("SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') FROM track_instruments"),
-    _digest("SELECT md5(string_agg(id || ':' || key || ':' || label_set, ',' ORDER BY id)) FROM zero_shot_labels"),
-    _digest(f"SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM ({ARTIST_OWNED_SET}) o"),
+                                      ',' ORDER BY e.id, ta.artist_id))
+                  {_TRACKS_FROM} JOIN owned o ON o.artist_id = ta.artist_id"""),
+    _digest(f"""SELECT count(*) || ':' || coalesce(max(ti.updated_at)::text, '')
+                  FROM track_instruments ti
+                 WHERE ti.track_id IN (SELECT e.track_id {_TRACKS_FROM} JOIN owned o ON o.artist_id = ta.artist_id)"""),
+    _digest("""SELECT md5(string_agg(id || ':' || key || ':' || label_set || ':' || md5(prompt) || ':'
+                                     || md5(vector::text), ',' ORDER BY id)) FROM zero_shot_labels"""),
+    _digest("SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM owned o"),
     _digest("""SELECT md5(string_agg(a.id::text, ',' ORDER BY a.id)) FROM artists a
-                WHERE a.is_vocalist = 'vocal'
-                  AND (a.id IN (SELECT artist_id FROM artist_mbids)
-                       OR a.id IN (SELECT ta.artist_id FROM embeddings e
-                                     JOIN track_artists ta ON ta.track_id = e.track_id))"""),
+                 JOIN owned o ON o.artist_id = a.id WHERE a.is_vocalist = 'vocal'"""),
     _digest("""SELECT md5(string_agg(mbid || ':' || artist_id || ':' || confidence, ',' ORDER BY mbid))
                  FROM artist_mbids"""),
     "(SELECT v FROM mb) ",
 )) + "), 'hex') AS mark"
 
 # The edges' digest: the credits and members they are read from, the files
-# owned, MusicBrainz's rows, and the owner's own listens.
+# owned, MusicBrainz's rows, the owner's own listens and the radio and mix
+# sessions that take listens out of them. Left to the next move of any of
+# these: a composer's first track as a performer where no file of it is
+# owned.
 _EDGES_MARK_SQL = "SELECT decode(md5(" + " || '|' || ".join((
     "%(formula)s",
-    _digest(f"SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM ({ARTIST_OWNED_SET}) o"),
+    _digest("SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM owned o"),
     _digest("""SELECT md5(string_agg(f.track_id || ':' || ta.role || ':' || ta.artist_id, ','
                                      ORDER BY f.track_id, ta.role, ta.artist_id))
                  FROM (SELECT DISTINCT track_id FROM owned_files) f
@@ -959,16 +986,18 @@ _EDGES_MARK_SQL = "SELECT decode(md5(" + " || '|' || ".join((
                  FROM artist_mbids"""),
     _digest("""SELECT count(*) || ':' || coalesce(max(id), 0) FROM listening_history
                 WHERE source = 'sautium' AND completed AND NOT skipped"""),
+    _digest("""SELECT count(*) || ':' || coalesce(max(ended_at)::text, '') FROM listening_sessions
+                WHERE origin IN ('radio', 'mix') AND source = 'sautium' AND ended_at IS NOT NULL"""),
     "(SELECT v FROM mb) ",
 )) + "), 'hex') AS mark"
 
 
 def _marks(cur) -> Tuple[bytes, bytes]:
     import mb_backend
-    mb = f"WITH mb AS ({mb_backend.MB_DATA_MARK_SQL}) "
-    cur.execute(mb + _SCORED_MARK_SQL, {"formula": _formula()})
+    read = f"WITH mb AS ({mb_backend.MB_DATA_MARK_SQL}), owned AS MATERIALIZED ({ARTIST_OWNED_SET}) "
+    cur.execute(read + _SCORED_MARK_SQL, {"formula": _formula()})
     scored = bytes(cur.fetchone()["mark"])
-    cur.execute(mb + _EDGES_MARK_SQL, {"formula": _formula()})
+    cur.execute(read + _EDGES_MARK_SQL, {"formula": _formula()})
     return scored, bytes(cur.fetchone()["mark"])
 
 
@@ -980,11 +1009,26 @@ _SYNC_SEEDS_SQL = (
     f"""INSERT INTO artist_kin_seeds (artist_id)
         SELECT o.artist_id FROM ({ARTIST_OWNED_SET}) o
         ON CONFLICT (artist_id) DO NOTHING""",
-    f"""DELETE FROM artist_kin_seeds s
-         WHERE NOT s.asked AND NOT EXISTS (SELECT 1 FROM ({ARTIST_OWNED_SET}) o WHERE o.artist_id = s.artist_id)""",
-    """DELETE FROM artist_kin k
-        WHERE NOT EXISTS (SELECT 1 FROM artist_kin_seeds s WHERE s.artist_id = k.artist_id)""",
+    f"""WITH gone AS (
+            DELETE FROM artist_kin_seeds s
+             WHERE NOT s.asked
+               AND NOT EXISTS (SELECT 1 FROM ({ARTIST_OWNED_SET}) o WHERE o.artist_id = s.artist_id)
+            RETURNING s.artist_id)
+        DELETE FROM artist_kin k USING gone g WHERE k.artist_id = g.artist_id""",
 )
+
+
+def _alone(cur) -> None:
+    """The rest of this transaction writes the table alone, and no artist
+    is merged or deleted under it: the derives' lock (credits.lock_credits),
+    which every merge and every sweep of artists holds. A write here
+    deletes a seed's rows and inserts others, whose foreign keys wait for a
+    merge that is deleting the artist while its cascade waits for this
+    write — one of the two would be aborted, and it could be the merge.
+    Taken after the reads, before the first row is touched."""
+    from credits import CREDITS_LOCK_KEY
+    cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
+
 
 _NEW_ROWS_DDL = """CREATE TEMP TABLE kin_new (
     artist_id uuid, kin_artist_id uuid, reason artist_kin_reason, side artist_kin_side,
@@ -1023,6 +1067,7 @@ def _write_scored(seeds: List[str], rows: list, sides: List[str], mark: bytes) -
         cur.execute(_NEW_ROWS_DDL)
         execute_values(cur, "INSERT INTO kin_new VALUES %s", rows,
                        template="(%s::uuid, %s::uuid, %s, %s, %s, %s, %s::text[])", page_size=500)
+        _alone(cur)
         for sql in _REPLACE_SCORED_SQL:
             cur.execute(sql, {"seeds": seeds, "sides": sides, "mark": mark})
 
@@ -1185,6 +1230,7 @@ def _write_edges(cur, mark: bytes) -> None:
                               AND kin_artist_id NOT IN (SELECT artist_id FROM kin_nobody)
                             GROUP BY artist_id, kin_artist_id, reason) e
                     WHERE position <= %(kept)s""", params)
+    _alone(cur)
     for sql in _REPLACE_EDGES_SQL:
         cur.execute(sql, params)
 
@@ -1244,11 +1290,13 @@ def run_round(force: bool = False, ends=lambda: False) -> Round:
     from db_pool import transaction
     from psycopg2.extras import RealDictCursor
     done = Round()
-    with transaction(RealDictCursor) as cur:
+    with transaction() as cur:
+        _alone(cur)
         for sql in _SYNC_SEEDS_SQL:
             cur.execute(sql)
         if force:
             cur.execute("UPDATE artist_kin_seeds SET scored_mark = NULL, edges_mark = NULL")
+    with transaction(RealDictCursor) as cur:
         scored, edges = _marks(cur)
         cur.execute("""SELECT count(*) FILTER (WHERE scored_mark IS DISTINCT FROM %(scored)s) AS scored,
                               count(*) FILTER (WHERE edges_mark IS DISTINCT FROM %(edges)s) AS edges
@@ -1304,6 +1352,9 @@ def run_round(force: bool = False, ends=lambda: False) -> Round:
 
 _ask_lock = threading.Lock()
 _asking: set = set()
+# One list at a time: each holds the outward side's arrays while it runs, on
+# a thread nothing holds back, beside whatever else the machine is doing.
+_one_answer = threading.Lock()
 
 
 def ask_page(artist_id: str) -> bool:
@@ -1314,23 +1365,30 @@ def ask_page(artist_id: str) -> bool:
     seed from then on, which the rounds keep current. True while that first
     list is on its way: the page shows without it, and its end tells every
     open page to read again."""
-    from db_pool import db_query_one
+    from db_pool import transaction
     with _ask_lock:
         if artist_id in _asking:
             return True
-    if db_query_one("SELECT 1 AS x FROM artist_kin_seeds WHERE artist_id = %(a)s::uuid AND asked",
-                    {"a": artist_id}):
-        return False
-    with _ask_lock:
-        if artist_id in _asking:
-            return True
+        # The ask is the seed's own committed fact, and the one request that
+        # makes it starts the list: a list that fails is then the rounds' to
+        # compute (its mark is not the current one), never this page's to
+        # ask for again
+        with transaction() as cur:
+            cur.execute("""INSERT INTO artist_kin_seeds (artist_id, asked) VALUES (%(a)s::uuid, TRUE)
+                           ON CONFLICT (artist_id) DO UPDATE SET asked = TRUE
+                            WHERE NOT artist_kin_seeds.asked
+                           RETURNING 1""", {"a": artist_id})
+            if not cur.fetchone():
+                return False
         _asking.add(artist_id)
 
     def run() -> None:
         try:
-            _answer_page(artist_id)
+            with _one_answer:
+                _answer_page(artist_id)
         except Exception:
             logger.error("artist kin: the list of opened page %s failed", artist_id, exc_info=True)
+            kin.wake()
         finally:
             with _ask_lock:
                 _asking.discard(artist_id)
@@ -1345,8 +1403,6 @@ def _answer_page(artist_id: str) -> None:
     from db_pool import transaction
     from psycopg2.extras import RealDictCursor, execute_values
     with transaction(RealDictCursor) as cur:
-        cur.execute("""INSERT INTO artist_kin_seeds (artist_id, asked) VALUES (%(a)s::uuid, TRUE)
-                       ON CONFLICT (artist_id) DO UPDATE SET asked = TRUE""", {"a": artist_id})
         scored, edges = _marks(cur)
         _spaces(cur)
         out = load_outward(cur)
@@ -1361,11 +1417,12 @@ def _answer_page(artist_id: str) -> None:
         cur.execute(_NEW_ROWS_DDL)
         execute_values(cur, "INSERT INTO kin_new VALUES %s", rows,
                        template="(%s::uuid, %s::uuid, %s, %s, %s, %s, %s::text[])", page_size=500)
-        for sql in _REPLACE_SCORED_SQL:
-            cur.execute(sql, {"seeds": [artist_id], "sides": _SIDES, "mark": scored})
         cur.execute("CREATE TEMP TABLE kin_seeds_now ON COMMIT DROP AS SELECT %(a)s::uuid AS artist_id",
                     {"a": artist_id})
         _write_edges(cur, edges)
+        _alone(cur)
+        for sql in _REPLACE_SCORED_SQL:
+            cur.execute(sql, {"seeds": [artist_id], "sides": _SIDES, "mark": scored})
     logger.info("artist kin: opened page %s, %d neighbour(s)", artist_id, len(rows))
 
 
@@ -1419,17 +1476,19 @@ class ArtistKin:
         self._off_idle = device.on_idle(self.wake)
 
     def stop(self) -> None:
-        """No round starts after this; one under way ends at its next chunk."""
-        if self._thread is None:
+        """No round starts after this. One under way ends at its next chunk
+        and is not waited for: its load is a minute and more on a small
+        machine, every write of it a transaction of its own, and the thread
+        a daemon the process leaves behind."""
+        if self._listener is None:
             return
         from desktop.p2p import load_meter
         self._listener.stop()
+        self._listener = None
         self._off_idle()
         self._stopped = True
         self._wake.set()
         load_meter.listening.interrupt()
-        self._thread.join()
-        self._thread = None
 
     def wake(self) -> None:
         self._wake.set()

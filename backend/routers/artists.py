@@ -206,9 +206,11 @@ PAGE_LINK_TILES = 6
 
 # Ours for a page (artist_kin): one tile a neighbour. A pair with a stated
 # link and a ranked row is one tile under the link's line (the first of its
-# links in the enum's order); `group` is where the neighbour stands — in the
-# library or not — read here, as everywhere, never stored. Owned first; in
-# each group the links, the most attested first, then the ranking.
+# links in the enum's order, at that link's place); `group` is where the
+# neighbour stands — in the library or not — read here, as everywhere, never
+# stored. Owned first; in each group the links, the most attested first, then
+# the ranking. A link to a bare name (a compound credit's part with no track
+# and no MBID) is no tile: its page would be empty, as Last.fm's list has it.
 _KIN_TILES_SQL = f"""
     SELECT a.id::text AS id,
            a.name,
@@ -219,10 +221,10 @@ _KIN_TILES_SQL = f"""
            coalesce(l.reason, r.reason)::text AS reason,
            CASE WHEN l.reason IS NULL THEN r.detail ELSE '{{}}'::text[] END AS detail,
            r.position
-      FROM (SELECT kin_artist_id, min(reason) AS reason, min(position) AS position
+      FROM (SELECT DISTINCT ON (kin_artist_id) kin_artist_id, reason, position
               FROM artist_kin
              WHERE artist_id = %(id)s::uuid AND score IS NULL AND position <= %(links)s
-             GROUP BY kin_artist_id) l
+             ORDER BY kin_artist_id, reason) l
       FULL JOIN (SELECT kin_artist_id, reason, detail, position
                    FROM artist_kin
                   WHERE artist_id = %(id)s::uuid
@@ -230,6 +232,8 @@ _KIN_TILES_SQL = f"""
         USING (kin_artist_id)
       JOIN artists a ON a.id = kin_artist_id
      CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS owned) o
+     WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
+        OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
      ORDER BY o.owned DESC, l.position NULLS LAST, l.reason, r.position, a.name"""
 
 # Last.fm's list for a page ours does not answer, whole, by its match score
@@ -812,8 +816,13 @@ def get_artist(
     # get no similar block rather than a misattributed one.
     ours = [] if split else db_query(_KIN_TILES_SQL, {"id": artist_id, "top": PAGE_LIBRARY_TILES,
                                                        "links": PAGE_LINK_TILES})
-    ranked = [t.pop("position") for t in ours]
-    lastfm_similar = ([] if any(p is not None for p in ranked) or (split and not is_external)
+    ranked = any([t.pop("position") is not None for t in ours])
+    if not ranked:
+        # the two groups are the ranking's; a page with links alone, and
+        # Last.fm's list after them in its own order, has no such divide
+        for t in ours:
+            t["group"] = None
+    lastfm_similar = ([] if ranked or (split and not is_external)
                       else db_query(_LASTFM_TILES_SQL, {"id": artist_id}))
     named = {t["id"] for t in ours}
     artist["similar_artists"] = ours + [t for t in lastfm_similar if t["id"] not in named]

@@ -230,8 +230,59 @@ def test_a_changed_input_brings_the_lists_again_and_a_row_that_stayed_is_not_rew
     assert not any(r[2] == "era" for r in lib.rows(a) if r[3] == "library")
 
 
+def test_what_is_no_input_of_the_lists_brings_no_round(lib):
+    lib.scenes()
+    far = lib.artist("Far Dub", "dub", owned=False)
+    _round()
+    # a stream of an artist nobody owns is analysed, a peer's analysis of one arrives
+    tid = str(uuid.uuid4())
+    lib.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Streamed')", (tid,))
+    lib.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (tid, far))
+    lib.cur.execute("INSERT INTO embeddings (vector, model_id, track_id) VALUES (%s::vector, %s, %s)",
+                    (_vector(lib._unit(lib.centres["dub"])), MODEL, tid))
+    lib.cur.execute("INSERT INTO track_instruments (track_id, instruments, analysis_version) "
+                    "VALUES (%s, '{\"piano\": 0.9}', 1)", (tid,))
+    # a bio says an artist not owned sings: a line's matter, for the next round another input brings
+    lib.cur.execute("UPDATE artists SET is_vocalist = 'vocal' WHERE id = %s", (far,))
+    done = _round()
+    assert (done.seeds, done.edges) == (0, False)
+
+
+def test_a_zero_shot_label_read_anew_brings_the_lists_again(lib):
+    lib.scenes()
+    _round()
+    lib.cur.execute("INSERT INTO zero_shot_labels (model_id, label_set, key, prompt, vector) "
+                    "VALUES (%s, 'moods', 'calm and relaxing', 'calm music', %s::vector)",
+                    (MODEL, _vector(lib._unit(lib.centres["dub"]))))
+    assert _round().seeds == 24
+    # the same label under another prompt: its id and key stay, every score derived from it moved
+    lib.cur.execute("UPDATE zero_shot_labels SET prompt = 'quiet music', vector = %s::vector",
+                    (_vector(lib._unit(lib.centres["bop"])),))
+    assert _round().seeds == 24
+    assert _round().seeds == 0
+
+
+def test_a_track_two_artists_are_primarily_by_is_no_vote_between_them():
+    import artist_kin
+    rng = np.random.default_rng(3)
+    centre = rng.normal(size=16)
+    # two artists far apart in sound, three tracks each, and one track both are primarily by
+    own = np.vstack([centre + 0.05 * rng.normal(size=16) for _ in range(3)]
+                    + [-centre + 0.05 * rng.normal(size=16) for _ in range(3)])
+    joint = rng.normal(size=16)
+    T = np.vstack([own, joint, joint]).astype(np.float32)
+    art = np.array([0, 0, 0, 1, 1, 1, 0, 1])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(artist_kin, "KNN_K", 1)
+        apart = artist_kin.vote_graph(T.copy(), art, np.arange(8), 2)
+        shared = artist_kin.vote_graph(T.copy(), art, np.array([0, 1, 2, 3, 4, 5, 6, 6]), 2)
+    # read as two tracks, the joint one's rows are each other's nearest; as one track, they are not
+    assert apart[0, 1] > 0.3 and shared[0, 1] < apart[0, 1] / 3
+
+
 def test_a_round_cut_between_chunks_leaves_what_it_wrote_current_and_the_next_takes_the_rest(lib, monkeypatch):
     import artist_kin
+    from desktop.p2p import load_meter
     lib.scenes()
     monkeypatch.setattr(artist_kin, "SEEDS_PER_WRITE", 10)
     asked = itertools.count()
@@ -247,6 +298,13 @@ def test_a_round_cut_between_chunks_leaves_what_it_wrote_current_and_the_next_ta
 
     done = _round(force=True)
     assert (done.seeds, done.edges) == (24, True)
+
+    # the worker's own question between chunks: the music here ends a round where it stands
+    load_meter.listening.set(True)
+    done = _round(force=True, ends=artist_kin.ArtistKin()._ends)
+    assert (done.seeds, done.held, done.edges) == (0, True, False)
+    load_meter.listening.set(False)
+    assert _round(ends=artist_kin.ArtistKin()._ends).seeds == 24
 
 
 def test_the_table_follows_a_merge_and_a_delete(lib):
@@ -310,19 +368,28 @@ def test_the_owned_set_is_the_owned_predicate(lib):
     lib.artist("Far Dub", "dub", owned=False)
     # owned through a composer's credit alone, and through an album's credit alone
     composer = lib.artist("Pen Only", "bop", owned=False, bound=False)
-    lib.cur.execute("SELECT track_id FROM track_artists WHERE artist_id = %s LIMIT 1", (scenes["bop"][0],))
+    headliner = lib.artist("Name On The Sleeve", "bop", owned=False, bound=False)
+    lib.cur.execute("""SELECT ta.track_id, mf.album_variant_id, av.album_id FROM track_artists ta
+                         JOIN media_files mf ON mf.track_id = ta.track_id
+                         JOIN album_variants av ON av.id = mf.album_variant_id
+                        WHERE ta.artist_id = %s LIMIT 1""", (scenes["bop"][0],))
+    track, _, album = lib.cur.fetchone()
     lib.cur.execute("INSERT INTO track_credits (track_id, role, artist_id, source, position) "
-                    "VALUES (%s, 'composer', %s, 'tag', 0)", (lib.cur.fetchone()[0], composer))
+                    "VALUES (%s, 'composer', %s, 'tag', 0)", (track, composer))
+    group = str(uuid.uuid4())
+    lib.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (group, album))
+    lib.cur.execute("INSERT INTO album_credits (album_id, release_group, position, name, mbid, artist_id) "
+                    "VALUES (%s, %s, 0, 'Name On The Sleeve', %s, %s)", (album, group, str(uuid.uuid4()), headliner))
     lib.cur.execute(f"SELECT a.id::text FROM artists a WHERE {ARTIST_OWNED} ORDER BY 1")
     by_predicate = [r[0] for r in lib.cur.fetchall()]
     lib.cur.execute(f"SELECT o.artist_id::text FROM ({ARTIST_OWNED_SET}) o ORDER BY 1")
     assert [r[0] for r in lib.cur.fetchall()] == by_predicate
-    assert composer in by_predicate and len(by_predicate) == 25
+    assert {composer, headliner} < set(by_predicate) and len(by_predicate) == 26
 
 
 # ─── the worker ──────────────────────────────────────────────────────────
 
-def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_none_while_held(
+def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_none_while_the_music_plays(
         lib, scratch_dsn, monkeypatch):
     import artist_kin
     import db_pool
@@ -332,15 +399,16 @@ def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_n
     monkeypatch.setattr(type(db_pool.settings), "database_url", property(lambda self: scratch_dsn))
     rounds, ran = [], threading.Semaphore(0)
 
+    held = []
+
     def round_(**kw):
-        rounds.append(artist_kin.Round())
+        rounds.append(artist_kin.Round(held=bool(held) and held.pop()))
         ran.release()
         return rounds[-1]
 
     monkeypatch.setattr(artist_kin, "run_round", round_)
     settled = [True]
     monkeypatch.setattr(artist_kin, "_settled", lambda: settled[0])
-    monkeypatch.setattr(load_meter.listening, "hold", lambda **kw: False)
     monkeypatch.setattr(device, "_lane", device._Lane())
     monkeypatch.setattr(device, "empty_cache", lambda dev=None: None)
     worker = artist_kin.ArtistKin()
@@ -360,9 +428,21 @@ def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_n
             pass
         assert ran.acquire(timeout=20)
         assert len(rounds) == 3
+        # HQPlayer plays here: the word waits for the music's end, which is the event
+        load_meter.listening.set(True)
+        lib.cur.execute("SELECT pg_notify('sautium_scan_done', '')")
+        assert not ran.acquire(timeout=1) and worker._ends()
+        load_meter.listening.set(False)
+        assert ran.acquire(timeout=20)
+        # a round the music cut mid-way: the rest is taken with no further word
+        held.append(True)
+        worker.wake()
+        assert ran.acquire(timeout=20) and ran.acquire(timeout=20)
+        assert [r.held for r in rounds[-2:]] == [True, False]
     finally:
         worker.stop()
-    assert device._lane.standing == [] and worker._thread is None
+    worker._thread.join(20)
+    assert device._lane.standing == [] and not worker._thread.is_alive()
     worker.wake()
     assert not ran.acquire(timeout=0.5)
 
@@ -505,6 +585,16 @@ def test_the_kin_arm_reads_ours_first_and_lastfm_only_for_a_seed_ours_does_not_a
     # a seed ours has no ranked row for keeps Last.fm's
     assert _kin_of(lib, lastfm_only) == {lastfm_only, stranger}
 
+    # Discovery's seed_kin as the database runs it: the analysed tracks of the seed's kin
+    import database
+    from sqlalchemy import text
+    lib.cur.execute("SELECT track_id::text FROM track_artists WHERE artist_id = %s LIMIT 1", (seed,))
+    with database.SessionLocal() as db:
+        found = {str(r[0]) for r in db.execute(text(
+            "SELECT DISTINCT ta.artist_id FROM embeddings e JOIN track_artists ta ON ta.track_id = e.track_id "
+            f"WHERE {discovery_engine._SEED_KIN_PRED}"), {"seed_tid": lib.cur.fetchone()[0]})}
+    assert found == kin
+
     # the neighbours past KIN_ARM_NEIGHBOURS stay out of the arm, and so do the links past it
     lib.cur.execute("UPDATE artist_kin SET position = position + %s WHERE artist_id = %s AND side = 'library'",
                     (artist_kin.KIN_ARM_NEIGHBOURS, seed))
@@ -559,6 +649,30 @@ def test_an_owned_artists_page_shows_links_then_owned_neighbours_then_those_not_
     assert "position" not in tiles[0]
 
 
+def test_a_page_ours_has_only_links_for_shows_them_and_lastfms_list_with_no_divide(lib):
+    scenes = lib.scenes()
+    # a guest with no analysed track of its own and no MusicBrainz row: no ranked row
+    guest = lib.artist("Guest Only", "dub", owned=False, bound=False)
+    host, far = scenes["dub"][0], lib.artist("Far Bop", "bop", owned=False)
+    lib.track(host, "Dub A", "dub", 9, featured=guest)
+    # two links to one artist: the tile reads the first of them, at that link's own place
+    other = scenes["dub"][1]
+    for n in (10, 11):
+        lib.track(other, "Dub B", "dub", n, featured=guest)
+    lib.cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                    "VALUES (%(g)s, %(far)s, 0.9, 'lastfm'), (%(g)s, %(owned)s, 0.8, 'lastfm'), "
+                    "(%(g)s, %(host)s, 0.7, 'lastfm')", {"g": guest, "far": far, "owned": scenes["bop"][0],
+                                                         "host": host})
+    _round()
+    assert lib.links(guest) == {(other, "recorded_with"), (host, "recorded_with")}
+    tiles = _page(guest)["similar_artists"]
+    assert [(t["id"], t["source"], t["reason"]) for t in tiles] == [
+        (other, "ours", "recorded_with"), (host, "ours", "recorded_with"),
+        (far, "lastfm", None), (scenes["bop"][0], "lastfm", None)]
+    # the owned and the not-owned stand in Last.fm's order: no group, so no label
+    assert {t["group"] for t in tiles} == {None}
+
+
 def test_the_page_shows_the_tables_first_owned_neighbours(lib, monkeypatch):
     from routers import artists
     scenes = lib.scenes()
@@ -570,6 +684,7 @@ def test_the_page_shows_the_tables_first_owned_neighbours(lib, monkeypatch):
     assert [t["id"] for t in _page(seed)["similar_artists"]] == whole[:5]
 
 
+@pytest.mark.kin_asks
 def test_a_not_owned_artists_first_open_computes_its_list_and_tells_the_page(lib, monkeypatch):
     from routers import artists
     scenes = lib.scenes()
@@ -597,6 +712,34 @@ def test_a_not_owned_artists_first_open_computes_its_list_and_tells_the_page(lib
     lib.artist("Dub New", "dub")
     assert _round().seeds == 26
     assert len(_page(far)["similar_artists"]) == len(tiles) + 1
+
+
+@pytest.mark.kin_asks
+def test_a_first_open_that_fails_is_asked_once_and_left_to_the_rounds(lib, monkeypatch):
+    import artist_kin
+    from routers import artists
+    lib.scenes()
+    far = lib.artist("Far Dub", "dub", owned=False)
+    lib.artist("Far Dub Too", "dub", owned=False)
+    _round()
+    told, woken = threading.Event(), threading.Event()
+    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artist_kin.kin, "wake", woken.set)
+    whole = artist_kin.outward_list
+
+    def broken(*a, **kw):
+        raise RuntimeError("planted")
+    monkeypatch.setattr(artist_kin, "outward_list", broken)
+    assert _page(far)["kin_pending"] is True
+    assert told.wait(30) and woken.is_set()
+    # the page that reads again is not told to wait again, and no second list is started
+    assert _page(far)["kin_pending"] is False
+    assert not any(t.name == "artist-kin-ask" for t in threading.enumerate())
+    lib.cur.execute("SELECT asked, scored_mark FROM artist_kin_seeds WHERE artist_id = %s", (far,))
+    assert lib.cur.fetchone() == (True, None)
+    monkeypatch.setattr(artist_kin, "outward_list", whole)
+    assert _round().seeds == 1
+    assert len(lib.ranked(far, "outward")) == 9
 
 
 # ─── the schema ──────────────────────────────────────────────────────────

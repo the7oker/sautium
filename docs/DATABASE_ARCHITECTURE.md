@@ -461,7 +461,10 @@ opening their page (`artist_kin_seeds.asked`).
   among all of them) that share a MusicBrainz genre with it — genres (0.7),
   era (0.7), language (0.2), a z-score within the 200 that share most; the
   first 20. An artist's era is the median first-release year of its studio
-  albums, else of all its groups, else the year it began. `reason` is the
+  albums, else of all its groups, else the year it began. A row that is no
+  artist — bound to one of MusicBrainz's special-purpose MBIDs, or holding
+  the id of one of their names (a compilation's "Various Artists") — is
+  nobody's neighbour and nobody's link. `reason` is the
   signal of the largest weighted z that has something true to name, `detail`
   what its line names: genres MusicBrainz lists as genres, a language where
   both artists sing (`artists.is_vocalist`), a decade where the two are
@@ -469,7 +472,8 @@ opening their page (`artist_kin_seeds.asked`).
   tracks (never theremin or accordion). The instruments are stored as a line
   and a re-rank whose weight is 0 (`INSTRUMENT_RERANK_BETA`).
 - **A link row** (`score` NULL) is a stated fact of its own, never a term of
-  a score: `recorded_with` (a MusicBrainz credit naming both, its joint uses
+  a score (a track two artists are primarily by casts no sound vote between
+  them): `recorded_with` (a MusicBrainz credit naming both, its joint uses
   at least five and more than its "/" and "vs." ones; a guest on an owned
   file; a compound credit's parts; an owned album's credit),
   `member` / `member_of` (MusicBrainz's answers where the node holds them:
@@ -490,13 +494,20 @@ opening their page (`artist_kin_seeds.asked`).
   current one — every seed when an input moved, since each score is a
   z-score over the pool — in chunks of 200, each written as a diff with its
   mark; the links are read again when their own mark moved (a listen moves
-  that one alone). A round with nothing due is the two digests, under a
-  second. It waits while HQPlayer plays here and in the quiet hours, before
-  a round and between chunks; on a CPU node it runs in the background's
-  share. Measured 2026-12-09 on a copy of the master's database (39.7 k
+  that one alone). The scored digest holds the library's inputs: an analysis
+  of a track nobody owns (a stream's, a peer's) moves nothing, and whether
+  an artist not owned sings — a line's matter — is left to the next round
+  another input brings. A round with nothing due is the two digests, about
+  a second. Every write takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
+  after its reads, so no artist is merged or deleted under it and the CLI's
+  round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
+  HQPlayer plays here and in the quiet hours, before a round and between
+  chunks; on a CPU node it runs in the background's share; a node's stop
+  does not wait for a round under way (each write is a transaction of its
+  own). Measured 2026-12-09 on a copy of the master's database (39.7 k
   analysed tracks of 3.5 k owned artists, 34 k artists with MusicBrainz rows,
   the dump) in a container held to four CPUs and 4 GB, the round on two of
-  them at nice 19: 82 s for all 5 710 seeds, about 340 MB of its own memory
+  them at nice 19: 62 s for all 5 710 seeds, about 350 MB of its own memory
   at the peak (the track means, held once, are 2 KB a track).
 - **A merge or a delete** takes the rows with the artist (`ON DELETE
   CASCADE` on both columns), and the next round — the merge's own word wakes
@@ -508,8 +519,13 @@ opening their page (`artist_kin_seeds.asked`).
   ours (`LASTFM_FILLS`, set in advance). The artist page shows ours the same
   way (`routers/artists._KIN_TILES_SQL`): the links, the owned neighbours,
   then those not in the library, each with its line; Last.fm's list only on
-  a page ours has no ranked row for. A name several owned namesakes share
-  has a profile mixed of them: its pages show none of ours. The assistant
+  a page ours has no ranked row for. A not-owned artist's list is computed
+  when its page is first opened (`artist_kin.ask_page`: the ask is the
+  seed's committed fact, the list a thread's, one at a time — 6–8 s and
+  ~90 MB on the master's size — and its end is said on the artists' stream;
+  one that fails is the rounds' to compute, never asked for again by the
+  page). A name several owned namesakes share has a profile mixed of them:
+  its pages show none of ours. The assistant
   reads the table (`db_init.ASSISTANT_READS`), not the seeds' ledger.
 - **What still reads `similar_artists`**: phantom growth
   (`backfill_similar`), the discovery graph's tiers and the MusicBrainz

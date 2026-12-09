@@ -241,15 +241,12 @@ as a GIN-index retrieve branch only). A much higher score (0.3+) = high-confiden
 ## Our own similar artists (computed on this node)
 
 **artist_kin** (artist_id UUID, kin_artist_id UUID, reason, side, score, position, detail TEXT[]) - \
-for a seed artist the node owns (or whose page was opened): a ranked row has `score` and `position` \
-(1 = nearest) on a `side` - 'library' = among the OWNED artists (by sound, genres, language, era, mood), \
-'outward' = among artists NOT owned (by MusicBrainz genres and era); `reason` is what the pair shares most \
-('sound', 'genres', 'language', 'era', 'mood', 'instruments') and `detail` names it (the genres, a decade). \
-A row with score NULL is a stated link ('recorded_with', 'member', 'member_of', 'plays_songs_by', \
-'songs_played_by', 'played_together'), its `position` its place among the seed's links of that reason \
-(1 = the most attested). Read it by `artist_id` (rows are directed, one list a seed); \
-prefer it to similar_artists for an artist that has ranked rows here, and fall back to similar_artists \
-for one that has none.
+one list a seed artist (read it by `artist_id`). A ranked row has `score` and `position` (1 = nearest) on a \
+`side`: 'library' = among the OWNED artists, 'outward' = among those NOT owned; `reason` is what the pair \
+shares most ('sound', 'genres', 'language', 'era', 'mood', 'instruments'), `detail` names it. A row with \
+score NULL is a stated link ('recorded_with', 'member', 'member_of', 'plays_songs_by', 'songs_played_by', \
+'played_together'), `position` its place among the seed's links of that reason. Prefer it to \
+similar_artists; fall back to similar_artists for an artist with no ranked rows here.
 
 ## Listening history
 
@@ -453,7 +450,8 @@ WHERE NOT EXISTS (                           -- phantom: user owns no audio by t
 LIMIT 20
 ```
 
-Phantom recommendations from an OWNED seed the user likes (strongest path, ~98% coverage):
+Phantom recommendations from an OWNED seed the user likes (strongest path, ~98% coverage; \
+its artist_kin rows with side = 'outward' are this node's own not-owned neighbours, read them too):
 ```sql
 SELECT a.id, a.name, MAX(s.match_score) AS score
 FROM similar_artists s
