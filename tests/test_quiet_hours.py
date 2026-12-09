@@ -342,6 +342,8 @@ HOLD_SITES = {
     # The loop's network steps: a night does not hold them (§ 0.4); its heavy
     # halves end at _heavy_seam in the hours, and their end wakes the loop
     ("backend/background_enrichment.py", "_seam", "hold"): {"music"},
+    ("backend/artist_kin.py", "ArtistKin._ends", "holds"): {"quiet"},
+    ("backend/artist_kin.py", "ArtistKin._run", "hold"): {"quiet"},
     ("backend/canon/ai_canon.py", "ai_canonize_stream._hold", "hold"): {"quiet"},
     ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
     ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},

@@ -857,6 +857,10 @@ def _loop() -> None:
 
             _end_the_drain()
             _set(current_step="idle")
+            # What the drain wrote (bindings, canon re-keys) is whole now:
+            # artist_kin, which sat it out, computes on it
+            import artist_kin
+            artist_kin.kin.wake()
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
         _end_the_drain()

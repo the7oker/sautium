@@ -6,7 +6,9 @@ Two-stage, one SQL statement:
 
   1. Recall, two arms: the POOL nearest track means (HNSW) UNION the "kin"
      arm — every analyzed track by the seed's primary artist(s) and their
-     Last.fm similar artists (capped at KIN_ARM_CAP by exact mean distance).
+     similar artists: this node's own (artist_kin, since 2026-12-09:
+     artist_kin.KIN_SQL), Last.fm's only for a seed ours does not answer
+     (capped at KIN_ARM_CAP by exact mean distance).
      Mean↔mean cosine is CONCENTRATED post-mean-flip — an entire radio batch
      fits in dist 0.042–0.070 while the intra-track segment spread is ~0.19 —
      so mean ordering is near-noise and is used only to shortlist candidates,
@@ -57,6 +59,7 @@ autocorrelated windows.
 from typing import Optional
 
 from db_pool import db_query_with_ef_search
+from artist_kin import KIN_SQL
 from sql_queries import HERE, best_rip_order, owned_rank
 
 POOL = 600              # mean-KNN recall horizon. Probe: widening 300→600 pulled
@@ -136,10 +139,7 @@ def similar_tracks(seed_uuid: str, exclude=(), limit: int = 20,
             WHERE ta.track_id = %(seed)s::uuid AND ta.role = 'primary'
         ),
         kin AS (
-            SELECT artist_id FROM seed_artists
-            UNION
-            SELECT sa.similar_artist_id FROM similar_artists sa
-            JOIN seed_artists s ON s.artist_id = sa.artist_id
+            {KIN_SQL}
         ),
         seed_tags AS (
             -- ::numeric is load-bearing: weight is INTEGER and the Jaccard

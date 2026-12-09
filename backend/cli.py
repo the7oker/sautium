@@ -1604,6 +1604,25 @@ def bench(tracks):
                    "analysis source for this machine.")
 
 
+@cli.command("artist-kin")
+@click.option("--force", is_flag=True, help="Compute every seed again, whatever its mark")
+def artist_kin_cmd(force):
+    """Bring our own similar artists (artist_kin) to the node's data.
+
+    One round of the background pass, here and now: the seeds whose inputs
+    changed since their rows were computed get their lists again; the rest
+    are skipped. In the background's share on a node whose models run on
+    the CPU."""
+    import hardware_profile
+    hardware_profile.supply_from_kept()
+    hardware_profile.into_the_share()
+    import artist_kin
+    began = time.monotonic()
+    done = artist_kin.run_round(force=force)
+    click.echo(f"{done.seeds} seed(s) computed{', the edges read again' if done.edges else ''} "
+               f"in {time.monotonic() - began:.0f} s")
+
+
 if __name__ == "__main__":
     logging.config.dictConfig(LOGGING_CONFIG)
     cli()

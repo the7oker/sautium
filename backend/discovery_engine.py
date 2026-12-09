@@ -26,6 +26,7 @@ live score distributions 2026-07-02.
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+import artist_kin
 import track_similarity
 import zero_shot
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, QUALITY_GATE, YEAR_GATE,
@@ -208,17 +209,17 @@ _SEED_SCORE = f"""1 - ((SELECT avg(w.best) FROM (
     - {track_similarity.W_TAG} * COALESCE({_SEED_TAG_JAC}, 0))"""
 
 # seed_kin retrieve predicate: candidate's primary artist is the seed's
-# primary artist or one of its Last.fm similars — the second recall arm
-# (mean-KNN misses the perceptual neighbourhood: Sade's own Sweetest Taboo
-# sat at mean-rank 678 for a Smooth Operator seed).
-_SEED_KIN_PRED = """EXISTS (
+# primary artist or one of its similar artists — this node's own, Last.fm's
+# only for a seed ours does not answer (artist_kin.KIN_SQL, the kin arm's
+# one definition) — the second recall arm (mean-KNN misses the perceptual
+# neighbourhood: Sade's own Sweetest Taboo sat at mean-rank 678 for a Smooth
+# Operator seed).
+_SEED_KIN_PRED = f"""EXISTS (
     SELECT 1 FROM track_artists kta
-    JOIN (SELECT sta.artist_id FROM track_artists sta
-          WHERE sta.track_id = CAST(:seed_tid AS uuid) AND sta.role = 'primary'
-          UNION
-          SELECT sa.similar_artist_id FROM similar_artists sa
-          JOIN track_artists sta2 ON sta2.track_id = CAST(:seed_tid AS uuid)
-              AND sta2.role = 'primary' AND sa.artist_id = sta2.artist_id) kk
+    JOIN (WITH seed_artists AS (
+              SELECT sta.artist_id FROM track_artists sta
+               WHERE sta.track_id = CAST(:seed_tid AS uuid) AND sta.role = 'primary')
+          {artist_kin.KIN_SQL}) kk
         ON kk.artist_id = kta.artist_id
     WHERE kta.track_id = e.track_id AND kta.role = 'primary')"""
 

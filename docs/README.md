@@ -146,6 +146,7 @@ sautium/
 │   ├── uuid_utils.py               # UUID v5 generators + normalization
 │   ├── discovery_engine.py         # the search engine (tools, sources, bridges)
 │   ├── track_similarity.py         # the one "similar tracks" scorer (radio, Now Playing, Discovery)
+│   ├── artist_kin.py               # our own similar artists, computed on the node (artist_kin)
 │   ├── lastfm.py / covers.py       # enrichment + artist/album artwork
 │   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
 │   ├── lb_dump_load.py             # ListenBrainz statistics dump loader
@@ -227,6 +228,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
 | `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |
 | `backend/track_similarity.py` | the one "similar tracks" scorer | DATABASE_ARCHITECTURE; PROGRESS § Radio and track similarity |
+| `backend/artist_kin.py` | our own similar artists: the formula, the round, the readers' fragment | DATABASE_ARCHITECTURE § Our own similar artists |
 | `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |
 | `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` | the zero-shot values as readers see them | DATABASE_ARCHITECTURE |
 | `backend/streaming/demo.py` | the demo policy: one full listen, then the excerpt | PHANTOM-DISCOVERY § Streaming |

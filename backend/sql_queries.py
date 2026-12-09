@@ -458,6 +458,22 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
                  WHERE tc.artist_id = a.id)
      OR {ARTIST_ALBUM_CREDITED})"""
 
+# The same definition as the set of owned artists' ids, for a pass over all
+# of them (artist_kin): read from the files, where ARTIST_OWNED's three
+# probes per artist would walk the phantom layer's rows. The two are held
+# equal by tests/test_artist_kin_db.py.
+ARTIST_OWNED_SET = """SELECT ta.artist_id FROM owned_files f
+                      JOIN track_artists ta ON ta.track_id = f.track_id
+                    UNION
+                    SELECT tc.artist_id FROM owned_files f
+                      JOIN track_credits tc ON tc.track_id = f.track_id
+                    UNION
+                    SELECT ac.artist_id FROM album_credits ac
+                      JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
+                      JOIN album_variants cav ON cav.album_id = ac.album_id
+                      JOIN owned_files f ON f.album_variant_id = cav.id
+                     WHERE ac.artist_id IS NOT NULL"""
+
 # A credit (track_credits) is no performing credit: the composer of an owned
 # file is owned — no phantom (ARTIST_OWNED) — while every engagement gate
 # above reads track_artists alone, so he engages nothing. The tiles and the

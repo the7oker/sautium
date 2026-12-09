@@ -1,0 +1,624 @@
+"""Our own similar artists (ARTIST-KIN-1): artist_kin, computed on the node
+from what it holds. The pass is idempotent, skips what is current, computes
+again on a changed input and follows a merge; the kin arm's fragment reads
+ours first and Last.fm's rows only for a seed ours does not answer; the
+artist page shows the stated links, the owned neighbours, then those not in
+the library, each with its reason.
+
+On a real PostgreSQL built from the migrations — the module's scratch
+database — with a planted library: three scenes of eight owned artists, each
+scene around its own sound and its own genres, and artists nobody owns that
+MusicBrainz files under the same genres. The names are made up. Skipped
+without a cluster."""
+
+import itertools
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend", REPO / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+psycopg2 = pytest.importorskip("psycopg2")
+sqlalchemy = pytest.importorskip("sqlalchemy")
+np = pytest.importorskip("numpy")
+pytest.importorskip("scipy")
+
+import mb_fakes  # noqa: E402
+
+MODEL = "5b1f7a52-0c1e-5d2a-9a55-3f1c2d4e6a01"
+SCENES = {"dub": ("dub", "reggae"), "bop": ("bebop", "hard bop"), "kraut": ("krautrock", "space rock")}
+YEARS = {"dub": 1976, "bop": 1958, "kraut": 1972}
+_ids = itertools.count(7000)
+
+
+def _vector(v) -> str:
+    return "[" + ",".join(f"{x:.6f}" for x in v) + "]"
+
+
+class Library:
+    """The scratch database as a node with a dump: artists with MusicBrainz
+    rows (a credit, a studio album with its tags, year and language), owned
+    files and analysed tracks."""
+
+    def __init__(self, cur):
+        self.cur = cur
+        self.rng = np.random.default_rng(20261209)
+        self.centres = {scene: self._unit(self.rng.normal(size=512)) for scene in SCENES}
+        self.tags, self.mb, self.credits = {}, {}, {}
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'planted', 512) "
+                    "ON CONFLICT DO NOTHING", (MODEL,))
+        self.mb_version("20261201-000000")
+
+    @staticmethod
+    def _unit(v):
+        return v / np.linalg.norm(v)
+
+    def mb_version(self, version: str) -> None:
+        """MusicBrainz's rows here are another load's: what says they changed."""
+        self.cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', %s) "
+                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (f'"{version}"',))
+
+    def tag(self, name: str) -> int:
+        if name not in self.tags:
+            self.tags[name] = next(_ids)
+            self.cur.execute("INSERT INTO mb_tag (id, name, ref_count) VALUES (%s, %s, 1)", (self.tags[name], name))
+            self.cur.execute("INSERT INTO mb_genre (id, gid, name) VALUES (%s, %s, %s)",
+                             (next(_ids), str(uuid.uuid4()), name))
+        return self.tags[name]
+
+    def credit(self, names: list, joins: list, uses: int = 10) -> int:
+        """A MusicBrainz credit of `names` (already artists here), used
+        `uses` times."""
+        cid = next(_ids)
+        self.cur.execute("INSERT INTO mb_artist_credit (id, name, artist_count, ref_count) VALUES (%s, %s, %s, %s)",
+                         (cid, "".join(n + j for n, j in zip(names, joins)), len(names), uses))
+        for pos, (name, join) in enumerate(zip(names, joins)):
+            self.cur.execute("INSERT INTO mb_artist_credit_name (artist_credit, position, artist, name, join_phrase) "
+                             "VALUES (%s, %s, %s, %s, %s)", (cid, pos, self.mb[name], name, join))
+        return cid
+
+    def artist(self, name: str, scene: str, owned: bool = True, tracks: int = 3, bound: bool = True,
+               year: int = None, language: int = None, sings: bool = False) -> str:
+        from uuid_utils import artist_uuid
+        aid = str(artist_uuid(name))
+        self.cur.execute("INSERT INTO artists (id, name, is_vocalist) VALUES (%s, %s, %s)",
+                         (aid, name, "vocal" if sings else None))
+        if bound:
+            gid = str(uuid.uuid4())
+            self.mb[name] = next(_ids)
+            self.cur.execute("INSERT INTO mb_artist (id, gid, name, sort_name) VALUES (%s, %s, %s, %s)",
+                             (self.mb[name], gid, name, name))
+            self.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, %s)",
+                             (gid, aid, "name_exact" if owned else "phantom"))
+            self.credits[name] = self.credit([name], [""])
+            rg, release = next(_ids), next(_ids)
+            self.cur.execute("INSERT INTO mb_release_group (id, gid, name, artist_credit, type) "
+                             "VALUES (%s, %s, %s, %s, 1)", (rg, str(uuid.uuid4()), name + " I", self.credits[name]))
+            self.cur.execute("INSERT INTO mb_release (id, gid, name, artist_credit, release_group, language) "
+                             "VALUES (%s, %s, %s, %s, %s, %s)",
+                             (release, str(uuid.uuid4()), name + " I", self.credits[name], rg, language))
+            self.cur.execute("INSERT INTO mb_release_country (release, country, date_year) VALUES (%s, 1, %s)",
+                             (release, year or YEARS[scene]))
+            for weight, genre in zip((5, 3), SCENES[scene]):
+                self.cur.execute("INSERT INTO mb_release_group_tag (release_group, tag, count) VALUES (%s, %s, %s)",
+                                 (rg, self.tag(genre), weight))
+                self.cur.execute("INSERT INTO mb_artist_tag (artist, tag, count) VALUES (%s, %s, %s)",
+                                 (self.mb[name], self.tag(genre), weight))
+        if owned:
+            for n in range(tracks):
+                self.track(aid, name, scene, n)
+        return aid
+
+    def track(self, aid: str, name: str, scene: str, n: int, featured: str = None) -> str:
+        """An owned, analysed track of the artist's, around its scene's sound."""
+        tid = str(uuid.uuid4())
+        album = str(uuid.uuid4())
+        self.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, f"{name} {n}"))
+        self.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (tid, aid))
+        if featured:
+            self.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'featured')",
+                             (tid, featured))
+        self.cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"{name} {n}"))
+        self.cur.execute("INSERT INTO album_variants (album_id, directory_path, raw_title) VALUES (%s, %s, %s) "
+                         "RETURNING id", (album, f"/music/{tid}", f"{name} {n}"))
+        self.cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, sample_rate, bit_depth, "
+                         "duration_seconds, track_number, disc_number) VALUES (%s, %s, %s, 44100, 16, 200, 1, 1)",
+                         (tid, self.cur.fetchone()[0], f"/music/{tid}/01.flac"))
+        vector = self._unit(self.centres[scene] + 0.6 * self._unit(self.rng.normal(size=512)))
+        self.cur.execute("INSERT INTO embeddings (vector, model_id, track_id) VALUES (%s::vector, %s, %s)",
+                         (_vector(vector), MODEL, tid))
+        return tid
+
+    def scenes(self) -> dict:
+        """Three scenes of eight owned artists: {scene: [artist ids]}."""
+        return {scene: [self.artist(f"{scene.title()} {chr(65 + n)}", scene) for n in range(8)] for scene in SCENES}
+
+    def rows(self, artist: str = None) -> list:
+        self.cur.execute("""SELECT artist_id::text, kin_artist_id::text, reason::text, side::text, score, position,
+                                   detail, xmin::text FROM artist_kin
+                             WHERE %(a)s::uuid IS NULL OR artist_id = %(a)s::uuid
+                             ORDER BY artist_id, side NULLS FIRST, position, kin_artist_id, reason""", {"a": artist})
+        return self.cur.fetchall()
+
+    def ranked(self, artist: str, side: str) -> list:
+        return [r[1] for r in self.rows(artist) if r[3] == side]
+
+    def links(self, artist: str) -> set:
+        return {(r[1], r[2]) for r in self.rows(artist) if r[3] is None}
+
+
+@pytest.fixture
+def lib(scratch_dsn, monkeypatch):
+    conn, pool, engine = mb_fakes.slice_fed(scratch_dsn, monkeypatch)
+    with conn.cursor() as cur:
+        cur.execute("""TRUNCATE mb_tag, mb_genre, mb_release_group_tag, mb_artist_tag, mb_release_country,
+                                mb_release_unknown_country, mb_release_group_secondary_type_join,
+                                embedding_models, similar_artists, listening_history, listening_sessions,
+                                mbws_artist_members CASCADE""")
+        import artist_kin
+        # a planted library is a few dozen tracks: a track's vote goes to its nearest few
+        monkeypatch.setattr(artist_kin, "KNN_K", 12)
+        yield Library(cur)
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+def _round(**kw):
+    import artist_kin
+    return artist_kin.run_round(**kw)
+
+
+# ─── the pass ────────────────────────────────────────────────────────────
+
+def test_a_round_lists_each_seeds_scene_first_and_the_next_round_writes_nothing(lib):
+    scenes = lib.scenes()
+    done = _round()
+    assert (done.seeds, done.edges, done.held) == (24, True, False)
+    for scene, artists in scenes.items():
+        for a in artists:
+            mates = set(artists) - {a}
+            ranked = lib.ranked(a, "library")
+            # its seven scene mates are its nearest seven, and nobody is its own neighbour
+            assert set(ranked[:7]) == mates
+            assert a not in ranked
+    rows = lib.rows(scenes["dub"][0])
+    assert [r[5] for r in rows if r[3] == "library"] == list(range(1, len(rows) + 1))
+    assert {r[2] for r in rows[:7]} <= {"sound", "genres", "era"}
+    assert all(r[6] == ["dub", "reggae"] for r in rows if r[2] == "genres")
+    # a row's score fell with its place
+    scores = [r[4] for r in rows]
+    assert scores == sorted(scores, reverse=True) and scores[-1] > 0
+
+    before = lib.rows()
+    done = _round()
+    assert (done.seeds, done.edges) == (0, False)
+    # not a row written again: every xmin as it was
+    assert lib.rows() == before
+
+
+def test_a_changed_input_brings_the_lists_again_and_a_row_that_stayed_is_not_rewritten(lib):
+    scenes = lib.scenes()
+    _round()
+    before = lib.rows()
+    # computed again on the same data, a list is written as a diff: a row
+    # whose place, score and line stayed keeps its version
+    assert _round(force=True).seeds == 24
+    assert lib.rows() == before
+
+    # a ninth artist comes to the dub scene: files scanned and analysed
+    new = lib.artist("Dub New", "dub")
+    done = _round()
+    assert done.seeds == 25
+    assert set(lib.ranked(new, "library")[:8]) == set(scenes["dub"])
+    assert all(new in lib.ranked(a, "library")[:8] for a in scenes["dub"])
+
+    # MusicBrainz reloaded with another year for one artist: the mark moves
+    a = scenes["bop"][0]
+    lib.cur.execute("""UPDATE mb_release_country SET date_year = 1999
+                        WHERE release IN (SELECT r.id FROM mb_release r WHERE r.artist_credit = %s)""",
+                    (lib.credits["Bop A"],))
+    assert _round().seeds == 0          # nothing says the rows changed
+    lib.mb_version("20261208-000000")
+    assert _round().seeds == 25
+    assert not any(r[2] == "era" for r in lib.rows(a) if r[3] == "library")
+
+
+def test_a_round_cut_between_chunks_leaves_what_it_wrote_current_and_the_next_takes_the_rest(lib, monkeypatch):
+    import artist_kin
+    lib.scenes()
+    monkeypatch.setattr(artist_kin, "SEEDS_PER_WRITE", 10)
+    asked = itertools.count()
+    done = _round(ends=lambda: next(asked) >= 1)
+    assert (done.seeds, done.held, done.edges) == (10, True, False)
+    lib.cur.execute("SELECT count(*) FILTER (WHERE scored_mark IS NOT NULL), count(*) FROM artist_kin_seeds")
+    assert lib.cur.fetchone() == (10, 24)
+    first = lib.rows()
+    done = _round()
+    assert (done.seeds, done.held, done.edges) == (14, False, True)
+    # what the cut round wrote was not written again
+    assert [r for r in lib.rows() if r in first] == first
+
+    done = _round(force=True)
+    assert (done.seeds, done.edges) == (24, True)
+
+
+def test_the_table_follows_a_merge_and_a_delete(lib):
+    import database
+    from canon.identity import recanonicalize_artist
+    scenes = lib.scenes()
+    _round()
+    source, target = scenes["dub"][0], scenes["dub"][1]
+    assert lib.rows(source)
+    with database.SessionLocal() as db:
+        # the identity rule's own merge: the one that moves an artist files name
+        assert recanonicalize_artist(db, source, "Dub B", rekey=True) == target
+        db.commit()
+    # the source's rows went with its row, as a neighbour too
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE %s IN (artist_id, kin_artist_id)", (source,))
+    assert lib.cur.fetchone()[0] == 0
+    lib.cur.execute("SELECT count(*) FROM artist_kin_seeds WHERE artist_id = %s", (source,))
+    assert lib.cur.fetchone()[0] == 0
+    # its tracks are the target's now: the mark moved, the target is computed on all six
+    done = _round()
+    assert done.seeds == 23
+    assert set(lib.ranked(target, "library")[:6]) == set(scenes["dub"][2:])
+
+    gone = scenes["kraut"][0]
+    lib.cur.execute("DELETE FROM tracks WHERE id IN (SELECT track_id FROM track_artists WHERE artist_id = %s)", (gone,))
+    lib.cur.execute("DELETE FROM artists WHERE id = %s", (gone,))
+    assert _round().seeds == 22
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE %s IN (artist_id, kin_artist_id)", (gone,))
+    assert lib.cur.fetchone()[0] == 0
+
+
+def test_a_seed_needs_one_analysed_track_and_a_neighbour_three(lib):
+    scenes = lib.scenes()
+    one = lib.artist("Dub Single", "dub", tracks=1)
+    _round()
+    # one track is a seed: its scene is its list
+    assert set(lib.ranked(one, "library")[:8]) == set(scenes["dub"])
+    # and nobody's neighbour
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE kin_artist_id = %s AND score IS NOT NULL", (one,))
+    assert lib.cur.fetchone()[0] == 0
+
+
+def test_a_row_that_is_no_artist_is_nobodys_neighbour_and_nobodys_link(lib):
+    scenes = lib.scenes()
+    # a compilation's tracks filed under the name, one with a guest
+    va = lib.artist("Various Artists", "dub", bound=False)
+    lib.track(va, "Various Artists", "dub", 9, featured=scenes["dub"][0])
+    anonymous = lib.artist("Somebody Unnamed", "dub", bound=False)
+    lib.cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES "
+                    "('f731ccc4-e22a-43af-a747-64213329e088', %s, 'name_exact')", (anonymous,))
+    _round()
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE artist_id = ANY(%(n)s::uuid[]) "
+                    "OR kin_artist_id = ANY(%(n)s::uuid[])", {"n": [va, anonymous]})
+    assert lib.cur.fetchone()[0] == 0
+    assert set(lib.ranked(scenes["dub"][0], "library")[:7]) == set(scenes["dub"][1:])
+
+
+def test_the_owned_set_is_the_owned_predicate(lib):
+    from sql_queries import ARTIST_OWNED, ARTIST_OWNED_SET
+    scenes = lib.scenes()
+    lib.artist("Far Dub", "dub", owned=False)
+    # owned through a composer's credit alone, and through an album's credit alone
+    composer = lib.artist("Pen Only", "bop", owned=False, bound=False)
+    lib.cur.execute("SELECT track_id FROM track_artists WHERE artist_id = %s LIMIT 1", (scenes["bop"][0],))
+    lib.cur.execute("INSERT INTO track_credits (track_id, role, artist_id, source, position) "
+                    "VALUES (%s, 'composer', %s, 'tag', 0)", (lib.cur.fetchone()[0], composer))
+    lib.cur.execute(f"SELECT a.id::text FROM artists a WHERE {ARTIST_OWNED} ORDER BY 1")
+    by_predicate = [r[0] for r in lib.cur.fetchall()]
+    lib.cur.execute(f"SELECT o.artist_id::text FROM ({ARTIST_OWNED_SET}) o ORDER BY 1")
+    assert [r[0] for r in lib.cur.fetchall()] == by_predicate
+    assert composer in by_predicate and len(by_predicate) == 25
+
+
+# ─── the worker ──────────────────────────────────────────────────────────
+
+def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_none_while_held(
+        lib, scratch_dsn, monkeypatch):
+    import artist_kin
+    import db_pool
+    import device
+    from desktop.p2p import load_meter
+    # the listener's own connection is the scratch database's
+    monkeypatch.setattr(type(db_pool.settings), "database_url", property(lambda self: scratch_dsn))
+    rounds, ran = [], threading.Semaphore(0)
+
+    def round_(**kw):
+        rounds.append(artist_kin.Round())
+        ran.release()
+        return rounds[-1]
+
+    monkeypatch.setattr(artist_kin, "run_round", round_)
+    settled = [True]
+    monkeypatch.setattr(artist_kin, "_settled", lambda: settled[0])
+    monkeypatch.setattr(load_meter.listening, "hold", lambda **kw: False)
+    monkeypatch.setattr(device, "_lane", device._Lane())
+    monkeypatch.setattr(device, "empty_cache", lambda dev=None: None)
+    worker = artist_kin.ArtistKin()
+    worker.start()
+    try:
+        # the listener's connect: what was said while nobody listened
+        assert ran.acquire(timeout=20)
+        # the database's word that something the table reads changed
+        lib.cur.execute("SELECT pg_notify('sautium_scan_done', '')")
+        assert ran.acquire(timeout=20)
+        # an analysis run under way: its end is the event, the word meanwhile is not
+        settled[0] = False
+        lib.cur.execute("SELECT pg_notify('sautium_sync_done', '')")
+        assert not ran.acquire(timeout=1)
+        settled[0] = True
+        with device.heavy_pass("an analysis run"):
+            pass
+        assert ran.acquire(timeout=20)
+        assert len(rounds) == 3
+    finally:
+        worker.stop()
+    assert device._lane.standing == [] and worker._thread is None
+    worker.wake()
+    assert not ran.acquire(timeout=0.5)
+
+
+# ─── the outward side ────────────────────────────────────────────────────
+
+def test_an_owned_seeds_outward_list_is_the_artists_not_owned_that_share_its_genres(lib):
+    scenes = lib.scenes()
+    far = [lib.artist(f"Far Dub {n}", "dub", owned=False) for n in range(3)]
+    other = lib.artist("Far Bop", "bop", owned=False)
+    _round()
+    seed = scenes["dub"][0]
+    assert set(lib.ranked(seed, "outward")) == set(far)
+    assert other not in lib.ranked(seed, "outward")
+    rows = [r for r in lib.rows(seed) if r[3] == "outward"]
+    assert [r[5] for r in rows] == [1, 2, 3]
+    assert all(r[2] == "genres" and r[6] == ["dub", "reggae"] for r in rows)
+    # an artist nobody owns and nobody asked for is no seed
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE artist_id = ANY(%s::uuid[])", (far,))
+    assert lib.cur.fetchone()[0] == 0
+
+
+# ─── the stated links ────────────────────────────────────────────────────
+
+def test_a_shared_credit_links_both_ways_and_a_mashups_or_a_one_offs_does_not(lib):
+    import artist_kin
+    scenes = lib.scenes()
+    a, b, c, d = scenes["dub"][0], scenes["bop"][0], scenes["kraut"][0], scenes["kraut"][1]
+    lib.credit(["Dub A", "Bop A"], [" & ", ""], uses=artist_kin.CREDIT_USES_MIN)
+    lib.credit(["Dub A", "Kraut A"], [" vs. ", ""], uses=300)      # a mashup
+    lib.credit(["Dub A", "Kraut A"], [" & ", ""], uses=8)          # ... outweighs its few joint uses
+    lib.credit(["Dub A", "Kraut B"], [" feat. ", ""], uses=artist_kin.CREDIT_USES_MIN - 1)
+    lib.mb_version("20261208-000000")
+    _round()
+    assert lib.links(a) == {(b, "recorded_with")}
+    assert lib.links(b) == {(a, "recorded_with")}
+    assert lib.links(c) == set() and lib.links(d) == set()
+    # a link is a row of its own beside the pair's place in the ranking,
+    # never a part of the score: the ranking is as it was without the credit
+    assert b not in lib.ranked(a, "library")[:7]
+    lib.cur.execute("SELECT count(*) FROM artist_kin WHERE score IS NULL AND side IS NOT NULL")
+    assert lib.cur.fetchone()[0] == 0
+
+
+def test_a_guest_on_an_owned_file_a_composer_who_performs_and_a_listening_habit_are_links(lib):
+    scenes = lib.scenes()
+    a, guest, writer = scenes["dub"][0], scenes["bop"][0], scenes["kraut"][0]
+    tid = lib.track(a, "Dub A", "dub", 9, featured=guest)
+    lib.cur.execute("INSERT INTO track_credits (track_id, role, artist_id, source, position) "
+                    "VALUES (%s, 'composer', %s, 'tag', 0)", (tid, writer))
+    # two evenings, each with the same two artists and nobody else's music
+    x, y = scenes["bop"][1], scenes["kraut"][1]
+    for day in (1, 2):
+        for minute, artist in enumerate((x, y, x, y)):
+            lib.cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, skipped, source)
+                               SELECT ta.track_id, %s::timestamptz + make_interval(mins => %s), TRUE, FALSE, 'sautium'
+                                 FROM track_artists ta WHERE ta.artist_id = %s LIMIT 1""",
+                            (f"2026-12-0{day} 20:00+00", minute * 5, artist))
+    # and other evenings of other pairs, each met once: the two are together
+    # more often than their own counts give, the others are not
+    for day, pair in enumerate(zip(scenes["dub"][2:5], scenes["dub"][5:8]), start=10):
+        for minute, artist in enumerate(pair):
+            lib.cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, skipped, source)
+                               SELECT ta.track_id, %s::timestamptz + make_interval(mins => %s), TRUE, FALSE, 'sautium'
+                                 FROM track_artists ta WHERE ta.artist_id = %s LIMIT 1""",
+                            (f"2026-11-{day} 20:00+00", minute * 5, artist))
+    _round()
+    assert lib.links(a) == {(guest, "recorded_with"), (writer, "plays_songs_by")}
+    assert lib.links(guest) == {(a, "recorded_with")}
+    assert lib.links(writer) == {(a, "songs_played_by")}
+    assert lib.links(x) == {(y, "played_together")} and lib.links(y) == {(x, "played_together")}
+    assert lib.links(scenes["dub"][2]) == set()
+
+    # a listen moves the links' mark alone: no list is computed again
+    lib.cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, skipped, source)
+                       SELECT ta.track_id, '2026-12-05 20:00+00', TRUE, FALSE, 'sautium'
+                         FROM track_artists ta WHERE ta.artist_id = %s LIMIT 1""", (a,))
+    done = _round()
+    assert (done.seeds, done.edges) == (0, True)
+
+
+def test_a_seeds_links_stand_the_most_attested_first_and_the_page_shows_the_first_of_them(lib, monkeypatch):
+    import artist_kin
+    from routers import artists
+    scenes = lib.scenes()
+    seed, often, twice, once = scenes["dub"][0], scenes["bop"][0], scenes["bop"][1], scenes["dub"][1]
+    lib.credit(["Dub A", "Bop A"], [" & ", ""], uses=40)
+    lib.credit(["Dub A", "Bop B"], [" & ", ""], uses=20)
+    lib.credit(["Dub A", "Bop B"], [" feat. ", ""], uses=5)     # a pair's credits add up
+    lib.credit(["Dub A", "Dub B"], [" & ", ""], uses=6)
+    lib.mb_version("20261208-000000")
+    _round()
+    assert [(r[1], r[5]) for r in lib.rows(seed) if r[3] is None] == [(often, 1), (twice, 2), (once, 3)]
+
+    monkeypatch.setattr(artists, "PAGE_LINK_TILES", 2)
+    tiles = _page(seed)["similar_artists"]
+    assert [(t["id"], t["reason"]) for t in tiles[:2]] == [(often, "recorded_with"), (twice, "recorded_with")]
+    # the third is on the page as the neighbour it is, under its own line
+    third = next(t for t in tiles if t["id"] == once)
+    assert third["reason"] in ("sound", "genres", "era") and tiles.index(third) >= 2
+
+    # of each reason a seed keeps its LINKS_KEPT most attested
+    monkeypatch.setattr(artist_kin, "LINKS_KEPT", 2)
+    _round()
+    assert lib.links(seed) == {(often, "recorded_with"), (twice, "recorded_with")}
+    assert (seed, "recorded_with") in lib.links(once)
+
+
+# ─── the readers ─────────────────────────────────────────────────────────
+
+def _kin_of(lib, seed: str) -> set:
+    import artist_kin
+    lib.cur.execute("CREATE TEMP TABLE seed_artists AS SELECT %s::uuid AS artist_id", (seed,))
+    try:
+        lib.cur.execute(artist_kin.KIN_SQL)
+        return {str(r[0]) for r in lib.cur.fetchall()}
+    finally:
+        lib.cur.execute("DROP TABLE seed_artists")
+
+
+def test_the_kin_arm_reads_ours_first_and_lastfm_only_for_a_seed_ours_does_not_answer(lib, monkeypatch):
+    import artist_kin
+    import discovery_engine
+    import track_similarity
+    scenes = lib.scenes()
+    seed, stranger = scenes["dub"][0], scenes["bop"][0]
+    lib.credit(["Dub A", "Kraut A"], [" & ", ""])
+    lastfm_only = lib.artist("Heard Of", "bop", owned=False, bound=False)
+    for src in (seed, lastfm_only):
+        lib.cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                        "VALUES (%s, %s, 0.9, 'lastfm')", (src, stranger))
+
+    # before the pass has run: Last.fm's rows are all there is
+    assert _kin_of(lib, seed) == {seed, stranger}
+    _round()
+    # ours: the seed, its ranked neighbours and its link — and no row of Last.fm's
+    kin = _kin_of(lib, seed)
+    assert set(scenes["dub"]) <= kin and scenes["kraut"][0] in kin
+    assert stranger not in kin
+    # a seed ours has no ranked row for keeps Last.fm's
+    assert _kin_of(lib, lastfm_only) == {lastfm_only, stranger}
+
+    # the neighbours past KIN_ARM_NEIGHBOURS stay out of the arm, and so do the links past it
+    lib.cur.execute("UPDATE artist_kin SET position = position + %s WHERE artist_id = %s AND side = 'library'",
+                    (artist_kin.KIN_ARM_NEIGHBOURS, seed))
+    assert _kin_of(lib, seed) == {seed, scenes["kraut"][0]}
+    lib.cur.execute("UPDATE artist_kin SET position = position + %s WHERE artist_id = %s AND score IS NULL",
+                    (artist_kin.KIN_ARM_NEIGHBOURS, seed))
+    assert _kin_of(lib, seed) == {seed}
+
+    # one fragment, both readers
+    assert artist_kin.KIN_SQL in discovery_engine._SEED_KIN_PRED
+    asked = []
+    monkeypatch.setattr(track_similarity, "db_query_with_ef_search", lambda sql, *a, **k: asked.append(sql) or [])
+    track_similarity.similar_tracks(str(uuid.uuid4()))
+    assert artist_kin.KIN_SQL in asked[0]
+
+
+# ─── the artist page ─────────────────────────────────────────────────────
+
+def _page(artist: str) -> dict:
+    from routers.artists import get_artist
+    return get_artist(artist, sort="release_year", mbid=None)
+
+
+def test_an_owned_artists_page_shows_links_then_owned_neighbours_then_those_not_in_the_library(lib):
+    scenes = lib.scenes()
+    seed, partner, stranger = scenes["dub"][0], scenes["dub"][3], scenes["bop"][0]
+    far = [lib.artist(f"Far Dub {n}", "dub", owned=False) for n in range(2)]
+    lib.credit(["Dub A", "Dub D"], [" & ", ""])
+    lib.cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                    "VALUES (%s, %s, 0.9, 'lastfm')", (seed, stranger))
+
+    # before the pass: Last.fm's list, said as such
+    tiles = _page(seed)["similar_artists"]
+    assert [(t["id"], t["source"], t["group"], t["reason"]) for t in tiles] == [(stranger, "lastfm", None, None)]
+
+    _round()
+    page = _page(seed)
+    tiles = page["similar_artists"]
+    assert page["kin_pending"] is False
+    assert all(t["source"] == "ours" for t in tiles)
+    groups = [t["group"] for t in tiles]
+    assert groups == sorted(groups) and set(groups) == {"library", "outward"}
+    # the link first, one tile under the link's line; then the ranking
+    assert (tiles[0]["id"], tiles[0]["reason"], tiles[0]["detail"]) == (partner, "recorded_with", [])
+    assert [t["id"] for t in tiles].count(partner) == 1
+    assert {t["id"] for t in tiles[:7]} == set(scenes["dub"]) - {seed}
+    assert [t["id"] for t in tiles if t["group"] == "outward"] == lib.ranked(seed, "outward")
+    assert {t["id"] for t in tiles if t["group"] == "outward"} == set(far)
+    assert all(t["is_owned"] == (t["group"] == "library") for t in tiles)
+    genres = next(t for t in tiles if t["reason"] == "genres")
+    assert genres["detail"] == ["dub", "reggae"]
+    assert "position" not in tiles[0]
+
+
+def test_the_page_shows_the_tables_first_owned_neighbours(lib, monkeypatch):
+    from routers import artists
+    scenes = lib.scenes()
+    _round()
+    seed = scenes["dub"][0]
+    whole = lib.ranked(seed, "library")
+    assert len(whole) > 5
+    monkeypatch.setattr(artists, "PAGE_LIBRARY_TILES", 5)
+    assert [t["id"] for t in _page(seed)["similar_artists"]] == whole[:5]
+
+
+def test_a_not_owned_artists_first_open_computes_its_list_and_tells_the_page(lib, monkeypatch):
+    from routers import artists
+    scenes = lib.scenes()
+    far = lib.artist("Far Dub", "dub", owned=False)
+    other = lib.artist("Far Dub Too", "dub", owned=False)
+    lib.credit(["Far Dub", "Bop A"], [" & ", ""])
+    _round()
+    told = threading.Event()
+    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+
+    page = _page(far)
+    assert page["kin_pending"] is True and page["similar_artists"] == []
+    assert told.wait(30)
+    page = _page(far)
+    assert page["kin_pending"] is False
+    tiles = page["similar_artists"]
+    # its link, then every artist the node has rows for that shares its genres: the owned first
+    assert (tiles[0]["id"], tiles[0]["reason"]) == (scenes["bop"][0], "recorded_with")
+    assert {t["id"] for t in tiles[1:]} == set(scenes["dub"]) | {other}
+    assert [t["group"] for t in tiles[1:]] == ["library"] * 8 + ["outward"]
+    # an asked artist is a seed the rounds keep current
+    lib.cur.execute("SELECT asked FROM artist_kin_seeds WHERE artist_id = %s", (far,))
+    assert lib.cur.fetchone() == (True,)
+    assert _round().seeds == 0
+    lib.artist("Dub New", "dub")
+    assert _round().seeds == 26
+    assert len(_page(far)["similar_artists"]) == len(tiles) + 1
+
+
+# ─── the schema ──────────────────────────────────────────────────────────
+
+def test_the_delta_is_the_baselines_block_and_runs_again_as_a_no_op(lib):
+    delta = (REPO / "desktop" / "migrations" / "100_artist_kin.sql").read_text(encoding="utf-8")
+    lib.cur.execute("SELECT count(*) FROM pg_class WHERE relname IN ('artist_kin', 'artist_kin_seeds')")
+    assert lib.cur.fetchone()[0] == 2
+    lib.cur.execute(delta)
+    lib.cur.execute(delta)
+    baseline = (REPO / "desktop" / "migrations" / "001_initial.sql").read_text(encoding="utf-8")
+    ddl = delta[delta.index("DO $$"):].strip()
+    assert ddl in baseline
+    # a scored row has a side, a score and a place; a link has none
+    scenes = lib.scenes()
+    a, b = scenes["dub"][:2]
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        lib.cur.execute("INSERT INTO artist_kin (artist_id, kin_artist_id, reason, position) "
+                        "VALUES (%s, %s, 'sound', 1)", (a, b))
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        lib.cur.execute("INSERT INTO artist_kin (artist_id, kin_artist_id, reason, side, score, position) "
+                        "VALUES (%s, %s, 'member', 'library', 1, 1)", (a, b))
+    with pytest.raises(psycopg2.errors.CheckViolation):
+        lib.cur.execute("INSERT INTO artist_kin (artist_id, kin_artist_id, reason, position) "
+                        "VALUES (%s, %s, 'member', 1)", (a, a))

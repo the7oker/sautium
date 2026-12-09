@@ -558,7 +558,9 @@ implementation details live in the code, DB and git history.
   session, the mode stays off) and, as `_SEED_SCORE`, Discovery's "Similar
   to now playing". Two stages, one statement. Recall: the 600 nearest track
   means (HNSW) UNION a kin arm — every analysed track by the seed's primary
-  artists and their Last.fm similars, capped at 1200 by exact mean
+  artists and their similar artists (until 2026-12-09 their Last.fm
+  similars; since then the node's own `artist_kin`, Last.fm's only for a
+  seed ours does not answer — below), capped at 1200 by exact mean
   distance. Rank: segment chamfer — for each of the seed's 10 s windows the
   candidate's best window, averaged — minus 0.08 × the weighted Jaccard of
   the two artists' Last.fm tag profiles. The mean only shortlists: a whole
@@ -585,11 +587,30 @@ implementation details live in the code, DB and git history.
   back, the queue tail included — the playing track's own artist is usually
   its nearest neighbour. A jitter of 0.2 on the final score reshuffles
   near-ties: one seed never yields the same station twice, while the shelf
-  stays deterministic. Tags and similars are the node's own Last.fm layer
-  (local-only since 2026-09-19): a node without it ranks by chamfer alone
-  and its kin arm holds the seed's artists only. `artist_tags.weight` is
+  stays deterministic. The tags are the node's own Last.fm layer
+  (local-only since 2026-09-19): a node without it ranks by chamfer alone;
+  its kin arm holds the seed's artists and, since 2026-12-09, their
+  neighbours of ours. `artist_tags.weight` is
   INTEGER — the `::numeric` casts keep the Jaccard division from flooring
   to zero.
+- **Our own similar artists (ARTIST-KIN-1, 2026-12-09).** `artist_kin` is
+  computed on each node from what it holds (analysis, MusicBrainz's rows,
+  credits, its own listens) and is read ahead of Last.fm's `similar_artists`
+  by the kin arm, Discovery's `seed_kin` and the artist page; no Last.fm row
+  is read to make it and no weight was fitted on one. Whole-pool rounds,
+  not per-seed updates: every score is a z-score over the seed's candidates,
+  so one new artist moves every list, and a round is cheap enough to be
+  whole (82 s in a four-CPU container's share on the master's size) — what
+  is current is decided by a digest of the inputs, and a row that stayed is
+  not rewritten. The stated links (recorded with, plays songs by, played
+  together) are rows of their own, never a term of a score. On a copy of
+  the master's database the arm grows from Last.fm's ~20 artists a seed to
+  ~55, past `KIN_ARM_CAP` for every seed probed (Sade: 799 → 2 123 analysed
+  tracks, the nearest 1 200 taken); a station's first 30 tracks stayed the
+  same and 192 of its first 200 (the arm is recall, the ranking is the
+  chamfer's). Phantom growth, the discovery graph and the slice asks still
+  read `similar_artists`. Mechanics: DATABASE_ARCHITECTURE § "Our own
+  similar artists are computed on the node".
 - **The station dried up after four batches (2026-07-06).** HNSW's default
   40-candidate wave was eaten whole by the growing exclude list and the fill
   silently returned nothing. Every similarity query goes through

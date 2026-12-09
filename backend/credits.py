@@ -796,6 +796,9 @@ class AlbumCredits:
                 logger.info("album credits: %d album(s) derived again", len(done.changed))
                 from routers.settings import tell_albums
                 tell_albums(set(done.changed) | done.artists)
+                # A credit names who is owned and who recorded together
+                import artist_kin
+                artist_kin.kin.wake()
 
 
 album_credits = AlbumCredits()
