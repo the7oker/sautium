@@ -573,11 +573,15 @@ GENRE_TEXT_DUE = """NOT EXISTS (SELECT 1 FROM genre_descriptions gd
 # copies it has); K is the smallest count whose artists hold
 # LASTFM_TOP_COVER of that listening, clamped to [FLOOR, CEILING] — so a node
 # with no recent listening ranks by owned duration alone and takes the floor.
+# The clamps from the master's own listening (2026-11-30): 31 artists held
+# 80 % of its 90 days (56 held 90 %), 2–3 of them new each month. A set's
+# first fill costs three requests an artist: the ceiling's 300 fit the
+# background's 350 of one month, the floor's 150 leave it room.
 # Columns: artist_id, rank (1 = first).
 LASTFM_TOP_DAYS = 90
 LASTFM_TOP_COVER = 0.8
 LASTFM_TOP_FLOOR = 50
-LASTFM_TOP_CEILING = 300
+LASTFM_TOP_CEILING = 100
 
 LASTFM_TOP_SET = f"""
         WITH listened AS (

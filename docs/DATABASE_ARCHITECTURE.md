@@ -828,8 +828,12 @@ its pages. The top set (`sql_queries.LASTFM_TOP_SET`, computed per node)
 ranks artists by the person's own listening time over 90 days (completed,
 unskipped listens, native and imported, of each track's primary artists),
 then by owned duration; K is the smallest count whose artists hold 80 % of
-that listening, clamped to a floor and a ceiling, so a node with no recent
-listening ranks by owned duration alone and takes the floor. Only the top
+that listening, clamped to [50, 100], so a node with no recent listening
+ranks by owned duration alone and takes the floor. The clamps come from the
+master's listening on 2026-11-30: 31 artists held 80 % of its 90 days (56
+held 90 %; over 365 days 130 held 80 %), 2–3 of them new each month; a
+set's first fill is three requests an artist, so the ceiling's 300 fit one
+month's background share. Only the top
 set gets the full set ahead (`artist.getInfo`, `getTopTags`, `getSimilar`):
 the bio step and the similars step (`lastfm.backfill_similar`) read it.
 Neighbours and phantom stubs are never fetched ahead. The rest is asked
