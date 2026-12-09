@@ -161,15 +161,24 @@ def test_a_verdict_does_not_clear_it(monkeypatch):
 # 4.4 counts the node's requests, and the pace is one per process: a second
 # process asking Last.fm at its own pace would double the node's rate. So no
 # entry point that starts a process of its own — a CLI command, a module's
-# `__main__` block, the launcher, an MCP server — may reach the two names a
-# Last.fm request is built from. Reached is read statically: a function reaches
-# what its body names (nested functions and the imports inside it included),
-# resolved through the module's and the function's own imports.
+# `__main__` block or a `__main__.py`, a script, the launcher, an MCP server —
+# may reach the two names a Last.fm request is built from. Reached is read
+# statically: a unit (a function, a class, a `__main__` block, a module's own
+# top-level code) reaches what its body names — nested functions and the
+# imports inside it included — resolved through the module's and the
+# function's own imports, through re-exports, along dotted chains, and from
+# `self.x` to the enclosing class's x. An import is no edge (what a module's
+# top level merely names, an app's lifespan, runs in whoever is handed it):
+# instead no module's top level names an asker at all, so an import never
+# asks. Every desktop function counts as an entry, though desktop/p2p and
+# tls_trust also run inside the backend: that fails closed — a backend path to
+# Last.fm through desktop/ would be reported.
 
 REPO = Path(__file__).resolve().parent.parent
 _ASKERS = {"lastfm.LastFmService", "lastfm.lastfm_network"}
 # The backend's own entries: its process is the one that asks.
 _THE_BACKEND = {"backend/main.py", "backend/entrypoint.py", "desktop/backend_serve.py"}
+_TOP = "<top>"
 
 
 def _module_name(rel: str) -> str:
@@ -183,7 +192,7 @@ def _module_name(rel: str) -> str:
 
 def _node_modules() -> dict:
     out = {}
-    for top in ("backend", "desktop", "mcp"):
+    for top in ("backend", "desktop", "mcp", "scripts"):
         for f in sorted((REPO / top).rglob("*.py")):
             rel = f.relative_to(REPO).as_posix()
             if "/tests/" in rel or f.name.startswith("test_"):
@@ -192,7 +201,7 @@ def _node_modules() -> dict:
     return out
 
 
-def _imports(nodes, module: str, package: str) -> dict:
+def _imports(nodes, package: str) -> dict:
     """alias → dotted target ('lastfm.LastFmService', or a module's name)."""
     out = {}
     for n in nodes:
@@ -209,50 +218,78 @@ def _imports(nodes, module: str, package: str) -> dict:
     return out
 
 
+def _dotted(node):
+    """'a.b.c' for a Name or a chain of Attributes on one, else None."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    return ".".join([node.id] + parts[::-1])
+
+
 def _call_graph():
-    """{function: names it reaches}, and the entry points that are processes
-    of their own. A function is 'module.qualname'; a module's `__main__`
-    block is 'module.__main__'."""
+    """{unit: names it reaches}, and the entry points that are processes of
+    their own. A unit is 'module.qualname', a module's `__main__` block
+    'module.__main__', its top-level code 'module.<top>'."""
     modules = _node_modules()
-    defs, entries = {}, []
+    defs, entries, top_aliases = {}, [], {}
+    for module, (rel, tree) in modules.items():
+        package = module if rel.endswith("__init__.py") else module.rpartition(".")[0]
+        top_aliases[module] = _imports(tree.body, package)
+
+    def resolve(target: str, depth: int = 0) -> str:
+        """Follow a re-export: 'x.Name' where module x imported Name."""
+        mod, _, name = target.rpartition(".")
+        if depth < 8 and mod in top_aliases and name in top_aliases[mod]:
+            return resolve(top_aliases[mod][name], depth + 1)
+        return target
 
     for module, (rel, tree) in modules.items():
         package = module if rel.endswith("__init__.py") else module.rpartition(".")[0]
-        top_imports = _imports(tree.body, module, package)
-        local = {}
+        local, units = {}, []
         for n in tree.body:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                local[n.name] = [(f"{module}.{n.name}", n)]
+                local[n.name] = None
+                units.append((f"{module}.{n.name}", n, None))
             elif isinstance(n, ast.ClassDef):
-                local[n.name] = [(f"{module}.{n.name}", n)] + [
-                    (f"{module}.{n.name}.{m.name}", m) for m in n.body
-                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        main_blocks = [n for n in tree.body if isinstance(n, ast.If)
-                       and ast.unparse(n.test).replace("'", '"') == '__name__ == "__main__"']
-        units = [u for us in local.values() for u in us]
-        units += [(f"{module}.__main__", b) for b in main_blocks]
-        for name, node in units:
+                local[n.name] = None
+                units.append((f"{module}.{n.name}", n, n.name))
+                units += [(f"{module}.{n.name}.{m.name}", m, n.name) for m in n.body
+                          if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        is_main = lambda n: (isinstance(n, ast.If) and ast.unparse(n.test).replace("'", '"')
+                             == '__name__ == "__main__"')
+        units += [(f"{module}.__main__", n, None) for n in tree.body if is_main(n)]
+        top = ast.Module(body=[n for n in tree.body if not is_main(n) and not isinstance(
+            n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))], type_ignores=[])
+        units.append((f"{module}.{_TOP}", top, None))
+        for name, node, cls in units:
             body = list(ast.walk(node))
-            aliases = {**top_imports, **_imports(body, module, package)}
+            aliases = {**top_aliases[module], **_imports(body, package)}
             reached = set()
             for n in body:
-                if isinstance(n, ast.Name):
-                    if n.id in local:
-                        reached.add(f"{module}.{n.id}")
-                    elif n.id in aliases:
-                        reached.add(aliases[n.id])
-                elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
-                    head = n.value.id
-                    if head in aliases:
-                        reached.add(f"{aliases[head]}.{n.attr}")
-                    elif head in local:
-                        reached.add(f"{module}.{head}.{n.attr}")
+                chain = _dotted(n) if isinstance(n, (ast.Name, ast.Attribute)) else None
+                if not chain:
+                    continue
+                head, _, rest = chain.partition(".")
+                if head == "self" and cls and rest:
+                    reached.add(f"{module}.{cls}.{rest.split('.')[0]}")
+                elif head in local:
+                    reached.add(f"{module}.{head}")
+                    if rest:
+                        reached.add(f"{module}.{head}.{rest.split('.')[0]}")
+                elif head in aliases:
+                    full = aliases[head] + ("." + rest if rest else "")
+                    parts = full.split(".")
+                    for cut in range(1, len(parts) + 1):
+                        reached.add(resolve(".".join(parts[:cut])))
             defs[name] = reached
         if rel in _THE_BACKEND:
             continue
-        if rel == "backend/cli.py" or rel.startswith(("desktop/", "mcp/")):
-            entries += [u for u, _ in units if not u.endswith(".__main__")]
-        entries += [u for u, _ in units if u.endswith(".__main__")]
+        process_of_its_own = (rel == "backend/cli.py" or rel.startswith(("desktop/", "mcp/", "scripts/"))
+                              or rel.endswith("/__main__.py"))
+        entries += [u for u, _, _ in units if process_of_its_own or u.endswith(".__main__")]
     return defs, entries
 
 
@@ -277,7 +314,7 @@ def _reaches_an_asker(defs, entry):
 
 def test_only_the_backend_process_asks_lastfm():
     defs, entries = _call_graph()
-    assert "cli.scan" in entries and "canon.scrobbles.__main__" in entries
+    assert {"cli.scan", "canon.scrobbles.__main__", "scripts.host_agent.<top>"} <= set(entries)
     # The reading finds the backend's own askers, through a function-level
     # import and a thread's target alike, or it would pass by finding nothing.
     for asker in ("background_enrichment._step_missing_artists", "playback.tracker._scrobble_async",
@@ -285,4 +322,6 @@ def test_only_the_backend_process_asks_lastfm():
                   "covers.resolve_cover_for_folder"):
         assert _reaches_an_asker(defs, asker), asker
     stray = [chain for chain in map(lambda e: _reaches_an_asker(defs, e), entries) if chain]
+    stray += [f"{unit} names {sorted(names & _ASKERS)} at import" for unit, names in defs.items()
+              if unit.endswith(_TOP) and unit != f"lastfm.{_TOP}" and names & _ASKERS]
     assert stray == [], "a process of its own asks Last.fm:\n" + "\n".join(stray)

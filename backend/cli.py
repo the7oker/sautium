@@ -567,50 +567,6 @@ def search_text(query, limit, min_similarity, artist, genre, lossless):
         sys.exit(1)
 
 
-@cli.command("normalize-artists")
-@click.option("--dry-run", is_flag=True, help="Show what would be done without making changes")
-def normalize_artists_cmd(dry_run):
-    """Normalize compound artist names (split 'A & B' into separate artists)."""
-    from canon.migrations import normalize_artists, show_artist_statistics
-
-    click.echo("🎵 Normalizing compound artist names...")
-    if dry_run:
-        click.echo("⚠️  DRY RUN MODE - no changes will be made")
-    click.echo()
-
-    try:
-        with get_db_context() as db:
-            click.echo("📊 Current state:")
-            show_artist_statistics(db)
-
-            click.echo("\n" + "="*60)
-
-            stats = normalize_artists(db, dry_run=dry_run)
-
-            click.echo("\n" + "="*60)
-            click.echo("\n📊 Statistics:")
-            click.echo(f"   • Compound artists found: {stats['compound_artists_found']}")
-            click.echo(f"   • Compound artists processed: {stats['compound_artists_processed']}")
-            click.echo(f"   • New artists created: {stats['new_artists_created']}")
-            click.echo(f"   • Track relationships updated: {stats['track_relationships_updated']}")
-            click.echo(f"   • Compound artists deleted: {stats['compound_artists_deleted']}")
-
-            if not dry_run and stats['compound_artists_processed'] > 0:
-                click.echo("\n📊 After normalization:")
-                show_artist_statistics(db)
-                click.echo("\n✅ Artist normalization complete!")
-                click.echo("💡 The background enrichment fetches Last.fm data for new artists")
-            elif stats['compound_artists_found'] == 0:
-                click.echo("\n✅ No compound artists found - database is already normalized")
-            elif dry_run:
-                click.echo("\n⚠️  Dry run complete - no changes made")
-
-    except Exception as e:
-        click.echo(f"\n❌ Error: {e}", err=True)
-        logger.exception("Artist normalization failed")
-        sys.exit(1)
-
-
 @cli.command("normalize-genres")
 @click.option("--dry-run", is_flag=True, help="Show what would be done without making changes")
 def normalize_genres_cmd(dry_run):

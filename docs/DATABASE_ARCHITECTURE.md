@@ -724,7 +724,11 @@ minutes; 0.34 s before). No CLI command, `__main__` block, launcher or MCP
 server asks Last.fm, so the node's sum is the backend's (the CLI's
 `enrich-lastfm`, `enrich-tracks`' Last.fm pipeline and `canon.scrobbles
 --report` went then, `tests/test_lastfm_pace.py`) — never a sleep in a
-caller's loop. MusicBrainz's web service: lookups by
+caller's loop. The pace bounds one node; 4.4 counts requests "aggregated
+across all API keys, accounts and applications owned or controlled by you",
+and every node calls with the one key that ships in source, so the
+network's sum is a question of its own (LASTFM-EXIT-1, with the 50 000 a
+month of the same clause). MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
 through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
