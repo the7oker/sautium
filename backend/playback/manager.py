@@ -176,6 +176,7 @@ class PlaybackManager:
         self._observers: list[Callable] = []
         self._persist_timer: Optional[threading.Timer] = None
         self._preview_window_key = None   # (slot, queue version) the window last ran for
+        self._shown_key = None            # (playing track, next track) Last.fm was last asked for
         # The slot the output plays or stands on — what the fetch lane's
         # window counts from (playback.substitute.Lane): the item, so an edit
         # before it moves the window with it. None: slot 1, where Play starts.
@@ -1044,6 +1045,19 @@ class PlaybackManager:
 
     # -- status pipeline ---------------------------------------------------------
 
+    def _ask_shown(self, item: QueueItem, idx) -> None:
+        """Now Playing and the queue's next item show their artists: whose
+        bio is due is asked of Last.fm now (lastfm.ask_for_tracks,
+        LASTFM-LAZY-1), so the page is ready when the person opens it. Once
+        per change of the pair, off this thread."""
+        nxt = self.queue.item_at(idx + 1) if isinstance(idx, int) and idx >= 1 else None
+        key = (item.track_id, nxt.track_id if nxt is not None else None)
+        if key == self._shown_key:
+            return
+        self._shown_key = key
+        import lastfm
+        lastfm.ask_for_tracks([t for t in key if t])
+
     def _maintain_preview_window(self, idx, start=None) -> None:
         """Playback-position-keyed RAM bound for streamed/transcoded buffers —
         the long-standing eviction follow-up (the OOM path: a long phantom
@@ -1287,6 +1301,8 @@ class PlaybackManager:
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
         self._maintain_preview_window(idx, s.extra.get("start_slot"))
+        if new_data["state"] in ("playing", "paused") and item is not None:
+            self._ask_shown(item, idx)
         self.lane.maintain()
         if new_data["state"] == "playing" and s.position > 0 and item is not None and idx:
             # A slot of the queue sounds. What plays at no slot of it — another

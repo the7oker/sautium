@@ -154,8 +154,8 @@ def _get_scrobbler():
         _scrobbler = None
         return None
     if _scrobbler is None or _scrobbler.session_key != session_key:
-        from lastfm import lastfm_network
-        _scrobbler = lastfm_network(session_key, settings.lastfm_username or "")
+        from lastfm import SCROBBLE, lastfm_network
+        _scrobbler = lastfm_network(SCROBBLE, session_key, settings.lastfm_username or "")
         logger.info("Last.fm scrobbler initialized")
     return _scrobbler
 

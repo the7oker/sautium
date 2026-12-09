@@ -58,15 +58,21 @@ _NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
 def cur(scratch_dsn, monkeypatch):
     import psycopg2
     from sqlalchemy.orm import sessionmaker
+    import psycopg2.pool
+    import db_pool
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    # the node's Last.fm budget is read through db_pool (lastfm.budget_left)
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
         c.execute("TRUNCATE artists, tracks, albums, external_metadata, embedding_models CASCADE")
         yield c
     conn.close()
+    pool.closeall()
     engine.dispose()
 
 
@@ -227,7 +233,7 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
 
 
 def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
-    from lastfm import LastFmService
+    from lastfm import BACKGROUND, LastFmService
     from database import get_db_context
     answers, _ = lastfm
     artist = _owned_artist(cur, "Anekka")
@@ -237,7 +243,7 @@ def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
     answers["Anekka"] = _info("Anekka", summary=LINK.format(name="Anekka"), listeners=7)
 
     with get_db_context() as db:
-        result = LastFmService().enrich_artist(db, artist, "Anekka")
+        result = LastFmService(BACKGROUND).enrich_artist(db, artist, "Anekka", full=True)
 
     assert result["status"] == "success" and result["stored"]["bio"] is False
     assert _page(_bio(cur, artist)) == ("The lead singer.", "The lead singer of a band.", True, 7)

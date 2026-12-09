@@ -1795,7 +1795,7 @@ async def get_stats() -> Dict[str, Any]:
     """Get library statistics including enrichment coverage."""
     from sqlalchemy import text
     from database import get_db_context
-    from sql_queries import ARTIST_ENGAGED
+    from sql_queries import LASTFM_TOP_SET
 
     defaults = {
         "total_artists": 0, "total_albums": 0, "total_tracks": 0,
@@ -1903,18 +1903,16 @@ async def get_stats() -> Dict[str, Any]:
                 (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
                 (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
                 (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
-                -- Engaged artists only, for the same reason the track figures
-                -- are owned-only: a raw track_artists count is dominated by
-                -- phantom tracklist credits, which the Last.fm pipeline will
-                -- never call. Numerator and denominator must name the SAME
-                -- population or the ratio is meaningless.
-                (SELECT COUNT(*) FROM artists a
-                  WHERE {ARTIST_ENGAGED}
+                -- The top set only: the artists the background asks Last.fm
+                -- about ahead (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1);
+                -- every other artist is asked when shown, so a figure over
+                -- them would never fill. Numerator and denominator must name
+                -- the SAME population or the ratio is meaningless.
+                (SELECT COUNT(*) FROM ({LASTFM_TOP_SET}) top
                 ) as library_artists,
-                (SELECT COUNT(*) FROM artists a
-                  WHERE {ARTIST_ENGAGED}
-                    AND EXISTS (SELECT 1 FROM artist_bios ab
-                                 WHERE ab.artist_id = a.id AND ab.source = 'lastfm')
+                (SELECT COUNT(*) FROM ({LASTFM_TOP_SET}) top
+                  WHERE EXISTS (SELECT 1 FROM artist_bios ab
+                                 WHERE ab.artist_id = top.artist_id AND ab.source = 'lastfm')
                 ) as artists_with_lastfm,
                 (SELECT COUNT(DISTINCT av.album_id) FROM album_variants av
                  JOIN owned_files mf ON mf.album_variant_id = av.id

@@ -1,0 +1,456 @@
+"""LASTFM-LAZY-1 (2026-12-09, the owner's word): Last.fm's rewritten terms cap
+the whole network at 50 000 requests a month, so a node fetches ahead only
+its top set (sql_queries.LASTFM_TOP_SET) and asks the rest when a person is
+shown them — an opened page the full three calls, Now Playing and the
+queue's next item the bio alone — within a monthly budget of its own
+(lastfm.MONTHLY_BUDGET, counted in `lastfm_calls` by the one pace). An
+artist's gender and type come from MusicBrainz where it states them.
+
+Last.fm is a fake at pylast's one door to the network
+(`_Request._download_response`), which still goes through the network's
+`_delay_call` — the lane, the pace and the ledger are the product's; the
+database is real (conftest.scratch_dsn)."""
+
+import sys
+import threading
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from xml.sax.saxutils import escape
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+pylast = pytest.importorskip("pylast")
+
+import background_enrichment  # noqa: E402
+import database  # noqa: E402
+import lastfm  # noqa: E402
+
+_EMPTY = {"artist.getTopTags": '<lfm status="ok"><toptags artist="x">'
+                               '<tag><name>shoegaze</name><count>100</count></tag></toptags></lfm>',
+          "artist.getSimilar": '<lfm status="ok"><similarartists artist="x"></similarartists></lfm>'}
+_NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
+              '<error code="6">The artist you supplied could not be found</error></lfm>')
+
+
+def _info(name: str) -> str:
+    content = f"{name} is a band from Oulu. They play long songs."
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="ok"><artist>'
+            f"<name>{escape(name)}</name><mbid></mbid>"
+            f"<url>https://www.last.fm/music/{escape(name)}</url>"
+            "<stats><listeners>12</listeners><playcount>40</playcount></stats>"
+            "<tags><tag><name>weightless</name></tag></tags>"
+            f"<bio><summary>{escape(name)} is a band.</summary><content>{escape(content)}</content></bio>"
+            "</artist></lfm>")
+
+
+def _tag_info(name: str) -> str:
+    return (f'<lfm status="ok"><tag><name>{escape(name)}</name><wiki>'
+            f"<summary>{escape(name)} is a genre.</summary>"
+            f"<content>{escape(name)} is a genre of loud guitars.</content></wiki></tag></lfm>")
+
+
+@pytest.fixture
+def cur(scratch_dsn, monkeypatch):
+    import psycopg2
+    import psycopg2.pool
+    import db_pool
+    from sqlalchemy.orm import sessionmaker
+    engine = database.make_engine(scratch_dsn)
+    monkeypatch.setattr(database, "SessionLocal",
+                        sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
+    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asking", set())
+    monkeypatch.setattr(lastfm, "_said_spent", set())
+    monkeypatch.setattr(lastfm.settings, "lastfm_api_key", "k")
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    with conn.cursor() as c:
+        c.execute("TRUNCATE artists, tracks, albums, genres, external_metadata, lastfm_calls, "
+                  "listening_history, mb_artist CASCADE")
+        yield c
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every request that reached Last.fm, (method, artist or tag), after
+    its lane's slot; answers by name in `sent.answers` (artist.getInfo's
+    or tag.getInfo's XML), "not found" for the rest."""
+    log = []
+    log_answers = {}
+
+    def download(request):
+        request.network._delay_call()
+        method = request.params.get("method")
+        name = request.params.get("artist") or request.params.get("tag")
+        log.append((method, name))
+        body = _EMPTY.get(method) or log_answers.get(name) or _NOT_FOUND
+        request._check_response_for_errors(body)
+        return body
+    monkeypatch.setattr(pylast._Request, "_download_response", download)
+    out = SimpleNamespace(log=log, answers=log_answers)
+    return out
+
+
+@pytest.fixture
+def woken(monkeypatch):
+    """The fetch's end: the 'artist' event every open page re-reads on."""
+    from routers import artists as artists_router
+    done = threading.Semaphore(0)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", done.release)
+    return lambda: done.acquire(timeout=30)
+
+
+def _artist(cur, name: str, owned_secs=None, listened_secs=None, days_ago=1) -> str:
+    """An artist: a primary credit on a track, a file of it when
+    `owned_secs`, a completed listen of it `days_ago` when `listened_secs`."""
+    artist, track = str(uuid.uuid4()), str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, name))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, f"{name} song"))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                (track, artist))
+    if owned_secs is not None:
+        album = str(uuid.uuid4())
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, f"{name} album"))
+        cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s) "
+                    "RETURNING id", (album, f"/music/{name}"))
+        cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, "
+                    "duration_seconds) VALUES (%s, %s, %s, %s)",
+                    (track, cur.fetchone()[0], f"/music/{name}/01.flac", owned_secs))
+    if listened_secs is not None:
+        cur.execute("INSERT INTO listening_history (track_id, started_at, duration_listened, "
+                    "completed, skipped) VALUES (%s, now() - make_interval(days => %s), %s, "
+                    "TRUE, FALSE)", (track, days_ago, listened_secs))
+    return artist
+
+
+def _stub(cur, name: str) -> str:
+    """A name the node holds with no track: a similar artist's stub."""
+    artist = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, name))
+    return artist
+
+
+def _ledger(cur) -> dict:
+    cur.execute("SELECT lane::text, calls FROM lastfm_calls "
+                "WHERE month = date_trunc('month', now() AT TIME ZONE 'UTC')::date")
+    return dict(cur.fetchall())
+
+
+def _spend(cur, lane: str, calls: int) -> None:
+    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
+                "(date_trunc('month', now() AT TIME ZONE 'UTC')::date, %s, %s) "
+                "ON CONFLICT (month, lane) DO UPDATE SET calls = EXCLUDED.calls", (lane, calls))
+
+
+def _info_marker(cur, artist: str) -> bool:
+    cur.execute("SELECT 1 FROM external_metadata WHERE entity_type = 'artist' AND entity_id = %s "
+                "AND source = 'lastfm' AND metadata_type = 'info'", (artist,))
+    return cur.fetchone() is not None
+
+
+def _tags(cur, artist: str) -> list:
+    cur.execute("SELECT t.name FROM artist_tags at JOIN tags t ON t.id = at.tag_id "
+                "WHERE at.artist_id = %s", (artist,))
+    return [r[0] for r in cur.fetchall()]
+
+
+def _top(cur, sql=None) -> list:
+    from sql_queries import LASTFM_TOP_SET
+    cur.execute(f"SELECT a.name FROM ({sql or LASTFM_TOP_SET}) top JOIN artists a "
+                f"ON a.id = top.artist_id ORDER BY top.rank")
+    return [r[0] for r in cur.fetchall()]
+
+
+# -- the budget -----------------------------------------------------------------
+
+def test_each_request_is_counted_in_its_lanes_row_and_refused_at_its_ceiling(cur):
+    _spend(cur, "background", 2)
+    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
+                "((date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')::date, "
+                "'person', 9999)")      # last month's: spent nothing of this one's
+    small = lastfm.Lane("background", 2, 4)
+
+    for _ in range(2):
+        lastfm._count(small)
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm._count(small)
+    lastfm._count(lastfm.Lane("person", 0, 5))
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm._count(lastfm.Lane("person", 0, 5))
+    lastfm._count(lastfm.CONNECT)           # counted, never refused
+
+    assert _ledger(cur) == {"background": 4, "person": 2}
+    assert lastfm.month_spent() == 6
+    assert lastfm.budget_left(lastfm.PERSON) == lastfm.MONTHLY_BUDGET - 6
+    assert lastfm.budget_left(small) == 0
+
+
+def test_the_scrobble_takes_its_slot_and_is_never_counted(cur):
+    _spend(cur, "person", lastfm.MONTHLY_BUDGET)
+    lastfm._PacedNetwork(lastfm.SCROBBLE, api_key="k", api_secret="s")._delay_call()
+    assert _ledger(cur) == {"person": lastfm.MONTHLY_BUDGET}
+
+
+def test_the_spent_month_is_said_once_at_info(cur, caplog):
+    import logging
+    _spend(cur, "person", lastfm.MONTHLY_BUDGET)
+    with caplog.at_level(logging.DEBUG, logger=lastfm.logger.name):
+        for lane in (lastfm.PERSON, lastfm.PERSON, lastfm.BACKGROUND, lastfm.BACKGROUND):
+            with pytest.raises(lastfm.BudgetSpent):
+                lastfm._count(lane)
+    infos = [r for r in caplog.records if r.levelname == "INFO"]
+    assert len(infos) == 1 and "500" in infos[0].getMessage()
+    assert all(r.levelname in ("INFO", "DEBUG") for r in caplog.records)
+
+
+# -- the top set ----------------------------------------------------------------
+
+def test_the_top_set_ranks_by_recent_listening_then_owned_duration(cur):
+    _artist(cur, "Owned Long", owned_secs=9000)
+    _artist(cur, "Heard Most", owned_secs=100, listened_secs=3000)
+    _artist(cur, "Heard Some", listened_secs=600)
+    _artist(cur, "Owned Short", owned_secs=200)
+    _artist(cur, "Heard Long Ago", listened_secs=9000, days_ago=200)
+    _artist(cur, "Phantom Tracklist")              # credited, neither owned nor heard
+    _stub(cur, "A Similar Artist")
+
+    assert _top(cur) == ["Heard Most", "Heard Some", "Owned Long", "Owned Short"]
+
+
+def test_the_top_set_takes_the_artists_holding_its_share_of_listening(cur):
+    """K is the smallest count whose artists hold LASTFM_TOP_COVER of the
+    window's listening — here one, with the floor lowered to see it; the
+    floor and the ceiling clamp it on a node."""
+    from sql_queries import LASTFM_TOP_FLOOR, LASTFM_TOP_SET
+    _artist(cur, "Nine Tenths", listened_secs=900)
+    _artist(cur, "One Tenth", listened_secs=100)
+    _artist(cur, "Owned Only", owned_secs=5000)
+    floor_one = LASTFM_TOP_SET.replace(f"GREATEST({LASTFM_TOP_FLOOR},", "GREATEST(1,")
+    assert floor_one != LASTFM_TOP_SET
+
+    assert _top(cur, floor_one) == ["Nine Tenths"]
+    assert _top(cur) == ["Nine Tenths", "One Tenth", "Owned Only"]   # the floor: all three
+
+
+def test_the_background_asks_the_top_set_alone_the_full_set_in_its_lane(cur, sent):
+    top = _artist(cur, "Heard Most", listened_secs=3000)
+    sent.answers["Heard Most"] = _info("Heard Most")
+    _stub(cur, "A Similar Artist")
+    _artist(cur, "Phantom Tracklist")
+
+    out = background_enrichment._step_missing_artists(30)
+
+    assert out["success"] == 1
+    assert sorted(sent.log) == [("artist.getInfo", "Heard Most"), ("artist.getSimilar", "Heard Most"),
+                                ("artist.getTopTags", "Heard Most")]
+    assert _tags(cur, top) == ["shoegaze"] and not _info_marker(cur, top)
+    assert _ledger(cur) == {"background": 3}
+
+
+def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, sent, woken):
+    """The share is the month's total (every lane's) up to
+    BACKGROUND_CEILING: what pages spent leaves the background less, and
+    the pages keep the rest. An artist's full set is begun only whole."""
+    shown = _artist(cur, "Shown Once", listened_secs=3000)
+    _artist(cur, "Heard Some", listened_secs=600)
+    sent.answers.update({"Shown Once": _info("Shown Once"), "Heard Some": _info("Heard Some")})
+    lastfm.ask_shown(shown, "Shown Once")
+    assert woken()
+    assert _info_marker(cur, shown) and _tags(cur, shown) == []
+    _spend(cur, "background", lastfm.BACKGROUND_CEILING - 4)
+
+    out = background_enrichment._step_missing_artists(30)
+
+    assert out == {"processed": 1, "success": 1, "not_found": 0, "errors": 0, "unavailable": True}
+    assert _tags(cur, shown) == ["shoegaze"] and not _info_marker(cur, shown)
+    assert ("artist.getInfo", "Heard Some") not in sent.log
+    assert _ledger(cur) == {"person": 1, "background": lastfm.BACKGROUND_CEILING - 1}
+    assert background_enrichment._background_spent() is True
+
+
+# -- on request -------------------------------------------------------------------
+
+def test_an_opened_page_asks_the_full_set_once_and_wakes_the_page(cur, sent, woken):
+    artist = _stub(cur, "Never Heard")           # in no top set: asked because he is looked at
+    sent.answers["Never Heard"] = _info("Never Heard")
+
+    assert lastfm.ask_page(artist, "Never Heard") == "pending"
+    assert woken()
+
+    assert sorted(m for m, _ in sent.log) == ["artist.getInfo", "artist.getSimilar",
+                                              "artist.getTopTags"]
+    assert _tags(cur, artist) == ["shoegaze"] and not _info_marker(cur, artist)
+    assert _ledger(cur) == {"person": 3}
+    lastfm._asked.clear()                       # a new process: the stored rows answer
+    assert lastfm.ask_page(artist, "Never Heard") is None
+    assert len(sent.log) == 3
+
+
+def test_playback_asks_the_bio_alone_and_a_page_completes_it(cur, sent, woken):
+    artist = _artist(cur, "On Now", owned_secs=300)
+    sent.answers["On Now"] = _info("On Now")
+
+    assert lastfm.ask_shown(artist, "On Now") == "pending"
+    assert woken()
+
+    assert sent.log == [("artist.getInfo", "On Now")]
+    cur.execute("SELECT summary FROM artist_bios WHERE artist_id = %s", (artist,))
+    assert cur.fetchone() == ("On Now is a band.",)
+    # getInfo's own tags and similars carry no weights: not stored (Q4 (a))
+    assert _tags(cur, artist) == [] and _info_marker(cur, artist)
+    assert lastfm.ask_shown(artist, "On Now") is None
+
+    assert lastfm.ask_page(artist, "On Now") == "pending"
+    assert woken()
+    assert len(sent.log) == 4 and _tags(cur, artist) == ["shoegaze"]
+    assert not _info_marker(cur, artist)
+
+
+def test_a_name_last_fm_does_not_know_is_not_asked_again_by_a_page(cur, sent, woken):
+    artist = _stub(cur, "Nobody Knows")
+    assert lastfm.ask_page(artist, "Nobody Knows") == "pending"
+    assert woken()
+    lastfm._asked.clear()
+
+    assert lastfm.ask_page(artist, "Nobody Knows") is None
+    assert lastfm.ask_shown(artist, "Nobody Knows") is None
+    assert sent.log == [("artist.getInfo", "Nobody Knows")]
+
+
+def test_a_spent_month_asks_nothing_and_the_page_says_next_month(cur, sent):
+    from routers.artists import get_artist
+    artist = _artist(cur, "Late Arrival", owned_secs=300)
+    _spend(cur, "person", 300)
+    _spend(cur, "background", lastfm.MONTHLY_BUDGET - 300)
+
+    assert lastfm.ask_shown(artist, "Late Arrival") == "next_month"
+    page = get_artist(artist, sort="release_year", mbid=None)
+
+    assert page["bio_pending"] is False and page["bio_next_month"] is True
+    assert sent.log == [] and lastfm._asked == set()
+
+
+def test_a_page_with_two_requests_left_takes_the_bio_and_the_rest_waits(cur, sent, woken):
+    artist = _stub(cur, "Almost Spent")
+    sent.answers["Almost Spent"] = _info("Almost Spent")
+    _spend(cur, "person", lastfm.MONTHLY_BUDGET - 2)
+
+    assert lastfm.ask_page(artist, "Almost Spent") == "pending"
+    assert woken()
+
+    assert sent.log == [("artist.getInfo", "Almost Spent")] and _info_marker(cur, artist)
+
+
+def test_an_opened_genre_page_asks_its_text_once(cur, sent, woken):
+    genre = str(uuid.uuid4())
+    cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'shoegaze')", (genre,))
+    sent.answers["shoegaze"] = _tag_info("shoegaze")
+
+    assert lastfm.ask_genre(genre, "shoegaze") == "pending"
+    assert woken()
+
+    cur.execute("SELECT summary FROM genre_descriptions WHERE genre_id = %s", (genre,))
+    assert cur.fetchone() == ("shoegaze is a genre.",)
+    lastfm._asked.clear()
+    assert lastfm.ask_genre(genre, "shoegaze") is None
+    assert sent.log == [("tag.getInfo", "shoegaze")] and _ledger(cur) == {"person": 1}
+
+
+def test_playback_asks_for_the_playing_and_the_next_tracks_once_a_pair(monkeypatch):
+    from playback.manager import PlaybackManager
+    asked = []
+    monkeypatch.setattr(lastfm, "ask_for_tracks", asked.append)
+    nexts = {2: SimpleNamespace(track_id="t2"), 3: None}
+    m = PlaybackManager.__new__(PlaybackManager)
+    m.queue = SimpleNamespace(item_at=nexts.get)
+    m._shown_key = None
+    one = SimpleNamespace(track_id="t1")
+
+    m._ask_shown(one, 1)
+    m._ask_shown(one, 1)                  # the 1 Hz tick: the same pair
+    m._ask_shown(SimpleNamespace(track_id="t2"), 2)
+
+    assert asked == [["t1", "t2"], ["t2"]]
+
+
+# -- MusicBrainz's word on type and gender ---------------------------------------
+
+_PERSON, _GROUP = 1, 2
+_MALE, _FEMALE, _NON_BINARY = 1, 2, 5
+
+
+def _mb(cur, gid: str, type_, gender=None) -> None:
+    cur.execute("INSERT INTO mb_artist (id, gid, name, type, gender) VALUES "
+                "((SELECT coalesce(max(id), 0) + 1 FROM mb_artist), %s, 'x', %s, %s)",
+                (gid, type_, gender))
+
+
+def _bind(cur, artist: str, gid: str) -> None:
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+                "VALUES (%s, %s, 'name_exact')", (gid, artist))
+
+
+def _facts(cur, artist: str) -> tuple:
+    cur.execute("SELECT artist_type::text, gender::text FROM artists WHERE id = %s", (artist,))
+    return cur.fetchone()
+
+
+def test_a_bound_mbid_gives_a_person_her_gender_and_a_group_keeps_the_bios(cur):
+    singer, band, other = _stub(cur, "Adele"), _stub(cur, "ABBA"), _stub(cur, "Someone")
+    cur.execute("UPDATE artists SET gender = 'mixed' WHERE id = %s", (band,))
+    cur.execute("UPDATE artists SET gender = 'male' WHERE id = %s", (other,))
+    for artist, type_, gender in ((singer, _PERSON, _FEMALE), (band, _GROUP, None),
+                                  (other, _PERSON, _NON_BINARY)):
+        gid = str(uuid.uuid4())
+        _mb(cur, gid, type_, gender)
+        _bind(cur, artist, gid)
+
+    assert _facts(cur, singer) == ("solo", "female")
+    assert _facts(cur, band) == ("band", "mixed")
+    assert _facts(cur, other) == ("solo", "male")     # no honest place: the bio's word stays
+
+
+def test_namesakes_that_disagree_take_no_word_and_a_collaboration_keeps_its_type(cur):
+    name = _stub(cur, "Basil")
+    cur.execute("UPDATE artists SET gender = 'unknown' WHERE id = %s", (name,))
+    he, she = str(uuid.uuid4()), str(uuid.uuid4())
+    _mb(cur, he, _PERSON, _MALE)
+    _mb(cur, she, _PERSON, _FEMALE)
+    # one statement: each row's trigger reads both
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES "
+                "(%s, %s, 'name_exact'), (%s, %s, 'name_exact')", (he, name, she, name))
+    duo = _stub(cur, "Basil & Rosemary")
+    cur.execute("UPDATE artists SET artist_type = 'collaboration' WHERE id = %s", (duo,))
+    gid = str(uuid.uuid4())
+    _mb(cur, gid, _PERSON, _MALE)
+    _bind(cur, duo, gid)
+
+    assert _facts(cur, name) == ("solo", "unknown")
+    assert _facts(cur, duo) == ("collaboration", "male")
+
+
+def test_the_bios_pronouns_never_overrule_musicbrainz(cur):
+    from database import get_db_context
+    singer, nameless = _stub(cur, "Sade Adu"), _stub(cur, "No MBID")
+    gid = str(uuid.uuid4())
+    _mb(cur, gid, _PERSON, _FEMALE)
+    _bind(cur, singer, gid)
+    bio = ("He was born in a town. He moved; his band, his songs, his voice. " * 4)
+
+    with get_db_context() as db:
+        for artist in (singer, nameless):
+            lastfm.LastFmService._update_artist_gender(db, artist, bio)
+        db.commit()
+
+    assert _facts(cur, singer)[1] == "female" and _facts(cur, nameless)[1] == "male"

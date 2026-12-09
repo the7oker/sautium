@@ -753,10 +753,12 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
                 # retries after the cooldown clears instead of pinning SENTINEL.
                 transient = True
             else:
-                from lastfm import LastFmService
+                from lastfm import PERSON, LastFmService
                 from photo_fetch import TransientFetchError
                 try:
-                    url = LastFmService().get_album_cover_url(meta[0], meta[1])
+                    # A cover on view: a person's request, within the month's
+                    # budget — a spent one leaves it unresolved till the 1st
+                    url = LastFmService(PERSON).get_album_cover_url(meta[0], meta[1])
                 except TransientFetchError as e:
                     logger.warning(f"Last.fm album cover transient for {meta[0]} - {meta[1]}: {e}")
                     url = None
