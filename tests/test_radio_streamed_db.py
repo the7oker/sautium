@@ -108,9 +108,11 @@ def node(scratch_dsn, monkeypatch):
     import routers.player as player
     from playback import manager as manager_mod
     from playback.manager import PlaybackManager
+    import seed_import
     from streaming import service as streaming_service
     pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)         # a tree that ships no seed
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     cur = conn.cursor()

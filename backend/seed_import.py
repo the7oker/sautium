@@ -882,9 +882,10 @@ def _import_bundle(conn, db_dsn: str, path: Path) -> dict:
 
 # -- The attempt on record (seed_attempts) ---------------------------------
 
-# The owner's Load again, one at a time in this process; a start's import
-# runs before anything serves.
-_owner_run = threading.Lock()
+# An import while the node serves — the owner's Load again, or the streaming
+# library switched on — one at a time in this process; a start's import runs
+# before anything serves.
+_running = threading.Lock()
 
 
 def _release() -> str | None:
@@ -1000,11 +1001,13 @@ def _has_marker(conn, name: str) -> bool:
         return cur.fetchone() is not None
 
 
-def load_again() -> dict | None:
-    """The owner's Load again: the current bundle imported now, in this
-    process, as his attempt. None while one of his runs already."""
+def load_again(by_owner: bool = True) -> dict | None:
+    """The current bundle imported now, in this process: the owner's Load
+    again (`by_owner`, his attempt), or the streaming library switched on
+    (the start's rule: an attempt cut off under this release stays behind
+    its notice, apply_seed). None while one runs already."""
     info = bundle_info()
-    if not _owner_run.acquire(blocking=False):
+    if not _running.acquire(blocking=False):
         return None
     try:
         conn = psycopg2.connect(settings.database_url)
@@ -1015,11 +1018,11 @@ def load_again() -> dict | None:
             # the records' cutover would be deleted by it
             if not _has_marker(conn, "analysis_records_v4"):
                 return {"complete": False, "skipped": "records_cutover"}
-            return apply_seed(conn, settings.database_url, info, by_owner=True)
+            return apply_seed(conn, settings.database_url, info, by_owner=by_owner)
         finally:
             conn.close()
     finally:
-        _owner_run.release()
+        _running.release()
         _notify_notices()
 
 
@@ -1034,7 +1037,7 @@ def notice() -> dict | None:
     start's own import ends before anything serves), the streaming library
     on. Its onset is the attempt's start."""
     info = bundle_info()
-    if info is None or _owner_run.locked():
+    if info is None or _running.locked():
         return None
     from db_pool import get_conn
     with get_conn() as conn:
