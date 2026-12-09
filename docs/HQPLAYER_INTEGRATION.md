@@ -1373,11 +1373,14 @@ the owner's design.
   (an earlier build's, the twin's) keeps it out of what the sitting plays
   on its own, said at that key and build, with "Try it"; one at this build
   and key has none. Kept up, a tried filter meets each list's own rules (the
-  rate, an output identical to his or to a candidate's). Where no play can read it (a
+  rate, an output identical to his or to a candidate's); left out by its
+  play, or refused by HQPlayer, it is said and stays listed. Find my filter
+  refused at the open says why from the sitting's view, its left-out list
+  with "Try it" beside it, and opens once a try gives it a candidate. Where no play can read it (a
   multichannel track, a fixed volume, a conversion across families), a
   prior measured as a mark is — a benchmark point or three listens — that
-  keeps up admits, and one that does not is said at its key ("Too slow at
-  48 kHz → 705.6 kHz on 6.3.2: 1.2×"). *One verdict*: a key that dropped out is class "no" in
+  keeps up admits, and one that does not is said at its key ("Too slow
+  here: 1.20×, read at 48 kHz → 705.6 kHz on 6.3.2"). *One verdict*: a key that dropped out is class "no" in
   the picker as in the sheet ("drops out"); a filter the picker shows green
   is never left out as slow. *The chain's end*: his filter replaced on "No
   difference" alone is asked back (keep yours, the default, or the lighter

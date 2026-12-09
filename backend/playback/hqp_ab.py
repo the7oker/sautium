@@ -206,6 +206,7 @@ AUTO_STOPPED = ("HQPlayer is stopped and its output rate is Auto, so the rate to
 TRY_NO_PLAY = "{name} cannot be tried here: its speed cannot be measured during a comparison, as {why}."
 TRIED = "{name} keeps up here, so it is in the comparison now."
 TRIED_OUT = "{name} keeps up here, but it stays out: {why}"
+TRY_LEFT = "{name}: {why}"
 # "Start again", said once tapped (the design session, 2026-12-09: one tap, no confirm)
 FRESH = "Earlier answers here set aside: this sitting starts fresh."
 # The pair's round whose pauses came out uneven (A3-7)
@@ -240,7 +241,7 @@ WORDS = {
     "heavy_before": "Took too much to build at {at_src} → {at_out} on {at_engine}",
     "heavy_before_ended": "Ended HQPlayer building it at {at_src} → {at_out} on {at_engine}",
     # where no speed play can read it: a prior measured as a mark is, at its key (review round 2)
-    "slow_before": "Too slow at {at_src} → {at_out} on {at_engine}: {at_speed}×, and it cannot be "
+    "slow_before": "Too slow here: {here}×, read at {at_src} → {at_out} on {at_engine}, and it cannot be "
                    "measured during a comparison here: {no_play}",
     "slow_before_dropout": "Dropped out at {at_src} → {at_out} on {at_engine}, and it cannot be "
                            "measured during a comparison here: {no_play}",
@@ -545,6 +546,8 @@ class Sitting:
         # Where a speed play can verify a prior (_priors), and each prior read
         self.end_view: Optional[Dict[str, Any]] = None
         self.earlier: List[dict] = []
+        # filters "Try it" took into the chain this sitting (heard first)
+        self.tried: List[str] = []
         self.verifies = False
         self.no_play: Optional[str] = None
         self.priors: Dict[str, Dict[str, Any]] = {}
@@ -657,26 +660,37 @@ class Sitting:
             s._choose_second(second)
         return s
 
+    def _chain_refusal(self) -> Optional[Refused]:
+        """Why Find my filter cannot start here, before any answer — read at
+        the open and by the view, so a filter "Try it" took in opens it
+        (review round 3)."""
+        if self.atlas is None:
+            return Refused("Find my filter comes with Sautium's measurements of HQPlayer's "
+                           "filters.", code="chain")                                            # W15
+        if self.champion.at is None:
+            return Refused("Find my filter needs your filter in Sautium's measurements for "
+                           "this context; Two filters, blind works without them.", code="chain")
+        if not self.screened.candidates:
+            # Nothing to compare with before any answer: why, never the answers
+            words, way = self._empty(self.screened)
+            return Refused(words, code="chain", way=way)
+        return None
+
     def _chain_pool(self, fresh: bool = False) -> None:
         """The chain's search and the pool warmed up front. The context's
         earlier answers order it and its earlier winners are heard first
         (AB-4) — none of it once the person started again (`fresh`)."""
-        if self.atlas is None:
-            raise Refused("Find my filter comes with Sautium's measurements of HQPlayer's "
-                          "filters.", code="chain")                                             # W15
-        if self.champion.at is None:
-            raise Refused("Find my filter needs your filter in Sautium's measurements for "
-                          "this context; Two filters, blind works without them.", code="chain")
-        if not self.screened.candidates:
-            # Nothing to compare with before any answer: why, never the answers
-            words, way = self._empty(self.screened)
-            raise Refused(words, code="chain", way=way)
+        refused = self._chain_refusal()
+        if refused is not None:
+            raise refused
         s = search.Search(self.screened.candidates, self.champion,
                           universe=[f for f in self.all_filters if f.at is not None])
         self.earlier = [] if fresh else _earlier(self.ep["id"], self.ctx)
         mine = [d for d in self.earlier if d["engine"] == self.engine]
         search.hint(s, mine, winners=[d["second_name"] for d in reversed(self.earlier)
                                       if d["answer"] == "second" and d["swapped"]])
+        # what he tried in this sitting is heard first, a fresh start or not
+        s.first = list(dict.fromkeys(self.tried + s.first))
         pool = search.pool(s)
         if not pool:
             # Every candidate reads as yours on all three axes here
@@ -1012,6 +1026,9 @@ class Sitting:
                           + self._reason_words(reason, name, **self._left_with(name, False)))
         if not self.verifies:
             raise Refused(TRY_NO_PLAY.format(name=name, why=self.no_play))
+        had = (list(self.all_filters), {r: list(ns) for r, ns in self.second_list.left_out.items()},
+               {r: list(ns) for r, ns in self.screened.left_out.items()}, set(self._speed_read),
+               set(self._gone), dict(self.left_rates), {k: dict(v) for k, v in self.left_pauses.items()})
         f = replace(self._filter(name), speed=None, klass=None, owed=True, dropout=False, asked=None)
         self.all_filters = [f if x.name == name else x for x in self.all_filters]
         for scr in (self.screened, self.second_list):
@@ -1025,8 +1042,21 @@ class Sitting:
         self.left_rates.pop(name, None)
         for pauses in self.left_pauses.values():
             pauses.pop(name, None)
-        self._warm([name])
+        try:
+            self._warm([name])
+        except Refused:
+            # HQPlayer refused it, or its timing kept missing: listed again
+            # with its reason before (review round 3)
+            (self.all_filters, self.second_list.left_out, self.screened.left_out, self._speed_read,
+             self._gone, self.left_rates, self.left_pauses) = had
+            raise
         if name in self._gone:
+            # the play left it out: why, said where he tapped (review round 3)
+            why = next((r for scr in (self.screened, self.second_list)
+                        for r, names in scr.left_out.items() if name in names), None)
+            if why is not None:
+                self.say = {"line": TRY_LEFT.format(
+                    name=name, why=self._reason_words(why, name, **self._left_with(name, False)))}
             return
         f = self._filter(name)
         atlas = self.atlas is not None
@@ -1052,6 +1082,7 @@ class Sitting:
             self.screened.leave(reason, name)
         if chain.candidates:
             self.screened.candidates.append(f)
+            self.tried.append(name)
             if "search" in self.__dict__:
                 self.search.add(f, first=True)
                 if name not in self.pool:
@@ -2078,7 +2109,7 @@ class Sitting:
         if before is not None and before["dropout"]:
             reason = "slow_before_dropout"
         words = WORDS[reason]
-        return words.format(at_speed=f"{before['speed']:.1f}" if before and before["speed"] else "?",
+        return words.format(here=f"{f.prior_speed:.2f}" if f and f.prior_speed else "?",
                                     at_src=rate_name(before["src"] or self.ctx["src_rate"]) if before else "",
                                     at_out=rate_name(before["out"] or self.ctx["rate_out"]) if before else "",
                                     at_engine=(before["engine"] or self.engine) if before else "",speed=f"{f.speed:.1f}" if f and f.speed else "?",
@@ -2094,9 +2125,30 @@ class Sitting:
         """Each filter left out, its reason in words, and whether "Try it"
         may take it back (AB-4): a reason a speed play can answer — offered
         where none can too, its tap then saying why not."""
-        return [{"name": n, "why": self._reason_words(r, n, **self._left_with(n, screened is self.second_list)),
-                 "try": r in search.TRYABLE}
+        pair = screened is self.second_list
+        by_name = {f.name: f for f in self.all_filters}
+
+        def joins(n: str) -> bool:
+            # its speed aside, what the list asks of it: the rate, the atlas
+            # (the chain) — never a play for one that could not join
+            f = by_name.get(n)
+            return f is not None and f.reaches and (pair or self.atlas is None or f.at is not None)
+        return [{"name": n, "why": self._reason_words(r, n, **self._left_with(n, pair)),
+                 "try": r in search.TRYABLE and joins(n)}
                 for r, names in list(screened.left_out.items()) for n in list(names)]
+
+    def _chain_view(self) -> Dict[str, Any]:
+        """Find my filter on the first screen: what it hears, what it left
+        out (with "Try it"), the context's earlier sittings as lines (AB-4:
+        they order the search, never close it; "Start again" forgets them)
+        — or, before its pool, why it cannot start yet (review round 3)."""
+        pooled = "pool" in self.__dict__
+        refused = None if pooled else self._chain_refusal()
+        return {"to_hear": min(search.CHAIN_STEPS, len(self.search.pool if pooled
+                                                       else self.screened.candidates)),
+                "left_out": self._left_out(self.screened),
+                "history": _history(self.earlier, self.engine),
+                "refused": None if refused is None else {"message": str(refused), "way": refused.way}}
 
     def _left_with(self, name: str, pair: bool) -> Dict[str, Any]:
         """What a filter's reason names: the rate it played at, the pause
@@ -2134,12 +2186,7 @@ class Sitting:
             "lengths": {"min_s": LENGTH_MIN_S, "max_s": min(LENGTH_MAX_S, self.track["length"]),
                         "default_s": LENGTH_DEFAULT_S},
             "yours": {"name": self.yours, "speed": speeds.get(self.yours)},
-            "chain": ({"to_hear": min(search.CHAIN_STEPS, len(self.search.pool)),
-                       "left_out": self._left_out(self.screened),
-                       # the context's earlier sittings as lines (AB-4): they order
-                       # the search, never close it; "Start again" forgets them
-                       "history": _history(self.earlier, self.engine)}
-                      if hasattr(self, "pool") else None),
+            "chain": self._chain_view(),
             # The chain's end, asked before its result (AB-4)
             "end": self.end_view,
             "second": self.second,

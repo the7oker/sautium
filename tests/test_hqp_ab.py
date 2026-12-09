@@ -2198,6 +2198,48 @@ def test_a_tried_filter_whose_identical_output_is_a_candidate_is_not_heard_twice
     assert {r["name"]: r["try"] for r in hqp_ab.view()["chain"]["left_out"]} == {"long-lp": False}
 
 
+def test_a_try_that_fails_says_why_and_leaves_the_filter_listed(ab, monkeypatch):
+    """Review round 3: a speed play that left the filter out said nothing,
+    the list it was read in closed by the tap; and one HQPlayer refused
+    took it off both lists, so it could be neither seen nor tried again."""
+    _marks(monkeypatch, {n: {"class": "ok", "speed": 2.0} for n in TimedHqp.FILTERS if n not in ("long-lp", "mp")}
+           | {"long-lp": {"class": "no", "speed": 0.9}, "mp": {"class": "no", "speed": 0.9}})
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.fake.params["long-lp"].speed = 0.8
+    hqp_ab.command("try", filter="long-lp")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line")
+                   == "long-lp: Too slow here, measured just now: 0.8×", 120), hqp_ab.view()
+    ab.fake.refuse = {"mp"}
+    hqp_ab.command("try", filter="mp")
+    assert ab.wait(lambda: ((hqp_ab.view()["say"] or {}).get("line") or "").startswith("HQPlayer refused the filter")
+                   and ab.phase() == "ready", 120), hqp_ab.view()
+    offers = {r["name"]: r["try"] for r in hqp_ab.view()["chain"]["left_out"]}
+    assert offers == {"long-lp": True, "mp": True}, offers
+
+
+def test_find_my_filter_refused_at_the_open_opens_once_a_try_takes_one_in(ab, monkeypatch):
+    """Review round 3: with every other filter too slow the chain was
+    refused at the open and stayed off for the sitting, though "Try it"
+    could give it a candidate. The view says the refusal while it stands."""
+    _marks(monkeypatch, {n: {"class": "no", "speed": 0.9} for n in TimedHqp.FILTERS if n != "xla"}
+           | {"xla": {"class": "ok", "speed": 2.0}})
+    with pytest.raises(hqp_ab.Refused):
+        hqp_ab.open_sitting("chain")
+    v = hqp_ab.open_sitting("pair")
+    assert v["chain"]["refused"]["message"] == "Every other filter is too slow here at 705.6 kHz."
+    assert "long-lp" in {r["name"] for r in v["chain"]["left_out"] if r["try"]}
+    ab.wait_phase("ready")
+    ab.fake.params["long-lp"].speed = 3.0
+    hqp_ab.command("try", filter="long-lp")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line")
+                   == "long-lp keeps up here, so it is in the comparison now.", 120), hqp_ab.view()
+    chain = hqp_ab.view()["chain"]
+    assert chain["refused"] is None and chain["to_hear"] == 1
+    hqp_ab.command("form", form="chain")
+    assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and ab.phase() == "ready", 120), hqp_ab.view()
+
+
 def test_a_filter_the_picker_shows_dropping_out_is_said_as_that(ab, monkeypatch):
     """One verdict (the design session, 2026-12-09): a key whose benchmark
     point dropped out is class 'no' in the picker, and A/B says it drops out
@@ -2508,8 +2550,8 @@ def test_where_no_play_can_read_it_a_prior_measured_slow_is_said_at_its_key(ab, 
     ab.q("UPDATE hqp_endpoints SET hqp_engine = '6.3.3' WHERE id = %s RETURNING id", ab.endpoint_id)
     v = hqp_ab.open_sitting("pair")
     left = {r["name"]: (r["why"], r["try"]) for r in v["seconds"]["left_out"]}
-    assert left["sinc-M"] == ("Too slow at 48 kHz → 705.6 kHz on 6.3.2: 1.2×, and it cannot be measured "
-                              "during a comparison here: the track converts across rate families", True)
+    assert left["sinc-M"] == ("Too slow here: 1.20×, read at 48 kHz → 705.6 kHz on 6.3.2, and it cannot be "
+                              "measured during a comparison here: the track converts across rate families", True)
 
 
 def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_read_once(ab, monkeypatch):

@@ -12625,16 +12625,13 @@
   async function abStart(wish, fixedOk) {
     const body = (form) => ({ form, second: form === 'pair' ? wish.second || null : null,
                               fixed_volume_ok: fixedOk, rate: wish.rate == null ? null : wish.rate });
-    let res = await abFetch('', body(wish.form));
-    let chainRefused = null;
+    const res = await abFetch('', body(wish.form));
     // Find my filter waits for Sautium's measurements (W15), or finds none
     // to compare with here: the sheet opens on the pair, the reason under
-    // Find my filter — with its way on, where it has one (the Benchmark)
-    if (!res.ok && res.code === 'chain' && wish.form === 'chain') {
-      chainRefused = { message: res.message, way: res.way };
-      res = await abFetch('', body('pair'));
-    }
-    return { ...res, chainRefused };
+    // Find my filter (the view's `chain.refused`) — with its way on, where
+    // it has one (the Benchmark)
+    if (!res.ok && res.code === 'chain' && wish.form === 'chain') return abFetch('', body('pair'));
+    return res;
   }
 
   function abMount(wish, res) {
@@ -12643,7 +12640,7 @@
     el.innerHTML = '<div class="ab-card" role="dialog" aria-label="Compare by ear"></div>';
     document.body.appendChild(el);
     const ab = abSheet = {
-      el, card: el.firstElementChild, wish, view: null, refusal: null, chainRefused: null,
+      el, card: el.firstElementChild, wish, view: null, refusal: null,
       line: '', overlay: null, local: {}, editLen: false, everReady: false, screen: null,
       stepKey: '', heard: [], sound: null, raf: 0, held: false, heldSeq: null,
       toldLeft: false, closing: false, dragging: false, deferred: false,
@@ -12675,7 +12672,6 @@
 
   // An open's answer: the sitting's view, or why it did not start
   function abTake(ab, res) {
-    ab.chainRefused = res.chainRefused || ab.chainRefused;
     if (res.ok) { ab.refusal = null; abApply(ab, res.view); return; }
     ab.refusal = { message: res.message, code: res.code, rates: res.rates };
     abPaint(ab);
@@ -13031,9 +13027,14 @@
         : learned ? `Played ${abNum(learned)} ${learned === 1 ? 'time' : 'times'}` : 'Plays it with your filter';
       const bars = '<div class="ab-frag" data-ab-frag=""><i></i></div>';
       const chain = v.chain;
-      const chainCap = ab.chainRefused ? escapeHtml(ab.chainRefused.message) + abWay(ab.chainRefused.way)
-        : `Yours against one other at a time${chain ? ` · ${abNum(chain.to_hear)} to hear${chain.left_out.length
-            ? ` · <button class="ab-link" type="button" data-ab-ov="reasons">${abNum(chain.left_out.length)} left out ›</button>` : ''}` : ''}`;
+      // Why Find my filter cannot start yet, as the sitting says it now: a
+      // filter "Try it" takes in opens it (review round 3)
+      const chainRefused = chain.refused;
+      const leftOut = chain.left_out.length
+        ? `<button class="ab-link" type="button" data-ab-ov="reasons">${abNum(chain.left_out.length)} left out ›</button>` : '';
+      const chainCap = chainRefused
+        ? escapeHtml(chainRefused.message) + abWay(chainRefused.way) + (leftOut ? ` ${leftOut}` : '')
+        : `Yours against one other at a time · ${abNum(chain.to_hear)} to hear${leftOut ? ` · ${leftOut}` : ''}`;
       const pairCap = second
         ? `Yours, ${escapeHtml(v.yours.name)}, against ${escapeHtml(second)} · <button class="ab-link" type="button" data-ab-ov="pick">Change ›</button>`
         : v.seconds.empty ? `Yours, ${escapeHtml(v.yours.name)}, against none here. ${escapeHtml(v.seconds.empty.words)}${abWay(v.seconds.empty.way)}`
@@ -13073,7 +13074,7 @@
           </div>
           <section class="hqp-section ab-how">
             <div class="hqp-section-label">How</div>
-            ${opt('chain', 'Find my filter', chainCap + (ab.chainRefused ? '' : abHistory(ab, chain)), !!ab.chainRefused)}
+            ${opt('chain', 'Find my filter', chainCap + (chainRefused ? '' : abHistory(ab, chain)), !!chainRefused)}
             ${opt('pair', 'Two filters, blind', pairCap, false)}
           </section>
           <div class="ab-pad">

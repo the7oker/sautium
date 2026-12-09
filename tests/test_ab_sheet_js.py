@@ -149,7 +149,7 @@ const cases = JSON.parse(process.argv[process.argv.length - 1]);
 console.log(JSON.stringify(cases.map(c => c.mark ? hqpHeadroomMark(c.mark)
   : c.overlay ? abOverlay({ view: c.view, local: {}, overlay: c.overlay, screen: 'open' })
   : AB_SCREENS[c.screen]({ view: c.view || null, refusal: c.refusal || null, local: c.local || {},
-                           chainRefused: null, line: '', waitPlay: !!c.waitPlay }))));
+                           line: '', waitPlay: !!c.waitPlay }))));
 """
 
 
@@ -162,7 +162,7 @@ def _ab4(*cases):
 def _ready(**kw):
     v = {"phase": "ready", "seq": 3, "form": "pair", "second": None, "learned": 0,
          "passage": {"from_s": 30, "length_s": 10, "was_s": 30}, "track": {"title": "T", "artist": "A", "length": 200},
-         "yours": {"name": "sinc-MG"}, "chain": {"to_hear": 6, "left_out": [], "history": []},
+         "yours": {"name": "sinc-MG"}, "chain": {"to_hear": 6, "left_out": [], "history": [], "refused": None},
          "seconds": {"list": [{"name": "xtr-mp"}], "left_out": [], "empty": None},
          "context": {"words": "PCM 1x · 44.1 kHz → 705.6 kHz"}, "say": None, "sdm": False}
     v.update(kw)
@@ -171,6 +171,29 @@ def _ready(**kw):
 
 def _text(html):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).replace(" .", ".").replace(" ,", ",").strip()
+
+
+def test_find_my_filter_refused_says_why_from_the_view_and_opens_once_a_try_takes_one_in():
+    """Review round 3: the chain refused at the open stayed off for the
+    whole sitting — the client's copy of the refusal — though "Try it" on
+    a filter left out could give it a candidate, and its left-out list was
+    not reachable. The view says the refusal while there is one, with the
+    list and its "Try it"."""
+    left = [{"name": "sinc-MG", "why": "Took too much to build at 44.1 kHz → 705.6 kHz on 6.3.2", "try": True}]
+    refused, opened, listed = _ab4(
+        {"screen": "open", "view": _ready(chain={"to_hear": 0, "left_out": left, "history": [], "refused": {
+            "message": "Every other filter took too much to build before on this computer: Try it on one "
+                       "measures it now.", "way": None}})},
+        {"screen": "open", "view": _ready(chain={"to_hear": 1, "left_out": [], "history": [], "refused": None})},
+        {"overlay": "reasons", "view": _ready(chain={"to_hear": 0, "left_out": left, "history": [],
+                                                    "refused": None})})
+    opt = re.search(r'<div class="ab-opt[^"]*"[^>]*data-form="chain"[^>]*>', refused).group(0)
+    assert 'aria-disabled="true"' in opt
+    assert ("Every other filter took too much to build before on this computer: Try it on one measures it now. "
+            "1 left out ›") in _text(refused)
+    assert 'aria-disabled' not in re.search(r'<div class="ab-opt[^"]*"[^>]*data-form="chain"[^>]*>', opened).group(0)
+    assert "Yours against one other at a time · 1 to hear" in _text(opened)
+    assert 'data-ab="try" data-name="sinc-MG"' in listed
 
 
 def test_play_on_the_first_screen_plays_his_filter_in_either_form_and_start_waits_for_a_second():
