@@ -498,7 +498,9 @@ class AudioEmbeddingGenerator:
                 the seam for its embedding alone (the two records are two
                 needs, PENDING_SQL), decoded again; the batch decoded ahead is
                 planned again at its turn. Such a track is a success whatever
-                its embedding's outcome: its features are this pass's record.
+                its forward does after: its features are this pass's record;
+                a decode of it that fails or is refused after the cut counts
+                as any such decode.
 
         Returns:
             processed, success (a record saved), failed, skipped (nothing to
