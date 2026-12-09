@@ -1472,7 +1472,8 @@ the owner's design.
   two fragments every step* — the one before, then the next (the check:
   the one before, then theirs) — and the filters its answers can reach
   next are warmed between two steps, never inside one, its screen saying
-  so. *Priors*: where the track's key has no mark of this engine build and
+  so. *Priors* (AB-3; since AB-4 a play decides wherever one can read the
+  filter): where the track's key has no mark of this engine build and
   the conversion stays within its rate family, a filter is admitted on its
   mark at the twin key (a 48 kHz track by the 44.1 kHz signal's speed at
   the same multiple, 88.2 kHz by 96 kHz's, its margin the load's ratio) or

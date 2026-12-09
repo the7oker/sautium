@@ -5658,6 +5658,13 @@ a.am-kind { text-decoration: none; }
   color: var(--color-text-muted);
 }
 .ab-reasons b { color: var(--color-text); font-weight: 500; overflow-wrap: anywhere; }
+.ab-reason {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ab-reason .hqp-chip-btn { padding: calc(6 * var(--px)) var(--space-3); font-size: calc(12 * var(--px)); }
 .ab-cap.ab-hist { color: var(--color-text-muted); }
 .ab-pick-row {
   display: grid;

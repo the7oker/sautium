@@ -184,3 +184,20 @@ def test_earlier_answers_show_as_lines_with_start_again():
     assert 'data-ab="fresh"' not in plain
 
 
+def test_a_filter_left_out_by_its_speed_has_try_it_and_a_refusal_has_none():
+    v = _ready(form="chain", chain={"to_hear": 6, "history": [], "left_out": [
+        {"name": "sinc-MG", "why": "Too slow here: 0.9×", "try": True},
+        {"name": "ringy", "why": "HQPlayer refuses it at this setting", "try": False}]})
+    html, = _ab4({"overlay": "reasons", "view": v})
+    assert html.count('data-ab="try"') == 1
+    assert '<button class="hqp-chip-btn" type="button" data-ab="try" data-name="sinc-MG">Try it</button>' in html
+
+
+def test_a_key_that_dropped_out_is_marked_as_that_in_the_picker():
+    """One verdict (Q-V1): before AB-4 a dropout at 1.3× read as a green
+    1.3× here and "too slow" in Compare by ear; now both say it drops out."""
+    dropped, kept = _ab4({"mark": {"class": "no", "speed": 1.3, "n": 1, "settled": True, "dropout": True}},
+                         {"mark": {"class": "ok", "speed": 1.3, "n": 1, "settled": True, "dropout": False}})
+    assert dropped == ('<span class="hqp-hr is-no" title="Drops out here: HQPlayer fell behind at 1.30× on this '
+                       'HQPlayer"><span class="hqp-hr-dot"></span>drops out</span>')
+    assert 'class="hqp-hr is-ok"' in kept and "1.3×" in kept

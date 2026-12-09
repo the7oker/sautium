@@ -959,6 +959,7 @@ class AbAsk(BaseModel):
     answer: Optional[Literal["better", "worse", "same", "1", "2"]] = None
     side: Optional[Literal["first", "second", "both"]] = None
     make: Optional[bool] = None
+    filter: Optional[str] = Field(default=None, max_length=200)    # "Try it": a filter left out (AB-4)
     sitting: Optional[str] = Field(default=None, max_length=64)    # the view's `key`: the sheet's own
 
 
@@ -998,7 +999,7 @@ def ask_ab(req: AbAsk) -> Dict[str, Any]:
     args = req.model_dump(exclude_none=True)
     name = args.pop("name")
     need = {"passage": ("from_s", "length_s"), "form": ("form",), "answer": ("answer",),
-            "replay": ("side",), "decide": ("make",)}.get(name, ())
+            "replay": ("side",), "decide": ("make",), "try": ("filter",)}.get(name, ())
     if any(k not in args for k in need):
         raise HTTPException(status_code=400, detail=f"{name} needs {', '.join(need)}")
     try:

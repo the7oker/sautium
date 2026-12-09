@@ -378,19 +378,34 @@ def test_a_filter_asked_and_answered_without_a_speed_is_left_out_as_its_answer()
 
 # -- AB-3 ---------------------------------------------------------------------------------------
 
-def test_a_filter_a_prior_admits_is_a_candidate_and_one_its_prior_finds_slow_is_left_out():
-    """B-319, Q17: with no mark at the track's key, a prior decides (its
-    twin's, an earlier build's) — a candidate with no speed shown, or
-    `prior_slow`; a mark at the key wins."""
+def test_no_filter_is_left_out_on_a_guess_the_speed_play_decides():
+    """AB-4 item 2: with no mark of this build at the track's key, a filter a
+    speed play can read is a candidate whatever its prior says — the play
+    decides; where none can, a prior that keeps up admits it; a mark at the
+    key wins, a dropout there said as one."""
     champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
-    admitted = S.Filter("t", 1, None, None, at={"phase": 1.0, "cutoff": 0.9, "ringing": 300.0},
-                        prior_speed=1.6, prior="ok")
-    slow = S.Filter("s", 2, None, None, prior_speed=1.2, prior="slow")
-    marked = S.Filter("m", 3, 0.8, "no", prior_speed=3.0, prior="ok")      # the key's own mark wins
-    out = S.screen([champion, admitted, slow, marked], champion, atlas=True)
-    assert [f.name for f in out.candidates] == ["t"] and out.candidates[0].speed is None
-    assert out.left_out == {"prior_slow": ["s"], "too_slow": ["m"]}
-    assert [f.name for f in S.seconds([champion, admitted, slow], champion, atlas=False).candidates] == ["t"]
+    at = {"phase": 1.0, "cutoff": 0.9, "ringing": 300.0}
+    owed = S.Filter("o", 1, None, None, at=at, prior_speed=1.2, prior="slow", owed=True)
+    admitted = S.Filter("t", 2, None, None, at=at, prior_speed=1.6, prior="ok")
+    unread = S.Filter("u", 3, None, None, at=at)
+    marked = S.Filter("m", 4, 0.8, "no", prior_speed=3.0, prior="ok")      # the key's own mark wins
+    dropped = S.Filter("d", 5, 1.3, "no", dropout=True)
+    out = S.screen([champion, owed, admitted, unread, marked, dropped], champion, atlas=True)
+    assert [f.name for f in out.candidates] == ["o", "t"]
+    assert out.left_out == {"not_measured_here": ["u"], "too_slow": ["m"], "drops_out": ["d"]}
+    assert {"not_measured_here", "too_slow", "drops_out"} <= S.TRYABLE
+    assert not {"refused", "rate", "not_in_atlas", "identical"} & S.TRYABLE
+
+
+def test_a_filter_the_picker_shows_keeping_up_is_never_left_out_as_slow():
+    """One verdict (the design session, 2026-12-09): a mark of this build at
+    the key in class ok or tight — the picker's green or amber — is a
+    candidate."""
+    champion = S.Filter("own", 0, 2.0, "ok", at={"phase": 0.0, "cutoff": 0.9, "ringing": 300.0})
+    at = {"phase": 1.0, "cutoff": 0.9, "ringing": 300.0}
+    fs = [champion, S.Filter("g", 1, 5.05, "ok", at=at, prior="slow"),
+          S.Filter("a", 2, 1.1, "tight", at=at)]
+    assert [f.name for f in S.screen(fs, champion, atlas=True).candidates] == ["g", "a"]
 
 
 def test_an_identical_group_keeps_a_member_measured_here_before_one_a_prior_admits():

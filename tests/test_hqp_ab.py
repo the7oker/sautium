@@ -1873,17 +1873,37 @@ def _marks(monkeypatch, filters, refused=None):
         "filters": filters, "refused": {"filters": refused or {}, "shapers": {}}})
 
 
-def test_no_filter_speed_tested_here_is_said_with_the_benchmark_as_the_way(ab, monkeypatch):
-    """B-120: no filter measured for this engine, CUDA state and mode — the
-    chain's pool was empty for that reason alone, and the words blamed the
-    answers. Now the cause, and the Benchmark as the way; the pair's list
-    says the same in place of "one you choose"."""
+def test_no_filter_speed_tested_here_is_said_with_the_benchmark_as_the_way(ab, monkeypatch, tmp_path):
+    """B-120: no filter measured for this engine, CUDA state and mode —
+    where no speed play can read one during the sitting (AB-4: here a
+    multichannel track), the cause, and the Benchmark as the way; the pair's
+    list says the same in place of "one you choose", and each left out says
+    why it cannot be tried."""
     _marks(monkeypatch, {})
+    monkeypatch.setattr(hqp_ab, "_track", lambda mgr: {
+        "track_id": None, "title": "Song 1", "artist": "Artist", "path": str(tmp_path / "song.flac"),
+        "offset": 0.0, "length": 120.0, "rate": 44100, "channels": 6})
     with pytest.raises(hqp_ab.Refused) as e:
         hqp_ab.open_sitting("chain")
     assert (str(e.value), e.value.code, e.value.way) == (NOT_TESTED, "chain", "benchmark")
     v = hqp_ab.open_sitting("pair")
     assert v["seconds"]["list"] == [] and v["seconds"]["empty"] == {"words": NOT_TESTED, "way": "benchmark"}
+    assert {r["why"] for r in v["seconds"]["left_out"]} == {
+        "Speed not tested on this computer, and it cannot be measured during a comparison here: "
+        "the benchmark has no test signal for this track's format"}
+
+
+def test_with_no_filter_speed_tested_here_the_sitting_opens_and_each_speed_is_read_first(ab, monkeypatch):
+    """AB-4 item 2: where a speed play can read them, no mark here is no
+    reason to leave a filter out — the chain opens on every one, each read
+    before it plays."""
+    _marks(monkeypatch, {})
+    v = hqp_ab.open_sitting("chain")
+    assert v["chain"]["left_out"] == [] and v["chain"]["to_hear"] > 0
+    ab.wait_phase("ready", timeout=600)
+    s = hqp_ab._sitting
+    read = ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")
+    assert {f for f, in read} == {s.yours, *s.pool}
 
 
 def test_every_other_filter_too_slow_here_is_said_as_that(ab, monkeypatch):
@@ -1933,6 +1953,47 @@ def test_earlier_answers_never_block_and_start_again_forgets_them(ab):
     hqp_ab.close()
     hqp_ab.open_sitting("chain")
     assert hqp_ab.view()["chain"]["history"] == [] and hqp_ab._sitting.search.first == []
+
+
+def test_a_filter_left_out_by_its_speed_can_be_tried_and_the_play_decides(ab, monkeypatch):
+    """AB-4 item 2: "Try it" reads the speed of a filter left out by one —
+    kept, it joins both forms and the chain hears it first; a refusal is
+    never tried."""
+    _marks(monkeypatch, {n: {"class": "ok", "speed": 2.0} for n in TimedHqp.FILTERS if n not in ("long-lp", "ringy")}
+           | {"long-lp": {"class": "no", "speed": 0.9}}, refused={"ringy": "refused"})
+    v = hqp_ab.open_sitting("chain")
+    offers = {r["name"]: r["try"] for r in v["chain"]["left_out"]}
+    assert offers == {"long-lp": True, "ringy": False}
+    ab.wait_phase("ready")
+    hqp_ab.command("try", filter="ringy")
+    assert ab.wait(lambda: ((hqp_ab.view()["say"] or {}).get("line") or "").startswith("ringy cannot be tried here"),
+                   30), hqp_ab.view()
+    ab.fake.params["long-lp"].speed = 3.0
+    hqp_ab.command("try", filter="long-lp")
+    assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line")
+                   == "long-lp keeps up here, so it is in the comparison now.", 120), hqp_ab.view()
+    s = hqp_ab._sitting
+    assert s.search.first[0] == "long-lp" and "long-lp" in s.timings
+    assert "long-lp" in {f["name"] for f in hqp_ab.view()["seconds"]["list"]}
+    assert {r["name"] for r in hqp_ab.view()["chain"]["left_out"]} == {"ringy"}
+
+
+def test_a_filter_the_picker_shows_dropping_out_is_said_as_that(ab, monkeypatch):
+    """One verdict (the design session, 2026-12-09): a key whose benchmark
+    point dropped out is class 'no' in the picker, and A/B says it drops out
+    — never "slow" for a filter the picker shows green."""
+    from playback import hqp_load
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+    for name in TimedHqp.FILTERS:
+        _mark(ab, name, 5.05 if name != "mp" else 1.3, rate_out=705600, src_rate=44100,
+              dropout=name == "mp")
+    v = hqp_ab.open_sitting("chain")
+    why = {r["name"]: r["why"] for r in v["chain"]["left_out"]}
+    assert why == {"mp": "Drops out here: it fell behind at 1.3×"}
+    hr = hqp_load.headroom(hqp_load.context(hqp_ab._sitting.ep, mode="PCM", state={}),
+                           rate_out=705600, filter="xla", shaper="s0", src_rate=44100, src_channels=2)
+    assert hr["filters"]["mp"]["class"] == "no" and hr["filters"]["mp"]["dropout"]
+    assert hr["filters"]["sinc-M"]["class"] == "ok"
 
 
 
@@ -2110,14 +2171,15 @@ def _mark(ab, name, speed, *, rate_out, src_rate, dropout=None):
         settled=True))
 
 
-def test_a_48k_tracks_filters_are_admitted_by_their_twin_and_read_before_they_play(ab, monkeypatch, tmp_path):
-    """B-319 Q1–Q5, Q10: a 48 kHz track with no mark at its own key — its
-    filters' speeds at the 44.1 kHz twin (705.6 kHz, the same multiple) admit
-    one keeping up with the load's ratio to spare, and leave one that does
-    not as likely too slow; the pair's list offers the admitted ones with no
-    speed. Chosen, each is read before it plays — the benchmark's signal,
-    the meter closed — and written as a 'sitting' sample at the track's own
-    key: one too slow leaves, one that keeps up stays, with its speed."""
+def test_a_48k_tracks_filters_are_offered_whatever_their_twin_says_and_read_before_they_play(
+        ab, monkeypatch, tmp_path):
+    """B-319 Q1–Q5, Q10, and AB-4 item 2 (the owner, 2026-12-09: no filter
+    dropped on a guess): a 48 kHz track with no mark at its own key — every
+    filter is offered with no speed, the one its 44.1 kHz twin finds slow
+    too; the speed play decides. Chosen, each is read before it plays — the
+    benchmark's signal, the meter closed — and written as a 'sitting' sample
+    at the track's own key: one too slow leaves, one that keeps up stays,
+    with its speed."""
     _twin_room(ab, monkeypatch, tmp_path, out_rate=768000)
     ab.fake.params["sinc-M"].speed = 0.8
     ab.fake.params["long-lp"].speed = 2.5
@@ -2134,11 +2196,9 @@ def test_a_48k_tracks_filters_are_admitted_by_their_twin_and_read_before_they_pl
         _mark(ab, name, speed, rate_out=705600, src_rate=44100)
     v = hqp_ab.open_sitting("pair")
     listed = {f["name"]: f for f in v["seconds"]["list"]}
-    assert set(listed) == {"sinc-M", "long-lp"} and all(f["prior"] and f["speed"] is None
-                                                        for f in listed.values())
-    why = {r["name"]: r["why"] for r in v["seconds"]["left_out"]}
-    assert why["ext2"] == "Likely too slow here: 1.2× at 44.1 kHz → 705.6 kHz, a lighter load"
-    assert why["hires"] == "Speed not tested on this computer · The Benchmark tests them"
+    assert set(listed) == set(TimedHqp.FILTERS) - {hqp_ab._sitting.yours}
+    assert all(f["prior"] and f["speed"] is None for f in listed.values())
+    assert v["seconds"]["left_out"] == []
     ab.wait_phase("ready")
     hqp_ab.command("form", form="pair", second="sinc-M")
     assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line") == "Too slow here, measured just now: 0.8×"
@@ -2179,10 +2239,11 @@ def test_across_rate_families_a_48k_track_keeps_the_exact_rule(ab, monkeypatch, 
 def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_read_once(ab, monkeypatch):
     """Q17 (the owner, 2026-12-08): the marks are keyed by the engine build,
     so after an update every one was an earlier build's and the chain found
-    nothing to compare. An earlier build of the same major is a prior: the
-    chain opens, one too slow there is left out as likely too slow, a mark
-    of another major admits nothing, and every filter the sitting plays is
-    read once, written for the build it runs now."""
+    nothing to compare. Since AB-4 no prior leaves a filter out: the chain
+    opens with the one too slow on the earlier build and the one only
+    another major measured; HQPlayer's own refusal at the key stands; and
+    every filter the sitting plays is read once, written for the build it
+    runs now."""
     from playback import hqp_load
     monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
 
@@ -2206,10 +2267,9 @@ def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_
                 VALUES (%s, 705600, %s, 's0', 44100, 2, %s) RETURNING id""", run, name, result)
     v = hqp_ab.open_sitting("chain")
     why = {r["name"]: r["why"] for r in v["chain"]["left_out"]}
-    assert why["mp"] == "Likely too slow here: 0.9× on HQPlayer 6.3.2"
-    assert why["ringy"] == "Speed not tested on this computer · The Benchmark tests them"
-    assert "ext2" in why and "hires" not in why, why
-    ab.wait_phase("ready")
+    assert set(why) == {"ext2"}, why
+    assert why["ext2"] == "HQPlayer refuses it at this setting"
+    ab.wait_phase("ready", timeout=600)
     s = hqp_ab._sitting
     ab.begin()
     for a in ("better", "same", "worse", "better", "same", "same", "same"):

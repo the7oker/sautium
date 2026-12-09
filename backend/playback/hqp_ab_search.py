@@ -4,12 +4,13 @@ when a sitting stops (sautium-private AB-1-DESIGN §1.1, §4, §14.3–§14.6,
 §15–§16). playback.hqp_ab plays what these decide.
 
 **Who is compared.** A filter HQPlayer lists now, that this host keeps up
-with at the track's rates (hqp_load class ok or tight — never one not
-measured here; since AB-3, where the track's own key has no mark of this
-build and the conversion stays in its rate family, one a prior admits —
-its twin key's mark or an earlier build's keeping up with the load's ratio
-to spare (hqp_load.priors) — read by the warm-up before it plays),
-whose ratio class reaches the output rate, and — in the
+with at the track's rates (hqp_load class ok or tight, the picker's own
+verdict — a dropout is "no" in both) or that has no mark of this build at
+the track's key and is read by the warm-up's speed play before it plays
+(AB-4, the owner 2026-12-09: "no filter dropped on a guess" — `owed`; no
+prior leaves one out where a play can read it; where none can, a prior
+measured as a mark is admits it, hqp_load.priors), whose ratio class
+reaches the output rate, and — in the
 chain, which waits for the atlas (Q1) — that the atlas measured in the
 track's context; an identical group is heard once, by its fastest member
 here, and never the champion's own. Each one left out is counted with its
@@ -125,16 +126,27 @@ class Filter:
     prior_speed: Optional[float] = None
     prior: Optional[str] = None
 
+    # No mark of this build at the track's key, and a speed play reads it
+    # before it plays (AB-4: the play decides, never a prior)
+    owed: bool = False
+    # Its mark here dropped out (hqp_load: a dropout is class 'no' — "drops out")
+    dropout: bool = False
+
     @property
     def runs(self) -> bool:
-        return self.klass in ("ok", "tight") or (self.klass is None and self.prior == "ok")
+        return (self.klass in ("ok", "tight")
+                or (self.klass is None and (self.owed or self.prior == "ok")))
 
 
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
-REASONS = ("not_measured_here", "too_slow", "prior_slow", "warm_slow", "rate", "not_in_atlas", "too_heavy",
+REASONS = ("not_measured_here", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas", "too_heavy",
            "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
+# The reasons a speed play may take back ("Try it", AB-4): a speed moves with
+# the host's state; a refusal, the rate arithmetic, the atlas and a start
+# HQPlayer itself answered do not
+TRYABLE = frozenset({"not_measured_here", "too_slow", "drops_out", "warm_slow", "unread", "unstarted"})
 
 
 @dataclass
@@ -228,10 +240,10 @@ def seconds(filters: Sequence[Filter], champion: Filter, *, atlas: bool) -> Scre
 
 
 def _refusal(f: Filter, atlas: bool) -> Optional[str]:
-    if f.klass is None and f.prior != "ok":
-        return "prior_slow" if f.prior == "slow" else f.asked or "not_measured_here"
+    if f.klass is None and not f.runs:
+        return f.asked or "not_measured_here"
     if not f.runs:
-        return "too_slow"
+        return "drops_out" if f.dropout else "too_slow"
     if not f.reaches:
         return "rate"
     if atlas and f.at is None:
@@ -308,6 +320,16 @@ class Search:
         s.heard = set(self.heard)
         s.rank, s.within, s.first = self.rank, self.within, list(self.first)
         return s
+
+    def add(self, f: Filter, *, first: bool = False) -> None:
+        """A filter into the pool (tried by the person: heard first)."""
+        self.by_name[f.name] = f
+        if f.name not in self.pool:
+            self.pool.append(f.name)
+        if f.name not in self.place and f.at is not None:
+            self.place = normalised(self.by_name.values())
+        if first and f.name not in self.first:
+            self.first.insert(0, f.name)
 
     def _hearable(self, n: str) -> bool:
         champ_group = self.by_name[self.champion].group

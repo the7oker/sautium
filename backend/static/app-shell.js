@@ -10827,6 +10827,11 @@
         entry.class === 'ok' ? 'keeps up' : 'too slow'}</span>`;
     }
     const n = entry.n || 0;
+    // A dropout is "no" whatever the speed (one verdict with Compare by ear)
+    if (entry.dropout) {
+      return `<span class="hqp-hr is-no" title="${escapeHtml(`Drops out here: HQPlayer fell behind at ${
+        entry.speed.toFixed(2)}× on this HQPlayer`)}"><span class="hqp-hr-dot"></span>drops out</span>`;
+    }
     const swung = entry.lo != null && entry.hi != null && entry.hi > entry.lo * 1.04;
     const title = `Runs at ${entry.speed.toFixed(2)}× on this HQPlayer (${n} sample${n === 1 ? '' : 's'})`
       + (swung ? ` — its readings swung from ${entry.lo.toFixed(2)}× to ${entry.hi.toFixed(2)}×` : '')
@@ -12907,8 +12912,13 @@
       ? ' <button class="ab-link" type="button" data-ab="to-bench">Benchmark ›</button>' : '';
   }
 
-  function abReasons(list) {
-    return `<div class="ab-reasons">${list.map(r => `<div><b>${escapeHtml(r.name)}</b><br>${escapeHtml(r.why)}</div>`).join('')}</div>`;
+  // Each filter left out with its reason; one left out by its speed has
+  // "Try it" — its speed read now, and the read decides (AB-4)
+  function abReasons(ab, list) {
+    const busy = ab.local.tried != null || (ab.view && ab.view.phase !== 'ready');
+    return `<div class="ab-reasons">${list.map(r => `<div class="ab-reason"><span><b>${escapeHtml(r.name)}</b><br>${
+      escapeHtml(r.why)}</span>${r.try ? `<button class="hqp-chip-btn" type="button" data-ab="try" data-name="${
+      escapeHtml(r.name)}"${busy ? ' disabled' : ''}>Try it</button>` : ''}</div>`).join('')}</div>`;
   }
 
   // What this context was heard as before (AB-4): it orders the search,
@@ -13152,14 +13162,14 @@
         <h4>Against yours</h4>
         <p class="ab-small">Filters this computer keeps up with, A–Z. The speed is how much faster than real time HQPlayer runs each here.</p>
         <div class="ab-list">${rows || '<p class="ab-small">No other filter can be compared here.</p>'}</div>
-        ${v.seconds.left_out.length ? `<p class="ab-small">Left out:</p>${abReasons(v.seconds.left_out)}` : ''}
+        ${v.seconds.left_out.length ? `<p class="ab-small">Left out:</p>${abReasons(ab, v.seconds.left_out)}` : ''}
         <button class="hqp-chip-btn ab-close-chip" type="button" data-ab="ov-close">Close</button>
       </div></div>`;
     }
     if (ab.overlay === 'reasons') {
       return `<div class="ab-overlay" data-ab-scrim><div class="ab-sheet2" role="dialog" aria-label="Left out of this sitting">
         <h4>Left out of this sitting</h4>
-        ${abReasons((v.chain && v.chain.left_out) || [])}
+        ${abReasons(ab, (v.chain && v.chain.left_out) || [])}
         <button class="hqp-chip-btn ab-close-chip" type="button" data-ab="ov-close">Close</button>
       </div></div>`;
     }
@@ -13218,6 +13228,7 @@
       case 'stop': abAsk(ab, { name: 'stop' }, { stop: seq }); break;
       case 'go-on': onceInFlight(t, async () => abTake(ab, await abStart(ab.wish, true))); break;
       case 'learn': abAsk(ab, { name: 'learn' }, { learn: seq }); break;
+      case 'try': ab.overlay = null; abAsk(ab, { name: 'try', filter: t.dataset.name }, { tried: seq }); break;
       case 'fresh': abAsk(ab, { name: 'fresh' }, { fresh: seq }); break;
       case 'begin': abAsk(ab, { name: 'begin' }, { begin: seq }); break;
       case 'answer': abAsk(ab, { name: 'answer', answer: t.dataset.answer }, { answered: seq }); break;
