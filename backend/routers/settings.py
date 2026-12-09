@@ -3332,6 +3332,12 @@ def _hardware_state() -> Dict[str, Any]:
     # A node a restart policy holds (the image) can be restarted from here
     from claude_code_runner import IN_DOCKER
     state["restartable"] = IN_DOCKER
+    # The stop waits for an analysis at its seam: minutes where the models
+    # run on the CPU, said where the restart is asked (B-293); on an
+    # accelerator, or with no model running, it is under a second
+    from desktop.node_stop import ANALYSIS_FINISHES_FIRST
+    state["stop_wait"] = (ANALYSIS_FINISHES_FIRST
+                          if profile.ml_available and profile.device == "cpu" else None)
     # Whether an offline database is here: More's list and the pointers to
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())

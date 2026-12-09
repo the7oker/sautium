@@ -239,6 +239,67 @@ def test_the_block_says_whether_the_node_holds_an_offline_database(db, monkeypat
 
 # -- the restart ---------------------------------------------------------------------------------
 
+def test_the_restart_says_its_wait_only_where_the_models_run_on_the_cpu(db, monkeypatch):
+    """The stop waits for an analysis at its seam (B-293): minutes where the
+    models run on the CPU, so the hardware answer carries the words the
+    restart says there — the console's, from desktop/node_stop — and none on
+    an accelerator or where no model runs."""
+    settings_router = pytest.importorskip("routers.settings")
+    from desktop import node_stop
+
+    def on(device):
+        return hardware_profile.HardwareProfile(
+            name="lite", source="auto", device=device, accel_name=None, accel_memory_gb=4.0,
+            ram_gb=4.0, cores=4, models="on")
+    said = {}
+    for case, profile in (("cpu", on("cpu")), ("cuda", on("cuda")), ("mps", on("mps")),
+                          ("cpu, models off", _profile("off")), ("cpu, no models", _profile("absent"))):
+        monkeypatch.setattr(hardware_profile, "resolve", lambda p=profile: p)
+        said[case] = settings_router.get_hardware_profile()["stop_wait"]
+    assert said == {"cpu": node_stop.ANALYSIS_FINISHES_FIRST, "cuda": None, "mps": None,
+                    "cpu, models off": None, "cpu, no models": None}
+    assert node_stop.STOP_WAIT_WORDS == "Stopping. " + node_stop.ANALYSIS_FINISHES_FIRST
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_restart_asks_and_tells_its_wait_where_the_answer_carries_one():
+    """The page's Restart (and the models switch's restart after it): the
+    question and the toast as the restart begins say the wait the hardware
+    answer carries; with none, the question's "about a minute" stands."""
+    driver = r"""
+'use strict';
+const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const told = [];
+const notices = { toast: t => told.push(t) };
+const fetch = async () => ({ ok: true, json: async () => ({ restarting: true }) });
+%(fn)s
+(async () => {
+  const out = {};
+  for (const [name, wait] of [['cpu', 'If an analysis is running, it first finishes the track it is on: this can '
+                                      + 'take a few minutes on this machine.'], ['accelerator', null]]) {
+    told.length = 0;
+    await restartNode(wait);
+    out[name] = { question: restartQuestion(wait).message, toast: told.map(t => t.text) };
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+    fn = _block("function restartQuestion(wait) {") + _block("async function restartNode(wait) {")
+    proc = subprocess.run([NODE, "-e", driver % {"fn": fn}], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    wait = "If an analysis is running, it first finishes the track it is on: this can take a few minutes on this machine."
+    assert json.loads(proc.stdout) == {
+        "cpu": {"question": f"Sautium stops and starts again. Music stops. {wait}",
+                "toast": [f"{wait} This page reconnects by itself when it is back."]},
+        "accelerator": {"question": "Sautium stops and starts again in about a minute. Music stops.",
+                        "toast": ["This page reconnects by itself when it is back."]}}
+    # Every restart of the page — Restart, the models switch, a new identity —
+    # passes the hardware answer's wait, and the identity's question says it
+    assert SOURCE.count("restartNode(hw.stop_wait)") == 3 and "restartNode()" not in SOURCE
+    assert "restartQuestion(hw.stop_wait)" in SOURCE
+    assert "(hw.stop_wait ? `Music stops. ${escapeHtml(hw.stop_wait)}` : 'Music stops for about a minute.')" in SOURCE
+
+
 def test_a_restart_ends_the_process_only_after_its_answer_and_only_in_the_image(monkeypatch):
     settings_router = pytest.importorskip("routers.settings")
     import claude_code_runner

@@ -2866,7 +2866,9 @@ groups one gap (24) apart.
   owner's word is to let it wait and say so: every stop path gives the
   backend one ceiling, 600 s (`desktop/node_stop.py`; the compose files'
   grace, the console's and the host agent's waits on compose, the
-  launcher's), and the console and the agent's log say why it waits.
+  launcher's), and the console, the agent's log and the Web UI's restart
+  (where the models run on the CPU: the hardware answer's `stop_wait`)
+  say why it waits.
   The loop's wait for the canon's lock while another canon run holds it (a
   scan's, a slice import's whole pass) ends at its stop too
   (`algo_canon(stop=…)`, `canon.wake_waiters`): the stop never waits out a

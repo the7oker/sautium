@@ -28,7 +28,10 @@ STOP_CEILING_S = 600
 COMPOSE_STOP_TIMEOUT_S = STOP_CEILING_S + 60
 
 # Said where the stop begins, only where the models run on the CPU (on an
-# accelerator a seam is under a second); true when no pass runs too. A draft
-# for WORDS-SITTING (level C).
-STOP_WAIT_WORDS = ("Stopping. If an analysis is running, it first finishes the track it is on: "
-                   "this can take a few minutes on this machine.")
+# accelerator a seam is under a second); true when no pass runs too. Drafts
+# for WORDS-SITTING (level C). The Web UI's restart says the clause
+# (routers/settings: the hardware answer's `stop_wait`), the console and the
+# host agent the whole line.
+ANALYSIS_FINISHES_FIRST = ("If an analysis is running, it first finishes the track it is on: "
+                           "this can take a few minutes on this machine.")
+STOP_WAIT_WORDS = "Stopping. " + ANALYSIS_FINISHES_FIRST
