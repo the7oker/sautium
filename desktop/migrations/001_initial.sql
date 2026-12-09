@@ -1802,7 +1802,7 @@ CREATE TABLE IF NOT EXISTS analysis_pace (
     device compute_device NOT NULL,
     cores SMALLINT NOT NULL,
     -- the CPUs the background's model work ran on (hardware_profile
-    -- .share_width): a weak supply's one CPU is a pace of its own (096)
+    -- .share_width): a weak supply's one CPU is a pace of its own (097)
     share SMALLINT NOT NULL,
     batches INTEGER NOT NULL,
     audio_seconds DOUBLE PRECISION NOT NULL,

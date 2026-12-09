@@ -481,7 +481,7 @@ min and 7 h 2 min.
     register before they compute and skip what the material group holds at a
     rank no lower. Each records its pace after every batch (`analysis_pace`:
     wall seconds per minute of audio, per device, core count and — since
-    2026-12-08, delta 096 — the CPUs the background's model work runs on,
+    2026-12-08, delta 097 — the CPUs the background's model work runs on,
     so a weak supply's one CPU is a pace of its own), and the
     Library screen shows the instrument pass's pending audio at that pace
     beside the switch — before the first instrument batch, the sonic pace ×
@@ -721,7 +721,7 @@ thread of the process on the old share moves with it, since torch's OpenMP
 team is made at its first parallel region and keeps the CPUs it was made on
 (measured 2026-12-08 in MORE-BUILD-1's review). The CLI's
 analysis reads the kept answer at its start (its process hears no dip). The
-share's width keys the kept pace (`analysis_pace.share`, delta 096): the
+share's width keys the kept pace (`analysis_pace.share`, delta 097): the
 narrowed share's slower pace is a pace of its own, and a batch whose share
 moved under it is recorded under neither (`hardware_profile.thread_share`,
 read off the thread's own affinity: another share thread's pass may have

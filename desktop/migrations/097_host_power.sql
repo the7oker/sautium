@@ -1,4 +1,4 @@
--- 096 — MORE-BUILD-1 (2026-12-08, B-302): the same DDL as 001_initial.sql's
+-- 097 — MORE-BUILD-1 (2026-12-08, B-302): the same DDL as 001_initial.sql's
 -- host_requests and analysis_pace blocks, for nodes that ran the earlier
 -- files. Idempotent: a no-op on the schema 001 just created. Two changes, one
 -- delta (the design session's answer Q7, 2026-12-08):

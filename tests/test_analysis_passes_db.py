@@ -732,12 +732,12 @@ def test_a_weak_supplys_run_records_its_pace_under_one_cpu_from_the_kept_read(cu
 
 
 def test_the_delta_keys_the_kept_paces_by_their_share_once(scratch_dsn):
-    """Delta 096 on a database at 095's schema: the kept rows take the
+    """Delta 097 on a database at 096's schema: the kept rows take the
     share's width of today (half the cores, at least one, on the CPU; the
     cores elsewhere), the key and the check take the share, and a second run
     changes nothing; host_requests takes a `power` row."""
     from tests import conftest
-    name = "sautium_test_delta_096"
+    name = "sautium_test_delta_097"
     if not conftest._recreate(name, create=True):
         pytest.skip("no PostgreSQL for a scratch database")
     from desktop import db_init
@@ -747,7 +747,7 @@ def test_the_delta_keys_the_kept_paces_by_their_share_once(scratch_dsn):
         conn.commit()
         conn.autocommit = True
         cur = conn.cursor()
-        # back to 095's analysis_pace
+        # back to 096's analysis_pace
         cur.execute("""ALTER TABLE analysis_pace DROP CONSTRAINT analysis_pace_pkey;
                        ALTER TABLE analysis_pace DROP CONSTRAINT chk_analysis_pace;
                        ALTER TABLE analysis_pace DROP COLUMN share;
@@ -757,7 +757,7 @@ def test_the_delta_keys_the_kept_paces_by_their_share_once(scratch_dsn):
         cur.execute("""INSERT INTO analysis_pace (pass, device, cores, batches, audio_seconds, wall_seconds)
                        VALUES ('sonic', 'cpu', 4, 3, 600, 30), ('sonic', 'cpu', 1, 1, 60, 9),
                               ('instruments', 'cuda', 16, 2, 600, 4)""")
-        delta = (REPO / "desktop" / "migrations" / "096_host_power.sql").read_text()
+        delta = (REPO / "desktop" / "migrations" / "097_host_power.sql").read_text()
 
         def shape():
             cur.execute("""SELECT pg_get_constraintdef(oid), oid FROM pg_constraint
