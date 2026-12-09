@@ -95,8 +95,8 @@ the clone's folder: in the folder above it `./sautium` names the clone
 itself ("Is a directory"). The Web UI says every one of them whole, `cd
 /home/<user>/sautium && ./sautium pair`, with the folder the host agent
 reports with its answers (since 2026-12-08, B-303), and "in the folder
-Sautium was installed in" before the agent's first answer, or on this file's
-node with no agent (since 2026-12-09, B-318). On a Docker
+Sautium was installed in" before the agent's first answer, or on a
+`docker-compose.pi.yml` node with no host agent (since 2026-12-09, B-318). On a Docker
 host `./sautium` does not serve (Windows, macOS, the GPU file on Linux),
 `docker exec sautium-backend python -m pairing` prints the pairing code's QR
 and its link, from any shell on that machine; such a node is updated as
@@ -249,7 +249,7 @@ git checkout v0.3.7
 docker compose -f docker-compose.yml up -d --build
 ```
 
-Name your own compose file in the first and the last line:
+Name your own compose file in each `docker compose` line, here and below:
 `docker-compose.yml` (Windows from PowerShell, or Linux with an NVIDIA card),
 `docker-compose.wsl.yml` (Windows from a WSL shell), `docker-compose.mac.yml`
 (macOS) or `docker-compose.pi.yml` (Linux without an NVIDIA card). The node

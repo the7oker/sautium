@@ -298,6 +298,8 @@ def test_a_pi5_whose_pcie_runs_at_gen3_is_told_the_line_that_takes_it_back(tmp_p
     assert gen3("[pi5]\ndtparam=pciex1_gen=3\n", board="Raspberry Pi 500 Rev 1.0\x00") == str(config)
     assert gen3("[tryboot]\ndtparam=pciex1_gen=3\n[all]\n") is None
     assert gen3("[tryboot]\n[all]\ndtparam=pciex1_gen=3\n") == str(config)
+    assert gen3("[tryboot]\n[pi5]\ndtparam=pciex1_gen=3\n") is None      # filters of two kinds: both must hold
+    assert gen3("[cm0]\ndtparam=pciex1_gen=3\n") is None
     assert pcie_gen3(str(tmp_path / "none.txt"), str(model)) is None
     assert pcie_gen3(str(config), str(tmp_path / "no-model")) is None       # no Pi at all
 

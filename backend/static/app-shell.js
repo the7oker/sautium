@@ -14974,14 +14974,19 @@
   }
   // The demo channel's runtime (deno) missing: an image built without it
   // gets it back from the console's full preset; a node with no console
-  // step for it is a launcher's (B-318: the images of a node set up by hand
-  // all carry it), which fetches it at every start it finds it gone
-  // (desktop/db_init.ensure_media_tools)
+  // step for it is a launcher's, which fetches it at every start it finds it
+  // gone (desktop/db_init.ensure_media_tools), or one set up by hand, whose
+  // compose file builds it in, so missing there is an image to build again
+  // (B-318)
   function demoRuntimeMissingHtml() {
     const run = consoleCommandHtml('setup --preset full');
     return run
       ? 'This install was set up without the full-length channel\'s runtime: tracks stream as 30-second '
         + `excerpts. On the machine, run ${run}`
+      : (window.Sautium.console || {}).kind === 'by_hand'
+        ? 'The full-length channel\'s runtime is missing from this node\'s image, which Sautium\'s compose '
+          + 'files build with it: tracks stream as 30-second excerpts. Build it again as '
+          + '<code>docs/DOCKER.md</code> › Updating a node set up by hand says.'
       : 'The full-length channel\'s runtime is missing here: tracks stream as 30-second excerpts. The launcher '
         + 'fetches it again the next time it starts Sautium.';
   }

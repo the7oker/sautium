@@ -1494,8 +1494,8 @@ PI5_FAMILY = re.compile(r"Raspberry Pi (5|500|Compute Module 5)\b")
 # under another board's filter applies to no Pi 5
 PI5_FILTERS = {"pi5": PI5_FAMILY, "pi500": re.compile(r"Raspberry Pi 500\b"),
                "cm5": re.compile(r"Raspberry Pi Compute Module 5\b")}
-OTHER_BOARDS = {"pi0", "pi0w", "pi02", "pi1", "pi2", "pi3", "pi3+", "pi4", "pi400", "cm1", "cm3", "cm3+", "cm4",
-                "cm4s", "none"}
+OTHER_BOARDS = {"pi0", "pi0w", "pi02", "pi1", "pi2", "pi3", "pi3+", "pi4", "pi400", "cm0", "cm1", "cm3", "cm3+",
+                "cm4", "cm4s", "none"}
 JOURNALD_DIRS = ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd")
 JOURNAL_DROPIN = "/etc/systemd/journald.conf.d/50-persistent.conf"
 JOURNAL_STORAGE = ("volatile", "persistent", "auto", "none")

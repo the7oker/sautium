@@ -337,6 +337,31 @@ def test_a_pick_this_install_does_not_carry_stays_and_says_why():
     assert "Not in this install" not in out["carried"]
 
 
+def test_an_image_without_claude_code_says_the_console_step_only_where_the_node_has_one():
+    """The Setup row of an image without Claude Code: the rebuild, the
+    launcher, and the console's step where the node has one — a node set up
+    by hand has none (B-318)."""
+    driver = "\n".join([
+        "'use strict';",
+        "let consoleStep = true;",
+        "const consoleCommandHtml = (args) => consoleStep ? `<code>./sautium ${args}</code>` : null;",
+        "const _cliSigninProse = '';",
+        _function("_renderClaudeCodeBlock(cc)"),
+        "const say = () => _renderClaudeCodeBlock({ state: 'host_unsupported' }).split(/\\s+/).join(' ');",
+        "const out = { step: say() };",
+        "consoleStep = false;",
+        "out.byHand = say();",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    head = ("This install was set up without Claude Code. Rebuild the Sautium image, which bakes the CLI in, or "
+            "use the <b>Sautium Desktop Launcher</b>")
+    assert f"{head}, or run this on the machine: <code>./sautium setup --assistant claude</code>" in out["step"]
+    assert f"{head}." in out["byHand"] and "run this on the machine" not in out["byHand"]
+
+
 def test_the_endpoint_the_environment_configures_is_offered_by_its_name_and_shows_what_is_the_installs():
     out = _screen()
     assert {"id": "openai_compat", "label": "Lab LLM"} in out["compatOffered"]

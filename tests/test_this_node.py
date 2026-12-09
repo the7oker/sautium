@@ -431,6 +431,11 @@ for (const [name, c] of Object.entries(%(cases)s)) {
   const html = hwSoftwareRow(c.hw, c.host);
   out.software[name] = { text: text(html), raw: html };
 }
+out.demo = {};
+for (const [name, c] of Object.entries(%(cases)s)) {
+  window.Sautium.console = c.place;
+  out.demo[name] = text(demoRuntimeMissingHtml());
+}
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -483,7 +488,7 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                          "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
                          "function hwModelsRow(hw) {", "function siteLink(path) {",
                          "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
-                         "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {"))])
+                         "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {"))])
     profiles = [{"nano": True, "profile": "lite"}, {"nano": False, "profile": "lite"},
                 {"nano": False, "profile": "full"}]
     models = {
@@ -569,6 +574,21 @@ def test_the_blocks_rows_say_each_state_in_its_words():
         "updating": f"{head} Updating… Sautium will stop and come back.",
         "update refused": (f"{head} Update to 0.3.1 The update did not run: the checkout has "
                            "&lt;b&gt;local&lt;/b&gt; changes"),
+    }
+    # The demo channel's runtime missing, said by what the node is (B-318)
+    demo = {name: out["demo"][name] for name in ("the Linux file, no agent", "set up by hand", "a launcher's",
+                                                   "a launcher's copy")}
+    assert demo == {
+        "the Linux file, no agent": ("This install was set up without the full-length channel's runtime: tracks "
+                                     "stream as 30-second excerpts. On the machine, run ./sautium setup --preset "
+                                     "full in the folder Sautium was installed in Copy"),
+        "set up by hand": ("The full-length channel's runtime is missing from this node's image, which Sautium's "
+                           "compose files build with it: tracks stream as 30-second excerpts. Build it again as "
+                           "docs/DOCKER.md › Updating a node set up by hand says."),
+        "a launcher's": ("The full-length channel's runtime is missing here: tracks stream as 30-second excerpts. "
+                         "The launcher fetches it again the next time it starts Sautium."),
+        "a launcher's copy": ("The full-length channel's runtime is missing here: tracks stream as 30-second "
+                              "excerpts. The launcher fetches it again the next time it starts Sautium."),
     }
     # The host's own sentence never becomes markup, and no button is offered mid-update
     assert "<b>local</b>" not in out["software"]["update refused"]["raw"]
