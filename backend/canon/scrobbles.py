@@ -1314,68 +1314,6 @@ def evaluate(limit: int = 300, titles: Optional[int] = None) -> Row:
     return {**stats, "wrong_examples": wrong[:15]}
 
 
-def report(pages: int = 25) -> Row:
-    """What the stages would do with the owner's newest scrobbles, read into
-    memory — nothing is written. Buckets: bound to a track this node has
-    (A), names resolved or not (B), and of the resolved names' scrobbles,
-    those whose title names a recording with a local track, a recording that
-    gets a track of its own (nothing here carries it; the artist heads it and
-    MB times it), a recording that waits (a guest spot, no length), or no
-    recording at all."""
-    from datetime import datetime, timezone
-    import lastfm_history
-    from config import settings
-    from lastfm import LastFmService
-    svc = LastFmService(session_key=settings.lastfm_session_key)
-    rows, before = [], datetime.now(timezone.utc)
-    for _ in range(pages):
-        page = svc.recent_tracks_page(settings.lastfm_username, before, None)
-        rows += [dict(i, name_key=lastfm_history.name_key(i["artist"])) for i in page["items"]]
-        if len(page["items"]) < lastfm_history.PAGE_SIZE:
-            break
-        before = min(i["played_at"] for i in page["items"])
-    stats: Row = Counter(scrobbles=len(rows))
-
-    def key(r):
-        return r["played_at"], r["artist"], r["title"]
-
-    with transaction(RealDictCursor) as cur:
-        bound = {key(b) for b in _bind_known(cur, rows)}
-    stats["A_bound_known"] = len(bound)
-    waiting = [r for r in rows if key(r) not in bound]
-    evidence = _evidence_of(waiting)
-    stats["names_waiting"] = len(evidence)
-    for nk, e in evidence.items():
-        these = [r for r in waiting if r["name_key"] == nk]
-        gids = [] if _unplaceable(nk) else _candidates(e["credits"].most_common(1)[0][0])
-        gid = decide(e, gids, set()) if gids else None
-        if not gids:
-            stats["B_not_in_mb_names"] += 1
-            stats["B_not_in_mb_scrobbles"] += len(these)
-            continue
-        if gid is None:
-            stats["B_undecided_names"] += 1
-            stats["B_undecided_scrobbles"] += len(these)
-            continue
-        stats["B_resolved_names"] += 1
-        keys = _title_keys(r["title"] for r in these)
-        forms = sorted({f for ks in keys.values() for f in ks})
-        hints = sorted({r["track_mbid"] for r in these if r["track_mbid"]})
-        names = _catalogue([gid], forms, hints)
-        with transaction(RealDictCursor) as cur:
-            local = _local_tracks(cur, sorted({n["recording"] for n in names}))
-            artist = db_query_one("SELECT name FROM mb_artist WHERE gid = %(g)s::uuid", {"g": gid})
-            fallback = {n["recording"]: str(track_uuid(n["name"], artist["name"])) for n in names}
-            lengths = _track_lengths(cur, [t for ts in local.values() for t in ts]
-                                     + list(fallback.values()))
-        for r in these:
-            track_id, best = _pick(r, keys[r["title"]], names, local, fallback, lengths)
-            stats["D_bound_now" if track_id else
-                  "D_recording_track" if best and best["head"] and best["length"] else
-                  "D_recording_waits" if best else "D_no_recording"] += 1
-    return dict(stats)
-
-
 def gap_report() -> Row:
     """Where the waiting scrobbles of resolved artists stand, read from this
     node — nothing is written. `placeable_now`: stage D places it on its
@@ -1478,10 +1416,8 @@ if __name__ == "__main__":
     import pprint
     parser = argparse.ArgumentParser(description="Imported-scrobble canon: read-only checks")
     parser.add_argument("--eval", action="store_true", help="stage B against verified owned artists")
-    parser.add_argument("--report", action="store_true", help="the stages over the newest scrobbles")
     parser.add_argument("--gap", action="store_true", help="why resolved names' scrobbles still wait")
     parser.add_argument("--limit", type=int, default=300)
-    parser.add_argument("--pages", type=int, default=25)
     parser.add_argument("--titles", type=int, default=None, help="eval: sparse evidence")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
@@ -1489,7 +1425,3 @@ if __name__ == "__main__":
         pprint.pprint(evaluate(args.limit, args.titles))
     if args.gap:
         pprint.pprint(gap_report())
-    if args.report:
-        import lastfm_auth
-        lastfm_auth.load_from_db()
-        pprint.pprint(report(args.pages))

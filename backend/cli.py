@@ -569,16 +569,13 @@ def search_text(query, limit, min_similarity, artist, genre, lossless):
 
 @cli.command("normalize-artists")
 @click.option("--dry-run", is_flag=True, help="Show what would be done without making changes")
-@click.option("--verify-lastfm", is_flag=True, help="Verify individual artists exist on Last.fm (slow)")
-def normalize_artists_cmd(dry_run, verify_lastfm):
+def normalize_artists_cmd(dry_run):
     """Normalize compound artist names (split 'A & B' into separate artists)."""
     from canon.migrations import normalize_artists, show_artist_statistics
 
     click.echo("🎵 Normalizing compound artist names...")
     if dry_run:
         click.echo("⚠️  DRY RUN MODE - no changes will be made")
-    if verify_lastfm:
-        click.echo("🔍 Will verify artists on Last.fm (this will be slow)")
     click.echo()
 
     try:
@@ -588,7 +585,7 @@ def normalize_artists_cmd(dry_run, verify_lastfm):
 
             click.echo("\n" + "="*60)
 
-            stats = normalize_artists(db, dry_run=dry_run, verify_on_lastfm=verify_lastfm)
+            stats = normalize_artists(db, dry_run=dry_run)
 
             click.echo("\n" + "="*60)
             click.echo("\n📊 Statistics:")
@@ -598,15 +595,11 @@ def normalize_artists_cmd(dry_run, verify_lastfm):
             click.echo(f"   • Track relationships updated: {stats['track_relationships_updated']}")
             click.echo(f"   • Compound artists deleted: {stats['compound_artists_deleted']}")
 
-            if verify_lastfm:
-                click.echo(f"   • Last.fm verified: {stats['lastfm_verified']}")
-                click.echo(f"   • Last.fm not found: {stats['lastfm_not_found']}")
-
             if not dry_run and stats['compound_artists_processed'] > 0:
                 click.echo("\n📊 After normalization:")
                 show_artist_statistics(db)
                 click.echo("\n✅ Artist normalization complete!")
-                click.echo("💡 Tip: Run 'enrich-lastfm' to fetch data for new artists")
+                click.echo("💡 The background enrichment fetches Last.fm data for new artists")
             elif stats['compound_artists_found'] == 0:
                 click.echo("\n✅ No compound artists found - database is already normalized")
             elif dry_run:
@@ -649,7 +642,7 @@ def normalize_genres_cmd(dry_run):
                 click.echo("\n📊 After normalization:")
                 show_genre_statistics(db)
                 click.echo("\n✅ Genre normalization complete!")
-                click.echo("💡 Tip: Run 'enrich-lastfm --genres' to fetch descriptions for new genres")
+                click.echo("💡 The background enrichment fetches Last.fm descriptions for new genres")
             elif stats['compound_genres_found'] == 0:
                 click.echo("\n✅ No compound genres found - database is already normalized")
             elif dry_run:
@@ -658,98 +651,6 @@ def normalize_genres_cmd(dry_run):
     except Exception as e:
         click.echo(f"\n❌ Error: {e}", err=True)
         logger.exception("Genre normalization failed")
-        sys.exit(1)
-
-
-@cli.command("enrich-lastfm")
-@click.option("--limit", "-l", type=int, default=None, help="Limit number of artists/genres to enrich")
-@click.option("--artist", "-a", type=str, default=None, help="Enrich specific artist by name")
-@click.option("--genres", is_flag=True, help="Enrich genres instead of artists")
-@click.option("--no-skip", is_flag=True, help="Re-fetch data that already exists")
-def enrich_lastfm(limit, artist, genres, no_skip):
-    """Enrich artists or genres with Last.fm data."""
-    from lastfm import LastFmService
-
-    if not settings.lastfm_api_key:
-        click.echo("❌ LASTFM_API_KEY is not configured. Set it in .env file.", err=True)
-        sys.exit(1)
-
-    try:
-        service = LastFmService()
-
-        with get_db_context() as db:
-            if genres:
-                # Enrich genres
-                click.echo("🎵 Enriching genres with Last.fm tag data...")
-                skip_existing = not no_skip
-                click.echo(f"{'⚠️  Re-fetching all genres' if no_skip else '✓ Skipping genres with existing data'}")
-                if limit:
-                    click.echo(f"⚠️  Limited to {limit} genres")
-
-                click.echo()
-
-                stats = service.enrich_genres_batch(
-                    db, limit=limit, skip_existing=skip_existing
-                )
-
-                click.echo("\n✅ Last.fm genre enrichment complete!")
-                click.echo(f"📊 Statistics:")
-                click.echo(f"   • Processed: {stats['processed']} genres")
-                click.echo(f"   • Success: {stats['success']}")
-                click.echo(f"   • Not found: {stats['not_found']}")
-                click.echo(f"   • Errors: {stats['errors']}")
-
-            elif artist:
-                # Enrich specific artist
-                click.echo(f"🔍 Looking for artist: {artist}")
-                result = db.execute(
-                    text("SELECT id, name FROM artists WHERE name ILIKE :name"),
-                    {"name": f"%{artist}%"}
-                ).fetchone()
-
-                if not result:
-                    click.echo(f"❌ Artist '{artist}' not found in database", err=True)
-                    sys.exit(1)
-
-                artist_id, artist_name = result
-                click.echo(f"✓ Found: {artist_name} (ID: {artist_id})")
-
-                result = service.enrich_artist(db, artist_id, artist_name)
-
-                if result["status"] == "success":
-                    click.echo(f"\n✅ Successfully enriched {artist_name}:")
-                    click.echo(f"   • Bio: {'✓' if result['stored'].get('bio') else '✗'}")
-                    click.echo(f"   • Tags: {result.get('tags_count', 0)} tags")
-                    click.echo(f"   • Similar artists: {result.get('similar_count', 0)}")
-                elif result["status"] == "not_found":
-                    click.echo(f"\n⚠️  Artist not found on Last.fm: {artist_name}")
-                else:
-                    click.echo(f"\n❌ Error enriching {artist_name}: {result.get('error')}")
-
-            else:
-                # Batch enrich artists
-                click.echo("🎵 Enriching artists with Last.fm data...")
-                skip_existing = not no_skip
-                click.echo(f"{'⚠️  Re-fetching all artists' if no_skip else '✓ Skipping artists with existing data'}")
-                if limit:
-                    click.echo(f"⚠️  Limited to {limit} artists")
-
-                click.echo()
-
-                stats = service.enrich_artists_batch(
-                    db, limit=limit, skip_existing=skip_existing
-                )
-
-                click.echo("\n✅ Last.fm artist enrichment complete!")
-                click.echo(f"📊 Statistics:")
-                click.echo(f"   • Processed: {stats['processed']} artists")
-                click.echo(f"   • Success: {stats['success']}")
-                click.echo(f"   • Not found: {stats['not_found']}")
-                click.echo(f"   • Errors: {stats['errors']}")
-
-    except Exception as e:
-        click.echo(f"\n❌ Error: {e}", err=True)
-        logger.exception("Last.fm enrichment failed")
         sys.exit(1)
 
 
@@ -853,7 +754,6 @@ def instrument_pass(limit, force, newest_first, max_duration,
 @click.option("--newest-first", is_flag=True, help="Process newest tracks first (by file modification date)")
 @click.option("--max-duration", "-d", type=int, default=None, help="Maximum duration in seconds (e.g., 1800 for 30 minutes)")
 @click.option("--skip-sonic", is_flag=True, help="Skip the sonic pass (CLAP segments + librosa features)")
-@click.option("--skip-lastfm", is_flag=True, help="Skip Last.fm enrichment (artist, album, track)")
 @click.option("--skip-lyrics", is_flag=True, help="Skip lyrics fetching (lrclib/genius)")
 @click.option("--skip-instruments", is_flag=True, help="Skip the instrument pass (it follows the Recognise instruments switch otherwise)")
 @click.option("--force-sonic", is_flag=True, help="Re-run the sonic pass even where its records exist")
@@ -861,7 +761,7 @@ def instrument_pass(limit, force, newest_first, max_duration,
 @click.option("--worker-id", type=int, default=None, help="Worker ID for parallel processing (0-indexed, use with --worker-count)")
 @click.option("--worker-count", type=int, default=None, help="Total number of workers for parallel processing (use with --worker-id)")
 @track_filter_options
-def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
+def enrich_tracks(limit, newest_first, max_duration, skip_sonic,
                   skip_lyrics, skip_instruments, force_sonic,
                   force_instruments,
                   worker_id, worker_count,
@@ -871,10 +771,12 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
 
     Phase 1 (parallel):
       A) GPU: the sonic pass, then the instrument pass (batched)
-      B) Network: Last.fm artist bios
       C) Network: Lyrics fetching (lrclib/genius)
     Phase 2 (sequential):
       D) Text embeddings, lyrics embeddings, enrichment embeddings
+
+    Last.fm is not asked here: the backend's background enrichment fetches
+    it, the one process on a node that calls Last.fm.
 
     Only processes missing data unless --force flags are used.
     Supports all filter options for targeted processing.
@@ -904,8 +806,6 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
     skip_steps = []
     if skip_sonic:
         skip_steps.append("the sonic pass")
-    if skip_lastfm:
-        skip_steps.append("Last.fm")
     if skip_lyrics:
         skip_steps.append("lyrics")
     if skip_instruments:
@@ -944,7 +844,6 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
         result = run_parallel_enrichment(
             limit=limit,
             skip_sonic=skip_sonic,
-            skip_lastfm=skip_lastfm,
             skip_lyrics=skip_lyrics,
             skip_instruments=skip_instruments,
             force_sonic=force_sonic,
@@ -981,11 +880,6 @@ def enrich_tracks(limit, newest_first, max_duration, skip_sonic, skip_lastfm,
                           if instruments.get("too_long") else "")
                        + (", stopped (out of memory), the rest left for the next run"
                           if instruments.get("stopped") else ""))
-
-        # Last.fm stats
-        lastfm = result.get("lastfm", {})
-        if not skip_lastfm:
-            click.echo(f"   • Last.fm: {lastfm.get('processed', 0)} tracks processed")
 
         # Lyrics stats
         lyrics = result.get("lyrics", {})

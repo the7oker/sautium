@@ -220,7 +220,7 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   by AudioScrobbler` button off `last.fm/resources`, a page that is now 404
   and a phrase that never names Last.fm — the name clause 4.2.2 requires
   crediting), and the connected account in Profile links to its
-  `last.fm/user/<name>` page. Clause 3.1 limits the data to non-commercial
+  `last.fm/user/<name>` page. Clause 3 limits the data to non-commercial
   use, which is where Sautium's own licence already sits.
 - **ListenBrainz** (MetaBrainz Foundation) — listening statistics, and the
   person's own account. A node that opts in downloads the public statistics dump

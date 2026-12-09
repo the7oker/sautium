@@ -3002,7 +3002,7 @@ def _notify_library_subs_safe():
 
 def _enrich_worker(limit: Optional[int], local_analysis: bool):
     """Background worker for the analysis run: run_parallel_enrichment with
-    the network pipelines off (Last.fm and lyrics are background_enrichment's);
+    lyrics off (the network steps are background_enrichment's);
     its instrument pass follows the owner's switch."""
     state = _enrich_state
 
@@ -3028,7 +3028,6 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
             limit=limit,
             skip_sonic=not local_analysis,
             skip_instruments=not local_analysis,
-            skip_lastfm=True,
             skip_lyrics=True,
             cancel_flag=_cancel_flag,
             progress_cb=_progress_cb,
