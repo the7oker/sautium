@@ -36,7 +36,7 @@ import uuid
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import httpx
 import imagehash
@@ -431,33 +431,19 @@ def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
     return out
 
 
-def _fetch_image(url: str) -> Optional[bytes]:
-    """An image's bytes, None where the source has none there (a 404: an
-    answer — a quarter of the Cover Art Archive's release groups have no
-    front), TransientFetchError for any other failure."""
-    from photo_fetch import TransientFetchError
-    try:
-        with httpx.Client(timeout=15.0, follow_redirects=True,
-                          verify=tls_trust.context()) as client:
-            resp = client.get(url)
-            if resp.status_code == 404:
-                return None
-            resp.raise_for_status()
-            return resp.content or None
-    except httpx.HTTPError as e:
-        raise TransientFetchError(str(e)) from e
-
-
 def ingest_cover_from_url(
     db: Session,
     url: str,
     source_path: str = "",
 ) -> Optional[uuid.UUID]:
     """Fetch image bytes from URL and ingest. Returns cover_id or None."""
-    from photo_fetch import TransientFetchError
     try:
-        data = _fetch_image(url)
-    except TransientFetchError as e:
+        with httpx.Client(timeout=15.0, follow_redirects=True,
+                          verify=tls_trust.context()) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            data = resp.content
+    except Exception as e:
         logger.warning(f"cover URL fetch failed {url}: {e}")
         return None
     if not data:
@@ -679,7 +665,11 @@ def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
     return final
 
 
-def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.UUID]:
+def resolve_cover_for_folder(
+    db: Session,
+    media_file_id: int,
+    ask_art: Callable[[str, str], Tuple[int, str, bytes]],
+) -> Optional[uuid.UUID]:
     """Resolve cover for a media_file's whole folder.
 
     Strategy:
@@ -687,7 +677,11 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
          per-file resolution (embedded → external) and persist cover_id.
       2. For files still without a cover, fall back to the Cover Art
          Archive's front of the album's release group. One fetch covers
-         the whole folder — same album, same image.
+         the whole folder — same album, same image. `ask_art(source, url)`
+         is the caller's outside-art policy, (status, mime, body) as
+         fetch_art answers: the route's cache, single flight and per-source
+         breaker (routers/covers._art_lookup), so an archive.org outage
+         costs no folder a stalled fetch.
       3. For files that still have nothing, pin SENTINEL_COVER_ID so we
          never re-scan them. The /api/covers endpoint maps the sentinel
          to a 404 with short Cache-Control so a manual rescan can clear
@@ -749,16 +743,12 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
                  "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id"),
             {"id": media_file_id}).scalar()
         if rg:
-            from photo_fetch import TransientFetchError
-            try:
-                data = _fetch_image(CAA_FRONT_URL.format(rg=rg))
-            except TransientFetchError as e:
-                logger.warning(f"Cover Art Archive transient for release group {rg}: {e}")
+            status, _mime, body = ask_art("caa", CAA_FRONT_URL.format(rg=rg))
+            if status == 200:
+                outside_cover_id = ingest_cover(db, body, source_type="external",
+                                                source_path=f"caa:{rg}")
+            elif status != 404:
                 transient = True
-            else:
-                if data:
-                    outside_cover_id = ingest_cover(db, data, source_type="external",
-                                                    source_path=f"caa:{rg}")
 
         if outside_cover_id is not None:
             for mid in still_unresolved:

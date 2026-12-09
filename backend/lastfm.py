@@ -1303,9 +1303,12 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
     this month has left, in ARTIST_PARTS' order — the rest stays lacking
     for the month's first page."""
     def fetch(lacks: dict) -> str:
-        parts = tuple(p for p in ARTIST_PARTS if lacks[p])[:budget_left(PERSON)]
-        # the month spent since _ask looked: an empty fetch would be marked done
-        return _enrich(artist_id, name, parts) if parts else "budget_spent"
+        owed = tuple(p for p in ARTIST_PARTS if lacks[p])
+        parts = owed[:budget_left(PERSON)]
+        status = _enrich(artist_id, name, parts) if parts else "budget_spent"
+        # a fetch the month cut short is not the page's done: the 1st's page
+        # asks for the rest
+        return "budget_spent" if status == "success" and len(parts) < len(owed) else status
     return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of {name!r}")
 
 

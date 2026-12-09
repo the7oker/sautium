@@ -1,10 +1,11 @@
 """Shared exceptions for external artist-photo / album-cover fetching.
 
-The outside image sources — Deezer's JSON API (`deezer_photos`) for
-artist photos and the Cover Art Archive for a folder's album art
-(`covers._fetch_image`; Last.fm's `album.getInfo` image until 2026-12-09,
-whose terms forbid storing it) — signal recoverable failures through these
-types so the cover resolver can tell three outcomes apart:
+Deezer's JSON API (`deezer_photos`), the artist photos' source, signals
+recoverable failures through these types so the cover resolver can tell
+three outcomes apart (Last.fm's `album.getInfo` cover lookup did too until
+2026-12-09: its terms forbid storing its images; a folder's outside cover is
+the Cover Art Archive's, through the outside-art route's own policy,
+routers/covers._art_lookup):
 
   - a transient hiccup (timeout, 5xx)  → leave unresolved, retry later;
   - an active rate-limit (429/quota)   → enter a global cooldown;

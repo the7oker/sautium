@@ -303,11 +303,12 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
             if not claim(entity):
                 continue        # a page or playback is fetching him
             try:
-                now = db.execute(lacking, {"id": row.id}).one()._mapping
+                now = db.execute(lacking, {"id": row.id}).first()
                 db.commit()
-                parts = tuple(p for p in ARTIST_PARTS if now[p]) if now["due"] else ()
+                parts = (tuple(p for p in ARTIST_PARTS if now._mapping[p])
+                         if now is not None and now.due else ())
                 if not parts:
-                    continue    # a page fetched him since the batch was read
+                    continue    # a page fetched him, or a sweep removed him, since the batch was read
                 # An artist's lacking calls are begun only whole
                 if budget_left(BACKGROUND) < len(parts):
                     stats["unavailable"] = True

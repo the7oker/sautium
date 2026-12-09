@@ -751,7 +751,8 @@ budget's boundary, marked where the lane is defined. Last.fm's album
 images are asked no more: its terms forbid storing them (4.1, 5.1.8), and a
 folder's outside cover is the Cover Art Archive's front of its release
 group (`covers.resolve_cover_for_folder`: embedded, folder image, Cover Art
-Archive, sentinel). A month spent is said
+Archive, sentinel), fetched through the phantom covers' own cache and
+breaker (`routers/covers._art_lookup`). A month spent is said
 once in the log (info), on This machine's Background work group ("Last.fm ·
 N of 500 this month"), on a page whose text is not there ("Its description
 comes next month.") and on the history import's status line, which pauses
@@ -855,8 +856,9 @@ and they agree). `apply_mb_artist_facts` derives `artists.artist_type` and
 reading kept apart in `bio_gender` — where either changes: an MBID bound or
 unbound (`artist_mbids`' triggers, once a statement over the artists whose
 bindings it moved), a dump load or its removal, a slice's `mb_artist` rows,
-a bio read, a split or its undoing. It writes only the rows whose values
-move, locked in id order first. So a word MusicBrainz withdraws goes with
+a bio read, a split or its undoing. It locks its artists in id order first
+and derives after, so it reads what a writer it waited for committed; it
+writes only the rows whose values move. So a word MusicBrainz withdraws goes with
 it. A Person's
 male or female wins over the bio's pronouns. A group, a Person MB states
 no gender for, a collaboration and a name with no MBID keep the bio's word,

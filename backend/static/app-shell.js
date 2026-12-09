@@ -5610,7 +5610,7 @@
     const link = 'Read more on Last.fm';
     let html = escapeHtml(notice);
     if (url) html = html.replace(link,
-      `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${link}</a>`);
+      () => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${link}</a>`);
     return `<p class="bio-notice">${html}</p>`;
   }
 

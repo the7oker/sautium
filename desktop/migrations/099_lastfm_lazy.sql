@@ -66,10 +66,6 @@ LANGUAGE sql STABLE AS $$
      WHERE am.artist_id = _artist
 $$;
 
--- A database that ran an earlier draft of this delta (a lab's copy) holds a
--- row trigger of this name.
-DROP TRIGGER IF EXISTS apply_mb_artist_facts_trg ON artist_mbids;
-
 -- `artist_type` and `gender` of `_artists`, derived again from their inputs
 -- alone — MusicBrainz's word (above), the bio's (`bio_gender`) — never from
 -- the value they hold, so a word MusicBrainz withdraws (a namesake bound
@@ -79,12 +75,18 @@ DROP TRIGGER IF EXISTS apply_mb_artist_facts_trg ON artist_mbids;
 -- (the triggers below), a dump load or its removal (mb_dump_load), a slice's
 -- mb_artist rows (mb_slice_client), the bio's reading
 -- (lastfm.LastFmService._update_artist_gender), a split or a demotion
--- (canon.split, canon.migrations). Only the rows whose values move are
--- written, each locked in id order first: two applies over overlapping
--- artists, in transactions of their own, queue instead of deadlocking.
--- Returns the rows changed.
+-- (canon.split, canon.migrations). Its artists' rows are locked first, in id
+-- order, and their values derived after, by a statement of its own: under
+-- READ COMMITTED that statement reads what a writer it waited for committed
+-- (a bio's reading, a binding), never a snapshot from before the wait; two
+-- applies over overlapping artists queue instead of deadlocking. Only the
+-- rows whose values move are written. Returns the rows changed.
 CREATE OR REPLACE FUNCTION apply_mb_artist_facts(_artists uuid[]) RETURNS integer
-LANGUAGE sql AS $$
+LANGUAGE plpgsql AS $$
+DECLARE
+    n integer;
+BEGIN
+    PERFORM 1 FROM artists WHERE id = ANY(_artists) ORDER BY id FOR NO KEY UPDATE;
     WITH f AS (
         SELECT x.id,
                CASE WHEN x.artist_type = 'collaboration' THEN x.artist_type
@@ -93,20 +95,17 @@ LANGUAGE sql AS $$
                     ELSE coalesce(mb_artist_gender(x.id), x.bio_gender, 'unknown') END AS gender
           FROM artists x
          WHERE x.id = ANY(_artists)
-    ), moving AS (
-        SELECT a.id
-          FROM artists a JOIN f ON f.id = a.id
-         WHERE (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender)
-         ORDER BY a.id
-           FOR NO KEY UPDATE OF a
     ), changed AS (
         UPDATE artists a
            SET artist_type = f.artist_type, gender = f.gender, updated_at = now()
-          FROM f JOIN moving m ON m.id = f.id
+          FROM f
          WHERE a.id = f.id
+           AND (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender)
         RETURNING 1
     )
-    SELECT count(*)::int FROM changed
+    SELECT count(*)::int INTO n FROM changed;
+    RETURN n;
+END;
 $$;
 
 -- Every canon tier binds an MBID here, so no insert site can forget it. Once

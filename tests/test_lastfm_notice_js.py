@@ -66,9 +66,15 @@ console.log(JSON.stringify({{
     assert got["none"] == ""
 
 
-def test_a_notice_is_escaped_as_text():
+def test_a_notice_and_its_link_are_escaped_as_text():
     got = _node("""
-console.log(JSON.stringify(lastFmNoticeHtml('This article uses material from the Wikipedia article "<X>"', null)));
+console.log(JSON.stringify([
+  lastFmNoticeHtml('This article uses material from the Wikipedia article "<X>"', null),
+  lastFmNoticeHtml('Read more on Last.fm', "https://www.last.fm/music/$&$'"),
+]));
 """)
-    assert got == ('<p class="bio-notice">This article uses material from the Wikipedia article '
-                   '&quot;&lt;X&gt;&quot;</p>')
+    assert got == [
+        '<p class="bio-notice">This article uses material from the Wikipedia article '
+        '&quot;&lt;X&gt;&quot;</p>',
+        '<p class="bio-notice"><a href="https://www.last.fm/music/$&amp;$&#39;" target="_blank" '
+        'rel="noopener">Read more on Last.fm</a></p>']

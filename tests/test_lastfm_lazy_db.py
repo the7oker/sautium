@@ -357,7 +357,7 @@ def test_a_page_with_two_requests_left_takes_what_fits_and_the_rest_waits(cur, s
     assert sent.log == [("artist.getInfo", "Almost Spent"), ("artist.getTopTags", "Almost Spent")]
     cur.execute("SELECT last_similar_sync FROM artists WHERE id = %s", (artist,))
     assert cur.fetchone() == (None,)               # still lacking: the 1st's page asks it
-    lastfm._asked.clear()
+    assert ("page", artist) not in lastfm._asked   # cut short is not done
     assert lastfm.ask_page(artist, "Almost Spent") == "next_month"
 
 
@@ -496,11 +496,17 @@ def test_the_pages_show_last_fms_notices_under_its_text(cur, sent):
 @pytest.fixture
 def coverless(cur, monkeypatch):
     """An owned folder no file of which carries art, its album bound to a
-    release group; every outside image asked (`urls`), the Cover Art
-    Archive answering `caa` ("art", "none" or "down"), every Last.fm
-    request recorded by the `sent` fake."""
+    release group, resolved through its route (/api/covers/by-media): every
+    outside image the node fetched (`urls`), the Cover Art Archive
+    answering `caa` ("art", "none" or "down"); the route's outside-art
+    breaker closed and its cache empty."""
+    import io
+    from collections import OrderedDict
     import covers
-    from photo_fetch import TransientFetchError
+    from PIL import Image
+    from routers import covers as covers_route
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 40, 40)).save(image, "JPEG")
     folder = SimpleNamespace(urls=[], caa="art")
     _artist(cur, "Coverless", owned_secs=300)
     folder.rg = str(uuid.uuid4())
@@ -508,24 +514,25 @@ def coverless(cur, monkeypatch):
     cur.execute("SELECT id FROM media_files")
     folder.media_file = cur.fetchone()[0]
     monkeypatch.setattr(covers, "resolve_cover_for_media_file", lambda db, mid: None)
-    monkeypatch.setattr(covers, "ingest_cover", lambda db, data, **kw: uuid.uuid4())
+    for name, fresh in (("_art_cache", OrderedDict()), ("_art_misses", OrderedDict()),
+                        ("_art_inflight", {}), ("_art_failures", {}), ("_art_open", set()),
+                        ("_folder_locks", {})):
+        monkeypatch.setattr(covers_route, name, fresh)
 
-    def fetch(url):
+    async def fetch_art(source, url, quiet=False):
         folder.urls.append(url)
-        if folder.caa == "down":
-            raise TransientFetchError("503")
-        return b"jpeg" if folder.caa == "art" else None
-    monkeypatch.setattr(covers, "_fetch_image", fetch)
+        return {"art": (200, "image/jpeg", image.getvalue()), "none": (404, "", b""),
+                "down": (502, "", b"")}[folder.caa]
+    monkeypatch.setattr(covers_route, "fetch_art", fetch_art)
     return folder
 
 
-def _resolve(folder):
-    import covers
-    from database import get_db_context
-    with get_db_context() as db:
-        cover = covers.resolve_cover_for_folder(db, folder.media_file)
-        db.commit()
-    return cover
+def _resolve(folder) -> int:
+    """The route's status for the folder's file; the cover it pinned is
+    media_files.cover_id."""
+    import asyncio
+    from routers.covers import get_cover_by_media
+    return asyncio.run(get_cover_by_media(folder.media_file)).status_code
 
 
 def _cover_id(cur):
@@ -538,19 +545,35 @@ def test_a_folder_cover_comes_from_the_cover_art_archive_and_never_last_fm(cur, 
     read of 2026-12-09): a folder's outside cover is the Cover Art
     Archive's front of its release group, else the sentinel."""
     import covers
-    assert _resolve(coverless) is not None
+    assert _resolve(coverless) == 200
     assert coverless.urls == [f"https://coverartarchive.org/release-group/{coverless.rg}/front-500"]
+    cur.execute("SELECT source_path FROM covers WHERE id = %s", (_cover_id(cur),))
+    assert cur.fetchone() == (f"caa:{coverless.rg}",)
 
     coverless.caa = "none"
+    coverless.rg = str(uuid.uuid4())
+    cur.execute("UPDATE albums SET musicbrainz_id = %s", (coverless.rg,))
     cur.execute("UPDATE media_files SET cover_id = NULL")
-    assert _resolve(coverless) == covers.SENTINEL_COVER_ID
+    assert _resolve(coverless) == 404
+    assert _cover_id(cur) == str(covers.SENTINEL_COVER_ID)
     assert sent.log == [] and _ledger(cur) == {}
     assert not hasattr(lastfm.LastFmService, "get_album_cover_url")
 
 
-def test_a_cover_art_archive_that_does_not_answer_pins_nothing(cur, coverless):
+def test_a_cover_art_archive_that_does_not_answer_pins_nothing_and_trips_the_breaker(cur, coverless):
+    """A folder's fetch is the phantom covers' own (routers/covers
+    ._art_lookup): failures pin nothing, and once the breaker is open with
+    its probe out a folder defers at once, no worker held on a timeout."""
+    from routers import covers as covers_route
     coverless.caa = "down"
-    assert _resolve(coverless) is None and _cover_id(cur) is None
+    for _ in range(covers_route._ART_TRIP_FAILURES):
+        assert _resolve(coverless) == 404 and _cover_id(cur) is None
+    assert "caa" in covers_route._art_open
+    asked = len(coverless.urls)
+
+    covers_route._art_inflight["probe"] = ("caa", None)
+    assert _resolve(coverless) == 404 and _cover_id(cur) is None
+    assert len(coverless.urls) == asked
 
 
 def test_playback_asks_for_the_playing_and_the_next_tracks_once_a_pair(monkeypatch):

@@ -653,6 +653,14 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     return {"version": version, "loaded": True, "up_to_date": False}
 
 
+def _apply_mb_artist_facts() -> int:
+    """Every bound artist's type and gender derived again under the mb_artist
+    rows held (apply_mb_artist_facts); the rows changed."""
+    from db_pool import db_execute
+    return db_execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id "
+                      "FROM artist_mbids)) AS n")["n"]
+
+
 def _rename_composers(why: str) -> None:
     from credits import rederive_commas
     from database import get_db_context
@@ -857,33 +865,6 @@ def disk_budget() -> Dict:
     }
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    ap = argparse.ArgumentParser(description="Download + load the MusicBrainz dump subset")
-    ap.add_argument("--force", action="store_true", help="re-download even if current")
-    ap.add_argument("--load-only", metavar="VERSION",
-                    help="stream-load the archives already on disk for VERSION")
-    args = ap.parse_args()
-    cb = lambda u: logger.info("progress %s", u)
-    if args.load_only:
-        for a in _archives():
-            stream_load(a, args.load_only, cb)
-    else:
-        print(download_and_load(cb, force=args.force))
-
-
-if __name__ == "__main__":
-    main()
-
-
-def _apply_mb_artist_facts() -> int:
-    """Every bound artist's type and gender derived again under the mb_artist
-    rows held (apply_mb_artist_facts); the rows changed."""
-    from db_pool import db_execute
-    return db_execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id "
-                      "FROM artist_mbids)) AS n")["n"]
-
-
 def delete_dump() -> Dict:
     """Remove the local dump: TRUNCATE the mb_* tables, drop the VERSION
     marker and the downloaded archives. The reverse of the wizard's opt-in —
@@ -932,3 +913,22 @@ def delete_dump() -> Dict:
     db_execute("NOTIFY sautium_mb_dump")
     logger.info("MB dump deleted (~%.1f GB of tables freed)", freed / 1e9)
     return {"deleted": True, "freed_bytes": freed}
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    ap = argparse.ArgumentParser(description="Download + load the MusicBrainz dump subset")
+    ap.add_argument("--force", action="store_true", help="re-download even if current")
+    ap.add_argument("--load-only", metavar="VERSION",
+                    help="stream-load the archives already on disk for VERSION")
+    args = ap.parse_args()
+    cb = lambda u: logger.info("progress %s", u)
+    if args.load_only:
+        for a in _archives():
+            stream_load(a, args.load_only, cb)
+    else:
+        print(download_and_load(cb, force=args.force))
+
+
+if __name__ == "__main__":
+    main()
