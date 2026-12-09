@@ -46,12 +46,8 @@ carries: the Codex CLI's platform package holds its own programs beside
 bubblewrap (LGPL) and ripgrep. So every ELF file under a package's folder
 (a nested package's are its own) is identified through the same table, its
 rows named `of` the package; an npm package has no extension modules, so
-every one of them needs a row. Where a package states its parts' sources
-itself (a `sources.json` of schema 1 beside or above the file: each
-part's name, version, archive URL and SHA-256 — Codex's voice runtime),
-a row may read the version and the source from there (`sources_json`,
-the part's name), and a package's own `licenses/` folder and NOTICE are
-licence files its rows' texts are searched in.
+every one of them needs a row. A package's own `licenses/` folder and
+NOTICE are licence files its rows' texts are searched in.
 
 `bundled` downloads the copyleft libraries' sources and the pinned licence
 texts, each checked against its digest.
@@ -213,41 +209,13 @@ def _dist_key(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def stated_source(root: Path, relative: str, part: str) -> Optional[dict]:
-    """What the package's own sources.json — the nearest one at or above
-    the file, within the package — says of the bundled part `part`: its
-    entry (version, url, sha256), None where no sources.json is there or it
-    names no such native library. A sources.json of another schema stops
-    the inventory: what it says cannot be read as this one."""
-    # a RECORD may name a file outside its site (`../../bin/…`): nothing
-    # above the package speaks for it
-    folder = Path(os.path.normpath(root / relative)).parent
-    if not folder.is_relative_to(root):
-        return None
-    while True:
-        listed = folder / "sources.json"
-        if listed.is_file():
-            stated = json.loads(listed.read_text(encoding="utf-8"))
-            if stated.get("schema_version") != 1:
-                raise SystemExit(f"{listed}: a schema this script does not read ({stated.get('schema_version')!r})")
-            return next((entry for entry in stated.get("sources", [])
-                         if entry.get("name") == part and entry.get("role") == "native-library"), None)
-        if folder == root:
-            return None
-        folder = folder.parent
-
-
-def library_version(row: dict, path: Path, facts: dict, stated: Optional[dict] = None) -> Optional[str]:
+def library_version(row: dict, path: Path, facts: dict) -> Optional[str]:
     """The version of the library `row` identified, by the first of the
     row's ways to read it that names one — never a guess: a way that finds
     nothing, or more than one, gives way to the next, and after the last
-    the version is unknown. `stated`: the package's own sources.json entry
-    for the row's part (stated_source)."""
+    the version is unknown."""
     for way in row.get("version", []):
-        if way == "sources_json":
-            if stated is not None:
-                return stated["version"]
-        elif way == "debuglink":
+        if way == "debuglink":
             built = _DEBUGLINK_BUILD.match(facts["debuglink"] or "")
             if built:
                 return built.group("version")
@@ -322,17 +290,13 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
                 continue
             entry["static"] = [linked_library(part) for part in linked]
         if row["copyleft"]:
-            stated = stated_source(site, relative, row["sources_json"]) if "sources_json" in row else None
-            version = library_version(row, path, facts, stated)
-            known = dict(row.get("sources", {}))
-            if stated is not None:
-                known.setdefault(stated["version"], {"url": stated["url"], "sha256": stated["sha256"]})
+            version = library_version(row, path, facts)
             if version is None:
                 entry["unknown"] = "its version: the library names none the table can read"
-            elif version not in known:
+            elif version not in row.get("sources", {}):
                 entry.update(version=version, unknown=f"the source of version {version}: the table has none")
             else:
-                entry.update(version=version, source=known[version])
+                entry.update(version=version, source=row["sources"][version])
         else:
             held = own_files if row.get("own") else [
                 f for f in licence_files

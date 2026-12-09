@@ -423,13 +423,8 @@ from the tree, and the setup and the host agent say so.
   under each package's folder — a nested
   package's are its own — through the same table, its rows named `of` the
   package; a package has no extension modules, so each file needs a row. A
-  package that states its parts' sources itself (a `sources.json` of schema
-  1 beside or above the file) is read: a row's `sources_json` names the
-  part, whose version and source come from there, and its NOTICE and
-  `licenses/` are licence files the rows' texts are searched in.
-  bubblewrap's source is the Codex release's tag tarball. A package's
-  own `sources.json` is read for the shape Codex's voice runtime has; no
-  shipped row uses it while the images leave that runtime out. Codex
+  package's NOTICE and `licenses/` are licence files the rows' texts are
+  searched in. bubblewrap's source is the Codex release's tag tarball. Codex
   (0.172.0 and 0.173.0 at least) also carries `codex-resources/voice/`
   (GStreamer, GLib and their kin, LGPL-2.1 among them, for the TUI's
   realtime voice): the images

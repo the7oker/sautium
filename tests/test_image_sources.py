@@ -274,10 +274,8 @@ def test_the_tables_rows_are_complete():
                 assert ("source" in part) != ("text" in part), part["project"]
                 assert pin["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
         if row["copyleft"]:
-            assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string",
-                                                              "sources_json"}
-            assert row.get("sources") or "sources_json" in row["version"], row["name"]
-            assert ("sources_json" in row) == ("sources_json" in row["version"]), row["name"]
+            assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string"}
+            assert row["sources"], row["name"]
             for version, source in row.get("sources", {}).items():
                 assert source["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
             pinned = [*row.get("build_ids", {}).values(), *row.get("digests", {}).values()]
@@ -330,11 +328,12 @@ def test_the_shipped_table_identifies_what_the_measured_wheels_carry(tmp_path):
 
 # -- the native files an npm package carries ---------------------------------------
 
-GLIB_STATED = {"name": "glib", "version": "2.88.3", "role": "native-library",
-               "url": "https://example.invalid/glib-2.88.3.tar.xz", "sha256": "6" * 64}
+GLIB = elf(soname="libglib-2.0.so.0")
+GLIB_SOURCE = {"url": "https://example.invalid/glib-2.88.3.tar.xz", "sha256": "6" * 64}
 NPM_TABLE = [
     {"name": r"libglib-2\.0\.so\.0", "of": ["@vendor/cli"], "project": "GLib", "licence": "LGPL-2.1-or-later",
-     "copyleft": True, "version": ["sources_json"], "sources_json": "glib"},
+     "copyleft": True, "version": ["digest"], "digests": {hashlib.sha256(GLIB).hexdigest(): "2.88.3"},
+     "sources": {"2.88.3": GLIB_SOURCE}},
     {"name": r"libopus\.so\.0", "of": ["@vendor/cli"], "project": "Opus", "licence": "BSD-3-Clause",
      "copyleft": False, "texts": ["^Opus is"]},
     {"name": "cli", "of": ["@vendor/cli"], "project": "the CLI's own program", "licence": "Apache-2.0",
@@ -358,22 +357,18 @@ def _npm(root: Path, table=NPM_TABLE) -> dict:
     return {p["name"]: p for p in sources.npm_packages([root], table)}
 
 
-def test_an_npm_packages_native_files_are_identified_by_the_table_and_its_own_sources_json(tmp_path):
-    """Codex's shape: a native runtime folder with its own sources.json and
-    licenses/ beside the package's own program — the copyleft library's
-    version and source read from the sources.json, the permissive one's text
+def test_an_npm_packages_native_files_are_identified_by_the_table(tmp_path):
+    """Codex's shape: a native runtime folder with its own licenses/ and
+    NOTICE beside the package's own program — the copyleft library's version
+    by its bytes and its source from the table, the permissive one's text
     from the folder's licence files, the program under the package's own
     licence; a nested package's files are its own, never its parent's."""
     root = tmp_path / "node_modules"
     _npm_package(root, "@vendor/cli", {
         "LICENSE": "Apache License 2.0",
         "vendor/x86_64/bin/cli": elf(),
-        "vendor/x86_64/voice/lib/libglib-2.0.so.0": elf(soname="libglib-2.0.so.0"),
+        "vendor/x86_64/voice/lib/libglib-2.0.so.0": GLIB,
         "vendor/x86_64/voice/lib/libopus.so.0": elf(soname="libopus.so.0"),
-        "vendor/x86_64/voice/sources.json": json.dumps({"schema_version": 1, "sources": [
-            {"name": "meson", "version": "1.12.0", "role": "build-tool", "url": "https://example.invalid/meson",
-             "sha256": "7" * 64},
-            GLIB_STATED]}),
         "vendor/x86_64/voice/licenses/Opus.txt": "Opus is free software\n",
         "vendor/x86_64/voice/NOTICE.md": "GLib under the LGPL\n",
         "node_modules/nested/package.json": json.dumps({"name": "nested", "version": "2.0.0", "license": "MIT"}),
@@ -388,7 +383,7 @@ def test_an_npm_packages_native_files_are_identified_by_the_table_and_its_own_so
     assert by_file["vendor/x86_64/voice/lib/libglib-2.0.so.0"] == {
         "file": "vendor/x86_64/voice/lib/libglib-2.0.so.0", "name": "libglib-2.0.so.0", "project": "GLib",
         "licence": "LGPL-2.1-or-later", "copyleft": True, "version": "2.88.3",
-        "source": {"url": GLIB_STATED["url"], "sha256": GLIB_STATED["sha256"]}}
+        "source": GLIB_SOURCE}
     assert by_file["vendor/x86_64/voice/lib/libopus.so.0"]["licence_file"] == "vendor/x86_64/voice/licenses/Opus.txt"
     assert by_file["vendor/x86_64/bin/cli"]["licence_file"] == "LICENSE"
     assert cli["licence_texts"] == {"LICENSE": "Apache License 2.0",
@@ -399,12 +394,11 @@ def test_an_npm_packages_native_files_are_identified_by_the_table_and_its_own_so
 
 
 def test_an_npm_package_that_says_nothing_of_its_native_files_leaves_them_unknown(tmp_path):
-    """No sources.json, no licence text, no row: each file unknown by name,
-    never a pass; and a sources.json of a schema this script does not read
-    stops the inventory itself."""
+    """A build the table does not know, no licence text, no row: each file
+    unknown by name, never a pass."""
     root = tmp_path / "node_modules"
-    folder = _npm_package(root, "@vendor/cli", {
-        "vendor/lib/libglib-2.0.so.0": elf(soname="libglib-2.0.so.0"),
+    _npm_package(root, "@vendor/cli", {
+        "vendor/lib/libglib-2.0.so.0": elf(soname="libglib-2.0.so.0", data=b"another build"),
         "vendor/lib/libopus.so.0": elf(soname="libopus.so.0"),
         "vendor/bin/cli": elf(),
         "vendor/codex-resources/libgstreamer-1.0.so.0": elf(soname="libgstreamer-1.0.so.0"),
@@ -415,17 +409,6 @@ def test_an_npm_package_that_says_nothing_of_its_native_files_leaves_them_unknow
         "vendor/lib/libopus.so.0": "its licence text: neither the package's licence files nor the table hold it",
         "vendor/bin/cli": "its licence text: neither the package's licence files nor the table hold it",
         "vendor/codex-resources/libgstreamer-1.0.so.0": "no row of the table names it"}
-    # a sources.json that names other parts than the library's: its version is still unknown
-    (folder / "vendor" / "sources.json").write_text(json.dumps({"schema_version": 1, "sources": [
-        dict(GLIB_STATED, role="build-tool")]}))
-    unknown = {b["file"]: b.get("unknown") for b in _npm(root)["@vendor/cli"]["bundled"]}
-    assert unknown["vendor/lib/libglib-2.0.so.0"] == "its version: the library names none the table can read"
-    # a file a RECORD names outside its site: no sources.json above the package speaks for it
-    (tmp_path / "sources.json").write_text(json.dumps({"schema_version": 1, "sources": [GLIB_STATED]}))
-    assert sources.stated_source(folder, "../../../bin/libglib-2.0.so.0", "glib") is None
-    (folder / "vendor" / "sources.json").write_text(json.dumps({"schema_version": 2, "sources": [GLIB_STATED]}))
-    with pytest.raises(SystemExit, match="a schema this script does not read"):
-        _npm(root)
 
 
 CODEX_TAG = re.search(r"^ARG CODEX_RELEASE_TAG=(\S+)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)[1]
