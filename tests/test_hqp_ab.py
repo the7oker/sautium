@@ -1710,10 +1710,11 @@ def test_another_app_taking_hqplayer_leaves_it_as_it_is_and_names_his_filter_owe
     ab.begin()
     ab.answer("same")
     assert ab.wait(lambda: hqp_ab._sitting.chain.champion != "xla", 60)
-    with fake._lock:
-        fake.playlist = ["http://another-app.invalid/track.flac"]
-        fake.track = 1
-        fake.state = int(PlaybackState.PLAYING)
+    _answerable(ab)                     # the sitting waits: nothing of its own goes to HQPlayer
+    with fake._lock:                    # another app plays through HQPlayer
+        now = ab.clock.monotonic()
+        fake.entry = ("http://another-app.invalid/track.flac", 0.0, 300.0)
+        fake.seg.append((now, "play", 0.0, Params(), fake.entry))
     hqp_ab.command("stop")
     ab.wait_phase("ended", "result")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
