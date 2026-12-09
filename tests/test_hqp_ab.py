@@ -1696,6 +1696,37 @@ def test_two_put_backs_of_one_row_send_one_setfilter_never_a_third(ab):
     assert ab.q("SELECT ended::text, owed, refused_filter FROM hqp_ab_sittings") == [("left", False, "hires")]
 
 
+def test_another_app_taking_hqplayer_leaves_it_as_it_is_and_names_his_filter_owed_back(ab):
+    """AB-4 O6 (the design session, 2026-12-09): another controller took
+    HQPlayer after "no difference" let the lighter filter in. Nothing is
+    written to it (AB-1 §2.4) — but the row names what it left there, his
+    own owed back on his tap, and one report says so."""
+    from routers import settings as settings_router
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    fake = ab.fake
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    ab.answer("same")
+    assert ab.wait(lambda: hqp_ab._sitting.chain.champion != "xla", 60)
+    with fake._lock:
+        fake.playlist = ["http://another-app.invalid/track.flac"]
+        fake.track = 1
+        fake.state = int(PlaybackState.PLAYING)
+    hqp_ab.command("stop")
+    ab.wait_phase("ended", "result")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    # what the sitting set last — the lighter one or the step's probe — left as it is
+    lighter = fake.FILTERS[fake.slots["x1"]]
+    assert lighter != "xla"
+    assert ab.q("SELECT ended::text, owed, left_on, champion FROM hqp_ab_sittings") == [
+        ("left", False, lighter, "xla")]
+    notice = hqp_ab.left_on_notice()
+    assert notice["data"] == {"left_on": lighter, "yours": "xla", "slot": "1x", "mode": "pcm", "hqplayer": "fake"}
+    assert "hqplayer.ab_left_on" in settings_router._REPORTS
+
+
 def test_a_dsp_change_from_elsewhere_ends_it_as_left_and_nothing_is_put_back(ab):
     fake = ab.fake
     hqp_ab.open_sitting("pair", "ext2")

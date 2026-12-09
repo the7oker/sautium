@@ -893,6 +893,10 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     refused_filter TEXT,
     refused_volume NUMERIC(6,2),
     refused_rate BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Another controller took HQPlayer (AB-1 §2.4: nothing written): the
+    -- filter the sitting set there in place of his own, owed back on his
+    -- tap alone (AB-4 O6, the notice hqplayer.ab_left_on)
+    left_on TEXT,
     refused_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_hqp_ab_sittings_context

@@ -15265,6 +15265,25 @@
   // A comparison by ear whose put-back HQPlayer refused twice alike
   // (playback/hqp_ab.py, AB-1-DESIGN §17): left to the person, who sets it in
   // HQPlayer — a report, gone once seen.
+  // A comparison by ear another app took HQPlayer from, a filter it set
+  // left there in place of his own (AB-4 O6): nothing was written to an
+  // HQPlayer someone else plays (AB-1 §2.4) — his own goes back on his tap
+  // alone. A report, gone once seen.
+  NOTICE_COPY['hqplayer.ab_left_on'] = n => {
+    const d = n.data || {};
+    return {
+      title: 'Compare by ear ended',
+      text: `Another app took HQPlayer. It may still be playing with ${escapeHtml(d.left_on || '')}; yours is ${
+        escapeHtml(d.yours || '')}.`,
+      action: d.yours ? { label: 'Put mine back', run: async () => {
+        const out = await postHqpFilter(d.yours, d.slot);
+        if (out && out.ok) {
+          notices.toast({ kind: 'info', key: 'hqplayer.ab_put_back', title: 'Your filter is back',
+                          text: `HQPlayer plays with ${escapeHtml(d.yours)} again.` });
+        }
+      } } : null,
+    };
+  };
   NOTICE_COPY['hqplayer.ab_refused'] = n => {
     const d = n.data || {};
     const where = `${escapeHtml(String(d.mode || '').toUpperCase())} ${escapeHtml(d.slot || '')}`;

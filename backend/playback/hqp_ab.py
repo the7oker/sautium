@@ -304,7 +304,16 @@ class _Stopped(Exception):
 
 
 class _Left(Exception):
-    """HQPlayer was changed or taken by someone else: nothing more is put back."""
+    """HQPlayer was changed or taken by someone else: nothing more is put back
+    (AB-1 §2.4). `taken`: another controller plays through it — the filter
+    the sitting set may still be playing (AB-4, O6)."""
+
+    def __init__(self, why: str, taken: bool = False):
+        super().__init__(why)
+        self.taken = taken
+
+
+TAKEN = "another controller is playing through HQPlayer"
 
 
 class _WarmLate(Exception):
@@ -785,13 +794,13 @@ class Sitting:
                     self._finish("failed", "HQPlayer is not answering")
                     return
                 self.link = link
-                ended, note = "failed", None
+                ended, note, taken = "failed", None, False
                 try:
                     self._open_row()
                     self._tap(link)
                     ended, note = self._sitting()
                 except _Left as e:
-                    ended, note = "left", str(e)
+                    ended, note, taken = "left", str(e), e.taken
                 except (_Stopped, _Lost, _Reopened, Refused) as e:
                     # A Stop wakes a read waiting on HQPlayer by dropping its
                     # connection: what that read raised is the Stop's
@@ -814,7 +823,9 @@ class Sitting:
                             try:
                                 put = self._put_back()
                             except _Left as e:
-                                ended, note = "left", str(e)
+                                ended, note, taken = "left", str(e), e.taken
+                        if taken:
+                            self._note_left_on()
                         if not put and self.refused is not None and self.row is not None:
                             _refused_again(self.row, self.refused)      # the first of two
                         self._close_row(ended, put, own)
@@ -825,6 +836,16 @@ class Sitting:
         except Exception as e:              # the output could not be lent
             logger.warning("Comparison did not start: %s", e)
             self._finish("failed", str(e))
+
+    def _note_left_on(self) -> None:
+        """Another controller took HQPlayer: nothing is written to it (AB-1
+        §2.4), but a filter the sitting set in place of the one it leaves
+        him on is named on the row — owed back on his tap alone, the notice
+        hqplayer.ab_left_on offering it (AB-4 O6, the design session
+        2026-12-09)."""
+        want = self.chain.kept() if self.chain is not None else self.yours
+        if self.set_now is not None and self.set_now != want:
+            self._note_row(left_on=self.set_now, champion=want)
 
     def _stopped_result(self) -> None:
         """Stop during the test shows what was answered so far, as the end of
@@ -1285,7 +1306,7 @@ class Sitting:
                 continue
             misses = 0
             if status.state != PlaybackState.STOPPED and status.uri and token not in status.uri:
-                raise _Left("another controller is playing through HQPlayer")
+                raise _Left(TAKEN, taken=True)
             stopped = stopped + 1 if status.state == PlaybackState.STOPPED and not settle.moved else 0
             if stopped >= STOP_TICKS:
                 verdict = {"failed": "HQPlayer stopped it without playing"}
@@ -1627,7 +1648,7 @@ class Sitting:
                 return (last if last is not None else time.monotonic()), time.monotonic()
             if (not theirs and status is not None and status.state != PlaybackState.STOPPED
                     and status.uri and not any(t in status.uri for t in self._tokens)):
-                raise _Left("another controller is playing through HQPlayer")
+                raise _Left(TAKEN, taken=True)
             if time.monotonic() > deadline:
                 raise Refused("HQPlayer did not finish the passage")
             if quiet:
@@ -1991,7 +2012,7 @@ class Sitting:
                 return False
             if (status.state != PlaybackState.STOPPED and status.uri
                     and not any(t in status.uri for t in self._tokens)):
-                raise _Left("another controller is playing through HQPlayer")
+                raise _Left(TAKEN, taken=True)
             if (st["filterNx"], st["filter1x"]) not in own:
                 raise _Left("a DSP change came from elsewhere")
             link("stop")
@@ -2034,7 +2055,7 @@ class Sitting:
     _COLUMNS = {"form": "%s::hqp_ab_form", "from_s": "%s", "length_s": "%s", "lead_s": "%s",
                 "silence_s": "%s", "slipped": "%s", "learn_plays": "%s", "champion": "%s",
                 "picked": "%s", "last_set": "%s", "fresh": "%s", "set_rate": "%s",
-                "before_rate": "%s"}
+                "before_rate": "%s", "left_on": "%s"}
 
     def _note_row(self, **cols) -> None:
         if self.row is None:
@@ -2624,6 +2645,25 @@ def _close_refused(row: dict, refused: _Refusal) -> None:
     db_execute("NOTIFY sautium_notices")
     logger.warning("Comparison %s: HQPlayer refused its put-back twice (filter %s, volume %s, "
                    "output rate %s) — left to the owner", row["id"], filt, volume, rate)
+
+
+def left_on_notice() -> Optional[dict]:
+    """The newest sitting another controller took HQPlayer from, a filter it
+    set left there in place of his own (`left_on`, AB-4 O6): a report (the
+    notices channel drops it once seen) offering his own back — written
+    only on his tap (POST /api/hqplayer/filter)."""
+    row = db_query_one("""
+        SELECT s.ended_at, s.left_on, s.champion, s.before_filter_nx, s.before_filter_1x, s.form::text AS form,
+               s.slot::text AS slot, s.mode::text AS mode, e.name AS hqplayer
+          FROM hqp_ab_sittings s JOIN hqp_endpoints e ON e.id = s.hqp_endpoint_id
+         WHERE s.left_on IS NOT NULL ORDER BY s.ended_at DESC LIMIT 1""")
+    if row is None:
+        return None
+    yours = (row["champion"] if row["form"] == "chain"
+             else row["before_filter_1x"] if row["slot"] == "1x" else row["before_filter_nx"])
+    return {"since": row["ended_at"],
+            "data": {"left_on": row["left_on"], "yours": yours, "slot": row["slot"], "mode": row["mode"],
+                     "hqplayer": row["hqplayer"]}}
 
 
 def refused_notice() -> Optional[dict]:

@@ -2055,7 +2055,7 @@ def _end_reached(at) -> None:
 CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
                   "change.signin.codex": "assistant", "change.email": "account",
                   "change.invite_link": "account", "change.listenbrainz": "account"}
-_REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "auth.login_failures",
+_REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "hqplayer.ab_left_on", "auth.login_failures",
             "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
 _change_lock = threading.Lock()
 
@@ -2328,6 +2328,12 @@ def _notice_items() -> List[Dict[str, Any]]:
     # A comparison's put-back HQPlayer refused twice alike, left to the
     # owner (AB-1-DESIGN §17): a report, dropped once seen
     from playback import hqp_ab
+    # One another controller took HQPlayer from, a filter it set left in
+    # place of his own (AB-4 O6): a report with "Put mine back", dropped once seen
+    left_on = hqp_ab.left_on_notice()
+    if left_on is not None:
+        items.append({"key": "hqplayer.ab_left_on", "kind": "warning", "domain": "hqplayer",
+                      "since": left_on["since"].isoformat(), "until": None, "data": left_on["data"]})
     ab_refused = hqp_ab.refused_notice()
     if ab_refused is not None:
         items.append({"key": "hqplayer.ab_refused", "kind": "warning", "domain": "hqplayer",

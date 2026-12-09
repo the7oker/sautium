@@ -1536,8 +1536,11 @@ the owner's design.
   the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
   HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends
-  it as left, nothing put back; a put-back HQPlayer refuses twice alike is
-  left to the person, the filter and the volume named in a notice.
+  it as left, nothing put back — since 2026-12-09 (AB-4 O6), when another
+  controller took it, the filter the sitting set there in place of his own
+  is named on the row (`left_on`) and in one report, whose "Put mine back"
+  writes his own on his tap alone; a put-back HQPlayer refuses twice alike is
+  left to the person, the filter, the volume and Auto's rate named in a notice.
 - **What is kept**: `hqp_ab_sittings`, `hqp_ab_duels` and `hqp_ab_slips`, the person's own
   record under the track's context (mode, slot, a conversion across rate
   families) — in the node backup and its life-data merge, never in the

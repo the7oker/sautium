@@ -287,3 +287,34 @@ def test_a_key_that_dropped_out_is_marked_as_that_in_the_picker():
     assert dropped == ('<span class="hqp-hr is-no" title="Drops out here: HQPlayer fell behind at 1.30× on this '
                        'HQPlayer"><span class="hqp-hr-dot"></span>drops out</span>')
     assert 'class="hqp-hr is-ok"' in kept and "1.3×" in kept
+
+
+_LEFT_ON = r"""
+'use strict';
+const shell = require('fs').readFileSync(process.argv[1], 'utf8');
+const a = shell.indexOf("  NOTICE_COPY['hqplayer.ab_left_on'] = ");
+const b = shell.indexOf("\n  };\n", a) + 5;
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const NOTICE_COPY = {}, sent = [], toasts = [];
+const notices = { toast: t => toasts.push(t.title) };
+const postHqpFilter = async (name, slot) => { sent.push([name, slot]); return { ok: true }; };
+eval(shell.slice(a, b));
+const c = NOTICE_COPY['hqplayer.ab_left_on']({ data: { left_on: 'poly-sinc-short-mp', yours: 'poly-sinc-gauss-xla',
+                                                     slot: '1x', mode: 'pcm', hqplayer: 'fake' } });
+c.action.run().then(() => console.log(JSON.stringify({ title: c.title, text: c.text, label: c.action.label,
+                                                       sent, toasts })));
+"""
+
+
+def test_another_app_taking_hqplayer_is_said_and_his_filter_goes_back_on_his_tap_alone():
+    """AB-4 O6 (the design session, 2026-12-09): a sitting another app took
+    HQPlayer from writes nothing to it (AB-1 §2.4) and said nothing; the
+    filter it left there in place of his own is said, and "Put mine back"
+    sets his own — on the tap, in the sitting's slot."""
+    out = json.loads(subprocess.run([NODE, "-e", _LEFT_ON, str(REPO_ROOT / "backend" / "static" / "app-shell.js")],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert out == {"title": "Compare by ear ended",
+                   "text": "Another app took HQPlayer. It may still be playing with poly-sinc-short-mp; yours is "
+                           "poly-sinc-gauss-xla.",
+                   "label": "Put mine back", "sent": [["poly-sinc-gauss-xla", "1x"]],
+                   "toasts": ["Your filter is back"]}
