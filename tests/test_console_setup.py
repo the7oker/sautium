@@ -291,6 +291,13 @@ def test_a_pi5_whose_pcie_runs_at_gen3_is_told_the_line_that_takes_it_back(tmp_p
     assert gen3("include config.txt\n") is None                            # an include of itself ends
     assert gen3("dtparam=pciex1_gen=3\n", board="Raspberry Pi 4 Model B Rev 1.5\x00") is None
     assert gen3("dtparam=pciex1_gen=3\n", board="Raspberry Pi Compute Module 5 Rev 1.0\x00") == str(config)
+    # each Pi 5 board's own filter names that board alone; a trial boot's lines are not this boot's
+    assert gen3("[cm5]\ndtparam=pciex1_gen=3\n") is None
+    assert gen3("[cm5]\ndtparam=pciex1_gen=3\n", board="Raspberry Pi Compute Module 5 Rev 1.0\x00") == str(config)
+    assert gen3("[pi500]\ndtparam=pciex1_gen=3\n", board="Raspberry Pi 500 Rev 1.0\x00") == str(config)
+    assert gen3("[pi5]\ndtparam=pciex1_gen=3\n", board="Raspberry Pi 500 Rev 1.0\x00") == str(config)
+    assert gen3("[tryboot]\ndtparam=pciex1_gen=3\n[all]\n") is None
+    assert gen3("[tryboot]\n[all]\ndtparam=pciex1_gen=3\n") == str(config)
     assert pcie_gen3(str(tmp_path / "none.txt"), str(model)) is None
     assert pcie_gen3(str(config), str(tmp_path / "no-model")) is None       # no Pi at all
 
@@ -350,6 +357,15 @@ def test_a_journal_kept_in_memory_is_read_as_journald_reads_its_files(journald):
     (journald / "var" / "log" / "journal").rmdir()
     assert journal_in_memory(root) == {"said": "no folder /var/log/journal", "step": True}
     (etc / "40-rpi-volatile-storage.conf").unlink()
+    # The main file naming a Storage: every drop-in overrides it, so the step still decides
+    main = journald / "etc" / "systemd" / "journald.conf"
+    main.write_text("[Journal]\nStorage=auto\n")
+    assert journal_in_memory(root) == memory
+    (etc / "40-rpi-volatile-storage.conf").symlink_to("/dev/null")
+    main.write_text("[Journal]\nStorage=volatile\n")
+    assert journal_in_memory(root) == {"said": "Storage=volatile in /etc/systemd/journald.conf", "step": True}
+    (etc / "40-rpi-volatile-storage.conf").unlink()
+    main.write_text("[Journal]\n#Storage=auto\n")
     # The drop-in the step writes: later by name than the vendor's, so it decides
     (etc / "50-persistent.conf").write_text("[Journal]\nStorage=persistent\n")
     assert journal_in_memory(root) is None

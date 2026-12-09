@@ -422,7 +422,10 @@ window.Sautium.consoleCommand = consoleCommand;
 const text = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const out = { names: [], models: {}, software: {} };
 for (const hw of %(profiles)s) out.names.push(hwProfileName(hw));
-for (const [name, hw] of Object.entries(%(models)s)) out.models[name] = text(hwModelsRow(hw));
+for (const [name, hw] of Object.entries(%(models)s)) {
+  window.Sautium.console = hw.place || null;
+  out.models[name] = text(hwModelsRow(hw));
+}
 for (const [name, c] of Object.entries(%(cases)s)) {
   window.Sautium.console = c.place;
   const html = hwSoftwareRow(c.hw, c.host);
@@ -432,6 +435,8 @@ process.stdout.write(JSON.stringify(out));
 """
 
 HW = {"software": {"version": "0.3.0", "commit": "4f2a91c0e7b3"}, "restartable": True}
+HAND_SET_ABSENT = ("AI models Off — the AI models do not load in this node's image, which Sautium's compose files "
+                   "build with them: build it again as docs/DOCKER.md › Updating a node set up by hand says.")
 T0, T1, T2 = "2026-11-19T10:00:00+00:00", "2026-11-19T10:05:00+00:00", "2026-11-19T10:10:00+00:00"
 
 
@@ -487,7 +492,14 @@ def test_the_blocks_rows_say_each_state_in_its_words():
         "turned on, not restarted": {"models": "off", "models_switch": True, "restart_required": True},
         "absent in an image": {"models": "absent", "restartable": True},
         "absent on a node born Nano": {"models": "absent", "restartable": True, "birth_preset": "nano"},
-        "absent on a machine": {"models": "absent", "restartable": False},
+        "absent on a machine": {"models": "absent", "restartable": False, "place": {"kind": "launcher"}},
+        # B-318: a node set up by hand has no console step; its compose file builds the models in
+        "absent in a hand-set image": {"models": "absent", "restartable": True,
+                                       "place": {"kind": "by_hand", "folder": None}},
+        "absent in a hand-set image born Nano": {"models": "absent", "restartable": True, "birth_preset": "nano",
+                                                 "place": {"kind": "by_hand", "folder": None}},
+        "absent where the agent answered": {"models": "absent", "restartable": True,
+                                            "place": {"kind": "agent", "folder": "/home/u/sautium"}},
         # PI-NODE-2E §5: a Nano node holding no offline database is told where they are offered
         "off on a Nano node": {"models": "off", "models_switch": False, "restart_required": False,
                                "nano": True, "dumps_held": False},
@@ -517,6 +529,12 @@ def test_the_blocks_rows_say_each_state_in_its_words():
             "(it downloads about 10 GB, and needs "
             "25 GB of free disk and 8 GB of memory to work well)."),
         "absent on a machine": "AI models Not available: no AI models exist for this machine.",
+        "absent in a hand-set image": HAND_SET_ABSENT,
+        "absent in a hand-set image born Nano": HAND_SET_ABSENT,
+        # escaped once: the page reads cd … && ./sautium
+        "absent where the agent answered": ("AI models Off — this install was set up without the models. "
+                                            "On the machine, run: cd /home/u/sautium &amp;&amp; ./sautium setup "
+                                            "--preset full"),
         "off on a Nano node": f"AI models Off on this machine Turn on {FULL_NODE}",
         "absent on a Nano node": (
             "AI models Off — this node was set up as Nano, without the AI models: sound features arrive "

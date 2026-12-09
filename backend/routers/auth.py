@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import device_auth
 from auth_hmac import ensure_secret, secret_path
-from desktop.console_command import INSTALLED_FOLDER, Place, console_command
+from desktop.console_command import INSTALLED_FOLDER, PAIR_IN_CONTAINER, Place, console_command
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def host_code_needed(place: Place) -> str:
     if said is None:
         where = ""
     elif said.endswith(INSTALLED_FOLDER):
-        where = f" (on a Docker node, the link printed by {said}, or by python -m pairing in its container)"
+        where = f" (on a Docker node, the link printed by {said}, or by {PAIR_IN_CONTAINER})"
     else:
         where = f" (the link printed by {said})"
     return (f"This node has no password: open this page from the computer that runs Sautium{where}, or scan its "

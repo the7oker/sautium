@@ -1490,8 +1490,10 @@ def swap_lines(found: List[dict], step: bool) -> None:
 BOOT_CONFIG = "/boot/firmware/config.txt"
 CONFIG_MAX = 64 * 1024
 PI5_FAMILY = re.compile(r"Raspberry Pi (5|500|Compute Module 5)\b")
-# config.txt's filters that name boards: a line under another board's applies to no Pi 5
-PI5_FILTERS = {"pi5", "pi500", "cm5"}
+# config.txt's filters that name the Pi 5's boards, each by the model it names ([pi5] the three); a line
+# under another board's filter applies to no Pi 5
+PI5_FILTERS = {"pi5": PI5_FAMILY, "pi500": re.compile(r"Raspberry Pi 500\b"),
+               "cm5": re.compile(r"Raspberry Pi Compute Module 5\b")}
 OTHER_BOARDS = {"pi0", "pi0w", "pi02", "pi1", "pi2", "pi3", "pi3+", "pi4", "pi400", "cm1", "cm3", "cm3+", "cm4",
                 "cm4s", "none"}
 JOURNALD_DIRS = ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd")
@@ -1515,25 +1517,31 @@ def pcie_gen3(config: str = BOOT_CONFIG, model: str = str(agent.BOARD_MODEL)) ->
     """The file that runs a Pi 5's PCIe link at Gen 3: `pciex1_gen=3` the
     last value of that dtparam that applies to this board, config.txt read
     as the firmware reads it — after [all] a line applies, after [none] or
-    another board's filter it does not, a filter this read cannot test (a
-    display, a GPIO) leaves it as it was; `include` reads its file in place.
-    None on another board, or where the link runs at its default."""
-    if not PI5_FAMILY.match(read_line(model)):
+    another board's filter it does not, [tryboot] only on a trial boot (not
+    this one), a filter this read cannot test (a display, a GPIO) leaves it
+    as it was; `include` reads its file in place. None on another board, or
+    where the link runs at its default."""
+    board_model = read_line(model)
+    if not PI5_FAMILY.match(board_model):
         return None
     found: List[Tuple[str, str]] = []
-    board = True
+    board = boot = True
 
     def read(path: str, depth: int) -> None:
-        nonlocal board
+        nonlocal board, boot
         for line in (read_text(path) or "").splitlines():
             line = line.strip()
             if line.startswith("[") and line.endswith("]"):
                 section = line[1:-1].strip().lower()
-                if section == "all" or section in PI5_FILTERS:
-                    board = True
+                if section == "all":
+                    board = boot = True
+                elif section in PI5_FILTERS:
+                    board = bool(PI5_FILTERS[section].match(board_model))
                 elif section in OTHER_BOARDS:
                     board = False
-            elif not board or line.startswith("#"):
+                elif section == "tryboot":
+                    boot = False
+            elif not (board and boot) or line.startswith("#"):
                 continue
             elif line.startswith("include ") and depth < 4:
                 read(os.path.join(os.path.dirname(path), line.split(None, 1)[1]), depth + 1)
@@ -1571,7 +1579,8 @@ def journal_in_memory(root: str = "/") -> Optional[dict]:
     same name in a later one (/etc's linked to /dev/null masks the
     vendor's); [Journal]'s lines, a value journald knows, the last standing.
     {"said": what decides it, "step": whether JOURNAL_DROPIN would keep it
-    on disk — no such file yet, and no later drop-in names a Storage}.
+    on disk — no such file yet, and no drop-in named after it names a
+    Storage (every drop-in overrides the main file)}.
     None where it is kept on disk, kept nowhere (Storage=none, someone's
     choice), or a file cannot be read. `root`: the tree read (a test's)."""
     def under(path: str) -> str:
@@ -1583,6 +1592,7 @@ def journal_in_memory(root: str = "/") -> Optional[dict]:
             dropins.setdefault(path.name, str(path))
     storage, decided, naming = "auto", None, []
     for path in mains[:1] + [dropins[name] for name in sorted(dropins)]:
+        dropin = path not in mains
         text = read_text(path)
         if text is None:
             return None
@@ -1595,7 +1605,8 @@ def journal_in_memory(root: str = "/") -> Optional[dict]:
                 key, value = (part.strip() for part in line.split("=", 1))
                 if key == "Storage" and value in JOURNAL_STORAGE:
                     storage, decided = value, path
-                    naming.append(os.path.basename(path))
+                    if dropin:
+                        naming.append(os.path.basename(path))
     if storage == "volatile":
         said = f"Storage=volatile in /{os.path.relpath(decided, root)}"
     elif storage == "auto" and not os.path.isdir(under("/var/log/journal")):

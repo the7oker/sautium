@@ -14965,10 +14965,11 @@
   }
   // A console command as a page shows it (Sautium.consoleCommand, B-303):
   // the line to type, where to run it where the node does not know its
-  // folder, and its Copy
+  // folder, and its Copy; null where the node has no such step (a
+  // launcher's, one set up by hand: B-318), which its caller words
   function consoleCommandHtml(args) {
     const c = window.Sautium.consoleCommand(args);
-    return `<code>${escapeHtml(c.line)}</code>${c.where ? ` ${escapeHtml(c.where)}` : ''} ${
+    return c && `<code>${escapeHtml(c.line)}</code>${c.where ? ` ${escapeHtml(c.where)}` : ''} ${
       copyButtonHtml(`data-copy-text="${escapeHtml(c.line)}"`, 'Copy')}`;
   }
   // The demo channel's runtime (deno) missing: an image built without it
@@ -14977,9 +14978,10 @@
   // all carry it), which fetches it at every start it finds it gone
   // (desktop/db_init.ensure_media_tools)
   function demoRuntimeMissingHtml() {
-    return window.Sautium.consoleCommand('setup --preset full')
+    const run = consoleCommandHtml('setup --preset full');
+    return run
       ? 'This install was set up without the full-length channel\'s runtime: tracks stream as 30-second '
-        + `excerpts. On the machine, run ${consoleCommandHtml('setup --preset full')}`
+        + `excerpts. On the machine, run ${run}`
       : 'The full-length channel\'s runtime is missing here: tracks stream as 30-second excerpts. The launcher '
         + 'fetches it again the next time it starts Sautium.';
   }
@@ -16133,7 +16135,7 @@
   const stepUpHostNote = () => {
     const pair = window.Sautium.consoleCommand('pair');
     const where = !pair ? ''
-      : pair.where ? ` (on a Docker node, the link printed by ${pair.said}, or by python -m pairing in its container)`
+      : pair.where ? ` (on a Docker node, the link printed by ${pair.said}, or by ${window.Sautium.PAIR_IN_CONTAINER})`
         : ` (the link printed by ${pair.said})`;
     return 'This node has no password, so the computer that runs Sautium vouches for this: ' +
       `open this page from there${where}, or scan its QR code, and do it within a few minutes.`;
@@ -18095,6 +18097,7 @@
     if (s === 'version_refused') return _versionRefusedBlock('Claude Code', 'Anthropic', cc.version_refused);
     if (s === 'installable' || s === 'installing' || s === 'install_failed') return _claudeFetchBlock(cc.agent_install || {});
     if (s === 'host_unsupported') {
+      const run = consoleCommandHtml('setup --assistant claude');
       return `
         <div class="form-row stacked">
           <div class="row-stack">
@@ -18102,7 +18105,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            This install was set up without Claude Code. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>, or run this on the machine: ${consoleCommandHtml('setup --assistant claude')}
+            This install was set up without Claude Code. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>${run ? `, or run this on the machine: ${run}` : '.'}
           </div>
         </div>`;
     }
@@ -18222,6 +18225,7 @@
     }
     if (s === 'version_refused') return _versionRefusedBlock('Codex', 'OpenAI', cx.version_refused);
     if (s === 'host_unsupported') {
+      const run = consoleCommandHtml('setup --assistant codex');
       return `
         <div class="form-row stacked">
           <div class="row-stack">
@@ -18229,7 +18233,7 @@
             <span></span>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            This install was set up without Codex. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>, or run this on the machine: ${consoleCommandHtml('setup --assistant codex')}
+            This install was set up without Codex. Rebuild the Sautium image, which bakes the CLI in, or use the <b>Sautium Desktop Launcher</b>${run ? `, or run this on the machine: ${run}` : '.'}
           </div>
         </div>`;
     }
@@ -18815,7 +18819,7 @@
           ? 'This node has no password: the other device signs in with a pairing code from the computer '
             + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
           : 'This node has no password: the other device signs in with a pairing code from the machine that '
-            + `runs it — run this there and scan its QR code${pair.where ? ' (or python -m pairing in its container)' : ''}: `
+            + `runs it — run this there and scan its QR code${pair.where ? ` (or ${window.Sautium.PAIR_IN_CONTAINER})` : ''}: `
             + consoleCommandHtml('pair'))
           + p(PAIRED_DEVICE);
         return;
@@ -20384,19 +20388,24 @@
   // A node the setup made Nano is told what it is and that nothing is
   // missing before how to change it (the figures: the image and the models
   // of desktop/machine_tier.py's NANO_BELOW_* rule, the disk the setup asks
-  // for the full node).
+  // for the full node). A node set up by hand has no console step (B-318):
+  // its compose file builds the models in, so absent there is an image they
+  // do not load in.
   function hwModelsRow(hw) {
     const dumps = dumpsOffered(hw) ? ''
       : `<div class="row-stack-sub">${escapeProfileHtml(DUMPS_ON_A_FULL_NODE)}</div>`;
     if (hw.models === 'absent') {
+      const full = window.Sautium.consoleCommand('setup --preset full');
       const why = !hw.restartable ? 'Not available: no AI models exist for this machine.'
+        : !full
+          ? 'Off — the AI models do not load in this node\'s image, which Sautium\'s compose files build with '
+            + 'them: build it again as docs/DOCKER.md › Updating a node set up by hand says.'
         : hw.birth_preset === 'nano'
           ? 'Off — this node was set up as Nano, without the AI models: sound features arrive from other '
             + 'Sautium nodes, and nothing is missing from your library. To analyse music on this machine '
-            + `instead, run on it: ${window.Sautium.consoleCommand('setup --preset full').said} (it downloads about `
+            + `instead, run on it: ${full.said} (it downloads about `
             + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
-          : 'Off — this install was set up without the models. On the machine, run: '
-            + window.Sautium.consoleCommand('setup --preset full').said;
+          : 'Off — this install was set up without the models. On the machine, run: ' + full.said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
         <div class="row-stack-sub">${escapeProfileHtml(why)}</div>${dumps}</div>`;
     }
@@ -21564,7 +21573,8 @@
   // the format is one the machine mounts, so this mount failed; otherwise the
   // format is one Sautium does not read. NTFS tried with the kernel's driver
   // (`ntfs3`) is a machine without ntfs-3g, which opens what Windows formats:
-  // the setup shows how to add it. `unclear` — the machine found no one
+  // the setup shows how to add it (the automount that leaves such a volume
+  // is the setup's own, so the node has its console). `unclear` — the machine found no one
   // filesystem on the volume: the marks of two (`ambivalent`), or none
   // (`unknown`); such a volume gave no label, and `named` is what the row
   // calls it. The label is a stranger's text: escaped, as every string

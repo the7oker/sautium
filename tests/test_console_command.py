@@ -210,7 +210,7 @@ def test_the_host_code_refusal_and_its_note_say_where_the_link_is_printed():
     refusals = {
         "agent": f"{head} (the link printed by cd /home/u/sautium && ./sautium pair){tail}",
         "the Linux file": (f"{head} (on a Docker node, the link printed by ./sautium pair {INSTALLED_FOLDER}, "
-                           f"or by python -m pairing in its container){tail}"),
+                           f"or by {PAIR_IN_CONTAINER}){tail}"),
         "set up by hand": f"{head} (the link printed by {PAIR_IN_CONTAINER}){tail}",
         "a launcher's": f"{head}{tail}",
     }
@@ -221,7 +221,8 @@ def test_the_host_code_refusal_and_its_note_say_where_the_link_is_printed():
     note = shell[start:shell.index("\n  };\n", start) + len("\n  };\n")]
     places = {name: _PLACES[name][0]._asdict() for name in refusals}
     driver = ("'use strict';\nconst window = { Sautium: {} };\n" + console_command_js()
-              + "window.Sautium.consoleCommand = consoleCommand;\n" + note
+              + "window.Sautium.consoleCommand = consoleCommand;\n"
+              + "window.Sautium.PAIR_IN_CONTAINER = PAIR_IN_CONTAINER;\n" + note
               + "const out = { unknown: stepUpHostNote() };"
               + f"for (const [name, place] of Object.entries({json.dumps(places)})) {{ "
               + "window.Sautium.console = place; out[name] = stepUpHostNote(); }"

@@ -926,6 +926,7 @@
   window.Sautium.auth.passwordField = passwordField;
   window.Sautium.say = say;
   window.Sautium.consoleCommand = consoleCommand;
+  window.Sautium.PAIR_IN_CONTAINER = PAIR_IN_CONTAINER;
 
   // -- login gate ------------------------------------------------------------
 

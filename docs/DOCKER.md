@@ -95,7 +95,8 @@ the clone's folder: in the folder above it `./sautium` names the clone
 itself ("Is a directory"). The Web UI says every one of them whole, `cd
 /home/<user>/sautium && ./sautium pair`, with the folder the host agent
 reports with its answers (since 2026-12-08, B-303), and "in the folder
-Sautium was installed in" where no agent runs. On a Docker
+Sautium was installed in" before the agent's first answer, or on this file's
+node with no agent (since 2026-12-09, B-318). On a Docker
 host `./sautium` does not serve (Windows, macOS, the GPU file on Linux),
 `docker exec sautium-backend python -m pairing` prints the pairing code's QR
 and its link, from any shell on that machine; such a node is updated as
@@ -240,20 +241,25 @@ launcher does. Without a starting point recorded in this checkout, it takes
 the chain's root from the first key list in `main`'s history as `origin`
 serves it, and says so.
 
-**4. Move to it, and start it:**
+**4. Stop the node, move to the release, and start it:**
 
 ```
+docker compose -f docker-compose.yml stop backend
 git checkout v0.3.7
 docker compose -f docker-compose.yml up -d --build
 ```
 
-Name your own compose file in the second line: `docker-compose.yml`
-(Windows from PowerShell, or Linux with an NVIDIA card),
+Name your own compose file in the first and the last line:
+`docker-compose.yml` (Windows from PowerShell, or Linux with an NVIDIA card),
 `docker-compose.wsl.yml` (Windows from a WSL shell), `docker-compose.mac.yml`
 (macOS) or `docker-compose.pi.yml` (Linux without an NVIDIA card). The node
-rebuilds its image from the release's tree and brings its database's schema
-up to the release at its start. Later releases are taken the same way: the
-checkout stays on the release's tag until you move it again.
+reads its code from the folder as it runs, so it stops before the folder
+moves. It rebuilds its image from the release's tree and brings its
+database's schema up to the release at its start. Should the build fail,
+`git checkout -` takes the folder back and `docker compose -f
+docker-compose.yml up -d` starts the node as it was: its database has not
+moved. Later releases are taken the same way: the checkout stays on the
+release's tag until you move it again.
 
 ## Troubleshooting
 
