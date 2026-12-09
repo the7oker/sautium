@@ -512,6 +512,16 @@ class Ab:
         assert self.wait(lambda: self.phase() in phases, timeout), hqp_ab.view()
         return hqp_ab.view()
 
+    def finish(self):
+        """The chain run to its result: an end that asks (AB-4: his filter
+        replaced on "No difference" alone, or filters still unheard) is
+        answered with its defaults — his own kept, no more listening."""
+        v = self.wait_phase("end", "result", "ended")
+        if v["phase"] == "end":
+            hqp_ab.command("end", more=False, lighter=False)
+            v = self.wait_phase("result", "ended")
+        return v
+
     def answer(self, a, timeout=60.0):
         """The tap `a` once the step asks for one. A sitting that ended
         instead is tapped nothing — the tap would be refused, and the
@@ -711,7 +721,7 @@ def test_the_chain_plays_each_fragment_as_soon_as_hqplayer_can_its_silence_its_o
         if ab.phase() != "testing":
             break
         ab.answer(a)
-    ab.wait_phase("result", "ended")
+    ab.finish()
     rows = _chain_gaps(ab, t0)
     assert len(rows) >= 4
     said = ", ".join(f"{heard:.3f}/{read:.3f}/{need:.3f}" for _, heard, read, need in rows)
@@ -896,7 +906,7 @@ def test_a_slow_probe_lengthens_only_the_silence_before_it(ab):
         if ab.phase() != "testing":
             break
         ab.answer("same")
-    ab.wait_phase("result", "ended")
+    ab.finish()
     # like against like: the second of each step, heard after the sound before it
     rows = ab.q("SELECT second_name, gap_second_s::float FROM hqp_ab_duels ORDER BY n")
     with_slow = [g for b, g in rows if b == "hires"]
@@ -1369,7 +1379,7 @@ def test_a_pair_switched_to_find_my_filter_leaves_out_one_at_another_rate(ab):
         if ab.phase() != "testing":
             break
         ab.answer(a)
-    v = ab.wait_phase("result", "ended")
+    v = ab.finish()
     assert v["ended"] in ("done", None) or v["phase"] == "result", v
 
 
@@ -1955,6 +1965,61 @@ def test_earlier_answers_never_block_and_start_again_forgets_them(ab):
     assert hqp_ab.view()["chain"]["history"] == [] and hqp_ab._sitting.search.first == []
 
 
+def _end(ab):
+    assert ab.wait(lambda: ab.phase() in ("end", "result", "ended") or (hqp_ab.view().get("step") or {})
+                   .get("answerable"), 120), hqp_ab.view()
+    return ab.phase()
+
+
+def test_his_filter_replaced_on_no_difference_alone_is_asked_back_and_he_can_keep_listening(ab):
+    """AB-4 item 4 and the end's words: three "no difference" closed every
+    axis after three of six steps and left him on a filter he never picked.
+    Now the end asks before the result — keep yours (the default) or the
+    lighter one — and, with filters still unheard, offers to keep
+    listening; "Keep mine" puts his own back."""
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    while _end(ab) == "testing":
+        ab.answer("same")
+    assert ab.phase() == "end"
+    end = hqp_ab.view()["end"]
+    s = hqp_ab._sitting
+    lighter = s.chain.champion
+    assert lighter != "xla" and end["lighter"] == {"name": lighter, "speed": 5.0, "yours": "xla",
+                                                   "yours_speed": 2.0}
+    assert end["more"] and end["unheard"] > 0
+    heard = {d.second for d in s.chain.duels}
+    hqp_ab.command("end", more=True)
+    assert _end(ab) == "testing"
+    assert s.chain.pending.probe.name not in heard
+    while _end(ab) == "testing":
+        ab.answer("same")
+    assert ab.phase() == "end"
+    hqp_ab.command("end", lighter=False)
+    ab.wait_phase("result")
+    assert hqp_ab.view()["result"]["head"] == "Your filter stays: xla."
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+    assert ab.q("SELECT champion, picked FROM hqp_ab_sittings") == [("xla", "xla")]
+
+
+def test_a_stop_after_swaps_on_no_difference_alone_puts_his_own_back(ab):
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    ab.answer("same")
+    assert hqp_ab._sitting.chain.champion != "xla"
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+
+
 def test_a_filter_left_out_by_its_speed_can_be_tried_and_the_play_decides(ab, monkeypatch):
     """AB-4 item 2: "Try it" reads the speed of a filter left out by one —
     kept, it joins both forms and the chain hears it first; a refusal is
@@ -2273,7 +2338,7 @@ def test_right_after_an_engine_update_an_earlier_builds_marks_admit_and_each_is_
     s = hqp_ab._sitting
     ab.begin()
     for a in ("better", "same", "worse", "better", "same", "same", "same"):
-        assert ab.wait(lambda: ab.phase() in ("result", "ended", "break")
+        assert ab.wait(lambda: ab.phase() in ("result", "ended", "break", "end")
                        or (hqp_ab.view().get("step") or {}).get("replay"), 120)
         if ab.phase() != "testing":
             break

@@ -12819,6 +12819,7 @@
     if (v.phase === 'testing') return v.form === 'pair' ? 'pair' : 'chain';
     if (v.phase === 'result') return v.result && v.result.form === 'pair' ? 'pairResult' : 'chainResult';
     if (v.phase === 'break') return 'brk';
+    if (v.phase === 'end') return 'end';
     return 'ended';
   }
 
@@ -13117,6 +13118,34 @@
           <button class="hqp-chip-btn ab-foot-chip" type="button" data-ab="close">Done</button></div>`;
     },
 
+    // The chain's end, before its result (AB-4): his filter replaced on
+    // "No difference" alone — keep his (the default) or the lighter one; and
+    // filters still unheard — keep listening
+    end: (ab) => {
+      const e = ab.view.end || {}, lt = e.lighter, sent = ab.local.ended != null ? ' disabled' : '';
+      const btn = (cls, data, label) => `<button class="${cls}" type="button" data-ab="end" ${data}${sent}>${label}</button>`;
+      const lines = [];
+      if (lt) {
+        lines.push(`You heard no difference between yours, ${escapeHtml(lt.yours)}, and ${escapeHtml(lt.name)}. ${
+          escapeHtml(lt.name)} is lighter here: it runs at ${abNum(abSpeed(lt.speed))}, yours at ${abNum(abSpeed(lt.yours_speed))}.`);
+      }
+      if (e.more) {
+        lines.push(`Each kind of difference got a "No difference" in this sitting, and ${abNum(e.unheard)} ${
+          e.unheard === 1 ? 'filter is' : 'filters are'} not heard yet. Keep listening to hear them.`);
+      }
+      const chip = 'hqp-chip-btn ab-foot-chip';
+      const foot = lt
+        ? btn('btn-primary', 'data-lighter="0"', `Keep mine: ${escapeHtml(lt.yours)}`)
+          + btn(chip, 'data-lighter="1"', `Take ${escapeHtml(lt.name)}`)
+          + (e.more ? btn(chip, 'data-more="1"', 'Keep listening') : '')
+        : btn('btn-primary', 'data-more="1"', 'Keep listening') + btn(chip, 'data-more="0"', 'See the result');
+      return `${abBar('Find my filter')}
+        <div class="ab-body"><div class="ab-pad ab-res-head"><h3>${
+          lt ? 'Keep yours, or take the lighter one?' : 'Every kind of difference was heard as none.'}</h3>
+          ${lines.map(l => `<p class="ab-line">${l}</p>`).join('')}${abSay(ab)}</div></div>
+        <div class="ab-foot">${foot}</div>`;
+    },
+
     brk: () => `${abBar('Find my filter')}
       <div class="ab-body"><div class="ab-pad ab-res-head is-break">
         <h3>Time for a break.</h3>
@@ -13230,6 +13259,8 @@
       case 'learn': abAsk(ab, { name: 'learn' }, { learn: seq }); break;
       case 'try': ab.overlay = null; abAsk(ab, { name: 'try', filter: t.dataset.name }, { tried: seq }); break;
       case 'fresh': abAsk(ab, { name: 'fresh' }, { fresh: seq }); break;
+      case 'end': abAsk(ab, { name: 'end', more: t.dataset.more === '1', lighter: t.dataset.lighter === '1' },
+                        { ended: seq }); break;
       case 'begin': abAsk(ab, { name: 'begin' }, { begin: seq }); break;
       case 'answer': abAsk(ab, { name: 'answer', answer: t.dataset.answer }, { answered: seq }); break;
       case 'replay': abAsk(ab, { name: 'replay', side: t.dataset.side }, { replay: seq }); break;

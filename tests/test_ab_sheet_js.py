@@ -193,6 +193,25 @@ def test_a_filter_left_out_by_its_speed_has_try_it_and_a_refusal_has_none():
     assert '<button class="hqp-chip-btn" type="button" data-ab="try" data-name="sinc-MG">Try it</button>' in html
 
 
+def test_the_chains_end_asks_keep_yours_by_default_and_offers_to_keep_listening():
+    """AB-4 item 4 and the end's words (the design session, 2026-12-09)."""
+    view = lambda end: {"phase": "end", "seq": 9, "end": end, "say": None}
+    both, lighter, more = _ab4(
+        {"screen": "end", "view": view({"more": True, "unheard": 4, "lighter": {
+            "name": "xtr-mp", "speed": 9.1, "yours": "sinc-MG", "yours_speed": 5.1}})},
+        {"screen": "end", "view": view({"more": False, "unheard": 0, "lighter": {
+            "name": "xtr-mp", "speed": 9.1, "yours": "sinc-MG", "yours_speed": 5.1}})},
+        {"screen": "end", "view": view({"more": True, "unheard": 1, "lighter": None})})
+    assert _text(both) == ("Find my filter Keep yours, or take the lighter one? You heard no difference between "
+                           "yours, sinc-MG, and xtr-mp. xtr-mp is lighter here: it runs at 9.1×, yours at 5.1×. "
+                           "Each kind of difference got a \"No difference\" in this sitting, and 4 filters are not "
+                           "heard yet. Keep listening to hear them. Keep mine: sinc-MG Take xtr-mp Keep listening")
+    assert re.search(r'class="btn-primary"[^>]*data-lighter="0"', both)
+    assert "Keep listening" not in lighter
+    assert _text(more).endswith("1 filter is not heard yet. Keep listening to hear them. Keep listening See the result")
+    assert re.search(r'class="btn-primary"[^>]*data-more="1"', more)
+
+
 def test_a_key_that_dropped_out_is_marked_as_that_in_the_picker():
     """One verdict (Q-V1): before AB-4 a dropout at 1.3× read as a green
     1.3× here and "too slow" in Compare by ear; now both say it drops out."""

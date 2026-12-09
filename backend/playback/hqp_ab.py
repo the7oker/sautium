@@ -108,6 +108,12 @@ and keeps the person's answers.
   refusal, the rate arithmetic, a missing atlas reading or a start too
   heavy leaves one out unheard; each one left out by its speed has "Try
   it", the same speed play (_try).
+- **Earlier sittings inform, never block** (AB-4 item 1): their counted
+  duels order the search (search.hint) and show as the history's lines;
+  "Start again" (`fresh` on the row) forgets them from this sitting on. A
+  chain that ends with his filter replaced by "no difference" alone, or
+  with filters unheard after every axis closed, asks first (phase `end`):
+  keep his — the default — or the lighter one; keep listening.
 
 **Who is compared, the order and the stops** are hqp_ab_search's. A swap
 writes the context's slot only (§14.5: HQPlayer holds one filter per slot,
@@ -503,6 +509,7 @@ class Sitting:
         # Every filter a reason took out of this sitting since it opened
         self._gone: set = set()
         # Where a speed play can verify a prior (_priors), and each prior read
+        self.end_view: Optional[Dict[str, Any]] = None
         self.earlier: List[dict] = []
         self.verifies = False
         self.no_play: Optional[str] = None
@@ -664,7 +671,7 @@ class Sitting:
         while the sitting waits for one, and only one: a second device's,
         or a late duplicate, never answers a step it did not hear."""
         with self._cv:
-            if name in ("answer", "decide"):
+            if name in ("answer", "decide", "end"):
                 if self._open_for != name:
                     return False
                 self._open_for = None
@@ -763,6 +770,12 @@ class Sitting:
             self.chain.stop()
             if deciding is not None:
                 self._duel_swapped(deciding)        # the cost sheet left open: declined (§5.2)
+            if self.chain.only_same():
+                # his filter replaced by "no difference" alone: the end's
+                # default, his own back (AB-4, item 4)
+                self.chain.keep_start()
+                self._note_row(champion=self.chain.champion)
+            self.end_view = None
             self.result, self.phase = self._chain_result(self.chain), "result"
         elif self.pair is not None and self.pair.duels:
             self.pair.stop()
@@ -1718,6 +1731,10 @@ class Sitting:
                 anchor = time.monotonic()
             step = chain.step()
             if step is None:
+                if chain.ended == "done" and self._chain_end(chain):
+                    self.phase = "testing"
+                    anchor = time.monotonic()
+                    continue
                 break
             labels = self._labels(chain, step)
             n = search.CHAIN_STEPS - chain.steps_left + (0 if step.kind == "check" else 1)
@@ -1753,6 +1770,35 @@ class Sitting:
         self.result = self._chain_result(chain)
         self.phase = "result"
         return ("done" if chain.ended == "done" else "stopped"), None
+
+    def _chain_end(self, chain: search.Chain) -> bool:
+        """The chain's end, asked before its result where there is something
+        to ask (AB-4): his filter replaced by "no difference" alone — keep
+        his (the default) or the lighter one (item 4); and the axes closed
+        with filters still unheard — "Keep listening" (the design session,
+        2026-12-09). True when he keeps listening."""
+        more, only_same = chain.can_more(), chain.only_same()
+        if not (more or only_same):
+            return False
+        speeds = {f.name: f.speed for f in self.all_filters}
+        unheard = sum(1 for n in chain.search.pool if chain.search._hearable(n))
+        self.step_view = None
+        self.say = None
+        self.end_view = {"more": more, "unheard": unheard if more else 0,
+                         "lighter": ({"name": chain.champion, "speed": speeds.get(chain.champion),
+                                      "yours": chain.start, "yours_speed": speeds.get(chain.start)}
+                                     if only_same else None)}
+        self.phase = "end"
+        self._open("end")
+        self._publish()
+        _, args = self._take(("end",))
+        self.end_view = None
+        if args.get("more") and chain.more():
+            return True
+        if only_same and not args.get("lighter"):
+            chain.keep_start()
+            self._note_row(champion=chain.champion)
+        return False
 
     def _test_pair(self) -> Tuple[str, Optional[str]]:
         pair = self.pair = search.Pair(self.yours, self.second)
@@ -1987,6 +2033,8 @@ class Sitting:
                        # the search, never close it; "Start again" forgets them
                        "history": _history(self.earlier, self.engine)}
                       if hasattr(self, "pool") else None),
+            # The chain's end, asked before its result (AB-4)
+            "end": self.end_view,
             "second": self.second,
             # `prior`: admitted by a prior, its speed read once chosen (A3-14)
             "seconds": {"list": [{"name": f.name, "speed": f.speed, "tight": f.klass == "tight",

@@ -1359,10 +1359,27 @@ the owner's design.
   against DSD; never a pair at two output rates. A list with no filter to
   compare says why, by the reason that left out the most (since 2026-11-22):
   none speed-tested on this computer for that mode and engine ("run
-  the Benchmark, then compare", the Benchmark's row as the way), every other
-  one too slow here, and so on; only when the answers emptied it does it say
-  every kind of difference was heard as none. A filter that stopped HQPlayer
-  here within a minute (`slow_start`) is left out as that.
+  the Benchmark, then compare", the Benchmark's row as the way, where no
+  speed play can read one), every other one too slow here, and so on; the
+  answers never empty it since AB-4 (2026-12-09). A filter that stopped
+  HQPlayer here within a minute (`slow_start`) is left out as that.
+- **Since 2026-12-09 (AB-4).** *No filter dropped on a guess*: one with no
+  mark of this build at the track's key is a candidate whatever an earlier
+  build or the twin key says, read by the warm-up's speed play before it
+  plays; only a refusal, the rate arithmetic, a missing atlas reading or a
+  start too heavy leaves one out unheard, and each left out by its speed
+  has "Try it" (the same speed play). Where no play can read it (a
+  multichannel track, a fixed volume, a conversion across families), a
+  prior measured as a mark is — a benchmark point or three listens — that
+  keeps up admits. *One verdict*: a key that dropped out is class "no" in
+  the picker as in the sheet ("drops out"); a filter the picker shows green
+  is never left out as slow. *The chain's end*: his filter replaced on "No
+  difference" alone is asked back (keep yours, the default, or the lighter
+  one), and with every axis closed and filters unheard "Keep listening"
+  opens them again for the sitting. *Stopped at Auto*: the sheet offers the
+  queue's track played or an output rate from HQPlayer's list, set for the
+  sitting and put back at its end (`set_rate`, `before_rate`). *The pair
+  with no second*: Play learns the passage with his filter alone.
 - **The fragment** is a FLAC cut of the track's own file — the passage the
   person chose on the sheet, 20 ms fades, after a lead that carries a mark
   (since 2026-11-23: the 24-bit pattern 0, +4, 0, −4, a tone at

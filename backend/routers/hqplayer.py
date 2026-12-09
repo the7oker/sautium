@@ -960,6 +960,8 @@ class AbAsk(BaseModel):
     side: Optional[Literal["first", "second", "both"]] = None
     make: Optional[bool] = None
     filter: Optional[str] = Field(default=None, max_length=200)    # "Try it": a filter left out (AB-4)
+    more: Optional[bool] = None           # the chain's end: keep listening (AB-4)
+    lighter: Optional[bool] = None        # the chain's end: take the lighter one, not his own (AB-4)
     sitting: Optional[str] = Field(default=None, max_length=64)    # the view's `key`: the sheet's own
 
 

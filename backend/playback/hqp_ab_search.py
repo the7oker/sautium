@@ -24,11 +24,17 @@ each normalised over the candidates by rank. A probe on an axis is the
 candidate farthest from the champion on it and nearest on the others; the
 answers move a bracket per axis — "better" moves the champion to the probe
 and closes the side it left, "worse" closes the far side, "no difference"
-closes the axis — and the next probe on that axis halves the distance to
-the farthest candidate still open. The first axis is the one with the
-largest contrast open. The brackets of a context are its logged duels
-replayed (replay), so the next sitting resumes the search. This is an order
-of questions: nothing here is shown, and nothing sorts a list by it.
+closes the axis for this sitting — and the next probe on that axis halves
+the distance to the farthest candidate still open. The first axis is the
+one with the largest contrast open. Earlier sittings' answers only ORDER
+the search (hint, AB-4 item 1 — the owner: an earlier "no difference" is
+no reason to block testing): an axis heard as "no difference" before goes
+last, one pointed somewhere opens inside its bracket, and a filter picked
+as better in any build is heard first. "Keep listening" (Chain.more) opens
+the closed axes again for the sitting. Places are normalised over every
+filter the atlas measured (`universe`), so a filter tried later has one.
+This is an order of questions: nothing here is shown, and nothing sorts a
+list by it.
 
 **The pool follows the answers** (AB-3 Q15, the owner 2026-12-08: "If there
 are pauses between listening, a person forgets how the previous one
@@ -47,7 +53,8 @@ that is the focus check — failed ("no difference" or "worse" on it), the answe
 last passed check are set aside and a swap among them undone. "Better"
 swaps at once (after the cost sheet when the probe costs clearly more,
 §5.2); "no difference" keeps the faster one when it is more than 10 %
-faster (Q13). CHAIN_STEPS probes a sitting (Q5).
+faster (Q13). CHAIN_STEPS probes a sitting (Q5). His filter replaced by
+"no difference" alone is asked back at the end (AB-4 item 4, only_same).
 
 **Two filters, blind** (§14.3): their current filter against one they chose,
 in blocks of two rounds, each side first once a block in a drawn order;
@@ -331,6 +338,13 @@ class Search:
         if first and f.name not in self.first:
             self.first.insert(0, f.name)
 
+    def reopen(self) -> None:
+        """"Keep listening": every axis this sitting closed is open again,
+        its bracket kept."""
+        for b in self.brackets.values():
+            b.closed = False
+        self.axis = None
+
     def _hearable(self, n: str) -> bool:
         champ_group = self.by_name[self.champion].group
         return (n in self.pool and n not in self.heard and n != self.champion and n in self.place
@@ -524,6 +538,9 @@ class Chain:
         self.ended: Optional[str] = None      # 'done' | 'break'
         self.note: Optional[Dict[str, Any]] = None
         self._check_due = False
+        # A swap on "better" this sitting: his filter was replaced by a pick,
+        # not by "no difference" alone (AB-4, item 4)
+        self.picked_better = False
 
     def speed(self, name: str) -> Optional[float]:
         return self.search.by_name[name].speed
@@ -617,6 +634,32 @@ class Chain:
                            champion=d.second if make else self.champion)
         if make:
             self.champion = d.second
+            self.picked_better = True
+
+    def only_same(self) -> bool:
+        """His filter replaced by "no difference" alone (AB-4, item 4): the
+        end asks whether to keep his own or the lighter one, his the default."""
+        return self.champion != self.start and not self.picked_better
+
+    def keep_start(self) -> None:
+        """"Keep mine" at the end: his own filter is the champion again."""
+        self.champion = self.start
+
+    def more(self) -> bool:
+        """"Keep listening" after the axes closed before the steps ran out
+        (the design session, 2026-12-09): every axis open again, a full
+        round of steps; False when no candidate is left to hear even so."""
+        if not self.can_more():
+            return False
+        self.search.reopen()
+        self.ended = None
+        self.steps_left = max(self.steps_left, CHAIN_STEPS)
+        return True
+
+    def can_more(self) -> bool:
+        trial = self.search.copy()
+        trial.reopen()
+        return self.ended == "done" and trial.next_probe() is not None
 
     def stop(self) -> None:
         """Stop tapped: a step still owed its answer is not counted, and a

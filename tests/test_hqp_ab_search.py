@@ -152,6 +152,69 @@ def test_a_filter_picked_better_in_an_earlier_build_is_heard_first_as_a_hint():
     assert s.next_probe().name == "int-a"
 
 
+def test_the_12_09_sitting_on_the_shipped_atlas_reaches_sinc_mg_first():
+    """The diagnosis (AB-4): on HQPlayer 6.4.2, 48 kHz → 768 kHz, from
+    poly-sinc-aclean-ext2, three "no difference" closed every axis after
+    three of six steps (gauss-hires-mp, xtr-mp, minringFIR-mp, each the
+    faster), and the next sitting had nothing left. Now the next sitting
+    opens, and sinc-MG — his pick on 6.4.0 — is heard first."""
+    import hqp_atlas
+    atlas = hqp_atlas.read(hqp_atlas.SHIPPED, None)
+    engine = atlas.engine_for("6.4.2", "filter")
+    fs = []
+    for i, entry in enumerate(sorted(atlas._engines[engine][hqp_atlas.KINDS["filter"]].values(),
+                                     key=lambda e: e["name"])):
+        found = atlas.lookup("filter", entry["name"], engine, "pcm")
+        if found.state in ("measured", "pcm-measurement"):
+            ident = atlas.identical(found)
+            fs.append(S.Filter(entry["name"], i, 10.0, "ok", group=ident[0]["id"] if ident else None,
+                               at=S.axes_of(entry["contexts"].get("1x-48k-768k"), 48000)))
+    own = next(f for f in fs if f.name == "poly-sinc-aclean-ext2")
+    sc = S.screen(fs, own, atlas=True)
+    assert "sinc-MG" in [f.name for f in sc.candidates]
+    # "no difference" keeps the faster each time, as he heard it
+    chain = S.Chain(S.Search(sc.candidates, own), own)
+    chain.speed = lambda name: 1.0 if name == chain.champion else 100.0
+    heard = []
+    while (step := chain.step()) is not None:
+        heard.append((step.probe.axis, step.probe.name))
+        chain.answer("same")
+    assert heard == [("phase", "poly-sinc-gauss-hires-mp"), ("cutoff", "poly-sinc-xtr-mp"),
+                     ("ringing", "minringFIR-mp")]
+    assert chain.ended == "done" and chain.steps_left == 3 and chain.only_same() and chain.can_more()
+    duels = [_duel(d.axis, d.first, d.second, d.answer) for d in chain.duels]
+    nxt = S.hint(S.Search(sc.candidates, own), duels, winners=["sinc-MG"])
+    assert nxt.next_probe().name == "sinc-MG"
+    nxt.first.clear()
+    assert nxt.next_probe() is not None
+
+
+def test_keep_listening_opens_the_axes_again_for_a_full_round():
+    c = _chain()
+    _play(c, "same", "same", "same")
+    assert c.step() is None and c.ended == "done" and c.steps_left == S.CHAIN_STEPS - 3
+    heard = {d.second for d in c.duels}
+    assert c.more() and c.ended is None and c.steps_left == S.CHAIN_STEPS
+    step = c.step()
+    assert step is not None and step.probe.name not in heard
+    c = _chain([F("only", 1, phase=1.0)])
+    _play(c, "same")
+    assert c.step() is None and c.ended == "done" and not c.can_more() and not c.more()
+
+
+def test_his_filter_replaced_by_no_difference_alone_is_asked_back_at_the_end():
+    """AB-4 item 4: "no difference" still moves the champion to the faster
+    one within the sitting (Q13); at the end, a sitting whose every swap was
+    on "no difference" asks — his own the default; one swap on "better"
+    ends as before."""
+    c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
+    _play(c, "same", "same")
+    assert c.champion == "fast2" and c.only_same()
+    c.keep_start()
+    assert c.champion == "champ"
+    c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
+    _play(c, "better", "same")
+    assert c.champion == "fast2" and not c.only_same()
 
 
 def test_the_pool_is_the_answer_trees_first_probes_and_bounded():
