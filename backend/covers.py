@@ -440,6 +440,11 @@ def ingest_cover_from_url(
         with httpx.Client(timeout=15.0, follow_redirects=True,
                           verify=tls_trust.context()) as client:
             resp = client.get(url)
+            if resp.status_code == 404:
+                # no art there (a quarter of the Cover Art Archive's release
+                # groups): an answer, not a failure
+                logger.debug(f"no cover at {url}")
+                return None
             resp.raise_for_status()
             data = resp.content
     except Exception as e:
@@ -741,41 +746,54 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
         else:
             still_unresolved.append(mid)
 
-    # Fallback: Last.fm cover for the album (one fetch shared by siblings).
+    # Fallback, one fetch shared by the siblings: the Cover Art Archive's
+    # front of the album's release group, where the canon bound one (open
+    # and free), and only then Last.fm's album image — the last resort,
+    # within the covers' share of the node's monthly budget (LASTFM-LAZY-1).
     if still_unresolved:
         meta = _lookup_album_artist(db, media_file_id)
-        lastfm_cover_id: Optional[uuid.UUID] = None
+        outside_cover_id: Optional[uuid.UUID] = None
         url: Optional[str] = None
         transient = False
-        if meta and settings.lastfm_api_key:
+        rg = db.execute(
+            text("SELECT al.musicbrainz_id::text FROM media_files mf "
+                 "JOIN album_variants av ON av.id = mf.album_variant_id "
+                 "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id"),
+            {"id": media_file_id}).scalar()
+        if rg:
+            outside_cover_id = ingest_cover_from_url(
+                db, CAA_FRONT_URL.format(rg=rg), source_path=f"caa:{rg}")
+        if outside_cover_id is None and meta and settings.lastfm_api_key:
+            from lastfm import COVER, LastFmService, budget_left
             if api_cooldown.cooling_down('lastfm'):
                 # Last.fm is rate-limiting us — treat as transient so the folder
                 # retries after the cooldown clears instead of pinning SENTINEL.
                 transient = True
+            elif budget_left(COVER) < 1:
+                # The covers' own share of the month's budget is spent: the
+                # placeholder stays, unresolved till the 1st, with no words
+                transient = True
             else:
-                from lastfm import PERSON, LastFmService
                 from photo_fetch import TransientFetchError
                 try:
-                    # A cover on view: a person's request, within the month's
-                    # budget — a spent one leaves it unresolved till the 1st
-                    url = LastFmService(PERSON).get_album_cover_url(meta[0], meta[1])
+                    url = LastFmService(COVER).get_album_cover_url(meta[0], meta[1])
                 except TransientFetchError as e:
                     logger.warning(f"Last.fm album cover transient for {meta[0]} - {meta[1]}: {e}")
                     url = None
                     transient = True
             if url:
-                lastfm_cover_id = ingest_cover_from_url(
+                outside_cover_id = ingest_cover_from_url(
                     db, url, source_path=f"lastfm:{meta[0]}/{meta[1]}",
                 )
 
-        if lastfm_cover_id is not None:
+        if outside_cover_id is not None:
             for mid in still_unresolved:
                 db.execute(
                     text("UPDATE media_files SET cover_id = :c WHERE id = :m"),
-                    {"c": lastfm_cover_id, "m": mid},
+                    {"c": outside_cover_id, "m": mid},
                 )
                 if mid == media_file_id:
-                    requested_cover = lastfm_cover_id
+                    requested_cover = outside_cover_id
         elif transient:
             # Transient Last.fm failure — leave cover_id NULL so a later
             # request retries, instead of pinning SENTINEL permanently.

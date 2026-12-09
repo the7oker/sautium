@@ -739,8 +739,11 @@ calendar month (UTC), counted by the pace itself as it lets each request
 through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
 node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
 lane's ceiling is reached. Every request names its lane (`lastfm.Lane`): a
-person looking (a page, Now Playing, the queue's next item, a cover) up to
-the whole budget; the person connecting their account counted, never
+person looking (a page, Now Playing, the queue's next item) up to the whole
+budget; a cover on view up to 100 of its own (`COVER_CEILING`), after the
+Cover Art Archive's front of the album's release group — Last.fm's album
+image is a folder cover's last resort, and a spent share leaves the
+placeholder until the 1st; the person connecting their account counted, never
 refused; the history import and the background loop up to 70 % of the month
 (`BACKGROUND_CEILING`, the month's total of every lane), the pages keeping
 the rest. The pace gives its next slot to the lowest rank waiting — a
@@ -830,7 +833,10 @@ the bio step and the similars step (`lastfm.backfill_similar`) read it.
 Neighbours and phantom stubs are never fetched ahead. The rest is asked
 when a person is shown it (`lastfm.ask_page`, `ask_shown`, `ask_genre`):
 an opened artist page asks the full set, whether or not he is in the top
-set; Now Playing and the queue's next item (`PlaybackManager._ask_shown`)
+set, as whichever of the three calls he still lacks
+(`sql_queries.ARTIST_LASTFM_LACKS`: getInfo while his bio is due,
+getTopTags where only a bio was fetched, getSimilar where none was ever
+answered), each counted — so does the top set's fill; Now Playing and the queue's next item (`PlaybackManager._ask_shown`)
 ask `getInfo` alone, of which the bio is kept (its tags and similars carry
 no weights) and an `info` row marks the full set still owed; an opened
 genre page asks its text, which nothing fetches ahead any more. The

@@ -233,7 +233,7 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
 
 
 def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
-    from lastfm import BACKGROUND, LastFmService
+    from lastfm import ARTIST_PARTS, BACKGROUND, LastFmService
     from database import get_db_context
     answers, _ = lastfm
     artist = _owned_artist(cur, "Anekka")
@@ -243,7 +243,7 @@ def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
     answers["Anekka"] = _info("Anekka", summary=LINK.format(name="Anekka"), listeners=7)
 
     with get_db_context() as db:
-        result = LastFmService(BACKGROUND).enrich_artist(db, artist, "Anekka", full=True)
+        result = LastFmService(BACKGROUND).enrich_artist(db, artist, "Anekka", ARTIST_PARTS)
 
     assert result["status"] == "success" and result["stored"]["bio"] is False
     assert _page(_bio(cur, artist)) == ("The lead singer.", "The lead singer of a band.", True, 7)

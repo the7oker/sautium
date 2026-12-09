@@ -2282,7 +2282,7 @@ CREATE TABLE IF NOT EXISTS lastfm_import (
 -- against lastfm.MONTHLY_BUDGET. The person's own listening reported to
 -- Last.fm (scrobbles, now-playing) is not counted. Node-local, never synced.
 DO $$ BEGIN
-    CREATE TYPE lastfm_lane AS ENUM ('person', 'background');
+    CREATE TYPE lastfm_lane AS ENUM ('person', 'background', 'cover');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_calls (

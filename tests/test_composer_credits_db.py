@@ -259,10 +259,11 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
     from routers import artists as artists_router
     asked = []
 
-    def info(self, name, full):
-        asked.append((name, full))
+    def info(self, name, parts):
+        asked.append((name, parts))
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
-                "tags": [{"name": "baroque", "count": 100}], "similar": [], "listeners": 1}
+                "stats": {"listeners": 1}, "lastfm_mbid": None,
+                "tags": [{"name": "baroque", "count": 100}], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
     monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
@@ -271,7 +272,7 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
     assert done.wait(30)
     # an opened page is the person's explicit interest: the full set
     # (LASTFM-LAZY-1 Q4), and it engages him in nothing
-    assert asked == [(BACH, True)]
+    assert asked == [(BACH, ("info", "tags", "similar"))]
     cur.execute("SELECT summary FROM artist_bios WHERE artist_id = %s", (bach,))
     assert cur.fetchone() is not None
     assert lastfm.ask_page(bach, BACH) is None           # once: the bio is there
@@ -977,7 +978,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     monkeypatch.setattr(lastfm, "_asked", set())
     calls = []
 
-    def broken(self, name, full):
+    def broken(self, name, parts):
         calls.append(name)
         raise RuntimeError("our own bug")
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", broken)
@@ -1011,10 +1012,10 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     monkeypatch.setattr(lastfm, "_asked", set())
     asked = []
 
-    def info(self, name, full):
+    def info(self, name, parts):
         asked.append(name)
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
-                "tags": [], "similar": [], "listeners": 9}
+                "stats": {"listeners": 9}, "lastfm_mbid": None, "tags": [], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
     monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
@@ -1037,7 +1038,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
                     "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
                     "'{\"found\": true, \"no_bio\": true}', 'success', now() - make_interval(days => %s))",
                     (bach, days))
-        assert (db_pool.db_query_one(lastfm._ARTIST_FULL_DUE, {"id": bach}) is not None) is due, days
+        assert (db_pool.db_query_one(lastfm._ARTIST_LACKS, {"id": bach}) is not None) is due, days
 
 
 def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, library, templates,

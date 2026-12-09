@@ -81,7 +81,7 @@ from sqlalchemy import text
 
 from api_cooldown import cooling_down
 from database import get_db_context
-from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, LASTFM_TOP_SET
+from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, ARTIST_LASTFM_LACKS, LASTFM_TOP_SET
 
 logger = logging.getLogger(__name__)
 
@@ -247,10 +247,11 @@ def _step_lyrics(limit: int) -> Dict[str, int]:
 
 
 def _step_missing_artists(limit: int) -> Dict[str, int]:
-    """Fetch Last.fm's full set (getInfo, getTopTags, getSimilar) for the
-    TOP SET (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1): the artists of the
-    person's own recent listening, then of the owned duration — whose bio is
-    due, or of whom a passive show fetched only the bio (the `info` row).
+    """Fetch what Last.fm's full set (getInfo, getTopTags, getSimilar) still
+    lacks (sql_queries.ARTIST_LASTFM_LACKS) for the TOP SET
+    (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1): the artists of the person's
+    own recent listening, then of the owned duration — whose bio is due, or
+    of whom a passive show fetched only the bio (the `info` row).
     Everyone else is asked when a person is shown him (lastfm.ask_page,
     ask_shown): the node's monthly budget cannot fetch every engaged artist
     ahead, and the 2026-08-28 rule that every page of the discovery graph
@@ -264,14 +265,14 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     share of the month spent, ends the batch with the row unmarked, for the
     next pass.
     """
-    from lastfm import (BACKGROUND, LastFmService, budget_left, claim, internal_failures,
-                        note_internal_failure, release)
+    from lastfm import (ARTIST_PARTS, BACKGROUND, LastFmService, budget_left, claim,
+                        internal_failures, note_internal_failure, release)
 
     stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
     lastfm = LastFmService(BACKGROUND)
 
     sql = text(f"""
-        SELECT a.id, a.name
+        SELECT a.id, a.name, {ARTIST_LASTFM_LACKS}
         FROM ({LASTFM_TOP_SET}) top
         JOIN artists a ON a.id = top.artist_id
         WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})
@@ -291,15 +292,16 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
         for row in rows:
             if _seam():
                 break
-            # An artist's full set is three requests: begun only whole
-            if budget_left(BACKGROUND) < 3:
+            parts = tuple(p for p in ARTIST_PARTS if row._mapping[p])
+            # An artist's lacking calls are begun only whole
+            if budget_left(BACKGROUND) < len(parts):
                 stats["unavailable"] = True
                 break
             entity = ("artist", str(row.id))
             if not claim(entity):
                 continue        # a page or playback is fetching him
             try:
-                result = lastfm.enrich_artist(db, row.id, row.name, full=True)
+                result = lastfm.enrich_artist(db, row.id, row.name, parts)
             except Exception as e:
                 logger.error(f"Background artist failed for {row.name}: {e}", exc_info=True)
                 db.rollback()

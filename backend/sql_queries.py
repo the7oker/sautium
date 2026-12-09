@@ -524,6 +524,25 @@ ARTIST_FULL_OWED = """EXISTS (SELECT 1 FROM external_metadata em
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'
                         AND em.fetch_status = 'error'""" + NEGATIVE_CACHE_WINDOW + ")"
 
+# Which of Last.fm's three artist calls an artist (aliased `a`) still lacks,
+# as the columns `info`, `tags`, `similar` (LASTFM-LAZY-1): getInfo while his
+# bio is due; getTopTags where a passive show fetched the bio alone (the
+# `info` row) or nothing was ever fetched; getSimilar where none was ever
+# answered (`last_similar_sync`) and Last.fm's last verdict on the name is
+# not a miss or an error within its window. An opened page and the top set's
+# fill ask exactly these, each counted.
+ARTIST_LASTFM_LACKS = f"""
+       ({ARTIST_BIO_DUE}) AS info,
+       ({ARTIST_FULL_OWED}
+        OR ({ARTIST_BIO_DUE}
+            AND NOT EXISTS (SELECT 1 FROM artist_tags at
+                             WHERE at.artist_id = a.id AND at.source = 'lastfm'))) AS tags,
+       (a.last_similar_sync IS NULL
+        AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                         WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                           AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                           AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """)) AS similar"""
+
 # An artist nothing credits — no track, no album, no credit, no album credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists
 # carries (track_credits.artist_id RESTRICTs, so one without it fails).

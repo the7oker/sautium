@@ -657,8 +657,11 @@ assistant, a person's Scan, a backup a person starts (`backup create
 --now`: the Web UI's and the launcher's button; the weekly task waits —
 since 2026-12-01, B-214 — and gives its place to a person's that comes
 while it waits: its part removed, the person's file its result, standing
-for the week — B-244), an artist page's LB request, serving peers (a
-carry push included), chat and Support, the DHT's key re-announce.
+for the week — B-244), an artist page's LB request, a shown artist's or
+genre's Last.fm request (an opened page, Now Playing, the queue's next item,
+a cover on view — since 2026-12-09, LASTFM-LAZY-1: what the person is looking
+at is the Web UI's own), serving peers (a carry push included), chat and
+Support, the DHT's key re-announce.
 
 ### A CPU node's background work runs in its share and waits through the quiet hours
 

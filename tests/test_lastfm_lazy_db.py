@@ -75,7 +75,7 @@ def cur(scratch_dsn, monkeypatch):
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE artists, tracks, albums, genres, external_metadata, lastfm_calls, "
+        c.execute("TRUNCATE artists, tracks, albums, genres, tags, external_metadata, lastfm_calls, "
                   "listening_history, mb_artist CASCADE")
         yield c
     conn.close()
@@ -198,6 +198,18 @@ def test_each_request_is_counted_in_its_lanes_row_and_refused_at_its_ceiling(cur
     assert lastfm.budget_left(small) == 0
 
 
+def test_covers_have_a_hundred_of_their_own(cur):
+    """The design session's Q8: a grid of coverless folders must not spend
+    the month's descriptions."""
+    _spend(cur, "cover", lastfm.COVER_CEILING - 1)
+    assert lastfm.budget_left(lastfm.COVER) == 1
+    lastfm._count(lastfm.COVER)
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm._count(lastfm.COVER)
+    assert lastfm.budget_left(lastfm.COVER) == 0
+    assert lastfm.budget_left(lastfm.PERSON) == lastfm.MONTHLY_BUDGET - lastfm.COVER_CEILING
+
+
 def test_the_scrobble_takes_its_slot_and_is_never_counted(cur):
     _spend(cur, "person", lastfm.MONTHLY_BUDGET)
     lastfm._PacedNetwork(lastfm.SCROBBLE, api_key="k", api_secret="s")._delay_call()
@@ -270,13 +282,15 @@ def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, s
     lastfm.ask_shown(shown, "Shown Once")
     assert woken()
     assert _info_marker(cur, shown) and _tags(cur, shown) == []
-    _spend(cur, "background", lastfm.BACKGROUND_CEILING - 4)
+    _spend(cur, "background", lastfm.BACKGROUND_CEILING - 3)
 
     out = background_enrichment._step_missing_artists(30)
 
+    # the two calls he lacks, and the share has fewer than three left for the next
     assert out == {"processed": 1, "success": 1, "not_found": 0, "errors": 0, "unavailable": True}
+    assert sorted(sent.log[1:]) == [("artist.getSimilar", "Shown Once"),
+                                    ("artist.getTopTags", "Shown Once")]
     assert _tags(cur, shown) == ["shoegaze"] and not _info_marker(cur, shown)
-    assert ("artist.getInfo", "Heard Some") not in sent.log
     assert _ledger(cur) == {"person": 1, "background": lastfm.BACKGROUND_CEILING - 1}
     assert background_enrichment._background_spent() is True
 
@@ -315,8 +329,9 @@ def test_playback_asks_the_bio_alone_and_a_page_completes_it(cur, sent, woken):
 
     assert lastfm.ask_page(artist, "On Now") == "pending"
     assert woken()
-    assert len(sent.log) == 4 and _tags(cur, artist) == ["shoegaze"]
-    assert not _info_marker(cur, artist)
+    # what he lacks, and only that: the bio is there
+    assert sorted(sent.log[1:]) == [("artist.getSimilar", "On Now"), ("artist.getTopTags", "On Now")]
+    assert _tags(cur, artist) == ["shoegaze"] and not _info_marker(cur, artist)
 
 
 def test_a_name_last_fm_does_not_know_is_not_asked_again_by_a_page(cur, sent, woken):
@@ -343,7 +358,7 @@ def test_a_spent_month_asks_nothing_and_the_page_says_next_month(cur, sent):
     assert sent.log == [] and lastfm._asked == set()
 
 
-def test_a_page_with_two_requests_left_takes_the_bio_and_the_rest_waits(cur, sent, woken):
+def test_a_page_with_two_requests_left_takes_what_fits_and_the_rest_waits(cur, sent, woken):
     artist = _stub(cur, "Almost Spent")
     sent.answers["Almost Spent"] = _info("Almost Spent")
     _spend(cur, "person", lastfm.MONTHLY_BUDGET - 2)
@@ -351,7 +366,33 @@ def test_a_page_with_two_requests_left_takes_the_bio_and_the_rest_waits(cur, sen
     assert lastfm.ask_page(artist, "Almost Spent") == "pending"
     assert woken()
 
-    assert sent.log == [("artist.getInfo", "Almost Spent")] and _info_marker(cur, artist)
+    assert sent.log == [("artist.getInfo", "Almost Spent"), ("artist.getTopTags", "Almost Spent")]
+    cur.execute("SELECT last_similar_sync FROM artists WHERE id = %s", (artist,))
+    assert cur.fetchone() == (None,)               # still lacking: the 1st's page asks it
+    lastfm._asked.clear()
+    assert lastfm.ask_page(artist, "Almost Spent") == "next_month"
+
+
+def test_a_page_asks_only_the_call_he_lacks(cur, sent, woken):
+    """The design session's word on Q4: the full set, fetched as whichever
+    calls are still missing — an artist the 2026-08-28 rule gave a bio and
+    tags but never similars gets one getSimilar."""
+    artist = _stub(cur, "Bio And Tags")
+    cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
+                "VALUES (%s, 'lastfm', 'A duo.', 'A duo from Turku.', 8)", (artist,))
+    cur.execute("INSERT INTO tags (id, name) VALUES (%s, 'dream pop') RETURNING id",
+                (str(uuid.uuid4()),))
+    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, weight, source) "
+                "VALUES (%s, %s, 100, 'lastfm')", (artist, cur.fetchone()[0]))
+
+    assert lastfm.ask_page(artist, "Bio And Tags") == "pending"
+    assert woken()
+
+    assert sent.log == [("artist.getSimilar", "Bio And Tags")] and _ledger(cur) == {"person": 1}
+    cur.execute("SELECT last_similar_sync IS NOT NULL FROM artists WHERE id = %s", (artist,))
+    assert cur.fetchone() == (True,)               # an empty answer is an answer
+    lastfm._asked.clear()
+    assert lastfm.ask_page(artist, "Bio And Tags") is None
 
 
 def test_one_fetch_of_an_artist_at_a_time_whoever_asks(cur, sent, woken):
@@ -429,6 +470,63 @@ def test_an_opened_genre_page_asks_its_text_once(cur, sent, woken):
     lastfm._asked.clear()
     assert lastfm.ask_genre(genre, "shoegaze") is None
     assert sent.log == [("tag.getInfo", "shoegaze")] and _ledger(cur) == {"person": 1}
+
+
+@pytest.fixture
+def coverless(cur, monkeypatch):
+    """An owned folder no file of which carries art, its album bound to a
+    release group; every outside image asked (url), the Cover Art
+    Archive's `caa_has` art or not, Last.fm's asks by lane."""
+    import covers
+    folder = SimpleNamespace(urls=[], lanes=[], caa_has=False)
+    artist = _artist(cur, "Coverless", owned_secs=300)
+    rg = str(uuid.uuid4())
+    cur.execute("UPDATE albums SET musicbrainz_id = %s", (rg,))
+    cur.execute("SELECT id FROM media_files")
+    folder.media_file = cur.fetchone()[0]
+    monkeypatch.setattr(covers, "resolve_cover_for_media_file", lambda db, mid: None)
+
+    def ingest(db, url, source_path=""):
+        folder.urls.append(url)
+        return uuid.uuid4() if folder.caa_has or "coverartarchive" not in url else None
+    monkeypatch.setattr(covers, "ingest_cover_from_url", ingest)
+
+    def album_cover(self, artist_name, album):
+        folder.lanes.append(self.network.lane)
+        return "https://lastfm.example/cover.jpg"
+    monkeypatch.setattr(lastfm.LastFmService, "get_album_cover_url", album_cover)
+    folder.rg, folder.artist = rg, artist
+    return folder
+
+
+def _resolve(folder):
+    import covers
+    from database import get_db_context
+    with get_db_context() as db:
+        cover = covers.resolve_cover_for_folder(db, folder.media_file)
+        db.commit()
+    return cover
+
+
+def test_a_folder_cover_comes_from_the_cover_art_archive_before_last_fm(cur, coverless):
+    coverless.caa_has = True
+    assert _resolve(coverless) is not None
+    assert coverless.urls == [f"https://coverartarchive.org/release-group/{coverless.rg}/front-500"]
+    assert coverless.lanes == []
+
+
+def test_last_fm_is_the_folder_covers_last_resort_in_its_own_lane(cur, coverless):
+    assert _resolve(coverless) is not None
+    assert coverless.urls[-1] == "https://lastfm.example/cover.jpg"
+    assert coverless.lanes == [lastfm.COVER]
+
+
+def test_a_spent_cover_share_leaves_the_placeholder_for_the_1st(cur, coverless):
+    _spend(cur, "cover", lastfm.COVER_CEILING)
+    assert _resolve(coverless) is None
+    assert coverless.lanes == []
+    cur.execute("SELECT cover_id FROM media_files")
+    assert cur.fetchone() == (None,)               # unpinned: asked again next month
 
 
 def test_playback_asks_for_the_playing_and_the_next_tracks_once_a_pair(monkeypatch):
