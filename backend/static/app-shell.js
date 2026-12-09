@@ -11004,6 +11004,15 @@
     source: 'HQPlayer\'s mode follows the source here ([source]): measure PCM or SDM with a button above.',
   };
 
+  // What a run plays (hqp_benchmark.sources), and how a 48 kHz track's
+  // filters are judged from it (hqp_load.TWINS, the same multiple); and that
+  // a run stopped is not lost — the next skips every point asked before
+  // (hqp_load.covered)
+  const HQP_BENCH_TWINS = 'Each filter is measured from a 44.1 kHz test signal (in PCM, a 96 kHz one too), '
+    + 'and your own setting from 48 kHz. For a track at 48 kHz, Compare by ear starts from the 44.1 kHz '
+    + 'results at the same multiple (768 kHz from 705.6 kHz) and measures each filter before it plays it.';
+  const HQP_BENCH_RESUME = 'You can cancel a run at any time: the next run goes on from where it stopped.';
+
   // The HQPlayer screen's line on a build: one HQPlayer is silent in holds
   // its controls; an Embedded box's answering build is only said.
   function hqpBuildNote(b) {
@@ -11091,6 +11100,7 @@
         ${host}
         ${chips.trim() ? `<div class="hqp-fav-strip">${chips}</div>` : ''}
         <p class="hqp-row-hint is-left" data-hqp-bench-hint>${hint}</p>
+        <p class="hqp-row-hint is-left">${HQP_BENCH_TWINS}${job.running || est ? ` ${HQP_BENCH_RESUME}` : ''}</p>
         ${noticeState('benchmark-marks')}
       </section></section>`;
   }

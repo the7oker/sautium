@@ -430,3 +430,39 @@ def test_one_watch_event_paints_both_holders_each_only_where_it_changed():
     assert out["loads"] == 0                                                 # it ran throughout
     assert out["stopped"] == {"link": [2, True, True], "settings": [3, False, False]}
     assert out["stoppedLoads"] == 1                                          # it stopped: the screen reads again
+
+
+BENCH_DRIVER = r"""
+'use strict';
+const window = {};
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const fmtAbout = s => `about ${Math.round(s / 60)} min`;
+const hqpBenchProgress = () => '', hqpLeftLine = () => '', noticeState = () => '';
+const HQP_CUDA = {}, HQP_BENCH_OUTCOME = {};
+%(block)s
+const text = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const at = (b) => text(hqpBenchmarkBlock({ connected: true, benchmark: b }));
+process.stdout.write(JSON.stringify({
+  ready: at({ job: {}, last_run: null, estimate: { points: 40, seconds: 600, mode: 'PCM' } }),
+  running: at({ job: { running: true }, last_run: null, estimate: null }),
+  none: at({ job: {}, last_run: null, estimate: null, no_estimate: 'state' }),
+}));
+"""
+
+
+def test_the_benchmark_block_says_how_a_48k_track_is_judged_and_that_a_run_resumes():
+    """AB-4 item 6 (the owner, 2026-12-09: "extend the benchmark if it is the
+    problem; it may be stopped and resumed"; the design session: the grid
+    stands): the block says what a run plays, that a 48 kHz track is judged
+    from the 44.1 kHz results at the same multiple, and — where a run can
+    start or runs — that a cancelled run is not lost."""
+    start = SOURCE.index("\n  const HQP_BENCH_NO_ESTIMATE = ") + 1
+    end = SOURCE.index("\n  }\n", SOURCE.index("\n  function hqpBenchmarkBlock(", start)) + len("\n  }")
+    out = _run(BENCH_DRIVER % {"block": SOURCE[start:end]})
+    twins = ("Each filter is measured from a 44.1 kHz test signal (in PCM, a 96 kHz one too), and your own "
+             "setting from 48 kHz. For a track at 48 kHz, Compare by ear starts from the 44.1 kHz results at "
+             "the same multiple (768 kHz from 705.6 kHz) and measures each filter before it plays it.")
+    resume = "You can cancel a run at any time: the next run goes on from where it stopped."
+    assert twins in out["ready"] and resume in out["ready"]
+    assert twins in out["running"] and resume in out["running"]
+    assert twins in out["none"] and resume not in out["none"]
