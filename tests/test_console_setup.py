@@ -27,6 +27,10 @@ runs none.
   install whose line mounts at the root itself is named and offered the move.
 - remove: the data only after the nickname; run twice, the second finds
   nothing left.
+- What the master's stops taught (B-298): a Pi 5's PCIe link at Gen 3 in
+  config.txt and a journal journald keeps in memory, read from fixture
+  files by the rules the firmware and journald read theirs by; the steps'
+  lines run on those files.
 """
 
 import importlib.util
@@ -54,6 +58,15 @@ def _load():
 
 setup = _load()
 automount_stale = setup.automount_stale       # the function itself, where a fixture replaces it
+pcie_gen3, journal_in_memory = setup.pcie_gen3, setup.journal_in_memory      # the same
+
+
+@pytest.fixture(autouse=True)
+def boot_and_journal_unread(monkeypatch):
+    """The machine running the tests keeps its own config.txt and journald
+    files out of every test but those that hand theirs (B-298)."""
+    monkeypatch.setattr(setup, "pcie_gen3", lambda: None)
+    monkeypatch.setattr(setup, "journal_in_memory", lambda: None)
 
 
 @pytest.fixture
@@ -224,6 +237,211 @@ def test_a_swap_file_on_the_card_is_said_with_its_root_step(tmp_path, monkeypatc
     assert "sudo" not in capsys.readouterr().out
     setup.swap_lines([{"path": "/dev/sda2", "kind": "partition", "medium": "usb_stick"}], step=False)
     assert "is a partition on a USB stick (/dev/sda2)" in capsys.readouterr().out
+
+
+# -- what the master's stops taught (B-298) -------------------------------------------
+
+PI5 = "Raspberry Pi 5 Model B Rev 1.0\x00"
+# Raspberry Pi OS's own config.txt on a Pi 5, as its image ships it (Bookworm and Trixie), shortened
+CONFIG_TXT = """# For more options and information see
+# http://rptl.io/configtxt
+#dtparam=i2c_arm=on
+dtparam=audio=on
+camera_auto_detect=1
+auto_initramfs=1
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+arm_64bit=1
+arm_boost=1
+
+[cm4]
+otg_mode=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[all]
+"""
+
+
+def test_a_pi5_whose_pcie_runs_at_gen3_is_told_the_line_that_takes_it_back(tmp_path, capsys):
+    """B-298: raspi-config's PCIe Speed, and many guides, put
+    dtparam=pciex1_gen=3 in config.txt; Raspberry Pi does not certify the
+    Pi 5 for it. Read as the firmware reads the file: the last value that
+    applies to this board."""
+    model, config = tmp_path / "model", tmp_path / "config.txt"
+    model.write_text(PI5)
+
+    def gen3(text, board=PI5):
+        config.write_text(text)
+        model.write_text(board)
+        return pcie_gen3(str(config), str(model))
+    assert gen3(CONFIG_TXT) is None                                       # the default: Gen 2
+    assert gen3(CONFIG_TXT + "dtparam=pciex1_gen=3\n") == str(config)     # raspi-config's line, under [all]
+    assert gen3("dtparam=audio=on,pciex1_gen=3\n") == str(config)         # one of a line's parameters
+    assert gen3("#dtparam=pciex1_gen=3\n") is None
+    assert gen3("dtparam=pciex1_gen=3\ndtparam=pciex1_gen=2\n") is None   # the last one counts
+    assert gen3("dtparam=pciex1_gen=2\n[pi5]\ndtparam=pciex1_gen=3\n") == str(config)
+    assert gen3("[pi4]\ndtparam=pciex1_gen=3\n[all]\n") is None          # another board's
+    assert gen3("[none]\ndtparam=pciex1_gen=3\n") is None
+    assert gen3("[pi4]\n[HDMI:0]\ndtparam=pciex1_gen=3\n") is None        # a filter not of boards leaves it so
+    assert gen3("[HDMI:0]\ndtparam=pciex1_gen=3\n") == str(config)        # ... and may apply
+    (tmp_path / "extra.txt").write_text("dtparam=pciex1_gen=3\n")
+    assert gen3("include extra.txt\n") == str(tmp_path / "extra.txt")
+    assert gen3("include config.txt\n") is None                            # an include of itself ends
+    assert gen3("dtparam=pciex1_gen=3\n", board="Raspberry Pi 4 Model B Rev 1.5\x00") is None
+    assert gen3("dtparam=pciex1_gen=3\n", board="Raspberry Pi Compute Module 5 Rev 1.0\x00") == str(config)
+    assert pcie_gen3(str(tmp_path / "none.txt"), str(model)) is None
+    assert pcie_gen3(str(config), str(tmp_path / "no-model")) is None       # no Pi at all
+
+    # The step, its lines pasted as printed (sudo aside) on the file itself, and its undo
+    assert gen3(CONFIG_TXT + "dtparam=audio=on,pciex1_gen=3\n") == str(config)
+    setup.pcie_block(str(config))
+    said = capsys.readouterr().out
+    assert said.startswith("\n── PCIe at its default speed (recommended) ──")
+    assert (f"{config} runs this Pi's PCIe link — its connection to an NVMe drive — at Gen 3\n"
+            "(dtparam=pciex1_gen=3). Raspberry Pi does not certify the Pi 5 for Gen 3, and says such a link\n"
+            "might be unstable. pciex1_gen=2 in its place takes it back to the default, Gen 2.\n"
+            "It acts from the machine's next start.\n") in said
+    step, undo = [line[4:] for line in said.splitlines() if line.startswith("    ")]
+    assert step == f"sudo sed -i 's/pciex1_gen=3\\b/pciex1_gen=2/g' {config}"
+    subprocess.run(["sh", "-c", step.removeprefix("sudo ")], check=True)
+    assert config.read_text().endswith("[all]\ndtparam=audio=on,pciex1_gen=2\n")
+    assert pcie_gen3(str(config), str(model)) is None
+    subprocess.run(["sh", "-c", undo.removeprefix("sudo ")], check=True)
+    assert pcie_gen3(str(config), str(model)) == str(config)
+    # status: the sentence, with the line, and no step
+    assert setup.pcie_line(str(config)) == (
+        f"PCIe: Gen 3, set in {config} (dtparam=pciex1_gen=3). Raspberry Pi does not certify the Pi 5 for "
+        "Gen 3, and says such a link might be unstable; pciex1_gen=2 in its place takes it back to the default, "
+        "Gen 2, from the machine's next start. ./sautium setup shows the command.")
+
+
+VOLATILE = "/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf"
+
+
+@pytest.fixture
+def journald(tmp_path):
+    """Raspberry Pi OS Trixie's journald files: the main file all comments,
+    and the vendor's drop-in that keeps the journal in memory."""
+    root = tmp_path / "system"
+    (root / "etc" / "systemd").mkdir(parents=True)
+    (root / "etc" / "systemd" / "journald.conf").write_text("[Journal]\n#Storage=auto\n#Compress=yes\n")
+    vendor = root / VOLATILE.lstrip("/")
+    vendor.parent.mkdir(parents=True)
+    vendor.write_text("[Journal]\nStorage=volatile\n")
+    return root
+
+
+def test_a_journal_kept_in_memory_is_read_as_journald_reads_its_files(journald):
+    """B-298: on Trixie the vendor's drop-in keeps the journal in memory
+    whatever /var/log/journal is (the master's mkdir kept nothing) — the
+    effective Storage is the test, read by journald.conf(5)'s rules."""
+    root = str(journald)
+    memory = {"said": f"Storage=volatile in {VOLATILE}", "step": True}
+    assert journal_in_memory(root) == memory
+    (journald / "var" / "log" / "journal").mkdir(parents=True)
+    assert journal_in_memory(root) == memory                         # the folder is not the test
+    etc = journald / "etc" / "systemd" / "journald.conf.d"
+    etc.mkdir()
+    # /etc's file of the same name, linked to /dev/null, masks the vendor's: auto, and the folder is there
+    (etc / "40-rpi-volatile-storage.conf").symlink_to("/dev/null")
+    assert journal_in_memory(root) is None
+    (journald / "var" / "log" / "journal").rmdir()
+    assert journal_in_memory(root) == {"said": "no folder /var/log/journal", "step": True}
+    (etc / "40-rpi-volatile-storage.conf").unlink()
+    # The drop-in the step writes: later by name than the vendor's, so it decides
+    (etc / "50-persistent.conf").write_text("[Journal]\nStorage=persistent\n")
+    assert journal_in_memory(root) is None
+    # ... unless a drop-in named after it says otherwise: then it is said, and no step offered
+    late = journald / "run" / "systemd" / "journald.conf.d" / "60-mine.conf"
+    late.parent.mkdir(parents=True)
+    late.write_text("# mine\n[Journal]\nStorage = volatile\n")
+    assert journal_in_memory(root) == {"said": "Storage=volatile in /run/systemd/journald.conf.d/60-mine.conf",
+                                       "step": False}
+    late.write_text("[Journal]\nStorage=none\n")
+    assert journal_in_memory(root) is None                           # kept nowhere: someone's choice
+    late.write_text("[Upload]\nStorage=volatile\n[Journal]\nStorage=Volatile\n")
+    assert journal_in_memory(root) is None                           # another section; a value journald refuses
+    (etc / "50-persistent.conf").write_text("[Journal]\nSystemMaxUse=200M\n")
+    assert journal_in_memory(root) == {"said": f"Storage=volatile in {VOLATILE}", "step": False}  # never written over
+    (etc / "50-persistent.conf").unlink()
+    late.unlink()
+    late.mkdir()                                                     # a file that cannot be read: nothing known
+    assert journal_in_memory(root) is None
+
+
+def test_the_journal_step_is_offered_on_a_disk_and_its_lines_keep_it_there(journald, capsys):
+    root = str(journald)
+    found = journal_in_memory(root)
+    # On a card or a stick memory is the system's own choice, to spare it; on a disk not known, no claim
+    for medium in ("sd_card", "usb_stick", "unknown"):
+        assert setup.journal_lines(found, medium, step=True) is False
+        setup.journal_lines(found, medium, step=False)
+    assert capsys.readouterr().out == ""
+    assert setup.journal_lines(found, "nvme", step=True) is True
+    said = capsys.readouterr().out
+    assert said.startswith("\n── The system's journal on disk (recommended) ──")
+    assert (f"This system keeps its journal — the system's log — in memory only (Storage=volatile in {VOLATILE}),\n"
+            "so a sudden stop takes the log of its last minutes with it. On an NVMe SSD, keep it on disk.\n") in said
+    pasted = [line[4:] for line in said.splitlines() if line.startswith("    ")]
+    assert pasted == [
+        "F=/etc/systemd/journald.conf.d/50-persistent.conf", "sudo mkdir -p /etc/systemd/journald.conf.d",
+        "printf '[Journal]\\nStorage=persistent\\n' | sudo tee \"$F\"", "sudo systemctl restart systemd-journald",
+        "sudo journalctl --flush",
+        "sudo rm -f /etc/systemd/journald.conf.d/50-persistent.conf", "sudo systemctl restart systemd-journald"]
+    assert max(len(line) for line in pasted) <= 76                   # never wrapped on its way to a terminal
+    # what the paste writes, where it writes it, keeps the journal on disk
+    written = subprocess.run(["sh", "-c", pasted[2].split(" | ")[0]], capture_output=True, text=True).stdout
+    assert written == "[Journal]\nStorage=persistent\n"
+    dropin = journald / setup.JOURNAL_DROPIN.lstrip("/")
+    dropin.parent.mkdir(parents=True)
+    dropin.write_text(written)
+    assert journal_in_memory(root) is None
+    dropin.unlink()
+    # status: the fact, and where the step is
+    setup.journal_lines(found, "usb_disk", step=False)
+    assert capsys.readouterr().out == (
+        f"Journal: kept in memory only (Storage=volatile in {VOLATILE}): a sudden stop takes the log of its last "
+        "minutes with it. On a USB disk, keep it on disk: ./sautium setup shows the step.\n")
+    # where the step would not decide it, the setup says so and prints none
+    assert setup.journal_lines({**found, "step": False}, "ssd", step=True) is False
+    said = capsys.readouterr().out
+    assert "sudo" not in said and said.endswith(
+        "keep it on disk: the setup's step, /etc/systemd/journald.conf.d/50-persistent.conf, would not decide it "
+        "here — that file is there already, or a drop-in named after it names a Storage.\n")
+
+
+def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journald, tmp_path, monkeypatch, capsys):
+    """Among the root steps, waited for and checked as the others are."""
+    model, config = tmp_path / "model", tmp_path / "config.txt"
+    model.write_text(PI5)
+    config.write_text(CONFIG_TXT + "dtparam=pciex1_gen=3\n")
+    monkeypatch.setattr(setup, "pcie_gen3", lambda: pcie_gen3(str(config), str(model)))
+    monkeypatch.setattr(setup, "journal_in_memory", lambda: journal_in_memory(str(journald)))
+    monkeypatch.setattr(setup, "journal_disk", lambda: "nvme")
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
+    monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
+    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    said = capsys.readouterr().out
+    assert "── PCIe at its default speed (recommended)" in said and "── The system's journal on disk" in said
+    assert said.endswith("PCIe: not changed — Gen 3.\nJournal: not set — kept in memory only.\n")
+
+    def paste(*_):
+        """The person pastes both blocks in the other terminal (as root, here on the test's own tree)."""
+        subprocess.run(["sed", "-i", "s/pciex1_gen=3\\b/pciex1_gen=2/g", str(config)], check=True)
+        dropin = journald / setup.JOURNAL_DROPIN.lstrip("/")
+        dropin.parent.mkdir(parents=True)
+        dropin.write_text("[Journal]\nStorage=persistent\n")
+        return ""
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", paste)
+    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    assert capsys.readouterr().out.endswith("PCIe: Gen 2 from the machine's next start.\nJournal: kept on disk.\n")
+    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    assert capsys.readouterr().out == ""                               # nothing left to offer
 
 
 def test_postgres_is_sized_for_the_board():

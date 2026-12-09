@@ -307,7 +307,15 @@ no roots: its files keep their paths. A disk plugged in later is seen by a
 setup never runs `sudo`: it prints root steps (lingering; the automount,
 not beside a desktop that mounts disks itself; the `/etc/fstab` line for a
 `--music` folder on a removable disk such a desktop — or a person by hand —
-mounts).
+mounts). Since 2026-12-09 (SETUP-WORDS-1, B-298) `setup` and `status` also
+say a Pi 5 whose `config.txt` runs its PCIe link at Gen 3
+(`dtparam=pciex1_gen=3`, the last value that applies to the board; the step
+puts `pciex1_gen=2` in its place), and a journal journald keeps in memory
+(its effective `Storage=`, read by journald.conf(5)'s rules — on Raspberry
+Pi OS Trixie the vendor's `40-rpi-volatile-storage.conf`, whatever
+`/var/log/journal` is) on a disk known to be no card or stick: the step is
+the drop-in `/etc/systemd/journald.conf.d/50-persistent.conf`, offered only
+where it would decide and is not there yet.
 `SAUTIUM_BIRTH_PRESET`
 (`nano`) is read once per database (`db_migrate`, `birth_preset_v1`).
 Since 2026-11-22 (PI-NODE-2C): a root's bind makes its own folder
