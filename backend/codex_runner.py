@@ -133,8 +133,8 @@ INSTRUCTIONS_FILE = "instructions.md"
 # (B-94), so nothing in it may run in a later release (on by default from 0.149
 # to 0.173; `--disable hooks` taken by each, measured). One more is off for
 # time, not noise: mcp_connection_sharing (on by default since 0.173) first
-# offers each stdio server MCP's 2026-07-28 `server/discover`, which ours (the
-# mcp SDK 1.x) refuse before an `initialize`, and then ends the server through
+# offers each stdio server MCP's 2026-07-28 `server/discover`, a request ours
+# (the mcp SDK 1.x) do not know, then `initialize`, and ends the server through
 # a grace that the unreaped server always outlasts: every turn's end came 2 s
 # after its answer (measured, 0.02 s with it off). Sharing is for 2026-07-28
 # servers alone. Names come from `codex features list`; an
@@ -515,10 +515,10 @@ def call_codex_stream(
     A thread the CLI does not hold — its folder is the node's own since
     B-94, so a chat begun on the host's ~/.codex names a thread that is not
     there, or the folder was cleared — fails the resume before anything is
-    said (measured on 0.149 and on 0.166, the pinned one: "no rollout found for
-    thread id …"): the turn
-    goes on as a new thread, whose id the chat then keeps. The model starts
-    without that thread's context; the chat's own history is untouched."""
+    said (measured on 0.149 and on 0.166: "no rollout found for thread id
+    …"): the turn goes on as a new thread, whose id the chat then keeps.
+    The model starts without that thread's context; the chat's own history
+    is untouched."""
     with library_turn():
         said = False
         for event in _codex_stream(message, thread_id, resume, model):

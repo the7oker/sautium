@@ -43,11 +43,12 @@ def _log_methods(path: str) -> None:
     os.close(read_end)
 
     def relay():
-        with open(path, "a", encoding="utf-8") as log, os.fdopen(write_end, "wb", buffering=0) as server_in:
+        with open(path, "a", encoding="utf-8") as log, os.fdopen(write_end, "wb") as server_in:
             for line in iter(cli.readline, b""):
                 log.write(json.loads(line).get("method", "") + "\n")
                 log.flush()
                 server_in.write(line)
+                server_in.flush()
 
     threading.Thread(target=relay, daemon=True).start()
 
