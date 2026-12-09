@@ -227,6 +227,23 @@ def audio_batch_budget_seconds(reserve_gb: float = 0.0) -> int:
     return int(minutes * 60)
 
 
+# On a CPU the chunked text passes (bios, genre texts, lyrics) take this many
+# rows a batch — their chunks still encoded in forwards of up to the batch
+# size —, so their seam (a hold for the music or the quiet hours, a give-way,
+# a Stop) comes after a minute or two, where a batch of 16 ran 5-15 min at a
+# Pi's 20-30 s a bio (B-295). Unmeasured as a batch: sized from that time a
+# bio (B-291), since no per-row time of the text passes is kept (analysis_pace
+# paces the audio passes alone). The track metadata pass, a short text a row,
+# keeps its batch: 16 of them run well inside that time
+CPU_TEXT_ROWS = 4
+
+
+def text_batch_rows(device: str, batch_size: int) -> int:
+    """The rows a chunked text pass's batch takes on `device`, its chunks
+    encoded in forwards of up to `batch_size`."""
+    return min(batch_size, CPU_TEXT_ROWS) if device == "cpu" else batch_size
+
+
 # ── One heavy pass at a time ────────────────────────────────────────────────
 # The analysis run, the background text half and a stream's analysis each size
 # their work as if the accelerator were theirs alone — the audio budget above is
@@ -426,6 +443,12 @@ def heavy_pass_wanted() -> bool:
     yields to the others stops at its next batch."""
     with _lane.cv:
         return bool(_lane.queue) or _lane.closed
+
+
+def heavy_passes_closed() -> bool:
+    """The node stops (close_heavy_passes): no heavy pass goes on."""
+    with _lane.cv:
+        return _lane.closed
 
 
 def call_when_idle(fn: Callable[[], None]) -> None:

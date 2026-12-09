@@ -1489,6 +1489,169 @@ def swap_lines(found: List[dict], step: bool) -> None:
                 f"{printable(back['path'])}{size} on {machine_tier.MEDIA[back['medium']]}{written}.")
 
 
+# What the master's stops taught (B-297, B-298): a Pi 5's PCIe link at Gen 3,
+# and a journal kept in memory, which a sudden stop takes with it
+BOOT_CONFIG = "/boot/firmware/config.txt"
+CONFIG_MAX = 64 * 1024
+PI5_FAMILY = re.compile(r"Raspberry Pi (5|500|Compute Module 5)\b")
+# config.txt's filters that name the Pi 5's boards, each by the model it names ([pi5] the three); a line
+# under another board's filter applies to no Pi 5
+PI5_FILTERS = {"pi5": PI5_FAMILY, "pi500": re.compile(r"Raspberry Pi 500\b"),
+               "cm5": re.compile(r"Raspberry Pi Compute Module 5\b")}
+OTHER_BOARDS = {"pi0", "pi0w", "pi02", "pi1", "pi2", "pi3", "pi3+", "pi4", "pi400", "cm0", "cm1", "cm3", "cm3+",
+                "cm4", "cm4s", "none"}
+JOURNALD_DIRS = ("/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd")
+JOURNAL_DROPIN = "/etc/systemd/journald.conf.d/50-persistent.conf"
+JOURNAL_STORAGE = ("volatile", "persistent", "auto", "none")
+
+
+def read_text(path: str) -> Optional[str]:
+    """A configuration file's text, a link followed (one to /dev/null reads
+    empty, as a mask does); None where it cannot be read, or is larger than
+    any such file."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(CONFIG_MAX + 1)
+    except OSError:
+        return None
+    return None if len(data) > CONFIG_MAX else data.decode("utf-8", "replace")
+
+
+def pcie_gen3(config: str = BOOT_CONFIG, model: str = str(agent.BOARD_MODEL)) -> Optional[str]:
+    """The file that runs a Pi 5's PCIe link at Gen 3: `pciex1_gen=3` the
+    last value of that dtparam that applies to this board, config.txt read
+    as the firmware reads it — after [all] a line applies, after [none] or
+    another board's filter it does not, [tryboot] only on a trial boot (not
+    this one), a filter this read cannot test (a display, a GPIO) leaves it
+    as it was; `include` reads its file in place. None on another board, or
+    where the link runs at its default."""
+    board_model = read_line(model)
+    if not PI5_FAMILY.match(board_model):
+        return None
+    found: List[Tuple[str, str]] = []
+    board = boot = True
+
+    def read(path: str, depth: int) -> None:
+        nonlocal board, boot
+        for line in (read_text(path) or "").splitlines():
+            line = line.strip()
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip().lower()
+                if section == "all":
+                    board = boot = True
+                elif section in PI5_FILTERS:
+                    board = bool(PI5_FILTERS[section].match(board_model))
+                elif section in OTHER_BOARDS:
+                    board = False
+                elif section == "tryboot":
+                    boot = False
+            elif not (board and boot) or line.startswith("#"):
+                continue
+            elif line.startswith("include ") and depth < 4:
+                read(os.path.join(os.path.dirname(path), line.split(None, 1)[1]), depth + 1)
+            elif line.startswith("dtparam="):
+                for param in line[len("dtparam="):].split(","):
+                    key, _, value = param.partition("=")
+                    if key.strip() == "pciex1_gen":
+                        found.append((value.strip(), path))
+    read(config, 0)
+    return found[-1][1] if found and found[-1][0] == "3" else None
+
+
+def pcie_block(path: str) -> None:
+    block("PCIe at its default speed (recommended)",
+          f"{printable(path)} runs this Pi's PCIe link — its connection to an NVMe drive — at Gen 3\n"
+          "(dtparam=pciex1_gen=3). Raspberry Pi does not certify the Pi 5 for Gen 3, and says such a link\n"
+          "might be unstable. pciex1_gen=2 in its place takes it back to the default, Gen 2.\n"
+          "It acts from the machine's next start.",
+          [f"sudo sed -i 's/pciex1_gen=3\\b/pciex1_gen=2/g' {shlex.quote(path)}"],
+          [f"sudo sed -i 's/pciex1_gen=2\\b/pciex1_gen=3/g' {shlex.quote(path)}"])
+
+
+def pcie_line(path: str) -> str:
+    return (f"PCIe: Gen 3, set in {printable(path)} (dtparam=pciex1_gen=3). Raspberry Pi does not certify the "
+            "Pi 5 for Gen 3, and says such a link might be unstable; pciex1_gen=2 in its place takes it back to "
+            "the default, Gen 2, from the machine's next start. ./sautium setup shows the command.")
+
+
+def journal_in_memory(root: str = "/") -> Optional[dict]:
+    """Where journald keeps the journal in memory alone — its effective
+    Storage= volatile, or auto with no /var/log/journal folder — read as
+    journald.conf(5) says: the main file, the first found of JOURNALD_DIRS'
+    journald.conf, then the drop-ins journald.conf.d/*.conf of all of them
+    in the order of their names, a name in an earlier directory hiding the
+    same name in a later one (/etc's linked to /dev/null masks the
+    vendor's); [Journal]'s lines, a value journald knows, the last standing.
+    {"said": what decides it, "step": whether JOURNAL_DROPIN would keep it
+    on disk — no such file yet, and no drop-in named after it names a
+    Storage (every drop-in overrides the main file)}.
+    None where it is kept on disk, kept nowhere (Storage=none, someone's
+    choice), or a file cannot be read. `root`: the tree read (a test's)."""
+    def under(path: str) -> str:
+        return os.path.join(root, path.lstrip("/"))
+    mains = [under(d + "/journald.conf") for d in JOURNALD_DIRS if os.path.lexists(under(d + "/journald.conf"))]
+    dropins: Dict[str, str] = {}
+    for d in JOURNALD_DIRS:
+        for path in sorted(Path(under(d)).glob("journald.conf.d/*.conf")):
+            dropins.setdefault(path.name, str(path))
+    storage, decided, naming = "auto", None, []
+    for path in mains[:1] + [dropins[name] for name in sorted(dropins)]:
+        dropin = path not in mains
+        text = read_text(path)
+        if text is None:
+            return None
+        section = None
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[Journal]" and not line.startswith(("#", ";")) and "=" in line:
+                key, value = (part.strip() for part in line.split("=", 1))
+                if key == "Storage" and value in JOURNAL_STORAGE:
+                    storage, decided = value, path
+                    if dropin:
+                        naming.append(os.path.basename(path))
+    if storage == "volatile":
+        said = f"Storage=volatile in /{os.path.relpath(decided, root)}"
+    elif storage == "auto" and not os.path.isdir(under("/var/log/journal")):
+        said = "no folder /var/log/journal"
+    else:
+        return None
+    later = [name for name in naming if name > os.path.basename(JOURNAL_DROPIN)]
+    return {"said": said, "step": not later and not os.path.lexists(under(JOURNAL_DROPIN))}
+
+
+def journal_disk() -> str:
+    """The medium the journal would be kept on: the disk /var/log lies on."""
+    lsblk = out(run(["lsblk", "-J", "-o", "NAME,RM,TRAN,ROTA"]))
+    return machine_tier.storage_medium(device_chain(mount_of("/var/log").get("source", ""), lsblk))
+
+
+def journal_lines(found: dict, medium: str, step: bool) -> bool:
+    """What is said of a journal kept in memory, where the disk is known to
+    be no memory card or stick (on one, memory is the system's own choice,
+    to spare it): where `step` and the drop-in would keep it on disk, the
+    root step; else the fact. Whether the step was shown."""
+    if medium in machine_tier.CARD_MEDIA or medium == "unknown":
+        return False
+    if step and found["step"]:
+        block("The system's journal on disk (recommended)",
+              f"This system keeps its journal — the system's log — in memory only ({printable(found['said'])}),\n"
+              "so a sudden stop takes the log of its last minutes with it. On "
+              f"{machine_tier.MEDIA[medium]}, keep it on disk.",
+              [f"F={JOURNAL_DROPIN}", f"sudo mkdir -p {os.path.dirname(JOURNAL_DROPIN)}",
+               "printf '[Journal]\\nStorage=persistent\\n' | sudo tee \"$F\"",
+               "sudo systemctl restart systemd-journald", "sudo journalctl --flush"],
+              [f"sudo rm -f {JOURNAL_DROPIN}", "sudo systemctl restart systemd-journald"])
+        return True
+    say(f"Journal: kept in memory only ({printable(found['said'])}): a sudden stop takes the log of its last "
+        f"minutes with it. On {machine_tier.MEDIA[medium]}, keep it on disk: "
+        + ("./sautium setup shows the step." if found["step"] else
+           f"the setup's step, {JOURNAL_DROPIN}, would not decide it here — that file is there already, or a "
+           "drop-in named after it names a Storage."))
+    return False
+
+
 def last_screen(m: dict, preset: Optional[str]) -> None:
     addresses = own_addresses()
     address = addresses[0] if addresses else "127.0.0.1"
@@ -2167,6 +2330,13 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         if not disk["desktop"]:
             follows(disk["real"], disk)
         shown.append("music disk")
+    gen3 = pcie_gen3()
+    if gen3:
+        pcie_block(gen3)
+        shown.append("pcie")
+    journal = journal_in_memory()
+    if journal and journal_lines(journal, journal_disk(), step=True):
+        shown.append("journal")
     if not shown:
         return
     if not args.yes and sys.stdin.isatty():
@@ -2187,6 +2357,11 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     if "ntfs-3g" in shown:
         say("Windows-formatted disks: " + ("ntfs-3g is installed." if ntfs_3g() else
                                            "not set — this system's own NTFS driver opens what it can."))
+    if "pcie" in shown:
+        say("PCIe: " + ("Gen 2 from the machine's next start." if pcie_gen3() is None else
+                        "not changed — Gen 3."))
+    if "journal" in shown:
+        say("Journal: " + ("kept on disk." if journal_in_memory() is None else "not set — kept in memory only."))
 
 
 def automount_renewed(state: dict) -> bool:
@@ -2474,6 +2649,12 @@ def cmd_status(args) -> int:
         say("HQPlayer: installed; ./sautium hqplayer lets the Web UI start and stop it")
     say_roots()
     swap_lines(swaps(read_line("/proc/swaps"), out(run(["lsblk", "-J", "-o", "NAME,RM,TRAN,ROTA"]))), step=False)
+    gen3 = pcie_gen3()
+    if gen3:
+        say(pcie_line(gen3))
+    journal = journal_in_memory()
+    if journal:
+        journal_lines(journal, journal_disk(), step=False)
     tailnet = tailnet_address()
     if tailnet:
         say(f"Tailscale: this machine is {tailnet} on a tailnet; Sautium answers there too.")

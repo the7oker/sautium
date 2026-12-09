@@ -97,7 +97,9 @@ def _load_gear_rows() -> List[Dict[str, Any]]:
     Spec rows are merged into a `specs` dict on each gear item so the
     UI doesn't have to handle a flat (key, label, value) array. The
     detail sheet hits gear_specs directly via /api/gear-models/:id for
-    the full attribute metadata (units, descriptions)."""
+    the full attribute metadata (units, descriptions). A model still queued
+    carries why the research drain waits, while it does (`research_waits`)."""
+    from gear_research_worker import held
     rows = db_query("""
         SELECT ug.id::text                AS id,
                ug.gear_model_id::text     AS gear_model_id,
@@ -121,6 +123,9 @@ def _load_gear_rows() -> List[Dict[str, Any]]:
     """)
     if not rows:
         return []
+    waits = held()
+    for r in rows:
+        r["research_waits"] = waits if r["research_state"] == "queued" else None
 
     model_ids = [r["gear_model_id"] for r in rows]
     spec_rows = db_query("""

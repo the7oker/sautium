@@ -16,7 +16,6 @@ Last.fm is a fake at pylast's one door to the network
 database (conftest.scratch_dsn)."""
 
 import sys
-import types
 import uuid
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -182,20 +181,13 @@ def _asked_at(cur, artist: str, status: str, days: int, data: str = "{}"):
                 "now() - make_interval(days => %s))", (artist, data, status, days))
 
 
-def test_the_manual_runs_network_half_asks_by_the_bio_steps_own_windows(cur, lastfm, monkeypatch):
-    """Pipeline B of run_parallel_enrichment (the CLI's whole run) reads
-    ARTIST_BIO_DUE: a row of counts alone is no bio, a "not found" and a
-    "found, no bio" wait 90 days, an error 7 — before P2-CODE-1 a not-found was
-    never asked again there and a counts row read as a bio. The audio and
-    lyrics halves are skipped and no model runs, so the run is that half."""
-    import hardware_profile
-    import track_enrichment
-    from canon import migrations
-    from config import settings
+def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
+    """The bio step reads ARTIST_BIO_DUE: a row of counts alone is no bio, a
+    "not found" and a "found, no bio" wait 90 days, an error 7 — before
+    P2-CODE-1 a not-found was never asked again by the CLI's run (whose
+    Last.fm half went with LASTFM-PACE-1) and a counts row read as a bio. A
+    name no one engaged with is not asked at all."""
     answers, sent = lastfm
-    monkeypatch.setattr(settings, "lastfm_api_key", "test-key")
-    monkeypatch.setattr(migrations, "normalize_artists", lambda db, pass1: {})
-    monkeypatch.setattr(hardware_profile, "resolve", lambda: types.SimpleNamespace(ml_available=False))
     due, waiting = {}, {}
     due["Counts Only"] = _owned_artist(cur, "Counts Only")
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
@@ -225,10 +217,10 @@ def test_the_manual_runs_network_half_asks_by_the_bio_steps_own_windows(cur, las
         answers[name] = _info(name, summary=f"{name} is a band. " + LINK.format(name=name),
                               content=f"{name} is a band from Oulu. " + LINK.format(name=name) + TAIL)
 
-    out = track_enrichment.run_parallel_enrichment(skip_sonic=True, skip_instruments=True, skip_lyrics=True)
+    out = background_enrichment._step_missing_artists(30)
 
     assert _asked_info(sent) == sorted(due)
-    assert out["lastfm"] == {"artists_processed": 4, "artists_success": 4, "errors": 0}
+    assert out == {"processed": 4, "success": 4, "not_found": 0, "errors": 0}
     for name, artist in due.items():
         assert _bio(cur, artist)[1].startswith(f"{name} is a band from Oulu.")
     assert _bio(cur, waiting["Written"])[0] == "A duo."

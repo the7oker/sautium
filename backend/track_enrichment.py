@@ -3,14 +3,15 @@ Comprehensive track enrichment pipeline.
 
 Orchestrates all data aggregation steps in the correct order:
 1. The sonic pass - CLAP segments + librosa features, one decode
-2. Last.fm Artist Info - artist metadata
-3. The instrument pass - the AST+PaSST tagger, one decode, while the
+2. The instrument pass - the AST+PaSST tagger, one decode, while the
    owner's switch is on (enrichment.instruments)
 
 Each step is conditional - only runs if data is missing.
 Supports filters, limits, time constraints, and graceful error handling.
 
-run_parallel_enrichment() runs them as parallel pipelines.
+run_parallel_enrichment() runs them as parallel pipelines. Last.fm is no
+part of it: the backend's background loop alone calls Last.fm (one pace, in
+one process — its API terms' 4.4).
 """
 
 import logging
@@ -24,13 +25,12 @@ from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
 from desktop.p2p import load_meter
-from sql_queries import ARTIST_BIO_DUE, ARTIST_ENGAGED
 # embeddings / audio_analysis are imported where they are constructed, not
 # here: both pull torch + librosa at module scope, which a torch-less node
 # does not have. A module-level import made THIS module unimportable there,
 # and the enrichment worker died on `from track_enrichment import …` before
 # it could clear its running flag — the Enrich button wedged until restart.
-# The metadata half (Last.fm, lyrics) needs neither.
+# The lyrics half needs neither.
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,6 @@ def refused_said(sonic: dict) -> str:
 def run_parallel_enrichment(
     limit: Optional[int] = None,
     skip_sonic: bool = False,
-    skip_lastfm: bool = False,
     skip_instruments: bool = False,
     skip_lyrics: bool = False,
     force_sonic: bool = False,
@@ -65,7 +64,6 @@ def run_parallel_enrichment(
       A) GPU: the sonic pass (segments + features), then the instrument
          pass while the owner's switch is on — every track's sonic pass
          before any track's instruments
-      B) Network: Last.fm artist bios (engagement-gated)
       C) Network: Lyrics fetching (lrclib/genius)
     Phase 2 (sequential, GPU):
       D) Text embeddings (BGE-M3)
@@ -73,8 +71,8 @@ def run_parallel_enrichment(
       F) Enrichment embeddings (artist bios, genre desc)
 
     The product's manual run (/enrich/start) is analysis-only — it passes
-    skip_lastfm=skip_lyrics=True, because the network steps belong to
-    background_enrichment.py. Only the CLI runs everything in one go.
+    skip_lyrics=True, because the network steps belong to
+    background_enrichment.py. Only the CLI asks for lyrics here.
 
     Returns dict with stats from all pipelines.
     """
@@ -105,10 +103,8 @@ def run_parallel_enrichment(
         skip_sonic = True
         skip_instruments = True
 
-    _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-
     result_parts = {}
-    pipeline_progress = {"gpu": "", "lastfm": "", "lyrics": ""}
+    pipeline_progress = {"gpu": "", "lyrics": ""}
 
     def _update_progress():
         parts = [v for v in pipeline_progress.values() if v]
@@ -140,8 +136,9 @@ def run_parallel_enrichment(
         return result_parts
 
     # The run's halves hold the accelerator for hours on a fresh library: at
-    # each batch seam - its generators ask the cancel flag before every batch -
-    # a stream's analysis or lyrics waiting for it go first (device.give_way).
+    # each seam - its generators ask the cancel flag before every batch, and a
+    # batch of the audio half ends at a track for it (_ends_batch) - a stream's
+    # analysis or lyrics waiting for it go first (device.give_way).
     # A node that stops ends the run there, the accelerator no longer its own:
     # no stage after it begins, and what the run would release is not its own
     left_the_lane = []
@@ -205,6 +202,19 @@ def run_parallel_enrichment(
 
     def _halted():
         return bool(left_the_lane) or cancel_flag()
+
+    def _ends_batch(worked):
+        """Before each track of a pass's batch, `worked` of it worked, never
+        waiting: a reason the seam holds for or ends on has come — a Stop,
+        the music or the quiet hours, the node stopping, and once the batch
+        has worked a track, a pass waiting for the lane. True ends the batch
+        there and the seam is asked at once: the run holds at its next track
+        (B-295; a Pi's batch of instruments runs up to an hour). A waiting
+        pass cuts no batch before its first track: the run, given the lane
+        back behind it, works a track a turn however soon the next asks."""
+        from device import heavy_pass_wanted, heavy_passes_closed
+        return (cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_passes_closed()
+                or (worked > 0 and heavy_pass_wanted()))
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
     def _run_gpu_pipeline():
@@ -289,7 +299,7 @@ def run_parallel_enrichment(
                 _update_progress()
                 _counted(combined, "sonic", AudioEmbeddingGenerator().sonic_pass(
                     **gpu_kwargs, cancel_flag=_seam, force=force_sonic, since_file_id=since,
-                    on_batch=_progress("Sonic analysis")))
+                    on_batch=_progress("Sonic analysis"), end_batch=_ends_batch))
                 pipeline_progress["gpu"] = (f"GPU: {combined['sonic'].get('success', 0)} sonic"
                                             + refused_said(combined["sonic"]))
                 _update_progress()
@@ -322,7 +332,7 @@ def run_parallel_enrichment(
             _update_progress()
             _counted(combined, "instruments", AudioAnalyzer().instrument_pass(
                 force=force_instruments, cancel_flag=_instrument_seam, attempted=taken,
-                on_batch=_progress("Instruments"), **gpu_kwargs))
+                on_batch=_progress("Instruments"), end_batch=_ends_batch, **gpu_kwargs))
             pipeline_progress["gpu"] = (f"GPU: {combined.get('sonic', {}).get('success', 0)} sonic"
                                         f"{refused_said(combined.get('sonic', {}))}, "
                                         f"{combined['instruments'].get('success', 0)} instruments")
@@ -330,60 +340,6 @@ def run_parallel_enrichment(
             if not gave_way or _halted():
                 return
             logger.info("The instrument pass gives way: new files wait for the sonic pass")
-
-    # --- Pipeline B: Last.fm enrichment (by artist + album, not per-track) ---
-    def _run_lastfm_pipeline():
-        logger.info("Pipeline B (Network): starting Last.fm enrichment")
-
-        from lastfm import LastFmService
-        lastfm = LastFmService()
-        stats = {"artists_processed": 0, "artists_success": 0, "errors": 0}
-        start_time = time.time()
-
-        with get_db_context() as db:
-            # --- Enrich artists the human actually touched ---
-            # One Last.fm call per artist, so the candidate set carries the
-            # engagement gate. "Has a track_artists row" would queue every
-            # phantom tracklist credit — 224k names on a dump node, ~12 days
-            # of API calls for artists nobody asked about.
-            artist_sql = f"""
-                SELECT a.id, a.name
-                FROM artists a
-                WHERE {ARTIST_ENGAGED} AND {ARTIST_BIO_DUE}
-                ORDER BY a.name
-            """
-            artists = db.execute(text(artist_sql)).fetchall()
-            total_artists = len(artists)
-            logger.info(f"Last.fm: {total_artists} artists to enrich")
-
-            for i, (artist_id, artist_name) in enumerate(artists):
-                if (cancel_flag and cancel_flag()) or cooling_down('lastfm'):
-                    break
-                if max_duration_seconds:
-                    if time.time() - start_time >= max_duration_seconds:
-                        logger.info("Last.fm: time limit reached")
-                        break
-
-                pipeline_progress["lastfm"] = f"artist {i+1}/{total_artists}: {artist_name}"
-                _update_progress()
-
-                try:
-                    result = lastfm.enrich_artist(db, artist_id, artist_name)
-                    stats["artists_processed"] += 1
-                    if result.get("status") == "unavailable":
-                        logger.info("Last.fm: unavailable — ending pipeline")
-                        break
-                    if result.get("status") == "success":
-                        stats["artists_success"] += 1
-                except Exception as e:
-                    logger.error(f"Last.fm artist failed {artist_name}: {e}")
-                    stats["errors"] += 1
-                    db.rollback()
-
-
-        pipeline_progress["lastfm"] = f"Last.fm: done ({stats['artists_success']} artists)"
-        _update_progress()
-        return stats
 
     # --- Pipeline C: Lyrics fetching ---
     def _run_lyrics_pipeline():
@@ -400,15 +356,12 @@ def run_parallel_enrichment(
         _update_progress()
         return stats
 
-    # === Phase 1: Run A, B, C in parallel ===
+    # === Phase 1: Run A and C in parallel ===
     network_pipelines = {}
-    if not _skip_lastfm:
-        network_pipelines["lastfm"] = _run_lastfm_pipeline
     if not skip_lyrics:
         network_pipelines["lyrics"] = _run_lyrics_pipeline
     phase1 = [name for name, on in (
         ("GPU", not (skip_sonic and skip_instruments)),
-        ("Last.fm", "lastfm" in network_pipelines),
         ("Lyrics", "lyrics" in network_pipelines),
     ) if on]
     if progress_cb:
@@ -416,7 +369,7 @@ def run_parallel_enrichment(
     logger.info(f"=== Phase 1: {', '.join(phase1) if phase1 else 'no pipelines'} ===")
 
     # GPU runs in the main thread to keep the CUDA context owner stable across
-    # phases. Network-bound pipelines (Last.fm, lyrics) run in worker threads
+    # phases. The network-bound pipeline (lyrics) runs in a worker thread
     # in parallel — same wall-clock as the previous all-in-pool layout, but
     # Phase 2 inherits a clean CUDA context instead of one handed off from a
     # worker that already exited.

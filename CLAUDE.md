@@ -125,7 +125,8 @@ design records live in their area's doc:
   for lifecycle events, `logger.warning` for recoverable anomalies,
   `logger.error` for actual failures. Don't log stack traces at `info`.
 - **Rate-limit external APIs: one pace per process, never a sleep in a
-  caller's loop.** Last.fm 0.34 s; MusicBrainz's web service by MBID only,
+  caller's loop.** Last.fm 0.6 s, the backend process alone;
+  MusicBrainz's web service by MBID only,
   1.05 s, through the one queue (`mb_answers`), only on a node without the
   dump (its one other item, the genre list, a node with the dump asks too); ListenBrainz 1.05 s and its own word. ASCII queries bypass MT
   entirely. Mechanics: DATABASE_ARCHITECTURE § External services.

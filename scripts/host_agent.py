@@ -325,14 +325,15 @@ def machine_tier():
 
 
 def console_command(args: str, root: Path = None) -> str:
-    """`./sautium <args>` said with this checkout's folder
-    (desktop/console_command.py, loaded as machine_tier is): what a refusal
-    tells the person to run, shown on the Web UI's HQPlayer screen."""
+    """`./sautium <args>` said with this checkout's folder, as a host
+    agent's node says it (desktop/console_command.py, loaded as machine_tier
+    is): what a refusal tells the person to run, shown on the Web UI's
+    HQPlayer screen."""
     path = Path(__file__).resolve().parent.parent / "desktop" / "console_command.py"
     spec = importlib.util.spec_from_file_location("sautium_console_command", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.console_command(args, str(root or ROOT))
+    return module.console_command(args, module.Place(module.AGENT, str(root or ROOT)))
 
 
 def stop_backend(root: Path = None, check: bool = True) -> subprocess.CompletedProcess:

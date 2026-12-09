@@ -160,7 +160,7 @@ DISKS = r"""
 const escapeHtml = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
   .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const fmtBytes = n => n + ' B', fmtPathForDisplay = p => p;
-const window = { Sautium: { folder: '/home/<user>/sautium' } };
+const window = { Sautium: { console: { kind: 'agent', folder: '/home/<user>/sautium' } } };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
 %(safe)s

@@ -18530,7 +18530,7 @@ def test_the_analysis_run_and_a_streams_analysis_wait_for_hqplayer_here_and_go_a
             assert time.monotonic() < deadline, "timed out"
             time.sleep(0.005)
     run = threading.Thread(target=track_enrichment.run_parallel_enrichment, daemon=True, kwargs=dict(
-        skip_lastfm=True, skip_lyrics=True, skip_instruments=True, progress_cb=lines.append))
+        skip_lyrics=True, skip_instruments=True, progress_cb=lines.append))
     try:
         run.start()
         track = str(uuid.uuid4())
