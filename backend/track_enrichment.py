@@ -3,14 +3,15 @@ Comprehensive track enrichment pipeline.
 
 Orchestrates all data aggregation steps in the correct order:
 1. The sonic pass - CLAP segments + librosa features, one decode
-2. Last.fm Artist Info - artist metadata
-3. The instrument pass - the AST+PaSST tagger, one decode, while the
+2. The instrument pass - the AST+PaSST tagger, one decode, while the
    owner's switch is on (enrichment.instruments)
 
 Each step is conditional - only runs if data is missing.
 Supports filters, limits, time constraints, and graceful error handling.
 
-run_parallel_enrichment() runs them as parallel pipelines.
+run_parallel_enrichment() runs them as parallel pipelines. Last.fm is no
+part of it: the backend's background loop alone calls Last.fm (one pace, in
+one process — its API terms' 4.4).
 """
 
 import logging
@@ -24,13 +25,12 @@ from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
 from desktop.p2p import load_meter
-from sql_queries import ARTIST_BIO_DUE, ARTIST_ENGAGED
 # embeddings / audio_analysis are imported where they are constructed, not
 # here: both pull torch + librosa at module scope, which a torch-less node
 # does not have. A module-level import made THIS module unimportable there,
 # and the enrichment worker died on `from track_enrichment import …` before
 # it could clear its running flag — the Enrich button wedged until restart.
-# The metadata half (Last.fm, lyrics) needs neither.
+# The lyrics half needs neither.
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,6 @@ def refused_said(sonic: dict) -> str:
 def run_parallel_enrichment(
     limit: Optional[int] = None,
     skip_sonic: bool = False,
-    skip_lastfm: bool = False,
     skip_instruments: bool = False,
     skip_lyrics: bool = False,
     force_sonic: bool = False,
@@ -65,7 +64,6 @@ def run_parallel_enrichment(
       A) GPU: the sonic pass (segments + features), then the instrument
          pass while the owner's switch is on — every track's sonic pass
          before any track's instruments
-      B) Network: Last.fm artist bios (engagement-gated)
       C) Network: Lyrics fetching (lrclib/genius)
     Phase 2 (sequential, GPU):
       D) Text embeddings (BGE-M3)
@@ -73,8 +71,8 @@ def run_parallel_enrichment(
       F) Enrichment embeddings (artist bios, genre desc)
 
     The product's manual run (/enrich/start) is analysis-only — it passes
-    skip_lastfm=skip_lyrics=True, because the network steps belong to
-    background_enrichment.py. Only the CLI runs everything in one go.
+    skip_lyrics=True, because the network steps belong to
+    background_enrichment.py. Only the CLI asks for lyrics here.
 
     Returns dict with stats from all pipelines.
     """
@@ -105,10 +103,8 @@ def run_parallel_enrichment(
         skip_sonic = True
         skip_instruments = True
 
-    _skip_lastfm = skip_lastfm or not settings.lastfm_api_key
-
     result_parts = {}
-    pipeline_progress = {"gpu": "", "lastfm": "", "lyrics": ""}
+    pipeline_progress = {"gpu": "", "lyrics": ""}
 
     def _update_progress():
         parts = [v for v in pipeline_progress.values() if v]
@@ -345,60 +341,6 @@ def run_parallel_enrichment(
                 return
             logger.info("The instrument pass gives way: new files wait for the sonic pass")
 
-    # --- Pipeline B: Last.fm enrichment (by artist + album, not per-track) ---
-    def _run_lastfm_pipeline():
-        logger.info("Pipeline B (Network): starting Last.fm enrichment")
-
-        from lastfm import LastFmService
-        lastfm = LastFmService()
-        stats = {"artists_processed": 0, "artists_success": 0, "errors": 0}
-        start_time = time.time()
-
-        with get_db_context() as db:
-            # --- Enrich artists the human actually touched ---
-            # One Last.fm call per artist, so the candidate set carries the
-            # engagement gate. "Has a track_artists row" would queue every
-            # phantom tracklist credit — 224k names on a dump node, ~12 days
-            # of API calls for artists nobody asked about.
-            artist_sql = f"""
-                SELECT a.id, a.name
-                FROM artists a
-                WHERE {ARTIST_ENGAGED} AND {ARTIST_BIO_DUE}
-                ORDER BY a.name
-            """
-            artists = db.execute(text(artist_sql)).fetchall()
-            total_artists = len(artists)
-            logger.info(f"Last.fm: {total_artists} artists to enrich")
-
-            for i, (artist_id, artist_name) in enumerate(artists):
-                if (cancel_flag and cancel_flag()) or cooling_down('lastfm'):
-                    break
-                if max_duration_seconds:
-                    if time.time() - start_time >= max_duration_seconds:
-                        logger.info("Last.fm: time limit reached")
-                        break
-
-                pipeline_progress["lastfm"] = f"artist {i+1}/{total_artists}: {artist_name}"
-                _update_progress()
-
-                try:
-                    result = lastfm.enrich_artist(db, artist_id, artist_name)
-                    stats["artists_processed"] += 1
-                    if result.get("status") == "unavailable":
-                        logger.info("Last.fm: unavailable — ending pipeline")
-                        break
-                    if result.get("status") == "success":
-                        stats["artists_success"] += 1
-                except Exception as e:
-                    logger.error(f"Last.fm artist failed {artist_name}: {e}")
-                    stats["errors"] += 1
-                    db.rollback()
-
-
-        pipeline_progress["lastfm"] = f"Last.fm: done ({stats['artists_success']} artists)"
-        _update_progress()
-        return stats
-
     # --- Pipeline C: Lyrics fetching ---
     def _run_lyrics_pipeline():
         logger.info("Pipeline C (Network): starting lyrics fetch")
@@ -414,15 +356,12 @@ def run_parallel_enrichment(
         _update_progress()
         return stats
 
-    # === Phase 1: Run A, B, C in parallel ===
+    # === Phase 1: Run A and C in parallel ===
     network_pipelines = {}
-    if not _skip_lastfm:
-        network_pipelines["lastfm"] = _run_lastfm_pipeline
     if not skip_lyrics:
         network_pipelines["lyrics"] = _run_lyrics_pipeline
     phase1 = [name for name, on in (
         ("GPU", not (skip_sonic and skip_instruments)),
-        ("Last.fm", "lastfm" in network_pipelines),
         ("Lyrics", "lyrics" in network_pipelines),
     ) if on]
     if progress_cb:
@@ -430,7 +369,7 @@ def run_parallel_enrichment(
     logger.info(f"=== Phase 1: {', '.join(phase1) if phase1 else 'no pipelines'} ===")
 
     # GPU runs in the main thread to keep the CUDA context owner stable across
-    # phases. Network-bound pipelines (Last.fm, lyrics) run in worker threads
+    # phases. The network-bound pipeline (lyrics) runs in a worker thread
     # in parallel — same wall-clock as the previous all-in-pool layout, but
     # Phase 2 inherits a clean CUDA context instead of one handed off from a
     # worker that already exited.

@@ -475,8 +475,7 @@ def run(cur, prints, models, monkeypatch):
     switch = {"on": True}
     monkeypatch.setattr(settings_router, "instruments_on", lambda: switch["on"])
     return types.SimpleNamespace(
-        go=lambda **kw: track_enrichment.run_parallel_enrichment(skip_lastfm=True, skip_lyrics=True,
-                                                                **kw),
+        go=lambda **kw: track_enrichment.run_parallel_enrichment(skip_lyrics=True, **kw),
         switch=switch)
 
 
@@ -2261,7 +2260,7 @@ def test_enrich_tracks_says_and_exits_on_a_failed_audio_half(monkeypatch):
     monkeypatch.setattr(hardware_profile, "supply_from_kept", lambda: None)    # no node's database here
     monkeypatch.setattr(track_enrichment, "run_parallel_enrichment",
                         lambda **kw: {"gpu": {"error": "ForeignKeyViolation"}})
-    result = CliRunner().invoke(cli.cli, ["enrich-tracks", "--skip-lastfm", "--skip-lyrics"])
+    result = CliRunner().invoke(cli.cli, ["enrich-tracks", "--skip-lyrics"])
     assert result.exit_code == 1 and "The audio analysis failed" in result.output
     assert "complete!" not in result.output
 

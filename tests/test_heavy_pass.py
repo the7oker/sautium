@@ -565,7 +565,7 @@ def run(monkeypatch):
                         step("bios and genres"))
     return types.SimpleNamespace(
         go=lambda cancel=None, progress=None: track_enrichment.run_parallel_enrichment(
-            skip_lastfm=True, skip_lyrics=True, cancel_flag=cancel, progress_cb=progress),
+            skip_lyrics=True, cancel_flag=cancel, progress_cb=progress),
         seen=seen, steps=steps)
 
 

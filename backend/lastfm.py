@@ -35,15 +35,17 @@ logger = logging.getLogger(__name__)
 # covers, scrobbles, the authorization flow. pylast's own limiter lives on
 # each network object (every LastFmService built its own, so parallel callers
 # never saw each other), holds no lock, and stamps the time BEFORE its sleep,
-# so back-to-back calls left in pairs. 0.34 s (~3 req/s) keeps clear of the
-# published 5 req/s per address; the lock is held through the sleep, which is
-# what queues the callers onto the pace.
-_PACE_S = 0.34
+# so back-to-back calls left in pairs. The lock is held through the sleep,
+# which is what queues the callers onto the pace. It spaces the STARTS, so
+# any 300 s holds at most 501 of them (1.67 req/s): under the API terms' 4.4,
+# an average of two a second over any rolling five minutes, with room for the
+# network to bunch arrivals — 0.5 s would already allow 601.
+_PACE_S = 0.6
 
 # pylast builds every request's client with its module's SSL_CONTEXT, read at
 # the call — made at its import from the default context, which on a fresh
 # Windows trusts only the roots the machine's store has cached (B-250). One
-# context for every request, the module's: their starts are 0.34 s apart, and
+# context for every request, the module's: their starts are a pace apart, and
 # two that overlap wait for each other's handshake (truststore holds its lock
 # across one), within pylast's 5 s connect timeout.
 pylast.SSL_CONTEXT = tls_trust.context()
@@ -1039,149 +1041,6 @@ class LastFmService:
                 "genre_name": genre_name,
                 "error": str(e),
             }
-
-    def enrich_genres_batch(
-        self,
-        db: Session,
-        limit: Optional[int] = None,
-        skip_existing: bool = True,
-    ) -> Dict[str, Any]:
-        """
-        Enrich multiple genres with Last.fm tag data.
-
-        Args:
-            db: Database session
-            limit: Max number of genres to process
-            skip_existing: Skip genres that already have Last.fm data
-
-        Returns:
-            Statistics dict
-        """
-        # Get genres to enrich
-        if skip_existing:
-            query = text("""
-                SELECT DISTINCT g.id, g.name
-                FROM genres g
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM genre_descriptions gd
-                    WHERE gd.genre_id = g.id
-                      AND gd.source = 'lastfm'
-                )
-                ORDER BY g.name
-            """)
-        else:
-            query = text("SELECT id, name FROM genres ORDER BY name")
-
-        if limit:
-            query = text(str(query) + f" LIMIT {limit}")
-
-        genres = db.execute(query).fetchall()
-
-        if not genres:
-            logger.info("No genres to enrich")
-            return {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-
-        logger.info(f"Enriching {len(genres)} genres from Last.fm")
-
-        stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-
-        for genre_id, genre_name in genres:
-            result = self.enrich_genre(db, genre_id, genre_name)
-            if result["status"] == "unavailable":
-                logger.info("Last.fm unavailable — ending genre batch")
-                break
-
-            stats["processed"] += 1
-
-            if result["status"] == "success":
-                stats["success"] += 1
-            elif result["status"] == "not_found":
-                stats["not_found"] += 1
-            elif result["status"] == "error":
-                stats["errors"] += 1
-
-        logger.info(
-            f"Last.fm genre enrichment complete: {stats['success']} success, "
-            f"{stats['not_found']} not found, {stats['errors']} errors"
-        )
-
-        return stats
-
-    def enrich_artists_batch(
-        self,
-        db: Session,
-        limit: Optional[int] = None,
-        skip_existing: bool = True,
-    ) -> Dict[str, Any]:
-        """
-        Enrich multiple artists with Last.fm data.
-
-        Args:
-            db: Database session
-            limit: Max number of artists to process
-            skip_existing: Skip artists that already have Last.fm data
-
-        Returns:
-            Statistics dict
-        """
-        # Get artists to enrich (only those with tracks in library)
-        if skip_existing:
-            # Find library artists without Last.fm bio
-            query = text("""
-                SELECT DISTINCT a.id, a.name
-                FROM artists a
-                JOIN track_artists ta ON ta.artist_id = a.id
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM external_metadata em
-                    WHERE em.entity_type = 'artist'
-                      AND em.entity_id = a.id::text
-                      AND em.source = 'lastfm'
-                      AND em.metadata_type = 'bio'
-                )
-                ORDER BY a.name
-            """)
-        else:
-            query = text("""
-                SELECT DISTINCT a.id, a.name
-                FROM artists a
-                JOIN track_artists ta ON ta.artist_id = a.id
-                ORDER BY a.name
-            """)
-
-        if limit:
-            query = text(str(query) + f" LIMIT {limit}")
-
-        artists = db.execute(query).fetchall()
-
-        if not artists:
-            logger.info("No artists to enrich")
-            return {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-
-        logger.info(f"Enriching {len(artists)} artists from Last.fm")
-
-        stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-
-        for artist_id, artist_name in artists:
-            result = self.enrich_artist(db, artist_id, artist_name)
-            if result["status"] == "unavailable":
-                logger.info("Last.fm unavailable — ending artist batch")
-                break
-
-            stats["processed"] += 1
-
-            if result["status"] == "success":
-                stats["success"] += 1
-            elif result["status"] == "not_found":
-                stats["not_found"] += 1
-            elif result["status"] == "error":
-                stats["errors"] += 1
-
-        logger.info(
-            f"Last.fm enrichment complete: {stats['success']} success, "
-            f"{stats['not_found']} not found, {stats['errors']} errors"
-        )
-
-        return stats
 
     def get_album_cover_url(
         self,

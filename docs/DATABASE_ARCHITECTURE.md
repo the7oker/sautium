@@ -716,9 +716,19 @@ chosen, registered nor being probed by the person's own look
 
 ### Rate-limit external APIs
 
-**Rate-limit external APIs.** Last.fm: one pace per process for every
-request (`lastfm.lastfm_network`, 0.34 s ≈ 3 req/s, since 2026-09-24) —
-never a sleep in a caller's loop. MusicBrainz's web service: lookups by
+**Rate-limit external APIs.** Last.fm: one pace for every request
+(`lastfm.lastfm_network`, since 2026-09-24), in the backend process alone,
+0.6 s ≈ 1.67 req/s — since 2026-12-09 (LASTFM-PACE-1; Last.fm's API terms
+4.4: at most an average of two requests a second over any rolling five
+minutes; 0.34 s before). No CLI command, `__main__` block, launcher or MCP
+server asks Last.fm, so the node's sum is the backend's (the CLI's
+`enrich-lastfm`, `enrich-tracks`' Last.fm pipeline and `canon.scrobbles
+--report` went then, `tests/test_lastfm_pace.py`) — never a sleep in a
+caller's loop. The pace bounds one node; 4.4 counts requests "aggregated
+across all API keys, accounts and applications owned or controlled by you",
+and every node calls with the one key that ships in source, so the
+network's sum is a question of its own (LASTFM-EXIT-1, with the 50 000 a
+month of the same clause). MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
 through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
@@ -1045,7 +1055,7 @@ feeds none of the Last.fm tables above. Sources still open (2026-12-05):
 - `backend/musicbrainz.py` + `backend/mb_answers.py` + `backend/canon/confirm.py` — MusicBrainz's web service by MBID only (one pace, the persistent cooldown, the project's User-Agent), its answers kept by MBID with the queue that asks for them, and the premises every irreversible canon decision of a node without the dump is re-made on
 - `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (stream the archive once, COPY two members into staging, `GROUP BY` into `lb_recording`/`lb_artist`, swap), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
 - `backend/play_stats.py` — `local_play_stats` is DERIVED from `listening_history` — the one statement the play tracker and the merge share; never increment those counters in place. Also the one "same listen" rule (`same_listen`, `LISTENS_LOCK_KEY`) and the repair of pre-2026-09-24 naive listen starts
-- `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --report` measure it read-only)
+- `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --gap` measure it read-only, never asking Last.fm)
 - `backend/track_similarity.py` — The ONE "similar tracks" scorer — recall by mean-KNN plus a kin arm, rank by segment chamfer minus a Last.fm tag bonus — behind radio, the Now Playing Similar shelf, `play-similar` and Discovery's seed (`_SEED_SCORE` imports its weights). Radio itself (the drifting batch fill, the refill observer on the status tick, `manager.radio_mode`) is `backend/routers/player.py` § "Radio mode"; the decisions are in PROGRESS.md § "Radio and track similarity"
 - `backend/hqp_library.py` + `backend/playback/substitute.py` — An HQPlayer's own library as album variants (`<LibraryGet/>` → `scanner.import_metadata` with an HQPlayer `FileSink`; `hqp_endpoints` as the library's identity and the registry of chosen HQPlayers; a sync never removes rows) and what the ACTIVE output opens for each queue slot (`QueueItem.play`, re-read on an output switch: a rip here, that HQPlayer's copy, else a stream fetched lazily a lead window ahead of the playhead)
 - `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` — The zero-shot values as readers see them: the release's label embeddings (made once by `scripts/make_zero_shot_labels.py`, loaded only under the pinned digest), the read-time thresholds (`MOOD_MIN`, `DANCEABLE_MIN`) and the SQL fragments the gates share. The derivation itself is SQL — `zero_shot_derive` and the two triggers on `embedding_segments` in `001_initial.sql`; `db_migrate`'s `zero_shot_labels_v1` loads the labels and scores what a node already held

@@ -772,7 +772,7 @@ def a_run(mc, weights, monkeypatch, listening):
                         lambda **kw: {})
     result, cancel = {}, threading.Event()
     ns.thread = threading.Thread(target=lambda: result.update(
-        track_enrichment.run_parallel_enrichment(skip_lastfm=True, skip_lyrics=True,
+        track_enrichment.run_parallel_enrichment(skip_lyrics=True,
                                                  cancel_flag=cancel.is_set,
                                                  progress_cb=ns.lines.append)), daemon=True)
     ns.result = result
