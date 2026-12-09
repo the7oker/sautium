@@ -676,6 +676,12 @@ implementation details live in the code, DB and git history.
     Shell, plugins, apps, image tools and web_search are off, each measured
     (the "plugins available" list alone was 3 KB of streaming-service bait
     a session; view_image read any image file and sent it on).
+    MCP connection sharing (on by default since codex 0.173) is off since
+    2026-12-09 (AGENT-BUMP-1): it serves only MCP 2026-07-28 servers, and
+    for ours (the mcp SDK 1.x) it added a `server/discover` before
+    `initialize` and a 2 s teardown grace to every turn's end (measured
+    2.03 s against 0.02 s). Measure it again once our servers speak
+    2026-07-28.
   - Auth is auth.json only — a bare `OPENAI_API_KEY` is ignored (measured,
     0.149) — minted by `codex login --with-api-key`; no key reaches the
     CLI's environment (`serving.hold_secrets`): billing must not silently
