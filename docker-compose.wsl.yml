@@ -100,7 +100,7 @@ services:
     # goes first - as `docker compose stop`, the host agent's update and
     # ./sautium (where a run makes PostgreSQL again) do.
     stop_signal: SIGTERM
-    stop_grace_period: 30s
+    stop_grace_period: 660s
 
   backend:
     build:
@@ -278,15 +278,19 @@ services:
     restart: unless-stopped
     logging: *bounded-log
     # Docker kills a container ~3 s after SIGTERM unless told otherwise
-    # (Docker 29, measured 2026-10-03); the backend's stop is bounded at
-    # about thirteen: the peer surface's 1 s and the open requests' 2
-    # (entrypoint.py), the lifespan's steps that end at once (an identity
-    # attempt's one Argon2 pass under a second) and its longest wait — a
-    # benchmark run putting the owner's HQPlayer back, 6, or where the node
-    # maps its port a router that never answers its removal, 8 (main.py) —
-    # and the exit's 1. One with nothing in flight takes under 2 (measured
-    # 2026-12-05, B-155); the rest is the margin.
-    stop_grace_period: 15s
+    # (Docker 29, measured 2026-10-03). The backend's stop ends on an event,
+    # never this grace: its own steps are bounded at about thirteen seconds
+    # (the peer surface's 1 s and the open requests' 2, entrypoint.py; the
+    # lifespan's longest wait, a benchmark putting HQPlayer back, 6, or a
+    # router that never answers a port's removal, 8; the exit's 1 — under 2
+    # with nothing in flight, measured 2026-12-05, B-155), then it waits for
+    # a pass inside a model to finish the track or batch it is on — minutes
+    # where the models run on the CPU (one instrument track on a Pi:
+    # 154-230 s). A thread still inside torch at the interpreter's end
+    # aborted the process (B-293), so the stop joins it. This is the safety
+    # net before the kill, desktop/node_stop.py's STOP_CEILING_S, the same
+    # in every compose file (tests/test_host_agent.py).
+    stop_grace_period: 600s
     command: python entrypoint.py
 
 networks:

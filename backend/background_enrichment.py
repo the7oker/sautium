@@ -944,6 +944,21 @@ def stop() -> bool:
     return True
 
 
+def join() -> None:
+    """The node's stop, after stop(): wait for the loop's thread to end at
+    its seam — a batch inside a model runs to its end, minutes on a CPU node
+    — with no timeout: a thread still inside torch when the interpreter
+    finalizes aborts the process (B-293). Said first, with the step it is on,
+    when one is under way."""
+    thread = _thread
+    if thread is None or not thread.is_alive():
+        return
+    step = _state["current_step"]
+    if step not in ("", "idle"):
+        logger.info("Stopping: waiting for the background enrichment to finish its batch (%s)", step)
+    thread.join()
+
+
 def is_running() -> bool:
     return bool(_state["running"])
 

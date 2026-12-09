@@ -24,6 +24,8 @@ from typing import Optional, Callable
 
 import psutil
 
+from desktop.node_stop import STOP_CEILING_S
+
 logger = logging.getLogger(__name__)
 
 # A backend that survived this long crashed on its own trouble, not a boot
@@ -38,14 +40,16 @@ _MAX_CRASH_RESTARTS = 3
 # The backend announces itself bound (desktop/backend_serve.py). The window
 # hears "down" after this patience, but the wait goes on (_await_ready).
 _READY_PATIENCE_SECONDS = 120
-# The wait for the backend's own stop. Its shutdown is bounded below it:
-# open requests get two seconds (desktop/backend_serve.py), the event streams
-# end at once (backend/serving.py), and the lifespan's waits run side by
-# side, the longest a benchmark putting HQPlayer back, six (backend/main.py).
-# What the shutdown does not bound is the process's exit after it, which
-# waits for work still running on its threads — a model a restart caught
-# loading: past this, the kill.
-_STOP_SECONDS = 10
+# The wait for the backend's own stop, which ends on an event: open requests
+# get two seconds (desktop/backend_serve.py), the event streams end at once
+# (backend/serving.py), the lifespan's waits run side by side, the longest a
+# benchmark putting HQPlayer back, six (backend/main.py) — and then it waits
+# for a pass inside a model to finish the track or batch it is on, joined
+# before the interpreter's end, where a thread still inside torch aborted the
+# process (B-293). On an accelerator that is seconds; this is the safety net
+# every stop path shares (desktop/node_stop.py), past which the kill. Only
+# where the stop is a signal: Windows' is a terminate, which runs no lifespan.
+_STOP_SECONDS = STOP_CEILING_S
 # What the backend left running when it ended: a terminate, this long, a kill
 _LEFT_SECONDS = 2
 # A process killed is waited for, this long: a child never waited for is left

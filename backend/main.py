@@ -1436,6 +1436,12 @@ async def lifespan(app: FastAPI):
     device = sys.modules.get("device")
     if device is not None:
         device.close_heavy_passes()
+    # The passes that run a model are told to stop now, and waited for at
+    # their seam once the other stops have ended (_join_passes, B-293)
+    background_enrichment = sys.modules.get("background_enrichment")
+    if background_enrichment is not None:
+        background_enrichment.stop()
+    _cancel_analysis_run()
     # Imported at the start unless that failed (said there): never again here
     streaming_service = sys.modules.get("streaming.service")
     if streaming_service is not None:
@@ -1444,9 +1450,9 @@ async def lifespan(app: FastAPI):
     # takes the longest of them, never their sum. The longest is a benchmark
     # run's, which drives HQPlayer on its own connection: cancelled, and
     # given the seconds to put HQPlayer back (its volume, its settings)
-    # before the output is let go — the launcher gives a stop ten in all, the
-    # compose files fifteen, the first two to open requests (backend_serve.py,
-    # entrypoint.py). Beside it: the notary's stamp in flight, a gear
+    # before the output is let go — the passes' seam waited for after them
+    # may take minutes (desktop/node_stop.py), these never. Beside it: the
+    # notary's stamp in flight, a gear
     # research call, the load meter; the listeners end at once
     # (db_pool.Listener). Run one after another, the listeners' joins alone
     # took five seconds of a Mac's stop (2026-10-25).
@@ -1532,11 +1538,13 @@ async def lifespan(app: FastAPI):
     _dht_service = None
     await asyncio.gather(*waits)
 
-    try:
-        import background_enrichment
-        background_enrichment.stop()
-    except Exception:
-        pass
+    # The passes told to stop above end at their seam: a batch or a track
+    # inside a model runs to its end — minutes where the models run on the
+    # CPU, which every stop path gives the backend (desktop/node_stop.py) —
+    # and is waited for here, with no timeout, before the models and the
+    # pool go: a thread still inside torch when the interpreter finalizes
+    # aborts the process (B-293)
+    await asyncio.to_thread(_join_passes)
     # The passes with a stop of their own have ended at it, those without one
     # are daemons that end with the process: what is still held on the music
     # now is a pool thread of the walk's, whose exit the interpreter would
@@ -2990,6 +2998,37 @@ _enrich_state: Dict[str, Any] = {
     "result": None,       # final result when done
 }
 _enrich_lock = threading.Lock()
+_enrich_thread: Optional[threading.Thread] = None
+
+
+def _cancel_analysis_run() -> bool:
+    """The analysis run told to stop at its next seam — the person's Cancel,
+    or the node's stop. False when none runs."""
+    if not _enrich_state["running"]:
+        return False
+    _enrich_state["cancel_requested"] = True
+    # A run waiting for the music, or for its turn on the accelerator behind
+    # another pass, ends there
+    from desktop.p2p import load_meter
+    load_meter.listening.interrupt()
+    device = sys.modules.get("device")      # never imported: no pass waits in its lane
+    if device is not None:
+        device.interrupt_waits()
+    return True
+
+
+def _join_passes() -> None:
+    """The node's stop: the analysis run's thread and the background loop's,
+    told to stop, ended at their seam — waited for with no timeout, each said
+    first with what it is on."""
+    thread = _enrich_thread
+    if thread is not None and thread.is_alive():
+        logger.info("Stopping: waiting for the analysis run to finish the track it is on (%s)",
+                    _enrich_state["progress"] or _enrich_state["step"])
+        thread.join()
+    background_enrichment = sys.modules.get("background_enrichment")
+    if background_enrichment is not None:
+        background_enrichment.join()
 
 
 def _notify_library_subs_safe():
@@ -3108,26 +3147,20 @@ async def enrich_start(limit: Optional[int] = None) -> Dict[str, Any]:
             step="starting", progress="Starting...", result=None,
         )
 
-    t = threading.Thread(
-        target=_enrich_worker, args=(limit, local_analysis), daemon=True,
+    # Joined by the node's stop at its seam (_join_passes)
+    global _enrich_thread
+    _enrich_thread = threading.Thread(
+        target=_enrich_worker, args=(limit, local_analysis), daemon=True, name="analysis-run",
     )
-    t.start()
+    _enrich_thread.start()
     return {"success": True, "message": "Enrichment started"}
 
 
 @app.post("/enrich/cancel")
 async def enrich_cancel() -> Dict[str, Any]:
     """Request cancellation of a running enrichment task."""
-    if not _enrich_state["running"]:
+    if not _cancel_analysis_run():
         return {"success": False, "message": "No enrichment running"}
-    _enrich_state["cancel_requested"] = True
-    # A run waiting for the music, or for its turn on the accelerator behind
-    # another pass, ends there
-    from desktop.p2p import load_meter
-    load_meter.listening.interrupt()
-    device = sys.modules.get("device")      # never imported: no pass waits in its lane
-    if device is not None:
-        device.interrupt_waits()
     return {"success": True, "message": "Cancellation requested"}
 
 

@@ -2575,6 +2575,37 @@ def test_a_compose_step_that_fails_is_said_and_the_data_stays_beside_a_volume_th
     assert "could not remove the containers" in capsys.readouterr().out
 
 
+def test_the_nodes_stop_is_said_and_waited_for_past_its_ceiling(installed, monkeypatch, capsys):
+    """The backend's stop waits for a pass inside a model to finish the track
+    or batch it is on — minutes on this CPU node (B-293). The console says
+    so before it stops the node, and waits on compose past the backend's
+    grace and its kill (desktop/node_stop.py): not the 120-300 s that would
+    give up on a stop under way. An update says it too: the agent stops it."""
+    waited = []
+    monkeypatch.setattr(setup, "run", lambda args, timeout=120, **kw: waited.append((args, timeout))
+                        or subprocess.CompletedProcess(args, 0, b"", b""))
+    assert setup.main(["remove"]) == 0
+    said = capsys.readouterr().out
+    stop = [timeout for args, timeout in waited if args[2:3] == ["stop"]]
+    assert stop == [setup.node_stop.COMPOSE_STOP_TIMEOUT_S] and stop[0] > setup.node_stop.STOP_CEILING_S
+    assert said.startswith(setup.node_stop.STOP_WAIT_WORDS + "\n")
+    (installed.root / "run" / "requests").mkdir(parents=True)
+    (installed.root / "host" / "agent.log").write_text("")
+    assert setup.main(["update"]) == 0
+    assert "  " + setup.node_stop.STOP_WAIT_WORDS in capsys.readouterr().out
+
+
+def test_every_stop_of_the_backend_the_console_and_the_agent_run_outlasts_its_ceiling():
+    """Each `docker compose` that stops or restarts the backend, in the
+    console and in the host agent, waits past the backend's grace (B-293)."""
+    import re
+    stops = re.compile(r'"stop", "backend"|"restart", "backend"|"stop the node", "stop"')
+    lines = [(path.name, line) for path in (REPO / "scripts" / "setup.py", REPO / "scripts" / "host_agent.py")
+             for line in path.read_text(encoding="utf-8").splitlines() if stops.search(line)]
+    assert len(lines) == 5, lines
+    assert all("timeout=node_stop.COMPOSE_STOP_TIMEOUT_S" in line for _, line in lines), lines
+
+
 def test_update_leaves_a_name_and_opens_nothing_a_container_left(installed, capsys):
     requests = installed.root / "run" / "requests"
     requests.mkdir(parents=True)
