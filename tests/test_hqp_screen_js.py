@@ -344,7 +344,10 @@ def test_the_settings_follow_filter_and_hqplayer_on_this_computer_is_a_row_under
     page = SOURCE[SOURCE.index("  async function renderMachineHqplayer(root) {"):]
     page = page[:page.index("\n  }\n")]
     assert "sectionFrame(root, 'HQPlayer on this machine', { back: 'more/machine' })" in page
-    assert "hqpHereHtml(here, hereRefused).here" in page and "hereAct(act.dataset.hereAct)" in page
+    # nothing drawn until the host's first word (review round 1, L2), then its `here` part
+    drawn = page[page.index("const html = hqpHereHtml(here, hereRefused);"):]
+    assert drawn.index("if (html.waits) return;") < drawn.index("const drawn = html.here ||")
+    assert "hereAct(act.dataset.hereAct)" in page
     # an empty holder is a bare block: no rule gives it a margin or a padding
     css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
     assert "[data-hqp-here" not in css
