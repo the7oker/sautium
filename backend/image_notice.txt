@@ -19,8 +19,10 @@ Every component keeps its own licence. Where each lies in this image:
       bring for the libraries they carry
   /usr/local/share/doc/sautium/licences/
       the licence texts of libraries carried inside those wheels whose
-      wheels do not bring the text. The set is the release's whole list, so
-      a variant may hold the text of a library it does not carry.
+      wheels do not bring the text, and of the Codex CLI's programs and the
+      permissive ones its npm package carries. The set is the release's
+      whole list, so a variant may hold the text of a library it does not
+      carry.
   /usr/local/share/doc/node/LICENSE
   /opt/agents/codex/LICENSE, /opt/agents/codex/NOTICE
   /usr/local/share/doc/deno/LICENSE.md
@@ -31,9 +33,11 @@ Sources
 
 Some of these components are under the GNU General Public License or the GNU
 Lesser General Public License: FFmpeg and other Ubuntu packages, some Python
-packages, and libraries carried inside Python wheels (GCC's runtime
-libraries; libsndfile, with mpg123 and LAME linked into it; libxcrypt;
-keyutils; the GNU C Library's dynamic loader). The source of each, at the
+packages, libraries carried inside Python wheels (GCC's runtime libraries;
+libsndfile, with mpg123 and LAME linked into it; libxcrypt; keyutils; the
+GNU C Library's dynamic loader) and, in the variants with the Codex CLI,
+bubblewrap, a program its npm package carries (its licence, the GNU LGPL
+version 2, is /usr/share/common-licenses/LGPL-2). The source of each, at the
 version this image holds, is published beside the image, with the list of
 every package in the image and its version, as one artifact in the image's
 own repository:
@@ -42,7 +46,9 @@ own repository:
 
 It is an image of files alone: pull it and copy them out, or read it with
 any OCI tool. /packages.json is the list; /ubuntu/ and /pypi/ hold the
-packages' sources, /bundled/ those of the libraries inside the wheels.
+packages' sources, /bundled/ those of the libraries inside the wheels and
+the npm packages (bubblewrap's is the Codex CLI's source tree at its
+release tag, which vendors it).
 
 The name above is a tag, and a later build of this variant may take it. The
 Sautium release that names this image by its digest names the artifact that

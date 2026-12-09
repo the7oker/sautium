@@ -326,7 +326,13 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ] && [ "${CLAUDE_CODE}" = 1 ]; then \
 # nor its notice, which Apache-2.0 wants beside every copy: both are taken
 # from the release's own tag by digest (the tag is the one
 # agents/codex/package.json pins; scripts/agent_pins.py bump writes all
-# three).
+# three). The platform package's codex-resources/voice/ goes right after the
+# install: GStreamer, GLib and their kin (LGPL-2.1 among them) for the TUI's
+# realtime voice alone, never started by `codex exec`, the node's one use —
+# measured on 0.173.0, both architectures, with the folder gone (LGPL-NPM-1,
+# B-322). What stays is identified by scripts/bundled_libraries.json
+# (bubblewrap's source among the image's sources). `rm -r`, not -rf: a
+# release whose package moves the folder fails here, never silently.
 FROM node AS codex
 ARG ASSISTANT_CLI=1
 ARG CODEX_RELEASE_TAG=rust-v0.173.0
@@ -335,6 +341,7 @@ ARG CODEX_NOTICE_SHA256=9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd
 COPY --chown=0:0 agents/codex/ /opt/agents/codex/
 RUN if [ "${ASSISTANT_CLI}" = 1 ]; then \
         npm ci --prefix /opt/agents/codex --no-audit --no-fund && npm cache clean --force \
+        && rm -r /opt/agents/codex/node_modules/@openai/codex-linux-*/vendor/*/codex-resources/voice \
         && curl -fsSLo /opt/agents/codex/LICENSE \
             https://raw.githubusercontent.com/openai/codex/${CODEX_RELEASE_TAG}/LICENSE \
         && echo "${CODEX_LICENSE_SHA256}  /opt/agents/codex/LICENSE" | sha256sum -c - \
@@ -374,19 +381,22 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
     fi
 
 
-# -- the licence texts of the libraries the wheels carry -----------------------
+# -- the licence texts of the libraries the wheels and npm packages carry -------
 # A wheel carries libraries of other projects (auditwheel's grafts, soundfile's
-# libsndfile and the codecs linked into it), and not always their licences'
-# texts, which every one of them wants beside its copy. These are the texts
+# libsndfile and the codecs linked into it), the Codex CLI's npm package its
+# programs, bubblewrap and ripgrep, and not always their licences' texts,
+# which every one of them wants beside its copy. These are the texts
 # scripts/bundled_libraries.json pins — each by digest, from its project's own
 # release or a distribution's copy of it; a fetch that fails is tried again,
-# there are twenty of them in one step — all of them in every variant: what a
-# variant's wheels carry is
+# there are two dozen of them in one step — all of them in every variant: what
+# a variant carries is
 # known only once it is built (its sources' /packages.json lists it), and a
 # text too many costs kilobytes. A test holds this list to the table's.
 FROM system AS licences
 RUN mkdir /licences && cd /licences \
     && fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; } \
+    && fetch d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc codex-rust-v0.173.0-LICENSE \
+        https://raw.githubusercontent.com/openai/codex/rust-v0.173.0/LICENSE \
     && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
         https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
     && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \
@@ -399,6 +409,8 @@ RUN mkdir /licences && cd /licences \
         https://raw.githubusercontent.com/xiph/flac/1.4.3/COPYING.Xiph \
     && fetch b7a5f14a8719bce5e49a761998aa55438fc890fb40f71228d6a49546f6d5690d krb5-1.18.2-NOTICE \
         https://raw.githubusercontent.com/krb5/krb5/krb5-1.18.2-final/NOTICE \
+    && fetch 68467e731f4744bd6e0bb69e8df9c3a994e09cd6b203d0c41327ac6d079c581d libcap-2.75-License \
+        https://sources.debian.org/data/main/libc/libcap2/1:2.75-10+deb13u1/License \
     && fetch e548c96c0c09397c94b5c5531836c02ff2c403f1f2b130cad8e3ec9439b5a7cc libjpeg-turbo-3.0.4-LICENSE.md \
         https://raw.githubusercontent.com/libjpeg-turbo/libjpeg-turbo/3.0.4/LICENSE.md \
     && fetch d2ab5758336489da61c12cc5bb757da5339c4ae9001f9bb0562b4370249af814 libogg-1.3.5-COPYING \
@@ -425,8 +437,12 @@ RUN mkdir /licences && cd /licences \
         https://sources.debian.org/data/main/p/pcre3/2:8.39-15/LICENCE \
     && fetch c4a8b89cd38d6a7501d5b11a472fa15e71a051b66d6331c6cda364101389d6ee pcre2-10.32-LICENCE \
         https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.32/LICENCE \
+    && fetch 9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a pcre2-10.45-LICENCE.md \
+        https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.45/LICENCE.md \
     && fetch 9bf20ee493926a7e17a74bc7f05089fbc014269667b1540bc35a6b194a40c9de postgresql-17.0-COPYRIGHT \
         https://raw.githubusercontent.com/postgres/postgres/REL_17_0/COPYRIGHT \
+    && fetch 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f ripgrep-15.2.0-LICENSE-MIT \
+        https://raw.githubusercontent.com/BurntSushi/ripgrep/15.2.0/LICENSE-MIT \
     && fetch 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 zlib-1.3.1-LICENSE \
         https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE
 

@@ -41,6 +41,18 @@ build — the file's own digest: each one's version, a copyleft one's source,
 a permissive one's licence text. What the table does not know is listed as
 unknown, and images build stops on it by name.
 
+An npm package's declared licence says as little of the native files it
+carries: the Codex CLI's platform package holds its own programs beside
+bubblewrap (LGPL) and ripgrep. So every ELF file under a package's folder
+(a nested package's are its own) is identified through the same table, its
+rows named `of` the package; an npm package has no extension modules, so
+every one of them needs a row. Where a package states its parts' sources
+itself (a `sources.json` of schema 1 beside or above the file: each
+part's name, version, archive URL and SHA-256 — Codex's voice runtime),
+a row may read the version and the source from there (`sources_json`,
+the part's name), and a package's own `licenses/` folder and NOTICE are
+licence files its rows' texts are searched in.
+
 `bundled` downloads the copyleft libraries' sources and the pinned licence
 texts, each checked against its digest.
 
@@ -76,6 +88,9 @@ from typing import Dict, Iterable, List, Optional, Tuple
 _GPL = re.compile(r"\b(?:A|L)?GPL\b|\b(?:A|L)?GPL-?[0-9v]|GNU (?:Affero |Lesser |Library )?General Public",
                   re.IGNORECASE)
 _LICENCE_FILE = re.compile(r"(?:^|/)(?:LICEN[CS]E|COPYING)[^/]*$", re.IGNORECASE)
+# What an npm package keeps its parts' notices in besides: a NOTICE, and a
+# licenses/ folder of texts named for each part (Codex's voice runtime)
+_NPM_LICENCE_FILE = re.compile(r"(?:^|/)(?:(?:LICEN[CS]E|COPYING|NOTICE)[^/]*|licen[cs]es/[^/]+)$", re.IGNORECASE)
 HTTP_TIMEOUT_S = 120
 LAUNCHPAD = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
 PYPI = "https://pypi.org/pypi"
@@ -198,13 +213,41 @@ def _dist_key(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def library_version(row: dict, path: Path, facts: dict) -> Optional[str]:
+def stated_source(root: Path, relative: str, part: str) -> Optional[dict]:
+    """What the package's own sources.json — the nearest one at or above
+    the file, within the package — says of the bundled part `part`: its
+    entry (version, url, sha256), None where no sources.json is there or it
+    names no such native library. A sources.json of another schema stops
+    the inventory: what it says cannot be read as this one."""
+    # a RECORD may name a file outside its site (`../../bin/…`): nothing
+    # above the package speaks for it
+    folder = Path(os.path.normpath(root / relative)).parent
+    if not folder.is_relative_to(root):
+        return None
+    while True:
+        listed = folder / "sources.json"
+        if listed.is_file():
+            stated = json.loads(listed.read_text(encoding="utf-8"))
+            if stated.get("schema_version") != 1:
+                raise SystemExit(f"{listed}: a schema this script does not read ({stated.get('schema_version')!r})")
+            return next((entry for entry in stated.get("sources", [])
+                         if entry.get("name") == part and entry.get("role") == "native-library"), None)
+        if folder == root:
+            return None
+        folder = folder.parent
+
+
+def library_version(row: dict, path: Path, facts: dict, stated: Optional[dict] = None) -> Optional[str]:
     """The version of the library `row` identified, by the first of the
     row's ways to read it that names one — never a guess: a way that finds
     nothing, or more than one, gives way to the next, and after the last
-    the version is unknown."""
+    the version is unknown. `stated`: the package's own sources.json entry
+    for the row's part (stated_source)."""
     for way in row.get("version", []):
-        if way == "debuglink":
+        if way == "sources_json":
+            if stated is not None:
+                return stated["version"]
+        elif way == "debuglink":
             built = _DEBUGLINK_BUILD.match(facts["debuglink"] or "")
             if built:
                 return built.group("version")
@@ -237,18 +280,19 @@ def linked_library(part: dict) -> dict:
     return {**stated, "source": part["source"]} if part["copyleft"] else {**stated, "licence_text": part["text"]}
 
 
-def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List[str]) -> Tuple[List[dict], dict]:
-    """Every library a distribution carries — each ELF file of its RECORD
-    that is not one of its extension modules: what a repair tool grafted
-    into `<name>.libs/`, what it ships as data (soundfile's libsndfile), its
-    own libraries and programs — identified by the table: (the libraries,
-    the texts of the distribution's licence files they cite). A library
-    the table does not name, a copyleft one whose version or source it does
-    not know, a permissive one whose licence text is found nowhere, one
-    others are linked into in a build the table does not know, is listed
-    with `unknown`: images build stops on it by name."""
-    licence_files = sorted(f for f in files if _LICENCE_FILE.search(f) or ".dist-info/licenses/" in f)
-    own_files = [f for f in licence_files if ".dist-info/" in f]
+def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List[str],
+                      licence_files: List[str], own_files: List[str]) -> Tuple[List[dict], dict]:
+    """Every library a distribution or an npm package carries — each ELF
+    file of its RECORD (of its folder) that is not one of its extension
+    modules: what a repair tool grafted into `<name>.libs/`, what it ships
+    as data (soundfile's libsndfile), its own libraries and programs —
+    identified by the table: (the libraries, the texts of the licence files
+    they cite). `licence_files`: the files a row's texts are searched in;
+    `own_files`: those that are its own licence. A library the table does
+    not name, a copyleft one whose version or source it does not know, a
+    permissive one whose licence text is found nowhere, one others are
+    linked into in a build the table does not know, is listed with
+    `unknown`: images build stops on it by name."""
     texts: Dict[str, str] = {}
     found = []
     for relative in files:
@@ -278,13 +322,17 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
                 continue
             entry["static"] = [linked_library(part) for part in linked]
         if row["copyleft"]:
-            version = library_version(row, path, facts)
+            stated = stated_source(site, relative, row["sources_json"]) if "sources_json" in row else None
+            version = library_version(row, path, facts, stated)
+            known = dict(row.get("sources", {}))
+            if stated is not None:
+                known.setdefault(stated["version"], {"url": stated["url"], "sha256": stated["sha256"]})
             if version is None:
                 entry["unknown"] = "its version: the library names none the table can read"
-            elif version not in row.get("sources", {}):
+            elif version not in known:
                 entry.update(version=version, unknown=f"the source of version {version}: the table has none")
             else:
-                entry.update(version=version, source=row["sources"][version])
+                entry.update(version=version, source=known[version])
         else:
             held = own_files if row.get("own") else [
                 f for f in licence_files
@@ -296,7 +344,7 @@ def bundled_libraries(table: List[dict], dist_name: str, site: Path, files: List
             elif "text" in row:
                 entry["licence_text"] = row["text"]
             else:
-                entry["unknown"] = "its licence text: neither the wheel's licence files nor the table hold it"
+                entry["unknown"] = "its licence text: neither the package's licence files nor the table hold it"
         found.append(entry)
     return sorted(found, key=lambda b: b["file"]), texts
 
@@ -322,7 +370,9 @@ def python_packages(site: Path, table: List[dict]) -> List[dict]:
         licence = expression or "; ".join(filter(None, [stated.splitlines()[0][:200] if stated else "",
                                                         *[c.split(" :: ")[-1] for c in classifiers]]))
         entry = {"name": meta["Name"], "version": dist.version, "licence": licence, "gpl": marked}
-        bundled, texts = bundled_libraries(table, meta["Name"], site, files)
+        licence_files = sorted(f for f in files if _LICENCE_FILE.search(f) or ".dist-info/licenses/" in f)
+        bundled, texts = bundled_libraries(table, meta["Name"], site, files, licence_files,
+                                           [f for f in licence_files if ".dist-info/" in f])
         if bundled:
             entry["bundled"] = bundled
         if texts:
@@ -331,8 +381,21 @@ def python_packages(site: Path, table: List[dict]) -> List[dict]:
     return sorted(found, key=lambda p: p["name"].lower())
 
 
-def npm_packages(roots: Iterable[Path]) -> List[dict]:
-    """Every package under each `node_modules` root, nested ones included."""
+def _package_files(folder: Path) -> List[str]:
+    """The files of the npm package in `folder`, relative to it: not those
+    of the packages nested in its own node_modules."""
+    files = []
+    for at, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != "node_modules"]
+        files += [str((Path(at) / name).relative_to(folder)) for name in names]
+    return sorted(files)
+
+
+def npm_packages(roots: Iterable[Path], table: List[dict]) -> List[dict]:
+    """Every package under each `node_modules` root, nested ones included,
+    with the native files each carries (bundled_libraries): its own
+    licence files are those at its top, and its NOTICE and licenses/
+    folders are searched for its parts' texts."""
     found = {}
     for root in roots:
         for folder, dirs, files in os.walk(root):
@@ -345,9 +408,17 @@ def npm_packages(roots: Iterable[Path]) -> List[dict]:
             meta = json.loads((Path(folder) / "package.json").read_text(encoding="utf-8"))
             licence = meta.get("license") or ""
             licence = licence.get("type", "") if isinstance(licence, dict) else str(licence)
-            found[(meta.get("name"), meta.get("version"))] = {
-                "name": meta.get("name"), "version": meta.get("version"), "licence": licence,
-                "gpl": gpl(licence), "where": str(root)}
+            entry = {"name": meta.get("name"), "version": meta.get("version"), "licence": licence,
+                     "gpl": gpl(licence), "where": str(root)}
+            package_files = _package_files(Path(folder))
+            licence_files = [f for f in package_files if _NPM_LICENCE_FILE.search(f)]
+            bundled, texts = bundled_libraries(table, meta.get("name") or "", Path(folder), package_files,
+                                               licence_files, [f for f in licence_files if "/" not in f])
+            if bundled:
+                entry["bundled"] = bundled
+            if texts:
+                entry["licence_texts"] = texts
+            found[(meta.get("name"), meta.get("version"))] = entry
     return sorted(found.values(), key=lambda p: (p["name"] or "", p["version"] or ""))
 
 
@@ -380,6 +451,7 @@ def inventory(table: Path, out: Path) -> None:
     site = Path(next(p for p in sys.path if p.endswith("site-packages") and Path(p).is_dir()))
     roots = [p for p in [*sorted(Path("/opt/agents").glob("*/node_modules")),
                          Path("/usr/local/lib/node_modules")] if p.is_dir()]
+    rows = load_table(table)
     found = {
         "architecture": subprocess.run(["dpkg", "--print-architecture"], check=True, capture_output=True,
                                        text=True).stdout.strip(),
@@ -387,8 +459,8 @@ def inventory(table: Path, out: Path) -> None:
                      "deno": _version("deno", "--version"),
                      "claude-code": os.environ.get("SAUTIUM_CLAUDE_CODE")},
         "ubuntu": ubuntu_packages(listed, Path("/usr/share/doc")),
-        "python": python_packages(site, load_table(table)),
-        "npm": npm_packages(roots),
+        "python": python_packages(site, rows),
+        "npm": npm_packages(roots, rows),
     }
     (out / "packages.json").write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     apt_lists(out / "apt")

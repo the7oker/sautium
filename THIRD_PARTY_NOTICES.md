@@ -36,7 +36,11 @@ downloads it from npm at that pinned version on first use and runs it only
 after checking it against that lockfile. OpenAI Codex CLI (Apache-2.0) is
 carried in the published CPU images' variants with the assistant, at the
 version `backend/agents/codex/` pins, with its licence and notice at
-`/opt/agents/codex/`.
+`/opt/agents/codex/`. Its npm platform package carries bubblewrap
+(LGPL-2.0-or-later, built from the copy Codex's source tree vendors, with
+libcap 2.75 linked in) and ripgrep 15.2.0 (MIT OR Unlicense, with PCRE2
+10.45 linked in); the images leave out its voice runtime (GStreamer, GLib
+and their kin), which only Codex's interactive TUI starts.
 
 Build tooling (not shipped): Inno Setup (Inno Setup License), rcedit (MIT,
 edits the resources of the copied `pythonw.exe`).
@@ -80,16 +84,19 @@ texts). The libsndfile that `soundfile`'s wheel carries (1.2.2) has six
 libraries linked into it: mpg123 1.32.3 (LGPL-2.1) and LAME 3.100
 (LGPL-2.0-or-later), whose sources go with libsndfile's own, and FLAC 1.4.3,
 libogg 1.3.5, libvorbis 1.3.7 and Opus 1.4 (BSD-3-Clause, Xiph.Org
-Foundation), whose licence texts go with the image. All of this is one
+Foundation), whose licence texts go with the image. The Codex CLI's
+bubblewrap goes with its source, the Codex release's tag tarball, and the
+permissive programs of that package with their licence texts. All of this is one
 artifact in the same registry repository as the image, tagged
 `<variant>-<key>-sources`, its digest named beside the image's in
 `desktop/release_images.json` (`sources`): the list at its `/packages.json`,
-Ubuntu's sources under `/ubuntu/`, PyPI's under `/pypi/`, the wheels'
-libraries' sources and texts under `/bundled/`. Each image says so itself:
+Ubuntu's sources under `/ubuntu/`, PyPI's under `/pypi/`, the wheels' and
+the npm packages' libraries' sources and texts under `/bundled/`. Each image says so itself:
 `/usr/local/share/doc/sautium/NOTICE` names where every component's licence
 lies in the image and the reference of its sources artifact, and
 `/usr/local/share/doc/sautium/licences/` holds the licence texts of the
-libraries inside the wheels whose wheels do not bring them.
+libraries inside the wheels whose wheels do not bring them, and of the
+Codex CLI's programs and the permissive libraries its package carries.
 
 ## Carried in the tree (Web UI)
 

@@ -153,10 +153,13 @@ RUN curl -fsSLo /tmp/node.tar.xz \
 # The agent CLIs at the exact versions and integrity hashes their lockfiles
 # name (agents/*/package-lock.json). They move with a release — a new
 # lockfile and a rebuilt image — never at a container's start, and the CLI's
-# own updater stays off: the node's user cannot write here.
+# own updater stays off: the node's user cannot write here. Codex's voice
+# runtime (GStreamer, GLib: LGPL) is the TUI's alone and goes, as in the CPU
+# image (Dockerfile.mac's codex stage says why).
 COPY agents/ /opt/agents/
 RUN npm ci --prefix /opt/agents/claude-code --no-audit --no-fund \
     && npm ci --prefix /opt/agents/codex --no-audit --no-fund \
+    && rm -r /opt/agents/codex/node_modules/@openai/codex-linux-*/vendor/*/codex-resources/voice \
     && npm cache clean --force
 ENV PATH=/opt/agents/claude-code/node_modules/.bin:/opt/agents/codex/node_modules/.bin:$PATH
 ENV DISABLE_AUTOUPDATER=1

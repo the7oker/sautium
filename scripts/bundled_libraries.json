@@ -595,6 +595,100 @@
    "project": "llvmlite (LLVM inside)",
    "licence": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
    "copyleft": false
+  },
+  {
+   "name": "codex|codex-code-mode-host",
+   "of": [
+    "@openai/codex"
+   ],
+   "project": "the Codex CLI (OpenAI): its own programs",
+   "licence": "Apache-2.0",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0/LICENSE",
+    "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+    "file": "codex-rust-v0.173.0-LICENSE"
+   }
+  },
+  {
+   "name": "bwrap",
+   "of": [
+    "@openai/codex"
+   ],
+   "project": "bubblewrap (as the Codex CLI builds it: codex-rs/vendor/bubblewrap, codex-rs/bwrap)",
+   "licence": "LGPL-2.0-or-later",
+   "copyleft": true,
+   "version": [
+    "digest"
+   ],
+   "digests": {
+    "da9054d94cd60449bc998be430706ccd9d3fb8a1fcde0df86cbf134150e2848a": "rust-v0.173.0",
+    "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378": "rust-v0.173.0"
+   },
+   "sources": {
+    "rust-v0.173.0": {
+     "url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.173.0.tar.gz",
+     "sha256": "752ec1791e3303173fcd7d144a6fe22d7a6a63e1905bbed0f8d6a65749ad849e"
+    }
+   },
+   "static": [
+    {
+     "build": "the Codex CLI's rust-v0.173.0 npm packages (cargo, .github/scripts/install-musl-build-tools.sh: libcap 2.75 by digest)",
+     "digests": [
+      "da9054d94cd60449bc998be430706ccd9d3fb8a1fcde0df86cbf134150e2848a",
+      "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378"
+     ],
+     "linked": [
+      {
+       "project": "libcap",
+       "licence": "BSD-3-Clause OR GPL-2.0-only",
+       "copyleft": false,
+       "version": "2.75",
+       "text": {
+        "url": "https://sources.debian.org/data/main/libc/libcap2/1:2.75-10+deb13u1/License",
+        "sha256": "68467e731f4744bd6e0bb69e8df9c3a994e09cd6b203d0c41327ac6d079c581d",
+        "file": "libcap-2.75-License"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "rg",
+   "of": [
+    "@openai/codex"
+   ],
+   "project": "ripgrep",
+   "licence": "MIT OR Unlicense",
+   "copyleft": false,
+   "text": {
+    "url": "https://raw.githubusercontent.com/BurntSushi/ripgrep/15.2.0/LICENSE-MIT",
+    "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+    "file": "ripgrep-15.2.0-LICENSE-MIT"
+   },
+   "static": [
+    {
+     "build": "ripgrep 15.2.0 (rev e89fff89ac) as the Codex CLI's rust-v0.173.0 npm packages carry it (rg --version: PCRE2 10.45)",
+     "digests": [
+      "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849",
+      "e36d0eb52e70696bdf1781392722e05a21bb91d3b7b762ef5ec20e5df2ec687b"
+     ],
+     "linked": [
+      {
+       "project": "PCRE2",
+       "licence": "BSD-3-Clause WITH PCRE2-exception",
+       "copyleft": false,
+       "version": "10.45",
+       "text": {
+        "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.45/LICENCE.md",
+        "sha256": "9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a",
+        "file": "pcre2-10.45-LICENCE.md"
+       }
+      }
+     ]
+    }
+   ]
   }
  ]
 }

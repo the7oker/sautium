@@ -274,12 +274,14 @@ def test_the_tables_rows_are_complete():
                 assert ("source" in part) != ("text" in part), part["project"]
                 assert pin["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
         if row["copyleft"]:
-            assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string"}
-            assert row["sources"], row["name"]
-            for version, source in row["sources"].items():
+            assert row["version"] and set(row["version"]) <= {"debuglink", "build_id", "digest", "gcc", "string",
+                                                              "sources_json"}
+            assert row.get("sources") or "sources_json" in row["version"], row["name"]
+            assert ("sources_json" in row) == ("sources_json" in row["version"]), row["name"]
+            for version, source in row.get("sources", {}).items():
                 assert source["url"].startswith("https://") and re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
             pinned = [*row.get("build_ids", {}).values(), *row.get("digests", {}).values()]
-            assert set(pinned) <= set(row["sources"]), row["name"]
+            assert set(pinned) <= set(row.get("sources", {})), row["name"]
         else:
             assert row.get("texts") or row.get("text") or row.get("own"), row["name"]
             if "text" in row:
@@ -326,6 +328,146 @@ def test_the_shipped_table_identifies_what_the_measured_wheels_carry(tmp_path):
     assert versions[("libscipy_openblas.so", None)]["licence_file"] == "scipy-1.0.dist-info/licenses/LICENSE"
 
 
+# -- the native files an npm package carries ---------------------------------------
+
+GLIB_STATED = {"name": "glib", "version": "2.88.3", "role": "native-library",
+               "url": "https://example.invalid/glib-2.88.3.tar.xz", "sha256": "6" * 64}
+NPM_TABLE = [
+    {"name": r"libglib-2\.0\.so\.0", "of": ["@vendor/cli"], "project": "GLib", "licence": "LGPL-2.1-or-later",
+     "copyleft": True, "version": ["sources_json"], "sources_json": "glib"},
+    {"name": r"libopus\.so\.0", "of": ["@vendor/cli"], "project": "Opus", "licence": "BSD-3-Clause",
+     "copyleft": False, "texts": ["^Opus is"]},
+    {"name": "cli", "of": ["@vendor/cli"], "project": "the CLI's own program", "licence": "Apache-2.0",
+     "copyleft": False, "own": True},
+]
+
+
+def _npm_package(root: Path, name: str, files: dict, licence: str = "Apache-2.0") -> Path:
+    """A package installed under the node_modules `root`: its package.json and its files."""
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "package.json").write_text(json.dumps({"name": name, "version": "1.0.0-linux-x64",
+                                                     "license": licence}))
+    for path, content in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(content if isinstance(content, bytes) else content.encode())
+    return folder
+
+
+def _npm(root: Path, table=NPM_TABLE) -> dict:
+    return {p["name"]: p for p in sources.npm_packages([root], table)}
+
+
+def test_an_npm_packages_native_files_are_identified_by_the_table_and_its_own_sources_json(tmp_path):
+    """Codex's shape: a native runtime folder with its own sources.json and
+    licenses/ beside the package's own program — the copyleft library's
+    version and source read from the sources.json, the permissive one's text
+    from the folder's licence files, the program under the package's own
+    licence; a nested package's files are its own, never its parent's."""
+    root = tmp_path / "node_modules"
+    _npm_package(root, "@vendor/cli", {
+        "LICENSE": "Apache License 2.0",
+        "vendor/x86_64/bin/cli": elf(),
+        "vendor/x86_64/voice/lib/libglib-2.0.so.0": elf(soname="libglib-2.0.so.0"),
+        "vendor/x86_64/voice/lib/libopus.so.0": elf(soname="libopus.so.0"),
+        "vendor/x86_64/voice/sources.json": json.dumps({"schema_version": 1, "sources": [
+            {"name": "meson", "version": "1.12.0", "role": "build-tool", "url": "https://example.invalid/meson",
+             "sha256": "7" * 64},
+            GLIB_STATED]}),
+        "vendor/x86_64/voice/licenses/Opus.txt": "Opus is free software\n",
+        "vendor/x86_64/voice/NOTICE.md": "GLib under the LGPL\n",
+        "node_modules/nested/package.json": json.dumps({"name": "nested", "version": "2.0.0", "license": "MIT"}),
+        "node_modules/nested/libmystery.so": elf(soname="libmystery.so"),
+        "README.md": "words",
+    })
+    found = _npm(root)
+    cli = found["@vendor/cli"]
+    by_file = {b["file"]: b for b in cli["bundled"]}
+    assert sorted(by_file) == ["vendor/x86_64/bin/cli", "vendor/x86_64/voice/lib/libglib-2.0.so.0",
+                               "vendor/x86_64/voice/lib/libopus.so.0"]
+    assert by_file["vendor/x86_64/voice/lib/libglib-2.0.so.0"] == {
+        "file": "vendor/x86_64/voice/lib/libglib-2.0.so.0", "name": "libglib-2.0.so.0", "project": "GLib",
+        "licence": "LGPL-2.1-or-later", "copyleft": True, "version": "2.88.3",
+        "source": {"url": GLIB_STATED["url"], "sha256": GLIB_STATED["sha256"]}}
+    assert by_file["vendor/x86_64/voice/lib/libopus.so.0"]["licence_file"] == "vendor/x86_64/voice/licenses/Opus.txt"
+    assert by_file["vendor/x86_64/bin/cli"]["licence_file"] == "LICENSE"
+    assert cli["licence_texts"] == {"LICENSE": "Apache License 2.0",
+                                    "vendor/x86_64/voice/licenses/Opus.txt": "Opus is free software\n"}
+    # the nested package is listed on its own, its library unknown to the table — and stops the build by name
+    (mystery,) = found["nested"]["bundled"]
+    assert (mystery["file"], mystery["unknown"]) == ("libmystery.so", "no row of the table names it")
+
+
+def test_an_npm_package_that_says_nothing_of_its_native_files_leaves_them_unknown(tmp_path):
+    """No sources.json, no licence text, no row: each file unknown by name,
+    never a pass; and a sources.json of a schema this script does not read
+    stops the inventory itself."""
+    root = tmp_path / "node_modules"
+    folder = _npm_package(root, "@vendor/cli", {
+        "vendor/lib/libglib-2.0.so.0": elf(soname="libglib-2.0.so.0"),
+        "vendor/lib/libopus.so.0": elf(soname="libopus.so.0"),
+        "vendor/bin/cli": elf(),
+        "vendor/codex-resources/libgstreamer-1.0.so.0": elf(soname="libgstreamer-1.0.so.0"),
+    })
+    unknown = {b["file"]: b["unknown"] for b in _npm(root)["@vendor/cli"]["bundled"]}
+    assert unknown == {
+        "vendor/lib/libglib-2.0.so.0": "its version: the library names none the table can read",
+        "vendor/lib/libopus.so.0": "its licence text: neither the package's licence files nor the table hold it",
+        "vendor/bin/cli": "its licence text: neither the package's licence files nor the table hold it",
+        "vendor/codex-resources/libgstreamer-1.0.so.0": "no row of the table names it"}
+    # a sources.json that names other parts than the library's: its version is still unknown
+    (folder / "vendor" / "sources.json").write_text(json.dumps({"schema_version": 1, "sources": [
+        dict(GLIB_STATED, role="build-tool")]}))
+    unknown = {b["file"]: b.get("unknown") for b in _npm(root)["@vendor/cli"]["bundled"]}
+    assert unknown["vendor/lib/libglib-2.0.so.0"] == "its version: the library names none the table can read"
+    # a file a RECORD names outside its site: no sources.json above the package speaks for it
+    (tmp_path / "sources.json").write_text(json.dumps({"schema_version": 1, "sources": [GLIB_STATED]}))
+    assert sources.stated_source(folder, "../../../bin/libglib-2.0.so.0", "glib") is None
+    (folder / "vendor" / "sources.json").write_text(json.dumps({"schema_version": 2, "sources": [GLIB_STATED]}))
+    with pytest.raises(SystemExit, match="a schema this script does not read"):
+        _npm(root)
+
+
+CODEX_TAG = re.search(r"^ARG CODEX_RELEASE_TAG=(\S+)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)[1]
+
+
+def test_the_codex_rows_are_the_pinned_releases():
+    """The Codex CLI's platform package carries its own programs, bubblewrap
+    (LGPL-2.0-or-later, built from the Codex tree's vendored copy with libcap
+    linked in) and ripgrep (PCRE2 linked in), measured on rust-v0.173.0's
+    linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09). bubblewrap's
+    rows name builds by their bytes, so a Codex bump that moves the pin
+    without them stops here, before images build would."""
+    rows = {row["name"]: row for row in sources.load_table(TABLE) if row.get("of") == ["@openai/codex"]}
+    assert set(rows) == {"codex|codex-code-mode-host", "bwrap", "rg"}
+    bwrap = rows["bwrap"]
+    assert (bwrap["licence"], bwrap["copyleft"], bwrap["version"]) == ("LGPL-2.0-or-later", True, ["digest"])
+    assert set(bwrap["digests"].values()) == {CODEX_TAG} and len(bwrap["digests"]) == 2      # x86_64, aarch64
+    assert bwrap["sources"][CODEX_TAG]["url"] == (f"https://github.com/openai/codex/archive/refs/tags/"
+                                                  f"{CODEX_TAG}.tar.gz")
+    (build,) = bwrap["static"]
+    assert build["digests"] == list(bwrap["digests"]) and CODEX_TAG in build["build"]
+    assert [(p["project"], p["version"], p["copyleft"]) for p in build["linked"]] == [("libcap", "2.75", False)]
+    (build,) = rows["rg"]["static"]
+    assert CODEX_TAG in build["build"] and len(build["digests"]) == 2
+    assert [(p["project"], p["version"], p["copyleft"]) for p in build["linked"]] == [("PCRE2", "10.45", False)]
+    assert rows["codex|codex-code-mode-host"]["text"]["sha256"] == re.search(
+        r"^ARG CODEX_LICENSE_SHA256=(\S+)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)[1]
+    assert not any(re.fullmatch(row["name"], "codex-voice-host") for row in rows.values())
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.mac", "Dockerfile"])
+def test_the_images_leave_codexs_voice_runtime_out(dockerfile):
+    """GStreamer and GLib come with Codex for its TUI's voice alone: the
+    image removes the folder in the same step that installs it, so no layer
+    holds it — with `rm -r`, which fails when the folder is not there."""
+    text = (ROOT / "backend" / dockerfile).read_text(encoding="utf-8")
+    step = re.search(r"npm ci --prefix /opt/agents/codex [^\n]*\n([^\n]*)\n", text)
+    assert step is not None
+    assert step[1].strip() == ("&& rm -r /opt/agents/codex/node_modules/@openai/codex-linux-*/vendor/*/"
+                               "codex-resources/voice \\")
+
+
 def _text_pins(rows) -> list:
     """Every licence text the table pins: a permissive library's own, and
     those of the permissive libraries linked into another."""
@@ -369,7 +511,7 @@ def test_the_image_lays_in_every_licence_text_the_table_pins():
     assert 'fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; }' in stage
     pins = _text_pins(sources.load_table(TABLE))
     assert sorted(laid) == sorted((pin["sha256"], pin["file"], pin["url"]) for pin in pins)
-    assert len({pin["file"] for pin in pins}) == len(pins) == 21
+    assert len({pin["file"] for pin in pins}) == len(pins) == 25
 
 
 class _Files(http.server.BaseHTTPRequestHandler):

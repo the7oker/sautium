@@ -790,12 +790,12 @@ def test_the_image_says_what_it_is_and_where_its_sources_are():
     assert [name for name, text in stages.items() if "SOURCES_REF" in text] == ["notice"]
     text = (REPO / "backend" / "image_notice.txt").read_text(encoding="utf-8")
     assert text.count("@SOURCES_REF@") == 1
-    # every copyleft library the table knows a wheel to carry, or to have linked in, is named
+    # every copyleft library the table knows a wheel or an npm package to carry, or to have linked in, is named
     table = json.loads((REPO / "scripts" / "bundled_libraries.json").read_text(encoding="utf-8"))["libraries"]
     named = [part["project"] for row in table
              for part in (row, *(linked for build in row.get("static", []) for linked in build["linked"]))
              if part["copyleft"]]
-    assert len(named) == 9
+    assert len(named) == 10
     flat = " ".join(text.split())
     for project in named:
         assert ("GCC's runtime libraries" if project.startswith("GCC's ") else project.split(" (")[0]) in flat, project
