@@ -173,6 +173,31 @@ def _text(html):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).replace(" .", ".").replace(" ,", ",").strip()
 
 
+def test_play_on_the_first_screen_plays_his_filter_in_either_form_and_start_waits_for_a_second():
+    """AB-4 items 7 and 8 (the owner's screen and word, 12-09): with Find my
+    filter refused the page sat on "Two filters, blind" with no second, Play
+    and Start off and nothing said; and Play played the pair's 1 and 2. Now
+    Play is never off for want of a second — one bar, "Plays it with your
+    filter" in either form — the pair's option says to choose the second
+    first, and Start says why it waits."""
+    alone, played, chosen, chain = _ab4({"screen": "open", "view": _ready()},
+                                        {"screen": "open", "view": _ready(learned=2)},
+                                        {"screen": "open", "view": _ready(second="xtr-mp")},
+                                        {"screen": "open", "view": _ready(form="chain")})
+    for html in (alone, chosen, chain):
+        assert "disabled" not in re.search(r'<button[^>]*data-ab="learn"[^>]*>', html).group(0)
+        assert html.count('data-ab-frag="') == 1 and 'data-ab-frag=""' in html and "ab-pairbars" not in html
+        assert "Plays it with your filter" in html
+    assert ('Yours, sinc-MG. <button class="ab-link" type="button" data-ab-ov="pick">'
+            'Choose the filter to compare yours with first ›</button>') in alone
+    begin = re.search(r'<button[^>]*data-ab="begin"[^>]*>', alone).group(0)
+    assert "disabled" in begin and "Start needs a filter to compare yours with." in alone
+    assert "Played 2 times" in _text(played)
+    assert "Choose the filter" not in chosen and "Start needs" not in chosen
+    assert "disabled" not in re.search(r'<button[^>]*data-ab="begin"[^>]*>', chosen).group(0)
+    assert "Yours, sinc-MG, against xtr-mp" in _text(chosen)
+
+
 def test_earlier_answers_show_as_lines_with_start_again():
     v = _ready(form="chain", chain={"to_hear": 6, "left_out": [], "history": [
         "9 Dec: phase — no difference heard; where it cuts — no difference heard"]})

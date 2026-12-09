@@ -13011,21 +13011,22 @@
         : `<button class="hqp-chip-btn${custom ? ' is-on' : ''}" type="button" data-ab="len-other"${off}>${
             custom ? `${Math.round(p.length_s)} s` : '… s'}</button>`;
       const playLabel = learning ? 'Playing…' : learned ? '▶ Play again' : '▶ Play';
+      // Play plays the passage with his own filter in either form: to find
+      // it and warm up the ear (the owner, 2026-12-09, AB-4 item 8 — the
+      // pair's 1 and 2 belong to its test). With no second chosen yet, Start
+      // waits and says why (item 7)
+      const alone = pair && !second;
       const learnLine = learning ? ''
-        : learned ? `Played ${abNum(learned)} ${learned === 1 ? 'time' : 'times'}`
-        : pair ? 'Plays both, 1 then 2, without names' : 'Plays it with your filter';
-      const bars = pair
-        ? `<div class="ab-pairbars"><span>1</span><div class="ab-frag" data-ab-frag="1"><i></i></div>
-             <span>2</span><div class="ab-frag" data-ab-frag="2"><i></i></div></div>`
-        : '<div class="ab-frag" data-ab-frag=""><i></i></div>';
+        : learned ? `Played ${abNum(learned)} ${learned === 1 ? 'time' : 'times'}` : 'Plays it with your filter';
+      const bars = '<div class="ab-frag" data-ab-frag=""><i></i></div>';
       const chain = v.chain;
       const chainCap = ab.chainRefused ? escapeHtml(ab.chainRefused.message) + abWay(ab.chainRefused.way)
         : `Yours against one other at a time${chain ? ` · ${abNum(chain.to_hear)} to hear${chain.left_out.length
             ? ` · <button class="ab-link" type="button" data-ab-ov="reasons">${abNum(chain.left_out.length)} left out ›</button>` : ''}` : ''}`;
-      const pairCap = `Yours, ${escapeHtml(v.yours.name)}, against ${second
-        ? `${escapeHtml(second)} · <button class="ab-link" type="button" data-ab-ov="pick">Change ›</button>`
-        : v.seconds.empty ? `none here. ${escapeHtml(v.seconds.empty.words)}${abWay(v.seconds.empty.way)}`
-        : '<button class="ab-link" type="button" data-ab-ov="pick">one you choose ›</button>'}`;
+      const pairCap = second
+        ? `Yours, ${escapeHtml(v.yours.name)}, against ${escapeHtml(second)} · <button class="ab-link" type="button" data-ab-ov="pick">Change ›</button>`
+        : v.seconds.empty ? `Yours, ${escapeHtml(v.yours.name)}, against none here. ${escapeHtml(v.seconds.empty.words)}${abWay(v.seconds.empty.way)}`
+        : `Yours, ${escapeHtml(v.yours.name)}. <button class="ab-link" type="button" data-ab-ov="pick">Choose the filter to compare yours with first ›</button>`;
       const opt = (f, title, cap, disabled) => `
         <div class="ab-opt${form === f ? ' is-on' : ''}" role="radio" tabindex="${disabled ? -1 : 0}" aria-checked="${form === f}"
              ${disabled ? 'aria-disabled="true" ' : ''}data-ab="form" data-form="${f}">
@@ -13051,7 +13052,7 @@
               </div>
               <div class="ab-learn">
                 <button class="hqp-chip-btn ab-learn-play" type="button" data-ab="learn"${
-                  learning || (pair && !second) ? ' disabled' : ''}>${playLabel}</button>
+                  learning ? ' disabled' : ''}>${playLabel}</button>
                 <span class="ab-warn"${learning ? ' data-ab-state' : ''}>${learnLine}</span>
               </div>
               ${bars}
@@ -13072,8 +13073,9 @@
             ${abSay(ab)}
           </div>
         </div>
-        <div class="ab-foot"><button class="btn-primary" type="button" data-ab="begin"${
-          learning || (pair && !second) || L.begin != null ? ' disabled' : ''}>Start the test</button></div>`;
+        <div class="ab-foot">${alone ? '<p class="ab-small ab-why">Start needs a filter to compare yours with.</p>' : ''}
+          <button class="btn-primary" type="button" data-ab="begin"${
+          learning || alone || L.begin != null ? ' disabled' : ''}>Start the test</button></div>`;
     },
 
     chain: (ab) => {

@@ -2092,6 +2092,26 @@ def test_stopped_at_auto_offers_both_ways_and_a_chosen_rate_is_put_back(ab):
     assert ab.q("SELECT set_rate, before_rate FROM hqp_ab_sittings") == [(1, 0)]
 
 
+def test_play_on_the_first_screen_plays_his_filter_alone_in_either_form(ab):
+    """AB-4 item 8 (the owner, 2026-12-09: "the main screen's Play plays the
+    current filter: its purpose is to find the passage and warm up the
+    ear"): the pair's Play played both, 1 then 2, and with no second chosen
+    it played nothing (item 7). Now it plays his filter alone, a second
+    chosen or not; 1 and 2 belong to the test."""
+    fake = ab.fake
+    hqp_ab.open_sitting("pair")
+    ab.wait_phase("ready")
+    for second in (None, "ext2"):
+        if second:
+            hqp_ab.command("form", form="pair", second=second)
+            assert ab.wait(lambda: hqp_ab.view()["second"] == second and ab.phase() == "ready", 60)
+        n, adds = len(fake.sets), len(fake.adds)
+        learned = hqp_ab.view()["learned"]
+        hqp_ab.command("learn")
+        assert ab.wait(lambda: hqp_ab.view()["learned"] == learned + 1 and ab.phase() == "ready", 60)
+        assert {x1 for _, _, x1 in fake.sets[n:]} <= {fake.FILTERS.index("xla")}, fake.sets[n:]
+        assert len(fake.adds) - adds == 1
+    assert ab.q("SELECT learn_plays FROM hqp_ab_sittings") == [(2,)]
 
 
 def test_a_filter_over_10_minutes_to_start_is_left_out_with_its_reason(ab, monkeypatch):

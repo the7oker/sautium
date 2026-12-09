@@ -907,8 +907,6 @@ class Sitting:
                     # A form this sitting cannot take, or a filter it cannot try,
                     # is said on the sheet; the sitting goes on as it was
                     self.say = {"line": str(e)}
-            elif name == "learn" and self.form == "pair" and self.second is None:
-                self.say = {"line": "Choose the filter to compare yours with"}
             elif name == "fresh":
                 self._fresh()
             elif name == "learn":
@@ -1667,14 +1665,14 @@ class Sitting:
     # -- learning the passage, the test -------------------------------------------------------
 
     def _learn(self) -> None:
-        """▶ Play: their filter (the chain), or both, 1 then 2 in a drawn order
-        (the pair) — no duel, no listen, a count on the sitting."""
+        """▶ Play: the passage with their own filter, in either form — to find
+        the passage and warm up the ear (the owner, 2026-12-09, AB-4 item 8:
+        the pair's 1 and 2 belong to its test) — no duel, no listen, a count
+        on the sitting."""
         self.phase = "learning"
         self._publish()
-        plays = ([self.yours] if self.form == "chain"
-                 else random.sample([self.yours, self.second], 2))
         try:
-            self._step(plays, time.monotonic(), ["yours"] if self.form == "chain" else ["1", "2"])
+            self._step([self.yours], time.monotonic(), ["yours"])
         finally:
             self.phase = "ready"
         self.learned += 1
