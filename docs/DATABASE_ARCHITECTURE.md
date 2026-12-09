@@ -422,9 +422,14 @@ minted. A name's artist is resolved when its album is derived: a binding
 or a performer that changes later moves it at the album's next event or
 sweep, not before. The derive is one transaction a batch, an album's write
 its own savepoint: one that fails (an artist merged away meanwhile) is
-logged and taken again at once, then with the worker's next round; a canon
-merge racing the derive can fail its own artist delete on the RESTRICT key
-and roll back (it is run again; ALBUM-CREDITS-1 O1). An artist row only a
+logged and taken again at once, then with the worker's next round. Every
+merge and sweep of artists takes the derives' lock before it writes (since
+2026-12-09, NODE-FIXES-4, B-292: the canon's merge `recanonicalize_artist`,
+the phantom discard, the CLI's name clean and un-split GC; the scanner's
+prune and the HQPlayer forget already did): a derive naming the row it
+removes commits before it reads, or comes after it — before, one between
+the merge's re-point and its delete failed that delete on the RESTRICT key
+and rolled the merge back (ALBUM-CREDITS-1 O1). An artist row only a
 credit made goes when no credit names it, as the composer derive's does
 (no MBID, refuted binding, similar edge or compound membership), under
 the derives' lock (`lock_credits`), taken before the batch writes. A node that deleted its dump, or reads a dump

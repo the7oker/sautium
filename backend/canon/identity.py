@@ -13,6 +13,7 @@ from typing import List, Tuple, Optional, Dict
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from credits import lock_credits
 from desktop.p2p import material
 from uuid_utils import artist_uuid, track_uuid, album_uuid
 from play_stats import refresh_play_stats
@@ -741,6 +742,11 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     if not rekey and source_str != str(artist_uuid(canonical_name)) and names_a_file(db, source_str):
         db.execute(text("UPDATE artists SET last_mb_sync = now() WHERE id = :id"), {"id": source_str})
         return source_str
+    # The derives' lock first, before any row the merge writes: a derive that
+    # names the source row commits before the re-point reads, or comes after
+    # the delete — between the two its credit failed the delete on the
+    # RESTRICT key and rolled the merge back (B-292)
+    lock_credits(db)
     canonical_id = str(_ensure_artist(db, canonical_name))
 
     def _stamp():

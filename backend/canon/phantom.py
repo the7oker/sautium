@@ -39,7 +39,8 @@ import logging
 from collections import defaultdict
 from typing import Optional, Set, Tuple
 
-from db_pool import db_query, get_conn
+from credits import CREDITS_LOCK_KEY
+from db_pool import db_execute, db_query, get_conn, transaction
 
 logger = logging.getLogger(__name__)
 
@@ -263,7 +264,6 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
 
     from psycopg2.extras import execute_values
     with get_conn() as conn:
-        conn.autocommit = True
         with conn.cursor() as cur:
             if rows:
                 execute_values(cur,
@@ -273,23 +273,27 @@ def _bind_chosen(chosen: dict, ph_ids: list, stats: dict, dry_run: bool, discard
             # execute_values' rowcount only reflects the last page; rows is the
             # deduped attempt count (ON CONFLICT skips already-mapped MBIDs).
             stats["canonized"] = len(rows)
-            if discard:
-                # Discard the batch's failures: every phantom this pass could not give
-                # an MBID (not in MB, or namesakes genre couldn't split — collabs land
-                # here) is invisible bloat, since downstream filters to canonized
-                # artists. Edges/members CASCADE; re-minted from Last.fm next sync if
-                # still similar. The dedup conflict-losers above are swept here too.
-                cur.execute("""
-                    DELETE FROM artists a
-                    WHERE a.id = ANY(%s::uuid[])
-                      AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-                      AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
-                      AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = a.id)
-                      AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = a.id)
-                """, (ph_ids,))
-                stats["discarded"] = cur.rowcount
-            cur.execute("UPDATE artists SET last_mb_sync = now() WHERE id = ANY(%s::uuid[])",
-                        (ph_ids,))
+    if discard:
+        # Discard the batch's failures: every phantom this pass could not give
+        # an MBID (not in MB, or namesakes genre couldn't split — collabs land
+        # here) is invisible bloat, since downstream filters to canonized
+        # artists. Edges/members CASCADE; re-minted from Last.fm next sync if
+        # still similar. The dedup conflict-losers above are swept here too.
+        # Under the derives' lock, taken first (credits.lock_credits): a credit
+        # a derive is writing for a stub is committed before the sweep reads,
+        # never met by its delete on the RESTRICT key (B-292)
+        with transaction() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (CREDITS_LOCK_KEY,))
+            cur.execute("""
+                DELETE FROM artists a
+                WHERE a.id = ANY(%s::uuid[])
+                  AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+                  AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
+                  AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = a.id)
+                  AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = a.id)
+            """, (ph_ids,))
+            stats["discarded"] = cur.rowcount
+    db_execute("UPDATE artists SET last_mb_sync = now() WHERE id = ANY(%s::uuid[])", (ph_ids,))
     logger.info("phantom canon: %s", stats)
     return stats
 
