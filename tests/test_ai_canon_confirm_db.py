@@ -771,3 +771,35 @@ def test_a_pick_that_is_one_of_the_rows_links_is_applied_and_a_link_not_answered
                        SELECT %s, id, 'overlap_verified' FROM artists WHERE name = 'Jon'""", (JON,))
 
     assert ai_canon.ai_canonize()["canonized"] == 1 and len(prompts) == 2
+
+
+def test_a_run_held_between_names_says_why_until_the_wait_ends(node):
+    """B-296: the hold between names says the hours' line at its start, the
+    music's when it comes, the hours' again when it goes, and None at the
+    wait's end — what the run's strip shows while it waits."""
+    import threading
+    import time
+    from desktop.p2p import load_meter
+    conn, fake, ai_canon, monkeypatch = node
+    _model(monkeypatch, ai_canon, JON)
+    said, switch = [], load_meter.listening
+
+    def until(n):
+        deadline = time.monotonic() + 5
+        while len(said) < n and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return len(said) == n
+    quiet = "Waits for the quiet hours to end at 08:00"
+    switch.set_quiet("08:00")
+    run = threading.Thread(target=lambda: list(ai_canon.ai_canonize_stream(dry_run=True, said=said.append)),
+                           daemon=True)
+    run.start()
+    assert until(1)
+    switch.set(True)
+    assert until(2)
+    switch.set(False)
+    assert until(3)
+    switch.set_quiet(None)
+    run.join(5)
+    assert not run.is_alive()
+    assert said == [quiet, load_meter.LISTENING_WAIT, quiet, None]

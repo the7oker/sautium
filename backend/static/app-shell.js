@@ -13848,8 +13848,14 @@
     if (notices.get('claude_code.signed_out')) {
       return '<span class="research-pending is-blocked">Waits for Claude sign-in</span>';
     }
+    // The drain waits before its next claim (B-296): the chip's room holds
+    // the reason; the sheet says the hold's whole line, until when
+    if (gear.research_waits) {
+      return `<span class="research-pending">${RESEARCH_WAITS[gear.research_waits.for]}</span>`;
+    }
     return '<span class="research-pending">Awaiting research</span>';
   }
+  const RESEARCH_WAITS = { music: 'Waits while HQPlayer plays', quiet: 'Waits out the quiet hours' };
 
   function emailRowHTML(account, emailStatus) {
     const email = (emailStatus && emailStatus.email) || (account && account.email) || '';
@@ -16944,6 +16950,14 @@
               <button class="refresh" data-open-ai>Sign in</button>
             </div>
           </div>`;
+      } else if (g.research_waits) {
+        researchHTML = `
+          <div class="research-card">
+            <div class="research-state-row">
+              <span class="research-state-label is-awaiting">${escapeProfileHtml(g.research_waits.line)}</span>
+            </div>
+            <p class="research-prose empty">We don't have a community summary for this model yet. Research is heavy background work: it waits while HQPlayer plays on this machine and through the quiet hours, then the queue goes on by itself.</p>
+          </div>`;
       } else {
         researchHTML = `
           <div class="research-card">
@@ -17870,7 +17884,8 @@
     el.querySelector('[data-close]').focus();
   }
 
-  // AI canonization tier — toggle + "Run now" + live progress/reasoning log.
+  // AI canonization tier — toggle + "Run now" + live progress/reasoning log;
+  // under the strip, why a run waits (the music or the quiet hours, B-296).
   // `offered`: the node offers the offline databases (dumpsOffered) — the
   // catalogue's need then says where to download it.
   function _renderAiCanon(ai, offered) {
@@ -17909,7 +17924,8 @@
             <span class="stats">${job.processed||0} / ${job.total||0}<span class="eta">${tally}</span></span>
           </div>
           <div class="bar"><div class="fill" style="width:${pct}%;"></div></div>
-        </div>` : `
+        </div>
+        ${job.held ? `<div class="action-progress" data-canon-held>${escapeProfileHtml(job.held)}</div>` : ''}` : `
         <div class="btn-row single">
           <button class="btn ${noDump ? 'btn-secondary' : 'btn-primary'}" data-action="run-canon" ${noDump ? 'disabled' : ''}>Run now</button>
         </div>

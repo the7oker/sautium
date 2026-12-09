@@ -140,8 +140,9 @@ def run_parallel_enrichment(
         return result_parts
 
     # The run's halves hold the accelerator for hours on a fresh library: at
-    # each batch seam - its generators ask the cancel flag before every batch -
-    # a stream's analysis or lyrics waiting for it go first (device.give_way).
+    # each seam - its generators ask the cancel flag before every batch, and a
+    # batch of the audio half ends at a track for it (_ends_batch) - a stream's
+    # analysis or lyrics waiting for it go first (device.give_way).
     # A node that stops ends the run there, the accelerator no longer its own:
     # no stage after it begins, and what the run would release is not its own
     left_the_lane = []
@@ -205,6 +206,19 @@ def run_parallel_enrichment(
 
     def _halted():
         return bool(left_the_lane) or cancel_flag()
+
+    def _ends_batch(worked):
+        """Before each track of a pass's batch, `worked` of it worked, never
+        waiting: a reason the seam holds for or ends on has come — a Stop,
+        the music or the quiet hours, the node stopping, and once the batch
+        has worked a track, a pass waiting for the lane. True ends the batch
+        there and the seam is asked at once: the run holds at its next track
+        (B-295; a Pi's batch of instruments runs up to an hour). A waiting
+        pass cuts no batch before its first track: the run, given the lane
+        back behind it, works a track a turn however soon the next asks."""
+        from device import heavy_pass_wanted, heavy_passes_closed
+        return (cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_passes_closed()
+                or (worked > 0 and heavy_pass_wanted()))
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
     def _run_gpu_pipeline():
@@ -289,7 +303,7 @@ def run_parallel_enrichment(
                 _update_progress()
                 _counted(combined, "sonic", AudioEmbeddingGenerator().sonic_pass(
                     **gpu_kwargs, cancel_flag=_seam, force=force_sonic, since_file_id=since,
-                    on_batch=_progress("Sonic analysis")))
+                    on_batch=_progress("Sonic analysis"), end_batch=_ends_batch))
                 pipeline_progress["gpu"] = (f"GPU: {combined['sonic'].get('success', 0)} sonic"
                                             + refused_said(combined["sonic"]))
                 _update_progress()
@@ -322,7 +336,7 @@ def run_parallel_enrichment(
             _update_progress()
             _counted(combined, "instruments", AudioAnalyzer().instrument_pass(
                 force=force_instruments, cancel_flag=_instrument_seam, attempted=taken,
-                on_batch=_progress("Instruments"), **gpu_kwargs))
+                on_batch=_progress("Instruments"), end_batch=_ends_batch, **gpu_kwargs))
             pipeline_progress["gpu"] = (f"GPU: {combined.get('sonic', {}).get('success', 0)} sonic"
                                         f"{refused_said(combined.get('sonic', {}))}, "
                                         f"{combined['instruments'].get('success', 0)} instruments")
