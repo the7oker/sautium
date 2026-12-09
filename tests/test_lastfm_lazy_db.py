@@ -439,8 +439,12 @@ def test_an_error_verdict_holds_a_bio_only_artist_for_its_window(cur, sent):
 
     assert background_enrichment._step_missing_artists(30)["processed"] == 0
     assert lastfm.ask_page(artist, "Erring") is None
-    cur.execute("UPDATE external_metadata SET updated_at = now() - interval '8 days' "
-                "WHERE entity_id = %s AND metadata_type = 'bio'", (artist,))
+    # its window past (written anew: an UPDATE's trigger stamps updated_at now)
+    cur.execute("DELETE FROM external_metadata WHERE entity_id = %s AND metadata_type = 'bio'",
+                (artist,))
+    cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
+                "data, fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', '{}', "
+                "'error', now() - interval '8 days')", (artist,))
     sent.answers["Erring"] = _info("Erring")
     assert background_enrichment._step_missing_artists(30)["success"] == 1
 
