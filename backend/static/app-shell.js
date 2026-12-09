@@ -14989,7 +14989,7 @@
     return run
       ? 'This install was set up without the full-length channel\'s runtime: tracks stream as 30-second '
         + `excerpts. On the machine, run ${run}`
-      : (window.Sautium.console || {}).kind === 'by_hand'
+      : window.Sautium.console.kind === 'by_hand'
         ? 'The full-length channel\'s runtime is missing from this node\'s image, which Sautium\'s compose '
           + 'files build with it: tracks stream as 30-second excerpts. Build it again as '
           + '<code>docs/DOCKER.md</code> › Updating a node set up by hand says.'

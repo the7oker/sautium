@@ -96,11 +96,12 @@ itself ("Is a directory"). The Web UI says every one of them whole, `cd
 /home/<user>/sautium && ./sautium pair`, with the folder the host agent
 reports with its answers (since 2026-12-08, B-303), and "in the folder
 Sautium was installed in" before the agent's first answer, or on a
-`docker-compose.pi.yml` node with no host agent (since 2026-12-09, B-318). On a Docker
-host `./sautium` does not serve (Windows, macOS, the GPU file on Linux),
-`docker exec sautium-backend python -m pairing` prints the pairing code's QR
-and its link, from any shell on that machine; such a node is updated as
-[Updating a node set up by hand](#updating-a-node-set-up-by-hand) says.
+`docker-compose.pi.yml` node with no host agent (since 2026-12-09, B-318).
+On a Docker host `./sautium` does not serve (Windows, macOS, the GPU file on
+Linux), `docker exec sautium-backend python -m pairing` prints the pairing
+code's QR and its link, from any shell on that machine; such a node is
+updated as [Updating a node set up by hand](#updating-a-node-set-up-by-hand)
+says.
 
 The CPU image (`backend/Dockerfile.mac`) takes three build arguments, read
 from `.env` by `docker-compose.pi.yml` and by the host agent's update:
