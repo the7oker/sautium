@@ -180,8 +180,8 @@
           // open artist page re-fetches its own snapshot.
           window.dispatchEvent(new CustomEvent('sautium:lb-changed'));
         } else if (msg.t === 'artist') {
-          // Payload-free: an opened composer's bio fetch ended — the open
-          // artist page re-fetches its own snapshot.
+          // Payload-free: a Last.fm fetch an opened artist or genre page
+          // asked for ended — the open page re-fetches its own snapshot.
           window.dispatchEvent(new CustomEvent('sautium:artist-changed'));
         } else if (msg.t === 'notice') {
           // The active-conditions snapshot (cooldowns, deferred catalog

@@ -58,15 +58,21 @@ _NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
 def cur(scratch_dsn, monkeypatch):
     import psycopg2
     from sqlalchemy.orm import sessionmaker
+    import psycopg2.pool
+    import db_pool
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    # the node's Last.fm budget is read through db_pool (lastfm.budget_left)
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
         c.execute("TRUNCATE artists, tracks, albums, external_metadata, embedding_models CASCADE")
         yield c
     conn.close()
+    pool.closeall()
     engine.dispose()
 
 
@@ -124,7 +130,7 @@ def _asked_info(sent) -> list:
     return sorted(a for m, a in sent if m == "artist.getInfo")
 
 
-def test_bio_text_is_what_a_person_reads_and_a_link_line_alone_is_none():
+def test_bio_text_is_the_text_before_the_notices_and_a_link_line_alone_is_none():
     from lastfm import bio_text
     link = LINK.format(name="121569")
     assert bio_text(link, None) == ""
@@ -136,6 +142,24 @@ def test_bio_text_is_what_a_person_reads_and_a_link_line_alone_is_none():
     assert bio_text(None, "From Wikipedia. This article uses material from the Wikipedia "
                           "article X") == "From Wikipedia."
     assert bio_text(None, None) == ""
+
+
+def test_bio_notice_is_what_the_page_shows_under_the_text():
+    """Last.fm's terms (4.2.4) ask its licence notices kept intact where its
+    text is shown, and the text's own CC BY-SA asks its attribution: the
+    notices bio_text cuts are the page's, under the text (LASTFM-LAZY-1,
+    the legal read of 2026-12-09)."""
+    from lastfm import bio_notice
+    adele = "Adele is a singer. " + LINK.format(name="Adele")
+    assert bio_notice("Short. " + LINK.format(name="Adele"), adele + TAIL) == (
+        "Read more on Last.fm" + TAIL)
+    assert bio_notice("A band from Kuopio. " + LINK.format(name="A.C.E."), None) == (
+        "Read more on Last.fm")
+    wiki = ("This article uses material from the Wikipedia article \"X\", which is released "
+            "under the Creative Commons Attribution-Share-Alike License 3.0.")
+    assert bio_notice(None, "From Wikipedia. " + wiki) == wiki
+    assert bio_notice("No notice here.", None) == ""
+    assert bio_notice(None, None) == ""
 
 
 def test_a_stub_answer_stores_no_bio_keeps_the_page_and_counts_and_waits_its_window(cur, lastfm):
@@ -227,7 +251,7 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
 
 
 def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
-    from lastfm import LastFmService
+    from lastfm import ARTIST_PARTS, BACKGROUND, LastFmService
     from database import get_db_context
     answers, _ = lastfm
     artist = _owned_artist(cur, "Anekka")
@@ -237,7 +261,7 @@ def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
     answers["Anekka"] = _info("Anekka", summary=LINK.format(name="Anekka"), listeners=7)
 
     with get_db_context() as db:
-        result = LastFmService().enrich_artist(db, artist, "Anekka")
+        result = LastFmService(BACKGROUND).enrich_artist(db, artist, "Anekka", ARTIST_PARTS)
 
     assert result["status"] == "success" and result["stored"]["bio"] is False
     assert _page(_bio(cur, artist)) == ("The lead singer.", "The lead singer of a band.", True, 7)

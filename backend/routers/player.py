@@ -1702,8 +1702,9 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     lb_evt.clear()
                     yield 'data: {"t": "lb"}\n\n'
                 if "artist" in kinds:
-                    # Payload-free: an opened composer's bio fetch ended — the
-                    # open artist page re-fetches its own snapshot.
+                    # Payload-free: a Last.fm fetch an opened artist or genre
+                    # page asked for ended — the open page re-fetches its own
+                    # snapshot.
                     artist_evt.clear()
                     yield 'data: {"t": "artist"}\n\n'
                 # before the derivations below, which wait on threads

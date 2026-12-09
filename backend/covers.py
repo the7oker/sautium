@@ -4,7 +4,8 @@ Cover art ingestion (lazy on-demand).
 Resolution order for a single media_file:
   1. embedded FLAC PICTURE type 3 (front cover) — preferred source
   2. external file in album directory (priority: cover > folder > front > ...)
-  3. Last.fm cover URL (size=mega) for the album
+  3. the Cover Art Archive's front of the album's release group (a folder's
+     fallback, where the canon bound one)
 
 Each source is hashed (BLAKE2b-256) for dedup, resized to 1024px WebP q=85 and
 stored as a blob. Perceptual hash (imagehash.phash) is computed for future
@@ -22,7 +23,7 @@ attempts but allowing manual retry after a re-scan / metadata fix.
 
 Public entry points:
   resolve_cover_for_media_file(db, media_file_id) -> Optional[UUID]
-  resolve_cover_for_folder(db, media_file_id) -> Optional[UUID]
+  resolve_cover_for_folder(db, media_file_id, ask_art) -> Optional[UUID]
   process_pending(db, media_file_id) -> Optional[UUID]   # + marks row processed
   art_source(url) / fetch_art(source, url)   # outside art, by ART_SOURCES only
 """
@@ -35,7 +36,7 @@ import uuid
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import httpx
 import imagehash
@@ -664,36 +665,23 @@ def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
     return final
 
 
-def _lookup_album_artist(db: Session, media_file_id: int) -> Optional[tuple[str, str]]:
-    """Return (artist_name, album_title) for a media_file, or None."""
-    row = db.execute(
-        text("""
-            SELECT a.name, al.title
-            FROM media_files mf
-            JOIN tracks t ON t.id = mf.track_id
-            JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
-            JOIN artists a ON a.id = ta.artist_id
-            JOIN album_variants av ON av.id = mf.album_variant_id
-            JOIN albums al ON al.id = av.album_id
-            WHERE mf.id = :id
-            LIMIT 1
-        """),
-        {"id": media_file_id},
-    ).first()
-    if not row:
-        return None
-    return (row[0], row[1])
-
-
-def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.UUID]:
+def resolve_cover_for_folder(
+    db: Session,
+    media_file_id: int,
+    ask_art: Callable[[str, str], Tuple[int, str, bytes]],
+) -> Optional[uuid.UUID]:
     """Resolve cover for a media_file's whole folder.
 
     Strategy:
       1. For every media_file in the same directory: run the standard
          per-file resolution (embedded → external) and persist cover_id.
-      2. For files still without a cover, fall back to Last.fm
-         (album.getInfo image at size=mega). One Last.fm call covers the
-         whole folder — same album, same image.
+      2. For files still without a cover, fall back to the Cover Art
+         Archive's front of the album's release group. One fetch covers
+         the whole folder — same album, same image. `ask_art(source, url)`
+         is the caller's outside-art policy, (status, mime, body) as
+         fetch_art answers: the route's cache, single flight and per-source
+         breaker (routers/covers._art_lookup), so an archive.org outage
+         costs no folder a stalled fetch.
       3. For files that still have nothing, pin SENTINEL_COVER_ID so we
          never re-scan them. The /api/covers endpoint maps the sentinel
          to a 404 with short Cache-Control so a manual rescan can clear
@@ -711,7 +699,7 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
         return None
     if src_row[1] is not None:
         # A copy that is away (a Rescan found none of its files): its files
-        # cannot be read now, and an answer pinned now — Last.fm's image, the
+        # cannot be read now, and an answer pinned now — an outside image, the
         # sentinel — would outlive its return. Nothing is written; the
         # endpoint serves the deferred 404 until the copy is back.
         return None
@@ -741,41 +729,37 @@ def resolve_cover_for_folder(db: Session, media_file_id: int) -> Optional[uuid.U
         else:
             still_unresolved.append(mid)
 
-    # Fallback: Last.fm cover for the album (one fetch shared by siblings).
+    # Fallback, one fetch shared by the siblings: the Cover Art Archive's
+    # front of the album's release group, where the canon bound one. Until
+    # LASTFM-LAZY-1 (2026-12-09) Last.fm's album.getInfo image came here;
+    # Last.fm's terms forbid storing its images (4.1, 5.1.8), so it is
+    # asked no more.
     if still_unresolved:
-        meta = _lookup_album_artist(db, media_file_id)
-        lastfm_cover_id: Optional[uuid.UUID] = None
-        url: Optional[str] = None
+        outside_cover_id: Optional[uuid.UUID] = None
         transient = False
-        if meta and settings.lastfm_api_key:
-            if api_cooldown.cooling_down('lastfm'):
-                # Last.fm is rate-limiting us — treat as transient so the folder
-                # retries after the cooldown clears instead of pinning SENTINEL.
+        rg = db.execute(
+            text("SELECT al.musicbrainz_id::text FROM media_files mf "
+                 "JOIN album_variants av ON av.id = mf.album_variant_id "
+                 "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id"),
+            {"id": media_file_id}).scalar()
+        if rg:
+            status, _mime, body = ask_art("caa", CAA_FRONT_URL.format(rg=rg))
+            if status == 200:
+                outside_cover_id = ingest_cover(db, body, source_type="external",
+                                                source_path=f"caa:{rg}")
+            elif status != 404:
                 transient = True
-            else:
-                from lastfm import LastFmService
-                from photo_fetch import TransientFetchError
-                try:
-                    url = LastFmService().get_album_cover_url(meta[0], meta[1])
-                except TransientFetchError as e:
-                    logger.warning(f"Last.fm album cover transient for {meta[0]} - {meta[1]}: {e}")
-                    url = None
-                    transient = True
-            if url:
-                lastfm_cover_id = ingest_cover_from_url(
-                    db, url, source_path=f"lastfm:{meta[0]}/{meta[1]}",
-                )
 
-        if lastfm_cover_id is not None:
+        if outside_cover_id is not None:
             for mid in still_unresolved:
                 db.execute(
                     text("UPDATE media_files SET cover_id = :c WHERE id = :m"),
-                    {"c": lastfm_cover_id, "m": mid},
+                    {"c": outside_cover_id, "m": mid},
                 )
                 if mid == media_file_id:
-                    requested_cover = lastfm_cover_id
+                    requested_cover = outside_cover_id
         elif transient:
-            # Transient Last.fm failure — leave cover_id NULL so a later
+            # Transient failure — leave cover_id NULL so a later
             # request retries, instead of pinning SENTINEL permanently.
             # requested_cover stays None → endpoint serves a deferred 404.
             pass

@@ -233,7 +233,7 @@ def callback(nonce: str, token: str) -> str:
     page when nothing was earned. A stale or foreign nonce changes nothing
     and wakes nobody, and neither does a second callback while the first is
     still exchanging."""
-    from lastfm import LastFmService, SourceUnavailable
+    from lastfm import CONNECT, LastFmService, SourceUnavailable
     with _lock:
         flow = _flow
         if flow is None or not secrets.compare_digest(flow.nonce.encode(), nonce.encode()):
@@ -247,7 +247,7 @@ def callback(nonce: str, token: str) -> str:
                             "Return to Sautium.")
         flow.exchanging = True
     try:
-        session_key, username = LastFmService().auth_session(token)
+        session_key, username = LastFmService(CONNECT).auth_session(token)
         persist(session_key, username)
     except SourceUnavailable as e:
         # No answer about the token, which Last.fm keeps good for an hour:

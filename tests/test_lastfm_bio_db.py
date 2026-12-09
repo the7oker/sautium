@@ -37,15 +37,21 @@ _NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
 def cur(scratch_dsn, monkeypatch):
     import psycopg2
     from sqlalchemy.orm import sessionmaker
+    import psycopg2.pool
+    import db_pool
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    # the node's Last.fm budget is read through db_pool (lastfm.budget_left)
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
+    monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
         c.execute("TRUNCATE artists, tracks, albums, external_metadata CASCADE")
         yield c
     conn.close()
+    pool.closeall()
     engine.dispose()
 
 

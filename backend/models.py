@@ -150,6 +150,7 @@ class Artist(Base):
     artist_type = Column(ArtistTypeEnum, default="unknown")
     verification_status = Column(VerificationStatusEnum, default="unverified")
     gender = Column(ArtistGenderEnum, default="unknown")        # unknown/female/male/mixed
+    bio_gender = Column(ArtistGenderEnum)                       # the bio's reading; gender is apply_mb_artist_facts'
     is_vocalist = Column(ArtistVocalistEnum, default="unknown") # unknown/vocal/instrumental
     raw_name = Column(String(500))                             # original tag value before normalization
     name_latin = Column(String(500))                           # Latin transliteration of name for cross-script fuzzy search (Phase 0a)

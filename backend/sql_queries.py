@@ -473,7 +473,8 @@ ARTIST_COMPOSER_ONLY = """(NOT EXISTS (SELECT 1 FROM track_artists ta
 # Owned, and on no owned track: a composer, or an artist MusicBrainz credits
 # an owned album to and no file names. He engages nothing — no slice, no
 # background bio — so what his page has comes from the page itself (an opened
-# page asks Last.fm for his bio, routers/artists._composer_bio).
+# page asks Last.fm, lastfm.ask_page, as every artist's does since
+# LASTFM-LAZY-1).
 ARTIST_UNPERFORMED = f"""(NOT EXISTS (SELECT 1 FROM track_artists ta
                           JOIN owned_files f ON f.track_id = ta.track_id
                          WHERE ta.artist_id = a.id)
@@ -501,7 +502,8 @@ NEGATIVE_CACHE_WINDOW = """
 # Whether Last.fm is due to be asked for the bio of an `artists` row aliased
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
 # B-27) and no verdict of the source within its window — the precondition of
-# the background step and an opened composer's page, the only two that ask.
+# the background step's top set and of every on-request ask (lastfm.ask_page,
+# ask_shown).
 ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                     WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
                       AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))
@@ -510,6 +512,37 @@ ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
     + NEGATIVE_CACHE_WINDOW + ")"
 
+# Whether an artist (aliased `a`) of whom only the bio was fetched — the
+# `info` row a passive show leaves (lastfm.enrich_artist, LASTFM-LAZY-1) —
+# still owes the full set: unless Last.fm's verdict on the full fetch is an
+# error within its window, which the row would otherwise re-ask every pass.
+ARTIST_FULL_OWED = """EXISTS (SELECT 1 FROM external_metadata em
+                 WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                   AND em.source = 'lastfm' AND em.metadata_type = 'info')
+     AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                      WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                        AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                        AND em.fetch_status = 'error'""" + NEGATIVE_CACHE_WINDOW + ")"
+
+# Which of Last.fm's three artist calls an artist (aliased `a`) still lacks,
+# as the columns `info`, `tags`, `similar` (LASTFM-LAZY-1): getInfo while his
+# bio is due; getTopTags where a passive show fetched the bio alone (the
+# `info` row) or nothing was ever fetched; getSimilar where none was ever
+# answered (`last_similar_sync`) and Last.fm's last verdict on the name is
+# not a miss or an error within its window. An opened page and the top set's
+# fill ask exactly these, each counted.
+ARTIST_LASTFM_LACKS = f"""
+       ({ARTIST_BIO_DUE}) AS info,
+       ({ARTIST_FULL_OWED}
+        OR ({ARTIST_BIO_DUE}
+            AND NOT EXISTS (SELECT 1 FROM artist_tags at
+                             WHERE at.artist_id = a.id AND at.source = 'lastfm'))) AS tags,
+       (a.last_similar_sync IS NULL
+        AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                         WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                           AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                           AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """)) AS similar"""
+
 # An artist nothing credits — no track, no album, no credit, no album credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists
 # carries (track_credits.artist_id RESTRICTs, so one without it fails).
@@ -517,3 +550,63 @@ ARTIST_UNCREDITED = """NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artis
               AND NOT EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = {a}.id)
               AND NOT EXISTS (SELECT 1 FROM track_credits tc WHERE tc.artist_id = {a}.id)
               AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = {a}.id)"""
+
+# Whether Last.fm is due to be asked for the text of a `genres` row aliased
+# `g`: none stored and no verdict within its window. Asked only by an opened
+# genre page (lastfm.ask_genre, LASTFM-LAZY-1).
+GENRE_TEXT_DUE = """NOT EXISTS (SELECT 1 FROM genre_descriptions gd
+                    WHERE gd.genre_id = g.id AND gd.source = 'lastfm')
+     AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                      WHERE em.entity_type = 'genre' AND em.entity_id = g.id::text
+                        AND em.source = 'lastfm' AND em.metadata_type = 'description'""" \
+    + NEGATIVE_CACHE_WINDOW + ")"
+
+# ---------------------------------------------------------------------------
+# The top set: the artists Last.fm is asked about AHEAD (LASTFM-LAZY-1)
+# ---------------------------------------------------------------------------
+# The node's own budget (lastfm.MONTHLY_BUDGET) cannot fetch every engaged
+# artist ahead, and a person reads few of them: the background fetches the
+# artists of the person's own listening, the rest are asked when shown
+# (lastfm.ask_page / ask_shown). Ranked by the listening time of the last
+# LASTFM_TOP_DAYS (completed, unskipped listens, native and imported) of each
+# track's primary artists, then by owned duration (a track once, whatever
+# copies it has); K is the smallest count whose artists hold
+# LASTFM_TOP_COVER of that listening, clamped to [FLOOR, CEILING] — so a node
+# with no recent listening ranks by owned duration alone and takes the floor.
+# The clamps from the master's own listening (2026-11-30): 31 artists held
+# 80 % of its 90 days (56 held 90 %), 2–3 of them new each month. A set's
+# first fill costs three requests an artist: the ceiling's 300 fit the
+# background's 350 of one month, the floor's 150 leave it room.
+# Columns: artist_id, rank (1 = first).
+LASTFM_TOP_DAYS = 90
+LASTFM_TOP_COVER = 0.8
+LASTFM_TOP_FLOOR = 50
+LASTFM_TOP_CEILING = 100
+
+LASTFM_TOP_SET = f"""
+        WITH listened AS (
+            SELECT ta.artist_id, sum(lh.duration_listened) AS secs
+              FROM listening_history lh
+              JOIN track_artists ta ON ta.track_id = lh.track_id AND ta.role = 'primary'
+             WHERE lh.completed AND NOT lh.skipped
+               AND lh.started_at > now() - INTERVAL '{LASTFM_TOP_DAYS} days'
+             GROUP BY ta.artist_id
+        ), owned AS (
+            SELECT ta.artist_id, sum(o.secs) AS secs
+              FROM (SELECT DISTINCT ON (f.track_id) f.track_id, f.duration_seconds AS secs
+                      FROM owned_files f ORDER BY f.track_id) o
+              JOIN track_artists ta ON ta.track_id = o.track_id AND ta.role = 'primary'
+             GROUP BY ta.artist_id
+        ), ranked AS (
+            SELECT artist_id,
+                   row_number() OVER w AS rank,
+                   sum(coalesce(l.secs, 0)) OVER (w ROWS UNBOUNDED PRECEDING) AS covered,
+                   sum(coalesce(l.secs, 0)) OVER () AS total
+              FROM listened l FULL JOIN owned o USING (artist_id)
+            WINDOW w AS (ORDER BY coalesce(l.secs, 0) DESC, coalesce(o.secs, 0) DESC, artist_id)
+        )
+        SELECT artist_id, rank FROM ranked
+         WHERE rank <= (SELECT LEAST({LASTFM_TOP_CEILING}, GREATEST({LASTFM_TOP_FLOOR},
+                                     coalesce(min(rank) FILTER (WHERE total > 0
+                                                  AND covered >= {LASTFM_TOP_COVER} * total), 0)))
+                          FROM ranked)"""

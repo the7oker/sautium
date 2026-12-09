@@ -221,6 +221,8 @@ def normalize_compound_artist(
             raw_name = COALESCE(raw_name, name)
         WHERE id = :id
     """), {"status": status, "id": compound_str})
+    # a member's MBID is not the act's: the gender is the bio's word alone
+    db.execute(text("SELECT apply_mb_artist_facts(ARRAY[CAST(:id AS uuid)])"), {"id": compound_str})
 
     logger.info(
         f"  Split '{compound_name}' -> {parts}: "

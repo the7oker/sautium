@@ -22,101 +22,40 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_BIO_DUE, ARTIST_UNPERFORMED, HERE, album_away, best_rip_order, owned_rank
+from sql_queries import ARTIST_UNPERFORMED, HERE, album_away, best_rip_order, owned_rank
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/artists", tags=["artists"])
 
 
-# --- An opened composer's page: his bio, once (CREDITS-1-DESIGN §12 Q8) -----
-# A composer engages nothing, so no background step ever fetches his Last.fm
-# bio and tags: the page a person opens is that one human act, linear in
-# behaviour, as an opened page's discography sync is. One fetch per artist
-# at a time, through the one Last.fm pace; never similars (enrich_artist asks
-# for them only for a performer of an owned file) and never a slice. The page
-# says it is on its way (`bio_pending`) and the fetch's end reaches it over
-# /api/events ('artist'), which re-reads its own snapshot.
-_bio_lock = threading.Lock()
-_bio_inflight: set = set()
-# Asked once per process whatever came of it: a failure that leaves no
-# marker (our own code's, an unavailable Last.fm) would otherwise start the
-# fetch again at the page's own re-read of its end — for as long as it is open.
-_bio_asked: set = set()
+# --- The open pages' wake: Last.fm's answer arrived ----------------------------
+# An opened artist or genre page asks Last.fm for what it lacks
+# (lastfm.ask_page / ask_genre, LASTFM-LAZY-1) and says it is on its way
+# (`bio_pending`, `text_pending`); the fetch's end reaches every open page
+# over /api/events ('artist', payload-free), which re-reads its own snapshot.
+_sse_lock = threading.Lock()
 _artist_sse_clients: list = []
 
 
 def artist_sse_register(evt, loop) -> None:
-    with _bio_lock:
+    with _sse_lock:
         _artist_sse_clients.append((evt, loop))
 
 
 def artist_sse_unregister(evt, loop) -> None:
-    with _bio_lock:
+    with _sse_lock:
         try:
             _artist_sse_clients.remove((evt, loop))
         except ValueError:
             pass
 
 
-def _wake_artist_clients() -> None:
-    with _bio_lock:
+def wake_artist_clients() -> None:
+    with _sse_lock:
         clients = list(_artist_sse_clients)
     for evt, loop in clients:
         loop.call_soon_threadsafe(evt.set)
-
-
-def _composer_bio_due(artist_id: str) -> bool:
-    """Whether an opened page fetches this artist's bio: one on no owned
-    track — he only composes here, or MusicBrainz credits an owned album to
-    him (B-278, the design session's Q4) — whom the background bio step,
-    gated on engagement, never takes; a bio due from Last.fm (that step's own
-    precondition), and Last.fm not cooling down."""
-    from api_cooldown import cooling_down
-    if cooling_down("lastfm"):
-        return False
-    return db_query_one(f"""
-        SELECT 1 AS x FROM artists a
-         WHERE a.id = %(id)s::uuid AND {ARTIST_UNPERFORMED} AND {ARTIST_BIO_DUE}
-    """, {"id": artist_id}) is not None
-
-
-def _fetch_composer_bio(artist_id: str, name: str) -> None:
-    from database import get_db_context
-    from lastfm import LastFmService
-    try:
-        with get_db_context() as db:
-            result = LastFmService().enrich_artist(db, artist_id, name)
-        logger.info("Opened page of %r (on no owned track): Last.fm bio %s", name, result["status"])
-    except Exception:
-        logger.error("Opened page of %r (on no owned track): the bio fetch failed", name, exc_info=True)
-    finally:
-        with _bio_lock:
-            _bio_inflight.discard(artist_id)
-        _wake_artist_clients()
-
-
-def _composer_bio(artist_id: str, name: str) -> bool:
-    """Start the fetch an opened page of an artist on no owned track asks
-    for (_composer_bio_due), once per process;
-    True while one is on its way."""
-    with _bio_lock:
-        if artist_id in _bio_inflight:
-            return True
-        if artist_id in _bio_asked:
-            return False
-    if not _composer_bio_due(artist_id):
-        return False
-    with _bio_lock:
-        if artist_id in _bio_inflight:
-            return True
-        if artist_id in _bio_asked:
-            return False
-        _bio_asked.add(artist_id)
-        _bio_inflight.add(artist_id)
-    threading.Thread(target=_fetch_composer_bio, args=(artist_id, name), daemon=True,
-                     name="composer-bio").start()
-    return True
 
 # Fetch-on-view gate: the artist screen triggers a missing-album reconcile
 # (local MB dump) at most once a day per artist; the monthly background
@@ -281,7 +220,12 @@ def get_artist(
     artist["lb_pending"] = db_query_one(
         "SELECT 1 AS x FROM lb_slice_requests WHERE artist_id = %(id)s::uuid",
         {"id": artist_id}) is not None
-    artist["bio_pending"] = _composer_bio(artist_id, artist["name"])
+    # Last.fm's answer for what this page shows, asked now if it is due
+    # (lastfm.ask_page); while the month's budget is spent the page says
+    # when it comes instead
+    import lastfm
+    asked = lastfm.ask_page(artist_id, artist["name"])
+    artist["bio_pending"] = asked == "pending"
 
     # --- Namesake disambiguation ------------------------------------------
     # One display name can map to several real MB artists (e.g. two bands
@@ -376,6 +320,9 @@ def get_artist(
     """, {"id": artist_id})
     artist["bio"] = bio_row["content"] if bio_row else None
     artist["bio_summary"] = bio_row["summary"] if bio_row else None
+    # The month's budget is spent and there is no text to show yet
+    artist["bio_next_month"] = (asked == "next_month"
+                                and not (artist["bio"] or artist["bio_summary"]))
     # The Last.fm page this artist's bio, tags, stats and similars came from —
     # the credit link clause 2.7 of the API terms requires. Name-keyed, so it
     # survives the namesake nulling below: every namesake of the name shares it.
@@ -386,6 +333,9 @@ def get_artist(
     if split and not is_dominant:
         artist["bio"] = None
         artist["bio_summary"] = None
+    # Last.fm's notices under the bio: its link back, the CC BY-SA licence, a
+    # Wikipedia article's (its terms' 4.2.4, the text's own licence)
+    artist["bio_notice"] = lastfm.bio_notice(artist["bio_summary"], artist["bio"]) or None
 
     # Genres for this artist — same evidence rule as the genre detail
     # page (so artist-X-on-genre-Y and genre-Y-on-artist-X stay in

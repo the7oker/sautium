@@ -104,9 +104,13 @@ _UNSTATED_RECORDS = {"segments": 3, "audio_features": 4, "instruments": 1, "trac
 # albums and slots seal columns, which are not read.
 _STRUCTURAL_INSERTS = [
     ("artists",
-     "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, is_vocalist) VALUES %s ON CONFLICT DO NOTHING",
-     "(%s::uuid, %s, %s, %s, %s::artist_type, %s::artist_gender, %s::artist_vocalist)",
-     ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "is_vocalist")),
+     "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, bio_gender, is_vocalist) "
+     "VALUES %s ON CONFLICT DO NOTHING",
+     # a bundle's gender is the bio's reading; MusicBrainz's word is this
+     # node's own, applied as artist_mbids binds (apply_mb_artist_facts)
+     "(%s::uuid, %s, %s, %s, %s::artist_type, %s::artist_gender, "
+     "NULLIF(%s, 'unknown')::artist_gender, %s::artist_vocalist)",
+     ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "gender", "is_vocalist")),
     ("albums",
      """INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number,
                             total_tracks, musicbrainz_id, mb_match_confidence, cover_url, imported)

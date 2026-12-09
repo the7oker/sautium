@@ -107,8 +107,8 @@ class _FakeLastFm:
     history = []
     calls = []
 
-    def __init__(self, session_key=""):
-        pass
+    def __init__(self, lane, session_key=""):
+        self.lane = lane
 
     def recent_tracks_page(self, user, before, after):
         self.calls.append((before, after))
@@ -170,6 +170,63 @@ def test_the_walk_fills_the_waiting_room_without_this_nodes_own_listens(walk):
     # second its predecessor ended on: 60-50-40, 40-30-20, 20-10-0, 0.
     assert len(_FakeLastFm.calls) == 4 and all(a is None for _, a in _FakeLastFm.calls)
     assert lastfm_history.status()["waiting"] == 6
+
+
+def _spent_this_month(walk, lane: str, calls: int) -> None:
+    with walk.cursor() as cur:
+        cur.execute("TRUNCATE lastfm_calls")
+        cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
+                    "(date_trunc('month', now() AT TIME ZONE 'UTC')::date, %s, %s)", (lane, calls))
+
+
+def test_the_walk_waits_for_the_1st_once_the_backgrounds_share_is_spent(walk):
+    """LASTFM-LAZY-1 (the design session's Q2): the import's pages are
+    counted within the background's share of the node's monthly budget, and
+    a share spent pauses it with a line that says until when."""
+    import lastfm
+    _FakeLastFm.history = [_scrobble(m) for m in (0, 10, 20)]
+    _spent_this_month(walk, "background", lastfm.BACKGROUND_CEILING)
+
+    lastfm_history._run("vale", "connected")
+
+    assert _FakeLastFm.calls == []
+    assert lastfm_history.status()["paused"] == lastfm_history._MONTH_SPENT
+    with walk.cursor() as cur:
+        cur.execute("TRUNCATE lastfm_calls")
+
+
+def test_a_walk_the_budget_stops_mid_way_pauses_with_the_same_line(walk, monkeypatch):
+    import lastfm as lastfm_module
+
+    class _Spent(_FakeLastFm):
+        def recent_tracks_page(self, user, before, after):
+            if self.calls:
+                raise lastfm_module.BudgetSpent("spent")
+            return super().recent_tracks_page(user, before, after)
+
+    monkeypatch.setattr(lastfm_module, "LastFmService", _Spent)
+    _FakeLastFm.history = [_scrobble(m) for m in (0, 10, 20, 30, 40, 50, 60)]
+
+    lastfm_history._run("vale", "connected")
+
+    assert len(_FakeLastFm.calls) == 1
+    assert lastfm_history.status()["paused"] == lastfm_history._MONTH_SPENT
+    with walk.cursor() as cur:
+        cur.execute("SELECT walk_cursor_at IS NOT NULL FROM lastfm_import WHERE username = 'vale'")
+        assert cur.fetchone() == (True,)
+
+
+def test_the_history_import_asks_in_its_own_lane(walk, monkeypatch):
+    import lastfm as lastfm_module
+    lanes = []
+
+    class _Lane(_FakeLastFm):
+        def __init__(self, lane, session_key=""):
+            lanes.append(lane)
+    monkeypatch.setattr(lastfm_module, "LastFmService", _Lane)
+    _FakeLastFm.history = [_scrobble(0)]
+    lastfm_history._run("vale", "connected")
+    assert lanes == [lastfm_module.HISTORY]
 
 
 def _listener(dsn, *channels):

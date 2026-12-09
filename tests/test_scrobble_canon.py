@@ -557,14 +557,15 @@ def test_stage_c_mints_at_random_never_most_scrobbled_first(db, monkeypatch):
     assert firsts == {"Heard Often", "Heard Once"}
 
 
-def test_the_similar_artists_of_the_engaged_are_fetched_in_random_order(db, monkeypatch):
+def test_the_similar_artists_of_the_top_set_are_fetched_in_random_order(db, monkeypatch):
     """After an imported history the queue is the history's artists: their
     stubs minted in the order of the owner's latest listens would enter the
-    MB slice stream's pool in it."""
+    MB slice stream's pool in it. Both are in the top set (LASTFM-LAZY-1):
+    listened to within its 90 days."""
     import lastfm
     recent, old = str(uuid.uuid4()), str(uuid.uuid4())
     with db.cursor() as cur:
-        for aid, name, days in ((recent, "Heard Lately", 1), (old, "Heard Long Ago", 900)):
+        for aid, name, days in ((recent, "Heard Lately", 1), (old, "Heard Long Ago", 80)):
             track = str(uuid.uuid4())
             cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (aid, name))
             cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'a song')", (track,))
@@ -575,6 +576,9 @@ def test_the_similar_artists_of_the_engaged_are_fetched_in_random_order(db, monk
     fetched = []
 
     class _LastFm:
+        def __init__(self, lane):
+            assert lane is lastfm.BACKGROUND
+
         def fetch_and_store_similar(self, db, artist_id, name):
             fetched.append(name)
             return {"stored": 0, "status": "ok"}

@@ -211,7 +211,7 @@ design records live in their area's doc:
   lock another party needs; a heavy one the quiet hours too (`quiet=True`,
   `test_quiet_hours`), on a CPU node in `into_the_share()`. Playback, the
   queue, the tracker and scrobbles, the Web UI, the assistant, a person's
-  own Scan or backup, an artist page's LB request, serving peers (carry
+  own Scan or backup, a shown artist's LB or Last.fm request, serving peers (carry
   too), chat, Support and the DHT key re-announce never wait
   (HARDWARE-TIERS § 7).
 - **Streaming is a demo channel; an excerpt is nothing.** The core provider

@@ -348,6 +348,8 @@ def unsplit_pass2_compounds(db: Session, dry_run: bool = False) -> Dict:
                            artist_type = 'unknown', raw_name = NULL
         WHERE id::text = ANY(:ids)
     """), {"ids": list(stale)})
+    # a whole artist again: MusicBrainz's word on his type and gender holds
+    db.execute(text("SELECT apply_mb_artist_facts(CAST(:ids AS uuid[]))"), {"ids": list(stale)})
 
     # GC member artists that existed only because of the split (nothing left now).
     for mid in member_ids - set(stale):

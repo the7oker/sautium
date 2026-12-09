@@ -733,7 +733,30 @@ caller's loop. The pace bounds one node; 4.4 counts requests "aggregated
 across all API keys, accounts and applications owned or controlled by you",
 and every node calls with the one key that ships in source, so the
 network's sum is a question of its own (LASTFM-EXIT-1, with the 50 000 a
-month of the same clause). MusicBrainz's web service: lookups by
+month of the same clause). Since 2026-12-09 (LASTFM-LAZY-1) each node keeps
+a budget of its own under it: `lastfm.MONTHLY_BUDGET` (500) requests a
+calendar month (UTC), counted by the pace itself as it lets each request
+through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
+node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
+lane's ceiling is reached. Every request names its lane (`lastfm.Lane`): a
+person looking (a page, Now Playing, the queue's next item) up to the whole
+budget; the person connecting their account counted, never
+refused; the history import and the background loop up to 70 % of the month
+(`BACKGROUND_CEILING`, the month's total of every lane), the pages keeping
+the rest. The pace gives its next slot to the lowest rank waiting — a
+person, then the history's walk, then the background's drain — so a page
+waits at most one pace. The person's own listening reported to Last.fm (the
+scrobble and now-playing, lane `SCROBBLE`) is paced and never counted: the
+budget's boundary, marked where the lane is defined. Last.fm's album
+images are asked no more: its terms forbid storing them (4.1, 5.1.8), and a
+folder's outside cover is the Cover Art Archive's front of its release
+group (`covers.resolve_cover_for_folder`: embedded, folder image, Cover Art
+Archive, sentinel), fetched through the phantom covers' own cache and
+breaker (`routers/covers._art_lookup`). A month spent is said
+once in the log (info), on This machine's Background work group ("Last.fm ·
+N of 500 this month"), on a page whose text is not there ("Its description
+comes next month.") and on the history import's status line, which pauses
+until the 1st. MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
 through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
@@ -766,11 +789,11 @@ MT entirely.
 ### Each step checks its own precondition
 
 **Each step checks its own precondition.** The bio step
-(`background_enrichment._step_missing_artists`) picks only artists with
-no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
-same for an opened composer's page and the manual run: "not found",
-"found, no bio" or an error); the gender and vocalist
-classifiers (`LastFmService._update_artist_gender`,
+(`background_enrichment._step_missing_artists`) picks only top-set artists
+with no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
+same for every on-request ask: "not found", "found, no bio" or an error), or
+with the bio alone (an `info` row in `external_metadata`); the gender and
+vocalist classifiers (`LastFmService._update_artist_gender`,
 `_update_artist_is_vocalist`) run only on a bio just stored, etc.
 
 ### Anything that fans out per artist is gated on human engagement
@@ -793,18 +816,67 @@ name nobody it doesn't; the rare search set is the ENGAGED artists with
 an audio gap, never the phantom layer). Tail announces and rare lookups
 share one traversal lane in `dht_service` — one initiation per ≥3 s,
 alternating. Without a gate every hop multiplies by ~50 Last.fm entries
-and the pipeline walks all recorded music. The background Last.fm bio
-step (`background_enrichment._step_missing_artists`) is one hop wider by
-design (2026-08-28): engaged, OR an MB anchor (`artist_mbids`), OR an
-edge in `similar_artists` — the discovery graph around engaged artists,
-whose pages have a bio before anyone opens one; a tracklist's name-only
-credits carry neither (on the master, 2026-11-28: 84 of the 384 599
-artists with no bio pass it). An artist Last.fm does not know is asked
+and the pipeline walks all recorded music.
+
+**Last.fm is asked ahead for the top set alone** (since 2026-12-09,
+LASTFM-LAZY-1, the owner's word under Last.fm's rewritten terms). It
+replaces the rule of 2026-08-28 that the bio step was one hop wider than
+engagement — engaged, OR an MB anchor, OR an edge in `similar_artists` — so
+that every page of the discovery graph had a bio before anyone opened it:
+a node's budget (above) cannot fetch that graph, and a person reads few of
+its pages. The top set (`sql_queries.LASTFM_TOP_SET`, computed per node)
+ranks artists by the person's own listening time over 90 days (completed,
+unskipped listens, native and imported, of each track's primary artists),
+then by owned duration; K is the smallest count whose artists hold 80 % of
+that listening, clamped to [50, 100], so a node with no recent listening
+ranks by owned duration alone and takes the floor. The clamps come from the
+master's listening on 2026-11-30: 31 artists held 80 % of its 90 days (56
+held 90 %; over 365 days 130 held 80 %), 2–3 of them new each month; a
+set's first fill is three requests an artist, so the ceiling's 300 fit one
+month's background share. Only the top
+set gets the full set ahead (`artist.getInfo`, `getTopTags`, `getSimilar`):
+the bio step and the similars step (`lastfm.backfill_similar`) read it.
+Neighbours and phantom stubs are never fetched ahead. The rest is asked
+when a person is shown it (`lastfm.ask_page`, `ask_shown`, `ask_genre`):
+an opened artist page asks the full set, whether or not he is in the top
+set, as whichever of the three calls he still lacks
+(`sql_queries.ARTIST_LASTFM_LACKS`: getInfo while his bio is due,
+getTopTags where only a bio was fetched, getSimilar where none was ever
+answered), each counted — so does the top set's fill; Now Playing and the queue's next item (`PlaybackManager._ask_shown`)
+ask `getInfo` alone, of which the bio is kept (its tags and similars carry
+no weights) and an `info` row marks the full set still owed; an opened
+genre page asks its text, which nothing fetches ahead any more. The
+fetch's end fires the payload-free `artist` event, on which the open page
+re-reads; it says the text is on its way (`bio_pending`, `text_pending`)
+without a loading slot. The history import no longer pulls the bio step: a
+scrobbled artist enters the top set only by his recent listening. One fetch
+of an entity runs at a time, whoever asks — a page, playback or the
+background's steps (`lastfm.claim`/`release`); one that finds it in flight
+waits for its end's wake and asks for what is still missing. An artist's
+gender and type come from MusicBrainz where it states them
+(`mb_artist_gender`, `mb_artist_type`: every MBID of the name has a row here
+and they agree). `apply_mb_artist_facts` derives `artists.artist_type` and
+`gender` again from their inputs alone — MusicBrainz's word, the bio's
+reading kept apart in `bio_gender` — where either changes: an MBID bound or
+unbound (`artist_mbids`' triggers, once a statement over the artists whose
+bindings it moved), a dump load or its removal, a slice's `mb_artist` rows,
+a bio read, a split or its undoing. It locks its artists in id order first
+and derives after, so it reads what a writer it waited for committed; it
+writes only the rows whose values move. So a word MusicBrainz withdraws goes with
+it. A Person's
+male or female wins over the bio's pronouns. A group, a Person MB states
+no gender for, a collaboration and a name with no MBID keep the bio's word,
+as `is_vocalist` stays the bio's. The seed carries the bio's reading; each
+node applies its own MusicBrainz rows. An artist Last.fm does not know is asked
 once in 90 days: the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
-counts, the text is not stored, and the embedding pass embeds what a
-person reads, without Last.fm's licence tail).
+counts, the text is not stored, and the embedding pass embeds the text
+without Last.fm's notices). The page shows those notices — its link back,
+the CC BY-SA licence, a Wikipedia article's — small, under the bio or a
+tag's text (`lastfm.bio_notice`, the API's `bio_notice`/`text_notice`;
+since 2026-12-09): the terms' 4.2.4 asks them kept intact, and the text's
+own licence its attribution.
 
 ---
 
@@ -900,7 +972,9 @@ genre_descriptions:
 ```
 
 **Purpose**: Detailed genre/style descriptions
-**Sources**: Last.fm (2,308 rows on 2026-09-18), the only source written
+**Sources**: Last.fm (2,308 rows on 2026-09-18), the only source written;
+since 2026-12-09 (LASTFM-LAZY-1) asked only when a genre page opens
+(`lastfm.ask_genre`), never ahead
 **Use cases**:
 - Display genre info to users
 - Text embeddings for genre-based search

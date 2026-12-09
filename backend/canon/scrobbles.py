@@ -1245,7 +1245,8 @@ def run_pass(scope: Row) -> bool:
 def _after_binding(minted: bool, newest) -> None:
     """Listens landed (the latest of them began at `newest`): the
     Listening-history cards follow them, and the engaged set grew. Wake what
-    feeds on it here — the background loop (bios, similars), the DB steps
+    feeds on it here — the background loop (the Last.fm top set, which the
+    import's artists enter only by their last 90 days, LASTFM-LAZY-1), the DB steps
     (credit heads, shelves), the notary for the new canonical tracks — and the
     screens. The network lanes are not woken: the walk (analysis for the new
     canonical tracks) and both slice cycles take what the import brought at

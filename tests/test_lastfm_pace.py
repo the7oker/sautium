@@ -22,7 +22,7 @@ from lastfm import LastFmService
 
 
 def test_the_pylast_hooks_the_pace_relies_on_are_still_there():
-    net = lastfm._PacedNetwork(api_key="k", api_secret="s")
+    net = lastfm._PacedNetwork(lastfm.BACKGROUND, api_key="k", api_secret="s")
     assert net.limit_rate is True
     src = inspect.getsource(pylast._Request._download_response)
     assert "limit_rate" in src and "_delay_call()" in src
@@ -63,13 +63,15 @@ class _SlotLog:
 def slots(monkeypatch):
     monkeypatch.setattr(lastfm, "time", _VirtualClock())
     monkeypatch.setattr(lastfm, "_last_call", 0.0)
+    monkeypatch.setattr(lastfm, "_count", lambda lane: None)   # the ledger: its own tests
     log = _SlotLog()
     monkeypatch.setattr(lastfm, "_pace_lock", log)
     return log.slots
 
 
 def test_parallel_callers_never_share_a_slot(slots):
-    nets = [lastfm._PacedNetwork(api_key="k", api_secret="s") for _ in range(6)]
+    lanes = (lastfm.PERSON, lastfm.HISTORY, lastfm.BACKGROUND)
+    nets = [lastfm._PacedNetwork(lanes[n % 3], api_key="k", api_secret="s") for n in range(6)]
 
     def call(net):
         for _ in range(2):
@@ -89,7 +91,7 @@ def test_no_five_minutes_average_two_requests_a_second(slots):
     """Last.fm's API terms, 4.4: "an average of two requests per second over
     any rolling five-minute period". Requests that answer at once are the
     worst case: the pace alone spaces them."""
-    net = lastfm._PacedNetwork(api_key="k", api_secret="s")
+    net = lastfm._PacedNetwork(lastfm.BACKGROUND, api_key="k", api_secret="s")
     for _ in range(2_000):
         net._delay_call()
     window, most, first = 300.0, 0, 0
@@ -98,6 +100,42 @@ def test_no_five_minutes_average_two_requests_a_second(slots):
             first += 1
         most = max(most, last - first + 1)
     assert most / window <= 2.0, f"{most} requests in {window:.0f} s"
+
+
+def _queued_behind_a_held_slot(monkeypatch, lanes):
+    """Callers of `lanes` started in that order while the test holds the
+    pace lock (the slot a background request already took); the order in
+    which they then take their slots."""
+    monkeypatch.setattr(lastfm, "time", _VirtualClock())
+    monkeypatch.setattr(lastfm, "_last_call", 0.0)
+    monkeypatch.setattr(lastfm, "_waiting", [0, 0, 0])
+    order = []
+    monkeypatch.setattr(lastfm, "_count", lambda lane: order.append(lane))
+    threads = []
+    with lastfm._pace_lock:
+        for n, lane in enumerate(lanes):
+            net = lastfm._PacedNetwork(lane, api_key="k", api_secret="s")
+            t = threading.Thread(target=net._delay_call)
+            t.start()
+            threads.append(t)
+            while sum(lastfm._waiting) < n + 1:
+                pass
+    for t in threads:
+        t.join()
+    return order
+
+
+def test_a_person_takes_the_next_slot_before_the_background_drain(monkeypatch):
+    """LASTFM-LAZY-1: a page waits at most for the slot already given, never
+    behind the background's queue."""
+    order = _queued_behind_a_held_slot(
+        monkeypatch, [lastfm.BACKGROUND, lastfm.HISTORY, lastfm.PERSON])
+    assert order == [lastfm.PERSON, lastfm.HISTORY, lastfm.BACKGROUND]
+
+
+def test_the_scrobble_is_paced_and_never_counted(monkeypatch):
+    order = _queued_behind_a_held_slot(monkeypatch, [lastfm.BACKGROUND, lastfm.SCROBBLE])
+    assert order == [lastfm.BACKGROUND]
 
 
 GET_INFO = """<?xml version="1.0" encoding="utf-8"?>
@@ -320,9 +358,12 @@ def test_only_the_backend_process_asks_lastfm():
     # The reading finds the backend's own askers, through a function-level
     # import and a thread's target alike, or it would pass by finding nothing.
     for asker in ("background_enrichment._step_missing_artists", "playback.tracker._scrobble_async",
-                  "routers.artists._fetch_composer_bio", "lastfm_history.start",
-                  "covers.resolve_cover_for_folder"):
+                  "routers.artists.get_artist", "routers.genres.get_genre",
+                  "playback.manager.PlaybackManager._ask_shown", "lastfm_history.start"):
         assert _reaches_an_asker(defs, asker), asker
+    # Last.fm's album images are asked no more (its terms forbid storing
+    # them, 4.1 and 5.1.8): a folder's outside cover is the Cover Art Archive's
+    assert not _reaches_an_asker(defs, "covers.resolve_cover_for_folder")
     stray = [chain for chain in map(lambda e: _reaches_an_asker(defs, e), entries) if chain]
     stray += [f"{unit} names {sorted(names & _ASKERS)} at import" for unit, names in defs.items()
               if unit.endswith(_TOP) and unit != f"lastfm.{_TOP}" and names & _ASKERS]

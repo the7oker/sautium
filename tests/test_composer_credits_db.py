@@ -240,6 +240,7 @@ def test_bach_finds_a_file_credited_only_as_composer(cur, library, templates):
 
 # -- T2: a composer engages nothing ---------------------------------------------
 
+@pytest.mark.lastfm_asks
 def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
         cur, library, templates, scratch_dsn, monkeypatch):
     _clean(cur)
@@ -258,20 +259,23 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
     from routers import artists as artists_router
     asked = []
 
-    def info(self, name, fetch_similar=True):
-        asked.append((name, fetch_similar))
+    def info(self, name, parts):
+        asked.append((name, parts))
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
-                "tags": [{"name": "baroque", "count": 100}], "similar": [], "listeners": 1}
+                "stats": {"listeners": 1}, "lastfm_mbid": None,
+                "tags": [{"name": "baroque", "count": 100}], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "_wake_artist_clients", done.set)
-    monkeypatch.setattr(artists_router, "_bio_asked", set())
-    assert artists_router._composer_bio(bach, BACH) is True
+    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
+    monkeypatch.setattr(lastfm, "_asked", set())
+    assert lastfm.ask_page(bach, BACH) == "pending"
     assert done.wait(30)
-    assert asked == [(BACH, False)]                      # a bio, never similars
+    # an opened page is the person's explicit interest: the full set
+    # (LASTFM-LAZY-1 Q4), and it engages him in nothing
+    assert asked == [(BACH, ("info", "tags", "similar"))]
     cur.execute("SELECT summary FROM artist_bios WHERE artist_id = %s", (bach,))
     assert cur.fetchone() is not None
-    assert artists_router._composer_bio(bach, BACH) is False     # once: the bio is there
+    assert lastfm.ask_page(bach, BACH) is None           # once: the bio is there
 
     from sql_queries import ARTIST_ENGAGED_SET
     cur.execute(f"SELECT artist_id::text FROM ({ARTIST_ENGAGED_SET}) e")
@@ -315,12 +319,9 @@ def test_a_singer_songwriter_is_one_row_and_composed_holds_only_the_cover(cur, l
     cur.execute("SELECT count(*) FROM artists WHERE name = 'Joni Mitchell'")
     assert cur.fetchone()[0] == 1
     from routers.artists import get_artist
-    import routers.artists as artists_router
     page = get_artist(_artist_id(cur, "Joni Mitchell"))
     assert [a["title"] for a in page["albums"]] == ["Blue"]
     assert [a["title"] for a in page["composed"]] == ["Wildflowers"]
-    assert page["bio_pending"] is False          # a performer: the background step's
-    assert artists_router._bio_inflight == set()
 
 
 # -- T4: the album page's lines -------------------------------------------------
@@ -951,9 +952,9 @@ def test_the_assistant_finds_music_by_its_composer_on_both_surfaces(cur, library
 def test_a_composer_who_heads_the_album_has_it_on_his_composed_shelf(cur, library, templates,
                                                                       monkeypatch):
     # the classical convention: ALBUMARTIST is the composer, ARTIST the performer
-    from routers import artists as artists_router
+    import lastfm
     from routers.artists import get_artist
-    monkeypatch.setattr(artists_router, "_composer_bio", lambda artist_id, name: False)   # no Last.fm
+    monkeypatch.setattr(lastfm, "ask_page", lambda artist_id, name: None)   # no Last.fm
     _clean(cur)
     _flac(templates, library / "Gould" / "Goldberg" / "01.flac", "Aria", "Glenn Gould",
           "Goldberg Variations", [BACH], 1, albumartist=BACH)
@@ -963,6 +964,7 @@ def test_a_composer_who_heads_the_album_has_it_on_his_composed_shelf(cur, librar
     assert page["discography_pending"] is False       # no slice is ever asked for a composer
 
 
+@pytest.mark.lastfm_asks
 def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, templates, monkeypatch):
     import lastfm
     from routers import artists as artists_router
@@ -970,29 +972,31 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     _flac(templates, library / "A" / "B" / "01.flac", "Air", AKAMUS, "B", [BACH])
     _scan()
     bach = _artist_id(cur, BACH)
-    monkeypatch.setattr(artists_router, "_bio_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", set())
     calls = []
 
-    def broken(self, name, fetch_similar=True):
+    def broken(self, name, parts):
         calls.append(name)
         raise RuntimeError("our own bug")
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", broken)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "_wake_artist_clients", done.set)
-    assert artists_router._composer_bio(bach, BACH) is True
+    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
+    assert lastfm.ask_page(bach, BACH) == "pending"
     assert done.wait(30)
     # no marker was written, and the page's re-read of the fetch's end starts nothing
     for _ in range(3):
-        assert artists_router._composer_bio(bach, BACH) is False
+        assert lastfm.ask_page(bach, BACH) is None
     assert calls == [BACH]
 
 
+@pytest.mark.lastfm_asks
 def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cur, library, templates,
                                                                               monkeypatch):
     """B-271 (c): a Last.fm row of the page and counts with no text (the stub
     data step's, lastfm_bio_stubs_v1) is no bio. The page shows none, keeps the
     page's link, and asks — by the bio step's precondition, ARTIST_BIO_DUE; a
     "found, no bio" verdict asks again only past its 90 days."""
+    import db_pool
     import lastfm
     from routers import artists as artists_router
     from routers.artists import get_artist
@@ -1002,16 +1006,16 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     bach, page_url = _artist_id(cur, BACH), "https://www.last.fm/music/Johann+Sebastian+Bach"
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners, playcount) "
                 "VALUES (%s, 'lastfm', %s, 9, 30)", (bach, page_url))
-    monkeypatch.setattr(artists_router, "_bio_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", set())
     asked = []
 
-    def info(self, name, fetch_similar=True):
+    def info(self, name, parts):
         asked.append(name)
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
-                "tags": [], "similar": [], "listeners": 9}
+                "stats": {"listeners": 9}, "lastfm_mbid": None, "tags": [], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "_wake_artist_clients", done.set)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
 
     page = get_artist(bach, sort="release_year", mbid=None)
 
@@ -1031,7 +1035,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
                     "fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
                     "'{\"found\": true, \"no_bio\": true}', 'success', now() - make_interval(days => %s))",
                     (bach, days))
-        assert artists_router._composer_bio_due(bach) is due, days
+        assert (db_pool.db_query_one(lastfm._ARTIST_LACKS, {"id": bach}) is not None) is due, days
 
 
 def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, library, templates,

@@ -56,9 +56,17 @@ def get_genre(genre_id: str) -> dict:
         LIMIT 1
     """, {"id": genre_id})
     genre["description"] = (desc and (desc["summary"] or desc["content"])) or None
+    # Last.fm's text for this genre, asked now if it is due (lastfm.ask_genre,
+    # LASTFM-LAZY-1): the open page hears its end over /api/events ('artist')
+    import lastfm
+    asked = lastfm.ask_genre(genre_id, genre["name"])
+    genre["text_pending"] = asked == "pending"
+    genre["text_next_month"] = asked == "next_month" and not genre["description"]
     # The Last.fm tag page behind the description, the artist ranking and the
     # popular tracks — the credit link clause 2.7 of the API terms requires.
     genre["lastfm_url"] = desc["url"] if desc else None
+    # Last.fm's notices under the text, as under an artist's bio
+    genre["text_notice"] = (desc and lastfm.bio_notice(desc["summary"], desc["content"])) or None
 
     # The hero banner shows the photo of the top-ranked artist —
     # picked at render time from genre["artists"][0] on the
