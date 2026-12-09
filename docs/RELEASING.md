@@ -229,8 +229,9 @@ the Linux side can reach (on WSL that needs `usbipd`):
    homes among them, so a file a candidate newly reads fails the bump; a
    lockfile's move runs the whole suite under `--changed`), merged with its
    reading in the commit body. A Codex bump also reads the new platform
-   packages' native files into `scripts/bundled_libraries.json` (bubblewrap's
-   and ripgrep's builds by their SHA-256, bubblewrap's source the new tag's
+   packages' native files into `scripts/bundled_libraries.json` (Codex's own
+   programs', bubblewrap's and ripgrep's builds by their SHA-256, bubblewrap's
+   source the new tag's
    tarball): `tests/test_image_sources.py` holds the Codex rows to the pinned
    tag, and an unread file stops `images build` by name.
    `held`: read the vendor's message the script prints before deciding.
@@ -415,8 +416,8 @@ from the tree, and the setup and the host agent say so.
   layer does not hold.
 - **The native files the npm packages carry** (since 2026-12-09,
   LGPL-NPM-1, B-322). An npm package's declared licence says as little: the
-  Codex CLI's platform package (Apache-2.0) carries its own programs,
-  bubblewrap (LGPL-2.0-or-later, built from the copy its source tree
+  Codex CLI's platform package (Apache-2.0) carries its own programs (musl
+  1.2.5 linked in), bubblewrap (LGPL-2.0-or-later, built from the copy its source tree
   vendors, libcap 2.75 and musl 1.2.5 linked in) and ripgrep (PCRE2 10.45
   linked in, and musl in its x86_64 build). The list reads every ELF file
   under each package's folder — a nested
@@ -434,8 +435,8 @@ from the tree, and the setup and the host agent say so.
   realtime voice): the images
   remove it in the step that installs Codex, `codex exec` — the node's
   one use — measured to run without it on both architectures, so no
-  image holds it. The images published before (0.3.5–0.3.7) carried both
-  without naming them in their sources (B-322; the owner's word on what
+  image holds it. The images published before (0.3.5–0.3.7) carried
+  bubblewrap and the voice runtime without naming them in their sources (B-322; the owner's word on what
   is owed for them is pending, 2026-12-09).
 - **The image says where its sources are** (since 2026-12-04,
   IMAGES-PREP-1). `/usr/local/share/doc/sautium/NOTICE` in every CPU image

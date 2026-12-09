@@ -36,7 +36,8 @@ downloads it from npm at that pinned version on first use and runs it only
 after checking it against that lockfile. OpenAI Codex CLI (Apache-2.0) is
 carried in the published CPU images' variants with the assistant, at the
 version `backend/agents/codex/` pins, with its licence and notice at
-`/opt/agents/codex/`. Its npm platform package carries bubblewrap
+`/opt/agents/codex/`. Its npm platform package carries Codex's own
+programs (statically linked with musl 1.2.5, MIT), bubblewrap
 (LGPL-2.0-or-later, built from the copy Codex's source tree vendors, with
 libcap 2.75 and musl 1.2.5 linked in) and ripgrep 15.2.0 (MIT OR Unlicense,
 with PCRE2 10.45 linked in, and musl 1.2.5 in its x86_64 build); the

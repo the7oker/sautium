@@ -432,7 +432,8 @@ CODEX_TAG = re.search(r"^ARG CODEX_RELEASE_TAG=(\S+)$", DOCKERFILE.read_text(enc
 
 
 def test_the_codex_rows_are_the_pinned_releases():
-    """The Codex CLI's platform package carries its own programs, bubblewrap
+    """The Codex CLI's platform package carries its own programs (static on
+    musl), bubblewrap
     (LGPL-2.0-or-later, built from the Codex tree's vendored copy with libcap
     and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.173.0's
     linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09). bubblewrap's
@@ -454,7 +455,12 @@ def test_the_codex_rows_are_the_pinned_releases():
     assert all(CODEX_TAG in build["build"] and len(build["digests"]) == 1 for build in (x86_64, aarch64))
     assert [(p["project"], p["version"]) for p in x86_64["linked"]] == [("PCRE2", "10.45"), ("musl", "1.2.5")]
     assert [(p["project"], p["version"]) for p in aarch64["linked"]] == [("PCRE2", "10.45")]
-    assert rows["codex|codex-code-mode-host"]["text"]["sha256"] == re.search(
+    own = rows["codex|codex-code-mode-host"]
+    assert CODEX_TAG in own["text"]["url"] and CODEX_TAG in own["text"]["file"]
+    (build,) = own["static"]
+    assert CODEX_TAG in build["build"] and len(build["digests"]) == 4     # codex, code-mode-host × 2 arches
+    assert [(p["project"], p["version"]) for p in build["linked"]] == [("musl", "1.2.5")]
+    assert own["text"]["sha256"] == re.search(
         r"^ARG CODEX_LICENSE_SHA256=(\S+)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)[1]
     assert not any(re.fullmatch(row["name"], "codex-voice-host") for row in rows.values())
 

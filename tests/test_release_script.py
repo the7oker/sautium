@@ -705,18 +705,22 @@ OGG_TEXT = {"url": "https://raw.githubusercontent.com/xiph/ogg/v1.3.5/COPYING", 
 CODEX_SOURCE = {"url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.173.0.tar.gz", "sha256": "75" * 32}
 LIBCAP_TEXT = {"url": "https://sources.debian.org/data/main/libc/libcap2/1:2.75-10+deb13u1/License",
                "sha256": "68" * 32, "file": "libcap-2.75-License"}
+MUSL_TEXT = {"url": "https://sources.debian.org/data/main/m/musl/1.2.5-3/COPYRIGHT",
+             "sha256": "f9" * 32, "file": "musl-1.2.5-COPYRIGHT"}
 
 
 def _codex_libraries(arch) -> list:
     """The native files the Codex CLI's platform package carries, as
     image_sources.py inventory lists them: bubblewrap with its source and
-    libcap linked into it."""
+    libcap and musl linked into it."""
     triple = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
     return [{"file": f"vendor/{triple}-unknown-linux-musl/codex-resources/bwrap", "name": "bwrap",
              "project": "bubblewrap (as the Codex CLI builds it)", "licence": "LGPL-2.0-or-later", "copyleft": True,
              "version": "rust-v0.173.0", "source": CODEX_SOURCE,
              "static": [{"project": "libcap", "licence": "BSD-3-Clause OR GPL-2.0-only", "copyleft": False,
-                         "version": "2.75", "licence_text": LIBCAP_TEXT}]}]
+                         "version": "2.75", "licence_text": LIBCAP_TEXT},
+                        {"project": "musl", "licence": "MIT", "copyleft": False,
+                         "version": "1.2.5", "licence_text": MUSL_TEXT}]}]
 
 
 def _wheel_libraries(arch, unknown=None) -> list:
@@ -1139,9 +1143,10 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
         {"url": LIBCAP_TEXT["url"], "sha256": LIBCAP_TEXT["sha256"], "file": "licences/libcap-2.75-License"},
         {"url": OGG_TEXT["url"], "sha256": OGG_TEXT["sha256"], "file": "licences/libogg-1.3.5-COPYING"},
         {"url": PNG_TEXT["url"], "sha256": PNG_TEXT["sha256"], "file": "licences/libpng-1.6.43-LICENSE"},
+        {"url": MUSL_TEXT["url"], "sha256": MUSL_TEXT["sha256"], "file": "licences/musl-1.2.5-COPYRIGHT"},
         {**MPG123, "file": "mpg123-1.32.3.tar.bz2"}, {**CODEX_SOURCE, "file": "rust-v0.173.0.tar.gz"}]
     assert "COPY --link --from=bundled /sources/ /bundled/" in (made / "Dockerfile").read_text()
-    assert ("10 libraries their wheels and npm packages carry (4 copyleft sources, 3 licence texts)"
+    assert ("10 libraries their wheels and npm packages carry (4 copyleft sources, 4 licence texts)"
             in result.stdout)
     held = json.loads((made / "packages.json").read_text())
     assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
