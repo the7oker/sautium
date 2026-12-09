@@ -148,7 +148,9 @@ runs.
 [docs/DOCKER.md](docs/DOCKER.md).
 
 **Updates.** An installed app, and a Linux node with its host agent, move only to a signed release that
-verifies against the keys they already trust; a push to `main` reaches none of them.
+verifies against the keys they already trust; a push to `main` reaches none of them. A node set up by hand is
+moved by you, to a signed release too:
+[docs/DOCKER.md › Updating a node set up by hand](docs/DOCKER.md#updating-a-node-set-up-by-hand).
 
 **Checking a download.** Each release publishes `SHA256SUMS.txt` and its
 signature by the release key, `SHA256SUMS.txt.sig`. Save this line as

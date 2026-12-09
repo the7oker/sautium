@@ -1,9 +1,11 @@
 """The pairing code and its QR, from inside a Docker node's container (SEC-S5 §18).
 
-    docker compose exec backend python -m pairing
+    docker exec sautium-backend python -m pairing
 
-For the nodes the console (`./sautium pair`) does not serve — Docker Desktop
-on Windows or macOS, a Linux node set up by hand: the code an anonymous
+Every compose file names the backend's container so: it runs from any shell
+on the machine, with no compose file named. For the nodes the console
+(`./sautium pair`) does not serve — Docker Desktop on Windows or macOS, a
+Linux node set up by hand: the code an anonymous
 node's browsers sign in with (the master's included — one logic for every
 node), asked of the node's own API on loopback and signed as the host with
 the node's API secret, as the launcher and the console sign.

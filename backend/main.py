@@ -1431,7 +1431,7 @@ async def lifespan(app: FastAPI):
     end_peer_exchanges("the node is stopping")
     # The accelerator's heavy passes as well (device.heavy_pass): none goes
     # from now on, a stream's analysis waiting for the run is told so, the
-    # run ends at its next batch, and the queued streams go with the process.
+    # run ends at its next track, and the queued streams go with the process.
     # (the module is loaded only where a model ran: it imports torch)
     device = sys.modules.get("device")
     if device is not None:
@@ -2845,8 +2845,10 @@ def _canon_trigger_worker():
     while True:
         # Held while HQPlayer plays here or the quiet hours are on, before
         # the run takes what was asked: what is asked meanwhile joins it
-        # (LISTEN-YIELD-1, QUIET-PI-1)
-        load_meter.listening.hold(quiet=True)
+        # (LISTEN-YIELD-1, QUIET-PI-1). No page shows the trigger: the log
+        # says why it waits, as it says its runs (B-296)
+        load_meter.listening.hold(quiet=True, on_line=lambda line: logger.info(
+            "Canonicalize trigger: %s", line))
         with _canon_trigger_lock:
             full = _canon_wanted["full"]
             owned, phantom = sorted(_canon_wanted["owned"]), sorted(_canon_wanted["phantom"])

@@ -4372,7 +4372,6 @@ a.am-kind { text-decoration: none; }
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-bottom: calc(12 * var(--px));
 }
 .more-row {
   display: grid;
@@ -4400,7 +4399,11 @@ a.am-kind { text-decoration: none; }
    grid: the state line keeps its height empty, a column cannot widen
    (minmax(0, 1fr): a long state ends in "…"), every line takes its tallest
    tile's height (grid-auto-rows: 1fr), and a capped list scrolls rather
-   than shrinking them (F21). */
+   than shrinking them (F21). The tiles' last line ends at the drawer's
+   bottom edge, scrolled or not (the owner's look, 2026-12-09): on the
+   phone the chrome under it — the mini-player, else the nav — draws the
+   one line where they meet with its own top border, and the tablet card
+   ends at its radius, so the tiles draw none there. */
 .more-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4409,7 +4412,6 @@ a.am-kind { text-decoration: none; }
   flex-shrink: 0;
   background: var(--color-divider);
   border-top: 1px solid var(--color-divider);
-  border-bottom: 1px solid var(--color-divider);
 }
 .more-tile {
   position: relative;

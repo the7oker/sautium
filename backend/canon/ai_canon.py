@@ -1021,14 +1021,17 @@ def _decide(it, d, proposals, checked, applied, dry_run, st, items, on_wait=None
 
 
 def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, artists=None,
-                       unsure: bool = False, on_wait=None):
+                       unsure: bool = False, on_wait=None, said=None):
     """Resolve the residue in batches, YIELDING a progress event per batch (so the
     UI can show live counts + the AI's reasoning without polling). `since` scopes
     to new-file artists (post-scan trigger), `artists` to the ids MusicBrainz's
     answers woke. `unsure`: the owner's run "including names it was not sure
     of" — med picks are applied too, the remembered ones without asking again.
     `on_wait(artist_id)`: told of each name that goes waiting for
-    MusicBrainz's answers, before its wait is queued. Events: {event:'start', provider, model, total}, then {event:'batch',
+    MusicBrainz's answers, before its wait is queued. `said(line)`: why the
+    run waits between two names or batches — the music or the quiet hours,
+    the hold's line, at the wait's start and at each change of its reason —
+    and `said(None)` at its end. Events: {event:'start', provider, model, total}, then {event:'batch',
     processed, canonized, skipped, unsure, guard_rejected, errors, items:[_log_item,
     …]}, then {event:'done', ...totals, remembered, waiting}."""
     provider = _provider()
@@ -1053,6 +1056,15 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         db_execute("DELETE FROM ai_slice_asks")
     applied = _APPLIED_UNSURE if unsure else _APPLIED
     from desktop.p2p import load_meter
+
+    def _hold():
+        # Between names or batches no lock is held: wait here while HQPlayer
+        # plays on this machine or the quiet hours are on (LISTEN-YIELD-1,
+        # QUIET-PI-1), the wait said where the run is shown (B-296)
+        load_meter.listening.hold(
+            quiet=True, on_line=said,
+            on_wait=None if said is None else (lambda held: None if held else said(None)))
+
     done = {"event": "done", "provider": provider.name, "model": model}
     # The residue under the dump lock (it reads mb_artist) — skip if a dump
     # load currently holds it.
@@ -1067,9 +1079,8 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     enriched, remembered, kept = [], [], 0
     for a in residue:
         # Each name's context under the dump lock of its own; between names
-        # no lock is held: wait while HQPlayer plays on this machine or the
-        # quiet hours are on, and give way to the algorithmic canon.
-        load_meter.listening.hold(quiet=True)
+        # the hold, and the algorithmic canon goes first
+        _hold()
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon while gathering")
             yield {**done, "yielded": True, **st}
@@ -1152,7 +1163,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     # the guard now takes): landed as they were remembered, asked of no
     # model again, a batch's worth at a time.
     for s in range(0, len(remembered), _BATCH):
-        load_meter.listening.hold(quiet=True)
+        _hold()
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)
             yield {**done, "yielded": True, **st}
@@ -1182,9 +1193,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         yield {"event": "batch", **st, "items": items}
 
     for s in range(0, len(enriched), _BATCH):
-        # Between batches no lock is held: wait here while HQPlayer plays on
-        # this machine or the quiet hours are on (LISTEN-YIELD-1, QUIET-PI-1)
-        load_meter.listening.hold(quiet=True)
+        _hold()
         # Algorithmic canon has priority — yield the run to it between batches.
         if ai_should_yield():
             logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)

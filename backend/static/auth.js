@@ -395,18 +395,28 @@
   }
 
   const BUSY = "The node is busy — try again in a moment.";
-  // A command of the console setup as a sentence says it (B-303): the
-  // checkout is the folder `sautium` and its script has the same name, so a
-  // bare `./sautium pair` in the home folder is "Is a directory". With the
-  // node's folder — the host agent's word, which only a paired page hears
-  // (the Library's `folder`, kept in Sautium.folder) — the line is the whole
-  // command; without it (no agent, or the gate, before any pairing) the
-  // words say where. `line` is what to type or copy, `where` what the
-  // sentence adds after it, `said` the two. The node's twin:
-  // desktop/console_command.py.
+  // A step of the node's console as a sentence says it (B-303), by what the
+  // node is (B-318): the checkout is the folder `sautium` and its script has
+  // the same name, so a bare `./sautium pair` in the home folder is "Is a
+  // directory". What the node is and the host agent's folder are the
+  // Library's word `console`, which only a paired page hears (kept in
+  // Sautium.console, {kind, folder}): with the folder the line is the whole
+  // command; a node with `./sautium` and no known folder, or not known yet
+  // (the gate, before any pairing), says where; a node set up by hand pairs
+  // from its container, and has no other step; a launcher's node none.
+  // `line` is what to type or copy, `where` what the sentence adds after
+  // it, `said` the two; null where the node has no such step. The node's
+  // twin: desktop/console_command.py.
+  const PAIR_IN_CONTAINER = "docker exec sautium-backend python -m pairing";
   const consoleCommand = (args) => {
+    const place = window.Sautium.console;
+    const kind = place ? place.kind : null;
+    if (kind === "launcher" || kind === "launcher_copy") return null;
+    if (kind === "by_hand") {
+      return args === "pair" ? { line: PAIR_IN_CONTAINER, where: "", said: PAIR_IN_CONTAINER } : null;
+    }
     const line = args ? "./sautium " + args : "./sautium";
-    const folder = window.Sautium.folder;
+    const folder = kind === "agent" ? place.folder : null;
     if (!folder) {
       const where = "in the folder Sautium was installed in";
       return { line, where, said: line + " " + where };
@@ -418,12 +428,20 @@
     return { line: whole, where: "", said: whole };
   };
   // Where the host shows its pairing code to a node with no password (the
-  // status's `launcher`): the gate and Profile's Sign out say the same.
-  const pairingPlace = (launcher) => launcher
-    ? "On the computer that runs Sautium, press “Open Web UI”, or scan the QR code shown there " +
-      "with this device."
-    : "On the machine that runs Sautium, run " + consoleCommand("pair").said + " (or docker compose exec " +
-      "backend python -m pairing): it shows a QR code to scan and the link to open.";
+  // status's `launcher`, or a node that has no console step for it): the
+  // gate and Profile's Sign out say the same. A command said whole is the
+  // one to run; one said with where to run it keeps the container's way
+  // beside it.
+  const pairingPlace = (launcher) => {
+    const pair = consoleCommand("pair");
+    if (launcher || !pair) {
+      return "On the computer that runs Sautium, press “Open Web UI”, or scan the QR code shown there " +
+        "with this device.";
+    }
+    return "On the machine that runs Sautium, run " + pair.said +
+      (pair.where ? " (or " + PAIR_IN_CONTAINER + ")" : "") +
+      ": it shows a QR code to scan and the link to open.";
+  };
   // Where the node wrote its setup code: a launcher's node has its identity
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
@@ -908,6 +926,7 @@
   window.Sautium.auth.passwordField = passwordField;
   window.Sautium.say = say;
   window.Sautium.consoleCommand = consoleCommand;
+  window.Sautium.PAIR_IN_CONTAINER = PAIR_IN_CONTAINER;
 
   // -- login gate ------------------------------------------------------------
 
