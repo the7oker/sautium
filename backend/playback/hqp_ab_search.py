@@ -4,12 +4,13 @@ when a sitting stops (sautium-private AB-1-DESIGN §1.1, §4, §14.3–§14.6,
 §15–§16). playback.hqp_ab plays what these decide.
 
 **Who is compared.** A filter HQPlayer lists now, that this host keeps up
-with at the track's rates (hqp_load class ok or tight — never one not
-measured here; since AB-3, where the track's own key has no mark of this
-build and the conversion stays in its rate family, one a prior admits —
-its twin key's mark or an earlier build's keeping up with the load's ratio
-to spare (hqp_load.priors) — read by the warm-up before it plays),
-whose ratio class reaches the output rate, and — in the
+with at the track's rates (hqp_load class ok or tight, the picker's own
+verdict — a dropout is "no" in both) or that has no mark of this build at
+the track's key and is read by the warm-up's speed play before it plays
+(AB-4, the owner 2026-12-09: "no filter dropped on a guess" — `owed`; no
+prior leaves one out where a play can read it; where none can, a prior
+measured as a mark is admits it, hqp_load.priors), whose ratio class
+reaches the output rate, and — in the
 chain, which waits for the atlas (Q1) — that the atlas measured in the
 track's context; an identical group is heard once, by its fastest member
 here, and never the champion's own. Each one left out is counted with its
@@ -23,11 +24,17 @@ each normalised over the candidates by rank. A probe on an axis is the
 candidate farthest from the champion on it and nearest on the others; the
 answers move a bracket per axis — "better" moves the champion to the probe
 and closes the side it left, "worse" closes the far side, "no difference"
-closes the axis — and the next probe on that axis halves the distance to
-the farthest candidate still open. The first axis is the one with the
-largest contrast open. The brackets of a context are its logged duels
-replayed (replay), so the next sitting resumes the search. This is an order
-of questions: nothing here is shown, and nothing sorts a list by it.
+closes the axis for this sitting — and the next probe on that axis halves
+the distance to the farthest candidate still open. The first axis is the
+one with the largest contrast open. Earlier sittings' answers only ORDER
+the search (hint, AB-4 item 1 — the owner: an earlier "no difference" is
+no reason to block testing): an axis heard as "no difference" before goes
+last, one pointed somewhere opens inside its bracket, and a filter picked
+as better in any build is heard first. "Keep listening" (Chain.more) opens
+the closed axes again for the sitting. Places are normalised over every
+filter the atlas measured (`universe`), so a filter tried later has one.
+This is an order of questions: nothing here is shown, and nothing sorts a
+list by it.
 
 **The pool follows the answers** (AB-3 Q15, the owner 2026-12-08: "If there
 are pauses between listening, a person forgets how the previous one
@@ -46,7 +53,8 @@ that is the focus check — failed ("no difference" or "worse" on it), the answe
 last passed check are set aside and a swap among them undone. "Better"
 swaps at once (after the cost sheet when the probe costs clearly more,
 §5.2); "no difference" keeps the faster one when it is more than 10 %
-faster (Q13). CHAIN_STEPS probes a sitting (Q5).
+faster (Q13). CHAIN_STEPS probes a sitting (Q5). His filter replaced by
+"no difference" alone is asked back at the end (AB-4 item 4, only_same).
 
 **Two filters, blind** (§14.3): their current filter against one they chose,
 in blocks of two rounds, each side first once a block in a drawn order;
@@ -113,8 +121,11 @@ class Filter:
     group: Optional[str] = None        # the atlas's identical group
     at: Optional[Mapping[str, float]] = None   # axis → value; None: not measured in the context
     # Asked by a benchmark and answered with no speed: 'refused' | 'unstarted'
-    # | 'slow_start' | 'too_heavy' (hqp_load.headroom's `refused`); None: not
-    # asked, or measured
+    # | 'slow_start' | 'too_heavy' (hqp_load.headroom's `refused`), or
+    # 'heavy_before' — one of the last two at a prior's key (hqp_load.priors'
+    # `heavy`); 'slow_before' — where no speed play can read it, a prior
+    # measured too slow or dropping out at its key; None: not asked, or
+    # measured
     asked: Optional[str] = None
     # Never asked, a neighbour on its ladder answering for it: that rate (Hz)
     implied_from: Optional[int] = None
@@ -125,16 +136,31 @@ class Filter:
     prior_speed: Optional[float] = None
     prior: Optional[str] = None
 
+    # No mark of this build at the track's key, and a speed play reads it
+    # before it plays (AB-4: the play decides, never a prior)
+    owed: bool = False
+    # Its mark here dropped out (hqp_load: a dropout is class 'no' — "drops out")
+    dropout: bool = False
+
     @property
     def runs(self) -> bool:
-        return self.klass in ("ok", "tight") or (self.klass is None and self.prior == "ok")
+        return (self.klass in ("ok", "tight")
+                or (self.klass is None and (self.owed or self.prior == "ok")))
 
 
 # The reasons a filter is left out, in the order a tie between them goes
 # (dominant)
-REASONS = ("not_measured_here", "too_slow", "prior_slow", "warm_slow", "rate", "not_in_atlas", "too_heavy",
-           "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
+REASONS = ("not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas",
+           "heavy_before",
+           "too_heavy", "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
+# The reasons a speed play may take back ("Try it", AB-4): a speed moves with
+# the host's state; a refusal, the rate arithmetic, the atlas and a start
+# HQPlayer answered at this build and key do not. A heavy start at a prior's
+# key keeps a filter out of what the sitting plays on its own (AB-3, a Pi's
+# memory), never out of his deliberate try (the design session, 2026-12-09)
+TRYABLE = frozenset({"not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "unread",
+                     "unstarted", "heavy_before"})
 
 
 @dataclass
@@ -228,10 +254,10 @@ def seconds(filters: Sequence[Filter], champion: Filter, *, atlas: bool) -> Scre
 
 
 def _refusal(f: Filter, atlas: bool) -> Optional[str]:
-    if f.klass is None and f.prior != "ok":
-        return "prior_slow" if f.prior == "slow" else f.asked or "not_measured_here"
+    if f.klass is None and not f.runs:
+        return f.asked or "not_measured_here"
     if not f.runs:
-        return "too_slow"
+        return "drops_out" if f.dropout else "too_slow"
     if not f.reaches:
         return "rate"
     if atlas and f.at is None:
@@ -270,18 +296,35 @@ class Probe:
     axis: str
 
 
-class Search:
-    """The brackets of one context over a pool of candidates, and the
-    champion they are read around."""
+# An axis's place in the order its earlier answers give it (AB-4, hints):
+# one they moved comes first, one never asked next, one heard as no
+# difference last — never closed by them
+POINTED, UNASKED, SAME_BEFORE = 0, 1, 2
 
-    def __init__(self, candidates: Sequence[Filter], champion: Filter):
-        self.by_name = {f.name: f for f in (*candidates, champion)}
+
+class Search:
+    """The brackets of one sitting over a pool of candidates, and the
+    champion they are read around. `universe`: every filter the places are
+    read over (the candidates and the champion when None) — a filter tried
+    later (AB-4, "Try it") joins the pool without moving anyone's place."""
+
+    def __init__(self, candidates: Sequence[Filter], champion: Filter,
+                 universe: Optional[Sequence[Filter]] = None):
+        self.by_name = {f.name: f for f in (*(universe or ()), *candidates, champion)}
         self.pool = [f.name for f in candidates]
         self.place = normalised(self.by_name.values())
         self.champion = champion.name
         self.brackets = {a: Bracket() for a in AXES}
         self.axis: Optional[str] = None
         self.heard: set = set()
+        # What the context's earlier answers say (hint): each axis's order,
+        # and the side of it they left open — where its first probe is sought
+        self.rank: Dict[str, int] = {a: UNASKED for a in AXES}
+        self.within: Dict[str, Tuple[float, float]] = {}
+        # Heard first, before the axes' order (AB-4, item 3): a filter picked
+        # as better in an earlier sitting of the context, the newest first,
+        # and one the person asked to try
+        self.first: List[str] = []
 
     def copy(self, pool: Optional[Sequence[str]] = None) -> "Search":
         s = Search.__new__(Search)
@@ -289,17 +332,43 @@ class Search:
         s.pool = list(self.pool if pool is None else pool)
         s.brackets = {a: replace(b) for a, b in self.brackets.items()}
         s.heard = set(self.heard)
+        s.rank, s.within, s.first = self.rank, self.within, list(self.first)
         return s
+
+    def add(self, f: Filter, *, first: bool = False) -> None:
+        """A filter into the pool (tried by the person: heard first)."""
+        self.by_name[f.name] = f
+        if f.name not in self.pool:
+            self.pool.append(f.name)
+        if f.name not in self.place and f.at is not None:
+            self.place = normalised(self.by_name.values())
+        if first and f.name not in self.first:
+            self.first.insert(0, f.name)
+
+    def reopen(self) -> None:
+        """"Keep listening": every axis this sitting closed is open again,
+        its bracket kept."""
+        for b in self.brackets.values():
+            b.closed = False
+        self.axis = None
+
+    def reachable(self) -> List[str]:
+        """The filters an open axis can still reach: what "Keep listening"
+        hears, asked of a reopened copy."""
+        return list(dict.fromkeys(n for a in AXES for n in self._open(a)))
+
+    def _hearable(self, n: str) -> bool:
+        champ_group = self.by_name[self.champion].group
+        return (n in self.pool and n not in self.heard and n != self.champion and n in self.place
+                and (champ_group is None or self.by_name[n].group != champ_group))
 
     def _open(self, axis: str) -> List[str]:
         b = self.brackets[axis]
         here = self.place.get(self.champion)
         if b.closed or here is None:
             return []
-        champ_group = self.by_name[self.champion].group
         return [n for n in self.pool
-                if n not in self.heard and n != self.champion and n in self.place
-                and (champ_group is None or self.by_name[n].group != champ_group)
+                if self._hearable(n)
                 and b.lo < self.place[n][axis] < b.hi and self.place[n][axis] != here[axis]]
 
     def _others(self, name: str, axis: str) -> float:
@@ -317,6 +386,9 @@ class Search:
         here = self.place[self.champion][axis]
         order = {n: self.by_name[n].order for n in open_}
         if not self.brackets[axis].probed:
+            # The side the earlier answers left open first, when it holds one
+            lo, hi = self.within.get(axis, (-math.inf, math.inf))
+            open_ = [n for n in open_ if lo < self.place[n][axis] < hi] or open_
             return max(open_, key=lambda n: (abs(self.place[n][axis] - here)
                                              - OTHERS_WEIGHT * self._others(n, axis), -order[n]))
         # Half the way to the farthest one still open, on its side
@@ -327,18 +399,37 @@ class Search:
         return min(same_side, key=lambda n: (abs(abs(self.place[n][axis] - here) - want)
                                              + OTHERS_WEIGHT * self._others(n, axis), order[n]))
 
+    def _first(self) -> Optional[Probe]:
+        """A filter heard first (`first`), probing the open axis it is
+        farthest from the champion on; one heard, or no longer hearable,
+        leaves the list."""
+        here = self.place[self.champion]
+        while self.first:
+            n = self.first[0]
+            if self._hearable(n):
+                axes = [a for a in AXES if not self.brackets[a].closed
+                        and self.place[n][a] != here[a]]
+                if axes:
+                    return Probe(n, max(axes, key=lambda a: (abs(self.place[n][a] - here[a]),
+                                                             -AXES.index(a))))
+            self.first.pop(0)
+        return None
+
     def next_probe(self) -> Optional[Probe]:
         """The next candidate to hear and the axis it probes; None when no
         axis has one open."""
         if self.champion not in self.place:
             return None
+        first = self._first()
+        if first is not None:
+            return first
         if self.axis is not None and not self.brackets[self.axis].closed:
             name = self._pick(self.axis)
             if name is not None:
                 return Probe(name, self.axis)
             self.brackets[self.axis].closed = True
         ranked = sorted((a for a in AXES if self._open(a)),
-                        key=lambda a: (-self._contrast(a), AXES.index(a)))
+                        key=lambda a: (self.rank[a], -self._contrast(a), AXES.index(a)))
         if not ranked:
             return None
         self.axis = ranked[0]
@@ -368,20 +459,27 @@ class Search:
         self.champion = champion
 
 
-def replay(search: Search, duels: Iterable[Mapping[str, Any]]) -> Search:
-    """The context's earlier sittings, their counted duels with an axis in
-    the order they were answered: the brackets they left. The champion is
-    HQPlayer's own now, so it is kept; a name no longer a candidate moves
-    nothing."""
-    champion = search.champion
+def hint(search: Search, duels: Iterable[Mapping[str, Any]],
+         winners: Sequence[str] = ()) -> Search:
+    """The context's earlier sittings inform, never block (AB-4, the owner
+    2026-12-09: "an earlier 'no difference' is no reason to block testing"):
+    their counted duels with an axis, replayed in the order they were
+    answered, ORDER this sitting's search — an axis they moved first, its
+    first probe sought on the side they left open; an axis heard as no
+    difference last, open all the same — and `winners`, the filters picked
+    as better there (newest first, an earlier build's included: a hint,
+    never a duel of this one), are heard first. The sitting's own brackets
+    start open. A name no longer a candidate moves nothing."""
+    past = search.copy()
     for d in duels:
         if d.get("axis") is None or d.get("check_step") or not d.get("counted", True):
             continue
         outcome = {"second": "better", "first": "worse", "same": "same"}[d["answer"]]
-        search.record(d["axis"], d["first_name"], d["second_name"], outcome, champion=champion)
-    search.heard.clear()
-    search.champion = champion
-    search.axis = None
+        past.record(d["axis"], d["first_name"], d["second_name"], outcome, champion=search.champion)
+    search.rank = {a: (SAME_BEFORE if b.closed else POINTED if b.probed else UNASKED)
+                   for a, b in past.brackets.items()}
+    search.within = {a: (b.lo, b.hi) for a, b in past.brackets.items() if b.probed and not b.closed}
+    search.first = [n for n in dict.fromkeys(winners) if n != search.champion]
     return search
 
 
@@ -447,11 +545,19 @@ class Chain:
         self.duels: List[Duel] = []
         self.last: Optional[str] = None       # the fragment heard last
         self.steps_left = steps
+        # The steps this sitting may take: CHAIN_STEPS, a round more for each
+        # "Keep listening" — what the sheet counts its steps against
+        self.budget = steps
+        # Why it ended "done": 'probes' (none left to hear — every axis
+        # closed) or 'steps' (the budget spent); only the first offers more
+        self.out_of: Optional[str] = None
         self.pending: Optional[Step] = None
         self.deciding: Optional[Duel] = None
         self.ended: Optional[str] = None      # 'done' | 'break'
         self.note: Optional[Dict[str, Any]] = None
         self._check_due = False
+        # "Take {lighter}" answered at the end (AB-4, item 4)
+        self.lighter = False
 
     def speed(self, name: str) -> Optional[float]:
         return self.search.by_name[name].speed
@@ -472,11 +578,11 @@ class Chain:
             self.pending = Step("check", [self.last, self.champion])
             return self.pending
         if self.steps_left <= 0:
-            self.ended = "done"
+            self.ended, self.out_of = "done", "steps"
             return None
         probe = self.search.next_probe()
         if probe is None:
-            self.ended = "done"
+            self.ended, self.out_of = "done", "probes"
             return None
         plays = [self.last or self.champion, probe.name]
         self.pending = Step("first" if self.last is None else "next", plays, probe)
@@ -545,6 +651,46 @@ class Chain:
                            champion=d.second if make else self.champion)
         if make:
             self.champion = d.second
+
+    def only_same(self) -> bool:
+        """His filter replaced by "no difference" alone (AB-4, item 4): the
+        end asks whether to keep his own or the lighter one, his the default.
+        Read off the duels still counted: a swap on "better" a failed check
+        set aside is no pick (review round 2)."""
+        return self.champion != self.start and not any(
+            d.counted and not d.check and d.swapped and d.answer == _ANSWER["better"] for d in self.duels)
+
+    def keep_start(self) -> None:
+        """"Keep mine" at the end: his own filter is the champion again."""
+        self.champion = self.start
+
+    def kept(self) -> str:
+        """The filter the sitting leaves him on, however it ends (a halt, a
+        failure, a crash too — review round 2): the champion, but his own
+        while "no difference" alone replaced it and he has not taken the
+        lighter one at the end."""
+        return self.start if self.only_same() and not self.lighter else self.champion
+
+    def more(self) -> bool:
+        """"Keep listening" after the axes closed before the steps ran out
+        (the design session, 2026-12-09): every axis open again, a full
+        round of steps; False when no candidate is left to hear even so."""
+        if not self.can_more():
+            return False
+        self.search.reopen()
+        self.ended = self.out_of = None
+        self.budget += CHAIN_STEPS - self.steps_left
+        self.steps_left = CHAIN_STEPS
+        return True
+
+    def can_more(self) -> bool:
+        """Every axis closed with steps still to take (review round 1: never
+        after the steps ran out) and a filter left that reopening reaches."""
+        if self.ended != "done" or self.out_of != "probes":
+            return False
+        trial = self.search.copy()
+        trial.reopen()
+        return trial.next_probe() is not None
 
     def stop(self) -> None:
         """Stop tapped: a step still owed its answer is not counted, and a

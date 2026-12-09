@@ -649,12 +649,12 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
                                          track_id, from_s, length_s, lead_s, silence_s, tolerance_s,
                                          slipped, learn_plays, before_filter_nx, before_filter_1x,
                                          before_volume, muted_to, champion, picked, started_at,
-                                         ended_at, ended, owed)
+                                         ended_at, ended, owed, fresh)
             SELECT m.endpoint_id, s.engine, s.mode, s.slot, s.fractional, s.form,
                    (SELECT t.id FROM tracks t WHERE t.id = s.track_id), s.from_s, s.length_s,
                    s.lead_s, s.silence_s, s.tolerance_s, s.slipped, s.learn_plays,
                    s.before_filter_nx, s.before_filter_1x, s.before_volume, s.muted_to,
-                   s.champion, s.picked, s.started_at, s.ended_at, s.ended, FALSE
+                   s.champion, s.picked, s.started_at, s.ended_at, s.ended, FALSE, s.fresh
               FROM _S_.hqp_ab_sittings s JOIN _ab_map m ON m.old_id = s.id
              WHERE m.endpoint_id IS NOT NULL
             ON CONFLICT (hqp_endpoint_id, started_at) DO NOTHING""")

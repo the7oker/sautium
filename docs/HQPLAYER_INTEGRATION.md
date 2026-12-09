@@ -1356,8 +1356,12 @@ the owner's design.
   the champion replayed after "worse" as a focus check, six steps a
   sitting; candidates are probed contrast first on three axes the atlas
   measures (the phase type, the −3 dB point over Nyquist, the ringing in
-  source samples), a bracket per axis narrowed by the answers and resumed
-  from the log at the next sitting; it waits for the atlas. *Two filters,
+  source samples), a bracket per axis narrowed by the answers; it waits
+  for the atlas. Since 2026-12-09 (AB-4) an earlier sitting's answers only
+  order the next one — an axis heard as no difference goes last, never
+  closed; a filter picked as better in any build is heard first — and show
+  as the history's lines with "Start again", one tap that sets them aside
+  from that sitting on (the rows stay; the sheet says it was done). *Two filters,
   blind*: their filter against one they choose from what this computer keeps
   up with, "1 / 2" in blocks of two rounds (each side first once a block),
   stopped by two "no difference", a clear pick (a flat Beta prior,
@@ -1365,10 +1369,39 @@ the owner's design.
   against DSD; never a pair at two output rates. A list with no filter to
   compare says why, by the reason that left out the most (since 2026-11-22):
   none speed-tested on this computer for that mode and engine ("run
-  the Benchmark, then compare", the Benchmark's row as the way), every other
-  one too slow here, and so on; only when the answers emptied it does it say
-  every kind of difference was heard as none. A filter that stopped HQPlayer
-  here within a minute (`slow_start`) is left out as that.
+  the Benchmark, then compare", the Benchmark's row as the way, where no
+  speed play can read one), every other one too slow here, and so on; the
+  answers never empty it since AB-4 (2026-12-09). A filter that stopped
+  HQPlayer here within a minute (`slow_start`) is left out as that.
+- **Since 2026-12-09 (AB-4).** *No filter dropped on a guess*: one with no
+  mark of this build at the track's key is a candidate whatever an earlier
+  build or the twin key says, read by the warm-up's speed play before it
+  plays; only a refusal, the rate arithmetic, a missing atlas reading or a
+  start too heavy leaves one out unheard, and each left out by its speed
+  has "Try it" (the same speed play). A start too heavy at a prior's key
+  (an earlier build's, the twin's) keeps it out of what the sitting plays
+  on its own, said at that key and build, with "Try it"; one at this build
+  and key has none. Kept up, a tried filter meets each list's own rules (the
+  rate, an output identical to his or to a candidate's); left out by its
+  play, or refused by HQPlayer, it is said and stays listed. Find my filter
+  refused at the open says why from the sitting's view, its left-out list
+  with "Try it" beside it, and opens once a try gives it a candidate. Where no play can read it (a
+  multichannel track, a fixed volume, a conversion across families), a
+  prior measured as a mark is — a benchmark point or three listens — that
+  keeps up admits, and one that does not is said at its key ("Too slow
+  here: 1.20×, read at 48 kHz → 705.6 kHz on 6.3.2"). *One verdict*: a key that dropped out is class "no" in
+  the picker as in the sheet ("drops out"); a filter the picker shows green
+  is never left out as slow. *The chain's end*: his filter replaced on "No
+  difference" alone is asked back (keep yours, the default, or the lighter
+  one) — however the sitting ends, a halt, a failure or a crash included,
+  it leaves him on his own unless he took the lighter one — and with every axis closed and filters unheard "Keep listening"
+  opens them again for the sitting. *Stopped at Auto*: the sheet offers the
+  queue's track played or an output rate from HQPlayer's list, set for the
+  sitting and put back at its end (`set_rate`, `before_rate`, written before
+  the SetRate is sent); refused twice alike, Auto is left to the person and
+  the notice says so (`refused_rate`), as a filter or a volume is. Play on the
+  first screen plays his filter alone in either form (the owner,
+  2026-12-09); the pair's Start waits for a second.
 - **The fragment** is a FLAC cut of the track's own file — the passage the
   person chose on the sheet, 20 ms fades, after a lead that carries a mark
   (since 2026-11-23: the 24-bit pattern 0, +4, 0, −4, a tone at
@@ -1478,7 +1511,8 @@ the owner's design.
   two fragments every step* — the one before, then the next (the check:
   the one before, then theirs) — and the filters its answers can reach
   next are warmed between two steps, never inside one, its screen saying
-  so. *Priors*: where the track's key has no mark of this engine build and
+  so. *Priors* (AB-3; since AB-4 a play decides wherever one can read the
+  filter): where the track's key has no mark of this engine build and
   the conversion stays within its rate family, a filter is admitted on its
   mark at the twin key (a 48 kHz track by the 44.1 kHz signal's speed at
   the same multiple, 88.2 kHz by 96 kHz's, its margin the load's ratio) or
@@ -1502,8 +1536,11 @@ the owner's design.
   the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
   HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends
-  it as left, nothing put back; a put-back HQPlayer refuses twice alike is
-  left to the person, the filter and the volume named in a notice.
+  it as left, nothing put back — since 2026-12-09 (AB-4 O6), when another
+  controller took it, the filter the sitting set there in place of his own
+  is named on the row (`left_on`) and in one report, whose "Put mine back"
+  writes his own on his tap alone; a put-back HQPlayer refuses twice alike is
+  left to the person, the filter, the volume and Auto's rate named in a notice.
 - **What is kept**: `hqp_ab_sittings`, `hqp_ab_duels` and `hqp_ab_slips`, the person's own
   record under the track's context (mode, slot, a conversion across rate
   families) — in the node backup and its life-data merge, never in the

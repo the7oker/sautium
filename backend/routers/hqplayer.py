@@ -947,10 +947,13 @@ class AbOpen(BaseModel):
     form: Literal["chain", "pair"] = "chain"
     second: Optional[str] = None          # the pair's other filter: the card's or the block's
     fixed_volume_ok: bool = False         # W5 read: the warm-up's bursts at their volume
+    # A stopped HQPlayer at Auto: the output rate chosen for the sitting (HQPlayer's index, AB-4)
+    rate: Optional[int] = Field(default=None, ge=0)
 
 
 class AbAsk(BaseModel):
-    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop"]
+    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop",
+                  "try", "fresh", "end"]
     from_s: Optional[float] = None
     length_s: Optional[float] = Field(default=None, gt=0, le=60.0)   # the sitting clamps it to the view's `lengths`
     form: Optional[Literal["chain", "pair"]] = None
@@ -958,6 +961,9 @@ class AbAsk(BaseModel):
     answer: Optional[Literal["better", "worse", "same", "1", "2"]] = None
     side: Optional[Literal["first", "second", "both"]] = None
     make: Optional[bool] = None
+    filter: Optional[str] = Field(default=None, max_length=200)    # "Try it": a filter left out (AB-4)
+    more: Optional[bool] = None           # the chain's end: keep listening (AB-4)
+    lighter: Optional[bool] = None        # the chain's end: take the lighter one, not his own (AB-4)
     sitting: Optional[str] = Field(default=None, max_length=64)    # the view's `key`: the sheet's own
 
 
@@ -967,7 +973,8 @@ class AbClose(BaseModel):
 
 def _ab_refused(e: Exception) -> HTTPException:
     return HTTPException(status_code=409, detail={"message": str(e), "code": getattr(e, "code", None),
-                                                  "way": getattr(e, "way", None)})
+                                                  "way": getattr(e, "way", None),
+                                                  "rates": getattr(e, "rates", None)})
 
 
 @router.get("/ab")
@@ -984,7 +991,7 @@ def open_ab(req: AbOpen) -> Dict[str, Any]:
     reason (and a `code` where the sheet offers a way on) when it cannot."""
     from playback import hqp_ab
     try:
-        return hqp_ab.open_sitting(req.form, req.second, fixed_volume_ok=req.fixed_volume_ok)
+        return hqp_ab.open_sitting(req.form, req.second, fixed_volume_ok=req.fixed_volume_ok, rate=req.rate)
     except hqp_ab.Refused as e:
         raise _ab_refused(e)
 
@@ -997,7 +1004,7 @@ def ask_ab(req: AbAsk) -> Dict[str, Any]:
     args = req.model_dump(exclude_none=True)
     name = args.pop("name")
     need = {"passage": ("from_s", "length_s"), "form": ("form",), "answer": ("answer",),
-            "replay": ("side",), "decide": ("make",)}.get(name, ())
+            "replay": ("side",), "decide": ("make",), "try": ("filter",)}.get(name, ())
     if any(k not in args for k in need):
         raise HTTPException(status_code=400, detail=f"{name} needs {', '.join(need)}")
     try:

@@ -874,6 +874,13 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     before_volume NUMERIC(6,2),
     muted_to NUMERIC(6,2),
     last_set TEXT,                          -- the filter it set last: its mark, which a put-back after a crash stands on
+    -- A stopped HQPlayer at Auto: the output rate (HQPlayer's index) the
+    -- person chose for the sitting, and the one it puts back (AB-4)
+    set_rate SMALLINT,
+    before_rate SMALLINT,
+    -- "Start again": the context's earlier answers are not read from this
+    -- sitting on, as hints neither (AB-4)
+    fresh BOOLEAN NOT NULL DEFAULT FALSE,
     champion TEXT,                          -- the chain's champion now; the pair's: their own filter
     picked TEXT,                            -- the chain's champion at its end, the pair's winner; NULL: none
     started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -881,10 +888,15 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     ended hqp_ab_end,                       -- NULL with no sitting going: the process died in it
     owed BOOLEAN NOT NULL DEFAULT FALSE,    -- ended, its put-back not taken by HQPlayer yet
     -- A put-back HQPlayer refused twice alike: closed as left, said once
-    -- (the notice hqplayer.ab_refused) — the filter, or the volume, it would
-    -- not take back
+    -- (the notice hqplayer.ab_refused) — the filter, the volume, or (AB-4)
+    -- Auto in place of the output rate the sitting set, it would not take back
     refused_filter TEXT,
     refused_volume NUMERIC(6,2),
+    refused_rate BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Another controller took HQPlayer (AB-1 §2.4: nothing written): the
+    -- filter the sitting set there in place of his own, owed back on his
+    -- tap alone (AB-4 O6, the notice hqplayer.ab_left_on)
+    left_on TEXT,
     refused_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_hqp_ab_sittings_context
