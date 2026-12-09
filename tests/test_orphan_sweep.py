@@ -30,6 +30,8 @@ from desktop import service_manager
 from desktop.service_manager import ServiceManager
 
 PORT = 18999
+# An orphan backend is given the launcher's whole stop (the ceiling, desktop/node_stop)
+STOP = service_manager._STOP_SECONDS
 
 
 def _conn(port: int, status: str) -> types.SimpleNamespace:
@@ -110,7 +112,7 @@ def test_the_orphan_listening_on_the_port_is_stopped_and_waited_for(table, caplo
     table.update({100: client, 200: other, 300: orphan})
     with caplog.at_level(logging.WARNING):
         ServiceManager._kill_orphan_on_port(PORT)
-    assert orphan.calls == ["terminate", ("wait", 10)]
+    assert orphan.calls == ["terminate", ("wait", STOP)]
     assert client.calls == other.calls == []
     assert _warnings(caplog) == [f"Killing orphan process on port {PORT}: PID 300 (Python)"]
 
@@ -133,7 +135,7 @@ def test_a_process_whose_sockets_cannot_be_read_is_not_the_orphan(table, raised)
     orphan = _orphan()
     table.update({150: FakeProc(150, reads=raised), 300: orphan})
     ServiceManager._kill_orphan_on_port(PORT)
-    assert orphan.calls == ["terminate", ("wait", 10)]
+    assert orphan.calls == ["terminate", ("wait", STOP)]
 
 
 @pytest.mark.parametrize("raised", [
@@ -146,7 +148,7 @@ def test_a_process_that_cannot_be_made_is_not_the_orphan(table, raised):
     orphan = _orphan()
     table.update({150: raised, 300: orphan})
     ServiceManager._kill_orphan_on_port(PORT)
-    assert orphan.calls == ["terminate", ("wait", 10)]
+    assert orphan.calls == ["terminate", ("wait", STOP)]
 
 
 def test_a_sweep_that_reads_no_process_says_so_once(table, caplog):
@@ -178,7 +180,7 @@ def test_an_orphan_that_outlives_its_terminate_is_killed_and_waited_for(table):
     orphan = _orphan(waits=[psutil.TimeoutExpired(5, 300)])
     table[300] = orphan
     ServiceManager._kill_orphan_on_port(PORT)
-    assert orphan.calls == ["terminate", ("wait", 10), "kill", ("wait", 5)]
+    assert orphan.calls == ["terminate", ("wait", STOP), "kill", ("wait", 5)]
 
 
 @pytest.mark.parametrize("orphan, calls, said", [
@@ -187,12 +189,12 @@ def test_an_orphan_that_outlives_its_terminate_is_killed_and_waited_for(table):
      f"Orphan PID 300 on port {PORT} not stopped: "),
     # one that outlives its kill too
     (_orphan(waits=[psutil.TimeoutExpired(5, 300), psutil.TimeoutExpired(5, 300)]),
-     ["terminate", ("wait", 10), "kill", ("wait", 5)],
+     ["terminate", ("wait", STOP), "kill", ("wait", 5)],
      f"Orphan PID 300 on port {PORT} not stopped: "),
     # an errno psutil passes on as it is: Windows' TerminateProcess, its wait
     (_orphan(stops=OSError(errno.EIO, "TerminateProcess")), ["terminate"],
      f"Orphan PID 300 on port {PORT} not stopped: "),
-    (_orphan(waits=[OSError(errno.EIO, "WaitForSingleObject")]), ["terminate", ("wait", 10)],
+    (_orphan(waits=[OSError(errno.EIO, "WaitForSingleObject")]), ["terminate", ("wait", STOP)],
      f"Orphan PID 300 on port {PORT} not stopped: "),
     # one that ended by itself between the read and the stop: nothing to say
     (_orphan(stops=psutil.NoSuchProcess(300)), ["terminate"], None),
@@ -204,7 +206,7 @@ def test_an_orphan_that_cannot_be_stopped_leaves_the_start_to_the_bind(table, ca
     with caplog.at_level(logging.WARNING):
         ServiceManager._kill_orphan_on_port(PORT)
     assert orphan.calls == calls
-    assert second.calls == ["terminate", ("wait", 10)]
+    assert second.calls == ["terminate", ("wait", STOP)]
     not_stopped = [line for line in _warnings(caplog) if " not stopped: " in line]
     assert [line.startswith(said) for line in not_stopped] == ([True] if said else [])
 
@@ -221,7 +223,7 @@ def test_an_orphan_whose_name_cannot_be_read_is_stopped_all_the_same(table, capl
     table[300] = orphan
     with caplog.at_level(logging.WARNING):
         ServiceManager._kill_orphan_on_port(PORT)
-    assert orphan.calls == ["terminate", ("wait", 10)]
+    assert orphan.calls == ["terminate", ("wait", STOP)]
     assert _warnings(caplog) == [f"Killing orphan process on port {PORT}: PID 300"]
 
 
