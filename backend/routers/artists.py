@@ -333,6 +333,9 @@ def get_artist(
     if split and not is_dominant:
         artist["bio"] = None
         artist["bio_summary"] = None
+    # Last.fm's notices under the bio: its link back, the CC BY-SA licence, a
+    # Wikipedia article's (its terms' 4.2.4, the text's own licence)
+    artist["bio_notice"] = lastfm.bio_notice(artist["bio_summary"], artist["bio"]) or None
 
     # Genres for this artist — same evidence rule as the genre detail
     # page (so artist-X-on-genre-Y and genre-Y-on-artist-X stay in

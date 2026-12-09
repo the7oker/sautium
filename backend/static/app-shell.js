@@ -5588,7 +5588,8 @@
   function trimLastFmTail(text) {
     if (!text) return '';
     // Cut at the earliest of Last.fm's tail markers, as the backend's
-    // lastfm.bio_text does: a text that is the tail alone is no bio.
+    // lastfm.bio_text does: a text that is the tail alone is no bio. The
+    // notices cut here are shown under the text (lastFmNoticeHtml).
     const markers = [
       'Read more on Last.fm',
       'User-contributed text is available',
@@ -5596,6 +5597,21 @@
     ];
     const cuts = markers.map(m => text.indexOf(m)).filter(i => i >= 0);
     return (cuts.length ? text.slice(0, Math.min(...cuts)) : text).trim();
+  }
+
+  /* The notices Last.fm appends to a bio or a tag's text — its link back,
+     the CC BY-SA licence, a Wikipedia article's — small, under the text: the
+     API terms (4.2.4) ask the licence notices kept intact and the text's own
+     licence asks its attribution. The server cuts them off the stored text
+     (lastfm.bio_notice, `bio_notice` / `text_notice`); the link line links
+     to the catalogue page the text came from. */
+  function lastFmNoticeHtml(notice, url) {
+    if (!notice) return '';
+    const link = 'Read more on Last.fm';
+    let html = escapeHtml(notice);
+    if (url) html = html.replace(link,
+      `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${link}</a>`);
+    return `<p class="bio-notice">${html}</p>`;
   }
 
   /* Clause 2.7 of the Last.fm API terms: where Last.fm data is displayed,
@@ -5684,13 +5700,13 @@
     return '<p class="card-note" data-next-month>Its description comes next month.</p>';
   }
 
-  function proseBlockHtml(summary, full) {
+  function proseBlockHtml(summary, full, notice = '') {
     const initial = summary || full;
     if (!initial) return '';
     const hasMore = full && summary && full.length > summary.length;
     return `<p class="bio"><span class="bio-text">${escapeHtml(initial)}</span>${
       hasMore ? '<span class="see-more"> See more&nbsp;▾</span>' : ''
-    }</p>`;
+    }</p>${notice}`;
   }
 
   function wireProseBlock(root, summary, full) {
@@ -6036,7 +6052,7 @@
     const bioFull = trimLastFmTail(stripHtml(d.bio || ''));
     // The node's Last.fm budget for the month is spent and the bio was never
     // fetched (routers/artists.py bio_next_month): said where it goes
-    const bioHtml = proseBlockHtml(bioSummary, bioFull)
+    const bioHtml = proseBlockHtml(bioSummary, bioFull, lastFmNoticeHtml(d.bio_notice, d.lastfm_url))
       || (d.bio_next_month ? nextMonthNoteHtml() : '');
 
     // Albums header differs by mode: the dominant/normal page carries the sort
@@ -6148,7 +6164,8 @@
         if (!about) return;
         const summary = trimLastFmTail(stripHtml(fresh.bio_summary || ''));
         const full = trimLastFmTail(stripHtml(fresh.bio || ''));
-        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags), proseBlockHtml(summary, full)
+        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags),
+          proseBlockHtml(summary, full, lastFmNoticeHtml(fresh.bio_notice, fresh.lastfm_url))
           || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
         wireProseBlock(about, summary, full);
         wireDetailHandlers(about);
@@ -8702,11 +8719,11 @@
     ].filter(Boolean).join(' · ');
 
     const desc = (d.description || '').trim();
-    // Genre descriptions from Last.fm tend to carry a "Read more on
-    // Last.fm" tail and HTML; trimLastFmTail + stripHtml are reused
-    // from the artist page for consistency.
+    // Genre descriptions from Last.fm carry the same notices and HTML as a
+    // bio: the text as the artist page cuts it, the notices under it.
     const cleanDesc = trimLastFmTail(stripHtml(desc));
-    const genreAboutHtml = (text, nextMonth) => text ? `<p class="bio">${escapeHtml(text)}</p>`
+    const genreAboutHtml = (text, nextMonth, notice) => text
+      ? `<p class="bio">${escapeHtml(text)}</p>${notice}`
       : (nextMonth ? nextMonthNoteHtml() : '');
 
     const artistsHtml = (d.artists || []).map(a => {
@@ -8741,7 +8758,8 @@
       </div>
       <div style="height: calc(14 * var(--px));"></div>
       ${stats ? `<div class="genre-stats">${escapeHtml(stats)}</div>` : ''}
-      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_next_month)}</div>
+      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_next_month,
+        lastFmNoticeHtml(d.text_notice, d.lastfm_url))}</div>
       ${tracksHtml ? `
         <div class="section-sep"></div>
         <div class="section-head"><h3>Popular tracks</h3></div>
@@ -8777,7 +8795,8 @@
         detach();
         const about = screen.querySelector('[data-genre-about]');
         if (about) about.innerHTML = genreAboutHtml(
-          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_next_month);
+          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_next_month,
+          lastFmNoticeHtml(fresh.text_notice, fresh.lastfm_url));
         const credit = screen.querySelector('[data-source-credit]');
         if (credit) credit.innerHTML = sourceCreditHtml(
           { lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });

@@ -198,18 +198,6 @@ def test_each_request_is_counted_in_its_lanes_row_and_refused_at_its_ceiling(cur
     assert lastfm.budget_left(small) == 0
 
 
-def test_covers_have_a_hundred_of_their_own(cur):
-    """The design session's Q8: a grid of coverless folders must not spend
-    the month's descriptions."""
-    _spend(cur, "cover", lastfm.COVER_CEILING - 1)
-    assert lastfm.budget_left(lastfm.COVER) == 1
-    lastfm._count(lastfm.COVER)
-    with pytest.raises(lastfm.BudgetSpent):
-        lastfm._count(lastfm.COVER)
-    assert lastfm.budget_left(lastfm.COVER) == 0
-    assert lastfm.budget_left(lastfm.PERSON) == lastfm.MONTHLY_BUDGET - lastfm.COVER_CEILING
-
-
 def test_the_scrobble_takes_its_slot_and_is_never_counted(cur):
     _spend(cur, "person", lastfm.MONTHLY_BUDGET)
     lastfm._PacedNetwork(lastfm.SCROBBLE, api_key="k", api_secret="s")._delay_call()
@@ -472,30 +460,62 @@ def test_an_opened_genre_page_asks_its_text_once(cur, sent, woken):
     assert sent.log == [("tag.getInfo", "shoegaze")] and _ledger(cur) == {"person": 1}
 
 
+_NOTICE = ("Read more on Last.fm. User-contributed text is available under the Creative "
+           "Commons By-SA License; additional terms may apply.")
+_LINK = '<a href="https://www.last.fm/{kind}/{name}">Read more on Last.fm</a>'
+_LICENCE = (". User-contributed text is available under the Creative Commons By-SA License; "
+            "additional terms may apply.")
+
+
+def test_the_pages_show_last_fms_notices_under_its_text(cur, sent):
+    """Last.fm's terms (4.2.4, the legal read of 2026-12-09) ask its licence
+    notices kept, and the text's own CC BY-SA its attribution: the artist
+    and genre pages carry them as the text's notice, the stored rows whole."""
+    from routers.artists import get_artist
+    from routers.genres import get_genre
+    artist = _artist(cur, "Noticed", owned_secs=300)
+    cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
+                "VALUES (%s, 'lastfm', %s, %s, 8)",
+                (artist, "A duo. " + _LINK.format(kind="music", name="Noticed"),
+                 "A duo from Turku. " + _LINK.format(kind="music", name="Noticed") + _LICENCE))
+    genre = str(uuid.uuid4())
+    cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'shoegaze')", (genre,))
+    cur.execute("INSERT INTO genre_descriptions (genre_id, source, summary, content) "
+                "VALUES (%s, 'lastfm', %s, %s)",
+                (genre, "Loud and dreamy. " + _LINK.format(kind="tag", name="shoegaze"),
+                 "Loud and dreamy guitars. " + _LINK.format(kind="tag", name="shoegaze") + _LICENCE))
+    _spend(cur, "person", lastfm.MONTHLY_BUDGET)          # nothing asked: the stored rows alone
+
+    page = get_artist(artist, sort="release_year", mbid=None)
+    assert page["bio_notice"] == _NOTICE
+    assert page["bio"].endswith(_LICENCE)
+    assert get_genre(genre)["text_notice"] == _NOTICE
+    assert sent.log == []
+
+
 @pytest.fixture
 def coverless(cur, monkeypatch):
     """An owned folder no file of which carries art, its album bound to a
-    release group; every outside image asked (url), the Cover Art
-    Archive's `caa_has` art or not, Last.fm's asks by lane."""
+    release group; every outside image asked (`urls`), the Cover Art
+    Archive answering `caa` ("art", "none" or "down"), every Last.fm
+    request recorded by the `sent` fake."""
     import covers
-    folder = SimpleNamespace(urls=[], lanes=[], caa_has=False)
-    artist = _artist(cur, "Coverless", owned_secs=300)
-    rg = str(uuid.uuid4())
-    cur.execute("UPDATE albums SET musicbrainz_id = %s", (rg,))
+    from photo_fetch import TransientFetchError
+    folder = SimpleNamespace(urls=[], caa="art")
+    _artist(cur, "Coverless", owned_secs=300)
+    folder.rg = str(uuid.uuid4())
+    cur.execute("UPDATE albums SET musicbrainz_id = %s", (folder.rg,))
     cur.execute("SELECT id FROM media_files")
     folder.media_file = cur.fetchone()[0]
     monkeypatch.setattr(covers, "resolve_cover_for_media_file", lambda db, mid: None)
+    monkeypatch.setattr(covers, "ingest_cover", lambda db, data, **kw: uuid.uuid4())
 
-    def ingest(db, url, source_path=""):
+    def fetch(url):
         folder.urls.append(url)
-        return uuid.uuid4() if folder.caa_has or "coverartarchive" not in url else None
-    monkeypatch.setattr(covers, "ingest_cover_from_url", ingest)
-
-    def album_cover(self, artist_name, album):
-        folder.lanes.append(self.network.lane)
-        return "https://lastfm.example/cover.jpg"
-    monkeypatch.setattr(lastfm.LastFmService, "get_album_cover_url", album_cover)
-    folder.rg, folder.artist = rg, artist
+        if folder.caa == "down":
+            raise TransientFetchError("503")
+        return b"jpeg" if folder.caa == "art" else None
+    monkeypatch.setattr(covers, "_fetch_image", fetch)
     return folder
 
 
@@ -508,25 +528,29 @@ def _resolve(folder):
     return cover
 
 
-def test_a_folder_cover_comes_from_the_cover_art_archive_before_last_fm(cur, coverless):
-    coverless.caa_has = True
+def _cover_id(cur):
+    cur.execute("SELECT cover_id::text FROM media_files")
+    return cur.fetchone()[0]
+
+
+def test_a_folder_cover_comes_from_the_cover_art_archive_and_never_last_fm(cur, coverless, sent):
+    """Last.fm's terms forbid storing its images (4.1, 5.1.8, the legal
+    read of 2026-12-09): a folder's outside cover is the Cover Art
+    Archive's front of its release group, else the sentinel."""
+    import covers
     assert _resolve(coverless) is not None
     assert coverless.urls == [f"https://coverartarchive.org/release-group/{coverless.rg}/front-500"]
-    assert coverless.lanes == []
+
+    coverless.caa = "none"
+    cur.execute("UPDATE media_files SET cover_id = NULL")
+    assert _resolve(coverless) == covers.SENTINEL_COVER_ID
+    assert sent.log == [] and _ledger(cur) == {}
+    assert not hasattr(lastfm.LastFmService, "get_album_cover_url")
 
 
-def test_last_fm_is_the_folder_covers_last_resort_in_its_own_lane(cur, coverless):
-    assert _resolve(coverless) is not None
-    assert coverless.urls[-1] == "https://lastfm.example/cover.jpg"
-    assert coverless.lanes == [lastfm.COVER]
-
-
-def test_a_spent_cover_share_leaves_the_placeholder_for_the_1st(cur, coverless):
-    _spend(cur, "cover", lastfm.COVER_CEILING)
-    assert _resolve(coverless) is None
-    assert coverless.lanes == []
-    cur.execute("SELECT cover_id FROM media_files")
-    assert cur.fetchone() == (None,)               # unpinned: asked again next month
+def test_a_cover_art_archive_that_does_not_answer_pins_nothing(cur, coverless):
+    coverless.caa = "down"
+    assert _resolve(coverless) is None and _cover_id(cur) is None
 
 
 def test_playback_asks_for_the_playing_and_the_next_tracks_once_a_pair(monkeypatch):
@@ -614,6 +638,62 @@ def test_a_word_musicbrainz_withdraws_goes_with_it(cur):
     assert _facts(cur, name) == ("solo", "male")
     _bind(cur, name, unseen)
     assert _facts(cur, name) == ("unknown", "unknown")
+
+
+def test_a_statement_applies_once_over_every_binding_it_changed(cur):
+    """The triggers fire once a statement (a bulk bind is one apply): every
+    artist it bound takes his word, a binding moved to another artist gives
+    the word to him and takes it from the first, and a statement that moves
+    no binding (a confidence) applies nothing."""
+    she, he = _stub(cur, "Bulk One"), _stub(cur, "Bulk Two")
+    g1, g2 = str(uuid.uuid4()), str(uuid.uuid4())
+    _mb(cur, g1, _PERSON, _FEMALE)
+    _mb(cur, g2, _PERSON, _MALE)
+    cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES "
+                "(%s, %s, 'name_exact'), (%s, %s, 'name_exact')", (g1, she, g2, he))
+    assert (_facts(cur, she), _facts(cur, he)) == (("solo", "female"), ("solo", "male"))
+
+    cur.execute("SELECT updated_at FROM artists WHERE id = %s", (she,))
+    stamped = cur.fetchone()[0]
+    cur.execute("UPDATE artist_mbids SET confidence = 'phantom' WHERE mbid = %s", (g1,))
+    cur.execute("SELECT updated_at FROM artists WHERE id = %s", (she,))
+    assert cur.fetchone()[0] == stamped
+
+    cur.execute("UPDATE artist_mbids SET artist_id = %s WHERE mbid = %s", (he, g1))
+    assert (_facts(cur, she), _facts(cur, he)) == (("unknown", "unknown"), ("solo", "unknown"))
+
+
+def test_a_removed_dump_takes_musicbrainzs_word_back(cur, monkeypatch, tmp_path):
+    import mb_dump_load
+    monkeypatch.setattr(mb_dump_load, "_DATA", str(tmp_path))
+    monkeypatch.setattr(mb_dump_load, "VERSION_PATH", str(tmp_path / "VERSION"))
+    singer = _stub(cur, "Dump Singer")
+    _bio_says(cur, singer, "male")
+    gid = str(uuid.uuid4())
+    _mb(cur, gid, _PERSON, _FEMALE)
+    _bind(cur, singer, gid)
+    assert _facts(cur, singer) == ("solo", "female")
+
+    mb_dump_load.delete_dump()
+
+    assert _facts(cur, singer) == ("unknown", "male")
+
+
+def test_a_collaboration_made_and_unmade_derives_its_type_and_gender_again(cur):
+    """canon.split makes a collaboration (the bio's gender alone); a demotion
+    makes it a whole artist again (MusicBrainz's word holds)."""
+    duo = _stub(cur, "Split Duo")
+    _bio_says(cur, duo, "mixed")
+    gid = str(uuid.uuid4())
+    _mb(cur, gid, _PERSON, _MALE)
+    _bind(cur, duo, gid)
+    assert _facts(cur, duo) == ("solo", "male")
+    cur.execute("UPDATE artists SET artist_type = 'collaboration' WHERE id = %s", (duo,))
+    cur.execute("SELECT apply_mb_artist_facts(ARRAY[%s::uuid])", (duo,))
+    assert _facts(cur, duo) == ("collaboration", "mixed")
+    cur.execute("UPDATE artists SET artist_type = 'unknown' WHERE id = %s", (duo,))
+    cur.execute("SELECT apply_mb_artist_facts(ARRAY[%s::uuid])", (duo,))
+    assert _facts(cur, duo) == ("solo", "male")
 
 
 def test_rows_that_arrive_after_the_binding_give_their_word(cur, scratch_dsn):

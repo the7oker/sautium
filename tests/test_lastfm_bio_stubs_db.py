@@ -130,7 +130,7 @@ def _asked_info(sent) -> list:
     return sorted(a for m, a in sent if m == "artist.getInfo")
 
 
-def test_bio_text_is_what_a_person_reads_and_a_link_line_alone_is_none():
+def test_bio_text_is_the_text_before_the_notices_and_a_link_line_alone_is_none():
     from lastfm import bio_text
     link = LINK.format(name="121569")
     assert bio_text(link, None) == ""
@@ -142,6 +142,24 @@ def test_bio_text_is_what_a_person_reads_and_a_link_line_alone_is_none():
     assert bio_text(None, "From Wikipedia. This article uses material from the Wikipedia "
                           "article X") == "From Wikipedia."
     assert bio_text(None, None) == ""
+
+
+def test_bio_notice_is_what_the_page_shows_under_the_text():
+    """Last.fm's terms (4.2.4) ask its licence notices kept intact where its
+    text is shown, and the text's own CC BY-SA asks its attribution: the
+    notices bio_text cuts are the page's, under the text (LASTFM-LAZY-1,
+    the legal read of 2026-12-09)."""
+    from lastfm import bio_notice
+    adele = "Adele is a singer. " + LINK.format(name="Adele")
+    assert bio_notice("Short. " + LINK.format(name="Adele"), adele + TAIL) == (
+        "Read more on Last.fm" + TAIL)
+    assert bio_notice("A band from Kuopio. " + LINK.format(name="A.C.E."), None) == (
+        "Read more on Last.fm")
+    wiki = ("This article uses material from the Wikipedia article \"X\", which is released "
+            "under the Creative Commons Attribution-Share-Alike License 3.0.")
+    assert bio_notice(None, "From Wikipedia. " + wiki) == wiki
+    assert bio_notice("No notice here.", None) == ""
+    assert bio_notice(None, None) == ""
 
 
 def test_a_stub_answer_stores_no_bio_keeps_the_page_and_counts_and_waits_its_window(cur, lastfm):

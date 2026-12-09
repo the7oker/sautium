@@ -319,12 +319,9 @@ def test_a_singer_songwriter_is_one_row_and_composed_holds_only_the_cover(cur, l
     cur.execute("SELECT count(*) FROM artists WHERE name = 'Joni Mitchell'")
     assert cur.fetchone()[0] == 1
     from routers.artists import get_artist
-    import routers.artists as artists_router
     page = get_artist(_artist_id(cur, "Joni Mitchell"))
     assert [a["title"] for a in page["albums"]] == ["Blue"]
     assert [a["title"] for a in page["composed"]] == ["Wildflowers"]
-    assert page["bio_pending"] is False          # a performer: the background step's
-    assert artists_router._bio_inflight == set()
 
 
 # -- T4: the album page's lines -------------------------------------------------

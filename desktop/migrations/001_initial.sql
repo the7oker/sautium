@@ -2282,7 +2282,7 @@ CREATE TABLE IF NOT EXISTS lastfm_import (
 -- against lastfm.MONTHLY_BUDGET. The person's own listening reported to
 -- Last.fm (scrobbles, now-playing) is not counted. Node-local, never synced.
 DO $$ BEGIN
-    CREATE TYPE lastfm_lane AS ENUM ('person', 'background', 'cover');
+    CREATE TYPE lastfm_lane AS ENUM ('person', 'background');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_calls (
@@ -3768,9 +3768,13 @@ $$;
 -- later, a binding removed, a dump that says otherwise) goes with it. A
 -- collaboration (canon.split) keeps its type and the bio's gender: a
 -- member's MBID is not the act's. Called where the inputs change: a binding
--- (the trigger below), a dump load (mb_dump_load._full_load), a slice's
+-- (the triggers below), a dump load or its removal (mb_dump_load), a slice's
 -- mb_artist rows (mb_slice_client), the bio's reading
--- (lastfm.LastFmService._update_artist_gender). Returns the rows changed.
+-- (lastfm.LastFmService._update_artist_gender), a split or a demotion
+-- (canon.split, canon.migrations). Only the rows whose values move are
+-- written, each locked in id order first: two applies over overlapping
+-- artists, in transactions of their own, queue instead of deadlocking.
+-- Returns the rows changed.
 CREATE OR REPLACE FUNCTION apply_mb_artist_facts(_artists uuid[]) RETURNS integer
 LANGUAGE sql AS $$
     WITH f AS (
@@ -3781,35 +3785,55 @@ LANGUAGE sql AS $$
                     ELSE coalesce(mb_artist_gender(x.id), x.bio_gender, 'unknown') END AS gender
           FROM artists x
          WHERE x.id = ANY(_artists)
+    ), moving AS (
+        SELECT a.id
+          FROM artists a JOIN f ON f.id = a.id
+         WHERE (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender)
+         ORDER BY a.id
+           FOR NO KEY UPDATE OF a
     ), changed AS (
         UPDATE artists a
            SET artist_type = f.artist_type, gender = f.gender, updated_at = now()
-          FROM f
+          FROM f JOIN moving m ON m.id = f.id
          WHERE a.id = f.id
-           AND (a.artist_type, a.gender) IS DISTINCT FROM (f.artist_type, f.gender)
         RETURNING 1
     )
     SELECT count(*)::int FROM changed
 $$;
 
--- Every canon tier binds an MBID here, so no insert site can forget it.
+-- Every canon tier binds an MBID here, so no insert site can forget it. Once
+-- a statement, over the artists whose bindings it changed: a bulk bind (the
+-- phantom canon, the seed) makes one apply, not one a row, and a statement
+-- that touches no binding's pair (a confidence, a name) makes none.
 CREATE OR REPLACE FUNCTION artist_mbids_apply_facts() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        PERFORM apply_mb_artist_facts(ARRAY[NEW.artist_id]);
+        PERFORM apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id FROM bound));
     ELSIF TG_OP = 'DELETE' THEN
-        PERFORM apply_mb_artist_facts(ARRAY[OLD.artist_id]);
+        PERFORM apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id FROM unbound));
     ELSE
-        PERFORM apply_mb_artist_facts(ARRAY[OLD.artist_id, NEW.artist_id]);
+        PERFORM apply_mb_artist_facts(ARRAY(
+            SELECT n.artist_id FROM bound n
+             WHERE NOT EXISTS (SELECT 1 FROM unbound o
+                                WHERE o.mbid = n.mbid AND o.artist_id = n.artist_id)
+            UNION
+            SELECT o.artist_id FROM unbound o
+             WHERE NOT EXISTS (SELECT 1 FROM bound n
+                                WHERE n.mbid = o.mbid AND n.artist_id = o.artist_id)));
     END IF;
     RETURN NULL;
 END;
 $$ LANGUAGE plpgsql;
 
-DO $$ BEGIN CREATE TRIGGER apply_mb_artist_facts_trg
-    AFTER INSERT OR UPDATE OF mbid, artist_id OR DELETE ON artist_mbids
-    FOR EACH ROW EXECUTE FUNCTION artist_mbids_apply_facts();
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE OR REPLACE TRIGGER apply_mb_artist_facts_ins AFTER INSERT ON artist_mbids
+    REFERENCING NEW TABLE AS bound
+    FOR EACH STATEMENT EXECUTE FUNCTION artist_mbids_apply_facts();
+CREATE OR REPLACE TRIGGER apply_mb_artist_facts_upd AFTER UPDATE ON artist_mbids
+    REFERENCING OLD TABLE AS unbound NEW TABLE AS bound
+    FOR EACH STATEMENT EXECUTE FUNCTION artist_mbids_apply_facts();
+CREATE OR REPLACE TRIGGER apply_mb_artist_facts_del AFTER DELETE ON artist_mbids
+    REFERENCING OLD TABLE AS unbound
+    FOR EACH STATEMENT EXECUTE FUNCTION artist_mbids_apply_facts();
 
 CREATE TABLE IF NOT EXISTS mb_artist_credit (
     id            INTEGER PRIMARY KEY,

@@ -65,6 +65,8 @@ def get_genre(genre_id: str) -> dict:
     # The Last.fm tag page behind the description, the artist ranking and the
     # popular tracks — the credit link clause 2.7 of the API terms requires.
     genre["lastfm_url"] = desc["url"] if desc else None
+    # Last.fm's notices under the text, as under an artist's bio
+    genre["text_notice"] = (desc and lastfm.bio_notice(desc["summary"], desc["content"])) or None
 
     # The hero banner shows the photo of the top-ranked artist —
     # picked at render time from genre["artists"][0] on the

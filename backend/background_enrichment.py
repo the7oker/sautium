@@ -272,13 +272,20 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     lastfm = LastFmService(BACKGROUND)
 
     sql = text(f"""
-        SELECT a.id, a.name, {ARTIST_LASTFM_LACKS}
+        SELECT a.id, a.name
         FROM ({LASTFM_TOP_SET}) top
         JOIN artists a ON a.id = top.artist_id
         WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})
         AND a.id <> ALL(CAST(:skip AS uuid[]))
         ORDER BY top.rank
         LIMIT :batch
+    """)
+
+    # What he lacks is read under his claim: a page may have fetched him
+    # since the batch was read
+    lacking = text(f"""
+        SELECT ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED}) AS due, {ARTIST_LASTFM_LACKS}
+        FROM artists a WHERE a.id = :id
     """)
 
     with get_db_context() as db:
@@ -292,22 +299,27 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
         for row in rows:
             if _seam():
                 break
-            parts = tuple(p for p in ARTIST_PARTS if row._mapping[p])
-            # An artist's lacking calls are begun only whole
-            if budget_left(BACKGROUND) < len(parts):
-                stats["unavailable"] = True
-                break
             entity = ("artist", str(row.id))
             if not claim(entity):
                 continue        # a page or playback is fetching him
             try:
-                result = lastfm.enrich_artist(db, row.id, row.name, parts)
-            except Exception as e:
-                logger.error(f"Background artist failed for {row.name}: {e}", exc_info=True)
-                db.rollback()
-                note_internal_failure("artist", row.id)
-                stats["errors"] += 1
-                result = None
+                now = db.execute(lacking, {"id": row.id}).one()._mapping
+                db.commit()
+                parts = tuple(p for p in ARTIST_PARTS if now[p]) if now["due"] else ()
+                if not parts:
+                    continue    # a page fetched him since the batch was read
+                # An artist's lacking calls are begun only whole
+                if budget_left(BACKGROUND) < len(parts):
+                    stats["unavailable"] = True
+                    break
+                try:
+                    result = lastfm.enrich_artist(db, row.id, row.name, parts)
+                except Exception as e:
+                    logger.error(f"Background artist failed for {row.name}: {e}", exc_info=True)
+                    db.rollback()
+                    note_internal_failure("artist", row.id)
+                    stats["errors"] += 1
+                    result = None
             finally:
                 release(entity)
             if result is not None:

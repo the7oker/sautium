@@ -740,17 +740,18 @@ through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
 node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
 lane's ceiling is reached. Every request names its lane (`lastfm.Lane`): a
 person looking (a page, Now Playing, the queue's next item) up to the whole
-budget; a cover on view up to 100 of its own (`COVER_CEILING`), after the
-Cover Art Archive's front of the album's release group — Last.fm's album
-image is a folder cover's last resort, and a spent share leaves the
-placeholder until the 1st; the person connecting their account counted, never
+budget; the person connecting their account counted, never
 refused; the history import and the background loop up to 70 % of the month
 (`BACKGROUND_CEILING`, the month's total of every lane), the pages keeping
 the rest. The pace gives its next slot to the lowest rank waiting — a
 person, then the history's walk, then the background's drain — so a page
 waits at most one pace. The person's own listening reported to Last.fm (the
 scrobble and now-playing, lane `SCROBBLE`) is paced and never counted: the
-budget's boundary, marked where the lane is defined. A month spent is said
+budget's boundary, marked where the lane is defined. Last.fm's album
+images are asked no more: its terms forbid storing them (4.1, 5.1.8), and a
+folder's outside cover is the Cover Art Archive's front of its release
+group (`covers.resolve_cover_for_folder`: embedded, folder image, Cover Art
+Archive, sentinel). A month spent is said
 once in the log (info), on This machine's Background work group ("Last.fm ·
 N of 500 this month"), on a page whose text is not there ("Its description
 comes next month.") and on the history import's status line, which pauses
@@ -852,8 +853,11 @@ gender and type come from MusicBrainz where it states them
 and they agree). `apply_mb_artist_facts` derives `artists.artist_type` and
 `gender` again from their inputs alone — MusicBrainz's word, the bio's
 reading kept apart in `bio_gender` — where either changes: an MBID bound or
-unbound (a trigger on `artist_mbids`), a dump load, a slice's `mb_artist`
-rows, a bio read. So a word MusicBrainz withdraws goes with it. A Person's
+unbound (`artist_mbids`' triggers, once a statement over the artists whose
+bindings it moved), a dump load or its removal, a slice's `mb_artist` rows,
+a bio read, a split or its undoing. It writes only the rows whose values
+move, locked in id order first. So a word MusicBrainz withdraws goes with
+it. A Person's
 male or female wins over the bio's pronouns. A group, a Person MB states
 no gender for, a collaboration and a name with no MBID keep the bio's word,
 as `is_vocalist` stays the bio's. The seed carries the bio's reading; each
@@ -861,8 +865,12 @@ node applies its own MusicBrainz rows. An artist Last.fm does not know is asked
 once in 90 days: the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
-counts, the text is not stored, and the embedding pass embeds what a
-person reads, without Last.fm's licence tail).
+counts, the text is not stored, and the embedding pass embeds the text
+without Last.fm's notices). The page shows those notices — its link back,
+the CC BY-SA licence, a Wikipedia article's — small, under the bio or a
+tag's text (`lastfm.bio_notice`, the API's `bio_notice`/`text_notice`;
+since 2026-12-09): the terms' 4.2.4 asks them kept intact, and the text's
+own licence its attribution.
 
 ---
 

@@ -1907,6 +1907,17 @@ body.sautium-base {
   user-select: none;
 }
 .bio .see-more:hover { color: var(--color-text); }
+/* Last.fm's notices under its text (its link back, the CC BY-SA licence, a
+   Wikipedia article's): kept as its terms ask, small and after the text. */
+.bio-notice {
+  margin: 0;
+  padding: 0 calc(20 * var(--px)) calc(8 * var(--px));
+  font-size: calc(11 * var(--px));
+  line-height: 1.45;
+  color: var(--color-text-dim);
+  text-wrap: pretty;
+}
+.bio-notice a { color: inherit; text-decoration: underline; }
 
 /* ---- Section separators + headings ---- */
 .section-sep {
@@ -7188,7 +7199,7 @@ html, body { touch-action: manipulation; }
     -webkit-touch-callout: none;
   }
   :where(input, textarea, [contenteditable],
-         .confirm-sheet, .ai-msg-prose, .ai-msg-user, .bubble, .bio, .bio-text, .identity-bio,
+         .confirm-sheet, .ai-msg-prose, .ai-msg-user, .bubble, .bio, .bio-text, .bio-notice, .identity-bio,
          .research-prose, .helper-prose, .hqp-card-body, .hqp-log, .is-selectable) {
     user-select: text;
     -webkit-user-select: text;
@@ -7236,7 +7247,7 @@ html { -webkit-tap-highlight-color: transparent; }
   }
 }
 /* ...but a link in prose is read with it (the prose of "A tap is a tap") */
-:where(.confirm-sheet, .ai-msg-prose, .ai-msg-user, .bubble, .bio, .bio-text, .identity-bio,
+:where(.confirm-sheet, .ai-msg-prose, .ai-msg-user, .bubble, .bio, .bio-text, .bio-notice, .identity-bio,
        .research-prose, .helper-prose, .hqp-card-body, .hqp-log, .is-selectable) a[href] {
   user-select: text;
   -webkit-user-select: text;
@@ -8457,7 +8468,8 @@ html { -webkit-tap-highlight-color: transparent; }
   .track-confirm-ask .ask-long { display: none; }
   .track-confirm-ask .ask-short { display: inline; }
   .detail-screen > .bio,
-  .detail-screen > [data-artist-about] > .bio { max-width: calc(640 * var(--px)); }
+  .detail-screen > [data-artist-about] > .bio,
+  .detail-screen > [data-artist-about] > .bio-notice { max-width: calc(640 * var(--px)); }
   /* The photo band: at 688–944px wide the phone's 200px strip keeps a
      sliver of the portrait, so the band grows with its width (2.4:1,
      capped) and the name with it. The genre banner is the same band. */

@@ -690,12 +690,17 @@ def _full_load(version: str, progress_cb: ProgressCb, take_lock: Callable[[], No
     except Exception as e:
         logger.warning("album mb-genre refresh failed (kept previous): %s", e)
     # The type and gender MusicBrainz states for every bound artist, under
-    # the rows just loaded (apply_mb_artist_facts, LASTFM-LAZY-1)
+    # the rows just loaded (apply_mb_artist_facts, LASTFM-LAZY-1). Like the
+    # genres above it derives from a load that is whole already: a failure
+    # keeps the values held, said, and the load stays done.
     hold()
     from db_pool import db_execute
-    changed = db_execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id "
-                         "FROM artist_mbids)) AS n")["n"]
-    logger.info("MB dump %s: type or gender of %d artist(s) set from it", version, changed)
+    try:
+        changed = _apply_mb_artist_facts()
+        logger.info("MB dump %s: type or gender of %d artist(s) set from it", version, changed)
+    except Exception as e:
+        logger.error("MB dump %s: artist type and gender not set from it (kept previous): %s",
+                     version, e)
     # Fresh MB data invalidates missing-album discovery: un-stamp so the
     # background reconcile re-derives every canonized artist's phantom
     # shelf against the new dump (incl. release years once
@@ -871,6 +876,14 @@ if __name__ == "__main__":
     main()
 
 
+def _apply_mb_artist_facts() -> int:
+    """Every bound artist's type and gender derived again under the mb_artist
+    rows held (apply_mb_artist_facts); the rows changed."""
+    from db_pool import db_execute
+    return db_execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id "
+                      "FROM artist_mbids)) AS n")["n"]
+
+
 def delete_dump() -> Dict:
     """Remove the local dump: TRUNCATE the mb_* tables, drop the VERSION
     marker and the downloaded archives. The reverse of the wizard's opt-in —
@@ -912,6 +925,10 @@ def delete_dump() -> Dict:
     # a list it knew whole its writers: the rule is the same for every node
     # without it (credits._names_of)
     _rename_composers("as their tags write them, the dump gone")
+    # what MusicBrainz stated of an artist goes with its rows: his type and
+    # gender fall back to the bio's word (LASTFM-LAZY-1)
+    logger.info("MB dump removed: type or gender of %d artist(s) taken back",
+                _apply_mb_artist_facts())
     db_execute("NOTIFY sautium_mb_dump")
     logger.info("MB dump deleted (~%.1f GB of tables freed)", freed / 1e9)
     return {"deleted": True, "freed_bytes": freed}

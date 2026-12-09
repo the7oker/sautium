@@ -21,7 +21,6 @@ from decimal import Decimal
 
 from config import settings
 from desktop import tls_trust
-from photo_fetch import TransientFetchError
 from sql_queries import ARTIST_BIO_DUE, ARTIST_LASTFM_LACKS, GENRE_TEXT_DUE, LASTFM_TOP_SET
 from models import (
     ExternalMetadata, Artist, SimilarArtist, Genre, GenreDescription,
@@ -32,7 +31,7 @@ from uuid_utils import tag_uuid
 logger = logging.getLogger(__name__)
 
 # One pace for every Last.fm request this process makes — enrichment,
-# covers, scrobbles, the authorization flow. pylast's own limiter lives on
+# scrobbles, the history import, the authorization flow. pylast's own limiter lives on
 # each network object (every LastFmService built its own, so parallel callers
 # never saw each other), holds no lock, and stamps the time BEFORE its sleep,
 # so back-to-back calls left in pairs. The lock is held through the sleep,
@@ -60,7 +59,6 @@ _last_call = 0.0
 # total, so a page opened late in the month is still answered.
 MONTHLY_BUDGET = 500
 BACKGROUND_CEILING = MONTHLY_BUDGET * 7 // 10
-COVER_CEILING = 100
 
 
 class Lane(NamedTuple):
@@ -68,21 +66,15 @@ class Lane(NamedTuple):
     request outside the budget; `rank`: its place in the pace — a caller
     goes to the next slot only while no caller of a lower rank waits;
     `ceiling`: the month's total (every lane's) at which it makes no more
-    requests, None for one the budget counts but never refuses; `own`: the
-    month's count of its own ledger row at which it makes no more."""
+    requests, None for one the budget counts but never refuses."""
     ledger: Optional[str]
     rank: int
     ceiling: Optional[int]
-    own: Optional[int] = None
 
 
 # A person is looking: an artist or genre page, Now Playing, the queue's
 # next item.
 PERSON = Lane("person", 0, MONTHLY_BUDGET)
-# An album cover on view that no file and no open source gave: a person's
-# look too, but a grid of coverless folders scrolled past must not spend the
-# month's descriptions — a hundred of its own (the design session's Q8).
-COVER = Lane("cover", 0, MONTHLY_BUDGET, COVER_CEILING)
 # The person connecting their account: counted, never refused — one
 # request, their own act.
 CONNECT = Lane("person", 0, None)
@@ -114,21 +106,18 @@ def _count(lane: Lane) -> None:
     that asks Last.fm (LASTFM-PACE-1), so nothing else counts between."""
     from db_pool import db_execute
     row = db_execute(f"""
-        WITH spent AS (SELECT coalesce(sum(calls), 0) AS n,
-                              coalesce(sum(calls) FILTER (WHERE lane = %(lane)s::lastfm_lane), 0) AS own
-                         FROM lastfm_calls WHERE {_month_sql()})
+        WITH spent AS (SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls WHERE {_month_sql()})
         INSERT INTO lastfm_calls (month, lane, calls)
         SELECT date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1
-          FROM spent WHERE (%(ceiling)s::int IS NULL OR spent.n < %(ceiling)s::int)
-                       AND (%(own)s::int IS NULL OR spent.own < %(own)s::int)
+          FROM spent WHERE %(ceiling)s::int IS NULL OR spent.n < %(ceiling)s::int
         ON CONFLICT (month, lane) DO UPDATE SET calls = lastfm_calls.calls + 1
-        RETURNING calls""", {"lane": lane.ledger, "ceiling": lane.ceiling, "own": lane.own})
+        RETURNING calls""", {"lane": lane.ledger, "ceiling": lane.ceiling})
     if row is not None:
         return
     said = (datetime.now(timezone.utc).strftime("%Y-%m"), lane.ledger)
     if said not in _said_spent:
         _said_spent.add(said)
-        if lane.ceiling >= MONTHLY_BUDGET and lane.own is None:
+        if lane.ceiling >= MONTHLY_BUDGET:
             logger.info("Last.fm: this month's %d requests are spent; "
                         "the rest waits for the 1st", MONTHLY_BUDGET)
         else:
@@ -145,15 +134,7 @@ def month_spent() -> int:
 
 def budget_left(lane: Lane) -> int:
     """How many requests `lane` may still make this month."""
-    from db_pool import db_query_one
-    row = db_query_one(f"""
-        SELECT coalesce(sum(calls), 0) AS n,
-               coalesce(sum(calls) FILTER (WHERE lane = %(lane)s::lastfm_lane), 0) AS own
-          FROM lastfm_calls WHERE {_month_sql()}""", {"lane": lane.ledger})
-    left = lane.ceiling - int(row["n"])
-    if lane.own is not None:
-        left = min(left, lane.own - int(row["own"]))
-    return max(0, left)
+    return max(0, lane.ceiling - month_spent())
 
 
 def _stamp(lane: Lane) -> None:
@@ -318,10 +299,13 @@ def strip_html(s: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
-# What Last.fm appends to every bio: its link back, its licence, and on a
-# text taken from Wikipedia that notice. A person reads the text before the
-# earliest of them, as app-shell.js trimLastFmTail cuts the page's. A marker added here makes
-# stored texts no bio that were one: its change wants a data step like
+# What Last.fm appends to every bio and tag text: its link back, its
+# licence, and on a text taken from Wikipedia that notice. The text is what
+# comes before the earliest of them (bio_text; app-shell.js trimLastFmTail
+# cuts the page's alike); the notices stay on the page, under it
+# (bio_notice): Last.fm's terms (4.2.4) ask the licence notices kept intact
+# and the text's own CC BY-SA asks its attribution. A marker added here
+# makes stored texts no bio that were one: its change wants a data step like
 # lastfm_bio_stubs_v1 and a new enrichment_embeddings.BIO_TEXT_RULE.
 _BIO_TAIL = re.compile(
     r"Read more on Last\.fm|User-contributed text is available"
@@ -330,7 +314,9 @@ _BIO_TAIL = re.compile(
 
 def bio_text(summary: Optional[str], content: Optional[str]) -> str:
     """The biography in one Last.fm answer — its content, else its summary —
-    as a person reads it: the HTML stripped and the tail cut. Empty where the
+    with the HTML stripped and the notices cut: what the embedding reads and
+    what tells a bio from none (the page shows the notices under it,
+    bio_notice). Empty where the
     answer has none: an artist Last.fm knows but no one wrote about is
     answered with a summary of the link line alone, `Read more on Last.fm`,
     which until 2026-12-05 was stored and embedded as a bio (B-27)."""
@@ -341,6 +327,19 @@ def bio_text(summary: Optional[str], content: Optional[str]) -> str:
             cleaned = cleaned[:tail.start()].strip()
         if cleaned:
             return cleaned
+    return ""
+
+
+def bio_notice(summary: Optional[str], content: Optional[str]) -> str:
+    """The notices Last.fm appended to a text — its link back, the CC BY-SA
+    licence, a Wikipedia article's — as the page shows them under it: the
+    content's, which carries the licence, else the summary's (its link line
+    alone). Empty where neither has one."""
+    for raw in (content, summary):
+        cleaned = strip_html(raw)
+        tail = _BIO_TAIL.search(cleaned)
+        if tail:
+            return cleaned[tail.start():].strip()
     return ""
 
 
@@ -1188,46 +1187,6 @@ class LastFmService:
                 "error": str(e),
             }
 
-    def get_album_cover_url(
-        self,
-        artist_name: str,
-        album_title: str,
-        size: int = pylast.SIZE_MEGA,
-    ) -> Optional[str]:
-        """Resolve a direct Last.fm cover-art URL for an album, or None.
-
-        Last.fm's `album.getInfo` returns image URLs at sizes
-        small/medium/large/extralarge/mega — pylast addresses them by
-        integer index (pylast.SIZE_*). We default to SIZE_MEGA so the
-        downstream WebP encoder (1024px max) gets the highest-detail
-        source available.
-
-        Returns None only when the album is genuinely unknown to Last.fm
-        or has no cover registered — the caller pins SENTINEL on None, so
-        a transient failure must NOT collapse to None. Network errors and
-        rate limits (which `_with_retry` already retries with backoff)
-        raise TransientFetchError after exhausting retries, so the caller
-        leaves the cover unresolved and retries on a later request rather
-        than permanently marking the album cover-less.
-        """
-        try:
-            url = self._with_retry(
-                lambda: self.network.get_album(artist_name, album_title).get_cover_image(size=size)
-            )
-        except pylast.WSError as e:
-            if self._is_genuine_not_found(e):
-                return None
-            # Another per-entity verdict — left unresolved, not "no cover".
-            raise TransientFetchError(f"WSError: {e}") from e
-        except Exception as e:
-            # SourceUnavailable after _with_retry's backoff, or our own error.
-            raise TransientFetchError(f"{type(e).__name__}: {e}") from e
-
-        if not url:
-            return None
-        url = str(url).strip()
-        return url or None
-
 
 # --- On request: what a person is shown (LASTFM-LAZY-1) ----------------------
 # Outside the top set nothing is fetched ahead: an artist's Last.fm data is
@@ -1344,8 +1303,9 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
     this month has left, in ARTIST_PARTS' order — the rest stays lacking
     for the month's first page."""
     def fetch(lacks: dict) -> str:
-        parts = tuple(p for p in ARTIST_PARTS if lacks[p])
-        return _enrich(artist_id, name, parts[:budget_left(PERSON)])
+        parts = tuple(p for p in ARTIST_PARTS if lacks[p])[:budget_left(PERSON)]
+        # the month spent since _ask looked: an empty fetch would be marked done
+        return _enrich(artist_id, name, parts) if parts else "budget_spent"
     return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of {name!r}")
 
 
@@ -1425,6 +1385,10 @@ def backfill_similar(limit: Optional[int] = None,
             continue            # a page's fetch of him is on its way
         try:
             with get_db_context() as db:
+                # read under his claim: a page may have fetched him since
+                if db.execute(text("SELECT last_similar_sync IS NOT NULL FROM artists "
+                                   "WHERE id = :id"), {"id": row.id}).scalar():
+                    continue
                 r = svc.fetch_and_store_similar(db, row.id, row.name)
         except SourceUnavailable:
             logger.info("backfill_similar: Last.fm unavailable — ending batch")

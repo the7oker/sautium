@@ -260,8 +260,8 @@ def _pending_rows() -> int:
 
 # The node's own Last.fm budget (lastfm.MONTHLY_BUDGET) counts the import's
 # pages within the background's share (lastfm.HISTORY, LASTFM-LAZY-1)
-_MONTH_SPENT = ("This month's Last.fm requests are used up — Sync again after the 1st; "
-                "the import goes on where it stopped.")
+_MONTH_SPENT = ("The import's share of this month's Last.fm requests is used up — Sync again "
+                "after the 1st; it goes on where it stopped.")
 
 
 def _run(user: str, reason: str) -> None:
