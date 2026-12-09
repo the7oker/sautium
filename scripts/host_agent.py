@@ -336,6 +336,20 @@ def console_command(args: str, root: Path = None) -> str:
     return module.console_command(args, module.Place(module.AGENT, str(root or ROOT)))
 
 
+def stop_backend(root: Path = None, check: bool = True) -> subprocess.CompletedProcess:
+    """`docker compose stop backend`, said first in the agent's log (which
+    ./sautium update prints): the backend's stop waits for a pass inside a
+    model to finish the track or batch it is on (B-293) — minutes on this
+    CPU node, up to its grace (desktop/node_stop.py, loaded as machine_tier
+    is) — and the wait on compose outlasts that grace and the kill."""
+    path = Path(__file__).resolve().parent.parent / "desktop" / "node_stop.py"
+    spec = importlib.util.spec_from_file_location("sautium_node_stop", path)
+    node_stop = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(node_stop)
+    log(node_stop.STOP_WAIT_WORDS)
+    return compose("stop", "backend", root=root, check=check, timeout=node_stop.COMPOSE_STOP_TIMEOUT_S)
+
+
 def release_images():
     """desktop/release_images.py of the tree this body is in, loaded as
     machine_tier is."""
@@ -1059,7 +1073,7 @@ def _way_back(root: Path, env: Dict[str, str], moving: dict) -> Tuple[str, str, 
             log(f"the way back could not {what}: {getattr(e, 'detail', e)}")
             return False
 
-    step("stop the node", lambda: compose("stop", "backend", root=root, check=False))
+    step("stop the node", lambda: stop_backend(root, check=False))
     step("check the release before out", lambda: git("-c", "advice.detachedHead=false", "checkout", "--quiet",
                                                        "--force", "--detach", moving["from"], root=root))
     step("name its image", lambda: set_env(root / ".env", "SAUTIUM_BACKEND_IMAGE", moving["image"]))
@@ -1294,7 +1308,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     healthy, why = False, None
     try:
         log("stopping the node, then the copy of its database")
-        compose("stop", "backend", root=root)
+        stop_backend(root)
         keep_log(root, "update")
         moving["copy"] = _snapshot(root, env)
         save_state(state, root)

@@ -13,6 +13,8 @@ Skipped without a cluster."""
 import itertools
 import select
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -24,7 +26,7 @@ for p in (REPO, REPO / "backend", REPO / "tests"):
         sys.path.insert(0, str(p))
 
 psycopg2 = pytest.importorskip("psycopg2")
-pytest.importorskip("sqlalchemy")
+sqlalchemy = pytest.importorskip("sqlalchemy")
 
 import mb_fakes  # noqa: E402
 from mb_fakes import FakeMusicBrainz, drain  # noqa: E402
@@ -451,6 +453,136 @@ def test_a_sweep_keeps_and_a_merge_carries_an_artist_only_a_credit_names(node):
         db.commit()
     node.cur.execute("SELECT artist_id::text FROM album_credits WHERE position = 1")
     assert node.cur.fetchone() == (target,)
+
+
+# ─── B-292: a merge and a sweep of artists take the derives' lock ────────
+
+def _waits_on_a_lock(node, other: threading.Thread) -> bool:
+    """Whether another session of the scratch database waits on a lock (the
+    derives' advisory lock, or a row's) — read until one does, or `other`
+    ended without waiting (a bounded wait on the database's own state)."""
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and other.is_alive():
+        node.cur.execute("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+                         "AND wait_event_type = 'Lock'")
+        if node.cur.fetchone():
+            return True
+        other.join(0.05)
+    return False
+
+
+def _rook_on_two_rows(node, composers: bool) -> tuple:
+    """An owned album whose group credits Uma Feld & Rook Dahl — Rook bound
+    by his MBID, on no track — and, with `composers`, its file's tags naming
+    him its composer; a second row, "Rook Dahl Trio", the merge's target.
+    Returns (album, its track, Rook's MBID, Rook's row, the target's row)."""
+    a, b = _gid(), _gid()
+    rg = node.group("Held", [("Uma Feld", a, "Uma Feld", " & "), ("Rook Dahl", b, "Rook Dahl", "")])
+    album, tids = node.album("Held", [("i", ["Uma Feld"], [])], rg)
+    if composers:
+        node.cur.execute("UPDATE media_files SET raw_composers = ARRAY['Rook Dahl'] WHERE track_id = %s",
+                         (tids[0],))
+    return album, tids[0], b, node.artist("Rook Dahl", b, bound=True), node.artist("Rook Dahl Trio")
+
+
+@pytest.mark.parametrize("derive", ["album credits", "composer credits"])
+def test_a_derive_in_a_merges_window_waits_for_it_and_the_merge_completes_first_time(
+        node, monkeypatch, derive):
+    """The canon merges Rook Dahl into Rook Dahl Trio, and a derive comes
+    between its re-point of the credits and its delete of the row it merged
+    away, naming that row (by his MBID's binding, or by the name a tag
+    writes). Without the derives' lock the derive wrote its credit and the
+    merge's delete failed on the RESTRICT key: the merge rolled back to run
+    again at the next pass (ALBUM-CREDITS-1 O1). The merge holds the lock
+    from its start, so the derive waits for it and comes after: the merge
+    completes on its first try, and the derive fails nothing."""
+    import credits
+    import database
+    import canon.identity as identity
+    album, track, mbid, rook, trio = _rook_on_two_rows(node, derive == "composer credits")
+    derived: list = []
+
+    def derive_now():
+        if derive == "album credits":
+            derived.append(credits.derive_album_credits([album]))
+            return
+        with database.SessionLocal() as db:
+            credits.derive_composers(db, [track])
+            db.commit()
+        derived.append(True)
+
+    deriving = threading.Thread(target=derive_now)
+    repoint = identity.repoint_credits
+
+    def in_the_window(db, source, target):
+        repoint(db, source, target)
+        deriving.start()
+        _waits_on_a_lock(node, deriving)
+    monkeypatch.setattr(identity, "repoint_credits", in_the_window)
+    with database.SessionLocal() as db:
+        assert identity.recanonicalize_artist(db, rook, "Rook Dahl Trio") == trio
+        # the binding goes with the merge, as the canon's callers carry it
+        db.execute(sqlalchemy.text("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+                                   "VALUES (:m, :a, 'overlap_verified') "
+                                   "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
+                   {"m": mbid, "a": trio})
+        db.commit()
+    deriving.join(20)
+    assert derived and not deriving.is_alive()
+    assert node.count("credits_due") == 0
+    if derive == "album credits":
+        assert derived[0].failed == []
+        node.cur.execute("SELECT artist_id::text FROM album_credits ORDER BY position")
+        assert [r[0] for r in node.cur.fetchall()][1] == trio
+
+
+def test_a_derive_holding_a_stubs_credit_keeps_it_from_the_phantom_discard(node, monkeypatch):
+    """The phantom canon discards the stubs it could give no MBID, each a row
+    nothing names. A derive names one (the album's credit resolves to the
+    row holding MusicBrainz's name) and has not committed when the discard
+    comes. The discard waits for the derive, then sees its credit: the stub
+    stays, and the discard fails nothing. Without the derives' lock it read
+    no credit, waited on the stub's row, and its delete failed on the
+    RESTRICT key once the derive committed."""
+    import contextlib
+    import credits
+    from canon import phantom
+    a, b = _gid(), _gid()
+    rg = node.group("Held", [("Uma Feld", a, "Uma Feld", " & "), ("Lone Stub", b, "Lone Stub", "")])
+    album, _ = node.album("Held", [("i", ["Uma Feld"], [])], rg)
+    stub = node.artist("Lone Stub")
+    written, go = threading.Event(), threading.Event()
+    real = credits.transaction
+
+    @contextlib.contextmanager
+    def held_before_its_commit(cursor_factory=None):
+        with real(cursor_factory=cursor_factory) as cur:
+            yield cur
+            written.set()
+            assert go.wait(20)
+    monkeypatch.setattr(credits, "transaction", held_before_its_commit)
+    derived: list = []
+    deriving = threading.Thread(target=lambda: derived.append(credits.derive_album_credits([album])))
+    deriving.start()
+    assert written.wait(20)
+    discarded: list = []
+
+    def discard():
+        try:
+            discarded.append(phantom._bind_chosen({}, [stub], {}, dry_run=False, discard=True))
+        except Exception as e:
+            discarded.append(e)
+    discarding = threading.Thread(target=discard)
+    discarding.start()
+    assert _waits_on_a_lock(node, discarding)
+    go.set()
+    deriving.join(20)
+    discarding.join(20)
+    assert derived and derived[0].failed == []
+    assert discarded and not isinstance(discarded[0], Exception), discarded
+    assert discarded[0]["discarded"] == 0
+    node.cur.execute("SELECT artist_id::text FROM album_credits ORDER BY position")
+    assert [r[0] for r in node.cur.fetchall()] == [node.artist("Uma Feld"), stub]
 
 
 # ─── rule 6: a node fed by slices asks MusicBrainz ───────────────────────

@@ -6,8 +6,10 @@ import logging
 from contextlib import contextmanager
 from typing import Generator
 
+import psycopg2
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 
@@ -80,9 +82,14 @@ def get_db_context() -> Generator[Session, None, None]:
     try:
         yield db
         db.commit()
-    except Exception as e:
+    except (SQLAlchemyError, psycopg2.Error) as e:
         db.rollback()
-        logger.error(f"Database error: {e}")
+        logger.error("Database error: %s", e)
+        raise
+    except Exception:
+        # Not the database's: it goes on under its own name — a model fetch
+        # that failed inside a pass read as a database fault (B-313)
+        db.rollback()
         raise
     finally:
         db.close()

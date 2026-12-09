@@ -951,6 +951,7 @@ _WRITE = """
         SET value = EXCLUDED.value,
             updated_at = CURRENT_TIMESTAMP
         WHERE user_settings.value IS DISTINCT FROM EXCLUDED.value
+    RETURNING key
 """
 
 
@@ -965,12 +966,12 @@ _WRITE_IF_NONE = """
 """
 
 
-def _write(key: str, value: Any) -> None:
+def _write(key: str, value: Any) -> bool:
     """A setting's value; `updated_at` moves only when the value does — it is
     when the owner last changed it (the support switch's rule reads it,
     desktop/p2p/diag_events.SWITCH_ALLOWS), and a tab re-sending a value
-    changes nothing."""
-    db_execute(_WRITE, (key, json.dumps(value)))
+    changes nothing. Whether the stored value moved."""
+    return db_execute(_WRITE, (key, json.dumps(value))) is not None
 
 
 # ============================================================
@@ -3339,6 +3340,12 @@ def _hardware_state() -> Dict[str, Any]:
     # A node a restart policy holds (the image) can be restarted from here
     from claude_code_runner import IN_DOCKER
     state["restartable"] = IN_DOCKER
+    # The stop waits for an analysis at its seam: minutes where the models
+    # run on the CPU, said where the restart is asked (B-293); on an
+    # accelerator, or with no model running, it is under a second
+    from desktop.node_stop import ANALYSIS_FINISHES_FIRST
+    state["stop_wait"] = (ANALYSIS_FINISHES_FIRST
+                          if profile.ml_available and profile.device == "cpu" else None)
     # Whether an offline database is here: More's list and the pointers to
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
@@ -4199,7 +4206,7 @@ def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
         _write("radio.streamed", bool(req.radio_streamed))
     if req.enabled is None:
         return _phantom_section()
-    _write("discovery.phantom_layer", bool(req.enabled))
+    moved = _write("discovery.phantom_layer", bool(req.enabled))
     # Streaming follows the library: its providers, yt-dlp's build and the
     # refresh loop start and stop here
     from config import settings as app_settings
@@ -4209,6 +4216,13 @@ def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
         # Imported scrobbles waiting on names only the phantom layer can place.
         from canon import scrobbles
         scrobbles.wake()
+    if req.enabled and moved:
+        # The curated albums a start skipped while the library was off: the
+        # start's import, run now by the Load again's worker (B-317)
+        import seed_import
+        if seed_import.bundle_info() is not None:
+            threading.Thread(target=seed_import.load_again, kwargs={"by_owner": False},
+                             daemon=True, name="seed-import").start()
     return _phantom_section()
 
 

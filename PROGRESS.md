@@ -2862,7 +2862,24 @@ groups one gap (24) apart.
   removal of the node's mapping (miniupnpc's own 3 s connect and 5 s
   answer), beside the DHT's save and the other stops, after steps that end
   within a second — and the compose files give fifteen. A LAN warm-up probe
-  is a peer exchange the stop ends too.
+  is a peer exchange the stop ends too. Since 2026-12-09 (NODE-FIXES-4,
+  B-293) the stop then waits, with no timeout, for the passes that run a
+  model — the background loop, the analysis run — to finish the batch or
+  track they are on (`main._join_passes`): a daemon thread still inside
+  torch when the interpreter finalizes aborted the process (`terminate
+  called without an active exception`, exit 134/139). Where the models run
+  on the CPU that is minutes (a Pi's instrument track: 154–230 s), and the
+  owner's word is to let it wait and say so: every stop path gives the
+  backend one ceiling, 600 s (`desktop/node_stop.py`; the compose files'
+  grace, the console's and the host agent's waits on compose, the
+  launcher's), and the console, the agent's log and the Web UI's restart
+  (where the models run on the CPU: the hardware answer's `stop_wait`)
+  say why it waits.
+  The loop's wait for the canon's lock while another canon run holds it (a
+  scan's, a slice import's whole pass) ends at its stop too
+  (`algo_canon(stop=…)`, `canon.wake_waiters`): the stop never waits out a
+  run that is not the loop's. Windows' launcher stop is still a terminate,
+  which runs no lifespan.
 - **A signal is said before the end** (2026-10-21). The launcher had no
   handler at all, so SIGTERM and SIGHUP ended it at Python's default —
   nothing in launcher.log, the backend and PostgreSQL left running — and

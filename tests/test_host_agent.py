@@ -731,6 +731,20 @@ def test_postgres_is_stopped_so_that_it_outlives_the_backends_own_stop(name):
 
 
 @pytest.mark.parametrize("name", COMPOSE_FILES)
+def test_the_backends_stop_is_given_the_ceiling_its_seam_may_take(name):
+    """The backend's stop waits for a pass inside a model to finish the
+    track or batch it is on — minutes on a CPU node (B-293). Every compose
+    file gives it the one ceiling (desktop/node_stop.py) before the kill, not
+    the fifteen seconds that killed a Pi's instrument pass, and the waits on
+    `docker compose` that stop it outlast that ceiling."""
+    from desktop import node_stop
+    yaml = pytest.importorskip("yaml")
+    services = yaml.safe_load((REPO / name).read_text(encoding="utf-8"))["services"]
+    assert services["backend"]["stop_grace_period"] == f"{node_stop.STOP_CEILING_S}s"
+    assert node_stop.COMPOSE_STOP_TIMEOUT_S > node_stop.STOP_CEILING_S > 15
+
+
+@pytest.mark.parametrize("name", COMPOSE_FILES)
 def test_no_compose_file_mounts_the_code_writable_or_the_agents_folder_at_all(name):
     yaml = pytest.importorskip("yaml")
     spec = yaml.safe_load((REPO / name).read_text())["services"]["backend"]

@@ -121,6 +121,58 @@ def test_a_switch_carries_the_listen_through_the_new_outputs_attach_and_its_hold
     assert lastfm == ["update_now_playing", "scrobble"]
 
 
+@pytest.mark.parametrize("after", ["its track where it was", "its track from the top", "another track",
+                                   "a stop at another track"])
+def test_an_outputs_restart_holds_the_listen_and_is_no_skip(recorder, monkeypatch, after):
+    """B-286: HQPlayer restarted under the listen — its statuses marked
+    `restart` until it holds the queue again. No judgment of the track: the
+    listen is held as a switch's carried one through the restart and the
+    queue's hand-over (stopped, nothing it reads). Its track played again —
+    where it was, or from the top as a hand-over with no spot starts it — is
+    the same listen: one row, one now-playing. Anything else ends it at its
+    seconds, and that row is no skip."""
+    monkeypatch.setattr(tracker, "_carried", False)
+    writes, lastfm = recorder
+    rows = []
+    monkeypatch.setattr(tracker, "_write_listen", rows.append)
+    t1, t2 = _item("t1"), _item("t2")
+    tracker.track_play_event("playing", 2.0, 200.0, t1)
+    tracker.track_play_event("playing", 40.0, 200.0, t1)
+    tracker.track_play_event("stopped", 0.0, 0.0, None, restart=True)      # HQPlayer back, stopped
+    tracker.track_play_event("stopped", 0.0, 0.0, None)                    # the queue handed back
+    assert tracker.written(10) and rows == [] and tracker._play_session.track_id == "t1"
+    if after.startswith("its track"):
+        tracker.track_play_event("playing", 41.0 if after.endswith("was") else 1.0, 200.0, t1)
+        tracker.track_play_event("playing", 150.0, 200.0, t1)
+        tracker.track_play_event("stopped", 0.0, 0.0, None)
+        assert tracker.written(10)
+        assert [(r["tid"], r["dur"], r["comp"], r["skip"]) for r in rows] == [("t1", 150.0, True, False)]
+        assert lastfm == ["update_now_playing", "scrobble"]
+        return
+    if after == "another track":
+        tracker.track_play_event("playing", 2.0, 200.0, t2)
+    else:
+        tracker.track_play_event("stopped", 0.0, 200.0, t2)
+    assert tracker.written(10)
+    assert [(r["tid"], r["dur"], r["comp"], r["skip"]) for r in rows] == [("t1", 40.0, False, False)]
+
+
+def test_a_listen_its_track_resumed_after_a_restart_is_judged_again_by_the_person(recorder, monkeypatch):
+    """The restart's pardon lasts until its track plays again: a Stop the
+    person then makes short of the line is a skip, as on any listen."""
+    monkeypatch.setattr(tracker, "_carried", False)
+    writes, lastfm = recorder
+    rows = []
+    monkeypatch.setattr(tracker, "_write_listen", rows.append)
+    t1 = _item("t1")
+    tracker.track_play_event("playing", 40.0, 200.0, t1)
+    tracker.track_play_event("stopped", 0.0, 0.0, None, restart=True)
+    tracker.track_play_event("playing", 41.0, 200.0, t1)
+    tracker.track_play_event("stopped", 0.0, 200.0, t1)
+    assert tracker.written(10)
+    assert [(r["tid"], r["skip"]) for r in rows] == [("t1", True)]
+
+
 def test_a_switch_with_nowhere_to_resume_carries_nothing(recorder, monkeypatch):
     """A carry an earlier switch left standing — the output it went to said
     nothing yet that plays or ends it (attached, no track named) — is no carry

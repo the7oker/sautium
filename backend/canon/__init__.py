@@ -36,6 +36,10 @@ from contextlib import contextmanager
 # Used at the THREAD CALL SITES (scan, dump post-load, background loop) + inside the
 # AI batch loop — never nested inside a held canon function, so no re-entrancy.
 _mutate_lock = threading.Lock()
+# Every release of _mutate_lock is told here, and so is a stop (wake_waiters):
+# a waiter whose pass may be stopped (algo_canon's `stop`) waits on this, so the
+# node's stop never waits out another party's whole canon run (B-293)
+_mutate_released = threading.Condition()
 _algo_wants = 0                       # how many algorithmic runs are waiting/active
 _algo_wants_lock = threading.Lock()
 # What runs when the last algorithmic run lets go, by name: the AI work it
@@ -79,19 +83,50 @@ def _dump_lock_held():
                 pass
 
 
+def _release_mutate() -> None:
+    _mutate_lock.release()
+    with _mutate_released:
+        _mutate_released.notify_all()
+
+
+def wake_waiters() -> None:
+    """A pass was stopped: its wait for the lock reads its stop now."""
+    with _mutate_released:
+        _mutate_released.notify_all()
+
+
+def _take_mutate(stop) -> bool:
+    """The canon's lock, waited for until it is free — or, with `stop`, until
+    the pass is stopped (False: not taken)."""
+    if stop is None:
+        return _mutate_lock.acquire()
+    with _mutate_released:
+        while not _mutate_lock.acquire(blocking=False):
+            if stop():
+                return False
+            _mutate_released.wait()
+    return True
+
+
 @contextmanager
-def algo_canon():
+def algo_canon(stop=None):
     """Algorithmic canon: priority over the AI tier (preempts it) AND holds the dump
     lock for its whole (short) run so a dump load started mid-run waits. Yields True
     if it may run, False if a dump load holds the lock (caller skips — the dump's
-    own post-load canon covers it)."""
+    own post-load canon covers it) or `stop` said the pass is stopped while it
+    waited for another canon run (wake_waiters)."""
     global _algo_wants
     with _algo_wants_lock:
         _algo_wants += 1
     try:
-        with _mutate_lock:
+        if not _take_mutate(stop):
+            yield False
+            return
+        try:
             with _dump_lock_held() as got:
                 yield got
+        finally:
+            _release_mutate()
     finally:
         with _algo_wants_lock:
             _algo_wants -= 1
@@ -112,9 +147,12 @@ def ai_mutations():
     algorithmic) AND the dump lock (vs the loader's TRUNCATE) — held only for the
     batch (ms), never across the LLM call. Yields True if it may proceed, False if a
     dump load holds the dump lock (caller aborts the run)."""
-    with _mutate_lock:
+    _mutate_lock.acquire()
+    try:
         with _dump_lock_held() as got:
             yield got
+    finally:
+        _release_mutate()
 
 
 def ai_should_yield() -> bool:

@@ -16466,15 +16466,16 @@
       }
       if (result.restart_required) {
         // Where the node's image holds it, the restart is one tap here
-        let restartable = false;
-        try { restartable = !!(await (await fetch('/api/settings/hardware')).json()).restartable; } catch (_) {}
-        if (restartable) {
+        let hw = {};
+        try { hw = await (await fetch('/api/settings/hardware')).json(); } catch (_) {}
+        if (hw.restartable) {
           const now = await confirmDestructive({
             title: 'Restart Sautium?',
-            message: 'The identity is changed. Peers see the new key once Sautium restarts. Music stops for about a minute.',
+            message: 'The identity is changed. Peers see the new key once Sautium restarts. '
+                   + (hw.stop_wait ? `Music stops. ${escapeHtml(hw.stop_wait)}` : 'Music stops for about a minute.'),
             confirmText: 'Restart', cancelText: 'Later', confirmKind: 'primary',
           });
-          if (now) await restartNode();
+          if (now) await restartNode(hw.stop_wait);
         } else {
           await notifyDialog({
             title: 'Restart the backend',
@@ -20815,7 +20816,7 @@
           notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
           return;
         }
-        if (hw.restartable) return restartNode();
+        if (hw.restartable) return restartNode(hw.stop_wait);
         await notifyDialog({ title: 'Restart Sautium', kind: 'info',
                              message: 'The change applies when Sautium starts again: quit it from its launcher and start it.' });
         await readHw();
@@ -20867,7 +20868,8 @@
         const release = el.dataset.release;
         const ok = await confirmDestructive({
           title: `Update to ${release}?`,
-          message: `Sautium stops for a few minutes and restarts on ${escapeProfileHtml(release)}. Music stops.`,
+          message: `Sautium stops for a few minutes and restarts on ${escapeProfileHtml(release)}. Music stops.`
+                 + (hw.stop_wait ? ` ${escapeHtml(hw.stop_wait)}` : ''),
           confirmText: 'Update', confirmKind: 'primary',
         });
         if (!ok) return;
@@ -20875,12 +20877,7 @@
         await readHw();
       },
       'restart-node': async () => {
-        const ok = await confirmDestructive({
-          title: 'Restart Sautium?',
-          message: 'Sautium stops and starts again in about a minute. Music stops.',
-          confirmText: 'Restart', confirmKind: 'primary',
-        });
-        if (ok) await restartNode();
+        if (await confirmDestructive(restartQuestion(hw.stop_wait))) await restartNode(hw.stop_wait);
       },
     };
     // The hours are the person's, read in this browser's zone from the
@@ -20925,12 +20922,22 @@
 
   // "Restart Sautium" on a node its image holds: the backend ends its own
   // process and the container's policy starts it; this page's stream
-  // reconnects by itself.
-  async function restartNode() {
+  // reconnects by itself. `wait`: where the models run on the CPU the stop
+  // first lets an analysis finish the track it is on — minutes, said in
+  // the question and as it begins (the hardware answer's stop_wait, B-293)
+  function restartQuestion(wait) {
+    return {
+      title: 'Restart Sautium?',
+      message: wait ? `Sautium stops and starts again. Music stops. ${escapeHtml(wait)}`
+                    : 'Sautium stops and starts again in about a minute. Music stops.',
+      confirmText: 'Restart', confirmKind: 'primary',
+    };
+  }
+  async function restartNode(wait) {
     const r = await fetch('/api/settings/restart', { method: 'POST' });
     if (r.ok) {
       notices.toast({ kind: 'info', title: 'Restarting Sautium',
-                      text: 'This page reconnects by itself when it is back.' });
+                      text: `${wait ? `${escapeHtml(wait)} ` : ''}This page reconnects by itself when it is back.` });
     } else {
       const data = await r.json().catch(() => ({}));
       notices.toast({ kind: 'error', title: 'Not restarted', text: escapeHtml(data.detail || `HTTP ${r.status}`) });

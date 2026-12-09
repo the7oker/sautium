@@ -1272,7 +1272,9 @@ class PlaybackManager:
                                  # spot, HQPlayer read before it took the start
                                  holds=bool(s.extra.get("resume") or s.extra.get("starting")),
                                  corrected=bool(s.extra.get("corrected")),
-                                 taken=bool(s.extra.get("taken")))
+                                 taken=bool(s.extra.get("taken")),
+                                 # HQPlayer restarted under the listen (B-286)
+                                 restart=bool(s.extra.get("restarted")))
         if new_data["state"] == "stopped":
             # Where the queue's listen stopped, while the queue rests: the
             # history page draws it as the stop of the session this queue
@@ -1303,11 +1305,12 @@ class PlaybackManager:
         # slot is the item that tick played, in the queue as read here once:
         # a person's Play that replaced the queue before this tick — its
         # rotation archived the queue that ended — leaves none to close,
-        # whichever of the two this thread saw first. Handed to the one
-        # writer: this thread never waits on the canon (B-283).
+        # whichever of the two this thread saw first. Nor the output's own
+        # restart under the last slot: no end of anyone's (B-286). Handed to
+        # the one writer: this thread never waits on the canon (B-283).
         ended = self.queue.snapshot()
         if (new_data["state"] == "stopped" and new_data.get("source") != "external"
-                and not s.extra.get("taken")
+                and not s.extra.get("taken") and not s.extra.get("restarted")
                 and self._latest_status.get("state") == "playing"
                 and ended and ended[-1] is self._sounded):
             sessions.close_active_session(self.queue, ended)
