@@ -130,11 +130,18 @@ INSTRUCTIONS_FILE = "instructions.md"
 # their tools; view_image — a reader of any image file the sandbox can
 # read, sent on to the model; hooks — commands a hooks file in CODEX_HOME
 # runs, trusted by a record kept there too: that folder is the node's to write
-# (B-94), so nothing in it may run in a later release (on by default in 0.149 and
-# in 0.166, the pinned one; `--disable hooks` taken by both, measured). Names come from `codex features list`; an
+# (B-94), so nothing in it may run in a later release (on by default from 0.149
+# to 0.173; `--disable hooks` taken by each, measured). One more is off for
+# time, not noise: mcp_connection_sharing (on by default since 0.173) first
+# offers each stdio server MCP's 2026-07-28 `server/discover`, which ours (the
+# mcp SDK 1.x) refuse before an `initialize`, and then ends the server through
+# a grace that the unreaped server always outlasts: every turn's end came 2 s
+# after its answer (measured, 0.02 s with it off). Sharing is for 2026-07-28
+# servers alone. Names come from `codex features list`; an
 # unknown name is a hard CLI error, so check that list before adding one.
 _DISABLED_FEATURES = ("plugins", "apps", "multi_agent", "tool_suggest",
-                      "goals", "image_generation", "view_image", "hooks")
+                      "goals", "image_generation", "view_image", "hooks",
+                      "mcp_connection_sharing")
 
 # A Docker spawn's own: no skill listed to the model (those of the home, of
 # the node user's ~/.agents/skills, of the working directory and the folders

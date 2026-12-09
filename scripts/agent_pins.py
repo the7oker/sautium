@@ -168,6 +168,8 @@ LEAN_ON: Dict[str, Dict[str, str]] = {
         "image_generation": r"\bimage_generation\b|image generation",
         "view_image": r"\bview_image\b|view image",
         "hooks": r"\bhooks?\b",
+        "mcp_connection_sharing": (r"\bmcp_connection_sharing\b|connection sharing|shares MCP connections"
+                                   r"|server/discover|2026-07-28"),
         "sandbox_mode": r"\bsandbox_mode\b|\bsandbox\b|read-only",
         "approval_policy": r"\bapproval_policy\b|\bapprovals?\b",
         "permission profiles": r"permission profiles?|permissions? profile|SandboxPolicy|sandbox polic",

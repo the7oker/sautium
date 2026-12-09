@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +34,7 @@ import claude_code  # noqa: E402
 import claude_code_runner as runner  # noqa: E402
 import codex_cli  # noqa: E402
 import codex_runner  # noqa: E402
+from providers.base import TextDelta  # noqa: E402
 from tests.fake_model_api import (FakeModelApi, anthropic_tool_results,  # noqa: E402
                                   anthropic_tools, codex_hosted_tools, codex_instructions,
                                   codex_tool_outputs, codex_tools)
@@ -343,6 +345,14 @@ _CODEX_ROSTERS = {
                  ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
                   "read_mcp_resource"]),
     },
+    "0.173.0": {
+        "one-shot": ({"functions": ["exec", "request_user_input", "wait"]},
+                     ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                      "read_mcp_resource"]),
+        "turn": ({"functions": ["exec", "request_user_input", "wait"], "mcp__postgres": ["ping"]},
+                 ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                  "read_mcp_resource"]),
+    },
 }
 
 
@@ -417,6 +427,31 @@ def test_a_codex_turn_hands_its_servers_the_login_password_off_its_command_line(
     assert done.error is None
     assert "the-login-password" not in " ".join(spawned[0])
     assert (shared / "seen.txt").read_text() == "the-login-password"
+
+
+def test_a_codex_turn_speaks_to_its_servers_in_their_mcp_and_ends_with_its_answer(
+        codex, shared, monkeypatch):
+    """The servers speak MCP 2025-06-18 (the mcp SDK 1.x). Codex 0.173's
+    connection sharing, on by default, offers each one 2026-07-28's
+    `server/discover` first, then `initialize`, and ends the server through a
+    grace its unreaped process always outlasts: the turn's end came 2 s after
+    its answer. Off (codex_runner._DISABLED_FEATURES), `initialize` is the
+    first word and the end follows the answer."""
+    servers = _probes(shared, "postgres")
+    servers["mcpServers"]["postgres"]["env"]["PROBE_METHODS"] = str(shared / "methods.txt")
+    library = shared / "mcp.json"
+    library.write_text(json.dumps(servers))
+    monkeypatch.setattr(runner, "MCP_CONFIG_PATH", str(library))
+    codex([{"tool": "ping", "namespace": "mcp__postgres", "input": {"note": "postgres"}}, {"text": "ok"}])
+
+    events = [(time.monotonic(), event) for event in codex_runner.call_codex_stream("go")]
+
+    assert events[-1][1].error is None
+    assert _calls(shared, "postgres") == ["postgres"]
+    methods = (shared / "methods.txt").read_text().split()
+    assert methods[0] == "initialize" and "server/discover" not in methods, methods
+    answered = next(at for at, event in events if isinstance(event, TextDelta))
+    assert events[-1][0] - answered < 1.5
 
 
 def _turn_metadata(body: dict) -> dict:
