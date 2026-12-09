@@ -320,7 +320,9 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
         ORDER BY album_id, disc, position""", [album_ids])
     yield "artists", q(conn, """
         SELECT id::text AS id, name, raw_name, name_latin,
-               artist_type::text AS artist_type, gender::text AS gender,
+               artist_type::text AS artist_type,
+               -- the bio's reading: a node derives MusicBrainz's word from its own rows
+               coalesce(bio_gender, 'unknown')::text AS gender,
                is_vocalist::text AS is_vocalist
         FROM artists WHERE id = ANY(%s::uuid[]) ORDER BY id""", [artist_ids])
     yield "albums", albums

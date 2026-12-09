@@ -5,9 +5,9 @@ Routes:
   GET /api/covers/{cover_id}             — direct UUID lookup, instant.
   GET /api/covers/by-media/{media_file_id}
                                           — lazy resolution: extract from
-                                            disk, fall back to Last.fm,
-                                            cache result, mark sentinel
-                                            on permanent failure.
+                                            disk, fall back to the Cover
+                                            Art Archive, cache result, mark
+                                            sentinel on permanent failure.
   GET /api/covers/caa/{rg_mbid}          — a phantom album's Cover Art
                                             Archive front image, fronted
                                             with a cache policy the browser
@@ -30,6 +30,7 @@ import uuid
 from collections import OrderedDict
 from typing import Dict
 
+import anyio
 from fastapi import APIRouter, HTTPException, Path as FPath, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
@@ -303,11 +304,19 @@ def _serve_cover_bytes(cover_id: str) -> Response:
     )
 
 
+def _ask_art_from_worker(source: str, url: str) -> tuple[int, str, bytes]:
+    """Outside art for a folder resolving in a worker thread, through the
+    one policy the phantom covers take (_art_lookup: cache, single flight,
+    per-source cap and breaker) on the event loop: an archive.org outage
+    defers a folder at once instead of holding a worker for a timeout."""
+    return anyio.from_thread.run(_art_lookup, source, url)
+
+
 def _resolve_sync(media_file_id: int):
     """Folder-level resolution under one DB transaction. Runs in a worker
     thread so the FastAPI event loop is not blocked on I/O."""
     with get_db_context() as db:
-        cover_id = resolve_cover_for_folder(db, media_file_id)
+        cover_id = resolve_cover_for_folder(db, media_file_id, _ask_art_from_worker)
         # get_db_context auto-commits on clean exit.
     return cover_id
 
@@ -358,8 +367,9 @@ async def get_cover_by_media(media_file_id: int):
             raise HTTPException(status_code=500, detail="cover resolution failed")
 
     if resolved is None:
-        # A transient Last.fm failure left the cover unresolved (NULL, not
-        # SENTINEL). Defer so the next request retries once Last.fm recovers.
+        # The Cover Art Archive did not answer (or its breaker is open): the
+        # cover is left unresolved (NULL, not SENTINEL). Defer so a later
+        # request retries once it answers.
         return _defer_cover()
 
     return _serve_cover_bytes(str(resolved))

@@ -54,6 +54,10 @@ class FakeService:
     silent = 0                       # exchanges that get no answer
     during = None                    # runs inside the exchange
     exchanged: list = []
+    lanes: list = []
+
+    def __init__(self, lane):
+        FakeService.lanes.append(lane)
 
     def auth_session(self, token):
         FakeService.exchanged.append(token)
@@ -74,7 +78,7 @@ def flow(monkeypatch):
     persisted, wakes, walks = [], [], []
     FakeTimer.armed = []
     FakeService.refused, FakeService.silent, FakeService.during = set(), 0, None
-    FakeService.exchanged = []
+    FakeService.exchanged, FakeService.lanes = [], []
     monkeypatch.setattr(lastfm, "LastFmService", FakeService)
     monkeypatch.setattr(lastfm_auth, "threading", SimpleNamespace(Timer=FakeTimer))
     monkeypatch.setattr(lastfm_auth, "_upsert", lambda key, value: persisted.append((key, value)))
@@ -178,6 +182,8 @@ def test_the_callback_finishes_the_flow(flow):
     assert lastfm_auth.callback(nonce, "granted") == "listener"
 
     assert FakeService.exchanged == ["granted"]
+    # Counted in the node's Last.fm budget, never refused by it (LASTFM-LAZY-1 Q2)
+    assert FakeService.lanes == [lastfm.CONNECT] and lastfm.CONNECT.ceiling is None
     assert persisted == [("lastfm.session_key", "sk-granted"), ("lastfm.username", "listener")]
     assert lastfm_auth.status() == {
         "authorized": True, "username": "listener", "pending": False, "auth_url": None, "error": None}

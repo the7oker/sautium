@@ -1589,6 +1589,17 @@ def _ai_state() -> Dict[str, Any]:
     }
 
 
+def _lastfm_month() -> Optional[Dict[str, Any]]:
+    """This month's Last.fm requests against the node's budget, and whether
+    the background's share of it is spent; None on a node with no key."""
+    if not app_settings.lastfm_api_key:
+        return None
+    import lastfm
+    spent = lastfm.month_spent()
+    return {"spent": spent, "budget": lastfm.MONTHLY_BUDGET,
+            "background_spent": spent >= lastfm.BACKGROUND_CEILING}
+
+
 def _sync_state() -> Dict[str, Any]:
     from routers.p2p import ONLINE_WINDOW_MIN
 
@@ -1647,6 +1658,9 @@ def _sync_state() -> Dict[str, Any]:
         "relay_enabled":           bool(_read("p2p.relay_enabled")),
         "relay_clients":           _relay_client_count(),
         "background_status":       bg_status,
+        # The node's own Last.fm budget this month (lastfm.MONTHLY_BUDGET):
+        # This machine › Background work says it, nowhere everyday
+        "lastfm_month":            _lastfm_month(),
         "notary_status":           notary.status(),
         "last_sync_at":            _read("sync.last_at"),
         "last_items_received":     _read("sync.last_items_received"),

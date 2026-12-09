@@ -5,17 +5,21 @@ toggle in More → This machine › Background work flips the same key.
 
 Each pass, in order:
   1. Lyrics (lrclib/genius) for tracks missing them
-  2. Last.fm artist bios for new artists
-  3. Last.fm genre wiki for new genres
-  4. Last.fm similars for engaged artists (owned file OR completed listen)
+  2. Last.fm's full set for the top set's artists (sql_queries.LASTFM_TOP_SET)
+  3. Last.fm similars for the top set's artists that never had them
   then the text half of the analysis, over what the steps above just wrote:
-  5. Text embeddings (BGE-M3) for owned tracks
-  6. Lyrics embeddings
-  7. Artist-bio + genre-wiki embeddings
+  4. Text embeddings (BGE-M3) for owned tracks
+  5. Lyrics embeddings
+  6. Artist-bio + genre-wiki embeddings
   then, on the interval timer only:
-  8. Canonize the uncanonized residue (local MB dump, DB-only)
-  9. Missing-album reconcile for canonized artists (local MB dump, DB-only)
- 10. name_latin backfill for pre-0a phantom rows (pure Python)
+  7. Canonize the uncanonized residue (local MB dump, DB-only)
+  8. Missing-album reconcile for canonized artists (local MB dump, DB-only)
+  9. name_latin backfill for pre-0a phantom rows (pure Python)
+
+Last.fm is asked within the node's own monthly budget (lastfm.MONTHLY_BUDGET,
+since 2026-12-09, LASTFM-LAZY-1): the steps here stop at the background's
+share of it, and every artist or genre outside the top set is asked when a
+person is shown it (lastfm.ask_page / ask_shown / ask_genre).
 
 Listening statistics are not fetched here any more: since 2026-09-20 they
 come from the ListenBrainz statistics dump (lb_dump_load) or arrive as
@@ -58,7 +62,7 @@ layer became node-local (2026-09-19) nothing a sync imports is this loop's
 input, so the wait and the wake went: the interval, the drain, the playback
 falling edge and the canon wake are the cadence.
 
-One-shot per entity: an artist or genre already in its table, marked
+One-shot per entity: an artist already in its table, marked
 `not_found`/`error` in `external_metadata`, or one this process's own code
 failed on (lastfm.internal_failures — retried by the next process, never by
 the same code) is skipped.
@@ -77,7 +81,7 @@ from sqlalchemy import text
 
 from api_cooldown import cooling_down
 from database import get_db_context
-from sql_queries import ARTIST_BIO_DUE, ARTIST_ENGAGED, NEGATIVE_CACHE_WINDOW
+from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, ARTIST_LASTFM_LACKS, LASTFM_TOP_SET
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +92,7 @@ logger = logging.getLogger(__name__)
 _BATCH_INTERVAL_MIN = 30          # idle sleep between passes; also the DB-only steps' cadence
 _DB_RETRY_S = 120                 # DB-only steps with work left (full batch, or blocked by a dump/slice load): retry soon, not next cycle
 _LYRICS_PER_BATCH = 50            # lrclib/genius calls per batch
-_ARTISTS_PER_BATCH = 30           # Last.fm artist.getInfo calls per batch
-_GENRES_PER_BATCH = 20            # Last.fm tag.getInfo calls per batch
+_ARTISTS_PER_BATCH = 30           # top-set artists per batch (3 Last.fm requests each)
 _SIMILAR_PER_BATCH = 25           # Last.fm artist.getSimilar calls per batch (engaged artists) — the cap that drains a radio-night's phantom qualifications at a bounded rate
 
 _CANONIZE_PER_BATCH = 50          # uncanonized artists distilled per batch (Layer 2: content + phantom)
@@ -126,7 +129,6 @@ _state: Dict[str, Any] = {
     "total": {                   # cumulative counts since process start
         "lyrics": 0,
         "artists": 0,
-        "genres": 0,
         "similar": 0,
         "discography": 0,
         "embeddings": 0,
@@ -245,50 +247,45 @@ def _step_lyrics(limit: int) -> Dict[str, int]:
 
 
 def _step_missing_artists(limit: int) -> Dict[str, int]:
-    """Fetch Last.fm bios for artists that don't have one yet.
-
-    Per-artist fan-out, so it is gated on what a human or the discovery
-    graph actually touched: an owned file, a completed listen, an MB anchor
-    (canonized), a similar-artist edge. "Has a track" is
-    not enough since 2026-08-25 — the phantom tracklist mint credits every
-    slot to its own artist (a compilation is ~15 of them), and on a dump
-    node that is a quarter-million name-only stubs nobody asked about; one
-    Last.fm call each is the blowup the engagement rule exists to prevent.
+    """Fetch what Last.fm's full set (getInfo, getTopTags, getSimilar) still
+    lacks (sql_queries.ARTIST_LASTFM_LACKS) for the TOP SET
+    (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1): the artists of the person's
+    own recent listening, then of the owned duration — whose bio is due, or
+    of whom a passive show fetched only the bio (the `info` row).
+    Everyone else is asked when a person is shown him (lastfm.ask_page,
+    ask_shown): the node's monthly budget cannot fetch every engaged artist
+    ahead, and the 2026-08-28 rule that every page of the discovery graph
+    has a bio before anyone opens it is gone (the owner's word, 2026-12-09).
+    In the top set's order; a history import's artists enter it only by
+    their recent listening.
 
     Every row counted in `processed` left the queue: a bio row, a marker,
     or — for a failure in our own code — this process's exclusion list
-    (lastfm.internal_failures). An unavailable source ends the batch with
-    the row unmarked, for the next pass.
+    (lastfm.internal_failures). An unavailable source, or the background's
+    share of the month spent, ends the batch with the row unmarked, for the
+    next pass.
     """
-    from lastfm import LastFmService, internal_failures, note_internal_failure
+    from lastfm import (ARTIST_PARTS, BACKGROUND, LastFmService, budget_left, claim,
+                        internal_failures, note_internal_failure, release)
 
     stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-    lastfm = LastFmService()
+    lastfm = LastFmService(BACKGROUND)
 
-    # Most-listened first: a Last.fm history import engages hundreds of
-    # artists at once, and the ones the owner actually plays are the bios
-    # worth having first. The weight comes from the small side
-    # (local_play_stats), not a per-artist probe.
     sql = text(f"""
-        WITH weight AS (
-            SELECT ta.artist_id, sum(lps.total_listen_time) AS listened
-              FROM local_play_stats lps
-              JOIN track_artists ta ON ta.track_id = lps.track_id AND ta.role = 'primary'
-             GROUP BY ta.artist_id
-        )
         SELECT a.id, a.name
-        FROM artists a
-        LEFT JOIN weight w ON w.artist_id = a.id
-        WHERE (
-            {ARTIST_ENGAGED}
-            OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-            OR EXISTS (SELECT 1 FROM similar_artists sa
-                       WHERE sa.artist_id = a.id OR sa.similar_artist_id = a.id)
-        )
-        AND {ARTIST_BIO_DUE}
+        FROM ({LASTFM_TOP_SET}) top
+        JOIN artists a ON a.id = top.artist_id
+        WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})
         AND a.id <> ALL(CAST(:skip AS uuid[]))
-        ORDER BY w.listened DESC NULLS LAST, a.name
+        ORDER BY top.rank
         LIMIT :batch
+    """)
+
+    # What he lacks is read under his claim: a page may have fetched him
+    # since the batch was read
+    lacking = text(f"""
+        SELECT ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED}) AS due, {ARTIST_LASTFM_LACKS}
+        FROM artists a WHERE a.id = :id
     """)
 
     with get_db_context() as db:
@@ -296,20 +293,37 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
                                 "skip": internal_failures("artist")}).fetchall()
         if not rows:
             return stats
-        logger.info(f"Background: {len(rows)} artists queued for Last.fm bio")
+        logger.info(f"Background: {len(rows)} top-set artists queued for Last.fm")
         db.commit()     # the candidates' read ends: no transaction at a seam
 
         for row in rows:
             if _seam():
                 break
+            entity = ("artist", str(row.id))
+            if not claim(entity):
+                continue        # a page or playback is fetching him
             try:
-                result = lastfm.enrich_artist(db, row.id, row.name)
-            except Exception as e:
-                logger.error(f"Background artist failed for {row.name}: {e}", exc_info=True)
-                db.rollback()
-                note_internal_failure("artist", row.id)
-                stats["errors"] += 1
-            else:
+                now = db.execute(lacking, {"id": row.id}).first()
+                db.commit()
+                parts = (tuple(p for p in ARTIST_PARTS if now._mapping[p])
+                         if now is not None and now.due else ())
+                if not parts:
+                    continue    # a page fetched him, or a sweep removed him, since the batch was read
+                # An artist's lacking calls are begun only whole
+                if budget_left(BACKGROUND) < len(parts):
+                    stats["unavailable"] = True
+                    break
+                try:
+                    result = lastfm.enrich_artist(db, row.id, row.name, parts)
+                except Exception as e:
+                    logger.error(f"Background artist failed for {row.name}: {e}", exc_info=True)
+                    db.rollback()
+                    note_internal_failure("artist", row.id)
+                    stats["errors"] += 1
+                    result = None
+            finally:
+                release(entity)
+            if result is not None:
                 if result["status"] == "unavailable":
                     logger.info("Background artists: Last.fm unavailable — ending batch")
                     stats["unavailable"] = True
@@ -325,74 +339,10 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     return stats
 
 
-def _step_missing_genres(limit: int) -> Dict[str, int]:
-    """Fetch Last.fm wiki text for genres without a description. Same row
-    contract as _step_missing_artists."""
-    from lastfm import LastFmService, internal_failures, note_internal_failure
-
-    stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
-    lastfm = LastFmService()
-
-    sql = text("""
-        SELECT g.id, g.name
-        FROM genres g
-        WHERE NOT EXISTS (
-            SELECT 1 FROM genre_descriptions gd
-            WHERE gd.genre_id = g.id AND gd.source = 'lastfm'
-        )
-        AND NOT EXISTS (
-            SELECT 1 FROM external_metadata em
-            WHERE em.entity_type = 'genre'
-              AND em.entity_id = g.id::text
-              AND em.source = 'lastfm'
-              AND em.metadata_type = 'description'
-              AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """
-        )
-        AND g.id <> ALL(CAST(:skip AS uuid[]))
-        ORDER BY g.name
-        LIMIT :batch
-    """)
-
-    with get_db_context() as db:
-        rows = db.execute(sql, {"batch": int(limit),
-                                "skip": internal_failures("genre")}).fetchall()
-        if not rows:
-            return stats
-        logger.info(f"Background: {len(rows)} genres queued for Last.fm wiki")
-        db.commit()     # the candidates' read ends: no transaction at a seam
-
-        for row in rows:
-            if _seam():
-                break
-            try:
-                result = lastfm.enrich_genre(db, row.id, row.name)
-            except Exception as e:
-                logger.error(f"Background genre failed for {row.name}: {e}", exc_info=True)
-                db.rollback()
-                note_internal_failure("genre", row.id)
-                stats["errors"] += 1
-            else:
-                status = result["status"]
-                if status == "unavailable":
-                    logger.info("Background genres: Last.fm unavailable — ending batch")
-                    stats["unavailable"] = True
-                    break
-                if status == "success":
-                    stats["success"] += 1
-                elif status == "not_found":
-                    stats["not_found"] += 1
-                else:
-                    stats["errors"] += 1
-            stats["processed"] += 1
-
-    return stats
-
-
 def _step_similar_artists(limit: int) -> Dict[str, int]:
-    """Fetch Last.fm similar-artist lists for engaged artists that never had
-    them: owned artists OR phantoms with a completed listen. Delegates to
-    lastfm.backfill_similar — one source of truth for the candidate rule
-    (shared with manual force=True refreshes)."""
+    """Fetch Last.fm similar-artist lists for the top set's artists that
+    never had them. Delegates to lastfm.backfill_similar — one source of
+    truth for the candidate rule."""
     from lastfm import backfill_similar
 
     try:
@@ -523,10 +473,10 @@ _NETWORK_STEPS = (
     #  see _wants_more)
     ("lyrics",      _step_lyrics,          _LYRICS_PER_BATCH,      "found",   False, ("errors",)),
     ("artists",     _step_missing_artists, _ARTISTS_PER_BATCH,     "success", True,  ()),
-    ("genres",      _step_missing_genres,  _GENRES_PER_BATCH,      "success", True,  ()),
-    # Engagement-gated similars (owned file OR completed listen) that never
-    # had getSimilar. Last of the network steps, so the stubs it mints go
-    # straight into canonize when the DB steps follow in the same pass.
+    # The top set's similars that never had getSimilar. Last of the network
+    # steps, so the stubs it mints go straight into canonize when the DB
+    # steps follow in the same pass. A genre's text is asked by its page
+    # alone (lastfm.ask_genre, LASTFM-LAZY-1).
     ("similar",     _step_similar_artists, _SIMILAR_PER_BATCH,     "stored",  True,  ()),
 )
 
@@ -598,6 +548,11 @@ def _wants_more(stats: Dict[str, int], limit: int,
     return not any(stats.get(key) for key in stuck)
 
 
+def _background_spent() -> bool:
+    from lastfm import BACKGROUND, budget_left
+    return budget_left(BACKGROUND) < 1
+
+
 def _run_network_steps() -> Tuple[Dict[str, Any], bool]:
     """One batch of every network step, in order. Returns the per-step
     stats and whether any step still has a backlog behind it."""
@@ -608,8 +563,9 @@ def _run_network_steps() -> Tuple[Dict[str, Any], bool]:
         if _seam():
             break
         # One verdict on Last.fm per pass: a step that found it unavailable
-        # spares the steps behind it their own retries.
-        if lastfm_gated and (lastfm_down or cooling_down('lastfm')):
+        # spares the steps behind it their own retries, and a month whose
+        # background share is spent begins none (lastfm.BACKGROUND_CEILING).
+        if lastfm_gated and (lastfm_down or cooling_down('lastfm') or _background_spent()):
             summary[key] = {}
             continue
         _set(current_step=key)

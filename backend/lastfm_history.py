@@ -258,10 +258,16 @@ def _pending_rows() -> int:
     return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles WHERE source = 'lastfm'")["n"])
 
 
+# The node's own Last.fm budget (lastfm.MONTHLY_BUDGET) counts the import's
+# pages within the background's share (lastfm.HISTORY, LASTFM-LAZY-1)
+_MONTH_SPENT = ("The import's share of this month's Last.fm requests is used up — Sync again "
+                "after the 1st; it goes on where it stopped.")
+
+
 def _run(user: str, reason: str) -> None:
     from api_cooldown import cooling_down
     from canon import scrobbles
-    from lastfm import LastFmService, SourceUnavailable
+    from lastfm import HISTORY, BudgetSpent, LastFmService, SourceUnavailable, budget_left
     pages = 0
     try:
         # A pass of the scrobble canon under way ends before this session reads
@@ -270,6 +276,9 @@ def _run(user: str, reason: str) -> None:
         scrobbles.wait_for_pass()
         if cooling_down('lastfm'):
             _set(paused="Last.fm is rate-limiting this node — Sync again later.")
+            return
+        if budget_left(HISTORY) < 1:
+            _set(paused=_MONTH_SPENT)
             return
         with transaction() as cur:
             # Every write of the walk happens under the listens lock — the one
@@ -288,7 +297,7 @@ def _run(user: str, reason: str) -> None:
             # join when the session stops — done, paused or failed —, at the
             # stream's pace; the import wakes no cycle of its own.
             cur.execute("UPDATE lastfm_import SET reading_since = now() WHERE username = %s", (user,))
-        svc = LastFmService(session_key=settings.lastfm_session_key)
+        svc = LastFmService(HISTORY, session_key=settings.lastfm_session_key)
         after = walk["watermark"] - LATE_SCROBBLE_WINDOW if walk["watermark"] else None
         logger.info("Last.fm history: walk for %s (%s) from %s", user, reason,
                     (walk["cursor"] or walk["top"]).isoformat())
@@ -330,6 +339,10 @@ def _run(user: str, reason: str) -> None:
                             user, walk["fetched"], pages)
                 _set(phase="done")
                 break
+    except BudgetSpent:
+        logger.info("Last.fm history: the month's share of requests is spent after %d pages — "
+                    "the walk resumes on a sync after the 1st", pages)
+        _set(paused=_MONTH_SPENT)
     except SourceUnavailable as e:
         logger.info("Last.fm history: source unavailable after %d pages (%s) — the walk resumes "
                     "on the next sync", pages, e)

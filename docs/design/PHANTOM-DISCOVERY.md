@@ -73,12 +73,15 @@ physical files — locality is enforced by *code*, not constraints:
 
 **What enforces the bound today (the engagement gates):**
 
-- `backend/lastfm.py` `enrich_artist` — bio-time similars are fetched
-  for OWNED artists only (`track_artists JOIN owned_files`).
-- `backend/lastfm.py` `backfill_similar` — the engagement gate: owned
-  file OR a completed, unskipped listen (`listening_history`); run as
-  the background `similar` step, it is how listened phantoms
-  (catalog-less mode) get their similars.
+- `backend/lastfm.py` — since 2026-12-09 (LASTFM-LAZY-1) similars are
+  fetched ahead for the TOP SET alone (`sql_queries.LASTFM_TOP_SET`: the
+  artists of the last 90 days' listening, then of owned duration — a
+  subset of the engaged), by the bio step's full fetch and by
+  `backfill_similar` (the background `similar` step, how listened
+  phantoms of catalog-less mode get theirs); any other artist's only
+  when a person opens his page (`lastfm.ask_page`). Before, bio-time
+  similars went to every owned artist and `backfill_similar` to every
+  engaged one.
 - `desktop/p2p/sync_queries.py` `split_engaged` — the sync walk asks
   every peer in full only for the engaged core (the same predicate);
   the phantom bulk goes through the holdings filter. Imported Last.fm

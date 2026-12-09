@@ -5588,7 +5588,8 @@
   function trimLastFmTail(text) {
     if (!text) return '';
     // Cut at the earliest of Last.fm's tail markers, as the backend's
-    // lastfm.bio_text does: a text that is the tail alone is no bio.
+    // lastfm.bio_text does: a text that is the tail alone is no bio. The
+    // notices cut here are shown under the text (lastFmNoticeHtml).
     const markers = [
       'Read more on Last.fm',
       'User-contributed text is available',
@@ -5596,6 +5597,21 @@
     ];
     const cuts = markers.map(m => text.indexOf(m)).filter(i => i >= 0);
     return (cuts.length ? text.slice(0, Math.min(...cuts)) : text).trim();
+  }
+
+  /* The notices Last.fm appends to a bio or a tag's text — its link back,
+     the CC BY-SA licence, a Wikipedia article's — small, under the text: the
+     API terms (4.2.4) ask the licence notices kept intact and the text's own
+     licence asks its attribution. The server cuts them off the stored text
+     (lastfm.bio_notice, `bio_notice` / `text_notice`); the link line links
+     to the catalogue page the text came from. */
+  function lastFmNoticeHtml(notice, url) {
+    if (!notice) return '';
+    const link = 'Read more on Last.fm';
+    let html = escapeHtml(notice);
+    if (url) html = html.replace(link,
+      () => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${link}</a>`);
+    return `<p class="bio-notice">${html}</p>`;
   }
 
   /* Clause 2.7 of the Last.fm API terms: where Last.fm data is displayed,
@@ -5677,13 +5693,20 @@
     return `${tagsHtml ? `<div class="tag-row">${tagsHtml}</div>` : ''}${bioHtml}`;
   }
 
-  function proseBlockHtml(summary, full) {
+  // An artist's or a genre's description the node's monthly Last.fm budget
+  // (backend lastfm.MONTHLY_BUDGET) has no request left for: the first page
+  // of the next month asks
+  function nextMonthNoteHtml() {
+    return '<p class="card-note" data-next-month>Its description comes next month.</p>';
+  }
+
+  function proseBlockHtml(summary, full, notice = '') {
     const initial = summary || full;
     if (!initial) return '';
     const hasMore = full && summary && full.length > summary.length;
     return `<p class="bio"><span class="bio-text">${escapeHtml(initial)}</span>${
       hasMore ? '<span class="see-more"> See more&nbsp;▾</span>' : ''
-    }</p>`;
+    }</p>${notice}`;
   }
 
   function wireProseBlock(root, summary, full) {
@@ -5968,19 +5991,25 @@
     // (routers/artists.py composed), in the page's album sort.
     const composedHtml = (d.composed || []).map(ownedAlbumTileHtml).join('');
 
-    const similarHtml = (d.similar_artists || []).map(s => {
-      const sph = avatarPlaceholder(s.name || '?');
-      const initialsBlock = `<div class="similar-avatar-fallback"
-              style="--cover-bg-1: ${sph.bg}; --cover-bg-2: var(--color-foundation);">${
-                escapeHtml(sph.initials)}</div>`;
-      const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
-      const sphantom = s.is_owned === false ? ' is-phantom' : '';
-      return `
-        <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
-          <div class="similar-avatar">${inner}</div>
-          <div class="similar-name">${escapeHtml(s.name || '')}</div>
-        </button>`;
-    }).join('');
+    const similarSectionHtml = list => {
+      const row = (list || []).map(s => {
+        const sph = avatarPlaceholder(s.name || '?');
+        const initialsBlock = `<div class="similar-avatar-fallback"
+                style="--cover-bg-1: ${sph.bg}; --cover-bg-2: var(--color-foundation);">${
+                  escapeHtml(sph.initials)}</div>`;
+        const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
+        const sphantom = s.is_owned === false ? ' is-phantom' : '';
+        return `
+          <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
+            <div class="similar-avatar">${inner}</div>
+            <div class="similar-name">${escapeHtml(s.name || '')}</div>
+          </button>`;
+      }).join('');
+      return row ? `
+        <div class="section-sep"></div>
+        <div class="section-head"><h3>Similar artists</h3></div>
+        <div class="similar-row">${row}</div>` : '';
+    };
 
     // New albums the user doesn't own — phantom albums from the MB-dump
     // discography (canonized artists only; covers hotlink Cover Art
@@ -6021,7 +6050,10 @@
 
     const bioSummary = trimLastFmTail(stripHtml(d.bio_summary || ''));
     const bioFull = trimLastFmTail(stripHtml(d.bio || ''));
-    const bioHtml = proseBlockHtml(bioSummary, bioFull);
+    // The node's Last.fm budget for the month is spent and the bio was never
+    // fetched (routers/artists.py bio_next_month): said where it goes
+    const bioHtml = proseBlockHtml(bioSummary, bioFull, lastFmNoticeHtml(d.bio_notice, d.lastfm_url))
+      || (d.bio_next_month ? nextMonthNoteHtml() : '');
 
     // Albums header differs by mode: the dominant/normal page carries the sort
     // picker; the lean page just states the owned count.
@@ -6058,11 +6090,7 @@
         <div class="h-scroll" data-new-albums-scroll>${newAlbumsHtml}</div>
       </div>
       <div data-popular-section>${popularSectionHtml(d)}</div>
-      ${similarHtml ? `
-        <div class="section-sep"></div>
-        <div class="section-head"><h3>Similar artists</h3></div>
-        <div class="similar-row">${similarHtml}</div>
-      ` : ''}`;
+      <div data-similar-section>${similarSectionHtml(d.similar_artists)}</div>`;
 
     if (isLean) {
       // Lesser-known namesake — lean page. No artist photo exists (and an album
@@ -6111,10 +6139,10 @@
 
     wireProseBlock(screen, bioSummary, bioFull);
 
-    // An opened composer's Last.fm bio is on its way (routers/artists.py
-    // bio_pending): when the fetch ends, 'sautium:artist-changed' arrives
-    // over the ONE /api/events stream — re-fetch this page's snapshot and
-    // patch the tags and the bio in place.
+    // This artist's Last.fm data is on its way (routers/artists.py
+    // bio_pending, lastfm.ask_page): when the fetch ends,
+    // 'sautium:artist-changed' arrives over the ONE /api/events stream —
+    // re-fetch this page's snapshot and patch the tags and the bio in place.
     if (d.bio_pending) {
       const detachBio = () => {
         window.removeEventListener('sautium:artist-changed', onBio);
@@ -6136,9 +6164,17 @@
         if (!about) return;
         const summary = trimLastFmTail(stripHtml(fresh.bio_summary || ''));
         const full = trimLastFmTail(stripHtml(fresh.bio || ''));
-        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags), proseBlockHtml(summary, full));
+        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags),
+          proseBlockHtml(summary, full, lastFmNoticeHtml(fresh.bio_notice, fresh.lastfm_url))
+          || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
         wireProseBlock(about, summary, full);
         wireDetailHandlers(about);
+        // an opened page's fetch brings his similars too (lastfm.ask_page)
+        const similar = screen.querySelector('[data-similar-section]');
+        if (similar) {
+          similar.innerHTML = similarSectionHtml(fresh.similar_artists);
+          wireDetailHandlers(similar);
+        }
         // the Last.fm credit goes wherever its data is shown (clause 2.7)
         const credit = screen.querySelector('[data-source-credit]');
         if (credit) credit.innerHTML = sourceCreditHtml(
@@ -8683,10 +8719,12 @@
     ].filter(Boolean).join(' · ');
 
     const desc = (d.description || '').trim();
-    // Genre descriptions from Last.fm tend to carry a "Read more on
-    // Last.fm" tail and HTML; trimLastFmTail + stripHtml are reused
-    // from the artist page for consistency.
+    // Genre descriptions from Last.fm carry the same notices and HTML as a
+    // bio: the text as the artist page cuts it, the notices under it.
     const cleanDesc = trimLastFmTail(stripHtml(desc));
+    const genreAboutHtml = (text, nextMonth, notice) => text
+      ? `<p class="bio">${escapeHtml(text)}</p>${notice}`
+      : (nextMonth ? nextMonthNoteHtml() : '');
 
     const artistsHtml = (d.artists || []).map(a => {
       const ph = avatarPlaceholder(a.name || '?');
@@ -8720,7 +8758,8 @@
       </div>
       <div style="height: calc(14 * var(--px));"></div>
       ${stats ? `<div class="genre-stats">${escapeHtml(stats)}</div>` : ''}
-      ${cleanDesc ? `<p class="bio">${escapeHtml(cleanDesc)}</p>` : ''}
+      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_next_month,
+        lastFmNoticeHtml(d.text_notice, d.lastfm_url))}</div>
       ${tracksHtml ? `
         <div class="section-sep"></div>
         <div class="section-head"><h3>Popular tracks</h3></div>
@@ -8733,8 +8772,44 @@
         </div>
         <div class="artists-grid">${artistsHtml}</div>
       ` : ''}
-      ${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}
+      <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}</div>
     `;
+
+    // This genre's Last.fm text is on its way (routers/genres.py
+    // text_pending, lastfm.ask_genre): its end arrives as
+    // 'sautium:artist-changed' over the ONE /api/events stream — re-fetch
+    // this page's snapshot and patch the text and the credit in place.
+    if (d.text_pending) {
+      const detach = () => {
+        window.removeEventListener('sautium:artist-changed', onText);
+        window.removeEventListener('sautium:route', onRoute);
+      };
+      const onText = async () => {
+        if (!document.contains(screen)) return detach();
+        let fresh = null;
+        try {
+          const r = await fetch('/api/genres/' + encodeURIComponent(genreId));
+          if (r.ok) fresh = await r.json();
+        } catch (_) {}
+        if (!fresh || !document.contains(screen) || fresh.text_pending) return;
+        detach();
+        const about = screen.querySelector('[data-genre-about]');
+        if (about) about.innerHTML = genreAboutHtml(
+          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_next_month,
+          lastFmNoticeHtml(fresh.text_notice, fresh.lastfm_url));
+        const credit = screen.querySelector('[data-source-credit]');
+        if (credit) credit.innerHTML = sourceCreditHtml(
+          { lastfm: fresh.lastfm_url, listenbrainz: fresh.listenbrainz_used });
+      };
+      const onRoute = () => {
+        if (!document.contains(screen)) detach();
+      };
+      window.addEventListener('sautium:artist-changed', onText);
+      window.addEventListener('sautium:route', onRoute);
+      // the fetch began with this page's own read and may have ended before
+      // the listener above: one read now, subscribed, misses no end
+      onText();
+    }
 
     screen.querySelector('[data-action="back"]')?.addEventListener('click', () => goBack());
     screen.querySelectorAll('.artist-tile[data-artist-id]').forEach(el => {
@@ -18498,7 +18573,6 @@
     const partsArr = [];
     if (totals.lyrics)      partsArr.push(totals.lyrics      + ' lyrics');
     if (totals.artists)     partsArr.push(totals.artists     + ' artists');
-    if (totals.genres)      partsArr.push(totals.genres      + ' genres');
     if (totals.similar)     partsArr.push(totals.similar     + ' similars');
     if (totals.discography) partsArr.push(totals.discography + ' albums found');
     if (totals.embeddings)  partsArr.push(totals.embeddings  + ' embedded');
@@ -18507,7 +18581,6 @@
     const stepLabels = {
       lyrics:      'fetching lyrics',
       artists:     'fetching artist info',
-      genres:      'fetching genre wikis',
       similar:     'fetching similar artists',
       text_emb:    'embedding track metadata',
       lyrics_emb:  'embedding lyrics',
@@ -20828,7 +20901,20 @@
         <span class="form-label">Background enrichment</span>
         <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
       </div>
-      ${_bgEnrichStatusLine(sync.background_status, on)}` });
+      ${_bgEnrichStatusLine(sync.background_status, on)}
+      ${_lastfmMonthRows(sync.lastfm_month, on)}` });
+  }
+
+  // The node's own Last.fm budget this month (backend lastfm.MONTHLY_BUDGET,
+  // routers/settings._lastfm_month): said here only, never on an everyday
+  // screen; once the background's share is spent, what that means
+  function _lastfmMonthRows(m, on) {
+    if (!m) return '';
+    return `<div class="form-row">
+        <span class="form-label">Last.fm</span>
+        <span class="form-value">${escapeProfileHtml(`${m.spent} of ${m.budget} this month`)}</span>
+      </div>${on && m.background_spent ? `
+      <div class="form-row stacked"><div class="row-stack-sub">Descriptions now come when you open an artist.</div></div>` : ''}`;
   }
 
   function machineDiskGroup(hw) {

@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional, Tuple, Any
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from xml.dom.minidom import Document
 
 import pylast
@@ -21,8 +21,7 @@ from decimal import Decimal
 
 from config import settings
 from desktop import tls_trust
-from photo_fetch import TransientFetchError
-from sql_queries import ARTIST_ENGAGED
+from sql_queries import ARTIST_BIO_DUE, ARTIST_LASTFM_LACKS, GENRE_TEXT_DUE, LASTFM_TOP_SET
 from models import (
     ExternalMetadata, Artist, SimilarArtist, Genre, GenreDescription,
     ArtistBio, Tag, ArtistTag, Album, TrackArtist
@@ -32,7 +31,7 @@ from uuid_utils import tag_uuid
 logger = logging.getLogger(__name__)
 
 # One pace for every Last.fm request this process makes — enrichment,
-# covers, scrobbles, the authorization flow. pylast's own limiter lives on
+# scrobbles, the history import, the authorization flow. pylast's own limiter lives on
 # each network object (every LastFmService built its own, so parallel callers
 # never saw each other), holds no lock, and stamps the time BEFORE its sleep,
 # so back-to-back calls left in pairs. The lock is held through the sleep,
@@ -52,29 +51,148 @@ pylast.SSL_CONTEXT = tls_trust.context()
 _pace_lock = threading.Lock()
 _last_call = 0.0
 
+# The node's own budget under the shipped key (LASTFM-LAZY-1, the owner's
+# word of 2026-12-09): Last.fm's terms (4.4) cap the whole network — every
+# node asks with the one key — at 50 000 requests a calendar month, so a node
+# makes at most MONTHLY_BUDGET of them, counted per UTC month in
+# `lastfm_calls`. The background stops at BACKGROUND_CEILING of the month's
+# total, so a page opened late in the month is still answered.
+MONTHLY_BUDGET = 500
+BACKGROUND_CEILING = MONTHLY_BUDGET * 7 // 10
+
+
+class Lane(NamedTuple):
+    """Who a request is for. `ledger`: its row in `lastfm_calls`, None for a
+    request outside the budget; `rank`: its place in the pace — a caller
+    goes to the next slot only while no caller of a lower rank waits;
+    `ceiling`: the month's total (every lane's) at which it makes no more
+    requests, None for one the budget counts but never refuses."""
+    ledger: Optional[str]
+    rank: int
+    ceiling: Optional[int]
+
+
+# A person is looking: an artist or genre page, Now Playing, the queue's
+# next item.
+PERSON = Lane("person", 0, MONTHLY_BUDGET)
+# The person connecting their account: counted, never refused — one
+# request, their own act.
+CONNECT = Lane("person", 0, None)
+# The person's history import: asked for by them, so ahead of the top set's
+# fill, but a long walk — the background's share, and it pauses at its end.
+HISTORY = Lane("background", 1, BACKGROUND_CEILING)
+# The background loop's steps: the top set, ahead of anyone asking.
+BACKGROUND = Lane("background", 2, BACKGROUND_CEILING)
+# THE BUDGET'S BOUNDARY. The person's own listening reported to Last.fm —
+# the scrobble and the now-playing — is outside the node's budget (the
+# owner's reading, 2026-12-09): paced as every request is, never counted,
+# never refused by it. Nothing else may use this lane.
+SCROBBLE = Lane(None, 0, None)
+
+
+_turn = threading.Condition()
+_waiting = [0, 0, 0]          # callers waiting for a slot, by Lane.rank
+_said_spent: set = set()
+
+
+def _month_sql(alias: str = "") -> str:
+    return f"{alias}month = date_trunc('month', now() AT TIME ZONE 'UTC')::date"
+
+
+def _count(lane: Lane) -> None:
+    """One request of `lane` into this month's ledger, or BudgetSpent when
+    the month's total has reached the lane's ceiling. Read and written in
+    one statement, under the pace lock: the backend process is the only one
+    that asks Last.fm (LASTFM-PACE-1), so nothing else counts between."""
+    from db_pool import db_execute
+    row = db_execute(f"""
+        WITH spent AS (SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls WHERE {_month_sql()})
+        INSERT INTO lastfm_calls (month, lane, calls)
+        SELECT date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1
+          FROM spent WHERE %(ceiling)s::int IS NULL OR spent.n < %(ceiling)s::int
+        ON CONFLICT (month, lane) DO UPDATE SET calls = lastfm_calls.calls + 1
+        RETURNING calls""", {"lane": lane.ledger, "ceiling": lane.ceiling})
+    if row is not None:
+        return
+    said = (datetime.now(timezone.utc).strftime("%Y-%m"), lane.ledger)
+    if said not in _said_spent:
+        _said_spent.add(said)
+        if lane.ceiling >= MONTHLY_BUDGET:
+            logger.info("Last.fm: this month's %d requests are spent; "
+                        "the rest waits for the 1st", MONTHLY_BUDGET)
+        else:
+            logger.debug("Last.fm: the %s lane's share of this month is spent", lane.ledger)
+    raise BudgetSpent(f"Last.fm budget spent for {lane.ledger} this month")
+
+
+def month_spent() -> int:
+    """This month's requests under the budget, every lane's."""
+    from db_pool import db_query_one
+    return int(db_query_one(f"SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls "
+                            f"WHERE {_month_sql()}")["n"])
+
+
+def budget_left(lane: Lane) -> int:
+    """How many requests `lane` may still make this month."""
+    return max(0, lane.ceiling - month_spent())
+
+
+def _stamp(lane: Lane) -> None:
+    """The slot itself, under the pace lock, held through the sleep: that is
+    what queues the callers onto the pace. A counted request is counted
+    after its wait, before its stamp — one the budget refuses takes no
+    slot."""
+    global _last_call
+    wait = _last_call + _PACE_S - time.monotonic()
+    if wait > 0:
+        time.sleep(wait)
+    if lane.ledger is not None:
+        _count(lane)
+    _last_call = time.monotonic()
+
+
+def _take_slot(lane: Lane) -> None:
+    """The next slot goes to the lowest rank waiting: a caller goes to the
+    pace lock only while no caller of a lower rank waits, and steps back if
+    one came meanwhile — so a person waits at most for the slot already
+    given (one pace), never behind the history's walk or the background's
+    drain."""
+    with _turn:
+        _waiting[lane.rank] += 1
+    try:
+        while True:
+            with _turn:
+                while any(_waiting[:lane.rank]):
+                    _turn.wait()
+            with _pace_lock:
+                if any(_waiting[:lane.rank]):
+                    continue
+                _stamp(lane)
+                return
+    finally:
+        with _turn:
+            _waiting[lane.rank] -= 1
+            _turn.notify_all()
+
 
 class _PacedNetwork(pylast.LastFMNetwork):
     """pylast calls `_delay_call` before every request once `limit_rate` is
     set (`_Request._download_response`); this one waits for the process-wide
-    slot instead of the instance's own clock."""
+    slot of its lane instead of the instance's own clock."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, lane: Lane, **kwargs):
         super().__init__(**kwargs)
+        self.lane = lane
         self.limit_rate = True
 
     def _delay_call(self) -> None:
-        global _last_call
-        with _pace_lock:
-            wait = _last_call + _PACE_S - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            _last_call = time.monotonic()
+        _take_slot(self.lane)
 
 
-def lastfm_network(session_key: str = "", username: str = "") -> pylast.LastFMNetwork:
+def lastfm_network(lane: Lane, session_key: str = "", username: str = "") -> pylast.LastFMNetwork:
     """The only way this codebase builds a Last.fm network: behind the pace,
-    signing every call when a session key is given."""
-    return _PacedNetwork(api_key=settings.lastfm_api_key,
+    in `lane`, signing every call when a session key is given."""
+    return _PacedNetwork(lane, api_key=settings.lastfm_api_key,
                          api_secret=settings.lastfm_api_secret,
                          session_key=session_key or "", username=username or "")
 
@@ -108,6 +226,13 @@ class SourceUnavailable(Exception):
     """Last.fm gave no answer about the entity asked for, and every retry
     in _with_retry failed. Callers end the batch and leave the entity
     unmarked; the loop's interval is the backoff."""
+
+
+class BudgetSpent(SourceUnavailable):
+    """The node's own budget for the lane is spent this month (_count): no
+    request was made. Every caller's "unavailable" path holds — the batch
+    ends, nothing is marked, no cooldown — and the month's first ask takes it
+    up again."""
 
 
 class SourceRefused(SourceUnavailable):
@@ -174,10 +299,13 @@ def strip_html(s: str) -> str:
     return re.sub(r'\s+', ' ', text).strip()
 
 
-# What Last.fm appends to every bio: its link back, its licence, and on a
-# text taken from Wikipedia that notice. A person reads the text before the
-# earliest of them, as app-shell.js trimLastFmTail cuts the page's. A marker added here makes
-# stored texts no bio that were one: its change wants a data step like
+# What Last.fm appends to every bio and tag text: its link back, its
+# licence, and on a text taken from Wikipedia that notice. The text is what
+# comes before the earliest of them (bio_text; app-shell.js trimLastFmTail
+# cuts the page's alike); the notices stay on the page, under it
+# (bio_notice): Last.fm's terms (4.2.4) ask the licence notices kept intact
+# and the text's own CC BY-SA asks its attribution. A marker added here
+# makes stored texts no bio that were one: its change wants a data step like
 # lastfm_bio_stubs_v1 and a new enrichment_embeddings.BIO_TEXT_RULE.
 _BIO_TAIL = re.compile(
     r"Read more on Last\.fm|User-contributed text is available"
@@ -186,7 +314,9 @@ _BIO_TAIL = re.compile(
 
 def bio_text(summary: Optional[str], content: Optional[str]) -> str:
     """The biography in one Last.fm answer — its content, else its summary —
-    as a person reads it: the HTML stripped and the tail cut. Empty where the
+    with the HTML stripped and the notices cut: what the embedding reads and
+    what tells a bio from none (the page shows the notices under it,
+    bio_notice). Empty where the
     answer has none: an artist Last.fm knows but no one wrote about is
     answered with a summary of the link line alone, `Read more on Last.fm`,
     which until 2026-12-05 was stored and embedded as a bio (B-27)."""
@@ -197,6 +327,19 @@ def bio_text(summary: Optional[str], content: Optional[str]) -> str:
             cleaned = cleaned[:tail.start()].strip()
         if cleaned:
             return cleaned
+    return ""
+
+
+def bio_notice(summary: Optional[str], content: Optional[str]) -> str:
+    """The notices Last.fm appended to a text — its link back, the CC BY-SA
+    licence, a Wikipedia article's — as the page shows them under it: the
+    content's, which carries the licence, else the summary's (its link line
+    alone). Empty where neither has one."""
+    for raw in (content, summary):
+        cleaned = strip_html(raw)
+        tail = _BIO_TAIL.search(cleaned)
+        if tail:
+            return cleaned[tail.start():].strip()
     return ""
 
 
@@ -261,13 +404,14 @@ def _recent_tracks(doc: Document) -> Dict[str, Any]:
 class LastFmService:
     """Service for fetching and storing Last.fm metadata."""
 
-    def __init__(self, session_key: str = ""):
-        """Initialize Last.fm network connection — signed as the owner when a
-        session key is given (their own history, even a private one)."""
+    def __init__(self, lane: Lane, session_key: str = ""):
+        """Initialize Last.fm network connection in `lane` — signed as the
+        owner when a session key is given (their own history, even a private
+        one)."""
         if not settings.lastfm_api_key:
             raise ValueError("LASTFM_API_KEY is not configured")
 
-        self.network = lastfm_network(session_key)
+        self.network = lastfm_network(lane, session_key)
         logger.debug("Last.fm service initialized")
 
     @staticmethod
@@ -336,44 +480,46 @@ class LastFmService:
         return self._with_retry(
             lambda: generator.get_web_auth_session_key_username(None, token))
 
-    def get_artist_info(self, artist_name: str, fetch_similar: bool = True) -> Optional[Dict[str, Any]]:
+    def get_artist_info(self, artist_name: str, parts: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
         """
-        Fetch artist info from Last.fm.
+        Fetch the `parts` of Last.fm's artist answer asked for — of "info"
+        (getInfo), "tags" (getTopTags), "similar" (getSimilar), ARTIST_PARTS
+        — one request each; None when Last.fm does not know the name.
 
-        Returns dict with:
-        - bio: {summary, content, published, url}
-        - tags: [{name, count}, ...]
-        - stats: {listeners, playcount}
-        - similar: [{name, match, mbid}, ...] (only if fetch_similar=True)
+        Returns dict with, each None when its part was not asked:
+        - bio: {summary, content, url}, stats: {listeners, playcount},
+          lastfm_mbid ("info")
+        - tags: [{name, count}, ...] ("tags")
+        - similar: [{name, match}, ...] ("similar")
         """
         try:
             artist = self.network.get_artist(artist_name)
             # One getInfo read whole (pylast's per-field getters each send
-            # their own — five requests for one answer), getTopTags and — for
-            # a library artist — getSimilar. Nothing is caught per section:
+            # their own — five requests for one answer), getTopTags and
+            # getSimilar, each where asked. Nothing is caught per section:
             # a missing section reads as None or [], and an exception here is
             # the source failing or refusing, which _with_retry classifies for
             # the caller. Per-section swallowing once turned a ban into
-            # "empty artist" verdicts cached for a week.
-            info = _artist_info(artist._request(artist.ws_prefix + ".getInfo", True))
-            tags_data = [
-                {"name": tag.item.get_name(), "count": int(tag.weight)}
-                for tag in artist.get_top_tags(limit=30)
-            ]
-            similar_data = []
-            if fetch_similar:
-                similar_data = [
+            # "empty artist" verdicts cached for a week. getInfo's own five
+            # tags and five similar artists carry no count and no match, and
+            # every reader weighs them: they are not taken (LASTFM-LAZY-1 Q4).
+            out: Dict[str, Any] = {"bio": None, "stats": None, "lastfm_mbid": None,
+                                   "tags": None, "similar": None}
+            if "info" in parts:
+                info = _artist_info(artist._request(artist.ws_prefix + ".getInfo", True))
+                out.update(bio={**info["bio"], "url": artist.get_url()}, stats=info["stats"],
+                           lastfm_mbid=info["mbid"])
+            if "tags" in parts:
+                out["tags"] = [
+                    {"name": tag.item.get_name(), "count": int(tag.weight)}
+                    for tag in artist.get_top_tags(limit=30)
+                ]
+            if "similar" in parts:
+                out["similar"] = [
                     {"name": s.item.get_name(), "match": float(s.match)}
                     for s in artist.get_similar(limit=20)
                 ]
-
-            return {
-                "bio": {**info["bio"], "url": artist.get_url()},
-                "tags": tags_data,
-                "stats": info["stats"],
-                "similar": similar_data,
-                "lastfm_mbid": info["mbid"],
-            }
+            return out
 
         except pylast.WSError as e:
             if self._is_genuine_not_found(e):
@@ -383,19 +529,37 @@ class LastFmService:
 
     def store_artist_metadata(
         self, db: Session, artist_id: int, artist_name: str, data: Dict[str, Any],
-        store_similar: bool = True,
     ) -> Dict[str, bool]:
         """
-        Store Last.fm data in external_metadata table.
-
-        Args:
-            store_similar: If False, skip storing similar artists (prevents recursion
-                          for artists not in the music library).
+        Store one get_artist_info answer: the bio row, the tags and the
+        similar artists, each where its part was asked.
 
         Returns dict indicating what was stored: {bio: True, tags: True, similar: False, ...}
         """
-        stored = {}
+        stored = {"bio": False, "tags": False, "similar_artists": False}
+        if data["bio"] is not None:
+            self._store_bio(db, artist_id, artist_name, data, stored)
+        if data["tags"]:
+            tags_count = self._store_artist_tags(db, artist_id, artist_name, data["tags"])
+            stored["tags"] = tags_count > 0
+            logger.debug(f"Stored {tags_count} tags for artist {artist_id} ({artist_name})")
+        if data["similar"] is not None:
+            # The stored set includes out-of-catalog phantoms (see
+            # _store_similar_artists). Stamped on every answer, an empty one
+            # too: getSimilar's failures raise (nothing is caught per
+            # section), so [] is Last.fm's word, and the stamp keeps a page
+            # and the top set's backfill from asking it again.
+            similar_count = self._store_similar_artists(db, artist_id, artist_name, data["similar"])
+            stored["similar_artists"] = similar_count > 0
+            db.execute(text("UPDATE artists SET last_similar_sync = NOW() WHERE id = :id"),
+                       {"id": str(artist_id)})
+        db.commit()
+        return stored
 
+    def _store_bio(self, db: Session, artist_id, artist_name: str, data: Dict[str, Any],
+                   stored: Dict[str, bool]) -> None:
+        """getInfo's part: the bio row, its counts, the gender and vocalist
+        readings of a text just stored."""
         # Persist Last.fm's canonical MBID for this name onto the artist row.
         # A name-UUID may conflate namesakes; this records which real MB artist
         # Last.fm's name-based bio/photo/similar actually describe, so the UI can
@@ -441,39 +605,10 @@ class LastFmService:
             )
             logger.debug(f"Artist {artist_id} ({artist_name}) found on Last.fm but has no bio")
 
-        # Store tags in normalized tables
-        if data.get("tags"):
-            tags_count = self._store_artist_tags(db, artist_id, artist_name, data["tags"])
-            stored["tags"] = tags_count > 0
-            logger.debug(f"Stored {tags_count} tags for artist {artist_id} ({artist_name})")
-        else:
-            stored["tags"] = False
-
-        # Store similar artists (fetched only when the SEED is a library artist;
-        # the stored set now includes out-of-catalog phantoms — see _store_similar_artists)
-        if store_similar and data.get("similar"):
-            similar_count = self._store_similar_artists(db, artist_id, artist_name, data["similar"])
-            stored["similar_artists"] = similar_count > 0
-            logger.debug(
-                f"Stored {similar_count}/{len(data['similar'])} similar artists for artist {artist_id} ({artist_name})"
-            )
-            # Stamp so the engagement-gated backfill (backfill_similar) doesn't
-            # re-ask getSimilar for an artist whose similars just landed here.
-            # Only on a non-empty list: a transient getSimilar failure arrives
-            # as [] (get_artist_info swallows per-section errors), and leaving
-            # it unstamped lets the backfill self-heal it next cycle.
-            db.execute(text("UPDATE artists SET last_similar_sync = NOW() WHERE id = :id"),
-                       {"id": str(artist_id)})
-        else:
-            stored["similar_artists"] = False
-
         # Update artist gender from bio pronouns
-        if stored.get("bio") and data.get("bio", {}).get("content"):
-            self._update_artist_gender(db, artist_id, data["bio"]["content"])
-            self._update_artist_is_vocalist(db, artist_id, data["bio"]["content"])
-
-        db.commit()
-        return stored
+        if stored["bio"] and bio.get("content"):
+            self._update_artist_gender(db, artist_id, bio["content"])
+            self._update_artist_is_vocalist(db, artist_id, bio["content"])
 
     @staticmethod
     def _update_artist_gender(db: Session, artist_id, bio_content: str) -> None:
@@ -494,10 +629,15 @@ class LastFmService:
         else:
             gender = 'unknown'
 
+        # The bio's reading is kept apart (bio_gender); the gender shown is
+        # MusicBrainz's word for a Person where it gives one, else this one
+        # (apply_mb_artist_facts, LASTFM-LAZY-1)
         db.execute(
-            text("UPDATE artists SET gender = :gender, updated_at = NOW() WHERE id = :id"),
+            text("UPDATE artists SET bio_gender = CAST(:gender AS artist_gender) WHERE id = :id"),
             {"gender": gender, "id": artist_id},
         )
+        db.execute(text("SELECT apply_mb_artist_facts(ARRAY[CAST(:id AS uuid)])"),
+                   {"id": str(artist_id)})
 
     # Strong: unambiguous vocal/singer terms (each occurrence is a high-confidence signal).
     _VOCAL_STRONG_PATTERNS = (
@@ -790,42 +930,31 @@ class LastFmService:
             db.add(record)
 
     def enrich_artist(
-        self, db: Session, artist_id: int, artist_name: str,
+        self, db: Session, artist_id: int, artist_name: str, parts: Tuple[str, ...],
     ) -> Dict[str, Any]:
         """
-        Fetch Last.fm data for an artist and store in database.
-
-        Bio/tags are always fetched. Similar artists are only fetched for
-        OWNED artists (with a physical file); listened-but-unowned phantoms
-        get theirs from the engagement-gated backfill_similar step instead.
+        Fetch the `parts` of Last.fm's answer for an artist (ARTIST_PARTS)
+        and store them: what the top set's fill and an opened page find
+        lacking (sql_queries.ARTIST_LASTFM_LACKS), or getInfo alone, the bio,
+        for Now Playing and the queue's next item. A bio fetched without the
+        tags, of an artist who has none, leaves an `info` row in
+        external_metadata, so they still come when his page opens or he
+        enters the top set; a fetch of the tags removes it.
 
         Returns summary dict with status and stored flags.
         """
-        logger.info(f"Enriching artist: {artist_name} (ID: {artist_id})")
-
-        # Gate similars on OWNED (a file here or at the HQPlayer — owned_files),
-        # NOT EXISTS(track_artists):
-        # phantom artists gained track_artists from materialized phantom
-        # tracklists, so track_artists no longer means "in catalog". Without
-        # the owned_files join, ~16k phantoms would fetch similars -> blowup.
-        # Deliberately NOT widened to the listened-phantom predicate: the
-        # engagement-gated step (backfill_similar, run by background_enrichment)
-        # owns that rule as the single choke point, and picks such artists up
-        # within one cycle regardless of bio state.
-        is_owned = db.execute(text("""
-            SELECT 1 FROM track_artists ta
-            JOIN owned_files f ON f.track_id = ta.track_id
-            WHERE ta.artist_id = :id LIMIT 1
-        """), {"id": str(artist_id)}).first() is not None
-        fetch_similar = is_owned
+        logger.info(f"Enriching artist: {artist_name} (ID: {artist_id}): {', '.join(parts)}")
 
         try:
-            data = self._with_retry(
-                lambda: self.get_artist_info(artist_name, fetch_similar=fetch_similar)
-            )
+            data = self._with_retry(lambda: self.get_artist_info(artist_name, parts))
 
             if data is None:
-                # Artist not found
+                # Not found: its window stands for the full fetch too, or
+                # an opened page would ask past it
+                db.execute(text(
+                    "DELETE FROM external_metadata WHERE entity_type = 'artist' "
+                    "AND entity_id = :id AND source = 'lastfm' AND metadata_type = 'info'"),
+                    {"id": str(artist_id)})
                 self._upsert_metadata(
                     db,
                     entity_type="artist",
@@ -844,18 +973,27 @@ class LastFmService:
                     "stored": {},
                 }
 
+            if "tags" in parts:
+                db.execute(text(
+                    "DELETE FROM external_metadata WHERE entity_type = 'artist' "
+                    "AND entity_id = :id AND source = 'lastfm' AND metadata_type = 'info'"),
+                    {"id": str(artist_id)})
+            elif "info" in parts and db.execute(text(
+                    "SELECT NOT EXISTS (SELECT 1 FROM artist_tags WHERE artist_id = :id "
+                    "AND source = 'lastfm')"), {"id": str(artist_id)}).scalar():
+                self._upsert_metadata(db, entity_type="artist", entity_id=artist_id,
+                                      source="lastfm", metadata_type="info",
+                                      data={"bio_only": True})
             # Store bio/tags/similar in normalized tables
-            stored = self.store_artist_metadata(
-                db, artist_id, artist_name, data, store_similar=fetch_similar
-            )
+            stored = self.store_artist_metadata(db, artist_id, artist_name, data)
 
             return {
                 "status": "success",
                 "artist_id": artist_id,
                 "artist_name": artist_name,
                 "stored": stored,
-                "tags_count": len(data.get("tags", [])),
-                "similar_count": len(data.get("similar", [])),
+                "tags_count": len(data["tags"] or []),
+                "similar_count": len(data["similar"] or []),
             }
 
         except SourceUnavailable as e:
@@ -864,6 +1002,7 @@ class LastFmService:
             db.rollback()
             return {
                 "status": "unavailable",
+                "budget_spent": isinstance(e, BudgetSpent),
                 "artist_id": artist_id,
                 "artist_name": artist_name,
                 "error": str(e),
@@ -916,10 +1055,15 @@ class LastFmService:
         """
         try:
             tag = self.network.get_tag(tag_name)
-            # Not caught per call: pylast answers a missing wiki with None,
-            # and an exception is the source failing, for _with_retry.
-            summary = tag.get_wiki_summary()
-            content = tag.get_wiki_content()
+            # One tag.getInfo read whole: pylast's get_wiki_summary and
+            # get_wiki_content each send their own. Not caught: an exception
+            # is the source failing, for _with_retry.
+            doc = tag._request(tag.ws_prefix + ".getInfo", True)
+            wikis = doc.getElementsByTagName("wiki")
+            if not wikis:
+                return None
+            summary = pylast._extract(wikis[0], "summary")
+            content = pylast._extract(wikis[0], "content")
             if not summary and not content:
                 return None
 
@@ -1006,6 +1150,7 @@ class LastFmService:
             db.rollback()
             return {
                 "status": "unavailable",
+                "budget_spent": isinstance(e, BudgetSpent),
                 "genre_id": genre_id,
                 "genre_name": genre_name,
                 "error": str(e),
@@ -1042,83 +1187,190 @@ class LastFmService:
                 "error": str(e),
             }
 
-    def get_album_cover_url(
-        self,
-        artist_name: str,
-        album_title: str,
-        size: int = pylast.SIZE_MEGA,
-    ) -> Optional[str]:
-        """Resolve a direct Last.fm cover-art URL for an album, or None.
 
-        Last.fm's `album.getInfo` returns image URLs at sizes
-        small/medium/large/extralarge/mega — pylast addresses them by
-        integer index (pylast.SIZE_*). We default to SIZE_MEGA so the
-        downstream WebP encoder (1024px max) gets the highest-detail
-        source available.
+# --- On request: what a person is shown (LASTFM-LAZY-1) ----------------------
+# Outside the top set nothing is fetched ahead: an artist's Last.fm data is
+# asked when a person is shown him, through the PERSON lane, and its arrival
+# reaches an open page over /api/events ('artist', routers/artists
+# .wake_artist_clients), which re-reads its own snapshot.
+#   - an opened artist page: whichever of the three calls he still lacks
+#     (sql_queries.ARTIST_LASTFM_LACKS) — the person's explicit interest,
+#     the full set, each call counted;
+#   - Now Playing and the queue's next item: getInfo alone, the bio, where
+#     it is due — a show the person did not ask for;
+#   - an opened genre page: its one tag.getInfo, where its text is due.
+# Each at most once per process (a failure that leaves no marker would
+# otherwise ask again at every re-read of the page), unless the month's
+# budget refused it: then the page's re-read asks again within what is left,
+# or says the month is spent.
+#
+# One fetch at a time per ENTITY, whoever asks: a page, playback or the
+# background's top-set steps (`claim`/`release`). Two fetches of one artist
+# would store his rows from two sessions at once and pay twice; one that
+# finds him in flight waits for its end — a page says "pending", and the
+# end's wake has it re-read and ask for what it still lacks (a page opened
+# during a bio-only fetch takes the full set then).
+_ask_lock = threading.Lock()
+_asking: set = set()          # entities in flight: ("artist" | "genre", id)
+_asked: set = set()           # (kind, id) asked this process
 
-        Returns None only when the album is genuinely unknown to Last.fm
-        or has no cover registered — the caller pins SENTINEL on None, so
-        a transient failure must NOT collapse to None. Network errors and
-        rate limits (which `_with_retry` already retries with backoff)
-        raise TransientFetchError after exhausting retries, so the caller
-        leaves the cover unresolved and retries on a later request rather
-        than permanently marking the album cover-less.
-        """
-        try:
-            url = self._with_retry(
-                lambda: self.network.get_album(artist_name, album_title).get_cover_image(size=size)
-            )
-        except pylast.WSError as e:
-            if self._is_genuine_not_found(e):
-                return None
-            # Another per-entity verdict — left unresolved, not "no cover".
-            raise TransientFetchError(f"WSError: {e}") from e
-        except Exception as e:
-            # SourceUnavailable after _with_retry's backoff, or our own error.
-            raise TransientFetchError(f"{type(e).__name__}: {e}") from e
 
-        if not url:
+def claim(entity: tuple) -> bool:
+    """Take `entity` for a fetch; False when one is in flight."""
+    with _ask_lock:
+        if entity in _asking:
+            return False
+        _asking.add(entity)
+        return True
+
+
+def release(entity: tuple) -> None:
+    """The fetch of `entity` ended: every open page re-reads."""
+    with _ask_lock:
+        _asking.discard(entity)
+    from routers.artists import wake_artist_clients
+    wake_artist_clients()
+
+
+# Last.fm's artist calls, in the order a short budget takes them
+ARTIST_PARTS = ("info", "tags", "similar")
+_ARTIST_LACKS = f"""SELECT * FROM (SELECT {ARTIST_LASTFM_LACKS} FROM artists a
+                                    WHERE a.id = %(id)s::uuid) lacks
+                    WHERE lacks.info OR lacks.tags OR lacks.similar"""
+_ARTIST_BIO_DUE = f"SELECT 1 AS x FROM artists a WHERE a.id = %(id)s::uuid AND {ARTIST_BIO_DUE}"
+_GENRE_DUE = f"SELECT 1 AS x FROM genres g WHERE g.id = %(id)s::uuid AND {GENRE_TEXT_DUE}"
+
+
+def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
+         what: str) -> Optional[str]:
+    """Start `fetch` (given `due_sql`'s row) for one shown entity: "pending" while it (or another
+    fetch of the entity) is on its way, "next_month" when it is due and the
+    month's budget is spent (nothing asked, nothing marked), None when there
+    is nothing to ask."""
+    from api_cooldown import cooling_down
+    from db_pool import db_query_one
+    entity = (key[0] if key[0] == "genre" else "artist", entity_id)
+    with _ask_lock:
+        if entity in _asking:
+            return "pending"
+        if key in _asked:
             return None
-        url = str(url).strip()
-        return url or None
+    if not settings.lastfm_api_key or cooling_down("lastfm"):
+        return None
+    due = db_query_one(due_sql, {"id": entity_id})
+    if due is None:
+        return None
+    if budget_left(PERSON) < 1:
+        return "next_month"
+    with _ask_lock:
+        if entity in _asking:
+            return "pending"
+        if key in _asked:
+            return None
+        _asked.add(key)
+        _asking.add(entity)
+
+    def run() -> None:
+        try:
+            status = fetch(due)
+            logger.info("%s: Last.fm %s", what, status)
+            if status == "budget_spent":
+                # The budget, not the source, refused it: the page's re-read
+                # asks within what is left, or says the month is spent
+                with _ask_lock:
+                    _asked.discard(key)
+        except Exception:
+            logger.error("%s: the Last.fm fetch failed", what, exc_info=True)
+        finally:
+            release(entity)
+
+    threading.Thread(target=run, daemon=True, name="lastfm-ask").start()
+    return "pending"
 
 
-def backfill_similar(limit: Optional[int] = None, force: bool = False,
+def _status(result: Dict[str, Any]) -> str:
+    return "budget_spent" if result.get("budget_spent") else result["status"]
+
+
+def _enrich(artist_id: str, name: str, parts: Tuple[str, ...]) -> str:
+    from database import get_db_context
+    with get_db_context() as db:
+        return _status(LastFmService(PERSON).enrich_artist(db, artist_id, name, parts))
+
+
+def ask_page(artist_id: str, name: str) -> Optional[str]:
+    """An opened artist page (see above): the calls he lacks, as many as
+    this month has left, in ARTIST_PARTS' order — the rest stays lacking
+    for the month's first page."""
+    def fetch(lacks: dict) -> str:
+        owed = tuple(p for p in ARTIST_PARTS if lacks[p])
+        parts = owed[:budget_left(PERSON)]
+        status = _enrich(artist_id, name, parts) if parts else "budget_spent"
+        # a fetch the month cut short is not the page's done: the 1st's page
+        # asks for the rest
+        return "budget_spent" if status == "success" and len(parts) < len(owed) else status
+    return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of {name!r}")
+
+
+def ask_shown(artist_id: str, name: str) -> Optional[str]:
+    """An artist Now Playing or the queue's next item shows: his bio."""
+    return _ask(("shown", artist_id), _ARTIST_BIO_DUE, artist_id,
+                lambda due: _enrich(artist_id, name, ("info",)), f"Playing {name!r}")
+
+
+def ask_genre(genre_id: str, name: str) -> Optional[str]:
+    """An opened genre page: its text."""
+    def fetch(due: dict) -> str:
+        from database import get_db_context
+        with get_db_context() as db:
+            return _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
+    return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {name!r}")
+
+
+def ask_for_tracks(track_ids: List[str]) -> None:
+    """The primary artists of the tracks playback shows (the playing one,
+    the next), asked off the caller's thread: the status thread calls it."""
+    if not settings.lastfm_api_key or not track_ids:
+        return
+
+    def run() -> None:
+        from db_pool import db_query
+        for row in db_query("""
+                SELECT DISTINCT a.id::text AS id, a.name FROM track_artists ta
+                  JOIN artists a ON a.id = ta.artist_id
+                 WHERE ta.track_id = ANY(%(t)s::uuid[]) AND ta.role = 'primary'""",
+                            {"t": track_ids}):
+            ask_shown(row["id"], row["name"])
+    threading.Thread(target=run, daemon=True, name="lastfm-shown").start()
+
+
+def backfill_similar(limit: Optional[int] = None,
                      cancel_flag: Optional[Callable[[], bool]] = None) -> Dict[str, int]:
-    """Fetch Last.fm similars for ENGAGED artists that never had them.
+    """Fetch Last.fm similars for the TOP SET's artists that never had them
+    (sql_queries.LASTFM_TOP_SET): one whose bio a page or playback fetched
+    before he entered it.
 
-    Engaged = an owned file (track_artists JOIN owned_files — here or at the
-    HQPlayer) OR at least one
-    completed, unskipped listen (listening_history — covers streamed phantoms,
-    the catalog-less mode). Both signals are linear in human behavior, so the
-    fan-out stays bounded: a minted similar-stub only becomes a seed via a new
-    human listen — no unconditional similar-of-similar recursion.
-
-    This is the shared candidate rule for the background `similar` step and
-    manual runs. In random order (since 2026-11-14; recently-listened first
-    before): after an imported history the queue is the history's artists,
-    and their stubs minted in the order of the owner's latest listens would
-    enter the MB slice stream's pool in it. One commit per artist for
-    resumability; incremental + idempotent. ``force=True`` re-fetches the whole
-    engaged set (also the escape hatch for the permanent not_found stamp —
-    fetch_and_store_similar stamps a dead name once, forever).
+    In random order (since 2026-11-14): after an imported history the queue
+    is the history's artists, and their stubs minted in the order of the
+    owner's latest listens would enter the MB slice stream's pool in it. One
+    commit per artist for resumability; incremental + idempotent.
 
     Every row counted in ``processed`` left the queue — stamped, or registered
-    as this process's own failure (internal_failures). An unavailable source
-    ends the batch (``unavailable``) with the row unstamped for the next pass.
+    as this process's own failure (internal_failures). An unavailable source,
+    or the background's share of the month spent, ends the batch
+    (``unavailable``) with the row unstamped for the next pass.
     """
     from database import get_db_context
 
-    svc = LastFmService()
-    where = "" if force else "AND a.last_similar_sync IS NULL"
+    svc = LastFmService(BACKGROUND)
     lim = "LIMIT :lim" if limit else ""
     sql = text(f"""
         SELECT a.id, a.name
         FROM artists a
-        WHERE {ARTIST_ENGAGED}
-        {where}
+        WHERE a.id IN (SELECT artist_id FROM ({LASTFM_TOP_SET}) top)
+        AND a.last_similar_sync IS NULL
         AND a.id <> ALL(CAST(:skip AS uuid[]))
-        ORDER BY a.last_similar_sync NULLS FIRST, random()
+        ORDER BY random()
         {lim}
     """)
     params: Dict[str, Any] = {"skip": internal_failures("artist")}
@@ -1127,12 +1379,19 @@ def backfill_similar(limit: Optional[int] = None, force: bool = False,
     stats = {"processed": 0, "stored": 0, "not_found": 0, "errors": 0}
     with get_db_context() as db:
         rows = db.execute(sql, params).fetchall()
-    logger.info(f"backfill_similar: {len(rows)} engaged artists queued")
+    logger.info(f"backfill_similar: {len(rows)} top-set artists queued")
     for row in rows:
         if cancel_flag and cancel_flag():
             break
+        entity = ("artist", str(row.id))
+        if not claim(entity):
+            continue            # a page's fetch of him is on its way
         try:
             with get_db_context() as db:
+                # read under his claim: a page may have fetched him since
+                if db.execute(text("SELECT last_similar_sync IS NOT NULL FROM artists "
+                                   "WHERE id = :id"), {"id": row.id}).scalar():
+                    continue
                 r = svc.fetch_and_store_similar(db, row.id, row.name)
         except SourceUnavailable:
             logger.info("backfill_similar: Last.fm unavailable — ending batch")
@@ -1147,64 +1406,7 @@ def backfill_similar(limit: Optional[int] = None, force: bool = False,
             stats["stored"] += r["stored"]
             if r["status"] == "not_found":
                 stats["not_found"] += 1
+        finally:
+            release(entity)
         stats["processed"] += 1
-    return stats
-
-
-def backfill_lastfm_mbid(limit: Optional[int] = None, force: bool = False,
-                         namesakes_only: bool = True) -> Dict[str, int]:
-    """Populate ``artists.lastfm_mbid`` — the MB artist Last.fm treats as canonical
-    for the name. Used to decide which namesake owns the (name-based) photo/similar
-    block when one display name maps to several real MB artists.
-
-    Defaults to namesake artists only (>=2 ``artist_mbids`` rows) — the immediate
-    consumers. ``namesakes_only=False`` covers every Last.fm-known artist, owned
-    AND phantom: phantoms are first-class enrichment carriers (they accumulate
-    metadata for the P2P network's coverage), so lastfm_mbid is filled for them
-    too — even though the artist screen only reads it for owned namesake splits.
-    Incremental (skips rows already set) unless ``force``; one lightweight getInfo
-    call each. New artists need no backfill — captured on first bio enrichment.
-    """
-    from database import get_db_context
-
-    svc = LastFmService()
-    scope = ("(SELECT count(*) FROM artist_mbids am WHERE am.artist_id = a.id) >= 2"
-             if namesakes_only else
-             "EXISTS (SELECT 1 FROM artist_bios b WHERE b.artist_id = a.id AND b.source = 'lastfm')")
-    fresh = "" if force else "AND a.lastfm_mbid IS NULL"
-    lim = "LIMIT :lim" if limit else ""
-    sql = text(f"""
-        SELECT a.id, a.name FROM artists a
-        WHERE {scope} {fresh}
-        ORDER BY a.name {lim}
-    """)
-    stats = {"processed": 0, "set": 0, "null": 0, "errors": 0}
-    with get_db_context() as db:
-        rows = db.execute(sql, {"lim": limit} if limit else {}).fetchall()
-    logger.info(f"backfill_lastfm_mbid: {len(rows)} artists queued")
-    for row in rows:
-        try:
-            artist = svc.network.get_artist(row.name)
-
-            def _mbid():
-                try:
-                    return artist.get_mbid() or None
-                except pylast.WSError:
-                    raise
-                except Exception:
-                    return None
-
-            mbid = svc._with_retry(_mbid)
-            with get_db_context() as db:
-                db.execute(text("UPDATE artists SET lastfm_mbid = :m WHERE id = :a"),
-                           {"m": mbid, "a": str(row.id)})
-            stats["processed"] += 1
-            stats["set" if mbid else "null"] += 1
-            logger.info(f"  {row.name}: lastfm_mbid={mbid}")
-        except SourceUnavailable:
-            logger.info("backfill_lastfm_mbid: Last.fm unavailable — ending batch")
-            break
-        except Exception as e:
-            stats["errors"] += 1
-            logger.error(f"backfill_lastfm_mbid failed for {row.name}: {e}")
     return stats
