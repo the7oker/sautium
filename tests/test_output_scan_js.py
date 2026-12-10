@@ -57,10 +57,11 @@ const renderOutputSettings = () => {
   const scan = getAnswers.shift();
   _takeOutputScan(scan);
   _outputListScan = scan.last ? scan.last.id : null;
+  _outputListLook = scan.running && scan.running.kept ? scan.running.id : null;
   _drawOutputScan(lastRoot = picker(false, []));
 };
 let lastRoot = null;
-let _outputScan = null, _outputListScan = null;
+let _outputScan = null, _outputListScan = null, _outputListLook = null;
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
 // and bar made when markup names them), the Rescan button, the empty rows
@@ -172,6 +173,23 @@ getAnswers.push({ boot: 'b', seq: 51, running: run(9, 'reading', 256, 256, 0), l
 _takeOutputScan({ boot: 'b', seq: 52, running: null, last: ended(9, 1, 0) });
 _drawOutputScan(root);
 out.converged = { repaints, left: getAnswers.length, list: _outputListScan, view: view(lastRoot) };
+// -- the kept renderers' reach, told while the scan runs, reads the list once ------
+repaints = 0;
+const looking = { ...run(10, 'asking', 40, 256, 0), kept: null };
+const looked = { ...run(10, 'asking', 41, 256, 0), kept: { answered: 1, of: 2 } };
+_outputScan = { boot: 'b', seq: 60, running: looking, last: ended(9, 1, 0) };
+_outputListScan = 9;
+_outputListLook = null;
+root = picker(false, []);
+_drawOutputScan(root);
+const beforeLook = repaints;
+getAnswers.push({ boot: 'b', seq: 61, running: looked, last: ended(9, 1, 0) });
+_takeOutputScan({ boot: 'b', seq: 61, running: looked, last: ended(9, 1, 0) });
+_drawOutputScan(root);
+// the count goes on: the list stays as it was read
+_takeOutputScan({ boot: 'b', seq: 62, running: { ...looked, asked: 80 }, last: ended(9, 1, 0) });
+_drawOutputScan(lastRoot);
+out.look = { beforeLook, repaints, left: getAnswers.length, look: _outputListLook };
 emulate = false;
 
 const outputs = (renderers, hqplayers, scan, active = { type: 'hqplayer' }) => _renderOutputs({
@@ -194,6 +212,10 @@ out.rows = {
   selectedUnscanned: (_outputScan = null, outputs([], [{ ...hqp(null), configured: true }],
                                                   { boot: 'b', seq: 1, running: null, last: null })),
   none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
+  phoneAsleep: outputs([phone(false)], [], last),
+  phoneAwake: outputs([phone(true)], [], last),
+  phoneLooking: (_outputScan = null, outputs([{ ...phone(null), pinned: true }], [],
+                                             { boot: 'b', seq: 1, running: run(1, 'listening', 0, null, 0), last: null })),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
 };
 process.stdout.write(JSON.stringify(out));
@@ -270,7 +292,7 @@ def test_the_end_says_what_it_looked_through_and_why_a_device_is_missed(out):
 def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     rows = out["rows"]
     assert rows["asleep"].count("is-quiet") == 2
-    assert "· not answering now" in rows["asleep"] and "Not answering now" in rows["asleep"]
+    assert rows["asleep"].count("Not answering now") == 2
     assert 'data-quiet="1"' in rows["asleep"]
     assert "is-quiet" not in rows["awake"] and 'data-quiet="0"' in rows["awake"]
     assert "not answering now" not in rows["awake"].lower()
@@ -286,6 +308,29 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     assert 'data-quiet="1"' in rows["none"]
     assert "None answered this scan." in rows["none"]
     assert "None so far — the scan is still looking." in rows["running"]
+
+
+def test_a_renderer_row_says_whether_it_answers_as_an_hqplayer_row_does(out):
+    """B-369: a renderer the node keeps is listed with its state — online,
+    not answering now (a phone with its app closed: dimmed, no error), or
+    looked for while no word of it has come — and "pinned" is no word of its
+    row: every renderer played to is kept."""
+    rows = out["rows"]
+    assert "status-dot green" in rows["phoneAwake"] and "Online" in rows["phoneAwake"]
+    assert "is-quiet" not in rows["phoneAwake"]
+    assert "status-dot dim" in rows["phoneAsleep"] and "Not answering now" in rows["phoneAsleep"]
+    assert "is-quiet" in rows["phoneAsleep"] and 'data-quiet="1"' in rows["phoneAsleep"]
+    assert "checking…" in rows["phoneLooking"] and "data-scan-unknown" in rows["phoneLooking"]
+    assert "is-quiet" not in rows["phoneLooking"]
+    assert "pinned" not in rows["phoneLooking"]
+    assert "192.0.2.40 · BubbleUPnP" in rows["phoneAwake"]
+
+
+def test_the_kept_renderers_reach_reads_the_list_once_while_the_scan_runs(out):
+    """The look at the kept renderers, told mid-scan, reads the list again
+    once — the next counts of the same scan redraw only its line."""
+    look = out["look"]
+    assert (look["beforeLook"], look["repaints"], look["left"], look["look"]) == (0, 1, 0, 10)
 
 
 def test_the_saved_address_nothing_answers_at_is_said_plainly(out):
@@ -337,3 +382,62 @@ def test_the_live_check_shows_the_line_only_where_nothing_answers():
     proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     assert json.loads(proc.stdout) == [False, True, False, True, False, True]
+
+
+_FORGET = r"""
+'use strict';
+const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const calls = [], toasts = [], reads = [];
+const picker = { querySelector: sel => (sel === '[data-output-content]' ? {} : null) };
+const screenRoot = () => picker;
+const renderOutputSettings = (root, how) => reads.push(how);
+const notices = { toast: t => toasts.push(t) };
+const answers = [];
+globalThis.fetch = async (url, init) => {
+  calls.push({ url, body: JSON.parse(init.body) });
+  const [ok, body] = answers.shift();
+  return { ok, json: async () => body };
+};
+%(code)s
+(async () => {
+  const kept = { udn: 'uuid:phone', name: 'Phone <1>', location: 'http://192.0.2.40:49152/d.xml',
+                 locations: ['http://192.0.2.40:49152/d.xml'] };
+  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: false }],
+               [true, { ok: true }]);
+  await _forgetRenderer(picker, 'uuid:phone');
+  const forgot = { calls: calls.slice(), reads: reads.slice(), toast: { ...toasts[0], action: toasts[0].action.label } };
+  await toasts[0].action.run();
+  const undone = { calls: calls.slice(1), reads: reads.slice(1) };
+  answers.push([false, { detail: 'refused here' }]);
+  await _forgetRenderer(picker, 'uuid:gone');
+  process.stdout.write(JSON.stringify({ forgot, undone, refused: toasts[1], reads }));
+})();
+"""
+
+
+def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
+    """A Forget is done at the tap, no dialog — nothing is lost that its
+    Undo cannot give back — the list read again without a scan; the toast
+    names the renderer and its Undo puts back what the Forget answered it
+    took. A refusal is said, never swallowed."""
+    start = SHELL.index("\n  async function _forgetRenderer(root, udn) {\n") + 1
+    code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code}], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    said = json.loads(proc.stdout)
+    forgot, undone = said["forgot"], said["undone"]
+    assert forgot["calls"] == [{"url": "/api/player/outputs/dlna/remove", "body": {"udn": "uuid:phone"}}]
+    assert forgot["reads"] == ["soft"]
+    toast = forgot["toast"]
+    assert toast["action"] == "Undo" and toast["kind"] == "info"
+    assert "Phone &lt;1>" in toast["title"] + toast["text"]
+    (restore,) = undone["calls"]
+    assert restore["url"] == "/api/player/outputs/dlna/restore"
+    assert restore["body"] == {"renderer": {"udn": "uuid:phone", "name": "Phone <1>",
+                                            "location": "http://192.0.2.40:49152/d.xml",
+                                            "locations": ["http://192.0.2.40:49152/d.xml"]},
+                               "pinned": True, "chosen": False}
+    assert undone["reads"] == ["soft"]
+    refused = said["refused"]
+    assert refused["kind"] == "error" and "refused here" in refused["text"]
+    assert said["reads"] == ["soft", "soft", "soft"]
