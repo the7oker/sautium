@@ -3286,6 +3286,11 @@ class HqpBackend(PlayerBackend):
             check_due = False
             miss = None         # (what was said, whether HQPlayer kept the connection silent)
             came_back = learned = False
+            # HQPlayer's own word at its return that it restarted while away:
+            # its take counted afresh (HQPlayer 6) — said on this answer's
+            # status alone (`afresh`), the first word an open stop kept
+            # through the silence is judged by (tracker, B-356)
+            afresh = False
             att = self._attempt
             parked = self._rate_refused     # parked before this tick's status is asked for
             try:
@@ -3327,9 +3332,9 @@ class HqpBackend(PlayerBackend):
                         # connections it kept, fewer than that, are
                         # HQPlayer slow (B-338).
                         came_back = hqp.losses != self._losses or self._failures > 0
+                        afresh = came_back and self._counted_afresh(status, self._serial_seen) is True
                         may_be_restart = (hqp.losses != self._losses
-                                          or self._failures >= STATUS_FAILURE_THRESHOLD
-                                          or self._counted_afresh(status, self._serial_seen) is True)
+                                          or self._failures >= STATUS_FAILURE_THRESHOLD or afresh)
                         if hqp.losses != self._losses:
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
@@ -3595,7 +3600,8 @@ class HqpBackend(PlayerBackend):
                             status, playing, position, length,
                             taken=self._listen_held(status, playing))
                         self._let_go(passed)
-                        self._say(self._last_tick)
+                        self._say(replace(self._last_tick, extra={**self._last_tick.extra, "afresh": True})
+                                  if afresh else self._last_tick)
                         if self._restarted and (status.state != PlaybackState.STOPPED
                                                 or self._mirror != "lost"):
                             # Said marked: HQPlayer sounds or holds a track

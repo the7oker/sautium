@@ -1163,9 +1163,10 @@ class PlaybackManager:
         if s.state == "disconnected":
             self._push_status({"state": "disconnected"})
             self._reach_follows(None, s.state)
-            if tracker.silenced(plays_on=sender.id == "hqplayer"):
+            if tracker.silenced(plays_on=sender.id == "hqplayer", away=True):
                 # Gone mid-play (HQPlayer unreachable, a renderer away): the
-                # stop is what it sounded last, kept with the queue
+                # stop is what it sounded last, kept with the queue — on
+                # HQPlayer open, judged by its return's first word
                 self._schedule_persist()
             return
 
@@ -1316,8 +1317,10 @@ class PlaybackManager:
             # HQPlayer restarted under the listen (B-286)
             restart=bool(s.extra.get("restarted")),
             # ...and plays on with no node: a stop kept as it sounded may be
-            # behind it at the start
-            plays_on=sender.id == "hqplayer")
+            # behind it at the start, or at its return
+            plays_on=sender.id == "hqplayer",
+            # HQPlayer's own word that it restarted while away (B-356)
+            afresh=bool(s.extra.get("afresh")))
         if settled:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)

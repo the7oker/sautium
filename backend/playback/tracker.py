@@ -78,8 +78,9 @@ _sounding = False
 # the first word of the HQPlayer it attaches (track_play_event). A stop on any
 # other output is never open
 _heard_open = False
-# The start's open stop (heard_before), not judged yet — by the output the
-# start attached alone (stop_stands)
+# An open stop not judged yet: the start's (heard_before), by the output the
+# start attached alone (stop_stands), or one kept as HQPlayer went out of
+# reach (silenced(away=True)), by its return (B-356)
 _heard_owed = False
 # The words that say whether an output sounds: a start's open stop is judged
 # by the first of them
@@ -339,18 +340,21 @@ def heard_before(item, second: float, length: float, open_: bool) -> None:
         _heard_open = _heard_owed = open_
 
 
-def silenced(*, plays_on: bool) -> bool:
+def silenced(*, plays_on: bool, away: bool = False) -> bool:
     """The output fell silent with no tick of the tracker's to say so: it
     went away (`disconnected`, which ends no listen), or was let go (an
     output switch, a hold, the node's stop). Whether a stretch of sound was
     going on — its stop settled here, open where the output may sound on
     unheard (`plays_on`: an HQPlayer gone, or let go with no Stop of the
-    node's or its job's)."""
-    global _sounding, _heard_open
+    node's or its job's). `away`: gone out of reach, still the output — the
+    stop kept open here is owed a judgment by its return's first word, as a
+    start's is (B-356)."""
+    global _sounding, _heard_open, _heard_owed
     with _lock:
         was, _sounding = _sounding, False
         if was:
             _heard_open = plays_on
+            _heard_owed = _heard_owed or (plays_on and away)
     return was
 
 
@@ -465,7 +469,7 @@ def _write_listen(p: dict) -> None:
 def track_play_event(state_name: str, position: float, length: float,
                      item, *, external: bool = False, holds: bool = False,
                      corrected: bool = False, taken: bool = False, restart: bool = False,
-                     plays_on: bool = False) -> bool:
+                     plays_on: bool = False, afresh: bool = False) -> bool:
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
@@ -517,10 +521,16 @@ def track_play_event(state_name: str, position: float, length: float,
     a seek's load — or another slot sounded, a listen's end. A tick with no
     slot (mid-mutation) sounds on: the stretch goes on. `plays_on`: the
     output plays on with no node (HQPlayer) — its stop is open while it
-    sounds, and the start's open stop is gone at its first word, unless that
-    word is a slot of ours sounding: it went on past the stop, or stopped
-    where no word of it was heard (B-353). A sounding tick with no slot
-    judges nothing: the word that names one does."""
+    sounds, and an open stop owed a judgment — the start's, or one kept as
+    HQPlayer went out of reach — is judged by its first word: a slot of
+    ours sounding keeps it (its ticks replace it); a slot of ours paused is
+    the stop, at its second, standing (B-355); any other word drops it — it
+    went on past the stop, or stopped where no word of it was heard (B-353)
+    — unless that word is HQPlayer's own that it restarted while away
+    (`afresh`: its take counted afresh, said on the return's first answer)
+    and holds no one else's play: cut where it was last heard, the stop
+    stands (B-356). A sounding tick with no slot judges nothing: the word
+    that names one does."""
     global _sounding, _heard_open, _heard_owed, _last_heard
     with _lock:
         before = _last_heard
@@ -534,8 +544,17 @@ def track_play_event(state_name: str, position: float, length: float,
         _sounding = sounds
         if _heard_owed and state_name in _DECISIVE and not (sounds and item is None):
             _heard_owed = False
+            ours = not (external or taken)
             if plays_on and not sounds:
-                _last_heard, settled = None, True
+                settled = True
+                if state_name == "paused" and item is not None and ours:
+                    _last_heard = (item, 0.0 if item.excerpt else position,
+                                   0.0 if item.excerpt else length)
+                    _heard_open = False
+                elif afresh and ours:
+                    _heard_open = False
+                else:
+                    _last_heard = None
         if ended is not None:
             ended.ended_at = datetime.now(timezone.utc)
             _hand_over(ended)
