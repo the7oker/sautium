@@ -25,7 +25,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 lastfm = pytest.importorskip("lastfm")
 lastfm_history = pytest.importorskip("lastfm_history")
 from tests import lastfm_fakes  # noqa: E402
-from tests.lastfm_fakes import FakeWorker, listen  # noqa: E402
+from tests.lastfm_fakes import NODE_KEY, FakeWorker, listen  # noqa: E402
 
 # Yesterday at 18:00 UTC, not a date: the walk's top is the real clock
 # (_open_walk), and a later sync re-reads only LATE_SCROBBLE_WINDOW behind it.
@@ -127,6 +127,12 @@ def _pages(worker) -> list:
 
 def _at(minutes, seconds=0):
     return T0 + timedelta(minutes=minutes, seconds=seconds)
+
+
+def _paused(at, own=True) -> str:
+    """What the walk says, paused by the history lane until `at`: this
+    node's share of it spent, or the network's lane full."""
+    return lastfm_history._share_spent(lastfm.BudgetSpent("", at, own=own))
 
 
 def _watching(worker, monkeypatch, before_each):
@@ -258,7 +264,7 @@ def test_the_last_page_and_its_count_land_together_or_neither(walk, worker):
 
     lastfm_history._run("vale", "sync")
 
-    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(worker.frees_at)
+    assert lastfm_history.status()["paused"] == _paused(worker.frees_at)
     with walk.cursor() as cur:
         cur.execute("SELECT played_at FROM pending_scrobbles ORDER BY played_at")
         assert [r[0] for r in cur.fetchall()] == [_at(m) for m in (130, 140, 150)]
@@ -283,15 +289,37 @@ def test_the_last_page_and_its_count_land_together_or_neither(walk, worker):
 def test_the_walk_asks_nothing_while_its_share_is_spent_and_says_until_when(walk, worker):
     frees = (datetime.now(timezone.utc) + timedelta(days=3)).replace(microsecond=0)
     with walk.cursor() as cur:
-        cur.execute("""INSERT INTO lastfm_shares (lane, spent, share, renews_at, frees_at)
-                       VALUES ('history', 40, 40, %(f)s, %(f)s)""", {"f": frees})
+        cur.execute("""INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at, frees_at, refused_own)
+                       VALUES ('history', %(k)s, 40, 40, %(f)s, %(f)s, true)""", {"k": NODE_KEY, "f": frees})
     _history(worker, 0, 10, 20)
 
     lastfm_history._run("vale", "connected")
 
     assert worker.requests == []
     paused = lastfm_history.status()["paused"]
-    assert paused == lastfm_history._share_spent(frees) and f"after {frees.day} {frees:%B}" in paused
+    assert paused == _paused(frees) and f"after {frees.day} {frees:%B}" in paused
+    assert paused.startswith("The import's share of Last.fm requests is used up")
+
+
+def test_the_networks_full_history_lane_is_said_as_the_networks_until_it_frees(walk, worker):
+    """The history lane full across the network (the Worker's 503), not
+    this node's share: the walk pauses saying so, and a sync before the time
+    it named asks nothing and says it again — the refusal kept with whose it
+    was, whatever this node's own word said before."""
+    frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
+    with walk.cursor() as cur:
+        cur.execute("""INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at)
+                       VALUES ('history', %(k)s, 40, 40, %(r)s)""",
+                    {"k": NODE_KEY, "r": datetime.now(timezone.utc) - timedelta(seconds=1)})
+    worker.next = [(503, {"error": "spent", "lane": "history", "frees_at": frees.isoformat().replace("+00:00", "Z")})]
+    _history(worker, 0, 10, 20)
+
+    lastfm_history._run("vale", "connected")
+    paused = lastfm_history.status()["paused"]
+    assert paused == _paused(frees, own=False) and "across the network" in paused
+
+    lastfm_history._run("vale", "sync")
+    assert len(worker.requests) == 1 and lastfm_history.status()["paused"] == paused
 
 
 def test_a_word_that_left_the_share_spent_names_when_it_renews(walk, worker):
@@ -299,14 +327,14 @@ def test_a_word_that_left_the_share_spent_names_when_it_renews(walk, worker):
     nothing, and says when the word renews rather than "later"."""
     renews = (datetime.now(timezone.utc) + timedelta(days=5)).replace(microsecond=0)
     with walk.cursor() as cur:
-        cur.execute("""INSERT INTO lastfm_shares (lane, spent, share, renews_at, frees_at)
-                       VALUES ('history', 40, 40, %(r)s, NULL)""", {"r": renews})
+        cur.execute("""INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at, frees_at)
+                       VALUES ('history', %(k)s, 40, 40, %(r)s, NULL)""", {"k": NODE_KEY, "r": renews})
     _history(worker, 0, 10, 20)
 
     lastfm_history._run("vale", "sync")
 
     assert worker.requests == []
-    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(renews)
+    assert lastfm_history.status()["paused"] == _paused(renews)
 
 
 def test_a_word_at_the_share_names_the_instant_the_others_ending_carries_it(walk, worker):
@@ -316,14 +344,15 @@ def test_a_word_at_the_share_names_the_instant_the_others_ending_carries_it(walk
     now = datetime.now(timezone.utc).replace(microsecond=0)
     moves = now + timedelta(days=2)
     with walk.cursor() as cur:
-        cur.execute("""INSERT INTO lastfm_shares (lane, spent, share, renews_at, moves_at, frees_at)
-                       VALUES ('history', 40, 40, %(r)s, %(m)s, NULL)""", {"r": now + timedelta(days=21), "m": moves})
+        cur.execute("""INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at, moves_at, frees_at)
+                       VALUES ('history', %(k)s, 40, 40, %(r)s, %(m)s, NULL)""",
+                    {"k": NODE_KEY, "r": now + timedelta(days=21), "m": moves})
     _history(worker, 0, 10, 20)
 
     lastfm_history._run("vale", "sync")
 
     assert worker.requests == []
-    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(moves)
+    assert lastfm_history.status()["paused"] == _paused(moves)
 
 
 def test_a_walk_its_share_stops_mid_way_pauses_and_goes_on_where_it_stopped(walk, worker):
@@ -333,7 +362,7 @@ def test_a_walk_its_share_stops_mid_way_pauses_and_goes_on_where_it_stopped(walk
     lastfm_history._run("vale", "connected")
 
     assert len(_pages(worker)) == 2                   # the second refused, never charged
-    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(worker.frees_at)
+    assert lastfm_history.status()["paused"] == _paused(worker.frees_at)
     with walk.cursor() as cur:
         cur.execute("SELECT walk_cursor_at FROM lastfm_import WHERE username = 'vale'")
         assert cur.fetchone() == (_at(40, 1),)

@@ -30,7 +30,10 @@
  * cache's answers (lookups only, nobody's in particular, each under exactly
  * what Last.fm was asked), and the signatures of the last two minutes. Workers Logs
  * are off for this Worker (lastfm.toml), and nothing here logs a request's
- * contents.
+ * contents. What an answer tells a node of the others is in its share: the
+ * level their counts leave it and, once it has spent its share, the first day
+ * one of their 32 days ends that would carry it further (`moves_at`, a UTC
+ * midnight) — never whose.
  *
  * The owner's variables (Cloudflare's dashboard; keep_vars keeps them over a
  * deploy): PAUSED ("true": every route refuses), LASTFM_RESUMED_AT (an ISO
@@ -299,7 +302,7 @@ export default {
     const read = await readEnvelope(request);
     if (read.error) return json({ error: read.error }, read.status);
     const who = await admit(read.envelope, url.pathname, env);
-    if (who.error) return json(who.now === undefined ? { error: who.error } : { error: who.error, now: who.now }, who.status);
+    if (who.error) return json({ error: who.error }, who.status);
     const ask = await route.read(who.req, who.pubkey, env);
     if (ask.error) return json({ error: ask.error }, ask.status);
     if (ask.answer) return json(ask.answer);
@@ -352,9 +355,9 @@ async function readEnvelope(request) {
 async function admit(envelope, path, env) {
   // The time first (nothing to verify for a stale request), then the
   // certificate, the denylist, and the request's own signature.
-  const nowS = Math.floor(Date.now() / 1000);
-  // A node whose clock is off hears this one's, to sign by it.
-  if (Math.abs(nowS - envelope.ts) > SKEW_S) return { status: 401, error: "stale", now: nowS };
+  // A node whose clock is off signs again by this one's, which every answer
+  // says (json).
+  if (Math.abs(Math.floor(Date.now() / 1000) - envelope.ts) > SKEW_S) return { status: 401, error: "stale" };
   const cert = envelope.cert;
   if (!(await verifyBirthCertificate(cert))) return { status: 401, error: "unborn" };
   if (deniedKeys(env).has(cert.pubkey)) return { status: 403, error: "denied" };
@@ -907,13 +910,15 @@ const SHAPES = {
 // ---------------------------------------------------------------------------
 
 function json(body, status = 200) {
-  return new Response(JSON.stringify(body), {
+  // Every answer says this clock (`now`, in seconds): a node reads the
+  // instants named here by it on its own clock, and signs by it.
+  return new Response(JSON.stringify({ ...body, now: Date.now() / 1000 }), {
     status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
 
 function busy(retryAfterS) {
-  return new Response(JSON.stringify({ error: "busy", retry_after: retryAfterS }), {
+  return new Response(JSON.stringify({ error: "busy", retry_after: retryAfterS, now: Date.now() / 1000 }), {
     status: 429, headers: { "Content-Type": "application/json", "Retry-After": String(retryAfterS) },
   });
 }

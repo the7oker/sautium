@@ -21,13 +21,16 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_shares (
-    lane        lastfm_share_lane PRIMARY KEY,
+    lane        lastfm_share_lane NOT NULL,
+    node_pubkey TEXT        NOT NULL,
     spent       INTEGER     NOT NULL CHECK (spent >= 0),
     share       INTEGER     CHECK (share >= 0),
     renews_at   TIMESTAMPTZ,
     moves_at    TIMESTAMPTZ,
     frees_at    TIMESTAMPTZ,
-    called_at   TIMESTAMPTZ
+    refused_own BOOLEAN,
+    called_at   TIMESTAMPTZ,
+    PRIMARY KEY (lane, node_pubkey)
 );
 
 CREATE TABLE IF NOT EXISTS lastfm_outbox (
@@ -37,7 +40,8 @@ CREATE TABLE IF NOT EXISTS lastfm_outbox (
     title       TEXT NOT NULL,
     album       TEXT,
     duration_s  INTEGER CHECK (duration_s BETWEEN 1 AND 86400),
-    queued_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    queued_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    next_try    TIMESTAMPTZ
 );
 
 ALTER TABLE lastfm_import ADD COLUMN IF NOT EXISTS older_left INTEGER CHECK (older_left > 0);

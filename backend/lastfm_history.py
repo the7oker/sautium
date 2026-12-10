@@ -316,12 +316,14 @@ def _pending_rows() -> int:
     return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles WHERE source = 'lastfm'")["n"])
 
 
-def _share_spent(frees_at: Optional[datetime]) -> str:
-    """The import's own share of the Worker's history lane is spent (the
-    Worker's word, lastfm.HISTORY). Draft words (WORDS-SITTING)."""
-    when = f"after {frees_at.day} {frees_at:%B}" if frees_at else "later"
-    return (f"The import's share of Last.fm requests is used up — Sync again {when}; "
-            "it goes on where it stopped.")
+def _share_spent(spent) -> str:
+    """The Worker's history lane holds the import back (lastfm.BudgetSpent,
+    lastfm.HISTORY): this node's share of it, or the network's lane. Draft
+    words (WORDS-SITTING)."""
+    when = f"after {spent.frees_at.day} {spent.frees_at:%B}" if spent.frees_at else "later"
+    whose = ("The import's share of Last.fm requests is used up" if spent.own
+             else "Sautium's Last.fm requests for imports are used up across the network")
+    return f"{whose} — Sync again {when}; it goes on where it stopped."
 
 
 # Draft words (WORDS-SITTING): the older years' road, after the bound
@@ -349,7 +351,7 @@ def _run(user: str, reason: str) -> None:
             return
         spent = held_back(HISTORY)
         if spent is not None:
-            _set(paused=_share_spent(spent.frees_at))
+            _set(paused=_share_spent(spent))
             return
         session = lastfm_auth.held()
         if session is None:
@@ -423,9 +425,9 @@ def _run(user: str, reason: str) -> None:
                 _set(phase="done")
                 break
     except BudgetSpent as e:
-        logger.info("Last.fm history: its share of requests is spent after %d pages — "
-                    "the walk resumes on a sync once it frees", pages)
-        _set(paused=_share_spent(e.frees_at))
+        logger.info("Last.fm history: %s after %d pages — the walk resumes on a sync once it frees",
+                    e, pages)
+        _set(paused=_share_spent(e))
     except SourceUnavailable as e:
         logger.info("Last.fm history: source unavailable after %d pages (%s) — the walk resumes "
                     "on the next sync", pages, e)

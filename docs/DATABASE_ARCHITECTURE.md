@@ -893,9 +893,13 @@ count starts over (the next day for a key that has spent nothing), and for
 a key at its share `moves_at`, the first instant before then that the
 others' 32 days ending would raise its share past what it spent (none where
 the floor or the ceiling holds it) — which the node keeps (`lastfm_shares`,
-node-local): at its share a lane asks nothing until the earlier of the two,
-after a refusal nothing until the refusal's `frees_at`, which is that
-earlier time for a spent share (`lastfm.budget_left`, `lastfm.held_back`,
+node-local) with the key whose certificate signed the request: after a
+rotation the new key reads none of the old one's words and asks afresh
+(`node_pubkey`, since 2026-12-11). At its share a lane asks nothing until
+the earlier of the two, after a refusal nothing until the refusal's
+`frees_at`, which is that earlier time for a spent share, and the refusal
+says whose limit it was — this node's share or the network's lane
+(`refused_own`, since 2026-12-11; `lastfm.budget_left`, `lastfm.held_back`,
 `lastfm.BudgetSpent`); a share that falls below what the key already spent
 is the same refusal. It costs a key at its share one refusal at each
 boundary it asks at. The Worker keeps a
@@ -913,7 +917,10 @@ its lanes (`lastfm.Lane`): the pace gives its next slot to the lowest rank
 waiting — a person looking (a page, Now Playing, the queue's next item) or
 connecting their account, then the history's walk, then the background's
 drain, which takes at most 70 % of the node's lookup share
-(`BACKGROUND_SHARE`) — so a page waits at most one pace; the Worker's "come
+(`BACKGROUND_SHARE`: the node's policy, which the Worker knows nothing of, so
+`moves_at` never comes for it — at its 70 % the background waits for the
+word's renewal or the next answer a person's ask brings; accepted
+2026-12-11) — so a page waits at most one pace; the Worker's "come
 back in N s" holds its own lane alone, out of the queue. `lastfm_calls`
 (one row a month and lane) is the node's statistics of the calls the Worker
 charged it, never a budget. An attempt whose connection never opened (no
@@ -926,8 +933,11 @@ keeps its onset, so an outage is one notice, whose toast still up and rows
 say the re-armed end — `notices.apply` amends a same-onset item's words);
 the Worker's refusal of the node (stopped, stale, unborn, a bad signature,
 a denied key) arms it escalating, and the reads wait it out — but a request
-refused as out of its minute is signed again, once, by the time the refusal
-names (`lastfm._skew`: this machine's clock off the Worker's). The person's
+refused as out of its minute is signed again, once, by the Worker's time.
+Every answer says that time (`now`, since 2026-12-11): the node signs by it
+and keeps each time the Worker names on its own clock (`lastfm._skew`, to
+the second; `lastfm._when`), so a clock ahead of the Worker's never asks
+before the time a refusal named. The person's
 listening reaches Last.fm through a durable outbox (`lastfm_outbox`,
 `backend/lastfm_scrobbles.py`, since 2026-12-10): a listen is queued at the
 scrobble rule's point by the one statement that reads the Scrobbling
@@ -938,11 +948,17 @@ share spread over the Worker's 32 days from the lane's last call
 (`lastfm_scrobbles.pace`, 12.8 hours at the floor's 60). Held otherwise by
 the road's word alone — a spent share's too, until it frees — never asked
 again at once (a lost answer would reach Last.fm twice), it is dropped only
-by Last.fm's word on that play (a batch halved down to it, within
-2·⌈log₂ n⌉ + 1 calls, and only once another part of it was carried: an
-error on every part is the request's fault, and every play waits) or once
-it is two weeks old (Last.fm takes no older scrobble): the one loss a held
-outbox can come to. The now-playing
+by Last.fm's word on that play (a batch halved down to it, a level at a time
+and the oldest part first, within 2·⌈log₂ n⌉ + 1 calls, and only once
+another part of it was carried: an error on every part may be the
+request's, and the outbox waits out the backoff) or once it is two weeks
+old (Last.fm takes no older scrobble): the one loss a held outbox can come
+to. What a batch's calls leave unresolved is set aside
+(`lastfm_outbox.next_try`, since 2026-12-11) for two of the lane's turns, or
+as long again as it has waited, so it never holds up the plays behind it; a
+batch with six or more refused plays spread over it may never resolve, and
+its good plays can age out with it — keeping the halving's depth with the
+plays is the next step if Last.fm's error 6 on a play is ever seen. The now-playing
 is the person's choice (`lastfm.now_playing`, off until turned on), sent
 once and never queued. The history import reads the newest 5 000 listens
 (the Worker's `bound`) and says how many it left on Last.fm

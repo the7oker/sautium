@@ -43,7 +43,10 @@ Last.fm takes a scrobble up to two weeks after it was played: one still
 waiting then is dropped, said — the one loss a durable outbox cannot spare
 (the switch off, the account to connect again, the road closed, or this
 node's share spent, for two weeks). Beside it, only Last.fm's word on one
-play drops that play (_carry).
+play drops that play: a batch it refuses (its error 6) is halved to find the
+play within a bound of calls, and what those calls leave unresolved is set
+aside — two of the lane's turns, or as long again as it has waited — so it
+never holds up the plays behind it (_carry).
 
 The now-playing is the person's own choice (`lastfm.now_playing`, off until
 they turn it on): sent once at a listen's start, off the poller's thread,
@@ -55,6 +58,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -150,7 +154,9 @@ def pace() -> float:
     """The seconds between two partial batches: this node's share of the
     scrobble lane spread evenly over the Worker's 32 days, by its last word —
     the floor's before any. What the words' "within about N hours" reads."""
-    row = db_query_one("SELECT share FROM lastfm_shares WHERE lane = 'scrobble' AND share > 0")
+    import lastfm
+    row = db_query_one("SELECT share FROM lastfm_shares WHERE lane = 'scrobble' AND share > 0 AND node_pubkey = %s",
+                       (lastfm.node_pubkey(),))
     return _PERIOD_S / (row["share"] if row else SHARE_FLOOR)
 
 
@@ -158,8 +164,10 @@ def _turn() -> Optional[float]:
     """When a partial batch may go (time.time()): a pace after the lane's
     last call — a refusal made none; None before any, the first call learns
     the share."""
+    import lastfm
     row = db_query_one("""SELECT extract(epoch FROM called_at)::float8 AS called, share FROM lastfm_shares
-                           WHERE lane = 'scrobble' AND share > 0 AND called_at IS NOT NULL""")
+                           WHERE lane = 'scrobble' AND share > 0 AND called_at IS NOT NULL
+                             AND node_pubkey = %s""", (lastfm.node_pubkey(),))
     return row["called"] + _PERIOD_S / row["share"] if row else None
 
 
@@ -187,7 +195,7 @@ def start() -> None:
 def _consume() -> None:
     due: Optional[float] = None
     while True:
-        # an event, or the time drain named: the road's word, the lane's turn
+        # an event, or the time drain named: the road's word, the lane's turn, plays set aside back
         _wake.wait(timeout=None if due is None else max(0.0, due - time.time()))
         _wake.clear()
         try:
@@ -314,12 +322,20 @@ def _switch_on() -> bool:
     return db_query_one(f"SELECT {_SWITCH_ON_SQL} AS enabled")["enabled"]
 
 
+def _aside_until() -> Optional[float]:
+    """When the first play set aside comes back (time.time()), or None."""
+    row = db_query_one("""SELECT extract(epoch FROM min(next_try))::float8 AS at FROM lastfm_outbox
+                           WHERE next_try > now()""")
+    return row["at"]
+
+
 def drain() -> Optional[float]:
-    """Send what waits, oldest first: a full batch at once, a partial one
-    once flushed and at the lane's turn — until the outbox is empty, or what
-    is left waits: for the road's word, the turn, the switch, the account, a
-    full batch or a flush. Returns when to look again with no event
-    (time.time()), or None."""
+    """Send what waits, oldest first but for plays set aside (_carry): a full
+    batch at once, a partial one once flushed — or holding plays set aside,
+    which went once already — and at the lane's turn; until the outbox is
+    empty, or what is left waits: for the road's word, the turn, the switch,
+    the account, a full batch, a flush, or plays set aside coming back.
+    Returns when to look again with no event (time.time()), or None."""
     import lastfm_auth
     global _flushes_seen
     while True:
@@ -333,18 +349,19 @@ def drain() -> Optional[float]:
             return None
         with _lock:
             flushes = _flushes
-        rows = db_query("""SELECT listened_at, artist, title, album, duration_s FROM lastfm_outbox
+        rows = db_query("""SELECT listened_at, artist, title, album, duration_s, next_try IS NOT NULL AS back
+                             FROM lastfm_outbox WHERE next_try IS NULL OR next_try <= now()
                             ORDER BY listened_at LIMIT %(n)s""", {"n": BATCH})
         if not rows:
             with _lock:
                 _flushes_seen = max(_flushes_seen, flushes)
-            return None
+            return _aside_until()
         batch = _fit(rows)
         if len(batch) == len(rows) < BATCH:
             with _lock:
                 flushed = _flushes > _flushes_seen
-            if not flushed:
-                return None
+            if not (flushed or any(r["back"] for r in batch)):
+                return _aside_until()
             turn = _turn()
             if turn is not None and time.time() < turn:
                 return turn
@@ -356,52 +373,72 @@ def drain() -> Optional[float]:
 
 def _carry(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
     """`rows` to Last.fm: in one call or, Last.fm refusing a play in it (its
-    error 6), within 2·⌈log₂ n⌉ + 1. The parts it refused are halved a level
-    at a time, while the calls left hold the whole level; a play it refuses
+    error 6), within 2·⌈log₂ n⌉ + 1 — the parts it refused halved, a level at
+    a time and the oldest part first, while the calls last. A play it refuses
     alone is dropped once another part was carried, which shows the request
-    as Sautium builds it good. With nothing carried the fault is the
-    request's: every play waits for the road's next word. A part the calls
-    did not reach waits in the outbox as any play does. False when the
-    outbox waits: for the road's word, or for the account connected again."""
+    as Sautium builds it good. What the calls left unresolved is set aside
+    (_set_aside), so the plays behind it go first; with nothing carried the
+    fault may be the request's, and the outbox waits on the backoff as well.
+    True when the outbox may go on; False when it waits: for the road's word,
+    the backoff, or the account connected again."""
     import lastfm
     calls = 2 * math.ceil(math.log2(len(rows))) + 1
-    level, alone, carried, held, why = [rows], [], False, False, None
-    while level and len(level) <= calls and not held:
-        calls -= len(level)
-        refused = []
-        for part in level:
-            try:
-                done = lastfm.scrobble(session, [_play(r) for r in part])
-            except Exception as e:
-                if _held_by(e):
-                    held = True
-                    break
-                if not isinstance(e, lastfm.LastFmError):
-                    raise
-                why = e
-                if len(part) == 1:
-                    alone.append((part[0], e))
-                else:
-                    refused.append(part)
+    parts, alone, carried, held, why = deque([rows]), [], False, False, None
+    while parts and calls and not held:
+        part = parts.popleft()
+        calls -= 1
+        try:
+            done = lastfm.scrobble(session, [_play(r) for r in part])
+        except Exception as e:
+            if _held_by(e):
+                held = True
                 continue
-            carried = True
-            _answered()
-            if done["ignored"]:
-                logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
-                            done["accepted"], done["ignored"], sorted({c for c in done["ignored_codes"] if c}))
+            if not isinstance(e, lastfm.LastFmError):
+                raise
+            why = e
+            if len(part) == 1:
+                alone.append((part[0], e))
             else:
-                logger.info("Last.fm scrobbles: %d sent", done["accepted"])
-            _sent(part)
-        level = [half for part in refused for half in (part[:len(part) // 2], part[len(part) // 2:])]
+                parts.extend((part[:len(part) // 2], part[len(part) // 2:]))
+            continue
+        carried = True
+        _answered()
+        if done["ignored"]:
+            logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
+                        done["accepted"], done["ignored"], sorted({c for c in done["ignored_codes"] if c}))
+        else:
+            logger.info("Last.fm scrobbles: %d sent", done["accepted"])
+        _sent(part)
     if carried:
         for row, e in alone:
             logger.error("Last.fm refused a scrobble for good (%s) — it is dropped", e)
             _sent([row])
-    elif not held:
-        logger.error("Last.fm refused every part of a batch it was sent (%s) — the plays wait", why)
-        _hold(0, f"Last.fm's error {_INVALID_PARAMETERS} on every part of a batch", escalate=True)
+        alone = []
+    if held:
+        # what the road's word stopped waits for it, as any play does
         return False
-    return not held
+    left = [r for part in parts for r in part] + [row for row, _ in alone]
+    if left:
+        _set_aside(left, why)
+    if not carried:
+        logger.error("Last.fm refused every part of a batch it was sent (%s) — its plays are set aside "
+                     "and the outbox waits", why)
+        _hold(0, f"Last.fm's error {_INVALID_PARAMETERS} on every part of a batch", escalate=True)
+    return carried
+
+
+def _set_aside(rows: List[Dict[str, Any]], why: Exception) -> None:
+    """Plays in parts Last.fm refused (its error 6) that a batch's calls
+    could not resolve: they wait two of the lane's turns — the plays behind
+    them have the next — or, once they have waited longer, as long again,
+    so a play refused again and again is asked ever less often within
+    Last.fm's two weeks."""
+    db_execute("""UPDATE lastfm_outbox
+                     SET next_try = now() + greatest(make_interval(secs => %(turns)s), now() - queued_at)
+                   WHERE listened_at = ANY(%(at)s)""",
+               {"turns": 2 * pace(), "at": [r["listened_at"] for r in rows]})
+    logger.warning("Last.fm scrobbles: %d play(s) in parts Last.fm refused (%s) are set aside — "
+                   "the plays behind them go first", len(rows), why)
 
 
 _NOW_PLAYING_ON_SQL = f"""COALESCE((SELECT value FROM user_settings WHERE key = '{_NOW_PLAYING_KEY}'),

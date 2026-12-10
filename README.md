@@ -219,7 +219,9 @@ as a line below says. What leaves, and where:
   your newest listens as your node imports them. It keeps no record of which node asked for what — only counts
   per key over 32 days and per address over seconds, for each node's share and its limits — and Last.fm's
   answers for up to 30 days, tied to no node; session keys, plays and listens pass through and are never kept or
-  logged. Cloudflare processes it all as the maintainer's processor, also outside the EEA, under its
+  logged. What it tells a node of the others is in that node's share: the level their counts leave it and, once
+  the node has spent its share, the first day one of their 32 days ends that would give it more — never whose.
+  Cloudflare processes it all as the maintainer's processor, also outside the EEA, under its
   data-processing addendum (the EU's standard contractual clauses and the Data Privacy Framework). Why: to
   serve Last.fm's data within Last.fm's limits under one key, and your plays because you connected your account.
   Switches: **Background enrichment**, in **More → This machine**, for what is asked ahead, **Scrobbling**

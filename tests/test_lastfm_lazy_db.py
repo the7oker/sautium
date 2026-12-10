@@ -26,7 +26,7 @@ if str(BACKEND) not in sys.path:
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
 import lastfm  # noqa: E402
-from tests.lastfm_fakes import FakeWorker, artist_info, tag_info  # noqa: E402
+from tests.lastfm_fakes import NODE_KEY, FakeWorker, artist_info, tag_info  # noqa: E402
 
 pytestmark = pytest.mark.lastfm_asks
 
@@ -112,9 +112,9 @@ def _share(cur, worker, spent: int, share: int = 100) -> None:
     """The node's share of the network's lookups, `spent` of `share`: the
     Worker's own count, and its last word as the node kept it."""
     worker.shares["lookup"] = {"spent": spent, "share": share}
-    cur.execute("INSERT INTO lastfm_shares (lane, spent, share) VALUES ('lookup', %s, %s) "
-                "ON CONFLICT (lane) DO UPDATE SET spent = EXCLUDED.spent, share = EXCLUDED.share, "
-                "frees_at = NULL", (spent, share))
+    cur.execute("INSERT INTO lastfm_shares (lane, node_pubkey, spent, share) VALUES ('lookup', %s, %s, %s) "
+                "ON CONFLICT (lane, node_pubkey) DO UPDATE SET spent = EXCLUDED.spent, share = EXCLUDED.share, "
+                "frees_at = NULL", (NODE_KEY, spent, share))
 
 
 def _info_marker(cur, artist: str) -> bool:

@@ -396,6 +396,25 @@ const scenarios = {
     return out;
   },
 
+  async clock() {
+    // Every answer says the Worker's clock: the front's refusals, the
+    // brake's, and the desk's answers, Last.fm's verdict among them.
+    const node = await newNode();
+    const req = { artist: "Abba" };
+    const answers = {
+      health: await raw("/health", undefined, { method: "GET" }),
+      notFound: await raw("/v1/artist/search", {}),
+      invalid: await raw("/v1/artist/info", "{", {}),
+      stale: await ask(node, "/v1/artist/info", req, { ts: nowS() - 3600 }),
+      badRequest: await ask(node, "/v1/artist/info", {}),
+      answered: await ask(node, "/v1/artist/info", req),
+      verdict: await ask(node, "/v1/artist/info", { artist: UNKNOWN }),
+    };
+    brake.limit = brakeCounts.get("203.0.113.9");
+    answers.braked = await ask(node, "/v1/artist/info", req);
+    return Object.fromEntries(Object.entries(answers).map(([k, r]) => [k, [r.status, r.body.now - Date.now() / 1000]]));
+  },
+
   async cache() {
     const [a, b] = [await newNode(), await newNode()];
     const first = await ask(a, "/v1/artist/info", { artist: "Abba" });

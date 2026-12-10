@@ -95,7 +95,9 @@ def test_contents_go_in_post_bodies_both_ways_and_no_address_goes_upstream():
 
 
 def test_health_says_nothing_but_that_it_answers():
-    assert _run("shape")["health"]["status"] == 200 and _run("shape")["health"]["body"] == {"ok": True}
+    """...and its time, as every answer does (and any HTTP Date header)."""
+    health = _run("shape")["health"]
+    assert health["status"] == 200 and health["body"].keys() == {"ok", "now"} and health["body"]["ok"] is True
 
 
 def test_not_found_is_lastfms_verdict_passed_on():
@@ -130,6 +132,17 @@ def test_a_request_is_good_for_a_minute_either_side_and_answered_once():
 def test_a_request_out_of_its_minute_hears_the_workers_time_to_sign_by():
     error, off_by = _run("admission")["staleSays"]
     assert error == "stale" and abs(off_by) <= 2
+
+
+def test_every_answer_says_the_workers_time():
+    """A node keeps the times the Worker names on its own clock, and signs
+    by the Worker's: every answer says it — a refusal at the door, the
+    brake's, the desk's answer and Last.fm's verdict."""
+    said = _run("clock")
+    assert {k: status for k, (status, _) in said.items()} == {
+        "health": 200, "notFound": 404, "invalid": 400, "stale": 401, "badRequest": 400,
+        "answered": 200, "verdict": 200, "braked": 429}
+    assert all(abs(off_by) < 2 for _, off_by in said.values())
 
 
 def test_malformed_bodies_are_refused_before_anything_is_verified():
@@ -540,7 +553,7 @@ def test_now_playing_goes_signed_in_its_own_lane():
 
 def test_the_ticket_is_the_asking_keys_own_session_and_nothing_else():
     r = _run("account")
-    assert r["otherKey"] == {"error": "ticket"}
+    assert r["otherKey"].keys() == {"error", "now"} and r["otherKey"]["error"] == "ticket"
     assert (r["otherSk"], r["otherName"], r["forged"], r["oldVersion"]) == (403, 403, 403, 403)
     assert r["historyOtherKey"] == 403
     assert r["refusedCalls"] == 0

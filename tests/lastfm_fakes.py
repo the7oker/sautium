@@ -23,9 +23,13 @@ end, in tests/test_lastfm_worker_client_db.py.
   next day for a word with nothing spent) — or until `moves_at`, when a
   test sets it: the instant the others' 32 days ending would carry a word
   at the share further, which the Worker says in it and frees a refusal at.
-- `next`: (status, body) answered before anything else, in order.
+- `next`: (status, body) answered before anything else, in order, as the
+  test wrote it.
 - `down`: the Worker cannot be reached.
 - `scrobbled`: the plays Last.fm took, one list per batch.
+- `clock_lead`: how far the Worker's clock is ahead of this machine's, in
+  seconds: each answer of its own says its time by it (`now`), and the
+  times it names (`frees_at`, `moves_at`) are on its clock.
 """
 
 import json
@@ -45,6 +49,9 @@ LANES = {"/v1/artist/info": "lookup", "/v1/artist/tags": "lookup", "/v1/artist/s
 HISTORY_PAGE = 200
 
 USER = "Alice-LFM"
+# The key of the identity the fake installs: what the Worker counts this
+# node's shares by, and the one its kept words are about
+NODE_KEY = "00" * 32
 SESSION = {"username": USER, "sk": "a-session-key", "ticket": "v1.a-ticket"}
 GOOD_TOKEN = "token-granted"
 
@@ -96,6 +103,7 @@ class FakeWorker:
         self.next: list = []
         self.down = False
         self.scrobbled: list = []
+        self.clock_lead = 0.0
         self.sent = threading.Semaphore(0)
         self._lock = threading.Lock()
 
@@ -105,7 +113,7 @@ class FakeWorker:
         import lastfm
         monkeypatch.setattr(lastfm, "_send", self._send)
         monkeypatch.setattr(lastfm, "_identity",
-                            lambda: ({"v": 4, "pubkey": "00" * 32}, lambda message: bytes(64)))
+                            lambda: ({"v": 4, "pubkey": NODE_KEY}, lambda message: bytes(64)))
         monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
         monkeypatch.setattr(lastfm, "_busy_until", {})
         monkeypatch.setattr(lastfm, "_said_spent", set())
@@ -127,14 +135,16 @@ class FakeWorker:
                     raise lastfm._NotSent("ConnectError")
                 if self.next:
                     return self.next.pop(0)
-                return self._answer(path, req)
+                status, body = self._answer(path, req)
+                # this machine's clock as the node reads it, a test's own too
+                return status, {**body, "now": lastfm.time.time() + self.clock_lead}
             finally:
                 self.sent.release()
 
     def _word(self, lane: str) -> dict:
         share = self.shares[lane]
-        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=0, minute=0, second=0,
-                                                                             microsecond=0)
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1, seconds=self.clock_lead)).replace(
+            hour=0, minute=0, second=0, microsecond=0)
         moves = self.moves_at if share["spent"] and share["spent"] >= share["share"] else None
         return {"lane": lane, **share, "renews_at": _iso(self.frees_at if share["spent"] else tomorrow),
                 "moves_at": _iso(moves) if moves else None}

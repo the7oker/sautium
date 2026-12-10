@@ -69,13 +69,14 @@ def road(monkeypatch):
             raise answer
         return answer
 
-    def spent(lane, body):
+    def spent(lane, body, key):
         state.spent.append((lane.worker, body.get("error")))
         return lastfm.BudgetSpent("spent", lastfm._when(body.get("frees_at")),
                                   own=body.get("error") == "share_spent")
     monkeypatch.setattr(lastfm, "_identity", lambda: (state.cert, key.sign))
     monkeypatch.setattr(lastfm, "_send", send)
-    monkeypatch.setattr(lastfm, "_heard", lambda lane, body: state.heard.append((lane.ledger, body.get("charged"))))
+    monkeypatch.setattr(lastfm, "_heard",
+                        lambda lane, body, key: state.heard.append((lane.ledger, body.get("charged"))))
     monkeypatch.setattr(lastfm, "_spent", spent)
     monkeypatch.setattr(lastfm.api_cooldown, "arm",
                         lambda source, reason="", escalate=True: state.armed.append((source, reason, escalate)))
@@ -217,8 +218,35 @@ def test_a_stale_request_is_signed_again_once_by_the_time_the_worker_named(road)
     assert road.armed == []
 
 
-@pytest.mark.parametrize("now", [float("inf"), float("nan"), 10 ** 400, True, "1800000000", -5, 5_000_000_000],
-                         ids=["inf", "nan", "past-floats", "bool", "text", "before-1970", "after-2100"])
+def test_every_answer_says_the_workers_time_and_the_next_request_is_signed_by_it(road):
+    """Not a stale refusal's alone: each answer's time is kept — to the
+    second, which its way back blurs — the next request is signed by it, and
+    a time the Worker names is read on this machine's clock by it."""
+    mine = road.clock.time()
+    road.answers = [(200, {**_ok()[1], "now": mine + 45.4}), _ok()]
+    _ask()
+    assert lastfm._skew == 45.0
+    _ask()
+    first, second = (envelope["ts"] for _, envelope in road.sent)
+    # the pace's sleep moves this clock between the two
+    assert first == int(mine) and second - first - 45 in (0, 1)
+    assert lastfm._when("2026-12-13T00:00:00Z") == datetime(2026, 12, 12, 23, 59, 15, tzinfo=timezone.utc)
+    assert lastfm._when("not a time") is None and lastfm._when(None) is None
+
+
+_NO_CLOCK = pytest.mark.parametrize(
+    "now", [float("inf"), float("nan"), 10 ** 400, True, "1800000000", -5, 5_000_000_000],
+    ids=["inf", "nan", "past-floats", "bool", "text", "before-1970", "after-2100"])
+
+
+@_NO_CLOCK
+def test_an_answers_time_is_taken_only_as_a_clock_reads_one(road, now):
+    road.answers = [(200, {**_ok()[1], "now": now})]
+    _ask()
+    assert lastfm._skew == 0.0
+
+
+@_NO_CLOCK
 def test_a_stale_answers_time_is_taken_only_as_a_clock_reads_one(road, now):
     """A time no clock reads is no time to sign by — an infinity, or a number
     no float holds, would end every signing after it: the refusal stands as

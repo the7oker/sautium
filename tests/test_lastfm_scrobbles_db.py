@@ -153,6 +153,22 @@ def _last_call_ago(conn, hours: float) -> None:
                     "WHERE lane = 'scrobble'", (hours * 3600,))
 
 
+def _aside(conn) -> list:
+    """(title, seconds until it comes back) of each play set aside, oldest
+    first."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT title, extract(epoch FROM next_try - now())::float8 FROM lastfm_outbox "
+                    "WHERE next_try IS NOT NULL ORDER BY listened_at")
+        return cur.fetchall()
+
+
+def _come_back(conn) -> None:
+    """The plays set aside come back, at the lane's turn."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE lastfm_outbox SET next_try = now() - interval '1 second' WHERE next_try IS NOT NULL")
+    _last_call_ago(conn, lastfm_scrobbles.pace() / 3600 + 0.01)
+
+
 # -- the gate: the switch and the account, at the scrobble rule's point --------------
 
 def test_a_listen_waits_in_the_outbox_until_the_listening_stops(node, worker):
@@ -505,39 +521,66 @@ def test_lastfms_word_on_a_play_drops_that_play_alone(node, worker, monkeypatch,
 def test_lastfms_word_on_every_part_is_the_requests_fault_and_every_play_waits(node, worker, monkeypatch, caplog):
     """Error 6 on the batch and on every part of it: nothing carried shows
     the request good, so no play is held at fault and none is dropped. The
-    halving stops at the level the calls left cannot hold whole, and the
-    outbox waits out the road's backoff."""
+    calls spent, the batch is set aside, and the outbox waits out the
+    road's backoff."""
     _refusing(worker, monkeypatch)
     _queue(50)
     with caplog.at_level("ERROR", logger=lastfm_scrobbles.logger.name):
         lastfm_scrobbles.drain()
-    assert len(worker.requests) == 1 + 2 + 4 and worker.scrobbled == []
-    assert len(_outbox(node)) == 50 and 29 * 60 < _held_for() <= 30 * 60
+    assert len(worker.requests) == 2 * 6 + 1 and worker.scrobbled == []
+    assert len(_outbox(node)) == 50 and len(_aside(node)) == 50 and 29 * 60 < _held_for() <= 30 * 60
     said = [r.getMessage() for r in caplog.records if r.name == lastfm_scrobbles.logger.name]
-    assert said == ["Last.fm refused every part of a batch it was sent (Invalid parameters) — the plays wait"]
+    assert said == ["Last.fm refused every part of a batch it was sent (Invalid parameters) — "
+                    "its plays are set aside and the outbox waits"]
 
 
-def test_plays_refused_in_both_halves_are_found_turn_by_turn_and_only_they_are_dropped(node, worker, monkeypatch):
+def test_plays_refused_in_both_halves_are_found_pass_by_pass_and_only_they_are_dropped(node, worker, monkeypatch):
     """Two plays Last.fm refuses, one in each half: a part carried beside
-    them shows the request good, and the halving goes on while the calls
-    left hold a whole level — 2·⌈log₂ n⌉ + 1 at most a batch. What the calls
-    did not reach waits for the lane's next turns; only the two plays are
-    dropped."""
+    them shows the request good, and the halving goes on, a level at a time
+    and the oldest part first, while the calls last — 2·⌈log₂ n⌉ + 1 a
+    batch. What they leave unresolved is set aside for two of the lane's
+    turns and comes back as a batch of its own, at the lane's turn with no
+    flush; only the two plays are dropped."""
     _refusing(worker, monkeypatch, "Song 3", "Song 40")
     _queue(50)
-    lastfm_scrobbles.drain()
-    assert len(worker.requests) == 1 + 2 + 4 + 4 and sum(map(len, worker.scrobbled)) == 38
-    assert [r[2] for r in _outbox(node)] == [f"Song {i}" for i in (*range(6), *range(37, 43))]
-    lastfm_scrobbles.flush()
-    assert lastfm_scrobbles.drain() == pytest.approx(time.time() + lastfm_scrobbles.pace(), abs=5)
+    back = lastfm_scrobbles.drain()
+    assert len(worker.requests) == 2 * 6 + 1 and sum(map(len, worker.scrobbled)) == 41
+    aside = _aside(node)
+    assert [title for title, _ in aside] == [f"Song {i}" for i in (3, 4, 5, *range(37, 43))]
+    assert all(wait == pytest.approx(2 * lastfm_scrobbles.pace(), abs=5) for _, wait in aside)
+    assert back == pytest.approx(time.time() + 2 * lastfm_scrobbles.pace(), abs=5)
 
-    for calls, waiting in ((1 + 2 + 4, 6), (1 + 2 + 4, 0)):
-        _last_call_ago(node, lastfm_scrobbles.pace() / 3600 + 0.01)
+    for calls, waiting in ((2 * 4 + 1, 3), (3, 0)):
+        _come_back(node)
         asked = len(worker.requests)
         lastfm_scrobbles.drain()
         assert len(worker.requests) - asked == calls and len(_outbox(node)) == waiting
     carried = sorted(int(title.split()[1]) for batch in _sent(worker) for title in batch)
     assert carried == [i for i in range(50) if i not in (3, 40)]
+
+
+@pytest.mark.parametrize("refused, carried", [((3, 9, 15, 21, 27, 40), range(31, 37)),
+                                              ((3, 9, 15, 21, 27, 33, 40), range(0))],
+                         ids=["one-part-clean", "none-clean"])
+def test_plays_the_calls_cannot_resolve_are_set_aside_and_the_plays_behind_them_go(
+        node, worker, monkeypatch, refused, carried):
+    """Plays Last.fm refuses spread over a batch, one in every part its
+    calls reach but one — or in every one: what the calls leave unresolved
+    is set aside, and the plays queued behind the batch go next — at once,
+    or once the backoff a batch with nothing carried waits out has passed —
+    never behind it again."""
+    _refusing(worker, monkeypatch, *(f"Song {i}" for i in refused))
+    _queue(100)
+    lastfm_scrobbles.drain()
+    if not carried:
+        assert len(worker.requests) == 2 * 6 + 1 and worker.scrobbled == []
+        assert 29 * 60 < _held_for() <= 30 * 60
+        monkeypatch.setattr(lastfm_scrobbles, "_held_until", 0.0)       # the backoff's half hour passed
+        lastfm_scrobbles.drain()
+    first = [[f"Song {i}" for i in carried]] if carried else []
+    assert len(worker.requests) == 2 * 6 + 2
+    assert _sent(worker) == first + [[f"Song {i}" for i in range(50, 100)]]
+    assert [title for title, _ in _aside(node)] == [f"Song {i}" for i in range(50) if i not in carried]
 
 
 def test_a_refused_session_keeps_the_plays_for_the_account_connected_again(node, worker):

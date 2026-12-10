@@ -36,7 +36,7 @@ import api_cooldown  # noqa: E402
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
 import lastfm  # noqa: E402
-from tests.lastfm_fakes import SESSION, FakeWorker, artist_info  # noqa: E402
+from tests.lastfm_fakes import NODE_KEY, SESSION, FakeWorker, artist_info  # noqa: E402
 
 pytestmark = pytest.mark.lastfm_asks
 
@@ -341,6 +341,71 @@ def test_a_refusal_or_a_turn_given_back_leaves_when_the_lane_last_called(cur, wo
     assert called() > first and _ledger(cur) == {"scrobble": 2}
 
 
+def test_whose_limit_holds_a_lane_is_the_last_refusals_word(cur, worker):
+    """A word at this node's share holds the lane as its own; the network's
+    lane full after it (the Worker's 503) holds it as the network's until the
+    time it named — whatever the node's own word said — and its own share's
+    refusal after that as its own again."""
+    worker.shares["history"] = {"spent": 39, "share": 40}
+    lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert held.own is True and held.frees_at == worker.frees_at
+
+    frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
+    worker.next = [(503, {"error": "spent", "lane": "history", "frees_at": frees.isoformat().replace("+00:00", "Z")})]
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert raised.value.own is False and (held.own, held.frees_at) == (False, frees)
+    assert _shares(cur) == {"history": (40, 40, True)}
+
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert raised.value.own is True and (held.own, held.frees_at) == (True, worker.frees_at)
+
+
+def test_a_word_about_another_key_is_no_word(cur, worker, monkeypatch):
+    """The Worker counts a node's shares by the key its certificate names,
+    and the node keeps each word with that key: after a rotation the new key
+    reads none of the old one's — a share spent, a refusal's time — and asks
+    afresh in its own; the old key's word stays its own."""
+    worker.shares["lookup"] = {"spent": 100, "share": 100}
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.held_back(lastfm.PERSON).own is True
+
+    rotated = "11" * 32
+    monkeypatch.setattr(lastfm, "_identity", lambda: ({"v": 4, "pubkey": rotated}, lambda message: bytes(64)))
+    assert lastfm.node_pubkey() == rotated
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.held_back(lastfm.PERSON) is None
+    assert lastfm.share() is None
+    worker.shares["lookup"] = {"spent": 0, "share": 100}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert lastfm.budget_left(lastfm.PERSON) == 99 and lastfm.share()["spent"] == 1
+    cur.execute("SELECT node_pubkey, spent, frees_at IS NOT NULL FROM lastfm_shares ORDER BY node_pubkey")
+    assert cur.fetchall() == [(NODE_KEY, 100, True), (rotated, 1, False)]
+
+
+def test_the_times_the_worker_names_are_kept_on_this_machines_clock(cur, worker):
+    """This machine's clock half a minute ahead of the Worker's — inside the
+    minute a request is good for, so none is refused as stale. Its answer
+    says its time, and the time its refusal names is kept on this machine's
+    clock: the lane waits for the instant the Worker meant, where read as
+    is, it would have passed here already and the lane would ask again."""
+    worker.clock_lead = -30
+    worker.shares["lookup"] = {"spent": 100, "share": 100}
+    worker.frees_at = datetime.now(timezone.utc) - timedelta(seconds=10)      # 20 s on, by the Worker's clock
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    here = worker.frees_at + timedelta(seconds=30)
+    assert lastfm._skew == -30 and raised.value.frees_at == here
+    # read as is, the refusal's time and the word's renewal had passed: the lane open, to be refused again
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
+    assert lastfm.held_back(lastfm.PERSON).frees_at == here
+
+
 def test_the_networks_full_lane_holds_the_node_until_its_window_frees(cur, worker):
     frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
     worker.next = [(503, {"error": "spent", "lane": "history",
@@ -557,11 +622,12 @@ def test_arms_at_once_leave_the_cache_with_the_tables_deadline(cur):
 # -- the schema ----------------------------------------------------------------------
 
 def test_the_delta_is_the_baselines_blocks_and_runs_again_as_a_no_op(cur):
-    """103 brings a node that ran 102 to 001's: the Worker's lanes, the
-    share it said, the scrobbles' outbox, the history's older listens — and
-    the refusal's own deadline of 101 gone with its one reader. Run again,
-    it changes nothing."""
-    delta = (MIGRATIONS / "103_lastfm_worker.sql").read_text(encoding="utf-8")
+    """The delta brings a node that ran the files before it to 001's: the
+    Worker's lanes, the share it said, the scrobbles' outbox, the history's
+    older listens — and the refusal's own deadline of 101 gone with its one
+    reader. Run again, it changes nothing."""
+    (delta_file,) = MIGRATIONS.glob("*_lastfm_worker.sql")
+    delta = delta_file.read_text(encoding="utf-8")
     baseline = (MIGRATIONS / "001_initial.sql").read_text(encoding="utf-8")
     blocks = [b.strip() for b in delta.split("\n\n") if b.strip().startswith(("DO $$", "CREATE TABLE"))]
     assert len(blocks) == 3 and all(b in baseline for b in blocks)
