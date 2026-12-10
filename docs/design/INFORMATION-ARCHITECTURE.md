@@ -161,7 +161,13 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   when and what answered, and — where nothing answered or a device the node
   knows did not — why a device is often missed (it sleeps). A renderer an
   earlier scan found, pinned or chosen, and a registered HQPlayer, that the
-  last scan did not reach stay listed, dimmed, "not answering now". The drawer
+  last scan did not reach stay listed, dimmed, "not answering now". Since
+  2026-12-10 (B-369) every renderer chosen as the output is kept, as one
+  added by address is, and listed at once after a restart; each renderer row
+  carries the HQPlayer rows' dot (Online, Not answering now, checking…); the
+  scan asks the kept renderers first and its word (`running.kept`) reads the
+  list once mid-scan, as does any change of the kept renderers (`listed`); a
+  kept renderer goes only by its ×, whose toast offers Undo. The drawer
   row's hint shows the active output's label from the SSE `output` field.
   Browser-renderer semantics: the tab that taps "This device" becomes
   the renderer (its tap doubles as the autoplay-unlock gesture); a

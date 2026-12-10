@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 import track_similarity
 import zero_shot
@@ -535,22 +535,35 @@ def renderer_record(renderer: dict) -> dict:
     return {**{f: renderer[f] for f in _RECORD_FIELDS if f in renderer}, "udn": udn_key(renderer["udn"])}
 
 
-def keep_renderer(renderer: dict) -> bool:
-    """Keep a renderer among those the node lists at every start (the pins):
-    the one just chosen as the output (routers.settings) or one a Forget took
-    and its Undo puts back (dlna_restore). Kept already, its record is the
-    newer one and its addresses join those it was kept at, its own first.
-    Whether it was kept anew (a row the open pickers do not hold yet)."""
+def _keep(pins: dict, record: dict) -> bool:
+    """`record` kept among the renderers the node lists at every start
+    (`pins`; the caller holds _pins_lock and saves them): kept already, its record is the newer one and its addresses join those
+    it was kept at, its own first. Whether it was kept anew."""
     from playback.dlna_backend import known_locations
-    record = renderer_record(renderer)
-    with _pins_lock:
-        pins = _dlna_pins()
-        prior = pins.get(record["udn"]) or {}
-        known = list(dict.fromkeys([*known_locations(record), *known_locations(prior)]))[:4]
-        pins[record["udn"]] = {**(renderer_record(prior) if prior else {}), **record,
-                               "location": known[0] if known else None, "locations": known}
-        _dlna_save_pins(pins)
+    prior = pins.get(record["udn"]) or {}
+    known = list(dict.fromkeys([*known_locations(record), *known_locations(prior)]))[:4]
+    pins[record["udn"]] = {**(renderer_record(prior) if prior else {}), **record,
+                           "location": known[0] if known else None, "locations": known}
     return not prior
+
+
+def choose_renderer(renderer: Optional[dict]) -> None:
+    """The output's renderer chosen (routers.settings, the pick) — or none —
+    and the one chosen kept from now on, across restarts and other outputs
+    chosen, until the owner's Forget (B-369): one step under _pins_lock, so a
+    Forget lands before or after both, never between — a selection no row
+    lists. A renderer kept anew is told to every open picker."""
+    from routers.settings import _write
+    record = renderer_record(renderer) if renderer else None
+    with _pins_lock:
+        _write("output.dlna_renderer", record)
+        added = False
+        if record is not None:
+            pins = _dlna_pins()
+            added = _keep(pins, record)
+            _dlna_save_pins(pins)
+    if added:
+        _say_listed()
 
 
 class AddDeviceRequest(BaseModel):
@@ -1130,9 +1143,13 @@ async def _scan_run():
     except ImportError:
         raise HTTPException(status_code=501, detail="async-upnp-client not installed")
     course = _ScanCourse()
+    look = asyncio.ensure_future(_look_kept(course))
     try:
-        result, found = await _scan_look(course)
+        result, found = await _scan_look(course, look)
     except BaseException:
+        if look.done() and not look.cancelled() and look.exception() is not None:
+            logger.warning("the kept renderers' early look failed (%s)", type(look.exception()).__name__)
+        look.cancel()
         course.ended(None, None)
         raise
     course.ended(*found)
@@ -1163,7 +1180,7 @@ async def _look_kept(course: _ScanCourse) -> None:
     course.looked(len(answered), len(pins))
 
 
-async def _scan_look(course: _ScanCourse):
+async def _scan_look(course: _ScanCourse, look: asyncio.Future):
     """SSDP multicast from every local interface, then a unicast sweep for the
     containerised case where multicast cannot leave the bridge — the sweep
     finds the HQPlayers too —, then every address that answered described,
@@ -1171,12 +1188,10 @@ async def _scan_look(course: _ScanCourse):
     not answering now, and one whose SSDP answer cannot reach this node (the
     docker bridge drops a reply from an ephemeral port) is asked where it is
     known. The renderers the node keeps are asked from the start, beside it
-    all (_look_kept). The scan's answer, and how many renderers and HQPlayers
-    it reached."""
+    all (`look`, _look_kept). The scan's answer, and how many renderers and
+    HQPlayers it reached."""
     import hqp_library
     from async_upnp_client.search import async_search
-
-    look = asyncio.ensure_future(_look_kept(course))
 
     # Every address an answer names, by the USN it declared and the address:
     # two answers under one USN — one device on two networks, or another
@@ -1328,8 +1343,13 @@ async def _scan_look(course: _ScanCourse):
     # older record (B-234). The pins are read under the lock too: each of
     # those writes its pin first and its cache entry under this lock, so a
     # pin written after this read is followed by its entry's own step. The
-    # kept renderers' look ends before: this end's word supersedes its.
-    await look
+    # kept renderers' look ends before: this end's word supersedes its. Its
+    # failure is its own (the early word missing), never the scan's
+    try:
+        await look
+    except Exception as e:
+        logger.warning("the kept renderers' early look failed (%s)", type(e).__name__)
+        logger.debug("its failure: %s", e)
     with _dlna_lock:
         pins = _dlna_pins()
         now = {**_dlna_discovered, **pins}
@@ -1490,20 +1510,21 @@ async def dlna_remove(req: DlnaRemoveRequest):
     back (dlna_restore)."""
     from routers.settings import _read, _write
     key = udn_key(req.udn)
+    # the pin and the selection in one step (choose_renderer's)
     with _pins_lock:
         pins = _dlna_pins()
         pin = pins.pop(key, None)
         if pin is not None:
             _dlna_save_pins(pins)
+        active = _read("output.dlna_renderer")
+        chosen = bool(active and udn_key(active.get("udn")) == key)
+        if chosen:
+            _write("output.dlna_renderer", None)
     global _dlna_discovered
     with _dlna_lock:
         found = _dlna_discovered.get(key)
         if found is not None:
             _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
-    active = _read("output.dlna_renderer")
-    chosen = bool(active and udn_key(active.get("udn")) == key)
-    if chosen:
-        _write("output.dlna_renderer", None)
     # What its Seeks showed (DlnaBackend._remember_opus_seek) goes with it:
     # learnt again at its next Seeks, so its Undo does not need it
     facts = _read("output.dlna_opus_seek") or {}
@@ -1518,12 +1539,30 @@ async def dlna_remove(req: DlnaRemoveRequest):
 
 
 class RendererRecord(BaseModel):
-    udn: str = Field(min_length=1, max_length=128)
+    """A renderer's record as a page sends it back (the pick, an Undo): a UDN
+    of its form, plain-HTTP addresses — what a scan would have taken."""
+    udn: str
     name: Optional[str] = None
     model: Optional[str] = None
     manufacturer: Optional[str] = None
     location: Optional[str] = None
     locations: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("udn")
+    @classmethod
+    def _udn_of_its_form(cls, udn: str) -> str:
+        if not udn.strip() or not _UDN_FORM.fullmatch(udn):
+            raise ValueError("a UDN of its form is required")
+        return udn
+
+    @field_validator("location", "locations")
+    @classmethod
+    def _plain_http(cls, value):
+        from urllib.parse import urlparse
+        for loc in ([value] if isinstance(value, str) else value or []):
+            if urlparse(loc).scheme != "http":
+                raise ValueError("a renderer's address is a plain-HTTP URL")
+        return value
 
 
 class DlnaRestoreRequest(BaseModel):
@@ -1540,10 +1579,22 @@ async def dlna_restore(req: DlnaRestoreRequest):
     global _dlna_discovered
     from routers.settings import _read, _write
     record = renderer_record(req.renderer.model_dump(exclude_none=True))
-    if req.pinned:
-        keep_renderer(record)
-    if req.chosen and _read("output.dlna_renderer") is None:
-        _write("output.dlna_renderer", record)
+    with _pins_lock:
+        pins = _dlna_pins()
+        prior = pins.get(record["udn"])
+        if prior is not None:
+            # kept again since (a pick): what it holds is newer; the
+            # addresses it lacks join behind its own
+            from playback.dlna_backend import known_locations
+            known = list(dict.fromkeys([*known_locations(prior), *known_locations(record)]))[:4]
+            pins[record["udn"]] = {**prior, "locations": known}
+            _dlna_save_pins(pins)
+        elif req.pinned or req.chosen:
+            # the selection is always among the kept (choose_renderer)
+            _keep(pins, record)
+            _dlna_save_pins(pins)
+        if req.chosen and _read("output.dlna_renderer") is None:
+            _write("output.dlna_renderer", record)
     if not (req.pinned or req.chosen):
         with _dlna_lock:
             if record["udn"] not in _dlna_discovered:

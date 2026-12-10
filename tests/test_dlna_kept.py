@@ -108,10 +108,39 @@ def test_a_renderer_only_a_scan_found_comes_back_as_found_not_kept(node, monkeyp
     assert _read("output.dlna_pinned") is None
 
 
-def test_undo_refuses_a_renderer_without_its_udn(node):
-    from fastapi import HTTPException
-    with pytest.raises((HTTPException, ValueError)):
-        _undo({"renderer": {**SPEAKER, "udn": ""}, "pinned": True, "chosen": False})
+def test_the_output_forgotten_with_no_pin_comes_back_kept(node, monkeypatch):
+    """The selection is always among the renderers kept: a renderer chosen on
+    a node whose pick was never kept (an older node's), forgotten and put
+    back, is kept as well as chosen."""
+    _write("output.dlna_renderer", SPEAKER)
+    answer = _forget(SPEAKER["udn"])
+    assert (answer["removed"], answer["pinned"], answer["chosen"]) == (True, False, True)
+    _undo(answer)
+    _restart(monkeypatch)
+    assert _rows() == [("uuid:speaker-1", "Speaker", True)]
+    assert _read("output.dlna_renderer") == SPEAKER
+
+
+def test_undo_after_a_pick_keeps_what_the_pick_wrote(node):
+    """Forgotten, chosen again at a new address, then the Undo: the pick's
+    record stands, the address the Undo knew joins behind it."""
+    _write("output.dlna_pinned", [SPEAKER])
+    answer = _forget(SPEAKER["udn"])
+    moved = {"udn": SPEAKER["udn"], "name": "Speaker", "location": "http://192.0.2.41:49152/d.xml"}
+    player.choose_renderer(moved)
+    _undo(answer)
+    (pin,) = _read("output.dlna_pinned")
+    assert pin["location"] == moved["location"]
+    assert pin["locations"] == [moved["location"], *SPEAKER["locations"]]
+
+
+@pytest.mark.parametrize("renderer", [
+    {**SPEAKER, "udn": ""}, {**SPEAKER, "udn": "   "}, {**SPEAKER, "location": "https://192.0.2.40/d.xml"},
+    {**SPEAKER, "locations": ["file:///etc/passwd"]}])
+def test_undo_refuses_a_record_a_scan_would_not_have_taken(node, renderer):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _undo({"renderer": renderer, "pinned": True, "chosen": False})
     assert _read("output.dlna_pinned") is None
 
 
@@ -152,7 +181,7 @@ def test_the_start_step_writes_nothing_on_a_node_that_never_chose_a_renderer(nod
     assert _read("output.dlna_pinned") is None
 
 
-def test_the_start_step_runs_in_the_migrations_order():
+def test_the_start_step_is_wired_into_the_start():
     import inspect
     pending = inspect.getsource(db_migrate.apply_pending)
     assert 'if not _marked(conn, "dlna_kept_v1"):' in pending

@@ -326,6 +326,22 @@ def test_a_kept_renderer_is_a_row_at_once_and_its_reach_told_while_the_sweep_run
     assert all(not (s["running"] or {}).get("kept") for s in lan.told[told:])
 
 
+def test_the_kept_renderers_look_failing_fails_no_scan(lan, renderers, monkeypatch, caplog):
+    """The early word is the look's own: its failure is said in the log and
+    the scan ends as it would have, its renderers listed."""
+    import logging
+
+    async def broken(course):
+        raise RuntimeError("the look broke")
+    monkeypatch.setattr(player, "_look_kept", broken)
+    shelf = renderers()
+    lan.answers["192.0.2.40"] = ([(f"{shelf.udn}::urn:x", shelf.location)], None)
+    with caplog.at_level(logging.WARNING, logger=player.logger.name):
+        asyncio.run(player._scan_run())
+    assert lan.told[-1]["last"]["failed"] is False and lan.told[-1]["last"]["renderers"] == 1
+    assert any("early look failed" in r.message for r in caplog.records)
+
+
 def test_older_addresses_crowd_out_no_renderer_new_to_the_network():
     """Remembered addresses past the bound on hosts of their own: an answer
     from a host the node never knew is still described, and so is where each
