@@ -1553,7 +1553,10 @@ the owner's design.
   or in a warm-up between two steps) leaves with HQPlayer's own word, and
   the rest goes on, those timed before it still held to the pause's bound;
   any other failure there (a speed play's Status gone quiet among them) is
-  no filter's own and ends the sitting. HQPlayer failing inside the test,
+  no filter's own and ends the sitting. A speed play that stops without
+  having moved is started again, once, as the benchmark's point is; only
+  one that stops again leaves its filter as unread ("Its speed could not be
+  read here just now", with "Try it"). HQPlayer failing inside the test,
   after an answer, ends it with what was answered shown as a Stop's is (in
   the chain "Keep mine" first) and why it ended; where HQPlayer did not
   take their filter back the result says that and offers no pick. A word

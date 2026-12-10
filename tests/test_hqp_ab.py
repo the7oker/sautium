@@ -145,6 +145,7 @@ class TimedHqp(FakeHqp):
         self.refused = []              # the names of each SetFilter it refused
         self.refuse_volume = False     # Volume refused (a fixed volume)
         self.refuse_pause = False      # Pause refused
+        self.balk = {}                 # filter -> Plays answered OK that start nothing
         self.adds = []                 # times of each cut's PlaylistAdd
         self.stream0 = None            # when the meter's stream of the entry began
         # The passage's own head: ('z', s) seconds of digital silence or
@@ -355,6 +356,10 @@ class TimedHqp(FakeHqp):
                         '<GetInfo name="fake" product="Signalyst HQPlayer Fake" '
                         'version="6" platform="Linux" engine="6.3.3"/>')
             if cmd == "Play":
+                name = self.FILTERS[self.slots["x1"]]
+                if self.balk.get(name):
+                    self.balk[name] -= 1
+                    return '<Play result="OK"/>'
                 self._play(now)
                 return '<Play result="OK"/>'
             if cmd == "Stop":
@@ -3447,3 +3452,21 @@ def test_hqplayer_failing_before_any_answer_ends_the_sitting_with_its_line_alone
     assert v["note"].startswith("HQPlayer refused the filter")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
     assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+
+
+def test_a_speed_play_that_stops_once_is_started_again_and_only_a_second_stop_takes_the_filter_out(ab, monkeypatch):
+    """The design session, 2026-12-10 (O7): a candidate leaves unread only
+    by the benchmark's own standard — stopped again after its one re-Play,
+    never having moved. A transient stop takes none out."""
+    _marks(monkeypatch, {})
+    ab.fake.balk = {"ringy": 1, "hires": 2}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(go=False, timeout=600)
+    s = hqp_ab._sitting
+    assert v["phase"] == "dropped"
+    assert [(d["name"], d["why"]) for d in v["dropped"]] == [("hires", hqp_ab.WORDS["unread"])]
+    assert "ringy" in s.pool and "ringy" in s.timings
+    read = {f for f, in ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")}
+    assert "ringy" in read and "hires" not in read
+    assert ab.fake.balk == {"ringy": 0, "hires": 0}

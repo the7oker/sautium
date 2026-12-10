@@ -1545,7 +1545,11 @@ class Sitting:
 
     def _speed(self, name: str, uri: str, token: str) -> Dict[str, Any]:
         """One filter on the signal until Settle decides: its verdict
-        (hqp_benchmark.Settle.feed), or `failed` with why."""
+        (hqp_benchmark.Settle.feed), or `failed` with why — by the
+        benchmark's own standard: a play that stops without having moved is
+        started again, once, and only one that stops again is HQPlayer's
+        answer for that filter (the design session, 2026-12-10: a transient
+        stop takes no candidate out)."""
         from hqplayer_client import PlaybackState
         from playback.hqp_benchmark import STOP_TICKS, TICK_S, Settle
         link = self.link
@@ -1555,6 +1559,7 @@ class Sitting:
         if not link("play"):
             return {"failed": f"HQPlayer did not play it ({link.refusal()})"}
         stopped = misses = 0
+        replayed = False
         while True:
             self._pause(TICK_S)
             status = link("get_status")
@@ -1568,8 +1573,14 @@ class Sitting:
             if status.state != PlaybackState.STOPPED and status.uri and token not in status.uri:
                 raise _Left(TAKEN, taken=True)
             stopped = stopped + 1 if status.state == PlaybackState.STOPPED and not settle.moved else 0
+            if stopped and not replayed and (settle.playing is not None or stopped >= STOP_TICKS):
+                replayed, stopped = True, 0
+                if not link("play"):
+                    verdict = {"failed": f"HQPlayer did not play it ({link.refusal()})"}
+                    break
+                continue
             if stopped >= STOP_TICKS:
-                verdict = {"failed": "HQPlayer stopped it without playing"}
+                verdict = {"failed": "HQPlayer stopped it again without playing"}
                 break
             verdict = settle.feed(time.monotonic(), status)
             if verdict is not None:
