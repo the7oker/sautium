@@ -3,9 +3,13 @@ the migrations): "from here" on the routes that start an album — the whole
 album queued, the play started at the chosen track, the session the album's
 own (B-156); where a session's listen stopped, kept on its slot by the
 archive and read by the history page (B-158); Play from the blue dot — the
-replay started at that slot and second. An output that takes every mutation
-as it is and keeps what it was told; a provider on no network."""
+replay started at that slot and second; the stop kept with the queue where a
+stretch of sound ends, and read again after a restart (B-353). An output that
+takes every mutation as it is and keeps what it was told; a provider on no
+network."""
 
+import json
+import shutil
 import sys
 import threading
 import time
@@ -157,7 +161,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(mgr, "ensure_active", lambda: out)
     yield {"mgr": mgr, "out": out, "player": player, "cur": cur, "owned": owned,
            "streamed": streamed, "files": files, "tracks": tracks, "phantoms": phantoms,
-           "tracker": tracker}
+           "tracker": tracker, "proxy": proxy}
     assert _wait(lambda: all(not look.looking and not look.wanted for look in list(scanner._looks.values())))
     _wait(lambda: not [t for t in threading.enumerate() if t.name == "queue-reach"])
     conn.close()
@@ -512,3 +516,222 @@ def test_the_life_data_merge_names_the_stop(node):
     src = (BACKEND / "life_merge.py").read_text()
     insert = src[src.index("INSERT INTO session_tracks"):]
     assert "stop_seconds" in insert[:insert.index("ON CONFLICT")]
+
+
+# -- B-353: the stop kept across a restart -----------------------------------------
+
+
+@pytest.fixture
+def kept(node, monkeypatch):
+    """The node whose queue is written when it is told to be: the persist the
+    debounce writes a second later is written at once — what a restart finds
+    is what the events wrote, nothing a stop of the node's flushed (a power
+    cut)."""
+    mgr = node["mgr"]
+    monkeypatch.setattr(mgr, "_schedule_persist", mgr._persist_queue)
+    return node
+
+
+def _stored(node) -> dict:
+    node["cur"].execute("SELECT value FROM user_settings WHERE key = 'player.queue'")
+    row = node["cur"].fetchone()
+    return row[0] if row else {}
+
+
+def _restart(node, monkeypatch) -> dict:
+    """The process gone with no stop of its own, and another started over the
+    same database: the tracker's and the sessions' memory as a process starts
+    with it, a new manager whose start (init_from_settings) restores the
+    stored queue and attaches its output — which says where it rests, as
+    every output's attach does."""
+    from playback import manager as manager_mod, sessions
+    from playback.manager import PlaybackManager
+    tracker, player = node["tracker"], node["player"]
+    _written(node)
+    for name, value in (("_play_session", None), ("_carried", False), ("_last_heard", None),
+                        ("_sounding", False)):
+        monkeypatch.setattr(tracker, name, value, raising=False)
+    monkeypatch.setattr(sessions, "_current", sessions._AS_STORED)
+    fresh = PlaybackManager()
+    monkeypatch.setattr(fresh, "_schedule_persist", fresh._persist_queue)
+    fresh.lane.attach(node["proxy"])
+    out = _Output(fresh._on_backend_status)
+    out._queue = fresh.queue
+
+    def attach(kind, **cfg):
+        fresh._active = out
+        fresh._on_backend_status(out, PlaybackStatus(state="stopped", queue_index=0))
+    monkeypatch.setattr(fresh, "activate", attach)
+    monkeypatch.setattr(fresh, "ensure_active", lambda: out)
+    monkeypatch.setattr(player, "manager", fresh)
+    monkeypatch.setattr(manager_mod, "manager", fresh)
+    fresh.init_from_settings()
+    return {**node, "mgr": fresh, "out": out}
+
+
+def _archived_session(node) -> str:
+    _written(node)
+    node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NOT NULL "
+                        "ORDER BY ended_at DESC LIMIT 1")
+    return node["cur"].fetchone()[0]
+
+
+def _stopped_then_restarted(kept, monkeypatch) -> dict:
+    """B-353 as the master met it: the album stopped at its third track at
+    1:15 (a person's Stop), then the node restarted."""
+    _album(kept)
+    _heard(kept, 3, 75.0)
+    kept["mgr"]._on_backend_status(kept["out"], PlaybackStatus(state="stopped", queue_index=3))
+    return _restart(kept, monkeypatch)
+
+
+def test_a_stop_survives_a_restart_and_the_next_play_archives_it(kept, monkeypatch):
+    """The next play after the restart archived the session with no stop, so
+    its page said Play: the stop is kept with the queue where it settled, the
+    start puts it back on its slot, and the archive writes it there."""
+    from routers.home import get_listening_session
+    node = _stopped_then_restarted(kept, monkeypatch)
+    assert node["mgr"].latest_status["heard"] == {"index": 3, "track_id": node["tracks"][2],
+                                                  "position": 75.0}
+    _another(node)
+    assert _stops(node) == [(2, 75.0)]
+    assert get_listening_session(_archived_session(node))["stop"] == {"position": 2, "seconds": 75.0}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_after_a_restart_the_session_pages_say_resume(kept, monkeypatch):
+    """The page's own rule (app-shell.js sessionDotView) over what the server
+    gives after the restart: the resting queue's stop on the status, then the
+    archived session's — Resume at the stop, both times."""
+    from routers.home import get_listening_session
+    from tests.test_from_here_screen_js import _function, _node
+    view = _function("sessionDotView(slots, positions, playlist, status, stop, chosen)")
+
+    def page(slots, playlist, status, stop):
+        return _node(f"'use strict';\n{view}\nconsole.log(JSON.stringify(sessionDotView("
+                     f"{json.dumps(slots)}, {json.dumps(list(range(len(slots))))}, "
+                     f"{json.dumps(playlist)}, {json.dumps(status)}, {json.dumps(stop)}, null)));")
+
+    node = _stopped_then_restarted(kept, monkeypatch)
+    live = [{"track_id": it.track_id} for it in node["mgr"].queue.snapshot()]
+    resting = page(node["tracks"], live, node["mgr"].latest_status, None)
+    assert (resting["dot"], resting["resume"]) == ({"position": 2, "seconds": 75.0}, True)
+    _another(node)
+    d = get_listening_session(_archived_session(node))
+    live = [{"track_id": it.track_id} for it in node["mgr"].queue.snapshot()]
+    archived = page([t["track_id"] for t in d["tracks"]], live, node["mgr"].latest_status, d["stop"])
+    assert (archived["dot"], archived["resume"]) == ({"position": 2, "seconds": 75.0}, True)
+
+
+def test_a_paused_queue_says_its_stop_after_a_restart(kept, monkeypatch):
+    """The resting queue's status after the restart names where its listen
+    stopped — a pause is such a stop — as it did before the restart."""
+    _album(kept)
+    _heard(kept, 2, 40.0)
+    _heard(kept, 2, 40.5, state="paused")
+    node = _restart(kept, monkeypatch)
+    assert node["mgr"].latest_status["heard"] == {"index": 2, "track_id": node["tracks"][1],
+                                                  "position": 40.0}
+
+
+def test_a_stop_near_its_tracks_end_is_the_next_slots_start_after_a_restart(kept, monkeypatch):
+    _album(kept)
+    _heard(kept, 2, 195.0)
+    kept["mgr"]._on_backend_status(kept["out"], PlaybackStatus(state="stopped", queue_index=2))
+    node = _restart(kept, monkeypatch)
+    assert node["mgr"].latest_status["heard"] == {"index": 3, "track_id": node["tracks"][2],
+                                                  "position": 0.0}
+    _another(node)
+    assert _stops(node) == [(2, 0.0)]
+
+
+def test_a_queue_heard_out_keeps_no_stop_across_a_restart(kept, monkeypatch):
+    """Played to its end, the queue keeps its last second as it was heard —
+    the near-end rule reads it as heard out, after the restart as before: no
+    stop on the resting queue, and its session, closed at its end, is not
+    archived again."""
+    _album(kept)
+    _heard(kept, 4, 199.0)
+    kept["mgr"]._on_backend_status(kept["out"], PlaybackStatus(state="stopped", queue_index=4))
+    assert _stored(kept)["heard"] == {"slot": 3, "second": 199.0, "length": 200.0}
+    node = _restart(kept, monkeypatch)
+    assert "heard" not in node["mgr"].latest_status
+    _another(node)
+    assert _stops(node) == []
+
+
+def test_a_play_cut_by_a_restart_keeps_the_start_of_the_track_it_played(kept, monkeypatch):
+    """A power cut mid-play: no pause, no Stop. What is kept is the stop the
+    last event settled — the track that played, at the second its listen
+    began (another slot sounding is a listen's end); its seconds after are
+    no event's, written by no tick. A cut before anything of a new queue
+    sounded keeps no stop: the stop heard last is of the queue before."""
+    _album(kept)
+    for second in (1.0, 30.0, 90.0):
+        _heard(kept, 2, second)
+    node = _restart(kept, monkeypatch)
+    assert node["mgr"].latest_status["heard"] == {"index": 2, "track_id": node["tracks"][1],
+                                                  "position": 1.0}
+    _another(node)
+    assert _stops(node) == [(1, 1.0)]
+    node = _restart(node, monkeypatch)                # the streamed album queued, none of it heard
+    assert "heard" not in node["mgr"].latest_status
+    _album(node)
+    assert _stops(node) == [(1, 1.0)]                 # the streamed album's session: no stop
+
+
+def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, monkeypatch):
+    """What writes the queue with its stop: another slot sounding (a listen's
+    start, a listen's end), a pause, a Stop, another controller taking the
+    output, the output gone (said again while it stays gone) and the output
+    let go — a switch, the node's stop. A tick that only moves the second,
+    and a resume of the same listen, write nothing."""
+    mgr, out = kept["mgr"], kept["out"]
+    writes = []
+    persist = mgr._persist_queue
+    monkeypatch.setattr(mgr, "_schedule_persist", lambda: writes.append(1) or persist())
+    _album(kept)
+
+    def said(status=None):
+        """Writes since the last look, and the stop stored."""
+        if status is not None:
+            mgr._on_backend_status(out, status)
+        n = len(writes)
+        writes.clear()
+        return n, _stored(kept).get("heard")
+
+    def tick(state, slot, second, **extra):
+        return said(PlaybackStatus(state=state, position=second, length=200.0, queue_index=slot,
+                                   item=mgr.queue.item_at(slot), extra=extra))
+
+    said()
+    assert tick("playing", 1, 0.5) == (1, {"slot": 0, "second": 0.5, "length": 200.0})
+    assert [tick("playing", 1, s)[0] for s in (10.0, 20.0, 30.0)] == [0, 0, 0]
+    assert tick("paused", 1, 30.2) == (1, {"slot": 0, "second": 30.0, "length": 200.0})
+    assert tick("playing", 1, 31.0)[0] == 0                   # the same listen resumed
+    assert tick("playing", 2, 0.4) == (1, {"slot": 1, "second": 0.4, "length": 200.0})
+    assert tick("playing", 2, 50.0)[0] == 0
+    assert tick("playing", 2, 51.0, taken=True) == (1, {"slot": 1, "second": 50.0, "length": 200.0})
+    assert tick("playing", 2, 52.0)[0] == 0                   # taken back at its spot
+    assert said(PlaybackStatus(state="disconnected")) == (1, {"slot": 1, "second": 52.0, "length": 200.0})
+    assert said(PlaybackStatus(state="disconnected"))[0] == 0
+    assert tick("playing", 2, 53.0)[0] == 0
+    assert tick("stopped", 2, 0.0) == (1, {"slot": 1, "second": 53.0, "length": 200.0})
+    assert tick("playing", 2, 54.0)[0] == 0
+    mgr.activate(None, stop_old=False)                        # the node's stop lets it go
+    assert said() == (1, {"slot": 1, "second": 54.0, "length": 200.0})
+
+
+def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypatch):
+    """At the node's stop the output is let go (stop_status_poller) and the
+    write the debounce holds goes then (persist_owed) — never left to a timer
+    the process takes with it."""
+    mgr = node["mgr"]
+    monkeypatch.delattr(mgr, "_schedule_persist")             # the debounce as it runs
+    _album(node)
+    _heard(node, 2, 61.0)
+    mgr.activate(None, stop_old=False)
+    owed = mgr._persist_timer
+    mgr.persist_owed()
+    assert owed.finished.is_set()
+    assert _stored(node)["heard"] == {"slot": 1, "second": 61.0, "length": 200.0}

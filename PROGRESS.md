@@ -2443,6 +2443,12 @@ B-158).
   (`session_tracks.stop_seconds`). Listening history draws one dot at a
   time — amber where the session plays, else blue at the stop — and the
   moved dot is the page's, never stored.
+- **The stop survives a restart** (2026-12-10, STOP-KEEP-1, B-353): it goes
+  with the persisted queue (`player.queue`'s `heard`: the slot, its second
+  and length), written where the stop settles — a pause, a Stop, a listen's
+  end, the output taken, gone or let go, the node's stop — never per tick,
+  and the start's restore puts it back on its slot. A power cut mid-play
+  keeps the start of the track that played, the last such event.
 
 ### A library of several folders (2026-11-26)
 

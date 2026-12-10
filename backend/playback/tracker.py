@@ -58,8 +58,16 @@ _settled = threading.Condition(_lock)
 _scrobbler = None
 # The last queue item that sounded, the second it was at and its length —
 # kept across a Stop, a pause and the listen's end: where a listen stopped
-# (stop_in) is what was last heard, not where the output rests after it
+# (stop_in) is what was last heard, not where the output rests after it. The
+# start's restore of the persisted queue sets it on its slot (heard_before)
 _last_heard: "Optional[tuple]" = None
+# Whether the latest tick sounded a slot of ours (playing — not another
+# controller's sound, not an entry that is not ours). The stop settles where
+# a stretch of sound ends — the tick after the last that sounded, the output
+# falling silent with no tick (silenced) — and where another slot sounds (a
+# listen's end): the moments the manager keeps it with the persisted queue
+# (B-353), never a tick in between
+_sounding = False
 # A stop this close to its track's end is that track heard out: the stop is
 # the next slot's start
 _STOP_NEAR_END = 10.0
@@ -281,8 +289,7 @@ def stop_in(items: list) -> Optional[tuple[int, float]]:
     (none past the last: the list was heard out). None when nothing of
     `items` sounded — a queue never played, or one the last sound was not
     of."""
-    with _lock:
-        heard = _last_heard
+    heard = last_heard()
     if heard is None:
         return None
     item, second, length = heard
@@ -293,6 +300,34 @@ def stop_in(items: list) -> Optional[tuple[int, float]]:
     if length > 0 and second >= length - _STOP_NEAR_END:
         return (at + 1, 0.0) if at + 1 < len(items) else None
     return at, round(float(second), 2)
+
+
+def last_heard() -> Optional[tuple]:
+    """What sounded last — (item, second, length) — or None: the stop as
+    stop_in reads it, and as the manager keeps it with the queue."""
+    with _lock:
+        return _last_heard
+
+
+def heard_before(item, second: float, length: float) -> None:
+    """The stop the persisted queue kept, on its slot as the start restored
+    it (PlaybackManager._restore_persisted_queue): what sounded last before
+    this process, read by stop_in — the resting queue's status, the archive
+    — as a stop heard here is, until something sounds (B-353)."""
+    global _last_heard
+    with _lock:
+        _last_heard = (item, second, length)
+
+
+def silenced() -> bool:
+    """The output fell silent with no tick to say so: it went away
+    (disconnected), or was let go (an output switch, a hold, the node's
+    stop). Whether a stretch of sound was going on — its stop settled
+    here."""
+    global _sounding
+    with _lock:
+        was, _sounding = _sounding, False
+    return was
 
 
 def _play_identity(item) -> Optional[dict]:
@@ -396,7 +431,7 @@ def _write_listen(p: dict) -> None:
 
 def track_play_event(state_name: str, position: float, length: float,
                      item, *, external: bool = False, holds: bool = False,
-                     corrected: bool = False, taken: bool = False, restart: bool = False) -> None:
+                     corrected: bool = False, taken: bool = False, restart: bool = False) -> bool:
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
@@ -441,14 +476,25 @@ def track_play_event(state_name: str, position: float, length: float,
     playing item's track rewritten under the
     listen (follow) is the same listen: the tick reads the item's uuid and
     the session's under one lock with that re-key. A listen the tick ends is
-    handed over under it (_saving)."""
+    handed over under it (_saving).
+
+    Returns whether the stop settled at this tick (_sounding): it ended a
+    stretch of sound — a pause, a Stop, the output taken, an entry not ours,
+    a seek's load — or another slot sounded, a listen's end. A tick with no
+    slot (mid-mutation) sounds on: the stretch goes on."""
+    global _sounding
     with _lock:
+        before = _last_heard
         ended = _track_play_event(state_name, position, length, item, external=external,
                                   holds=holds, corrected=corrected, taken=taken, restart=restart)
-        if ended is None:
-            return
-        ended.ended_at = datetime.now(timezone.utc)
-        _hand_over(ended)
+        sounds = state_name == "playing" and not external and not taken
+        moved = _last_heard is not before and (before is None or before[0] is not _last_heard[0])
+        settled = moved or (_sounding and not sounds)
+        _sounding = sounds
+        if ended is not None:
+            ended.ended_at = datetime.now(timezone.utc)
+            _hand_over(ended)
+    return settled
 
 
 def hand_over(write: Callable[[], None]) -> None:

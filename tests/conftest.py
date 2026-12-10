@@ -304,6 +304,19 @@ def _active_session_unread(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nothing_heard(monkeypatch):
+    """What the play tracker last heard, and whether it sounds now, as a
+    process holds them (playback.tracker): a test starts in a process that
+    has heard nothing — what one test's ticks sounded settles no stop of the
+    next one's, whose settling writes the queue (B-353). Read off the modules
+    loaded."""
+    tracker = sys.modules.get("playback.tracker")
+    if tracker is not None:
+        monkeypatch.setattr(tracker, "_last_heard", None)
+        monkeypatch.setattr(tracker, "_sounding", False)
+
+
+@pytest.fixture(autouse=True)
 def _sharing_unread(monkeypatch):
     """The sharing switch as a process holds it (routers/sync: read at the
     backend's start, then moved by its event): a test starts in a process
