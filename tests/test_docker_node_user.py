@@ -58,9 +58,13 @@ def test_every_credential_the_settings_read_is_held():
     from config import SECRET_ENV, Settings
     credentials = {name.upper() for name in Settings.model_fields
                    if re.search(r"password|secret|token|key$|_user$|username|email", name)}
-    assert {"POSTGRES_PASSWORD", "CODEX_API_KEY", "LASTFM_SESSION_KEY"} <= credentials <= SECRET_ENV
+    assert {"POSTGRES_PASSWORD", "CODEX_API_KEY", "GENIUS_ACCESS_TOKEN"} <= credentials <= SECRET_ENV
     # read by nothing since SEC-S5 §18, dropped all the same: an older .env holds a password there
     assert {"P2P_USERNAME", "P2P_PASSWORD"} <= SECRET_ENV and "P2P_PASSWORD" not in credentials
+    # and Last.fm's since LASTFM-WORKER-1 (the key is the network Worker's, the session the
+    # authorization flow's): an older .env holds a key or a session there
+    lastfm = {"LASTFM_API_KEY", "LASTFM_API_SECRET", "LASTFM_USERNAME", "LASTFM_SESSION_KEY"}
+    assert lastfm <= SECRET_ENV and not lastfm & credentials
 
 
 def test_the_processes_that_start_agents_hold_the_secrets_before_anything_else():
