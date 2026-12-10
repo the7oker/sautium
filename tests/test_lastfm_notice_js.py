@@ -31,6 +31,7 @@ PAGE = "\n".join([
     _block("function trimLastFmTail(text) {"),
     _block("function lastFmNoticeHtml(notice, url) {"),
     _block("function proseBlockHtml(summary, full, notice = '') {"),
+    _block("function sourceCreditHtml({ lastfm, listenbrainz } = {}) {"),
 ])
 
 NOTICE = ("Read more on Last.fm. User-contributed text is available under the Creative "
@@ -78,3 +79,23 @@ console.log(JSON.stringify([
         '&quot;&lt;X&gt;&quot;</p>',
         '<p class="bio-notice"><a href="https://www.last.fm/music/$&amp;$&#39;" target="_blank" '
         'rel="noopener">Read more on Last.fm</a></p>']
+
+
+def test_last_fms_data_is_credited_as_its_terms_ask_linked_to_its_page():
+    """Clause 2.5 (4.2.2 asks it wherever Last.fm's data is shown): "powered by
+    AudioScrobbler and Last.fm", linked back to the catalogue page the data came
+    from — as text: Last.fm's logo is a Mark that needs its approval (7.1;
+    LASTFM-PROXY-LEGAL-1 § 6, LASTFM-WORKER-1)."""
+    got = _node("""
+console.log(JSON.stringify([
+  sourceCreditHtml({lastfm: 'https://www.last.fm/music/Adele'}),
+  sourceCreditHtml({lastfm: 'https://www.last.fm/music/Adele', listenbrainz: true}),
+  sourceCreditHtml({lastfm: 'https://www.last.fm/music/"><b>'}),
+  sourceCreditHtml({}),
+]));
+""")
+    assert got[0] == ('<div class="source-credit"><div><a href="https://www.last.fm/music/Adele" '
+                      'target="_blank" rel="noopener">powered by AudioScrobbler and Last.fm</a></div></div>')
+    assert got[1].startswith(got[0][:-len("</div>")]) and "listening statistics from ListenBrainz" in got[1]
+    assert '"><b>' not in got[2] and "&quot;&gt;&lt;b&gt;" in got[2]
+    assert got[3] == ""

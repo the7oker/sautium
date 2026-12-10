@@ -20,6 +20,7 @@ import threading
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -124,15 +125,13 @@ def node(harness, scratch_dsn, monkeypatch):
     with conn.cursor() as cur:
         cur.execute("TRUNCATE lastfm_import, pending_scrobble_artists, pending_scrobbles, lastfm_calls, "
                     "lastfm_shares, lastfm_outbox, external_api_cooldown, user_settings, tracks CASCADE")
-    conn.started = started
-    conn.key = key
-    yield conn
+    yield SimpleNamespace(conn=conn, started=started)
     conn.close()
     pool.closeall()
 
 
-def _rows(conn, sql: str) -> list:
-    with conn.cursor() as cur:
+def _rows(node, sql: str) -> list:
+    with node.conn.cursor() as cur:
         cur.execute(sql)
         return cur.fetchall()
 

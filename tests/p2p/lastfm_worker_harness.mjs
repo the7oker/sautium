@@ -23,6 +23,14 @@ import { createHash, webcrypto } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { objectOf } from "./do_emulation.mjs";
 
+// Node's own process warnings (node:sqlite is experimental in Node 22) go to
+// stderr, never among the Worker's lines: Node's printer writes through
+// console.error, which the privacy scenario captures (below), and whether
+// the import's warning comes before or after the capture is a matter of
+// ticks. Set before the first await, so no tick runs the printer first.
+process.removeAllListeners("warning");
+process.on("warning", (w) => process.stderr.write(`${w.name}: ${w.message}\n`));
+
 const { subtle } = webcrypto;
 const args = process.argv.slice(2);
 const authoritySeedHex = args[0];
