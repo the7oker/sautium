@@ -1567,7 +1567,10 @@ automatic update on, never at once). The import cuts the voice rows to what
 the loader keeps (`_as_the_loader_keeps`), the subtree walk
 (`slice_trust.subtree_ok`) reaches them from the matched groups alone, and a
 group's word changes once the blob's ledger and index rows are in
-(`_import_one`). The re-ask load: VOICE-BUILD-PROPOSAL (private) § Re-ask.
+(`_import_one`). The re-ask is paced by what was there: a requester asks ~25
+names a minute, a dump node builds at most 120 a minute and serves a stored
+blob whatever the budget, and a name past it is `missing` for that answer and
+asked again at the next cycle.
 
 **One requester for both runtimes (2026-09-24).** The cycle left the
 launcher's P2PManager for `desktop/p2p/mb_slice_cycle.py`, which the Docker
