@@ -123,6 +123,32 @@ class Library:
                          (str(track), variant, path, sample_rate))
         return self.cur.fetchone()[0]
 
+    def endpoint(self) -> int:
+        self.cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('HQPlayerEmbedded') RETURNING id")
+        return self.cur.fetchone()[0]
+
+    def held(self, track, album, endpoint, path, *, duration=365.5) -> int:
+        """A file in the library of the HQPlayer `endpoint` names."""
+        self.cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                         "VALUES (%s, %s, 'hqplayer', %s) RETURNING id",
+                         (str(album), path.rsplit("/", 1)[0], endpoint))
+        variant = self.cur.fetchone()[0]
+        self.cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, file_format, "
+                         "  sample_rate, bit_depth, duration_seconds) "
+                         "VALUES (%s, %s, %s, 'FLAC', 44100, 16, %s) RETURNING id",
+                         (str(track), variant, path, duration))
+        return self.cur.fetchone()[0]
+
+
+HELD = "/media/FLASH/Night Walks/01.flac"
+
+
+def _held_slot(track, album, endpoint, path=HELD):
+    from playback.queue import QueueItem
+    return QueueItem(track_id=str(track), media_file_id=None,
+                     source={"kind": "hqp", "path": path, "format": "FLAC", "endpoint": endpoint},
+                     title="Antiphon", artist="Hidden Orchestra", album_id=str(album))
+
 
 class StubOutput:
     """The active output as rebind_files sees it: an id, maybe an endpoint,
@@ -227,16 +253,14 @@ def test_a_track_gone_with_its_file_leaves_an_inert_entry(conn, mgr):
 
 
 def test_a_way_in_that_named_a_gone_file_is_read_again(conn, mgr):
-    from playback.queue import QueueItem
     with conn.cursor() as cur:
         lib = Library(cur)
         album = lib.album()
         t = lib.track()
         rip = lib.file(t, album, OLD)
-    held = QueueItem(track_id=str(t), media_file_id=None,
-                     source={"kind": "hqp", "path": "/media/FLASH/Night Walks/01.flac",
-                             "format": "FLAC", "endpoint": 99},
-                     title="Antiphon", artist="Hidden Orchestra", album_id=str(album))
+        endpoint = lib.endpoint()
+        lib.held(t, album, endpoint, HELD)
+    held = _held_slot(t, album, endpoint)
     mgr.queue.replace([held])
     browser = StubOutput("browser")
     mgr._active = browser
@@ -247,6 +271,130 @@ def test_a_way_in_that_named_a_gone_file_is_read_again(conn, mgr):
     mgr.rebind_files()
     assert held.source["kind"] == "hqp"         # its origin was never the rip
     assert held.play == {"kind": "pending"}
+
+
+def test_a_held_path_its_library_no_longer_lists_takes_another_copy_of_its_track(conn, mgr):
+    """B-357: a slot held at an HQPlayer whose path its library forgot (a
+    rescan's, an endpoint forgotten) takes this HQPlayer's other copy of the
+    track — one on the album it was queued from first — then the best rip
+    here, then the track itself; never the path HQPlayer no longer holds."""
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        album, other = lib.album(), lib.album()
+        t = lib.track()
+        endpoint, elsewhere = lib.endpoint(), lib.endpoint()
+        gone = lib.held(t, album, endpoint, HELD)
+        lib.held(t, album, elsewhere, "/media/USB/Night Walks/01.flac")     # another HQPlayer's
+        lib.held(t, other, endpoint, "/media/FLASH/Hi-res/01.flac")
+        again = "/media/FLASH/Night Walks (2)/01.flac"
+        lib.held(t, album, endpoint, again, duration=366.25)
+        rip = lib.file(t, album, OLD)
+    held = _held_slot(t, album, endpoint)
+    mgr.queue.replace([held])
+    hqp = StubOutput("hqplayer", endpoint)
+    mgr._active = hqp
+    mgr.rebind_files()
+    assert hqp.changed == [] and held.source["path"] == HELD          # listed: nothing moves
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_library_files WHERE id = %s", (gone,))
+    mgr.rebind_files()
+    assert held.source == {"kind": "hqp", "path": again, "format": "FLAC", "endpoint": endpoint}
+    assert (held.duration_seconds, held.media_file_id, held.track_id) == (366.25, None, str(t))
+    assert hqp.changed == ["rebind"] and mgr.persisted == 1
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_library_files hf USING album_variants av "
+                    "WHERE av.id = hf.album_variant_id AND av.hqp_endpoint_id = %s", (endpoint,))
+    mgr.rebind_files()
+    assert (held.media_file_id, held.source) == (rip, {"kind": "file", "path": OLD, "format": "FLAC"})
+    assert held.duration_seconds == 365.97
+
+
+def test_a_held_path_with_no_copy_left_is_the_track_or_an_inert_entry(conn, mgr):
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        album = lib.album()
+        kept, lost = lib.track(), lib.track()
+        endpoint = lib.endpoint()
+        for t in (kept, lost):
+            lib.held(t, album, endpoint, f"/media/FLASH/{t}/01.flac")
+    slots = [_held_slot(t, album, endpoint, f"/media/FLASH/{t}/01.flac") for t in (kept, lost)]
+    mgr.queue.replace(slots)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_library_files hf USING album_variants av "
+                    "WHERE av.id = hf.album_variant_id AND av.hqp_endpoint_id = %s", (endpoint,))
+        cur.execute("DELETE FROM tracks WHERE id = %s", (str(lost),))     # gone with its file
+    mgr.rebind_files()
+    assert (slots[0].track_id, slots[0].source) == (str(kept), {"kind": "track"})
+    assert (slots[1].track_id, slots[1].source) == (None, {"kind": "uri", "uri": f"file:///media/FLASH/{lost}/01.flac"})
+
+
+def test_a_held_slot_follows_its_files_track_through_the_canons_rewrite(conn, dsn, mgr):
+    """The canon rewrites the uuid of a held file's track: the slot takes the
+    track its file belongs to now (a listen against a uuid that is gone is
+    no row) — and once that path is forgotten too, its other copies are
+    that track's, never an inert entry for a track the catalogue kept."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        album = lib.album()
+        t = lib.track()
+        endpoint = lib.endpoint()
+        gone = lib.held(t, album, endpoint, HELD)
+        rip = lib.file(t, album, OLD)
+    held = _held_slot(t, album, endpoint)
+    mgr.queue.replace([held])
+    new = str(uuid.uuid4())
+    engine = create_engine(dsn)
+    with Session(engine) as db:
+        _update_track_uuid(db, str(t), new)
+        db.commit()
+    engine.dispose()
+    mgr.rebind_files()
+    assert (held.track_id, held.source["path"]) == (new, HELD)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_library_files WHERE id = %s", (gone,))
+    mgr.rebind_files()
+    assert (held.track_id, held.media_file_id, held.source["kind"]) == (new, rip, "file")
+
+
+def test_the_restore_rebinds_a_stored_held_slot(conn, mgr, monkeypatch):
+    """A queue stored for days across a rescan of HQPlayer's library: the
+    restore reads its held slots against that library before any output
+    is handed them."""
+    from routers import settings as settings_router
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        album = lib.album()
+        t = lib.track()
+        endpoint = lib.endpoint()
+        lib.held(t, album, endpoint, HELD)
+        stored = {"items": [asdict(_held_slot(t, album, endpoint))]}
+        cur.execute("DELETE FROM hqp_library_files")
+        rip = lib.file(t, album, OLD)
+    monkeypatch.setattr(settings_router, "_read",
+                        lambda key: stored if key == "player.queue" else None)
+    mgr._restore_persisted_queue()
+    it = mgr.queue.item_at(1)
+    assert (it.media_file_id, it.source["kind"], mgr.persisted) == (rip, "file", 1)
+
+
+def test_a_held_files_delete_wakes_the_listener(conn, dsn):
+    listener = psycopg2.connect(dsn)
+    listener.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+    try:
+        with listener.cursor() as cur:
+            cur.execute("LISTEN sautium_files_removed")
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM hqp_library_files WHERE id = -1")
+            assert not _notified(listener, 0.5)
+            lib = Library(cur)
+            f = lib.held(lib.track(), lib.album(), lib.endpoint(), HELD)
+            cur.execute("DELETE FROM hqp_library_files WHERE id = %s", (f,))
+        assert _notified(listener, 5)
+    finally:
+        listener.close()
 
 
 def test_the_session_snapshot_keeps_what_its_keys_allow(conn, mgr):

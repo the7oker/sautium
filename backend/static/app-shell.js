@@ -19472,6 +19472,10 @@
       _takeOutputScan(data.scan);
       // the scan the drawn list was read after: a later end reads it again
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
+      // and the change of the kept renderers it holds
+      _outputListListed = data.scan ? (data.scan.listed ?? null) : null;
+      const dlna = (data.outputs || []).find(o => o.type === 'dlna');
+      _outputRenderers = new Map(((dlna && dlna.renderers) || []).map(r => [r.udn, r]));
     }
     if (!data) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -19510,10 +19514,18 @@
      GET /outputs carries it, and every change rides the Library's words by
      name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
      whoever started the scan — this page, another, or a play press. While it
-     runs its line and bar are redrawn in place, never the list under them;
-     its end reads the list again, once (B-222, OUTPUT-SCAN-1). */
+     runs its line and bar are redrawn in place, never the list under them —
+     what the renderers the node keeps answered at its start (`running.kept`,
+     B-369) redraws their rows' dots in place too; its end reads the list
+     again, once (B-222, OUTPUT-SCAN-1). A change of the kept renderers
+     (`listed`: one kept at a pick, a Forget, its Undo — on any page) reads
+     it once: marked read as the read starts — the node writes before it
+     tells, so that read holds it, and the words after it start no other
+     read to cancel this one. */
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
+  let _outputListListed = null;    // the change of the kept renderers it was read after
+  let _outputRenderers = new Map(); // the renderer rows as the list was last read, by UDN
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19573,7 +19585,7 @@
 
   const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  // An HQPlayer row's dot and its word
+  // A row's dot and its word: an HQPlayer's, a renderer's
   function _hqpDot(state) {
     const cls = state === 'online' ? 'green' : 'dim';
     const text = { online: 'Online', offline: 'Offline', silent: 'Found, but its control is closed',
@@ -19619,6 +19631,11 @@
       renderOutputSettings(root, 'soft');
       return;
     }
+    if (scan && (scan.listed ?? null) !== _outputListListed) {
+      _outputListListed = scan.listed ?? null;
+      renderOutputSettings(root, 'soft');
+      return;
+    }
     const btn = root.querySelector('[data-action="refresh-outputs"]');
     if (btn) {
       btn.disabled = !!running;
@@ -19627,8 +19644,20 @@
     root.querySelectorAll('[data-scan-empty]').forEach(el => {
       el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
     });
-    // an HQPlayer no scan has reached or missed: looked for until one ends
+    // an HQPlayer or a renderer no scan has reached or missed: looked for
+    // until one ends — a renderer the node keeps until the scan's look at
+    // the kept ones says whether it answered (`running.kept`), its row
+    // dimmed in place where it did not; one kept since the look asked
+    // stays looked for
+    const kept = running && running.kept;
     root.querySelectorAll('[data-scan-unknown]').forEach(el => {
+      if (kept && el.dataset.kept && kept.asked.includes(el.dataset.kept)) {
+        const answered = kept.answered.includes(el.dataset.kept);
+        el.innerHTML = _hqpDot(answered ? 'online' : 'asleep');
+        const row = el.closest('.form-row');
+        if (row) row.classList.toggle('is-quiet', !answered);
+        return;
+      }
       el.innerHTML = _hqpDot(running || !last ? 'checking' : 'offline');
     });
     if (running) {
@@ -19667,10 +19696,49 @@
       said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
     }
     const why = !last.failed && block.dataset.quiet === '1'
-      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). Wake it and Rescan — or add it by address.'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you chose or added by address stays listed until you forget it with ×. Wake it and Rescan — or add a new one by address.'
       : '';
     block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
       + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
+  }
+
+  // A renderer's Forget, done at the tap: the list is read again (no scan),
+  // and the toast's Undo hands back what the node answered it took — the
+  // pin, the selection, a scan's row (routers/player.py dlna_restore) — so
+  // nothing is lost that asks a dialog first. What its Seeks showed is
+  // learnt again at its next Seeks. One toast a renderer: a second Forget
+  // leaves the first one's Undo standing.
+  async function _forgetRenderer(udn) {
+    const key = 'output.forget.' + udn;
+    const post = (path, body) => fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const refused = async (r, title, words) => {
+      const err = r ? await r.json().catch(() => ({})) : {};
+      const detail = typeof err.detail === 'string' ? err.detail : '';
+      notices.toast({ kind: 'error', key, title, text: escapeProfileHtml(
+        detail || (r ? words : 'The node is not answering right now. Try again.')) });
+    };
+    // the list is read again on the node's word of the change (`listed`),
+    // on this page and any other, never from here
+    const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
+    if (!r || !r.ok) { await refused(r, 'Renderer not forgotten', 'Could not forget it.'); return; }
+    const taken = await r.json();
+    if (!taken.removed) {
+      notices.toast({ kind: 'info', key, title: 'Already forgotten',
+                      text: 'The node no longer lists this renderer.' });
+      return;
+    }
+    const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
+    notices.toast({
+      kind: 'info', key, title: `${name} forgotten`,
+      text: 'It is off the list. A scan lists it again if it can reach it, or add it by address; choose it to keep it.'
+        + (taken.output ? ' It was the audio output: choose another before you play.' : ''),
+      action: { label: 'Undo', run: async () => {
+        const back = await post('/api/player/outputs/dlna/restore', {
+          renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
+        if (!back || !back.ok) await refused(back, `${name} not put back`, 'Could not put it back.');
+      } },
+    });
   }
 
   function _renderOutputs(data) {
@@ -19718,6 +19786,12 @@
       const unknown = scannable && !sel && !scanned && !asleep;
       const state = sel ? (scanned || 'checking')
         : scanned || (asleep ? 'asleep' : lookedFor ? 'checking' : 'offline');
+      // The saved address of the HQPlayer driven, said plainly where nothing
+      // answers there — an address can go with the network it was on
+      // (B-362): drawn hidden, shown by the live check alone (a box the
+      // scan cannot reach, on a tailnet, may answer all the same); this
+      // computer's own row has its line of the host's word instead.
+      const gone = sel && !h.here;
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"
@@ -19740,6 +19814,7 @@
           <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
         ${h.here ? '<div class="row-stack-sub output-hqp-here" data-hqp-here-line hidden></div>' : ''}
+        ${gone ? `<div class="row-stack-sub" data-hqp-gone hidden>${escapeProfileHtml(`Nothing answers at ${where}: HQPlayer is off there, or this is no longer its address. If it moved, choose it where the scan finds it, or add it by address.`)}</div>` : ''}
       </div>`;
     }).join('');
     const hqpRow = hqpRows || `
@@ -19797,10 +19872,15 @@
     if (dlna && dlna.available) {
       const rows = (dlna.renderers || []).map(r => {
         const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
-        // Known — an earlier scan reached it, it is pinned or chosen — and
-        // not reached by the last one: listed, dimmed, instead of vanishing
+        // Known — kept (played to, or added by address) or reached by an
+        // earlier scan — and not answering the last look: listed, dimmed,
+        // instead of vanishing. A phone with its app closed is the everyday
+        // case, never an error. No word of it yet (a start, the scan's look
+        // still out): looked for, redrawn as the scan goes.
         const asleep = r.answering === false;
         if (asleep) quiet = true;
+        const unknown = r.answering == null;
+        const state = r.answering ? 'online' : asleep ? 'asleep' : lookedFor ? 'checking' : 'offline';
         // Removable whatever put it in the list. A renderer that was
         // discovered once and has since moved networks is exactly the entry a
         // user most wants gone, and it used to be the one entry they couldn't
@@ -19821,7 +19901,7 @@
             <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
           </div>
           <div class="row-stack-value">
-            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}${asleep ? ' · not answering now' : ''}</span>
+            <span style="${mono}"><span${unknown ? ` data-scan-unknown${r.pinned ? ` data-kept="${escapeProfileHtml(r.udn)}"` : ''}` : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
           </div>
         </div>`;
       }).join('');
@@ -20070,11 +20150,12 @@
     root.querySelectorAll('[data-action="set-quality"]').forEach(el =>
       el.addEventListener('click', () =>
         putOutput({ stream_quality: el.dataset.quality })));
+    // A pick is the row as the list was last read, into the output's write
+    // chain at the tap: taps land in tap order and the last one stands.
     root.querySelectorAll('[data-action="select-renderer"]').forEach(el =>
-      el.addEventListener('click', async () => {
-        const outs = await fetch('/api/player/outputs').then(r => r.json()).catch(() => null);
-        const dlna = outs && (outs.outputs || []).find(o => o.type === 'dlna');
-        const r = dlna && (dlna.renderers || []).find(x => x.udn === el.dataset.udn);
+      el.addEventListener('click', (e) => {
+        if (e.detail > 1) return;
+        const r = _outputRenderers.get(el.dataset.udn);
         if (r) putOutput({ type: 'dlna', renderer: r });
       }));
     const gear = root.querySelector('[data-action="hqp-settings"]');
@@ -20100,14 +20181,14 @@
         });
       }));
     root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
-      el.addEventListener('click', async (e) => {
+      el.addEventListener('click', (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
-        await fetch('/api/player/outputs/dlna/remove', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ udn: el.dataset.udn }),
-        }).catch(() => {});
-        renderOutputSettings(root);
+        // one Forget at a time on the screen while its POST is out; the
+        // row goes at the node's word after it, and the next row then under
+        // the finger is open to a tap (a still row in its place is the
+        // owner's to decide: DLNA-REMEMBER-1 record § 8)
+        if (e.detail > 1) return;
+        onceInFlight(root, () => _forgetRenderer(el.dataset.udn));
       }));
     const addDevice = root.querySelector('[data-action="add-device"]');
     if (addDevice) {
@@ -20233,9 +20314,10 @@
     if (!el) return;
     const gear = root.querySelector('[data-action="hqp-settings"]');
     let connected = false;
+    let told = false;                // the node's own word on the link, not a fetch that failed
     try {
       const r = await fetch('/api/hqplayer/state');
-      if (r.ok) connected = !!(await r.json()).connected;
+      if (r.ok) { connected = !!(await r.json()).connected; told = true; }
     } catch (_) {}
     // the last scan's word stands where the live check finds no connection
     const asleep = !connected && el.dataset.asleep === '1';
@@ -20244,6 +20326,10 @@
     el.innerHTML = `<span class="status-dot ${connected ? 'green' : 'dim'}"></span>${text}`;
     const row = el.closest('.form-row');
     if (row) row.classList.toggle('is-quiet', asleep);
+    const gone = root.querySelector('[data-hqp-gone]');
+    // Said on the node's word alone, and never where the scan sees it at
+    // that address: its own still, whatever the link says
+    if (gone) gone.hidden = !told || connected || el.dataset.seen === '1';
     if (gear) gear.hidden = !connected;
   }
 

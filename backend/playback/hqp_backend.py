@@ -730,11 +730,13 @@ def _same_entry(a: str, b: str) -> bool:
 
 
 def _stream_mode() -> bool:
-    """Streams, unless HQPlayer runs on this very machine (auth_hmac's
-    own-address test): a mounted share is an extra setup on the HQPlayer
-    side for bytes the proxy hands over just the same, so it is not a mode."""
-    from auth_hmac import is_own_address
-    return not is_own_address(settings.hqplayer_host)
+    """Streams, unless the HQPlayer driven runs on this very machine — as its
+    link decided at its last event (HqpLink.here): a mounted share is an
+    extra setup on the HQPlayer side for bytes the proxy hands over just the
+    same, so it is not a mode. None chosen counts as here, as the Host guard
+    says of an unset address."""
+    link = hqp_link.selected()
+    return link is not None and not link.here
 
 
 def hqp_media_host() -> str:
@@ -1383,8 +1385,10 @@ class HqpBackend(PlayerBackend):
         # poller backs off on them all the same
         self._silent_misses = 0
         # The connections HQPlayer had ended (the link's client) when the
-        # poller last had an answer: one more since is HQPlayer back — a
-        # restart drops the connection — never a reconnect of our own
+        # poller last had an answer — at the start, the link's last answer
+        # (losses_seen), read by the attachment before: one more since is
+        # HQPlayer back — a restart drops the connection — never a reconnect
+        # of our own
         self._losses = 0
         # HQPlayer restarted: every status says so (`restarted`) until one is
         # said with HQPlayer sounding or holding a track, or stopped with the
@@ -1590,11 +1594,18 @@ class HqpBackend(PlayerBackend):
         self._rest_gen, self._rest_left = -1, 0.0
         self._take_by_node: Optional[bool] = None
         # The take HQPlayer 6 named at its last answer — kept through a
-        # silence and a restart — and the one it named before a return: an
-        # empty playlist read at a return is a restart only where its take
-        # counts afresh (_judge_mirror). The poller's alone
-        self._serial_seen: Optional[int] = None
+        # silence and a restart, and from the attachment before (its link's:
+        # a re-attach while HQPlayer is away counts its return from it) — and
+        # the one it named before a return: an empty playlist read at a
+        # return is a restart only where its take counts afresh
+        # (_judge_mirror). The poller's alone
+        self._serial_seen: Optional[int] = self._link.serial_seen
         self._serial_before_return: Optional[int] = None
+        # HQPlayer's own word at a return that it restarted while away — its
+        # take counted afresh at the return's answer — said on the first
+        # answer said after it alone (`afresh`), the word an open stop kept
+        # through the silence is judged by (tracker, B-356)
+        self._restart_told = False
         # Another controller's track HQPlayer refused at F7's verdict, as its
         # log named it (ROON-COEX §6.1 P7): (its attempt's id, the node's
         # sentence, the spot's generation it was read under, the playlist it
@@ -1794,7 +1805,8 @@ class HqpBackend(PlayerBackend):
             # attempt's start window wants it (_watch, _advance); each run of
             # frames it shows wakes the poller
             self._meter_attachment = hqp_meter.meter.attach(link.host, link.port + 1, self._sound_began)
-            self._losses = link.client.losses
+            seen = link.losses_seen
+            self._losses = link.client.losses if seen is None else seen
             self._running = True
             self._thread = threading.Thread(target=self._poll_loop, daemon=True,
                                             name="hqp-status-poller")
@@ -1902,7 +1914,9 @@ class HqpBackend(PlayerBackend):
         if ep_id is not None and self._info:
             import hqp_library
             try:
-                hqp_library.note_info(ep_id, self._info, here=not _stream_mode())
+                # this machine's by the link's own decision, never the pick's
+                # (the global one moves first at a switch)
+                hqp_library.note_info(ep_id, self._info, here=self._link.here)
             except psycopg2.Error as e:
                 logger.warning("HQPlayer's GetInfo not recorded: %s", e)
 
@@ -3327,9 +3341,13 @@ class HqpBackend(PlayerBackend):
                         # connections it kept, fewer than that, are
                         # HQPlayer slow (B-338).
                         came_back = hqp.losses != self._losses or self._failures > 0
+                        told = self._counted_afresh(status, self._serial_seen) is True
+                        if came_back:
+                            # kept to the first status said: a miss between
+                            # the return and it is no word against it
+                            self._restart_told = self._restart_told or told
                         may_be_restart = (hqp.losses != self._losses
-                                          or self._failures >= STATUS_FAILURE_THRESHOLD
-                                          or self._counted_afresh(status, self._serial_seen) is True)
+                                          or self._failures >= STATUS_FAILURE_THRESHOLD or told)
                         if hqp.losses != self._losses:
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
@@ -3492,6 +3510,7 @@ class HqpBackend(PlayerBackend):
                     self._failures = self._silent_misses = 0
                     if status.track_serial is not None:
                         self._serial_seen = status.track_serial
+                    link.saw_answer(self._losses, status.track_serial)
                     if self._other_refused is not None and (
                             (status.state == PlaybackState.PLAYING and status.position > 0)
                             or (listed is not None
@@ -3595,7 +3614,9 @@ class HqpBackend(PlayerBackend):
                             status, playing, position, length,
                             taken=self._listen_held(status, playing))
                         self._let_go(passed)
-                        self._say(self._last_tick)
+                        afresh, self._restart_told = self._restart_told, False
+                        self._say(replace(self._last_tick, extra={**self._last_tick.extra, "afresh": True})
+                                  if afresh else self._last_tick)
                         if self._restarted and (status.state != PlaybackState.STOPPED
                                                 or self._mirror != "lost"):
                             # Said marked: HQPlayer sounds or holds a track
@@ -3949,7 +3970,7 @@ class HqpBackend(PlayerBackend):
         if began:
             hqp_meter.meter.unwatch(att.id)
             return None             # an intent of ours began meanwhile: its attempt sees it
-        if diag.log_source(self._link.host, self._info)["kind"] == "local":
+        if diag.log_source(self._link, self._info)["kind"] == "local":
             att.follow(self._info, self.poke)
         return att
 
@@ -4426,7 +4447,7 @@ class HqpBackend(PlayerBackend):
         # the one the verdict's playlist holds that the node never gave
         layout = self._layout()
         uri = uri or next((u for u in playlist if u and not self.gave(u, layout)), None)
-        source = diag.log_source(self._link.host, self._info)
+        source = diag.log_source(self._link, self._info)
         log = diag.read_log(source, self._info, uri)
         # Only what HQPlayer logged after the last line naming an entry the node
         # handed it: an older cause is some earlier play's, never the other app's
@@ -5611,7 +5632,7 @@ class HqpBackend(PlayerBackend):
         return True
 
     def _attach_log(self, att: diag.Attempt, uri: Optional[str]) -> None:
-        source = diag.log_source(self._link.host, self._info)
+        source = diag.log_source(self._link, self._info)
         if diag.attach_log(att, diag.read_log(source, self._info, uri)):
             _notify_notices()
 
@@ -5857,9 +5878,11 @@ class HqpBackend(PlayerBackend):
         return building["since"], time.monotonic() + max(0.0, facts["usual_s"] - waited), facts
 
     def _emit_silence(self, why: dict) -> None:
-        """The last status again — HQPlayer said nothing new — with why."""
+        """The last status again — HQPlayer said nothing new — with why;
+        `again`: no answer of HQPlayer's, so no word an open stop is judged
+        by (tracker, B-356)."""
         last = self._last_tick
-        self._say(replace(last, extra={**last.extra, **why}) if last is not None
+        self._say(replace(last, extra={**last.extra, **why, "again": True}) if last is not None
                   else PlaybackStatus(state="unknown", extra=why))
 
     def _say(self, status: PlaybackStatus) -> None:
@@ -7498,8 +7521,15 @@ class HqpBackend(PlayerBackend):
         return self._endpoint_row
 
     def endpoint_forgotten(self) -> None:
-        """Its row was forgotten (and registered afresh): looked up again."""
+        """Its row was forgotten (and registered afresh), or moved or folded
+        into another (hqp_library._settle_here): looked up again."""
         self._endpoint_row = {}
+
+    @property
+    def held_endpoint_id(self) -> Optional[int]:
+        """The row it holds now, without a lookup: the one a fold keeps
+        (hqp_library._fold)."""
+        return self._endpoint_row.get("id")
 
     @property
     def endpoint_id(self) -> Optional[int]:

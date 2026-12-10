@@ -41,6 +41,8 @@ class Renderer:
     def __init__(self, udn: str, name: str, slow: float = 0.0) -> None:
         self.udn, self.name, self.slow = udn, name, slow
         self.asked = threading.Event()              # its description was asked for
+        self.asks = 0                               # how many times
+        self.told = threading.Condition()
         self.gate: threading.Event | None = None    # set: it answers only once this is
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True).start()
@@ -52,6 +54,9 @@ class Renderer:
 
     async def _listen(self, port: int) -> int:
         async def described(_request):
+            with self.told:
+                self.asks += 1
+                self.told.notify_all()
             self.asked.set()
             if self.gate is not None:
                 await asyncio.get_running_loop().run_in_executor(None, self.gate.wait, 15)
@@ -285,6 +290,82 @@ def test_a_held_renderer_slow_to_wake_is_waited_for_and_one_found_once_is_not(la
     assert {r["name"]: r["answering"] for r in _rows()} == {"KANN": True, "Phone": False}
 
 
+def test_a_kept_renderer_is_a_row_at_once_and_its_reach_told_while_the_sweep_runs(lan, renderers):
+    """B-369: after a restart the renderers the node keeps are rows before any
+    scan has ended, neither answering nor not. The picker's scan asks each at
+    once where it is known — its description, one fetch an address — and
+    tells what answered among its words while the sweep still runs: the
+    speaker answers; the phone whose app is closed does not; a device that
+    answers at a kept address under another UDN is not the renderer kept
+    there. The scan's end says the same."""
+    speaker = renderers(udn="uuid:speaker-1", name="Speaker")
+    phone = renderers(udn="uuid:phone-1", name="Phone")
+    other = renderers(udn="uuid:other-1", name="Other")
+    phone.sleep()
+    lan.store["output.dlna_pinned"] = [
+        {"udn": "UUID:SPEAKER-1", "name": "Speaker", "location": speaker.location, "locations": [speaker.location]},
+        {"udn": phone.udn, "name": "Phone", "location": phone.location, "locations": [phone.location]},
+        {"udn": "uuid:moved-1", "name": "Moved", "location": other.location, "locations": [other.location]}]
+    assert [(r["name"], r["answering"]) for r in _rows()] == [("Speaker", None), ("Phone", None), ("Moved", None)]
+    lan.held["192.0.2.9"] = threading.Event()
+    scan = player._scan()
+    said = lan.wait_for(lambda s: s["running"] and s["running"].get("kept"), "the kept renderers' reach told")
+    assert said["running"]["kept"] == {"answered": ["uuid:speaker-1"],
+                                       "asked": ["uuid:moved-1", "uuid:phone-1", "uuid:speaker-1"]}
+    assert said["running"]["phase"] in ("listening", "asking") and player.scan_said()["running"]
+    looked = {r["name"]: r["answering"] for r in _rows()}
+    assert looked == {"Speaker": True, "Phone": False, "Moved": False}
+    lan.held["192.0.2.9"].set()
+    scan.result(30)
+    # the scan described the device at the kept address too: a renderer of its own
+    end = {r["name"]: r["answering"] for r in _rows()}
+    assert end == {**looked, "Other": True}
+    # A scan with no renderer kept asks none and tells no look
+    lan.store["output.dlna_pinned"] = []
+    told = len(lan.told)
+    asyncio.run(player._scan_run())
+    assert all(not (s["running"] or {}).get("kept") for s in lan.told[told:])
+
+
+def test_the_kept_renderers_look_failing_fails_no_scan(lan, renderers, monkeypatch, caplog):
+    """The early word is the look's own: its failure is said in the log and
+    the scan ends as it would have, its renderers listed."""
+    import logging
+
+    async def broken(course):
+        raise RuntimeError("the look broke")
+    monkeypatch.setattr(player, "_look_kept", broken)
+    shelf = renderers()
+    lan.answers["192.0.2.40"] = ([(f"{shelf.udn}::urn:x", shelf.location)], None)
+    with caplog.at_level(logging.WARNING, logger=player.logger.name):
+        asyncio.run(player._scan_run())
+    assert lan.told[-1]["last"]["failed"] is False and lan.told[-1]["last"]["renderers"] == 1
+    assert any("early look failed" in r.message for r in caplog.records)
+
+
+def test_a_scan_failing_while_its_look_runs_ends_with_the_look_and_keeps_no_word_of_it(lan, monkeypatch):
+    """A scan that fails ends after its look (a press joining it meanwhile
+    joins this failure, never a dead future), and the look's word goes
+    with it: the rows fall back to what the last scan that ended said."""
+    looked = []
+
+    async def slow(course):
+        with player._dlna_lock:
+            player._dlna_looked = {"uuid:speaker-1": True}
+        await asyncio.sleep(0.2)
+        looked.append("ended")
+
+    async def broken(course, look):
+        raise RuntimeError("the sweep broke")
+    monkeypatch.setattr(player, "_look_kept", slow)
+    monkeypatch.setattr(player, "_scan_look", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(player._scan_run())
+    assert looked == ["ended"]
+    assert player._dlna_looked == {}
+    assert lan.told[-1]["last"]["failed"] is True
+
+
 def test_older_addresses_crowd_out_no_renderer_new_to_the_network():
     """Remembered addresses past the bound on hosts of their own: an answer
     from a host the node never knew is still described, and so is where each
@@ -349,7 +430,10 @@ def test_an_address_forgotten_while_the_scan_describes_stays_forgotten_at_its_en
                                         "locations": [shelf.location, taken]}]
     shelf.gate = threading.Event()
     scan = player._scan()
-    assert shelf.asked.wait(15), "the scan never described the renderer"
+    # asked twice: the kept renderer's look at the scan's start, and the
+    # scan's own description of every address it is known at
+    with shelf.told:
+        assert shelf.told.wait_for(lambda: shelf.asks >= 2, 15), "the scan never described the renderer"
     player.forget_renderer_location(shelf.udn, taken)
     shelf.gate.set()
     scan.result(30)

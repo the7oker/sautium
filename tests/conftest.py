@@ -313,7 +313,7 @@ def _nothing_heard(monkeypatch):
     tracker = sys.modules.get("playback.tracker")
     if tracker is not None:
         for name in ("_last_heard", "_sounding", "_heard_open", "_heard_owed"):
-            monkeypatch.setattr(tracker, name, None if name == "_last_heard" else False)
+            monkeypatch.setattr(tracker, name, None if name in ("_last_heard", "_heard_owed") else False)
 
 
 @pytest.fixture(autouse=True)

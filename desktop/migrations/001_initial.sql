@@ -1101,6 +1101,9 @@ CREATE TABLE IF NOT EXISTS hqp_library_files (
     CONSTRAINT chk_hqp_library_files_duration CHECK (duration_seconds IS NULL OR duration_seconds >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_track_id ON hqp_library_files(track_id);
+-- A queued slot held at an HQPlayer names its file by path: the queue's
+-- re-bind reads each one by it (playback/queue.py, _REBIND_HQP_SQL; 103)
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_path ON hqp_library_files(hqp_path);
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_recording_mbid
     ON hqp_library_files(recording_mbid) WHERE recording_mbid IS NOT NULL;
 
@@ -2927,6 +2930,17 @@ END $$ LANGUAGE plpgsql;
 DO $$ BEGIN
     CREATE TRIGGER trg_media_files_removed_notify
     AFTER DELETE ON media_files
+    REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- A slot held at an HQPlayer (`hqp`: a path in its own library) is stored with
+-- the queue too: a rescan forgetting its path, or a forgotten endpoint, wakes
+-- the same listener, which re-binds it to another copy of its track (B-357,
+-- 103).
+DO $$ BEGIN
+    CREATE TRIGGER trg_hqp_library_files_removed_notify
+    AFTER DELETE ON hqp_library_files
     REFERENCING OLD TABLE AS gone
     FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
