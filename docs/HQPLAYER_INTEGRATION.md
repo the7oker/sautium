@@ -2095,7 +2095,17 @@ attached, a connection made — an address that leaves the machine ends the
 connection, and the next one, HQPlayer's return, decides it again; the
 chosen link stays the one link for the address it dials (`link_for`), so
 the play gate's re-attach is the same HQPlayer's and no caller opens a
-second connection to it. The
+second connection to it. A link whose address left this machine, or came
+back to it, moves to the key that address gives now at its own events (a
+connection made, chosen, attached), the HQPlayer driven keeping its key's
+place and a link it displaces retiring; before such an event another alias
+of this machine (the loopback row's library requests) asking for its link
+moves it too and gets one of its own — this machine's loopback is never
+handed a link dialling a box that now holds the address (since 2026-12-10,
+B-368). Moved that way, the link's `here` waits for its own next event (an
+address that left ends its connection; the next one decides). The chosen
+link dials the address saved, whichever alias made it (`selected`, as
+`choose`), so it moves with the pick's own key. The
 way files reach HQPlayer, the hardware stamped on its row, its log's place
 and the host agent's watch read the link's answer, never the interfaces per
 queue item (since 2026-12-10, B-362): where the node shares the host's

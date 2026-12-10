@@ -37,6 +37,7 @@ from test_roon_coexistence import FakeRoon, _from_node  # noqa: E402
 
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
+from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback import tracker  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem, items_for_media_ids  # noqa: E402
@@ -563,15 +564,29 @@ def stored(node, monkeypatch):
     return node
 
 
-def _held_files() -> list:
+def _held_files(node) -> list:
     """Three files HQPlayer holds in its own library (hqp_library.sync), at
-    endpoint 7 — the fake's."""
-    return [QueueItem(track_id=str(uuid.uuid4()), media_file_id=None,
-                      source={"kind": "hqp", "path": f"D:/Library/NW/0{i}.flac", "format": "FLAC",
-                              "endpoint": 7},
-                      title=f"Held {i}", artist="Hidden Orchestra", album="Night Walks",
-                      duration_seconds=300.0)
-            for i in (1, 2, 3)]
+    endpoint 7 — the fake's: their rows are there, as a sync left them (the
+    restore reads every held slot against them, B-357)."""
+    cur = node["cur"]
+    cur.execute("INSERT INTO hqp_endpoints (id, name) VALUES (7, 'HQPlayerEmbedded')")
+    cur.execute("SELECT album_id FROM album_variants LIMIT 1")
+    album = cur.fetchone()[0]
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                "VALUES (%s, 'D:/Library/NW', 'hqplayer', 7) RETURNING id", (album,))
+    variant = cur.fetchone()[0]
+    items = []
+    for i in (1, 2, 3):
+        t = str(uuid.uuid4())
+        path = f"D:/Library/NW/0{i}.flac"
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (t, f"Held {i}"))
+        cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, file_format, "
+                    "duration_seconds, track_number) VALUES (%s, %s, %s, 'FLAC', 300, %s)", (t, variant, path, i))
+        items.append(QueueItem(track_id=t, media_file_id=None,
+                               source={"kind": "hqp", "path": path, "format": "FLAC", "endpoint": 7},
+                               title=f"Held {i}", artist="Hidden Orchestra", album="Night Walks",
+                               duration_seconds=300.0))
+    return items
 
 
 def _kept(node) -> dict:
@@ -639,7 +654,7 @@ def test_a_queue_of_files_held_at_hqplayer_comes_back_with_its_stop(stored, fake
     a person's Stop at slot 2, the node restarted, HQPlayer too — its
     playlist gone — and the start gives it the queue again, at rest on the
     stop."""
-    items = _held_files()
+    items = _held_files(stored)
     b = _plays_slot_2(stored, fake, items, HELD)
     assert b.stop()
     _said(stored["mgr"], "stopped")
@@ -661,7 +676,7 @@ def test_a_mixed_queue_keeps_its_held_files_and_a_stopped_hqplayer_takes_them_al
     files alone, and an HQPlayer found stopped was given that — the held
     file gone from its playlist and the queue."""
     files = items_for_media_ids(stored["files"][:2])
-    items = [files[0], _held_files()[0], files[1]]
+    items = [files[0], _held_files(stored)[0], files[1]]
     stored["attach"](items)
     assert _wait(lambda: fake.playlist == [FILES[0], HELD[0], FILES[1]]), fake.playlist
     stored["mgr"]._schedule_persist()                # the write of the route that queued it
@@ -679,7 +694,7 @@ def test_hqplayer_playing_on_through_the_restart_plays_the_restored_queue(stored
     start restores the queue instead, and HQPlayer playing it on is judged
     in step — nothing sent that stops, clears or re-adds, the slot it plays
     and the stop on it, open as HQPlayer sounds."""
-    items = _held_files()
+    items = _held_files(stored)
     _plays_slot_2(stored, fake, items, HELD)
     _node_stops(stored)
     assert _kept(stored)["heard"]["open"] is True
@@ -877,25 +892,37 @@ def test_a_silence_before_hqplayers_return_judges_no_stop(stored, fake, monkeypa
     assert tracker.stop_in(mgr.queue.snapshot()) is None
 
 
+@pytest.mark.parametrize("first", ["the new poller's miss", "HQPlayer's return"])
 @pytest.mark.parametrize("back", ["played on and stopped", "restarted"])
-def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch, back):
+def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch, back, first):
     """The stop kept as HQPlayer went out of reach is its return's to judge:
     the same HQPlayer attached again meanwhile (the play gate, a pick of it
     by another name — the same link) still owes it, and judges it by its
     first word — played on and stopped: dropped; restarted (a reboot after
     the Play), by the take the link saw last, which the new attachment
-    counts from: the stop stands."""
+    counts from: the stop stands. Whether the new poller missed a read
+    before HQPlayer came back or HQPlayer answers its first: the return is
+    counted from the link's last answer, the attachment's before (B-366's
+    sibling: the return before the first read was no return, one run in
+    three)."""
     mgr = stored["mgr"]
     items = items_for_media_ids(stored["files"])
     _plays_slot_2(stored, fake, items, FILES)
     serial = _away(mgr, fake, monkeypatch)
     heard = _kept(stored)["heard"]
+    returned = threading.Event()
+    if first == "HQPlayer's return":
+        poll = HqpBackend._poll_loop
+        monkeypatch.setattr(HqpBackend, "_poll_loop", lambda b: (returned.wait(), poll(b)))
     mgr.activate("hqplayer", stop_old=False, again=True)
     stored["backends"].append(mgr.active)
+    if first == "the new poller's miss":
+        assert _wait(lambda: mgr.active._failures > 0, timeout=15)
     if back == "played on and stopped":
         with fake._lock:
             fake.playlist, fake.track_serial = list(FILES), serial + 1
     fake.come_back()
+    returned.set()
     if back == "restarted":
         _said(mgr, "stopped")
         _settled(fake)
