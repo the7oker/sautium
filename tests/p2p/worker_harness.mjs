@@ -26,6 +26,7 @@ import { join, dirname, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { webcrypto } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { objectOf } from "./do_emulation.mjs";
 
 const subtle = webcrypto.subtle;
 const harnessArgs = process.argv.slice(2);
@@ -76,11 +77,17 @@ const authority = await keyFromSeed(authoritySeedHex);
 // per-sender mailbox cap so the harness can hit it), then import the module.
 const master = masterSeedAt >= 0 ? await keyFromSeed(harnessArgs[masterSeedAt + 1]) : await newKey();
 const src = readFileSync(workerPath, "utf-8");
-let swapped = src.replace(
+// Who is born is worker/birth.js's, beside the Worker it is imported by
+// (LASTFM-WORKER-1); an older release's verify.js (--worker) holds it itself.
+const birthSrc = src.includes('from "./birth.js"')
+  ? readFileSync(join(dirname(workerPath), "birth.js"), "utf-8") : null;
+const authorityHolder = birthSrc ?? src;
+const testAuthority = authorityHolder.replace(
   /const TRUSTED_AUTHORITIES = \[\n  "[0-9a-f]{64}",\n\];/,
   `const TRUSTED_AUTHORITIES = [\n  "${authority.pubHex}",\n];`,
 );
-if (swapped === src) throw new Error("TRUSTED_AUTHORITIES pattern not found");
+if (testAuthority === authorityHolder) throw new Error("TRUSTED_AUTHORITIES pattern not found");
+let swapped = birthSrc === null ? testAuthority : src.replace('from "./birth.js"', 'from "./birth.mjs"');
 const swapped2 = swapped.replace(/const MASTER_PUBKEY = "[0-9a-f]{64}";/, `const MASTER_PUBKEY = "${master.pubHex}";`);
 if (swapped2 === swapped) throw new Error("MASTER_PUBKEY pattern not found");
 if (!swapped2.includes("const MAIL_PER_SENDER_DAY = 30;")) throw new Error("MAIL_PER_SENDER_DAY pattern not found");
@@ -109,74 +116,13 @@ if (armed) {
   swapped = shadow.replace("const STAMP_BUDGET_ARMED = false;", "const STAMP_BUDGET_ARMED = true;");
   if (swapped === shadow) throw new Error("STAMP_BUDGET_ARMED pattern not found");
 }
-const tmp = join(mkdtempSync(join(tmpdir(), "sautium-worker-")), "verify.mjs");
+const tmpDir = mkdtempSync(join(tmpdir(), "sautium-worker-"));
+const tmp = join(tmpDir, "verify.mjs");
+if (birthSrc !== null) writeFileSync(join(tmpDir, "birth.mjs"), testAuthority);
 // The small-order key filter, exported for its own test.
 writeFileSync(tmp, swapped + "\nexport { isSmallOrderKey };\n");
 const workerModule = await import(pathToFileURL(tmp).href);
 const worker = workerModule.default;
-
-// SQL handles for the Durable Objects: each class the Worker exports runs
-// in-process on node:sqlite — its SQL is exercised for real, only the storage
-// handle is emulated. `trace`, when set to an array, collects every statement
-// and its parameters; `failOn`, when set to a pattern, makes a statement
-// that matches it fail as a full disk would.
-function sqlHandle(db) {
-  const handle = {
-    trace: null,
-    failOn: null,
-    exec(query, ...params) {
-      if (handle.trace) handle.trace.push([query, params]);
-      if (handle.failOn && handle.failOn.test(query)) throw new Error("SQLITE_FULL: database or disk is full");
-      const stmt = db.prepare(query);
-      const rows = /^\s*SELECT|\bRETURNING\b/i.test(query) ? stmt.all(...params) : (stmt.run(...params), []);
-      return { toArray: () => rows, one: () => rows[0] };
-    },
-  };
-  return handle;
-}
-function objectOf(Cls, db, objEnv = {}) {
-  let alarmAt = null;
-  const storage = {
-    sql: sqlHandle(db),
-    async getAlarm() { return alarmAt; },
-    async setAlarm(t) { alarmAt = Number(t); },
-    transactionSync(fn) {
-      db.exec("BEGIN");
-      try {
-        const result = fn();
-        db.exec("COMMIT");
-        return result;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-  };
-  let ready;
-  const obj = new Cls({ storage, blockConcurrencyWhile: (fn) => { ready = fn(); } }, objEnv);
-  const stub = { fetch: (url, init) => obj.fetch(url instanceof Request ? url : new Request(url, init)) };
-  // fire(): the alarm runs as Cloudflare runs one — one at a time, spent as
-  // it fires, so only a handler that sets it again leaves one; a handler
-  // that throws has it retried. Cloudflare retries it from 2 s on, six times
-  // at most; here the retry is left set for the test to fire, and no test
-  // depends on its timing or its limit.
-  let firing = Promise.resolve();
-  const fire = () => {
-    const run = firing.then(async () => {
-      alarmAt = null;
-      try {
-        await obj.alarm();
-      } catch (e) {
-        if (alarmAt === null) alarmAt = Date.now();
-        throw e;
-      }
-    });
-    firing = run.catch(() => {});
-    return run;
-  };
-  return { obj, stub, db, sql: storage.sql, ready, alarm: () => alarmAt, fire,
-           namespace: { idFromName: (name) => name, get: () => stub } };
-}
 
 // KV: a Map, every read and write counted, a switch that makes calls fail the
 // way the runtime's own KV errors do, and (when asked) KV's rule of one write

@@ -13,8 +13,8 @@ identity file with the key and the proof (desktop/identity_file, since
 Certificates are issued by the Cloudflare Worker (worker/verify.js) — the
 network's only always-on component. TRUSTED_AUTHORITIES and the payload
 format have THREE mirrors: this file, backend/birth_authority.py (launcher
-build cannot import backend modules) and worker/verify.js. Update all three
-together.
+build cannot import backend modules) and worker/birth.js (both Workers' own,
+since LASTFM-WORKER-1). Update all three together.
 """
 
 import json
@@ -57,7 +57,7 @@ _EMAIL_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def canonical_payload(cert: dict) -> bytes:
     """Fixed eleven-field payload; the three email fields and the predecessor
-    are empty for pow. Mirrors birthPayload() in worker/verify.js."""
+    are empty for pow. Mirrors birthPayload() in worker/birth.js."""
     return (
         f"sautium-birth:v{CERT_VERSION}:{cert['pubkey']}:{cert['issued_at']}:"
         f"{cert['method']}:{int(cert['difficulty'])}:{int(cert['params_version'])}:"
