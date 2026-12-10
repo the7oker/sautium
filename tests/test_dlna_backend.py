@@ -1196,7 +1196,11 @@ def manager(monkeypatch):
 
 
 def _on_renderer(manager, r: FakeRenderer, items: list) -> None:
+    """The renderer chosen as the output — and so kept among the renderers
+    the node lists (B-369), as the pick keeps it — playing `items`."""
+    import routers.player as player_router
     manager.store.update({"output.type": "dlna", "output.dlna_renderer": r.record})
+    player_router.keep_renderer(r.record)
     manager.activate("dlna", renderer=r.record)
     added, _gen = manager.replace_queue(items, play=True)
     assert added == len(items)
