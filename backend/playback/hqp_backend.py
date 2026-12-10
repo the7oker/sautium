@@ -3334,7 +3334,9 @@ class HqpBackend(PlayerBackend):
                         came_back = hqp.losses != self._losses or self._failures > 0
                         told = self._counted_afresh(status, self._serial_seen) is True
                         if came_back:
-                            self._restart_told = told
+                            # kept to the first status said: a miss between
+                            # the return and it is no word against it
+                            self._restart_told = self._restart_told or told
                         may_be_restart = (hqp.losses != self._losses
                                           or self._failures >= STATUS_FAILURE_THRESHOLD or told)
                         if hqp.losses != self._losses:

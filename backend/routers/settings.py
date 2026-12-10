@@ -3858,9 +3858,12 @@ def load_hqplayer_from_db() -> None:
     app_settings.hqplayer_host = None
     host = _read("hqplayer.host")
     port = _read("hqplayer.port")
-    if host and hqp_library.saved_as(host) != host:
+    if (host and hqp_library.saved_as(host) != host
+            and hqp_library.pick_proven_here(host, int(port or 4321))):
         # Picked at one of this machine's addresses before a pick of it was
-        # saved under its loopback (B-362): saved so now. Read at every
+        # saved under its loopback (B-362): saved so now — once its row
+        # proves it this machine's HQPlayer (a café's DHCP may give the
+        # machine the address of the box picked at home). Read at every
         # start, never once — an address not on its interface yet (a Pi
         # before its network is up) is the next start's to read
         logger.info("the HQPlayer on this machine, picked at one of its addresses, is saved as the loopback")

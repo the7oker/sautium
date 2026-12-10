@@ -2131,8 +2131,10 @@ class PlaybackManager:
     # slot (tracker.heard_before): a restart between a stop and the next Play
     # keeps the stop the archive and the resting queue's status read (B-353).
     # An open one — kept while the output still sounded — HQPlayer may have
-    # played past with no node: the start keeps it only if HQPlayer's first
-    # word is a slot of ours playing.
+    # played past with no node: the start, or HQPlayer's return from out of
+    # reach, judges it by HQPlayer's first word (tracker.track_play_event:
+    # kept while a slot of ours plays, the stop where one is paused, standing
+    # where HQPlayer says it restarted while away — B-355, B-356).
 
     def _schedule_persist(self) -> None:
         with self._persist_timer_lock:

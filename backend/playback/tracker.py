@@ -75,15 +75,16 @@ _sounding = False
 # pause, a Stop, the queue's end, another controller taking it) or was
 # stopped by the node (a person's switch away, a job's hold). HQPlayer may
 # play past such a stop: kept with the queue as open, the start judges it by
-# the first word of the HQPlayer it attaches (track_play_event). A stop on any
-# other output is never open
+# the first word of the HQPlayer it attaches, and HQPlayer's return from out
+# of reach by its first word (track_play_event, B-356). A stop on any other
+# output is never open
 _heard_open = False
 # An open stop not judged yet: the start's (heard_before), by the output the
 # start attached alone (stop_stands), or one kept as HQPlayer went out of
 # reach (silenced(away=True)), by its return (B-356)
 _heard_owed = False
-# The words that say whether an output sounds: a start's open stop is judged
-# by the first of them
+# The words that say whether an output sounds: an open stop owed a judgment
+# is judged by the first of them
 _DECISIVE = ("playing", "paused", "stopped")
 # A stop this close to its track's end is that track heard out: the stop is
 # the next slot's start
