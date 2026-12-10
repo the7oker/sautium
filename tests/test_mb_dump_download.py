@@ -208,3 +208,41 @@ def test_a_failed_pass_leaves_no_spooled_member(pool, tmp_path, monkeypatch):
         mb.stream_load("mbdump", NEW,
                        tables=[("mb_url", "url"), ("mb_l_artist_url", "l_artist_url")])
     assert not (tmp_path / "spool_mb_l_artist_url.tsv").exists()
+
+
+def test_the_voice_tables_load_from_an_archive_that_streams_them_before_link(pool, tmp_path, monkeypatch):
+    """l_artist_artist and l_artist_recording precede link in the core
+    archive: spooled, then filtered on the links kept — a vocal and a
+    member-of-band one, not an instrument's."""
+    import psycopg2
+    monkeypatch.setattr(mb, "_DATA", str(tmp_path))
+    rel = "{}\t{}\t5\t6\t0\t\\N\t0\t\t\n"
+    _archive(tmp_path, [
+        ("l_artist_artist", (rel.format(1, 11) + rel.format(2, 12)).encode()),
+        ("l_artist_recording", (rel.format(3, 10) + rel.format(4, 12)).encode()),
+        ("link", b"10\t149\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t1\t\\N\tf\n"
+                 b"11\t103\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t0\t\\N\tf\n"
+                 b"12\t148\t\\N\t\\N\t\\N\t\\N\t\\N\t\\N\t1\t\\N\tf\n"),
+        ("link_attribute", b"10\t4\t\\N\n12\t229\t\\N\n"),
+        ("link_attribute_type", b"3\t\\N\t3\t0\t\\N\tvocal\t\t\\N\n"
+                                b"229\t\\N\t14\t0\t\\N\tguitar\t\t\\N\n"),
+    ])
+
+    mb.stream_load("mbdump", NEW, tables=[t for t in mb.TABLES if t[0] in (
+        "mb_link", "mb_link_attribute", "mb_link_attribute_type", "mb_l_artist_artist",
+        "mb_l_artist_recording")])
+
+    conn = psycopg2.connect(pool)
+    try:
+        with conn.cursor() as cur:
+            got = {}
+            for t, col in (("mb_link", "id"), ("mb_link_attribute", "link"),
+                           ("mb_link_attribute_type", "id"), ("mb_l_artist_artist", "id"),
+                           ("mb_l_artist_recording", "id")):
+                cur.execute(f"SELECT {col} FROM {t} ORDER BY 1")
+                got[t] = [r[0] for r in cur.fetchall()]
+    finally:
+        conn.close()
+    assert got == {"mb_link": [10, 11], "mb_link_attribute": [10], "mb_link_attribute_type": [3],
+                   "mb_l_artist_artist": [1], "mb_l_artist_recording": [3]}
+    assert not list(tmp_path.glob("spool_*"))

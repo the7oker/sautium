@@ -232,7 +232,8 @@ not invent a format.
   knows who packed it — the records inside carry their own seals anyway.
   Not encrypted: it is the data the node serves openly.
 - **Import** = per category through `import_pushed` (as built, no
-  classifier runs: the artists' `gender` and `is_vocalist` ride in their
+  classifier runs: the artists' `gender` — MusicBrainz's word alone since
+  2026-12-10, the bio's never — and `is_vocalist` ride in their
   structural rows — see "Import = the gate" below). First-hand rows on the
   receiving node are never overwritten; the source label is
   `p2p:<sender pubkey>`. Size guard: refuse a file above the carry budget
@@ -318,8 +319,9 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   `_take_places`), envelopes through `SyncClient._import_items` (seal
   verification, first-hand precedence — a receiving node's own records
   are never overwritten). Provenance is what the seals say: `imported`
-  rows under the author's pubkey. The artists' `gender` and `is_vocalist`
-  arrive as columns of their structural rows (`seed_export`), so the import
+  rows under the author's pubkey. The artists' `gender` (MusicBrainz's
+  word, kept as the receiver's fallback until its own rows give one) and
+  `is_vocalist` arrive as columns of their structural rows (`seed_export`), so the import
   runs no classifier — the sketch's post-import classifiers were never
   built. Above the carry budget
   (`sync.carry_limit`) only with `--yes` / the launcher's confirm.

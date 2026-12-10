@@ -536,8 +536,8 @@ a decision, `window.notifyDialog()` for what must not be missed,
   behaviour. The suite builds throwaway databases from the migrations
   (`tests/conftest.py`), never the node's. Unit tests are for pure logic.
 - **Spot-check on known examples.** Adele/Sade/Led Zeppelin should classify
-  as `vocal`; Jon Hopkins/Tangerine Dream as `instrumental`; ABBA as mixed
-  gender; Pink Floyd as mixed with vocals. If a classifier change flips one
+  as `vocal`; Jon Hopkins/Tangerine Dream as `instrumental`; ABBA and Sade as
+  female (their singers), Pink Floyd as male. If a classifier change flips one
   of these, investigate before committing.
 - **Re-run enrichment on a subset** to verify idempotence before touching
   the full library.

@@ -59,7 +59,7 @@ def test_wire_format_names_the_url_tables_in_dump_column_order():
     assert q.SLICE_TABLES["mb_l_artist_url"] == LINK_COLUMNS
     assert q.SLICE_TABLES["mb_l_release_url"] == LINK_COLUMNS
     assert q.PROTOCOL_VERSION == 4
-    assert q.RECEIPT_CONTEXT == b"sautium-mb-slice-v3:"          # v4 signs v3's bytes
+    assert q.RECEIPT_CONTEXT == b"sautium-mb-slice-v4:"          # the voice subtree (VOICE-BUILD)
 
 
 def test_v3_blob_round_trips_with_its_url_subtree():

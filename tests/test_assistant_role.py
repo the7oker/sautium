@@ -37,7 +37,7 @@ PRIVATE = {
     "lb_slice_fetches", "lb_slice_requests", "mail_vouchers", "mb_refuted_bindings", "mb_slice_blobs",
     "mb_slice_fetches", "mbws_answers", "mbws_artist_aliases", "mbws_artist_genres",
     "mbws_artist_members", "mbws_artist_release_groups", "mbws_artist_urls", "mbws_artists",
-    "mbws_credits", "mbws_queue", "mbws_recordings", "mbws_release_group_types",
+    "mbws_credits", "mbws_queue", "mbws_recording_vocals", "mbws_recordings", "mbws_release_group_types",
     "mbws_release_groups", "mbws_release_urls", "mbws_releases", "mbws_tracks", "mbws_waiters",
     "p2p_action_costs", "pairing_codes", "p2p_contact_events", "p2p_dht_state", "p2p_gate_pool",
     "p2p_identities", "p2p_messages", "p2p_node_bans", "p2p_nodes_seen", "p2p_witness",

@@ -1683,13 +1683,13 @@ class SetupWizard(ctk.CTkToplevel):
             variable=self._lastfm_enabled_var,
         ).pack(pady=14)
 
-    # MIRRORS backend/mb_dump_load (ARCHIVE_GB 7.5 + TABLES_GB 21 +
-    # MARGIN_GB 2): what disk_budget() gates a fresh load on, measured
-    # 2026-08. The launcher cannot import backend — keep the two in step.
+    # MIRRORS backend/mb_dump_load (ARCHIVE_GB 7.5 + TABLES_GB 21.5 +
+    # SPOOL_GB 1.5 + MARGIN_GB 2): what disk_budget() gates a fresh load on,
+    # measured 2026-08, the voice tables and their spool 2026-12. The launcher cannot import backend — keep the two in step.
     # Under-promising here invites a 7.5 GB download onto a volume that
     # cannot finish the load.
     _MB_ARCHIVE_GB = 7.5
-    _MB_NEEDED_GB = 31
+    _MB_NEEDED_GB = 33
     # MIRRORS backend/lb_dump_load (ARCHIVE_GB 22 + STAGING_GB 6 + TABLES_GB 2
     # + MARGIN_GB 2): the ListenBrainz listening-statistics dump, measured on
     # the master 2026-09-20 (archive 21.8 GB, staging 5.0 GB, tables 0.85 GB).

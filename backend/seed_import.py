@@ -106,8 +106,9 @@ _STRUCTURAL_INSERTS = [
     ("artists",
      "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, bio_gender, is_vocalist) "
      "VALUES %s ON CONFLICT DO NOTHING",
-     # a bundle's gender is the bio's reading; MusicBrainz's word is this
-     # node's own, applied as artist_mbids binds (apply_mb_artist_facts)
+     # a bundle's gender is MusicBrainz's word where its exporter held one
+     # (seed_export), kept as the fallback word until this node holds its own
+     # rows, applied as artist_mbids binds (apply_mb_artist_facts)
      "(%s::uuid, %s, %s, %s, %s::artist_type, %s::artist_gender, "
      "NULLIF(%s, 'unknown')::artist_gender, %s::artist_vocalist)",
      ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "gender", "is_vocalist")),

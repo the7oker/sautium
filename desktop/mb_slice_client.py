@@ -40,7 +40,8 @@ import psycopg2.extras
 from desktop.api_client import BackendAPIClient
 from desktop.p2p import mb_asks, slice_trust, wire
 from desktop.p2p.mb_slice_queries import (MB_LOAD_LOCK_KEY, PROTOCOL_VERSION,
-                                          SLICE_TABLES, TABLE_ROW_LIMITS, addr_uuid,
+                                          SLICE_TABLES, TABLE_ROW_LIMITS, VOCAL_ATTRIBUTE_ROOT,
+                                          VOICE_LINK_TYPES, addr_uuid,
                                           bandcamp_page, local_only, name_key as lower_key,
                                           store_slice_blob,
                                           verify_slice_entry)
@@ -48,6 +49,11 @@ from desktop.p2p.mb_slice_queries import (MB_LOAD_LOCK_KEY, PROTOCOL_VERSION,
 _URL_COL = SLICE_TABLES["mb_url"].index("url")
 _URL_ID_COL = SLICE_TABLES["mb_url"].index("id")
 _LINK_URL_COL = SLICE_TABLES["mb_l_release_url"].index("entity1")   # both link tables: one column list
+_LINK_ID_COL = SLICE_TABLES["mb_link"].index("id")
+_LINK_TYPE_COL = SLICE_TABLES["mb_link"].index("link_type")
+_ATTRIBUTE_LINK_COL = SLICE_TABLES["mb_link_attribute"].index("link")
+_ATTRIBUTE_ROOT_COL = SLICE_TABLES["mb_link_attribute_type"].index("root")
+_REL_LINK_COL = SLICE_TABLES["mb_l_artist_recording"].index("link")   # both relation tables: one column list
 
 # The tables whose row ids a clash is judged in, and the kind MusicBrainz
 # answers their MBIDs by: a row whose id is held here under another MBID —
@@ -179,15 +185,27 @@ def carried(rows: Dict[str, list]) -> List[str]:
     return sorted(out)
 
 
-def _shop_pages_only(tables: dict) -> dict:
-    """A slice's url subtree cut to Bandcamp shop pages, as the dump loader
-    keeps them (mb_slice_queries.bandcamp_page): the Buy button opens what
-    these rows name, and a slice is the author's word, not a store's."""
+def _as_the_loader_keeps(tables: dict) -> dict:
+    """A slice's filtered subtrees cut as the dump loader keeps them
+    (mb_dump_load._ROW_FILTERS): the url subtree to Bandcamp shop pages
+    (mb_slice_queries.bandcamp_page) — the Buy button opens what these rows
+    name, and a slice is the author's word, not a store's — and the voice
+    subtree to the vocal and member-of-band links and the vocal attribute
+    tree, the rows mb_artist_voice reads."""
     urls = [r for r in tables.get("mb_url") or [] if bandcamp_page(r[_URL_COL])]
     kept = {r[_URL_ID_COL] for r in urls}
     out = dict(tables, mb_url=urls)
     for t in ("mb_l_artist_url", "mb_l_release_url"):
         out[t] = [r for r in tables.get(t) or [] if r[_LINK_URL_COL] in kept]
+    links = [r for r in tables.get("mb_link") or [] if r[_LINK_TYPE_COL] in VOICE_LINK_TYPES]
+    voiced = {r[_LINK_ID_COL] for r in links}
+    out["mb_link"] = links
+    out["mb_link_attribute"] = [r for r in tables.get("mb_link_attribute") or []
+                                if r[_ATTRIBUTE_LINK_COL] in voiced]
+    for t in ("mb_l_artist_artist", "mb_l_artist_recording"):
+        out[t] = [r for r in tables.get(t) or [] if r[_REL_LINK_COL] in voiced]
+    out["mb_link_attribute_type"] = [r for r in tables.get("mb_link_attribute_type") or []
+                                     if r[_ATTRIBUTE_ROOT_COL] == VOCAL_ATTRIBUTE_ROOT]
     return out
 
 
@@ -269,6 +287,7 @@ _ANALYZE_TABLES = (
     "mb_artist", "mb_artist_alias", "mb_artist_credit", "mb_artist_credit_name",
     "mb_release_group", "mb_release", "mb_medium", "mb_track", "mb_recording",
     "mb_url", "mb_l_artist_url", "mb_l_release_url",
+    "mb_link", "mb_link_attribute", "mb_l_artist_artist", "mb_l_artist_recording",
 )
 
 
@@ -433,7 +452,7 @@ class MBSliceClient:
                             slice_rebuild.drop(idconn, found)
                     penalized += found
                     continue
-                verified[name] = (core, blob_gz, entry, _shop_pages_only(rows), rows)
+                verified[name] = (core, blob_gz, entry, _as_the_loader_keeps(rows), rows)
             if penalized:
                 # What the answer brought before the conviction counts no more
                 # than what came after it: nothing of a source quarantined
@@ -539,6 +558,12 @@ class MBSliceClient:
         artists, groups = slice_trust.subjects(core, full)
         slice_trust.index(conn, "mb", nk, author, relay or author, self.source_addr,
                           payload, core.get("dump_version") or "", artists, groups)
+        # A group's voice is held once its MBID is the subject of an answer
+        # in the ledger (mb_artist_voice): only now, after both rows, does
+        # the apply insert_rows made see it.
+        with conn.cursor() as cur:
+            cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT artist_id FROM artist_mbids "
+                        "WHERE mbid = ANY(%s::uuid[])))", (artists,))
         # Replica inventory: keep the verified blob verbatim so this node can
         # re-serve it with the author's signature once it has checked it —
         # unless it came for the imported history or the person's own lookup

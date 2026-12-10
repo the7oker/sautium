@@ -205,7 +205,7 @@ def rebuild(conn) -> dict:
 
 
 def _rebuild(conn) -> dict:
-    from desktop.mb_slice_client import _note_clashes, _rows, _shop_pages_only, carried, insert_rows
+    from desktop.mb_slice_client import _as_the_loader_keeps, _note_clashes, _rows, carried, insert_rows
     from desktop.p2p import slice_trust, wire
     from desktop.p2p.mb_slice_queries import MB_LOAD_LOCK_KEY, SLICE_TABLES, local_dump_available
     with conn.cursor() as cur:
@@ -260,7 +260,7 @@ def _rebuild(conn) -> dict:
                                 (name_key,))
                 refused += 1
                 continue
-            _received, _inserted, clashed = insert_rows(conn, name_key, _shop_pages_only(rows))
+            _received, _inserted, clashed = insert_rows(conn, name_key, _as_the_loader_keeps(rows))
             left_out.discard(name_key)
             with conn.cursor() as cur:
                 cur.execute("""UPDATE mb_slice_blobs SET contested = %s, payload_sha256 = %s,
@@ -300,6 +300,10 @@ def _rebuild(conn) -> dict:
         reask = cur.rowcount
         if reask:
             cur.execute("NOTIFY sautium_mb_pending")
+        # Every bound artist's word under the catalogue rebuilt: the DELETEs
+        # applied nothing, a blob left out takes its rows' word with it, and a
+        # group's voice is held only where a kept answer covers it.
+        cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT DISTINCT artist_id FROM artist_mbids))")
     out = {"rebuilt": kept, "refused": refused, "contested": contested, "landed": len(landed),
            "names_reasked": reask, "left_out": len(left_out), **withdrawn}
     if forgotten.get("blobs") or forgotten.get("names"):

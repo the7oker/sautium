@@ -1507,7 +1507,8 @@ zero-match, never on transport silence — and since 2026-11-07 for 30 days,
 after which it is asked again, of another author's source first.
 
 **A "Music catalogue" wizard step** with the box pre-ticked when the disk has
-room for the load (~31 GB: the 7.5 GB archive, ~21 GB of tables, a margin;
+room for the load (~33 GB: the 7.5 GB archive, ~21.5 GB of tables, the
+voice members' ~1.5 GB spool while it streams, a margin;
 the ListenBrainz statistics are a second box, ~32 GB while they install):
 the case stated plainly (discographies beyond the
 shelf → streaming and recommendations; exact identity → search, radio,
@@ -1546,6 +1547,27 @@ DHT's `mbdump` key read the markers again, and so does every LISTEN
 reconnect. Until then a launcher read the MB capability at its start alone,
 and a dump loaded under a running launcher stayed unannounced until a
 restart.
+
+**v4 (2026-12-10, VOICE-BUILD): a matched group's voice subtree rides in the
+slice.** A Group's or a Choir's gender is its own singers' voice
+(DATABASE_ARCHITECTURE, `mb_artist_voice`), which a dump-less node derives
+from the same rows a dump node holds: `SLICE_TABLES` gained `mb_link`,
+`mb_link_attribute`, `mb_link_attribute_type` (the vocal tree, whole, a
+dictionary), `mb_l_artist_artist` (the group's members) and
+`mb_l_artist_recording` (its own singers' vocal credits on the recordings the
+blob already carries, a guest's never), with the members' bare `mb_artist`
+rows; the receipt context moved to `sautium-mb-slice-v4:` (the protocol
+version, 4 since 2026-11-07, is another number). The bump is v3's reason: a
+v3 blob is a signed statement that a group has no singers. Delta 102 is
+016's pattern — `mb_slice_blobs` and `mb_slice_fetches` emptied on every
+node, with the checks' plans and clashes; the subject index stays — so the
+pool re-asks every name at its pace; a dump node whose dump predates the
+tables serves nothing until its Update adds them (the night window's with
+automatic update on, never at once). The import cuts the voice rows to what
+the loader keeps (`_as_the_loader_keeps`), the subtree walk
+(`slice_trust.subtree_ok`) reaches them from the matched groups alone, and a
+group's word changes once the blob's ledger and index rows are in
+(`_import_one`). The re-ask load: VOICE-BUILD-PROPOSAL (private) § Re-ask.
 
 **One requester for both runtimes (2026-09-24).** The cycle left the
 launcher's P2PManager for `desktop/p2p/mb_slice_cycle.py`, which the Docker
@@ -1645,7 +1667,12 @@ pass them on; no key's signature is trusted for what it says.
   completed full dump) re-serves another author's blob, and only after its own check
   against MusicBrainz in the last 30 days found no suspected fabrication;
   every other node — a dump node included — passes on its own builds only
-  and queues no check. **No re-serve by origin** (2026-11-14): a blob
+  and queues no check. The voice rows no receiver re-makes are checked too
+  (since 2026-12-10): a drawn subject group's members against its
+  MusicBrainz artist lookup, and one recording its vocal credits name, drawn
+  among the random facts, against MusicBrainz's `recording_vocals` answer
+  (the recording's artist-rels) — a difference holds the blob back, with no
+  event against anyone. **No re-serve by origin** (2026-11-14): a blob
   fetched for the owner's imported history (a name its waiting room holds,
   an artist a placed scrobble or an imported listen engages, a spelling no
   artist here bears whose slice covers only artists the history alone placed

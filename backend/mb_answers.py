@@ -61,7 +61,7 @@ PRIORITY_LISTENING = 3
 PRIORITY_DISCOVERY = 4
 PRIORITY_CHECK = 5
 
-KINDS = ("artist", "release_group", "release", "recording", "artist_release_groups")
+KINDS = ("artist", "release_group", "release", "recording", "artist_release_groups", "recording_vocals")
 ITEM_BACKOFF_S = 60
 ITEM_BACKOFF_CAP_S = 24 * 3600
 # Different items failing in a row are MusicBrainz's trouble, not theirs: the
@@ -410,6 +410,19 @@ def _put_recording(cur, d: dict) -> str:
     return mbid
 
 
+def _put_vocals(cur, d: dict) -> None:
+    """A recording's vocal credits (its artist-rels of type "vocal"): the
+    singer and the relation's attribute names, sorted."""
+    mbid = d["id"]
+    cur.execute("DELETE FROM mbws_recording_vocals WHERE recording = %s::uuid", (mbid,))
+    rows = sorted({(mbid, rel["artist"]["id"], tuple(sorted(rel.get("attributes") or [])))
+                   for rel in d.get("relations") or []
+                   if rel.get("type") == "vocal" and (rel.get("artist") or {}).get("id")})
+    if rows:
+        execute_values(cur, """INSERT INTO mbws_recording_vocals (recording, singer, attributes)
+                               VALUES %s""", [(r, s, list(a)) for r, s, a in rows])
+
+
 def _put_release(cur, d: dict) -> List[Item]:
     """The release, its group, its tracks and the recordings they carry; returns
     the items answered by it beside the release (its group, when the answer
@@ -489,6 +502,8 @@ def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
             also = _put_release(cur, data)
         elif kind == "recording":
             _put_recording(cur, data)
+        elif kind == "recording_vocals":
+            _put_vocals(cur, data)
         _mark(cur, kind, mbid, "found" if target == mbid else "forwarded", target)
         if target != mbid:
             also.append((kind, target))
