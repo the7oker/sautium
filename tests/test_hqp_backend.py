@@ -1923,36 +1923,46 @@ def test_a_return_holding_only_entries_of_ours_is_a_restart(fake, monkeypatch):
         b.shutdown()
 
 
-@pytest.mark.parametrize("burst", [False, True], ids=["one late answer", "a burst"])
-def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_after_a_burst(fake, monkeypatch, burst):
+@pytest.mark.parametrize("evidence", [None, "burst", "afresh"],
+                         ids=["one late answer", "a burst", "a take counted afresh"])
+def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_on_a_restarts_evidence(
+        fake, monkeypatch, evidence):
     """HQPlayer silent on the connections it keeps, then answering with a
-    playlist of the node's own that is not the queue. After a burst of
-    polls it did not answer — the node said it not answering: a hang the
-    person ended by a restart — the return is a restart: the mirror lost,
-    the queue handed back. After one late answer it is HQPlayer slow, never
-    restarted: the playlist is judged as at any canary tick — drift, nothing
-    sent (B-338: read as a restart, a mirror lost by a refusal went to a
-    stopped HQPlayer with no press)."""
+    playlist that is not the queue. After a burst of polls it did not
+    answer — the node said it not answering: a hang the person ended by a
+    restart — or, on HQPlayer 6, with its take counted afresh (restarted
+    between two polls, empty: nothing refused, nothing ended), the return
+    is a restart: the mirror lost, the queue handed back. After one late
+    answer it is HQPlayer slow, never restarted: a playlist of the node's
+    own is judged as at any canary tick — drift, nothing sent (B-338: read
+    as a restart, a mirror lost by a refusal went to a stopped HQPlayer
+    with no press)."""
     _quick_polls(monkeypatch, threshold=3)
     from playback import manager as manager_mod
     mgr = PlaybackManager()
     monkeypatch.setattr(manager_mod, "manager", mgr)
     mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)])
+    fake.track_serial = 2                            # two takes counted: a restart counts afresh
     b = _attach(mgr)
     try:
         queue = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
         assert fake.playlist == queue
+        assert _poked(lambda: b, lambda: b._serial_seen == 2)
         losses = b.mirror_losses
         release = fake.hold("Status")
         try:
-            assert _wait(lambda: b._failures >= (3 if burst else 1), timeout=30)
-            fake.playlist = queue[1:]
+            assert _wait(lambda: b._failures >= (3 if evidence == "burst" else 1), timeout=30)
+            with fake._lock:
+                if evidence == "afresh":
+                    fake.playlist, fake.track_serial = [], 0
+                else:
+                    fake.playlist = queue[1:]
             k = len(fake.commands)
         finally:
             release()
-        if burst:
+        if evidence is not None:
             assert _poked(lambda: b, lambda: b.mirror_losses > losses, timeout=15.0), \
-                "a return after the burst was not read as a restart"
+                "a return with a restart's evidence was not read as a restart"
             assert _wait(lambda: fake.playlist == queue, timeout=10.0)
         else:
             assert _poked(lambda: b, lambda: b._mirror == "drift", timeout=15.0), b._mirror

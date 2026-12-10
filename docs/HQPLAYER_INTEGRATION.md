@@ -1872,10 +1872,14 @@ reads the playlist at once and, when it differs from the queue, marks the
 mirror lost; HQPlayer, back and stopped, takes the queue afresh at once (the
 mirror's state, above), and the play press rebuilds whatever is left. Only a
 return with a restart's evidence is read so (since 2026-12-10,
-SUITE-FLAKES-2, B-338): a connection HQPlayer ended, or a burst of polls it
+SUITE-FLAKES-2, B-338): a connection HQPlayer ended; a burst of polls it
 did not answer — the one the node says it is not answering after
-(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart) — and an
-attach's read. Fewer answers late on the connections it kept are HQPlayer
+(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart); on HQPlayer
+6, its take counted afresh (`track_serial` lower than the one read last: a
+restart between two polls, after the node dropped its own connection at the
+poll's wait, refuses nothing and ends nothing); and the reads an attach or a
+build whose held answer broke leaves due. Fewer answers late on the
+connections it kept are HQPlayer
 slow, not restarted: what it holds is judged as at any canary tick (a
 playlist of the node's own that is not the queue drifts, a mirror lost by a
 refusal stays lost until the next press); read as a restart, it handed a
@@ -1895,7 +1899,8 @@ evidence; back from answers late on the connections it kept, an empty playlist
 drifts on HQPlayer 5 too (since 2026-12-10: a kept connection is evidence of no
 restart). A tail mirror
 whose tail still holds — HQPlayer's own entries before the one it reads — stays
-the node's: lost and reconverged as at any return. The reconverge holds to the same
+the node's: lost and reconverged at a return that may be a restart, kept at one
+that is not. The reconverge holds to the same
 rule whatever road lost the mirror (an add HQPlayer owed and carried out into
 Roon's playlist, no return at all): a stopped HQPlayer whose playlist holds an entry
 the node never gave — in a mirror lost from anything but a tail, or while a slot

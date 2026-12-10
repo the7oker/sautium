@@ -1561,9 +1561,10 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
     and the rest's press is still the hand-over — read as a restart, the
     canary handed the queue to an HQPlayer that stayed stopped, nothing left
     for the rest to press (B-338). A return read as a restart — a
-    connection HQPlayer ended, a burst of ticks it did not answer — hands it
-    the queue as it should: then the rest presses nothing, and the press is
-    the test's own."""
+    connection HQPlayer ended, a burst of ticks it did not answer (two in
+    this world: a host stalled twice running) — hands it the queue as it
+    should: then the rest presses nothing, and the press is the test's
+    own."""
     def returned(log) -> bool:
         return any(e.kind == "mirror" and e.data["by"] == "silence" for e in log)
 
