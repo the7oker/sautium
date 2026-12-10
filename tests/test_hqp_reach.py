@@ -8,7 +8,9 @@ come. On the fake HQPlayer of test_hqp_backend with the REAL
 playback.substitute.native_plays — the owner's album as rows of a throwaway
 PostgreSQL built from the migrations, the folder's state the scanner's
 recorded answer set directly (no look at a disk) and told to the manager as
-its event is — and the lane fed by a provider on no network."""
+its event is — and the lane fed by a provider on no network. And the node
+restarting under an HQPlayer that plays on, or not: what of the queue and of
+where its listen stopped the start keeps (B-353)."""
 
 import logging
 import sys
@@ -35,6 +37,7 @@ from test_roon_coexistence import FakeRoon, _from_node  # noqa: E402
 
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
+from playback import tracker  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem, items_for_media_ids  # noqa: E402
 from playback.substitute import native_plays as _native_plays  # noqa: E402
@@ -120,7 +123,7 @@ def node(fake, listens, scratch_dsn, monkeypatch, caplog):
         return backends[-1]
 
     yield {"mgr": mgr, "prov": prov, "files": files, "tracks": tracks, "gone": gone, "attach": attach,
-           "monkeypatch": monkeypatch}
+           "monkeypatch": monkeypatch, "cur": cur, "backends": backends}
     prov.land(*tracks, "stream-5")
     for b in backends:
         b.shutdown()
@@ -536,3 +539,208 @@ def test_a_read_a_failing_resolve_raced_is_read_again_without_setting_another_of
         let_fail.set()
         assert all(done.wait(10) for done in ended)
     assert len(reads) == 2, reads
+
+
+# -- B-353: the node restarting under HQPlayer ---------------------------------------
+#
+# The queue is stored with where its listen stopped, and restored by the next
+# start before HQPlayer is attached (init_from_settings' HQPlayer branch). A
+# slot held at an HQPlayer (`hqp`) is stored as a file slot is. A stop kept
+# while HQPlayer still sounded — a listen's start, the node's stop that lets
+# it go untouched, HQPlayer unreachable — is open: HQPlayer plays on with no
+# node, and the start keeps it only if HQPlayer's first word is a slot of
+# ours playing. A stop HQPlayer's own word settled — a pause, a Stop, the
+# queue's end, another controller taking it — stands.
+
+HELD = [f"file:///D:/Library/NW/0{i}.flac" for i in (1, 2, 3)]
+
+
+@pytest.fixture
+def stored(node, monkeypatch):
+    """The node whose queue is written when it is told to be: the write the
+    debounce makes a second later is made at once."""
+    monkeypatch.setattr(node["mgr"], "_schedule_persist", node["mgr"]._persist_queue)
+    return node
+
+
+def _held_files() -> list:
+    """Three files HQPlayer holds in its own library (hqp_library.sync), at
+    endpoint 7 — the fake's."""
+    return [QueueItem(track_id=str(uuid.uuid4()), media_file_id=None,
+                      source={"kind": "hqp", "path": f"D:/Library/NW/0{i}.flac", "format": "FLAC",
+                              "endpoint": 7},
+                      title=f"Held {i}", artist="Hidden Orchestra", album="Night Walks",
+                      duration_seconds=300.0)
+            for i in (1, 2, 3)]
+
+
+def _kept(node) -> dict:
+    node["cur"].execute("SELECT value FROM user_settings WHERE key = 'player.queue'")
+    row = node["cur"].fetchone()
+    return row[0] if row else {}
+
+
+def _plays_slot_2(node, fake, items, playlist):
+    mgr = node["mgr"]
+    b = node["attach"](items)
+    assert _wait(lambda: fake.playlist == playlist), fake.playlist
+    assert b.select(2)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 2
+                 and mgr._latest_status.get("position", 0) >= 2), mgr._latest_status
+    return b
+
+
+def _node_stops(node, *, cut: bool = False) -> None:
+    """The node's process ends, HQPlayer left as it is: its stop lets the
+    output go untouched and makes the write the debounce holds
+    (main._stop_playback) — or, `cut`, the power goes: the output's words
+    reach no one, nothing more is written."""
+    mgr = node["mgr"]
+    if cut:
+        b, mgr._active = mgr._active, None
+        b.shutdown()
+        b._thread.join(10)            # its last word lands before the next process's memory
+    else:
+        mgr.activate(None, stop_old=False)
+        mgr.persist_owed()
+
+
+def _node_starts(node, monkeypatch):
+    """Another process over the same database, the tracker's memory as a
+    process starts with it: the stored queue restored, then HQPlayer
+    attached."""
+    from playback import manager as manager_mod
+    for name, value in (("_play_session", None), ("_carried", False), ("_last_heard", None),
+                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", False)):
+        monkeypatch.setattr(tracker, name, value, raising=False)
+    fresh = PlaybackManager()
+    monkeypatch.setattr(fresh, "_schedule_persist", fresh._persist_queue)
+    monkeypatch.setattr(manager_mod, "manager", fresh)
+    proxy = streaming_service._proxy
+    monkeypatch.setattr(proxy, "track_ready_hooks", [lambda e: fresh.stream_landed(e.token, e.reshaped)])
+    monkeypatch.setattr(proxy, "track_failed_hooks", [lambda e: fresh.stream_failed(e.token)])
+    fresh.lane.attach(proxy)
+    fresh._restore_persisted_queue()
+    b = _attach(fresh)
+    node["backends"].append(b)
+    return fresh, b
+
+
+def _said(mgr, state: str) -> dict:
+    assert _wait(lambda: mgr._latest_status.get("state") == state), mgr._latest_status
+    return mgr._latest_status
+
+
+def test_a_queue_of_files_held_at_hqplayer_comes_back_with_its_stop(stored, fake, monkeypatch):
+    """A queue of the files HQPlayer holds in its own library was stored as
+    nothing: the start adopted what HQPlayer's playlist still held, or lost
+    the queue with it. Kept as a file queue is, it comes back with its stop:
+    a person's Stop at slot 2, the node restarted, HQPlayer too — its
+    playlist gone — and the start gives it the queue again, at rest on the
+    stop."""
+    items = _held_files()
+    b = _plays_slot_2(stored, fake, items, HELD)
+    assert b.stop()
+    _said(stored["mgr"], "stopped")
+    heard = _kept(stored)["heard"]
+    assert (heard["slot"], heard["open"]) == (1, False) and heard["second"] >= 2, heard
+    _node_stops(stored)
+    fake.restart()
+    fresh, _b = _node_starts(stored, monkeypatch)
+    assert [it.track_id for it in fresh.queue.snapshot()] == [it.track_id for it in items]
+    assert _wait(lambda: fake.playlist == HELD), fake.playlist
+    _settled(fake)
+    assert _said(fresh, "stopped").get("heard") == {"index": 2, "track_id": items[1].track_id,
+                                                    "position": round(heard["second"], 2)}
+
+
+def test_a_mixed_queue_keeps_its_held_files_and_a_stopped_hqplayer_takes_them_all(stored, fake,
+                                                                                  monkeypatch):
+    """His files and HQPlayer's own: the queue the start restored had the
+    files alone, and an HQPlayer found stopped was given that — the held
+    file gone from its playlist and the queue."""
+    files = items_for_media_ids(stored["files"][:2])
+    items = [files[0], _held_files()[0], files[1]]
+    stored["attach"](items)
+    assert _wait(lambda: fake.playlist == [FILES[0], HELD[0], FILES[1]]), fake.playlist
+    stored["mgr"]._schedule_persist()                # the write of the route that queued it
+    assert [d["source"]["kind"] for d in _kept(stored)["items"]] == ["file", "hqp", "file"]
+    _node_stops(stored)
+    assert fake.state == STOPPED
+    fresh, _b = _node_starts(stored, monkeypatch)
+    assert [it.source["kind"] for it in fresh.queue.snapshot()] == ["file", "hqp", "file"]
+    _settled(fake)
+    assert fake.playlist == [FILES[0], HELD[0], FILES[1]]
+
+
+def test_hqplayer_playing_on_through_the_restart_plays_the_restored_queue(stored, fake, monkeypatch):
+    """What adopting HQPlayer's playlist gave a queue of its own files: the
+    start restores the queue instead, and HQPlayer playing it on is judged
+    in step — nothing sent that stops, clears or re-adds, the slot it plays
+    and the stop on it, open as HQPlayer sounds."""
+    items = _held_files()
+    _plays_slot_2(stored, fake, items, HELD)
+    _node_stops(stored)
+    assert _kept(stored)["heard"]["open"] is True
+    n = len(fake.received)
+    fresh, b = _node_starts(stored, monkeypatch)
+    assert _wait(lambda: fresh._latest_status.get("state") == "playing"
+                 and fresh._latest_status.get("track_index") == 2), fresh._latest_status
+    _settled(fake)
+    assert _cuts(fake, n) == [] and not [c for c, _ in _sent(fake, n) if c.startswith("Playlist")]
+    assert fake.playlist == HELD and b._mirror == "step"
+    slots = fresh.queue.snapshot()
+    assert tracker.stop_in(slots)[0] == 1
+    assert b.pause()
+    _said(fresh, "paused")
+    assert (_kept(stored)["heard"]["slot"], _kept(stored)["heard"]["open"]) == (1, False)
+
+
+@pytest.mark.parametrize("end", ["the node's stop", "a cut"])
+def test_an_open_stop_hqplayer_is_found_stopped_past_is_gone_at_the_start(stored, fake, monkeypatch, end):
+    """HQPlayer played slot 2 as the node went — its stop let it go
+    untouched, or the power went while the listen's start was the last
+    stop kept — and played on with no node: by the next start it had
+    stopped, past the stop or at a place no word of it was heard. The stop
+    is gone: the session pages say Play, never a Resume at a place HQPlayer
+    went past."""
+    items = items_for_media_ids(stored["files"])
+    _plays_slot_2(stored, fake, items, FILES)
+    played = stored["mgr"]._latest_status["position"]
+    _node_stops(stored, cut=end == "a cut")
+    heard = _kept(stored)["heard"]
+    assert (heard["slot"], heard["open"]) == (1, True), heard
+    # the cut keeps the listen's start; the node's stop the second it let HQPlayer go at
+    assert heard["second"] <= played if end == "a cut" else heard["second"] >= played, (heard, played)
+    with fake._lock:
+        fake.state, fake.track, fake.position = STOPPED, 0, 0.0
+    fresh, _b = _node_starts(stored, monkeypatch)
+    assert len(fresh.queue) == 4
+    _settled(fake)
+    assert "heard" not in _said(fresh, "stopped")
+    assert tracker.stop_in(fresh.queue.snapshot()) is None
+    assert "heard" not in _kept(stored)
+
+
+@pytest.mark.parametrize("word", ["stop", "pause"])
+def test_a_stop_hqplayer_settled_by_its_own_word_stands_at_the_start(stored, fake, monkeypatch, word):
+    """B-353 itself on HQPlayer: a person's Stop — or a pause — at slot 2,
+    then the node restarted: HQPlayer said where the listen stopped, and
+    holds it so; the start keeps it, whatever HQPlayer's first word."""
+    items = items_for_media_ids(stored["files"])
+    b = _plays_slot_2(stored, fake, items, FILES)
+    assert getattr(b, word)()
+    _said(stored["mgr"], "stopped" if word == "stop" else "paused")
+    heard = _kept(stored)["heard"]
+    assert (heard["slot"], heard["open"]) == (1, False), heard
+    _node_stops(stored)
+    fresh, _b = _node_starts(stored, monkeypatch)
+    _settled(fake)
+    status = _said(fresh, "stopped" if word == "stop" else "paused")
+    assert tracker.stop_in(fresh.queue.snapshot()) == (1, round(heard["second"], 2))
+    if word == "stop":
+        assert status.get("heard") == {"index": 2, "track_id": stored["tracks"][1],
+                                       "position": round(heard["second"], 2)}
+    assert _kept(stored)["heard"] == heard
+

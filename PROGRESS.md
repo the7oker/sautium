@@ -2443,6 +2443,23 @@ B-158).
   (`session_tracks.stop_seconds`). Listening history draws one dot at a
   time — amber where the session plays, else blue at the stop — and the
   moved dot is the page's, never stored.
+- **The stop survives a restart** (2026-12-10, STOP-KEEP-1, B-353): it goes
+  with the persisted queue (`player.queue`'s `heard`: the slot, its second
+  and length), written where the stop settles — a pause, a Stop, a listen's
+  end, the output taken, gone or let go, the node's stop — never per tick,
+  and the start's restore puts it back on its slot. A power cut mid-play
+  keeps the stop the last such event wrote: a second or so into the track
+  that played (its listen's start), or the pause it played on from. A stop
+  kept while HQPlayer sounded or may sound on unheard (through a listen,
+  HQPlayer gone, let go untouched at the node's stop) is `open`: HQPlayer
+  plays on with no node, so the HQPlayer the start attaches drops an open
+  stop when its first word is not a slot of ours playing — on a host where
+  HQPlayer died with the node too; an output attached later never judges
+  it. A stop HQPlayer's own word settled (pause, Stop, the queue's end, a
+  takeover) or the node's (a switch away, a job's hold) stands, and a stop
+  on any other output is never open. A slot held at an HQPlayer (`hqp`) is
+  stored as a file slot is: a queue of them comes back from storage, and
+  HQPlayer's playlist is adopted only when nothing was stored.
 
 ### A library of several folders (2026-11-26)
 
