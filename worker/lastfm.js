@@ -499,11 +499,11 @@ export class LastfmDesk {
                          WHERE c.lane = 'lookup' AND c.day >= ? AND k.born > ?`,
                        day - WINDOW_DAYS, now - YOUNG_MS).one().n >= Math.floor(lane.cap / 2);
     if (share.spent >= share.share || young) {
-      // The key's first counted day in the window leaving it frees some.
-      const first = this.sql.exec("SELECT min(day) AS d FROM node_calls WHERE lane = ? AND pubkey = ? AND day >= ?",
-                                  ask.lane, ask.pubkey, day - WINDOW_DAYS).one().d;
-      return [403, { error: "share_spent", share, young,
-                     frees_at: new Date(((first ?? day) + WINDOW_DAYS + 1) * DAY).toISOString() }];
+      // The key's first counted day in the window leaving it frees some; a
+      // young key held by the young keys' half alone, its first week's end.
+      const frees = share.spent < share.share ? ask.born + YOUNG_MS
+        : share.renews_at === null ? (day + WINDOW_DAYS + 1) * DAY : Date.parse(share.renews_at);
+      return [403, { error: "share_spent", share, young, frees_at: new Date(frees).toISOString() }];
     }
     const slot = Math.max(now, this.next);
     if (slot - now > lane.waitMs) return busy429(slot - now);
@@ -525,15 +525,20 @@ export class LastfmDesk {
     // it, fills the lane — what the keys over it have spent comes off the
     // lane, the rest is split between the others — within the lane's floor
     // and ceiling. A key that spends rises to it alone; a quiet one's room
-    // stays the others' only while it is quiet.
+    // stays the others' only while it is quiet. The word holds for the key
+    // until its oldest counted day leaves the window (`renews_at`): its
+    // spent falls then, and only an ask learns the new word — a node that
+    // keeps it asks again from that time, never before.
     const lane = this.laneOf(ask.lane);
-    const rows = this.sql.exec(`SELECT pubkey, sum(n) AS n FROM node_calls WHERE lane = ? AND day >= ?
-                                 GROUP BY pubkey`, ask.lane, Math.floor(now / DAY) - WINDOW_DAYS).toArray();
+    const rows = this.sql.exec(`SELECT pubkey, sum(n) AS n, min(day) AS first FROM node_calls
+                                 WHERE lane = ? AND day >= ? GROUP BY pubkey`,
+                               ask.lane, Math.floor(now / DAY) - WINDOW_DAYS).toArray();
     const own = rows.find((r) => r.pubkey === ask.pubkey);
     const spends = rows.map((r) => r.n);
     if (!own) spends.push(0);
     const level = waterLevel(lane.cap, spends);
-    return { lane: ask.lane, spent: own ? own.n : 0, share: Math.min(lane.max, Math.max(lane.min, Math.floor(level))) };
+    return { lane: ask.lane, spent: own ? own.n : 0, share: Math.min(lane.max, Math.max(lane.min, Math.floor(level))),
+             renews_at: own ? new Date((own.first + WINDOW_DAYS + 1) * DAY).toISOString() : null };
   }
 
   async call(ask) {

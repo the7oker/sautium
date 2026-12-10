@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -257,21 +258,40 @@ def test_a_full_lane_leaves_the_others_theirs():
     assert r["lanes"] == {"lookup": 5, "history": 1, "scrobble": 2}
 
 
+def _day(iso: str) -> int:
+    return (datetime.fromisoformat(iso.replace("Z", "+00:00")) - datetime(1970, 1, 1, tzinfo=timezone.utc)).days
+
+
 def test_a_keys_share_is_what_is_left_over_the_live_keys():
     r = _patched("shares", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },"})
-    assert r["aStop"][0] == 403 and r["aStop"][1]["share"] == {"lane": "lookup", "spent": 60, "share": 60}
+    a, b = r["aStop"][1]["share"], r["bStop"][1]["share"]
+    assert r["aStop"][0] == 403 and (a["lane"], a["spent"], a["share"]) == ("lookup", 60, 60)
     # with C live, B's share is (100 - 60) / 2
-    assert r["bStop"][0] == 403 and r["bStop"][1]["share"] == {"lane": "lookup", "spent": 20, "share": 20}
-    assert r["bStop"][1]["frees_at"]
+    assert r["bStop"][0] == 403 and (b["lane"], b["spent"], b["share"]) == ("lookup", 20, 20)
+    # spent today, it frees when today leaves the window
+    assert r["bStop"][1]["frees_at"] == b["renews_at"] and _day(b["renews_at"]) == r["day0"] + 33
     assert r["cStop"][0] == 503 and r["cStop"][1]["error"] == "spent"
     assert r["spent"] == {"a": 60, "b": 20, "c": 20}
     assert r["cachedForSpent"] is True
+
+
+def test_a_keys_word_holds_until_its_oldest_counted_day_leaves_the_window():
+    """Every answer's share names when the key's spent next falls: a node
+    keeping the word asks again from then — never before, and never stuck on
+    a word its own spending left at the share."""
+    r = _run("renews")
+    assert r["first"]["spent"] == 1 and _day(r["first"]["renews_at"]) == r["day0"] + 33
+    assert r["otherCached"]["spent"] == 0 and r["otherCached"]["renews_at"] is None
+    assert r["later"]["spent"] == 2 and r["later"]["renews_at"] == r["first"]["renews_at"]
+    # 33 days on, the first day's call has left: the word renews with the next
+    assert r["renewed"]["spent"] == 2 and _day(r["renewed"]["renews_at"]) == r["day0"] + 10 + 33
 
 
 def test_keys_born_this_week_share_half_the_lookups_between_them():
     r = _patched("young", {LOOKUP: "lookup: { cap: 100, min: 5, max: 40, waitMs: 10_000 },"})
     assert (r["young1"], r["young2"]) == (40, 10)
     assert r["refusal"]["young"] is True
+    assert r["refusalFreesAfterBirthDays"] == 7       # its first week's end, not its window's
     assert r["old"] == 30
 
 

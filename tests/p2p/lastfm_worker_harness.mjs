@@ -156,7 +156,9 @@ function lastfmAnswer(params) {
       if (params.sk !== undefined || params.api_sig !== undefined) return fail(13, "a read is never signed here");
       const to = params.to === undefined ? Infinity : Number(params.to);
       const from = params.from === undefined ? -Infinity : Number(params.from);
-      const range = listens.filter((l) => l.uts <= to && l.uts >= from);
+      // Last.fm's range: `from` and after it, strictly before `to` (the
+      // node's walk re-reads its page's oldest second with to = oldest + 1)
+      const range = listens.filter((l) => l.uts < to && l.uts >= from);
       const page = range.slice(0, Number(params.limit)).map((l) => ({
         artist: { mbid: l.artistMbid, "#text": l.artist }, streamable: "0", image: IMAGES,
         mbid: "", album: { mbid: "", "#text": l.album }, name: l.title,
@@ -511,7 +513,23 @@ const scenarios = {
     const cStop = await take(c);
     const cachedForSpent = (await ask(a, "/v1/artist/info", { artist: "Share 0" })).body.cached === true;
     return { aStop: [aStop.status, aStop.body], bStop: [bStop.status, bStop.body], cStop: [cStop.status, cStop.body],
-             spent: { a: spentBy(a), b: spentBy(b), c: spentBy(c) }, cachedForSpent };
+             spent: { a: spentBy(a), b: spentBy(b), c: spentBy(c) }, cachedForSpent,
+             day0: Math.floor(Date.now() / DAY) };
+  },
+
+  async renews() {
+    // A key's word on its share holds until its oldest counted day leaves
+    // the window: one call today, one ten days on, one past the window.
+    const [node, other] = [await newNode(), await newNode()];
+    const day0 = Math.floor(Date.now() / DAY);
+    const first = (await ask(node, "/v1/artist/info", { artist: "Renew 0" })).body.share;
+    const otherCached = (await ask(other, "/v1/artist/info", { artist: "Renew 0" })).body.share;
+    clock.offset = 10 * DAY;
+    const later = (await ask(node, "/v1/artist/info", { artist: "Renew 1" })).body.share;
+    clock.offset = 33 * DAY + 3_600_000;
+    const renewed = (await ask(node, "/v1/artist/info", { artist: "Renew 2" })).body.share;
+    clock.offset = 0;
+    return { day0, first, otherCached, later, renewed };
   },
 
   async young() {
@@ -530,7 +548,8 @@ const scenarios = {
     const [n1] = await take(y1);
     const [n2, refusal] = await take(y2);
     const [nOld] = await take(old);
-    return { young1: n1, young2: n2, refusal, old: nOld };
+    return { young1: n1, young2: n2, refusal, old: nOld,
+             refusalFreesAfterBirthDays: (Date.parse(refusal.frees_at) - Date.parse(y2.cert.issued_at)) / DAY };
   },
 
   async pace() {
@@ -704,7 +723,7 @@ const scenarios = {
     out.boundTooSmall = (await ask(node, "/v1/history", { session })).body.bound;
     delete env.HISTORY_BOUND;
     // A one-listen page is answered as the item itself.
-    const single = await ask(node, "/v1/history", { session, to: T0, from: T0 });
+    const single = await ask(node, "/v1/history", { session, to: T0 + 1, from: T0 });
     out.single = single.body.data.listens.length;
     out.otherAccount = (await ask(other, "/v1/history", { session })).status;
     out.badBound = (await ask(node, "/v1/history", { session, to: "yesterday" })).status;
