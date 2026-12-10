@@ -2448,7 +2448,8 @@ B-158).
   and length), written where the stop settles — a pause, a Stop, a listen's
   end, the output taken, gone or let go, the node's stop — never per tick,
   and the start's restore puts it back on its slot. A power cut mid-play
-  keeps the start of the track that played, the last such event.
+  keeps the stop the last such event wrote: a second or so into the track
+  that played (its listen's start), or the pause it played on from.
 
 ### A library of several folders (2026-11-26)
 

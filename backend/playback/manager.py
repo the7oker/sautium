@@ -47,6 +47,11 @@ _PREVIEW_BEHIND = 1   # instant "previous"
 # goes to the track before (B-157: the common players' line)
 RESTART_AFTER_S = 3.0
 
+# The stored queue is written this long after the latest change or settled
+# stop that asks for it: a burst — a renderer's transition and the next
+# track, a seek's load and its play, a run of edits — is one write
+_PERSIST_AFTER_S = 1.0
+
 # The states in which the output holds a slot open: its way in is its own
 # until it leaves the slot (PlaybackManager._reread_ways_in) — unless all it
 # does there is wait for a stream that has not come (_sounding)
@@ -179,6 +184,9 @@ class PlaybackManager:
         # the debounce's and the node's stop's (persist_owed) never land the
         # older read last
         self._persist_lock = threading.Lock()
+        # The debounce's timer is armed from the output's status thread as
+        # well as from the mutations: one is armed at a time, none orphaned
+        self._persist_timer_lock = threading.Lock()
         self._preview_window_key = None   # (slot, queue version) the window last ran for
         self._shown_key = None            # (playing track, next track) Last.fm was last asked for
         # The slot the output plays or stands on — what the fetch lane's
@@ -2100,19 +2108,23 @@ class PlaybackManager:
     # keeps the stop the archive and the resting queue's status read (B-353).
 
     def _schedule_persist(self) -> None:
-        if self._persist_timer is not None:
-            self._persist_timer.cancel()
-        t = threading.Timer(1.0, self._persist_queue)
-        t.daemon = True
-        self._persist_timer = t
-        t.start()
+        with self._persist_timer_lock:
+            if self._persist_timer is not None:
+                self._persist_timer.cancel()
+            t = threading.Timer(_PERSIST_AFTER_S, self._persist_queue)
+            t.daemon = True
+            self._persist_timer = t
+            t.start()
 
     def persist_owed(self) -> None:
         """At the node's stop: the persist the debounce still holds is
         written now — its timer would go with the process."""
-        t = self._persist_timer
-        if t is not None and not t.finished.is_set():
-            t.cancel()
+        with self._persist_timer_lock:
+            t = self._persist_timer
+            owed = t is not None and not t.finished.is_set()
+            if owed:
+                t.cancel()
+        if owed:
             self._persist_queue()
 
     def _persist_queue(self) -> None:
@@ -2139,6 +2151,9 @@ class PlaybackManager:
             from routers.settings import _read
             data = _read("player.queue") or {}
             items = [QueueItem(**d) for d in (data.get("items") or [])]
+            heard = data.get("heard")
+            # The slot is the stored list's own, written with it
+            stop = (items[heard["slot"]], heard["second"], heard["length"]) if heard else None
         except Exception as e:
             logger.warning("queue restore failed: %s", e)
             return
@@ -2146,10 +2161,8 @@ class PlaybackManager:
             self.queue.replace(items)
             logger.info("restored %d queued tracks from the previous session",
                         len(items))
-            heard = data.get("heard")
-            if heard is not None:
-                # The slot is the stored list's own, written with it
-                tracker.heard_before(items[heard["slot"]], heard["second"], heard["length"])
+            if stop is not None:
+                tracker.heard_before(*stop)
             self.rebind_files()
 
 

@@ -356,9 +356,38 @@ def pytest_runtest_call(item):
         result = yield
     except BaseException:
         written()
+        _no_queue_write_left()
         raise
     assert written(), "a listen the test ended was still being written 10 s after its end"
+    _no_queue_write_left()
     return result
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """The stored queue's write a fixture's teardown armed (an output let go
+    mid-play) goes with the test, as the body's does (_no_queue_write_left)."""
+    try:
+        return (yield)
+    finally:
+        _no_queue_write_left()
+
+
+def _no_queue_write_left() -> None:
+    """The stored queue's debounced write (PlaybackManager._schedule_persist:
+    a timer a queue edit or a settled stop arms, B-353) is process state: one
+    a test armed is cancelled as the test ends — one already writing is
+    waited for — never written a second later into the database a later test
+    put in place (2026-10-09: the node's own). A test that reads the stored
+    queue writes it first (persist_owed)."""
+    manager = sys.modules.get("playback.manager")
+    if manager is None:
+        return
+    for t in threading.enumerate():
+        if (isinstance(t, threading.Timer)
+                and getattr(t.function, "__func__", None) is manager.PlaybackManager._persist_queue):
+            t.cancel()
+            t.join(10)
 
 
 @pytest.fixture(autouse=True)

@@ -725,13 +725,20 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
 def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypatch):
     """At the node's stop the output is let go (stop_status_poller) and the
     write the debounce holds goes then (persist_owed) — never left to a timer
-    the process takes with it."""
+    the process takes with it; with nothing owed, it writes nothing. The
+    debounce held for the test's whole life: every write here is one
+    persist_owed made."""
+    from playback import manager as manager_mod
     mgr = node["mgr"]
     monkeypatch.delattr(mgr, "_schedule_persist")             # the debounce as it runs
+    monkeypatch.setattr(manager_mod, "_PERSIST_AFTER_S", 3600.0)
     _album(node)
-    _heard(node, 2, 61.0)
-    mgr.activate(None, stop_old=False)
-    owed = mgr._persist_timer
+    _heard(node, 2, 10.0)                                      # a listen's start: owed
     mgr.persist_owed()
-    assert owed.finished.is_set()
+    assert _stored(node)["heard"] == {"slot": 1, "second": 10.0, "length": 200.0}
+    _heard(node, 2, 61.0)                                      # it plays on: nothing owed
+    mgr.persist_owed()
+    assert _stored(node)["heard"]["second"] == 10.0
+    mgr.activate(None, stop_old=False)                         # let go mid-play: owed
+    mgr.persist_owed()
     assert _stored(node)["heard"] == {"slot": 1, "second": 61.0, "length": 200.0}

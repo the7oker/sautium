@@ -320,10 +320,10 @@ def heard_before(item, second: float, length: float) -> None:
 
 
 def silenced() -> bool:
-    """The output fell silent with no tick to say so: it went away
-    (disconnected), or was let go (an output switch, a hold, the node's
-    stop). Whether a stretch of sound was going on — its stop settled
-    here."""
+    """The output fell silent with no tick of the tracker's to say so: it
+    went away (`disconnected`, which ends no listen), or was let go (an
+    output switch, a hold, the node's stop). Whether a stretch of sound was
+    going on — its stop settled here."""
     global _sounding
     with _lock:
         was, _sounding = _sounding, False
