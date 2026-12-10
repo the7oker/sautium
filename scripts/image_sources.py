@@ -4,9 +4,9 @@ for (docs/RELEASING.md, "The node's images"; scripts/release.py images build
 runs each step with `docker buildx`, where the step belongs).
 
     image_sources.py inventory <table> <out>          in the published image itself, once per architecture
-    image_sources.py ubuntu <wanted> <apt> <dest>     in the image's own Ubuntu base
-    image_sources.py pypi <wanted> <dest>             beside it
-    image_sources.py bundled <wanted> <dest> <list>   beside it
+    image_sources.py ubuntu <wanted> <apt> <dest> <cache>     in the image's own Ubuntu base
+    image_sources.py pypi <wanted> <dest> <cache>             beside it
+    image_sources.py bundled <wanted> <dest> <list> <cache>   beside it
 
 `inventory` lists every package the image holds with its version — Ubuntu's
 (by dpkg: the package, its version, its source package and that version, the
@@ -52,6 +52,13 @@ NOTICE are licence files its rows' texts are searched in.
 `bundled` downloads the copyleft libraries' sources and the pinned licence
 texts, each checked against its digest.
 
+Every file fetched by a digest known before it is asked for — `bundled`'s,
+`pypi`'s, a superseded version's from Launchpad — is kept in `<cache>` under
+its SHA-256 once its bytes are checked, with the URL it came from, and taken
+from there (checked again) by a later run: a BuildKit cache mount, so a run a failing server stopped
+resumes where it stopped. A server that fails as an unwell one does is asked
+again on a schedule bounded in total (_patiently).
+
 `ubuntu` downloads each marked source package at its exact version with
 `apt-get source --download-only` (apt checks every file against the signed
 index), and a version the archive no longer holds by Launchpad's
@@ -71,6 +78,7 @@ others under the base's python3.
 import hashlib
 import http.client
 import importlib.metadata
+import io
 import json
 import os
 import platform
@@ -80,12 +88,14 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from typing import BinaryIO, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 # The GPL's family as copyright files and package metadata spell it: SPDX-ish
 # identifiers (GPL-2+, LGPL-2.1, AGPL-3.0-or-later) and the licences' own names
@@ -95,9 +105,9 @@ _LICENCE_FILE = re.compile(r"(?:^|/)(?:LICEN[CS]E|COPYING)[^/]*$", re.IGNORECASE
 # What an npm package keeps its parts' notices in besides: a NOTICE, and a
 # licenses/ folder of texts named for each part (Codex's voice runtime)
 _NPM_LICENCE_FILE = re.compile(r"(?:^|/)(?:(?:LICEN[CS]E|COPYING|NOTICE)[^/]*|licen[cs]es/[^/]+)$", re.IGNORECASE)
-# Per connect and per read: what a stalled server costs before its one
-# retry or the other source is asked
-HTTP_TIMEOUT_S = 60
+# Per connect and per read: what a stalled server costs before the next
+# attempt (_patiently)
+HTTP_TIMEOUT_S = 30
 LAUNCHPAD = "https://api.launchpad.net/1.0/ubuntu/+archive/primary"
 SNAPSHOT = "https://snapshot.ubuntu.com/ubuntu"
 PYPI = "https://pypi.org/pypi"
@@ -452,6 +462,13 @@ def inventory(table: Path, out: Path) -> None:
 # timeout or reset or TLS failure mid-body, a body cut short. Not a local
 # OSError — a full disk is no reason to ask another server
 _FAILED = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
+# Patience with an unwell service, bounded: a round asks each source in turn,
+# the next round after its wait, and no attempt starts once PATIENCE_S has
+# passed since the first (one under way runs on, each read bounded by
+# HTTP_TIMEOUT_S). What a run gave up on, a rerun asks for again — every file
+# it fetched and checked is in the cache (_fetch)
+ROUND_WAITS_S = (0, 5, 15, 45)
+PATIENCE_S = 180
 _T = TypeVar("_T")
 
 
@@ -472,36 +489,146 @@ def _said(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-def _once_more(what: str, request: Callable[[], _T]) -> _T:
-    """`request`, asked once more at once when it fails as an unwell service
-    does: the one retry, never a wait."""
-    try:
-        return request()
-    except _FAILED as e:
-        if not _transient(e):
-            raise
-        print(f"{what}: {_said(e)}; asking once more", flush=True)
-    return request()
+def _patiently(what: str, asked: List[Tuple[str, str]], attempt: Callable[[str], _T]) -> Tuple[_T, str]:
+    """`attempt` of each source's URL (`asked`: its name, its URL; the first
+    the authority, the others fallbacks) in turn, round after round on
+    ROUND_WAITS_S while each fails as an unwell service does: what the first
+    to succeed gives, and its URL. Every failed attempt is a line of the log.
+    A fallback that answers 4xx lacks the thing and is asked no more; the
+    authority's 4xx stops it at once, as does running out of patience, by a
+    SystemExit naming each source asked and how it last failed."""
+    started = time.monotonic()
+    failed: Dict[str, Tuple[str, BaseException]] = {}
+    dropped = set()
+    plan = [(wait if at == 0 else 0, name, url) for wait in ROUND_WAITS_S for at, (name, url) in enumerate(asked)]
+    attempts = 0
+    for index, (wait, name, url) in enumerate(plan):
+        if name in dropped:
+            continue
+        if time.monotonic() - started + wait > PATIENCE_S:
+            break
+        if wait:
+            time.sleep(wait)
+        attempts += 1
+        try:
+            got = attempt(url)
+        except _FAILED as e:
+            failed[name], last = (url, e), name
+            if not _transient(e):
+                if name == asked[0][0]:
+                    break
+                dropped.add(name)
+            following = next((step for step in plan[index + 1:] if step[1] not in dropped), None)
+            if following is None or time.monotonic() - started + following[0] > PATIENCE_S:
+                then = "; giving up"
+            else:
+                then = f"; {following[1]} next" + (f", in {following[0]} s" if following[0] else "")
+            print(f"{what}: {name} " + ("failed" if _transient(e) else "answered") + f" ({_said(e)})"
+                  + ("" if _transient(e) else ", asked no more") + f", attempt {attempts} of at most {len(plan)}"
+                  + then, flush=True)
+            continue
+        if failed:
+            print(f"{what}: {name} served it, attempt {attempts}", flush=True)
+        return got, url
+    spent = f"{attempts} attempts over {time.monotonic() - started:.0f} s"
+    each = [f"{name} ({url}: {_said(e)})" for name, (url, e) in failed.items()]
+    refused = None if _transient(failed[last][1]) else f"{last} answered {_said(failed[last][1])}"
+    if len(each) > 1:
+        raise SystemExit(f"{what}: neither {' nor '.join(each)} served it, {spent}"
+                         + (f" (stopped at once: {refused})" if refused and last == asked[0][0] else ""))
+    if refused:
+        raise SystemExit(f"{what}: {refused}")
+    raise SystemExit(f"{what}: {each[0]} did not serve it, {spent}")
+
+
+def _host(url: str) -> str:
+    return urllib.parse.urlsplit(url).netloc
 
 
 def _get(url: str) -> bytes:
-    def request() -> bytes:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}),
+    def request(asked: str) -> bytes:
+        with urllib.request.urlopen(urllib.request.Request(asked, headers={"Accept": "application/json"}),
                                     timeout=HTTP_TIMEOUT_S) as response:
             return response.read()
-    return _once_more(url, request)
+    return _patiently(url, [(_host(url), url)], request)[0]
 
 
-def _download(url: str, target: Path, sha256: Optional[str] = None) -> str:
+def _download(url: str, target: Path, sha256: str) -> None:
+    """`url`'s bytes into `target` if they are those `sha256` names; a
+    failed or other answer leaves no file."""
     digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as response, open(target, "wb") as out:
-        for chunk in iter(lambda: response.read(1 << 20), b""):
-            digest.update(chunk)
-            out.write(chunk)
-    if sha256 is not None and digest.hexdigest() != sha256:
+    try:
+        with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as response, open(target, "wb") as out:
+            for chunk in iter(lambda: response.read(1 << 20), b""):
+                digest.update(chunk)
+                out.write(chunk)
+            # A body the server closed short of its Content-Length reads as
+            # a plain end (http.client raises nothing): a failed request, not
+            # other bytes
+            if response.length:
+                raise http.client.IncompleteRead(b"", response.length)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    if digest.hexdigest() != sha256:
         target.unlink()
         raise SystemExit(f"{url}: other bytes than its digest names")
-    return digest.hexdigest()
+
+
+def _from_cache(what: str, entry: Path, target: Path, sha256: str) -> Optional[str]:
+    """`target` from the cache's entry of its digest, if the entry holds
+    those bytes: the URL they first came from (its `.url` beside it). An
+    entry that holds others is taken out, and no file left."""
+    try:
+        came_from = entry.with_name(entry.name + ".url").read_text(encoding="utf-8")
+        held = open(entry, "rb")
+    except FileNotFoundError:
+        return None
+    digest = hashlib.sha256()
+    with held, open(target, "wb") as out:
+        for chunk in iter(lambda: held.read(1 << 20), b""):
+            digest.update(chunk)
+            out.write(chunk)
+    if digest.hexdigest() == sha256:
+        return came_from
+    print(f"{what}: the cache holds other bytes than its digest names; fetching it again", flush=True)
+    target.unlink()
+    entry.unlink(missing_ok=True)
+    return None
+
+
+def _keep(source: BinaryIO, entry: Path) -> None:
+    """`source`'s bytes as `entry`: written beside it and renamed, so an
+    entry is never a part of them."""
+    handle, partial = tempfile.mkstemp(dir=entry.parent, prefix=f".{entry.name}.")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            shutil.copyfileobj(source, out, 1 << 20)
+        os.replace(partial, entry)
+    except BaseException:
+        Path(partial).unlink(missing_ok=True)
+        raise
+
+
+def _fetch(what: str, asked: List[Tuple[str, str]], target: Path, sha256: str, cache: Path) -> Tuple[str, bool]:
+    """One file, held to its SHA-256: from the cache, which outlives a failed
+    run (a BuildKit cache mount, by digest), else from the first source of
+    `asked` to serve it (_patiently) and then kept in the cache with the URL
+    it came from — the URL first, then the bytes checked whole, each written
+    beside its entry and renamed. What `target` holds is the same bytes
+    either way. (The URL it came from, first; whether the cache gave it.)"""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise SystemExit(f"{what}: {sha256!r} is no SHA-256")
+    entry = cache / "sha256" / sha256
+    came_from = _from_cache(what, entry, target, sha256)
+    if came_from is not None:
+        return came_from, True
+    _, url = _patiently(what, asked, lambda asked_url: _download(asked_url, target, sha256))
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    _keep(io.BytesIO(url.encode("utf-8")), entry.with_name(entry.name + ".url"))
+    with open(target, "rb") as fetched:
+        _keep(fetched, entry)
+    return url, False
 
 
 def _dsc_checksums(dsc: Path) -> Dict[str, str]:
@@ -528,35 +655,13 @@ def published_until(entry: dict) -> datetime:
     return datetime.fromisoformat(pending) if pending else datetime.now(timezone.utc)
 
 
-def _source_file(what: str, librarian: str, snapshot: str, target: Path, sha256: str) -> str:
-    """One file of a source package, held to the digest Launchpad states:
-    from the librarian, or — when it fails as an unwell service does
-    (_transient) — from the snapshot, asked once more if it fails so too.
-    The URL it came from."""
-    try:
-        _download(librarian, target, sha256)
-        return librarian
-    except _FAILED as e:
-        target.unlink(missing_ok=True)
-        if not _transient(e):
-            raise SystemExit(f"{what}: Launchpad's librarian answered {_said(e)}") from None
-        failed = e
-    print(f"{what}: Launchpad's librarian failed ({_said(failed)}); asking Ubuntu's snapshot", flush=True)
-    try:
-        _once_more(snapshot, lambda: _download(snapshot, target, sha256))
-    except _FAILED as e:
-        target.unlink(missing_ok=True)
-        raise SystemExit(f"{what}: neither Launchpad's librarian ({_said(failed)}) nor Ubuntu's snapshot "
-                         f"({snapshot}: {_said(e)}) served it") from None
-    return snapshot
-
-
-def from_launchpad(source: str, version: str, folder: Path) -> Dict[str, str]:
+def from_launchpad(source: str, version: str, folder: Path, cache: Path) -> Tuple[Dict[str, str], List[str]]:
     """A source package the archive no longer serves: the files Launchpad's
     publishing record names, each checked against the SHA-256 the record
-    states, then against the .dsc among them; from Launchpad's librarian, or
-    Ubuntu's snapshot of the archive at the last moment the record was
-    published (_source_file). Each file's URL it came from."""
+    states, then against the .dsc among them; from the cache, Launchpad's
+    librarian, or Ubuntu's snapshot of the archive at the last moment the
+    record was published, the two asked in turn (_fetch). (The URL each
+    file came from, a cached one's first; the files the cache gave.)"""
     query = urllib.parse.urlencode({"ws.op": "getPublishedSources", "source_name": source, "version": version,
                                     "exact_match": "true"})
     entries = [e for e in json.loads(_get(f"{LAUNCHPAD}?{query}")).get("entries") or [] if e.get("date_published")]
@@ -565,18 +670,22 @@ def from_launchpad(source: str, version: str, folder: Path) -> Dict[str, str]:
     record = max(entries, key=published_until)
     snapshot = (f"{SNAPSHOT}/{published_until(record).astimezone(timezone.utc):%Y%m%dT%H%M%SZ}/"
                 f"{pool_path(source, record['component_name'])}")
-    came_from = {}
+    came_from, cached = {}, []
     for listed in json.loads(_get(record["self_link"] + "?ws.op=sourceFileUrls&include_meta=true")):
         name = urllib.parse.unquote(listed["url"].rsplit("/", 1)[1])
-        came_from[name] = _source_file(f"{source} {version}: {name}", listed["url"],
-                                       f"{snapshot}/{urllib.parse.quote(name)}", folder / name, listed["sha256"])
+        came_from[name], held = _fetch(f"{source} {version}: {name}",
+                                       [("Launchpad's librarian", listed["url"]),
+                                        ("Ubuntu's snapshot", f"{snapshot}/{urllib.parse.quote(name)}")],
+                                       folder / name, listed["sha256"], cache)
+        if held:
+            cached.append(name)
     dsc = next(folder.glob("*.dsc"), None)
     if dsc is None:
         raise SystemExit(f"{source} {version}: Launchpad lists no .dsc")
     for name, sha in _dsc_checksums(dsc).items():
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != sha:
             raise SystemExit(f"{source} {version}: {name} is not the file its .dsc names")
-    return came_from
+    return came_from, sorted(cached)
 
 
 def enable_sources(apt: Path) -> None:
@@ -592,7 +701,7 @@ def enable_sources(apt: Path) -> None:
         Path("/etc/apt/sources.list.d", listed.name).write_text(text, encoding="utf-8")
 
 
-def ubuntu_sources(wanted: List[dict], apt: Path, dest: Path) -> None:
+def ubuntu_sources(wanted: List[dict], apt: Path, dest: Path, cache: Path) -> None:
     enable_sources(apt)
     subprocess.run(["apt-get", "update", "-qq"], check=True)
     fetched = []
@@ -608,13 +717,15 @@ def ubuntu_sources(wanted: List[dict], apt: Path, dest: Path) -> None:
                   flush=True)
             for leftover in folder.iterdir():
                 leftover.unlink()
-            origin = {"from": "launchpad", "urls": from_launchpad(source, version, folder)}
+            urls, cached = from_launchpad(source, version, folder, cache)
+            # a file a rerun took from the cache is named by the URL it first came from, and listed as cached
+            origin = {"from": "launchpad", "urls": urls, **({"cached": cached} if cached else {})}
         fetched.append({"source": source, "version": version, **origin,
                         "files": sorted(p.name for p in folder.iterdir())})
     (dest / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
 
 
-def pypi_sources(wanted: List[dict], dest: Path) -> None:
+def pypi_sources(wanted: List[dict], dest: Path, cache: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     fetched = []
     for item in sorted(wanted, key=lambda w: w["name"].lower()):
@@ -624,12 +735,13 @@ def pypi_sources(wanted: List[dict], dest: Path) -> None:
         if not sdists:
             raise SystemExit(f"{name} {version}: PyPI has no source distribution of it")
         for sdist in sdists:
-            _download(sdist["url"], dest / sdist["filename"], sdist["digests"]["sha256"])
+            _fetch(f"{name} {version}: {sdist['filename']}", [(_host(sdist["url"]), sdist["url"])],
+                   dest / sdist["filename"], sdist["digests"]["sha256"], cache)
         fetched.append({"name": name, "version": version, "files": [s["filename"] for s in sdists]})
     (dest / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
 
 
-def bundled_sources(wanted: List[dict], dest: Path, listing: Path) -> None:
+def bundled_sources(wanted: List[dict], dest: Path, listing: Path, cache: Path) -> None:
     """The sources of the copyleft libraries the wheels carry, and the
     licence texts of permissive ones the wheels do not, each fetched once
     and checked against the digest the table pins; the list of what was
@@ -639,7 +751,7 @@ def bundled_sources(wanted: List[dict], dest: Path, listing: Path) -> None:
     for item in sorted(wanted, key=lambda w: w["file"]):
         target = dest / item["file"]
         target.parent.mkdir(parents=True, exist_ok=True)
-        _download(item["url"], target, item["sha256"])
+        _fetch(item["file"], [(_host(item["url"]), item["url"])], target, item["sha256"], cache)
         fetched.append({"file": item["file"], "url": item["url"], "sha256": item["sha256"]})
     listing.mkdir(parents=True, exist_ok=True)
     (listing / "fetched.json").write_text(json.dumps(fetched, indent=1) + "\n", encoding="utf-8")
@@ -650,11 +762,13 @@ def main() -> None:
     if step == "inventory":
         inventory(Path(args[0]), Path(args[1]))
     elif step == "ubuntu":
-        ubuntu_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]))
+        ubuntu_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]),
+                       Path(args[3]))
     elif step == "pypi":
-        pypi_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]))
+        pypi_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]))
     elif step == "bundled":
-        bundled_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]))
+        bundled_sources(json.loads(Path(args[0]).read_text(encoding="utf-8")), Path(args[1]), Path(args[2]),
+                        Path(args[3]))
     else:
         raise SystemExit(f"no step {step!r}")
 

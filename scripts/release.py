@@ -371,7 +371,9 @@ COPY --from=image /out/ /
 # image of nothing else. Each piece is a stage and a linked layer of its own,
 # so the variants' Ubuntu sources — one list, one cached fetch — are one
 # blob of the registry. Its last two layers are the small ones `tag` reads:
-# the list of what /bundled/ holds, and the package list
+# the list of what /bundled/ holds, and the package list. The files fetched
+# by a known digest are kept by it in one cache mount of the builder's node,
+# which a failed build leaves as it is: a rerun fetches only what is missing
 SOURCES_DOCKERFILE = """FROM {base} AS fetch
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 ca-certificates \\
     && rm -rf /var/lib/apt/lists/*
@@ -380,15 +382,18 @@ COPY image_sources.py /usr/local/lib/image_sources.py
 FROM fetch AS ubuntu
 COPY apt/ /tmp/apt/
 COPY ubuntu.json /tmp/ubuntu.json
-RUN python3 -I /usr/local/lib/image_sources.py ubuntu /tmp/ubuntu.json /tmp/apt /sources
+RUN --mount=type=cache,id=sautium-sources-sha256,target=/cache \\
+    python3 -I /usr/local/lib/image_sources.py ubuntu /tmp/ubuntu.json /tmp/apt /sources /cache
 
 FROM fetch AS pypi
 COPY pypi.json /tmp/pypi.json
-RUN python3 -I /usr/local/lib/image_sources.py pypi /tmp/pypi.json /sources
+RUN --mount=type=cache,id=sautium-sources-sha256,target=/cache \\
+    python3 -I /usr/local/lib/image_sources.py pypi /tmp/pypi.json /sources /cache
 
 FROM fetch AS bundled
 COPY bundled.json /tmp/bundled.json
-RUN python3 -I /usr/local/lib/image_sources.py bundled /tmp/bundled.json /sources /listing
+RUN --mount=type=cache,id=sautium-sources-sha256,target=/cache \\
+    python3 -I /usr/local/lib/image_sources.py bundled /tmp/bundled.json /sources /listing /cache
 
 FROM scratch
 COPY --link --from=ubuntu /sources/ /ubuntu/
