@@ -782,19 +782,28 @@ def reopen(conn, keys: List[str]) -> None:
     """The names whose answer counts for nothing now (its blob lost or is in a
     clash, or a rebuild left it out): asked again at once, of another author
     first (mb_slice_cycle.reopened_authors), the slice cycle woken for them.
-    Their subjects' word follows: a group's voice is held only through an
-    answer that counts (mb_artist_voice)."""
+    Their subjects' word follows (apply_subjects)."""
     if not keys:
         return
     with conn.cursor() as cur:
         cur.execute("UPDATE mb_slice_fetches SET void = TRUE WHERE name_key = ANY(%s)", (sorted(keys),))
         if cur.rowcount:
             cur.execute("NOTIFY sautium_mb_pending")
-            cur.execute("""SELECT apply_mb_artist_facts(ARRAY(
-                               SELECT DISTINCT am.artist_id FROM artist_mbids am
-                                 JOIN slice_index i ON i.family = 'mb' AND i.key = ANY(%s)
-                                                   AND i.subject_artists @> ARRAY[am.mbid]))""",
-                        (sorted(keys),))
+            apply_subjects(conn, keys)
+
+
+def apply_subjects(conn, keys: List[str]) -> None:
+    """MusicBrainz's word again for every artist any answer of the names
+    `keys` has had as a subject (slice_index, every payload): a group's
+    voice is held only through an answer that counts (mb_artist_voice), so
+    the names' ledger rows moving — voided, closed at no match, a new
+    payload with other subjects — moves it."""
+    with conn.cursor() as cur:
+        cur.execute("""SELECT apply_mb_artist_facts(ARRAY(
+                           SELECT DISTINCT am.artist_id FROM slice_index i
+                             CROSS JOIN LATERAL unnest(i.subject_artists) s(mbid)
+                             JOIN artist_mbids am ON am.mbid = s.mbid
+                            WHERE i.family = 'mb' AND i.key = ANY(%s)))""", (sorted(keys),))
 
 
 def _lose_held(conn, row: tuple, key: str) -> None:

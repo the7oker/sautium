@@ -3992,18 +3992,19 @@ $$;
 -- The Last.fm bio's reading of a gender (F1, GENDER-READ-1 § 5.1; the one
 -- rule, LastFmService._update_artist_gender writes it): she/her against
 -- he/his, a clear lead only. NULL for a page about several artists of the
--- name (Last.fm's disambiguation forms: "There are…", "1)…", "X is the name
--- of at least…", "Several artists share this name", a count of artists and
--- "this name" anywhere) and for a text under 200 characters; never 'mixed' — "they"
+-- name (Last.fm's disambiguation forms: "There are … artists" but "there is
+-- no …", "1)…", "X is the name of at least…", "Several artists share this
+-- name", a count of artists and "this name" anywhere) and for a text under
+-- 200 characters; never 'mixed' — "they"
 -- says a group, a type MusicBrainz states. Never read for a Group or a Choir:
 -- their gender is their singers' voice.
 CREATE OR REPLACE FUNCTION bio_gender_reading(_content text) RETURNS artist_gender
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN _content IS NULL OR length(_content) < 200 THEN NULL
                 WHEN h ~ '^\W*(1\s*[\).:\]]|\(1\)|\[1\])'
-                  OR h ~ '^\W*(\*?note:\s*)?(there (are|is|were|have been)|there(''|’)s|the are)\s+(at least |more than |over |about )?(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|multiple|many|a few|a couple of|\d+)\s+(other\s+)?(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M'
+                  OR h ~ '^\W*(\*?note:\s*)?(there (are|is|were|have been)|there(''|’)s|the are)\s+(also\s+)?(?!(no|not|none|nobody|few|little|only)\M)(\S+\s+){0,3}(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M'
                   OR h ~ '^\W*(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mnamed\M|\mcalled\M|\mshare\M|\msharing\M|\mgo(es)? by\M)'
-                  OR h ~ '\m(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mshare (this|the|a|that) name\M|\msharing (this|the|a|that) name\M|\mgo(es)? by (this|the|that) name\M)'
+                  OR h ~ '\m(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mshare (this|the|a|that) name\M|\msharing (this|the|a|that) name\M|\mgo(es)? by (this|the|that) name\M)'
                   OR h ~ '\mname of (at least \w+|several|multiple|many|two|three|\d+) '
                 THEN NULL
                 WHEN fe >= 2 AND fe > ma * 2 AND (ma = 0 OR fe - ma >= 4) THEN 'female'

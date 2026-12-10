@@ -52,7 +52,8 @@ sign-in hash would be a cheap test of the password), the node's `.api_secret`
 and `lb_*` table DATA (re-loadable from the MusicBrainz / ListenBrainz dumps
 or their P2P slices, the slices' ledgers with them; the schema is dumped so
 the restored database is complete) — but for the bindings MusicBrainz's
-answers refuted (RIDING_TABLES), the node's own verdict.
+answers refuted, the node's own verdict, and the vocal attribute tree the
+migrations write (RIDING_TABLES).
 
 A restore says what it did not bring and fits the database to the machine
 it lands on (fit_to_machine): the dump markers go, and onto another
@@ -139,7 +140,7 @@ ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
 # closed against rows that are gone. Two tables of the prefix ride: the
 # node's own verdict, which neither re-makes — a binding MusicBrainz's
 # answers refuted (without it a slice still carrying the claim binds it
-# again) — and the vocal attribute tree, which 001 alone writes (no dump
+# again) — and the vocal attribute tree, which the migrations alone write (no dump
 # load nor slice brings it, and a restore runs no migration again).
 EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]
 RIDING_TABLES = ["mb_refuted_bindings", "mb_link_attribute_type"]

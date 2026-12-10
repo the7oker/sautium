@@ -48,7 +48,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 
 | Class | Tables / files | Backup | Share | Merge own |
 |---|---|---|---|---|
-| **MusicBrainz layer** | `mb_*` (the slice ledgers and blobs included), but for `mb_refuted_bindings` and `mb_link_attribute_type` (below) | no (re-load / slices) | no | no |
+| **MusicBrainz layer** | `mb_*` (the slice ledgers and blobs included), but for `mb_refuted_bindings` and `mb_link_attribute_type` (they ride: "`mb_*` and `lb_*` data are excluded", below) | no (re-load / slices) | no | no |
 | **ListenBrainz statistics layer** | `lb_*` (counts + the slice ledgers) | no (re-load / slices) | no | no |
 | **Catalog** (identity graph, owned + phantom) | `artists`, `albums`, `tracks`, `album_tracks`, `track_artists`, `album_artists`, `artist_mbids`, `genres`, `embedding_models` | yes | yes — the structural rows the records hang off, in FK order (`seed_export.structural_sections`; `embedding_models` is minted by the import gate, not carried) | — |
 | **Catalog, node-local** | `media_files` (this node's files and their cue bounds), `album_variants` (local ones and, since 2026-09-27, the copies held at an HQPlayer — migration 026), `hqp_library_files`, `hqp_endpoints` (migration 030, 2026-09-28), `artist_name_aliases`, `artist_members`, `seed_picks`, `stream_providers` (the snapshot of every provider manifest this backend has loaded) | yes | no — nothing here means anything on another node | — |
@@ -471,7 +471,7 @@ from the sketch above, each for a reason found while building:
   every name closed against rows that are gone. Two tables of the prefix
   ride (`node_backup.RIDING_TABLES`): `mb_refuted_bindings`, the node's
   own verdict from MusicBrainz's answers, and `mb_link_attribute_type`, the
-  vocal attribute tree 001 alone writes (since 2026-12-10, VOICE-BUILD: no
+  vocal attribute tree only the migrations write (since 2026-12-10, VOICE-BUILD: no
   dump load nor slice brings it, and a restore runs no migration again). The manifest records which tables were
   excluded, the server version, the extensions and the database's locale
   settings, and the restore recreates the database with them (falling back

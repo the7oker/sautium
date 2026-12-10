@@ -815,6 +815,12 @@ def test_a_bio_that_counts_people_is_still_one_artists(cur):
         == "female"
     assert reading(cur, "Many people called her the queen of soul. She sang; her voice; she wrote." + _FILL) \
         == "female"
+    for opening in ("There are numerous artists", "There are various artists", "There are a number of artists "
+                    "called Argus", "There are three separate artists", "There are two or more artists",
+                    "There are a lot of artists", "There are actually two artists", "There is another artist "
+                    "with this name", "Note: there is also another artist", "Several people go by this name",
+                    "Two people share this name"):
+        assert reading(cur, opening + ". He plays; his drums; he sings; his band." + _FILL) is None, opening
 
 
 # -- round 2: a restore, a bundle of before, a clash ------------------------------------------
@@ -829,6 +835,8 @@ def test_a_backup_carries_the_vocal_tree(cur):
 
 @pytest.mark.parametrize("row, kept", [
     ({"gender": "female"}, ("female", "female", None)),                       # a bundle of before: a bio's reading
+    ({"gender": "mixed"}, ("unknown", None, None)),                           # …but the old rule's "they"
+    ({"gender": "mixed", "mb_gender": "mixed"}, ("mixed", None, "mixed")),
     ({"gender": "female", "mb_gender": "female"}, ("female", None, "female")),  # MusicBrainz's word
 ])
 def test_a_bundle_says_whose_word_its_gender_is(cur, row, kept):
@@ -879,3 +887,27 @@ def test_a_clashed_answer_moves_no_groups_word(cur, requester, scratch_dsn):
     assert cur.fetchone() == (True,)
     cur.execute("SELECT gender::text, bio_gender::text FROM artists WHERE id = %s", (abba,))
     assert cur.fetchone() == ("mixed", "mixed")
+
+
+def test_an_answer_that_lost_again_takes_its_groups_voice_back(cur, requester, scratch_dsn):
+    """The very blob that lost a clash, offered again: the name's ledger row
+    closes at no match, so the voice it held goes with it."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tests.slice_certs import mb_entry, pub
+    dump_node(cur)
+    band = _abba(cur)
+    abba = artist(cur, "ABBA", band)
+    one = _built(scratch_dsn, band)
+    requester()
+    key = Ed25519PrivateKey.generate()
+    entry = mb_entry(key, "ABBA", one)
+    _take(scratch_dsn, entry, pub(key))
+    assert facts(cur, abba) == ("band", "female", None)
+    cur.execute("UPDATE mb_slice_blobs SET suspect = TRUE, contested = TRUE WHERE name_key = 'abba'")
+
+    _take(scratch_dsn, entry, pub(key))
+
+    cur.execute("SELECT matched_ids FROM mb_slice_fetches WHERE name_key = 'abba'")
+    assert cur.fetchone() == (0,)
+    cur.execute("SELECT gender::text FROM artists WHERE id = %s", (abba,))     # as stored: no apply here
+    assert cur.fetchone() == ("unknown",)

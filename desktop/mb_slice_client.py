@@ -542,6 +542,7 @@ class MBSliceClient:
                     tables: Dict[str, list], full: Dict[str, list], relay: str, stats: dict) -> None:
         """One verified name into the catalogue, its ledger row, the subject
         index and the replica inventory, in the caller's transaction."""
+        from desktop.p2p import slice_checks
         author = entry["author_pubkey"].lower()
         payload = hashlib.sha256(blob_gz).hexdigest()
         nk = lower_key(name)
@@ -550,6 +551,7 @@ class MBSliceClient:
             # better than none — closed like a zero-match, re-asked in a month
             # of another author first.
             self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
+            slice_checks.apply_subjects(conn, [nk])
             return
         matched = core.get("artists_matched") or {}
         n_matched = sum(len(v) for v in matched.values())
@@ -574,12 +576,12 @@ class MBSliceClient:
                           payload, core.get("dump_version") or "", artists, groups)
         # A group's voice is held once its MBID is the subject of an answer
         # in the ledger (mb_artist_voice): only now, after both rows, does
-        # the apply insert_rows made see it. A clashed answer landed no rows
-        # (its blob is stored contested below): nothing to apply.
+        # the apply insert_rows made see it — over every subject the name
+        # has had, since one an earlier payload named alone loses its answer.
+        # A clashed answer landed no rows (its blob is stored contested
+        # below; reopen or the ledger's close applies).
         if not clashed:
-            with conn.cursor() as cur:
-                cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT artist_id FROM artist_mbids "
-                            "WHERE mbid = ANY(%s::uuid[])))", (artists,))
+            slice_checks.apply_subjects(conn, [nk])
         # Replica inventory: keep the verified blob verbatim so this node can
         # re-serve it with the author's signature once it has checked it —
         # unless it came for the imported history or the person's own lookup
@@ -600,6 +602,7 @@ class MBSliceClient:
                 # Nothing landed and nothing is kept to settle: the name is not
                 # closed for good — re-asked in a month, of another author first.
                 self._ledger(conn, name, core, author, entry, payload, relay, matched=0)
+                slice_checks.apply_subjects(conn, [nk])
 
     def _ledger(self, conn, name: str, core: dict, author: str, entry: dict, payload: str,
                 relay: str, matched: int) -> None:

@@ -110,12 +110,15 @@ _STRUCTURAL_INSERTS = [
      # one (seed_export, since 2026-12-10), kept apart from the bio's reading
      # until this node holds its own rows; one made before carries the
      # exporter's bio reading in `gender` alone, kept as a bio's word, which
-     # never travels on. Applied as artist_mbids binds (apply_mb_artist_facts)
-     "(%s::uuid, %s, %s, %s, %s::artist_type, %s::artist_gender, "
-     "CASE WHEN %s::text IS NULL THEN NULLIF(%s, 'unknown')::artist_gender END, "
+     # never travels on — but a 'mixed', which only the old rule's "they"
+     # wrote (migration 103 clears the node's own the same way). Applied as
+     # artist_mbids binds (apply_mb_artist_facts)
+     "(%s::uuid, %s, %s, %s, %s::artist_type, "
+     "(CASE WHEN %s::text IS NULL AND %s = 'mixed' THEN 'unknown' ELSE %s END)::artist_gender, "
+     "CASE WHEN %s::text IS NULL THEN NULLIF(NULLIF(%s, 'unknown'), 'mixed')::artist_gender END, "
      "NULLIF(%s, 'unknown')::artist_gender, %s::artist_vocalist)",
-     ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "mb_gender", "gender",
-      "mb_gender", "is_vocalist")),
+     ("id", "name", "raw_name", "name_latin", "artist_type", "mb_gender", "gender", "gender",
+      "mb_gender", "gender", "mb_gender", "is_vocalist")),
     ("albums",
      """INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number,
                             total_tracks, musicbrainz_id, mb_match_confidence, cover_url, imported)
