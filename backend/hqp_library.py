@@ -332,11 +332,14 @@ def label(name: Optional[str], product: Optional[str]) -> str:
     return f"{kind} · {name}"
 
 
-def address_key(host: str, port: int) -> Tuple[str, int]:
+def address_key(host: str, port: int, here: Optional[bool] = None) -> Tuple[str, int]:
     """One HQPlayer per box: this machine's aliases — localhost, the Docker
     host, its LAN address (is_here) — name the same HQPlayer, so they share
-    a key; anywhere else the address is the key."""
-    return ("here" if is_here(host) else host.strip().lower(), int(port))
+    a key; anywhere else the address is the key. `here`: is_here's answer,
+    where the caller read it already."""
+    if here is None:
+        here = is_here(host)
+    return ("here" if here else host.strip().lower(), int(port))
 
 
 # The name of this machine's HQPlayer where the node shares the host's

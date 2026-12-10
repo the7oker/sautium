@@ -764,23 +764,38 @@ _REBIND_SQL = f"""
 """
 
 # The slots held at an HQPlayer (`hqp`: a path in its own library, stored
-# with the queue across starts — STOP-KEEP-1) against hqp_library_files: a
-# path its endpoint's library no longer lists (a rescan forgot it, the
-# endpoint was forgotten) takes another copy of its track — this HQPlayer's
-# own first, then the best local one, as a file slot's gone origin does —
-# else the track itself, if the catalogue still has it (B-357).
+# with the queue across starts — STOP-KEEP-1) against hqp_library_files, by
+# endpoint and path: a path its endpoint's library no longer lists (a rescan
+# forgot it, the endpoint was forgotten) takes another copy of its track —
+# this HQPlayer's own first, then the best local one, as a file slot's gone
+# origin does — else the track itself, if the catalogue still has it
+# (B-357). The track asked about is the one the listed file belongs to now,
+# as for a file slot: the canon rewrites a track's uuid under the queue, and
+# a slot whose file's track is another takes that uuid (`track_moved`).
 _REBIND_HQP_SQL = f"""
-    SELECT q.slot, EXISTS (SELECT 1 FROM tracks t WHERE t.id = q.track_id) AS track_kept,
+    WITH q AS (
+        SELECT u.*, l.track_id IS NOT NULL AS listed, COALESCE(l.track_id, u.track_id) AS track
+        FROM unnest(%(eps)s::int[], %(paths)s::text[], %(tids)s::uuid[], %(aids)s::uuid[])
+             WITH ORDINALITY AS u(endpoint, path, track_id, album_id, slot)
+        LEFT JOIN LATERAL (
+            SELECT hf.track_id
+            FROM hqp_library_files hf
+            JOIN album_variants av ON av.id = hf.album_variant_id
+            WHERE hf.hqp_path = u.path AND av.hqp_endpoint_id = u.endpoint
+            LIMIT 1
+        ) l ON true
+    )
+    SELECT q.slot, q.listed, q.track::text AS track, q.track IS DISTINCT FROM q.track_id AS track_moved,
+           EXISTS (SELECT 1 FROM tracks t WHERE t.id = q.track) AS track_kept,
            h.hqp_path, h.hqp_format, h.hqp_duration,
            c.id, c.file_path, c.file_format, c.duration_seconds,
            c.cue_start_seconds, c.cue_end_seconds
-    FROM unnest(%(eps)s::int[], %(paths)s::text[], %(tids)s::uuid[], %(aids)s::uuid[])
-         WITH ORDINALITY AS q(endpoint, path, track_id, album_id, slot)
+    FROM q
     LEFT JOIN LATERAL (
         SELECT hf.hqp_path, hf.file_format::text AS hqp_format, hf.duration_seconds AS hqp_duration
         FROM hqp_library_files hf
         JOIN album_variants av ON av.id = hf.album_variant_id
-        WHERE hf.track_id = q.track_id AND av.hqp_endpoint_id = q.endpoint
+        WHERE NOT q.listed AND hf.track_id = q.track AND av.hqp_endpoint_id = q.endpoint
         ORDER BY (av.album_id = q.album_id) DESC NULLS LAST, {best_rip_order('hf')}
         LIMIT 1
     ) h ON true
@@ -789,14 +804,12 @@ _REBIND_HQP_SQL = f"""
                mf.duration_seconds, mf.cue_start_seconds, mf.cue_end_seconds
         FROM media_files mf
         JOIN album_variants av ON av.id = mf.album_variant_id
-        WHERE h.hqp_path IS NULL AND mf.track_id = q.track_id
+        WHERE NOT q.listed AND h.hqp_path IS NULL AND mf.track_id = q.track
         ORDER BY (NOT {HERE}), (av.album_id = q.album_id) DESC NULLS LAST,
                  {best_rip_order('mf')}
         LIMIT 1
     ) c ON true
-    WHERE NOT EXISTS (SELECT 1 FROM hqp_library_files hf
-                      JOIN album_variants av ON av.id = hf.album_variant_id
-                      WHERE av.hqp_endpoint_id = q.endpoint AND hf.hqp_path = q.path)
+    WHERE NOT q.listed OR q.track IS DISTINCT FROM q.track_id
 """
 
 
@@ -862,7 +875,8 @@ def _rebind_held(held: list, out: list) -> None:
     """The `hqp` slots whose path their HQPlayer's library no longer lists
     (_REBIND_HQP_SQL): this HQPlayer's other copy of the track, else the
     best local one, else the track itself; a track the catalogue lost with
-    the file leaves the slot an inert foreign entry, as a file slot's."""
+    the file leaves the slot an inert foreign entry, as a file slot's. A
+    slot whose listed file belongs to another track now takes its uuid."""
     rows = _db_query(_REBIND_HQP_SQL, {
         "eps": [it.source.get("endpoint") for _, it in held],
         "paths": [it.source.get("path") for _, it in held],
@@ -872,18 +886,21 @@ def _rebind_held(held: list, out: list) -> None:
     })
     for r in rows:
         i, it = held[r["slot"] - 1]
-        if r["hqp_path"] is not None:
-            change = {"source": {"kind": "hqp", "path": r["hqp_path"], "format": r["hqp_format"],
-                                 "endpoint": it.source["endpoint"]}}
+        change = {"track_id": r["track"]} if r["track_moved"] else {}
+        duration = None
+        if r["listed"]:
+            pass                    # its path is there: only its track may have moved
+        elif r["hqp_path"] is not None:
+            change["source"] = {"kind": "hqp", "path": r["hqp_path"], "format": r["hqp_format"],
+                                "endpoint": it.source["endpoint"]}
             duration = r["hqp_duration"]
         elif r["id"] is not None:
-            change = {"media_file_id": r["id"], "source": file_source(r)}
+            change.update(media_file_id=r["id"], source=file_source(r))
             duration = r["duration_seconds"]
         elif r["track_kept"]:
-            change, duration = {"source": {"kind": "track"}}, None
+            change["source"] = {"kind": "track"}
         else:
-            change, duration = {"track_id": None, "source": {"kind": "uri",
-                                                             "uri": file_path_to_uri(it.source["path"])}}, None
+            change = {"track_id": None, "source": {"kind": "uri", "uri": file_path_to_uri(it.source["path"])}}
         if duration is not None:
             change["duration_seconds"] = float(duration)
         out[i] = {**(out[i] or {}), **change}

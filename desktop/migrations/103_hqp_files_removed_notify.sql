@@ -8,8 +8,10 @@
 -- holds. Every deleter of hqp_library_files rows — hqp_library._forget, a
 -- cascade from its variant — now announces itself, whichever process runs
 -- it; the playback manager re-binds such slots to another copy of their
--- track (backend/playback/queue.py, rebind_origins). The trigger function is
--- 032's. Idempotent.
+-- track (backend/playback/queue.py, rebind_origins), reading each slot's file
+-- by its path (the index). The trigger function is 032's. Idempotent.
+
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_path ON hqp_library_files(hqp_path);
 
 DO $$ BEGIN
     CREATE TRIGGER trg_hqp_library_files_removed_notify

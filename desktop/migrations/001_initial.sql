@@ -1100,6 +1100,9 @@ CREATE TABLE IF NOT EXISTS hqp_library_files (
     CONSTRAINT chk_hqp_library_files_duration CHECK (duration_seconds IS NULL OR duration_seconds >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_track_id ON hqp_library_files(track_id);
+-- A queued slot held at an HQPlayer names its file by path: the queue's
+-- re-bind reads each one by it (playback/queue.py, _REBIND_HQP_SQL; 103)
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_path ON hqp_library_files(hqp_path);
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_recording_mbid
     ON hqp_library_files(recording_mbid) WHERE recording_mbid IS NOT NULL;
 
