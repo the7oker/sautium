@@ -513,6 +513,49 @@ def test_the_picker_keeps_this_machines_row_beside_a_boxs_row_at_its_address(def
     assert entries == {here: ("127.0.0.1", True), box: (WIFI, False)}
 
 
+def test_a_link_made_decides_by_its_key_the_interfaces_read_once(default_hqp, wifi, monkeypatch):
+    """Keying the address answered whether it is this machine's: the link
+    made for it — under the registry's lock — takes that answer, never reads
+    the interfaces a second time."""
+    asked = []
+    real_is_here = hqp_library.is_here
+    monkeypatch.setattr(hqp_library, "is_here", lambda host: asked.append(host) or real_is_here(host))
+    link = hqp_link.link_for(WIFI, 4321)
+    assert link.here and asked == [WIFI]
+
+
+def test_a_connections_decision_never_lands_over_an_address_chosen_meanwhile(default_hqp, wifi, monkeypatch):
+    """A connection made at the Wi-Fi address decides whether it is this
+    machine's while the owner chooses a box's address on a route's thread:
+    the decision of the address chosen last stands."""
+    box = "192.0.2.10"
+    link = hqp_link.link_for(WIFI, 4321)
+    real_is_here = hqp_library.is_here
+    chose = []
+
+    def is_here(host):
+        if host == WIFI and not chose:
+            chose.append(box)
+            link.readdress(box, 4321)               # the route's choice, between the read and the write
+        return real_is_here(host)
+    monkeypatch.setattr(hqp_library, "is_here", is_here)
+    link._reached((WIFI, 4321))
+    assert chose and (link.host, link.here) == (box, False)
+
+
+def test_the_picker_lists_a_pick_at_an_unproven_row_of_its_address_once(default_hqp, cur, wifi, monkeypatch):
+    """A pick saved at this machine's Wi-Fi address before the rule, its row
+    there never stamped (no proof either way): one entry, that row, the
+    selected one — never the row as a box beside a "this computer" the pick
+    made up."""
+    row = _row(cur, WIFI)
+    monkeypatch.setattr(settings, "hqplayer_host", WIFI)
+    monkeypatch.setattr(settings, "hqplayer_port", 4321)
+    listed = [(e["endpoint_id"], e["host"], e["configured"]) for e in player._hqplayer_entries()
+              if e["known"] or e["configured"]]
+    assert listed == [(row, WIFI, True)]
+
+
 def test_the_nodes_own_re_save_of_a_pick_never_writes_over_a_persons_pick_since(default_hqp, cur, wifi):
     """The re-save is written only over the pick it read: one the person
     made since stays his."""

@@ -30,8 +30,8 @@ pytest.importorskip("sqlalchemy")
 
 import psycopg2.pool  # noqa: E402
 
-from test_hqp_backend import (_QUESTIONS, _attach, _queue_stays_in_memory, _quick_polls, _routes_on,  # noqa: E402,F401
-                              _seen, _wait, fake, listens)
+from test_hqp_backend import (_QUESTIONS, _attach, _fresh_links, _queue_stays_in_memory, _quick_polls,  # noqa: E402,F401
+                              _routes_on, _seen, _wait, fake, listens)
 from test_hqp_horizon import _Held  # noqa: E402
 from test_roon_coexistence import FakeRoon, _from_node  # noqa: E402
 
@@ -904,3 +904,62 @@ def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(store
     else:
         assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
                      timeout=15), (mgr._latest_status, _kept(stored))
+
+
+def test_this_machines_address_gone_under_the_pick_one_link_still_judges_the_stop(stored, fake, monkeypatch):
+    """The HQPlayer driven was picked at this machine's Wi-Fi address (a pick
+    saved before B-362's rule, no row of its own to prove it) on a node
+    sharing the host's network. The address leaves the machine as HQPlayer
+    goes out of reach: its link stays the one link to it — every caller
+    asking for the address it dials gets it, no second control connection —
+    and the play gate's re-attach is the same HQPlayer's, so its return
+    judges the stop (played on and stopped: dropped), never lets it stand."""
+    import auth_hmac
+    import claude_code_runner
+    import hqp_library
+    import hqplayer_client
+    import tls_gen
+    from config import settings
+    wifi = "192.0.2.7"
+    held = {wifi}
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    monkeypatch.setattr(auth_hmac, "_allowed_hosts", auth_hmac._allowed_host_set() | {wifi})
+    monkeypatch.setattr(auth_hmac, "_host_misses", {})
+    monkeypatch.setattr(tls_gen, "detect_own_ipv4s", lambda: sorted(held))
+    real = hqplayer_client.connect_address
+    monkeypatch.setattr(hqplayer_client, "connect_address", lambda h: "127.0.0.1" if h == wifi else real(h))
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    monkeypatch.setattr(settings, "hqplayer_host", wifi)
+    _fresh_links()
+    mgr = stored["mgr"]
+    items = items_for_media_ids(stored["files"])
+    b = _plays_slot_2(stored, fake, items, FILES)
+    link = b.link
+    assert link.here
+    held.discard(wifi)                               # the network changed
+    serial = _away(mgr, fake, monkeypatch)
+    mgr.activate("hqplayer", stop_old=False, again=True)
+    stored["backends"].append(mgr.active)
+    assert mgr.active.link is link
+    with fake._lock:
+        fake.playlist, fake.track_serial = list(FILES), serial + 1
+    fake.come_back()
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
+                 timeout=15), (mgr._latest_status, _kept(stored))
+    assert not link.here                             # decided again at its return
+    assert hl.link_for(*hqp_library.driven()) is link
+    with hl._registry_lock:
+        dialling = [ln for ln in hl._links.values() if (ln.host, ln.port) == (wifi, fake.port)]
+    assert dialling == [link]
+
+
+def test_a_switch_away_leaves_no_take_for_the_next_attachment_to_count_from(stored, fake):
+    """The take the link saw last is carried only by the play gate's
+    re-attach: a person's switch away ends it — HQPlayer may restart and
+    play for another controller for days before HQPlayer is chosen again."""
+    mgr = stored["mgr"]
+    b = _plays_slot_2(stored, fake, items_for_media_ids(stored["files"]), FILES)
+    link = b.link
+    assert _wait(lambda: link.serial_seen is not None)
+    mgr.activate(None)
+    assert link.serial_seen is None
