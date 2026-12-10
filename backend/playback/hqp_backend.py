@@ -730,11 +730,13 @@ def _same_entry(a: str, b: str) -> bool:
 
 
 def _stream_mode() -> bool:
-    """Streams, unless HQPlayer runs on this very machine (auth_hmac's
-    own-address test): a mounted share is an extra setup on the HQPlayer
-    side for bytes the proxy hands over just the same, so it is not a mode."""
-    import hqp_library
-    return not hqp_library.is_here(settings.hqplayer_host)
+    """Streams, unless the HQPlayer driven runs on this very machine — as its
+    link decided at its last event (HqpLink.here): a mounted share is an
+    extra setup on the HQPlayer side for bytes the proxy hands over just the
+    same, so it is not a mode. None chosen counts as here, as the Host guard
+    says of an unset address."""
+    link = hqp_link.selected()
+    return link is not None and not link.here
 
 
 def hqp_media_host() -> str:
@@ -1590,10 +1592,12 @@ class HqpBackend(PlayerBackend):
         self._rest_gen, self._rest_left = -1, 0.0
         self._take_by_node: Optional[bool] = None
         # The take HQPlayer 6 named at its last answer — kept through a
-        # silence and a restart — and the one it named before a return: an
-        # empty playlist read at a return is a restart only where its take
-        # counts afresh (_judge_mirror). The poller's alone
-        self._serial_seen: Optional[int] = None
+        # silence and a restart, and from the attachment before (its link's:
+        # a re-attach while HQPlayer is away counts its return from it) — and
+        # the one it named before a return: an empty playlist read at a
+        # return is a restart only where its take counts afresh
+        # (_judge_mirror). The poller's alone
+        self._serial_seen: Optional[int] = self._link.serial_seen
         self._serial_before_return: Optional[int] = None
         # HQPlayer's own word at a return that it restarted while away — its
         # take counted afresh at the return's answer — said on the first
@@ -1907,9 +1911,9 @@ class HqpBackend(PlayerBackend):
         if ep_id is not None and self._info:
             import hqp_library
             try:
-                # this machine's by the link's own address, never the pick's
+                # this machine's by the link's own decision, never the pick's
                 # (the global one moves first at a switch)
-                hqp_library.note_info(ep_id, self._info, here=hqp_library.is_here(self._link.host))
+                hqp_library.note_info(ep_id, self._info, here=self._link.here)
             except psycopg2.Error as e:
                 logger.warning("HQPlayer's GetInfo not recorded: %s", e)
 
@@ -3502,7 +3506,7 @@ class HqpBackend(PlayerBackend):
                 elif status is not None:
                     self._failures = self._silent_misses = 0
                     if status.track_serial is not None:
-                        self._serial_seen = status.track_serial
+                        self._serial_seen = link.serial_seen = status.track_serial
                     if self._other_refused is not None and (
                             (status.state == PlaybackState.PLAYING and status.position > 0)
                             or (listed is not None
@@ -3962,7 +3966,7 @@ class HqpBackend(PlayerBackend):
         if began:
             hqp_meter.meter.unwatch(att.id)
             return None             # an intent of ours began meanwhile: its attempt sees it
-        if diag.log_source(self._link.host, self._info)["kind"] == "local":
+        if diag.log_source(self._link, self._info)["kind"] == "local":
             att.follow(self._info, self.poke)
         return att
 
@@ -4439,7 +4443,7 @@ class HqpBackend(PlayerBackend):
         # the one the verdict's playlist holds that the node never gave
         layout = self._layout()
         uri = uri or next((u for u in playlist if u and not self.gave(u, layout)), None)
-        source = diag.log_source(self._link.host, self._info)
+        source = diag.log_source(self._link, self._info)
         log = diag.read_log(source, self._info, uri)
         # Only what HQPlayer logged after the last line naming an entry the node
         # handed it: an older cause is some earlier play's, never the other app's
@@ -5624,7 +5628,7 @@ class HqpBackend(PlayerBackend):
         return True
 
     def _attach_log(self, att: diag.Attempt, uri: Optional[str]) -> None:
-        source = diag.log_source(self._link.host, self._info)
+        source = diag.log_source(self._link, self._info)
         if diag.attach_log(att, diag.read_log(source, self._info, uri)):
             _notify_notices()
 

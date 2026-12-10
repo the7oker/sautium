@@ -440,8 +440,7 @@ def endpoint_by_address(host: str, port: int) -> Optional[Dict[str, Any]]:
         rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints "
                         "WHERE host IS NOT NULL AND port = %(p)s ORDER BY host <> %(lo)s, host <> %(h)s, id",
                         {"p": port, "lo": LOOPBACK, "h": host})
-        return next((dict(r) for r in rows if r["host"] == LOOPBACK
-                     or (is_here(r["host"]) and (_literal(r["host"]) is None or _proven_here(r)))), None)
+        return next((dict(r) for r in rows if row_is_here(r)), None)
     rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE host = %(h)s AND port = %(p)s",
                     {"h": host, "p": port})
     if rows:
@@ -703,6 +702,18 @@ def _proven_here(row: Dict[str, Any], facts: Optional[Dict[str, Any]] = None) ->
     return ((row["host_cpu"], row["host_cores"], row["host_gpu"])
             == (machine["cpu"], machine["cores"], machine["gpu"])
             and (facts is None or _same_hqplayer(row, facts)))
+
+
+def row_is_here(row: Dict[str, Any]) -> bool:
+    """Is the registry row this machine's HQPlayer — where its address alone
+    does not say: on a node sharing the host's network, a row at one of the
+    machine's own addresses other than the loopback is only once proven so
+    (_proven_here); DHCP may give the machine an address a box's row holds
+    (B-362)."""
+    if not is_here(row["host"]):
+        return False
+    literal = _literal(row["host"]) if _by_loopback() else None
+    return literal is None or literal.is_loopback or _proven_here(row)
 
 
 def pick_proven_here(host: str, port: int) -> bool:

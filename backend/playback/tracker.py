@@ -363,9 +363,10 @@ def silenced(*, plays_on: bool, away: bool = False) -> bool:
 
 
 def stop_stands() -> None:
-    """The output the start attached was let go before its first word, or
-    the start attached none: the start's open stop stands — another output's
-    word says nothing of where that one went (heard_before)."""
+    """The output that owed the open stop its judgment — the one the start
+    attached, or the HQPlayer gone out of reach — was let go before its
+    word, or none was attached: the open stop stands; another output's word
+    says nothing of where that one went (heard_before, silenced)."""
     global _heard_owed
     with _lock:
         _heard_owed = None

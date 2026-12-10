@@ -103,10 +103,12 @@ def controllable(view: Optional[Dict[str, Any]]) -> bool:
 
 
 def here() -> Optional[Tuple[str, int]]:
-    """The HQPlayer this node drives, when it is on this machine."""
+    """The HQPlayer this node drives, when it is on this machine — as its
+    link decided (HqpLink.here)."""
     import hqp_library
-    address = hqp_library.driven()
-    return address if address is not None and hqp_library.is_here(address[0]) else None
+    from playback import hqp_link
+    link = hqp_link.selected()
+    return hqp_library.driven() if link is not None and link.here else None
 
 
 # -- HQPlayer's own word -----------------------------------------------------------

@@ -1635,15 +1635,16 @@ def local_log_dir() -> Optional[Path]:
     return None
 
 
-def log_source(host: str, info: dict) -> dict:
-    """Where this HQPlayer's log can be read from: a file on this machine, the
-    web interface of an Embedded box, or nowhere from here."""
+def log_source(link, info: dict) -> dict:
+    """Where the log of the HQPlayer `link` drives can be read from: a file on
+    this machine (as the link decided, HqpLink.here; none chosen counts as
+    here), the web interface of an Embedded box, or nowhere from here."""
     import hqp_library
-    if hqp_library.is_here(host):
+    if link is None or link.here:
         d = local_log_dir()
         return {"kind": "local", "where": str(d) if d else None}
     if hqp_library.is_embedded((info or {}).get("product")):
-        return {"kind": "web", "where": f"http://{host}:8088/log"}
+        return {"kind": "web", "where": f"http://{link.host}:8088/log"}
     return {"kind": "none", "where": None}
 
 

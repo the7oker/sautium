@@ -247,8 +247,8 @@ def get_state(dsp: bool = False) -> Dict[str, Any]:
     if not dsp:
         return response
     if ep is not None and info:
-        # this machine's by the link's own address, never the pick's (B-362)
-        hqp_library.note_info(ep["id"], info, here=hqp_library.is_here(link.host))
+        # this machine's by the link's own decision, never the pick's (B-362)
+        hqp_library.note_info(ep["id"], info, here=link.here)
         ep = hqp_library.driven_endpoint()
     heard = _source_heard(status)
     response["in_use"] = _in_use(state, heard)

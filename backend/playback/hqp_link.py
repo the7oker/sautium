@@ -952,6 +952,19 @@ class HqpLink:
         self.key = key
         self.host = host
         self.port = port
+        # Whether this HQPlayer is on this machine (hqp_library.is_here of the
+        # address dialled), decided at the link's events alone — made, chosen
+        # (readdress), attached, a connection made (_reached: HQPlayer's
+        # return; an address that left the machine ends the connection) — and
+        # read between them: a queue's every item asks it (_stream_mode),
+        # and on a launcher the answer reads the interfaces (B-362)
+        self.here = False
+        self.decide_here()
+        # The take HQPlayer 6 named at the last answer a backend attached to
+        # it read: the next attachment counts its restart from it
+        # (HqpBackend._counted_afresh) — a re-attach while it is away (the
+        # play gate) keeps the word its return gives (B-356)
+        self.serial_seen: Optional[int] = None
         # The person's own acts of looking at this address going on now (the
         # picker's scan, "Add device by address": probing()): while one
         # lasts the link may dial an address neither chosen nor registered
@@ -1555,11 +1568,13 @@ class HqpLink:
         self._unreachable_until = 0.0
 
     def _reached(self, at: tuple) -> None:
-        """A connect to `at` went through: the breaker closes, and an HQPlayer
+        """A connect to `at` went through: whether HQPlayer is this machine's
+        is decided again (decide_here), the breaker closes, and an HQPlayer
         unreachable until now is said back, with how long it was away — or,
         reached at once at an address chosen since, said reached there, with
         how long the one before failed (one that failed there first is an
         episode of its own, _unreachable)."""
+        self.decide_here()
         self._unreachable_until = 0.0
         self.unreachable_why = ""
         watcher = self.watcher
@@ -1748,6 +1763,7 @@ class HqpLink:
         """`backend` drives this HQPlayer now: an attach intent, which
         supersedes the Stop a switch away owed it. Returns its number — the
         attachment."""
+        self.decide_here()
         self.attached = backend
         self.attachment = self.accept("attach")
         return self.attachment
@@ -1928,9 +1944,7 @@ class HqpLink:
         self.client.close()
 
     def _selected(self) -> bool:
-        import hqp_library
-        address = hqp_library.driven()
-        return address is not None and self.key == _key(*address)
+        return selected() is self
 
     def _may_dial(self, at: tuple) -> bool:
         """The net under every caller's own rule (routes and tools ask
@@ -1953,15 +1967,23 @@ class HqpLink:
         node the host's address replaces a container loopback that reaches
         nothing. A live connection stays until it ends, a dial on its way
         goes on to the alias it dials (_connect), and the attached backend's
-        meter follows the alias at once."""
+        meter follows the alias at once. Chosen, the same alias included,
+        whether it is this machine's is decided again (decide_here)."""
         if (host, port) == (self.host, self.port):
+            self.decide_here()
             return
         self.host, self.port = host, port
         self.client.host, self.client.port = host, port
+        self.decide_here()
         logger.info("HQPlayer's link dials %s:%d from now on", host, port)
         attached = self.attached
         if attached is not None:
             attached.readdressed()          # its meter follows the alias
+
+    def decide_here(self) -> None:
+        """Decide `here` — at one of the link's events, never per request."""
+        import hqp_library
+        self.here = hqp_library.is_here(self.host)
 
     # -- the play gate ----------------------------------------------------------------
 
@@ -2092,13 +2114,18 @@ def probing(host: str, port: int):
 
 def selected() -> Optional[HqpLink]:
     """The link of the HQPlayer the person chose (hqp_library.driven), None
-    while none is chosen."""
+    while none is chosen: the chosen link while it dials that very address —
+    the address is not keyed again (link_for), which may read the machine's
+    interfaces (HqpLink.here) — else the address's own."""
     global _chosen
     import hqp_library
     address = hqp_library.driven()
     if address is None:
         return None
-    link = link_for(*address)
+    with _registry_lock:
+        link = _links.get(_chosen) if _chosen is not None else None
+    if link is None or link.state == "closed" or (link.host, link.port) != address:
+        link = link_for(*address)
     with _registry_lock:
         if _chosen is None:
             _chosen = link.key

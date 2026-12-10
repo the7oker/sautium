@@ -654,8 +654,8 @@ class PlaybackManager:
                     self._schedule_persist()
                 # The start's open stop is the output it attached to judge,
                 # and a stop owed HQPlayer's return its return's: the same
-                # HQPlayer attached again (its link: the play gate, a pick
-                # of it by another of its names) judges it still, any other
+                # HQPlayer attached again (its link: the play gate's
+                # re-attach) judges it still, any other
                 # output's word says nothing of where that one went (B-356)
                 if not (old.id == output_type == "hqplayer" and self._same_hqplayer(old)):
                     tracker.stop_stands()

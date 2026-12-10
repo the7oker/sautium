@@ -1653,7 +1653,8 @@ The client's own calls are documented in `backend/hqplayer_client.py`.
 
 How an owned track is handed to HQPlayer is not a setting — it follows
 from the endpoint's address (`playback.hqp_backend._stream_mode`,
-`auth_hmac.is_own_address`): an HQPlayer on THIS machine — `localhost`,
+`hqp_library.is_here` as the link decided it, § "Finding HQPlayers"): an
+HQPlayer on THIS machine — `localhost`,
 `host.docker.internal` (the Docker host), one of the node's own addresses
 or names — shares its disks and gets a `file:///…` URI of the stored path
 itself (on Windows `file:///<drive>:/<music folder>/…`); an HQPlayer anywhere else — a Desktop on another computer, an
@@ -2086,9 +2087,15 @@ Docker node `host.docker.internal` for a Desktop the scan sees at the LAN
 address) — but where the node shares the host's network, this machine's
 row is the loopback's (below). Whether an HQPlayer is this machine's has
 one answer, `hqp_library.is_here`, asked by every site — the pick's save
-and the start's, the registry's lookup, move and fold, the hardware
-stamped on a row, the way files reach HQPlayer, the picker's "this
-computer" (since 2026-12-10, B-362): where the node shares the host's
+and the start's, the registry's lookup, move and fold, the picker's "this
+computer" (a row at one of the machine's addresses only once proven,
+`row_is_here`) — and, for the HQPlayer driven, decided by its link at the
+link's events alone and read between them (`HqpLink.here`): made, chosen,
+attached, a connection made — an address that leaves the machine ends the
+connection, and the next one, HQPlayer's return, decides it again. The
+way files reach HQPlayer, the hardware stamped on its row, its log's place
+and the host agent's watch read the link's answer, never the interfaces per
+queue item (since 2026-12-10, B-362): where the node shares the host's
 network (a launcher, a host-networked Docker node) an address is this
 machine's while it is on its interfaces now or is the loopback, never by
 the Host guard's set, which keeps every address it learned until the
