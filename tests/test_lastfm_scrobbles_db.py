@@ -3,15 +3,17 @@
 
 The tracker reports a listen at the scrobble rule's point: it is queued in
 the outbox by the one statement that reads the Scrobbling switch and the
-connected account, and nothing waits on Last.fm. A batch leaves on an event
-— the 50th waiting, the listening paused or stopped, the backend's start, a
-connection — in the shape the Worker takes and the size its body holds. It
-waits only by the road's word: the Worker's seconds, a share spent until the
-time it named, a backoff for a stop or a refusal of the request, the first
-window for an outage. A refusal of the road's never drops a listen: only
-Last.fm's word on a play as it was sent does, that play alone, and Last.fm's
-two weeks, and another account's connection. The now-playing is the
-person's own choice.
+connected account, and nothing waits on Last.fm. A full batch leaves on the
+50th waiting; a partial one once the listening paused or stopped, the
+backend started, an account connected or the switch turned on — at the
+lane's turn, the node's share spread over the Worker's 32 days — in the
+shape the Worker takes and the size its body holds, and only while the
+switch is on. It waits otherwise only by the road's word: the Worker's
+seconds, a share spent until the time it named, a backoff for a stop or a
+refusal of the request, the first window for an outage. A refusal of the
+road's never drops a listen: only Last.fm's word on a play as it was sent
+does, that play alone, and Last.fm's two weeks, and another account's
+connection. The now-playing is the person's own choice.
 
 On a real PostgreSQL: the module's scratch database (conftest.scratch_dsn).
 The Worker is faked at the node's door to it (tests/lastfm_fakes.py); the
@@ -68,7 +70,8 @@ def node(scratch_dsn, monkeypatch):
     monkeypatch.setattr(lastfm_auth, "_notify", lambda: None)
     monkeypatch.setattr(lastfm_scrobbles, "_held_until", 0.0)
     monkeypatch.setattr(lastfm_scrobbles, "_backoff", 0.0)
-    monkeypatch.setattr(lastfm_scrobbles, "_flush", threading.Event())
+    monkeypatch.setattr(lastfm_scrobbles, "_flushes", 0)
+    monkeypatch.setattr(lastfm_scrobbles, "_flushes_seen", 0)
     monkeypatch.setattr(lastfm_scrobbles, "_wake", threading.Event())
     monkeypatch.setattr(api_cooldown, "_cache", {})
     # the retry's two seconds, never waited
@@ -142,6 +145,13 @@ def _held_for() -> float:
     return lastfm_scrobbles._held_until - time.time()
 
 
+def _last_word_ago(conn, hours: float) -> None:
+    """The scrobble lane's last word, said `hours` ago."""
+    with conn.cursor() as cur:
+        cur.execute("UPDATE lastfm_shares SET said_at = now() - make_interval(secs => %s) "
+                    "WHERE lane = 'scrobble'", (hours * 3600,))
+
+
 # -- the gate: the switch and the account, at the scrobble rule's point --------------
 
 def test_a_listen_waits_in_the_outbox_until_the_listening_stops(node, worker):
@@ -178,13 +188,44 @@ def test_a_listen_the_switch_held_back_is_queued_once_it_is_on_before_the_thresh
     assert _outbox(node) == [("Vale", "An Artist", "A Title", None, 200)]
 
 
-def test_a_listen_queued_while_the_switch_was_on_goes_whatever_it_says_by_then(node, worker):
-    """The switch decides at the listen's threshold, as it did while a
-    scrobble went at once."""
-    _queue(2)
-    _setting(node, "lastfm.scrobbling_enabled", False)
+def test_with_the_switch_off_nothing_is_sent_and_what_waits_goes_once_it_is_on_again(node, worker):
+    """Off, nothing is posted from that moment, a full batch neither; on
+    again, what waited goes — but a listen that waited past Last.fm's two
+    weeks is dropped, said."""
+    from routers import profile
+    _queue(1, start=datetime.now(timezone.utc) - timedelta(days=15))
+    _queue(50)
+    profile.set_scrobbling(profile.ScrobblingUpdate(enabled=False))
     _send_now()
-    assert _sent(worker) == [["Song 0", "Song 1"]]
+    assert worker.requests == []
+    assert len(_outbox(node)) == 50                   # the fifteen-day-old one gone: Last.fm takes none
+
+    profile.set_scrobbling(profile.ScrobblingUpdate(enabled=True))     # its event
+    assert lastfm_scrobbles._flushes > lastfm_scrobbles._flushes_seen
+    lastfm_scrobbles.drain()
+    assert [len(batch) for batch in worker.scrobbled] == [50] and _outbox(node) == []
+
+
+def test_a_pause_with_no_write_waiting_flushes_on_its_thread_and_starts_no_writer(node, worker):
+    ran = []
+    tracker.behind_writes(lambda: ran.append(threading.current_thread()))
+    assert ran == [threading.current_thread()] and tracker._writer is None
+
+
+def test_a_stop_flushes_behind_the_write_of_the_listen_it_ended(node, worker, monkeypatch):
+    """The listen a Stop ended goes with the batch it lets go: the flush
+    runs on the one writer, after that listen's write."""
+    order, release = [], threading.Event()
+
+    def save(session):
+        release.wait(10)
+        order.append("written")
+    monkeypatch.setattr(tracker, "_save_play_session", save)
+    _listen(str(uuid.uuid4()), (0.0, 1.0, 150.0))
+    tracker.track_play_event("stopped", 0.0, 0.0, None)
+    tracker.behind_writes(lambda: order.append(threading.current_thread().name))
+    release.set()
+    assert tracker.written(10) and order == ["written", "listen-writer"]
 
 
 def test_a_listen_queued_again_is_one_row(node, worker):
@@ -250,12 +291,19 @@ def test_the_fiftieth_waiting_sends_a_full_batch_and_the_rest_waits(node, worker
 def test_a_batch_is_what_the_workers_body_holds(node, worker):
     """Fifty plays of the longest names, in a script of three bytes a
     letter, come to more than the Worker's 64 KB: a batch takes the oldest
-    that fit, measured as the node encodes the body, and the rest go in the
-    next."""
+    that fit, measured as the node encodes the body. A batch the body holds
+    no more of is full — no call could carry more — so each goes at once;
+    the few left over go at the lane's next turn."""
     name = "音" * lastfm_scrobbles._TEXT_MAX
     _queue(50, artist=name, title=name, album=name)
     _send_now()
-    assert sum(len(batch) for batch in worker.scrobbled) == 50 and len(worker.scrobbled) > 1
+    sent = [len(batch) for batch in worker.scrobbled]
+    left = 50 - sum(sent)
+    assert len(set(sent)) == 1 and 0 < left < sent[0] and len(_outbox(node)) == left
+
+    _last_word_ago(node, lastfm_scrobbles.pace() / 3600 + 0.01)
+    lastfm_scrobbles.drain()
+    assert [len(batch) for batch in worker.scrobbled] == sent + [left]
     assert max(worker.sizes) <= 64 * 1024 - 4096          # room for a birth certificate
     assert _outbox(node) == []
 
@@ -265,9 +313,76 @@ def test_the_backend_start_lets_what_a_last_run_left_go(node, worker, monkeypatc
     monkeypatch.setattr(lastfm_scrobbles, "_consume", lambda: None)
     _queue(3)
     lastfm_scrobbles.start()
-    assert lastfm_scrobbles._flush.is_set()
+    assert lastfm_scrobbles._flushes > lastfm_scrobbles._flushes_seen
     lastfm_scrobbles.drain()
     assert _sent(worker) == [["Song 0", "Song 1", "Song 2"]]
+
+
+def test_a_partial_batch_goes_at_the_lanes_turn_and_a_full_one_at_once(node, worker):
+    """A share of 100 calls in 32 days: a partial batch every 7.68 hours at
+    most, counted from the lane's last word — a full batch's too."""
+    pace = 32 * 86_400 / 100
+    _queue(2)
+    _send_now()                                       # no word yet: the first call learns the share
+    assert _sent(worker) == [["Song 0", "Song 1"]]
+    assert lastfm_scrobbles.pace() == pytest.approx(pace)
+
+    later = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=50)
+    _queue(2, start=later)
+    lastfm_scrobbles.flush()
+    turn = lastfm_scrobbles.drain()
+    assert turn == pytest.approx(time.time() + pace, abs=5) and len(worker.scrobbled) == 1
+
+    _queue(48, start=later + timedelta(minutes=2))       # the 50th waiting
+    assert lastfm_scrobbles.drain() is None
+    assert [len(batch) for batch in worker.scrobbled] == [2, 50]
+
+    _queue(1, start=later - timedelta(minutes=10))
+    lastfm_scrobbles.flush()
+    assert lastfm_scrobbles.drain() == pytest.approx(time.time() + pace, abs=5)   # from the full batch's word
+    _last_word_ago(node, pace / 3600)
+    assert lastfm_scrobbles.drain() is None
+    assert [len(batch) for batch in worker.scrobbled] == [2, 50, 1]
+
+
+def test_a_partial_batch_waits_for_a_pause_however_long_ago_its_turn_came(node, worker):
+    _queue(2)
+    _send_now()
+    _last_word_ago(node, 48)
+    _queue(1, start=datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5))
+    assert lastfm_scrobbles.drain() is None and len(worker.scrobbled) == 1
+    lastfm_scrobbles.flush()
+    lastfm_scrobbles.drain()
+    assert len(worker.scrobbled) == 2
+
+
+def test_a_flush_while_the_outbox_is_found_empty_is_kept(node, worker, monkeypatch):
+    """A listen queued and its pause said between drain's look at an empty
+    outbox and its account of it: the flush is the next look's."""
+    query = lastfm_scrobbles.db_query
+
+    def empty_then_paused(sql, params=None):
+        rows = query(sql, params)
+        if "FROM lastfm_outbox" in sql and not rows:
+            _queue(1)
+            lastfm_scrobbles.flush()
+        return rows
+    monkeypatch.setattr(lastfm_scrobbles, "db_query", empty_then_paused)
+    assert lastfm_scrobbles.drain() is None and worker.requests == []
+    monkeypatch.setattr(lastfm_scrobbles, "db_query", query)
+    lastfm_scrobbles.drain()
+    assert _sent(worker) == [["Song 0"]]
+
+
+def test_the_words_pace_is_the_share_spread_over_the_workers_32_days(node, worker):
+    from routers import profile
+    assert profile.get_scrobbling() == {"enabled": True, "now_playing": False, "pace_s": 46_080}  # 60's
+    _queue(1)
+    _send_now()
+    assert profile.get_scrobbling()["pace_s"] == 27_648                                             # 100's
+    # the floor the words promise before any word is the Worker's own
+    worker_js = (Path(__file__).resolve().parent.parent / "worker" / "lastfm.js").read_text()
+    assert f"scrobble: {{ cap: 5_500, min: {lastfm_scrobbles.SHARE_FLOOR}," in worker_js
 
 
 # -- waits, by the road's word ----------------------------------------------------------
@@ -322,6 +437,30 @@ def test_an_outage_holds_the_outbox_for_its_first_window_never_escalated(node, w
         assert 29 * 60 < _held_for() <= 30 * 60
         lastfm_scrobbles._held_until = 0.0
     assert len(_outbox(node)) == 2
+
+
+def test_a_failed_call_is_never_asked_again_at_once(node, worker):
+    """Last.fm did not answer, or its answer was lost: the batch waits for
+    the backoff — a call asked again at once could reach Last.fm twice."""
+    _queue(2)
+    worker.next = [(502, {"error": "upstream"})]
+    _send_now()
+    assert len(worker.requests) == 1 and 29 * 60 < _held_for() <= 30 * 60
+    assert len(_outbox(node)) == 2
+
+
+def test_lastfms_word_on_one_play_of_fifty_costs_a_halving_not_fifty_calls(node, worker, monkeypatch):
+    answer = worker._answer
+
+    def refusing(path, req):
+        if any(play["track"] == "Song 37" for play in req["scrobbles"]):
+            return 200, {"ok": False, "lastfm": {"error": 6, "message": "Invalid parameters"}, "charged": True}
+        return answer(path, req)
+    monkeypatch.setattr(worker, "_answer", refusing)
+    _queue(50)
+    lastfm_scrobbles.drain()
+    assert sum(len(batch) for batch in worker.scrobbled) == 49 and _outbox(node) == []
+    assert len(worker.requests) <= 2 * 6 + 1          # a halving at each of log2(50)'s levels
 
 
 def test_lastfms_word_on_a_play_drops_that_play_alone(node, worker, monkeypatch, caplog):
@@ -382,7 +521,8 @@ def test_listens_queued_for_another_account_go_to_no_one(node, worker, caplog):
 
 def test_the_now_playing_goes_only_where_the_person_turned_it_on(node, worker):
     from routers import profile
-    assert profile.get_scrobbling() == {"enabled": True, "now_playing": False}
+    assert {k: v for k, v in profile.get_scrobbling().items() if k != "pace_s"} == {
+        "enabled": True, "now_playing": False}
     _listen(str(uuid.uuid4()), (0.0,))
     assert worker.requests == []                      # off until turned on
 

@@ -2313,15 +2313,16 @@ CREATE TABLE IF NOT EXISTS lastfm_calls (
 
 -- The Worker's last word on this node's share of each of its lanes
 -- (LASTFM-WORKER-1, 2026-12-10; backend/lastfm._heard, _spent): what the node
--- spent of it in the Worker's 32 days and what it may (NULL where the word
--- named none: the network's lane full), when the word renews (the node's
--- oldest counted day leaves the window: its spent falls, and the next ask
--- learns by how much; NULL while it has spent nothing), and after a refusal
+-- spent of it in its 32 days and what it may (NULL where the word named none:
+-- the network's lane full), when the word renews (the node's 32 days end and
+-- its count starts over — or the next day, while it has spent nothing: the
+-- level its share is read from moves with the others' spends), when the word
+-- was said (the scrobbles' even pace counts from it), and after a refusal
 -- the time it frees — nothing asks in that lane before it
 -- (lastfm.budget_left). This machine › Background work says the lookups'
 -- (lastfm.share). Node-local.
 DO $$ BEGIN
-    CREATE TYPE lastfm_share_lane AS ENUM ('lookup', 'history', 'scrobble', 'nowplaying');
+    CREATE TYPE lastfm_share_lane AS ENUM ('lookup', 'history', 'scrobble', 'connect', 'nowplaying');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_shares (

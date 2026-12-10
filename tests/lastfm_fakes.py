@@ -9,7 +9,8 @@ end, in tests/test_lastfm_worker_client_db.py.
 
 - `log`: (Last.fm's method, the artist or tag) of every request that reached
   Last.fm — the Worker charged it; `requests`: (path, request) of every one
-  the node sent; `sizes`: each one's body in bytes, as it would go.
+  the node sent; `sizes`: each one's body in bytes, as it would go; `stamps`:
+  the second each was signed at.
 - `artists`, `tags`: what Last.fm knows, by name (artist_info, tag_info);
   any other name is its error 6.
 - `listens`: the account's history, newest first (listen()); `bound`;
@@ -18,7 +19,8 @@ end, in tests/test_lastfm_worker_client_db.py.
   before `to`.
 - `shares`: this node's share in each lane, {"spent", "share"}: a lane
   spent is refused until `frees_at`, which is also when a word with
-  anything spent renews (the Worker's `renews_at`).
+  anything spent renews (the Worker's `renews_at`: its count's end — the
+  next day for a word with nothing spent).
 - `next`: (status, body) answered before anything else, in order.
 - `down`: the Worker cannot be reached.
 - `scrobbled`: the plays Last.fm took, one list per batch.
@@ -36,7 +38,7 @@ METHODS = {"/v1/artist/info": "artist.getInfo", "/v1/artist/tags": "artist.getTo
            "/v1/history": "user.getRecentTracks", "/v1/auth/session": "auth.getSession",
            "/v1/scrobble": "track.scrobble", "/v1/nowplaying": "track.updateNowPlaying"}
 LANES = {"/v1/artist/info": "lookup", "/v1/artist/tags": "lookup", "/v1/artist/similar": "lookup",
-         "/v1/tag/info": "lookup", "/v1/history": "history", "/v1/auth/session": "scrobble",
+         "/v1/tag/info": "lookup", "/v1/history": "history", "/v1/auth/session": "connect",
          "/v1/scrobble": "scrobble", "/v1/nowplaying": "nowplaying"}
 HISTORY_PAGE = 200
 
@@ -77,6 +79,7 @@ class FakeWorker:
         self.log: list = []
         self.requests: list = []
         self.sizes: list = []
+        self.stamps: list = []
         self.artists: dict = {}
         self.tags: dict = {}
         self.top_tags = [{"name": "shoegaze", "count": 100, "url": "https://www.last.fm/tag/shoegaze"}]
@@ -85,7 +88,7 @@ class FakeWorker:
         self.bound = 5_000
         self.page = HISTORY_PAGE
         self.shares = {lane: {"spent": 0, "share": share}
-                       for lane in ("lookup", "history", "scrobble", "nowplaying")}
+                       for lane in ("lookup", "history", "scrobble", "connect", "nowplaying")}
         self.frees_at = datetime.now(timezone.utc) + timedelta(days=3)
         self.next: list = []
         self.down = False
@@ -103,6 +106,7 @@ class FakeWorker:
         monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
         monkeypatch.setattr(lastfm, "_busy_until", {})
         monkeypatch.setattr(lastfm, "_said_spent", set())
+        monkeypatch.setattr(lastfm, "_skew", 0.0)
         return self
 
     def methods(self) -> list:
@@ -114,6 +118,7 @@ class FakeWorker:
         with self._lock:
             self.requests.append((path, req))
             self.sizes.append(len(lastfm._body(envelope)))
+            self.stamps.append(envelope["ts"])
             try:
                 if self.down:
                     raise lastfm._NotSent("ConnectError")
@@ -125,7 +130,9 @@ class FakeWorker:
 
     def _word(self, lane: str) -> dict:
         share = self.shares[lane]
-        return {"lane": lane, **share, "renews_at": _iso(self.frees_at) if share["spent"] else None}
+        tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=0, minute=0, second=0,
+                                                                             microsecond=0)
+        return {"lane": lane, **share, "renews_at": _iso(self.frees_at if share["spent"] else tomorrow)}
 
     def _answer(self, path: str, req: dict):
         if path == "/v1/auth/url":

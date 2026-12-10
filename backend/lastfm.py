@@ -66,7 +66,7 @@ class Lane(NamedTuple):
     statistics; `rank`: its place in the pace — a caller goes to the next
     slot only while no caller of a lower rank waits; `worker`: the Worker's
     lane, which counts it against the node's share there (lookup, history,
-    scrobble, nowplaying); `part`: the part of that share this lane may
+    scrobble, connect, nowplaying); `part`: the part of that share this lane may
     spend; `patience`: the longest, in seconds, the Worker's word to come
     back later may hold it before it gives up (SourceUnavailable)."""
     ledger: str
@@ -79,8 +79,10 @@ class Lane(NamedTuple):
 # A person is looking: an artist or genre page, Now Playing, the queue's
 # next item.
 PERSON = Lane("person", 0, "lookup", 1.0, 20.0)
-# The person connecting their account (auth.getSession): their own act.
-CONNECT = Lane("scrobble", 0, "scrobble", 1.0, 20.0)
+# The person connecting their account (auth.getSession): their own act,
+# in a lane of its own at the Worker — a spent scrobble share never keeps
+# the account from connecting, the connection that sends what waits.
+CONNECT = Lane("scrobble", 0, "connect", 1.0, 20.0)
 # The person's history import: asked for by them, so ahead of the top set's
 # fill, but a long walk.
 HISTORY = Lane("history", 1, "history", 1.0, 120.0)
@@ -99,6 +101,10 @@ _waiting = [0, 0, 0]          # callers waiting for a slot, by Lane.rank
 # node may ask in it again, on the monotonic clock
 _busy_until: Dict[str, float] = {}
 _said_spent: set = set()
+# The Worker's clock less this machine's, in seconds: learned from its answer
+# to a request signed outside its minute either side (stale), which names its
+# time — every request after is signed by it
+_skew = 0.0
 
 
 def _stamp() -> None:
@@ -262,7 +268,7 @@ def _envelope(path: str, req: Dict[str, Any]) -> Dict[str, Any]:
         raise Unborn("this node has no birth certificate yet")
     cert, sign = held
     body = json.dumps(req, ensure_ascii=False, separators=(",", ":"))
-    ts = int(time.time())
+    ts = int(time.time() + _skew)
     nonce = secrets.token_hex(16)
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     sig = sign(f"sautium-lastfm:v1:{path}:{ts}:{nonce}:{digest}".encode("utf-8")).hex()
@@ -358,8 +364,11 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
     200 — Last.fm's data, `ok`, or its verdict, raised as LastFmError. A
     failure of Last.fm's or of the road is retried `retries` times; what is
     left of it raises (the taxonomy above). The Worker counts every call it
-    makes for us, a retry's too: the retries are few."""
-    attempt = 0
+    makes for us, a retry's too: the retries are few. A request it refused as
+    out of its minute (this machine's clock off its own) is signed again by
+    the time it named, once — it asked Last.fm nothing."""
+    global _skew
+    attempt, resigned = 0, False
     while True:
         _take_slot(lane)
         try:
@@ -394,6 +403,12 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
                     raise WorkerBusy(wait)
                 if body.get("error") == "ticket":
                     raise TicketRefused("the Last.fm proxy did not take this session's ticket")
+                if (status == 401 and body.get("error") == "stale" and not resigned
+                        and isinstance(body.get("now"), (int, float))):
+                    _skew, resigned = float(body["now"]) - time.time(), True
+                    logger.warning("Last.fm: this machine's clock is %+.0f s off the proxy's — "
+                                   "its requests are signed by the proxy's time", -_skew)
+                    continue
                 if status in (401, 403, 503):
                     # stopped (Last.fm's 33, 26, 10, the owner's pause), or this
                     # node refused (stale, unborn, signature, denied)
@@ -416,8 +431,10 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
 
 def scrobble(session: Dict[str, str], plays: List[Dict[str, Any]]) -> Dict[str, Any]:
     """One batch of the account's plays (lastfm_scrobbles): how many Last.fm
-    took ({accepted, ignored, ignored_codes})."""
-    return _ask_worker(SCROBBLE, "/v1/scrobble", {"session": session, "scrobbles": plays})["data"]
+    took ({accepted, ignored, ignored_codes}). Never asked again at once: a
+    batch that failed waits in the outbox for the road's next word, and one
+    whose answer was lost may have reached Last.fm already."""
+    return _ask_worker(SCROBBLE, "/v1/scrobble", {"session": session, "scrobbles": plays}, retries=0)["data"]
 
 
 def now_playing(session: Dict[str, str], play: Dict[str, Any]) -> None:
@@ -429,10 +446,11 @@ def now_playing(session: Dict[str, str], play: Dict[str, Any]) -> None:
 def budget_left(lane: Lane) -> Optional[int]:
     """How many requests `lane` may still make by the Worker's last word on
     this node's share: 0 until the time it named after a refusal; None
-    before any word, or once the word has renewed — the node's oldest
-    counted day has left the Worker's window and its spent fallen, by what
-    only the next ask learns: a word left at the share would otherwise
-    hold the lane shut for good."""
+    before any word, or once the word has renewed — the node's 32 days ended
+    and its count starts over, or a day passed while it had spent nothing
+    and the others' spends moved its share, by what only the next ask
+    learns: a word left at the share would otherwise hold the lane shut for
+    good."""
     from db_pool import db_query_one
     row = db_query_one("""
         SELECT spent, share, frees_at > now() AS refused, renews_at <= now() AS renewed
@@ -674,7 +692,7 @@ class LastFmService:
 
         except LastFmError as e:
             if self._is_genuine_not_found(e):
-                logger.info(f"Artist not found on Last.fm: {artist_name}")
+                logger.debug("Artist not found on Last.fm: %s", artist_name)
                 return None
             raise
 
@@ -945,7 +963,7 @@ class LastFmService:
             if self._is_genuine_not_found(e):
                 result["status"] = "not_found"
             else:
-                logger.warning(f"Last.fm error for similars of {artist_name}: {e}")
+                logger.warning("Last.fm error for the similars of artist %s: %s", artist_id, e)
                 result["status"] = "error"
             similar_data = []
         result["stored"] = self._store_similar_artists(db, artist_id, artist_name, similar_data)
@@ -1092,7 +1110,7 @@ class LastFmService:
 
         Returns summary dict with status and stored flags.
         """
-        logger.info(f"Enriching artist: {artist_name} (ID: {artist_id}): {', '.join(parts)}")
+        logger.info("Enriching artist %s: %s", artist_id, ", ".join(parts))
 
         try:
             data = self.get_artist_info(artist_name, parts)
@@ -1160,7 +1178,7 @@ class LastFmService:
             # Last.fm's verdict about this name (status 6 was answered as
             # not_found above). Cached so the planner backs off for the
             # window.
-            logger.warning(f"Last.fm error for artist {artist_name}: {e}")
+            logger.warning("Last.fm error for artist %s: %s", artist_id, e)
             db.rollback()
             self._upsert_metadata(
                 db,
@@ -1182,7 +1200,7 @@ class LastFmService:
         except Exception as e:
             # Ours (see the taxonomy at the top): logged with its trace,
             # registered for this process, never cached.
-            logger.error(f"Enriching artist {artist_name} failed in our code: {e}",
+            logger.error(f"Enriching artist {artist_id} failed in our code: {e}",
                          exc_info=True)
             db.rollback()
             note_internal_failure("artist", artist_id)
@@ -1206,7 +1224,7 @@ class LastFmService:
             data = _ask_worker(self.lane, "/v1/tag/info", {"tag": tag_name})["data"]
         except LastFmError as e:
             if self._is_genuine_not_found(e):
-                logger.info(f"Tag not found on Last.fm: {tag_name}")
+                logger.debug("Tag not found on Last.fm: %s", tag_name)
                 return None
             raise
         wiki = data.get("wiki") or {}
@@ -1221,7 +1239,7 @@ class LastFmService:
 
         Returns summary dict with status.
         """
-        logger.info(f"Enriching genre: {genre_name} (ID: {genre_id})")
+        logger.info("Enriching genre %s", genre_id)
 
         try:
             data = self.get_tag_info(genre_name)
@@ -1229,7 +1247,7 @@ class LastFmService:
             if data is None:
                 # No wiki (or no such tag): marked here, not by the caller,
                 # so every batch — background or CLI — stops asking.
-                logger.info(f"Genre not found on Last.fm: {genre_name}")
+                logger.info("Genre %s not found on Last.fm", genre_id)
                 self._upsert_metadata(
                     db,
                     entity_type="genre",
@@ -1292,7 +1310,7 @@ class LastFmService:
                 "error": str(e),
             }
         except LastFmError as e:
-            logger.warning(f"Last.fm error for genre {genre_name}: {e}")
+            logger.warning("Last.fm error for genre %s: %s", genre_id, e)
             db.rollback()
             self._upsert_metadata(
                 db,
@@ -1312,7 +1330,7 @@ class LastFmService:
                 "error": str(e),
             }
         except Exception as e:
-            logger.error(f"Enriching genre {genre_name} failed in our code: {e}",
+            logger.error(f"Enriching genre {genre_id} failed in our code: {e}",
                          exc_info=True)
             db.rollback()
             note_internal_failure("genre", genre_id)
@@ -1448,13 +1466,13 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
         # a fetch the share cut short is not the page's done: a page opened
         # once it frees asks for the rest
         return "budget_spent" if status == "success" and len(parts) < len(owed) else status
-    return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of {name!r}")
+    return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of artist {artist_id}")
 
 
 def ask_shown(artist_id: str, name: str) -> Optional[str]:
     """An artist Now Playing or the queue's next item shows: his bio."""
     return _ask(("shown", artist_id), _ARTIST_BIO_DUE, artist_id,
-                lambda due: _enrich(artist_id, name, ("info",)), f"Playing {name!r}")
+                lambda due: _enrich(artist_id, name, ("info",)), f"Playing artist {artist_id}")
 
 
 def ask_genre(genre_id: str, name: str) -> Optional[str]:
@@ -1463,7 +1481,7 @@ def ask_genre(genre_id: str, name: str) -> Optional[str]:
         from database import get_db_context
         with get_db_context() as db:
             return _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
-    return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {name!r}")
+    return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {genre_id}")
 
 
 def ask_for_tracks(track_ids: List[str]) -> None:
@@ -1539,7 +1557,7 @@ def backfill_similar(limit: Optional[int] = None,
         except Exception as e:
             stats["errors"] += 1
             note_internal_failure("artist", row.id)
-            logger.error(f"backfill_similar failed for {row.name} in our code: {e}",
+            logger.error(f"backfill_similar failed for artist {row.id} in our code: {e}",
                          exc_info=True)
         else:
             stats["stored"] += r["stored"]

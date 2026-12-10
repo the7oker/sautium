@@ -495,6 +495,19 @@ def hand_over(write: Callable[[], None]) -> None:
         _hand_over(write)
 
 
+def behind_writes(fn: Callable[[], None]) -> None:
+    """`fn` once everything handed to the writer so far is written: last in
+    the writer's line while a write waits, at once on the caller's thread
+    when none does — never a writer started for it. For what must follow the
+    write of a listen a tick ended and costs nothing to run: the Last.fm
+    scrobbles' flush (lastfm_scrobbles.flush), on every pause."""
+    with _lock:
+        if _saving:
+            _saving.append(fn)
+            return
+    fn()
+
+
 def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)

@@ -879,16 +879,22 @@ and secret its own secrets; `backend/lastfm.py` is its one client,
 rewritten terms see: at most 50 000 calls a month and an average of two a
 second over any rolling five minutes (4.4). The Worker counts each call it
 makes, exactly, in one Durable Object — 49 000 in any 32 days, in lanes
-(lookups 33 000, the history 5 000, scrobbles 6 000, now-playing 5 000) —
-makes them a pace apart (0.6 s), stops on Last.fm's 33, 26 or 10 or the
-owner's pause, and backs off on its 29. Each node's key has a share of each
-lane: a water level over the keys' 32-day spends between a floor and a
-ceiling, the keys born in the last seven days sharing half of the lookups.
-Each answer carries the word — spent, share and `renews_at`, the day the
-key's oldest counted call leaves the window — which the node keeps
-(`lastfm_shares`, node-local): at its share a lane asks nothing until
-`renews_at`, after a refusal nothing until the refusal's `frees_at`
-(`lastfm.budget_left`, `lastfm.BudgetSpent`). A request is the node's birth
+(lookups 33 000, the history 5 000, scrobbles 5 500, the session exchange
+500, now-playing 5 000) — makes them a pace apart (0.6 s), stops on
+Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
+call still waiting for its turn when one of them comes is given back unasked
+and uncounted. Each node's key has a share of each lane: a water level over
+the keys' counts — one per key and lane over its own 32 days from its first
+call in them, never a day of it — between a floor and a ceiling, the keys
+born in the last seven days sharing half of the lookups. Each answer carries
+the word — spent, share and `renews_at`, when the key's 32 days end and its
+count starts over (the next day for a key that has spent nothing) — which
+the node keeps (`lastfm_shares`, node-local): at its share a lane asks
+nothing until `renews_at`, after a refusal nothing until the refusal's
+`frees_at` (`lastfm.budget_left`, `lastfm.BudgetSpent`). The Worker keeps a
+lookup's answer under exactly the name it asked Last.fm — composed and
+trimmed, its case its own — so no spelling a node sends stands in for
+another's. A request is the node's birth
 certificate and an Ed25519 signature over its path, its second, a nonce and
 its digest; the answer is Last.fm's data reshaped (no image; its licence
 notices and urls kept), its verdict (`lastfm.LastFmError`), or the Worker's
@@ -912,14 +918,21 @@ escalated (`api_cooldown.arm(escalate=False)`; a row no success has cleared
 keeps its onset, so an outage is one notice, whose toast still up and rows
 say the re-armed end — `notices.apply` amends a same-onset item's words);
 the Worker's refusal of the node (stopped, stale, unborn, a bad signature,
-a denied key) arms it escalating, and the reads wait it out. The person's
+a denied key) arms it escalating, and the reads wait it out — but a request
+refused as out of its minute is signed again, once, by the time the refusal
+names (`lastfm._skew`: this machine's clock off the Worker's). The person's
 listening reaches Last.fm through a durable outbox (`lastfm_outbox`,
 `backend/lastfm_scrobbles.py`, since 2026-12-10): a listen is queued at the
 scrobble rule's point by the one statement that reads the Scrobbling
-switch, and sent in batches of up to 50 on events (the 50th waiting, the
-listening paused or stopped, the backend's start, a connection), held by
-the road's word alone, and dropped only by Last.fm's word on that play or
-once it is two weeks old (Last.fm takes no older scrobble). The now-playing
+switch, and sent while it is on — a full batch (50) at once, a partial one
+after an event (the listening paused or stopped, the backend's start, a
+connection, the switch turned on) at the lane's turn: the node's scrobble
+share spread over the Worker's 32 days from the lane's last word
+(`lastfm_scrobbles.pace`, 12.8 hours at the floor's 60). Held otherwise by
+the road's word alone, never asked again at once (a lost answer would
+reach Last.fm twice), it is dropped only by Last.fm's word on that play (a
+batch halved down to it) or once it is two weeks old (Last.fm takes no
+older scrobble). The now-playing
 is the person's choice (`lastfm.now_playing`, off until turned on), sent
 once and never queued. The history import reads the newest 5 000 listens
 (the Worker's `bound`) and says how many it left on Last.fm

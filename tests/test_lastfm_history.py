@@ -294,6 +294,21 @@ def test_the_walk_asks_nothing_while_its_share_is_spent_and_says_until_when(walk
     assert paused == lastfm_history._share_spent(frees) and f"after {frees.day} {frees:%B}" in paused
 
 
+def test_a_word_that_left_the_share_spent_names_when_it_renews(walk, worker):
+    """No refusal yet, the last answer's word at the share: the walk asks
+    nothing, and says when the word renews rather than "later"."""
+    renews = (datetime.now(timezone.utc) + timedelta(days=5)).replace(microsecond=0)
+    with walk.cursor() as cur:
+        cur.execute("""INSERT INTO lastfm_shares (lane, spent, share, renews_at, frees_at)
+                       VALUES ('history', 40, 40, %(r)s, NULL)""", {"r": renews})
+    _history(worker, 0, 10, 20)
+
+    lastfm_history._run("vale", "sync")
+
+    assert worker.requests == []
+    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(renews)
+
+
 def test_a_walk_its_share_stops_mid_way_pauses_and_goes_on_where_it_stopped(walk, worker):
     worker.shares["history"] = {"spent": 0, "share": 1}
     _history(worker, 0, 10, 20, 30, 40, 50, 60)

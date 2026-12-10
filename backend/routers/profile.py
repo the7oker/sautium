@@ -262,10 +262,11 @@ def delete_avatar() -> Dict[str, Any]:
 
 # Kept apart from the session (lastfm_auth) so the person can keep Last.fm
 # connected — the history import — and pause scrobbling without connecting
-# again. On unless turned off. The now-playing beside it is off unless turned
-# on (lastfm_scrobbles.now_playing_on): a scrobble is the person's listen
-# once it counts, the now-playing tells the profile's visitors what plays
-# at this moment.
+# again. On unless turned off; off, nothing is posted from that moment, and
+# what waits goes once it is on again (lastfm_scrobbles). The now-playing
+# beside it is off unless turned on (lastfm_scrobbles.now_playing_on): a
+# scrobble is the person's listen once it counts, the now-playing tells the
+# profile's visitors what plays at this moment.
 _SCROBBLING_KEY = "lastfm.scrobbling_enabled"
 
 
@@ -285,8 +286,11 @@ class ScrobblingUpdate(BaseModel):
 
 @router.get("/scrobbling")
 def get_scrobbling() -> Dict[str, Any]:
+    """The switches, and the seconds a partial batch waits for its turn —
+    what "within about N hours" says (lastfm_scrobbles.pace)."""
     import lastfm_scrobbles
-    return {"enabled": _read_scrobbling(), "now_playing": lastfm_scrobbles.now_playing_on()}
+    return {"enabled": _read_scrobbling(), "now_playing": lastfm_scrobbles.now_playing_on(),
+            "pace_s": round(lastfm_scrobbles.pace())}
 
 
 @router.put("/scrobbling")
@@ -300,6 +304,10 @@ def set_scrobbling(req: ScrobblingUpdate) -> Dict[str, Any]:
         """,
         (_SCROBBLING_KEY, json.dumps(req.enabled)),
     )
+    if req.enabled:
+        # what waited while it was off goes, at the lane's turn
+        import lastfm_scrobbles
+        lastfm_scrobbles.flush()
     return {"enabled": req.enabled}
 
 

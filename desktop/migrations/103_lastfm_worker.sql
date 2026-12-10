@@ -17,7 +17,7 @@ ALTER TYPE lastfm_lane ADD VALUE IF NOT EXISTS 'scrobble';
 ALTER TYPE lastfm_lane ADD VALUE IF NOT EXISTS 'nowplaying';
 
 DO $$ BEGIN
-    CREATE TYPE lastfm_share_lane AS ENUM ('lookup', 'history', 'scrobble', 'nowplaying');
+    CREATE TYPE lastfm_share_lane AS ENUM ('lookup', 'history', 'scrobble', 'connect', 'nowplaying');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_shares (

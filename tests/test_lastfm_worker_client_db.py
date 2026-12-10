@@ -16,8 +16,9 @@ import json
 import os
 import shutil
 import subprocess
-import threading
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,6 +43,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey 
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 
+# The node's own reader of its identity, before a fixture stands in for it
+_OWN_IDENTITY = lastfm._identity
+
 HARNESS = Path(__file__).resolve().parent / "p2p" / "lastfm_worker_harness.mjs"
 ORIGIN = "http://127.0.0.1:18000"
 USER = "Alice-LFM"                  # the fake Last.fm's account (the harness's USER)
@@ -49,8 +53,9 @@ LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
 
 
 class Harness:
-    def __init__(self, url: str):
+    def __init__(self, url: str, authority_pub: str):
         self.url = url
+        self.authority_pub = authority_pub
 
     def _post(self, path: str, obj) -> dict:
         return httpx.post(self.url + path, json=obj, timeout=10).json()
@@ -75,7 +80,8 @@ def _serve(*flags: str):
     proc = subprocess.Popen(["node", str(HARNESS), os.urandom(32).hex(), "--serve", *flags],
                             stdout=subprocess.PIPE, text=True)
     try:
-        yield Harness(json.loads(proc.stdout.readline())["url"])
+        served = json.loads(proc.stdout.readline())
+        yield Harness(served["url"], served["authority_pub"])
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -105,6 +111,7 @@ def node(harness, scratch_dsn, monkeypatch):
     monkeypatch.setattr(lastfm, "_last_call", 0.0)
     monkeypatch.setattr(lastfm, "_busy_until", {})
     monkeypatch.setattr(lastfm, "_waiting", [0, 0, 0])
+    monkeypatch.setattr(lastfm, "_skew", 0.0)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
     monkeypatch.setattr(api_cooldown, "_cache", {})
@@ -117,7 +124,8 @@ def node(harness, scratch_dsn, monkeypatch):
     monkeypatch.setattr(lastfm_history, "start", lambda reason: started.append(reason) or True)
     monkeypatch.setattr(lastfm_scrobbles, "_held_until", 0.0)
     monkeypatch.setattr(lastfm_scrobbles, "_backoff", 0.0)
-    monkeypatch.setattr(lastfm_scrobbles, "_flush", threading.Event())
+    monkeypatch.setattr(lastfm_scrobbles, "_flushes", 0)
+    monkeypatch.setattr(lastfm_scrobbles, "_flushes_seen", 0)
     monkeypatch.setattr(lastfm_scrobbles, "_wake", threading.Event())
     lastfm_history._cancel.clear()
     conn = psycopg2.connect(scratch_dsn, options="-c timezone=UTC")
@@ -162,6 +170,8 @@ def test_connecting_earns_a_session_and_a_ticket_through_the_worker(node, harnes
     asked = harness.calls("auth.getSession")[-1]
     assert asked["token"] == harness.token() and "api_sig" in asked   # exempt, signed by the Worker
     assert _rows(node, "SELECT lane::text, calls FROM lastfm_calls") == [("scrobble", 1)]
+    # the exchange is counted in a lane of its own at the Worker
+    assert _rows(node, "SELECT lane::text, spent FROM lastfm_shares") == [("connect", 1)]
 
 
 def test_a_token_lastfm_never_granted_is_its_verdict_on_the_page(node, harness):
@@ -188,8 +198,8 @@ def test_an_artist_and_a_genre_come_shaped_and_counted_in_the_nodes_share(node, 
     assert _rows(node, "SELECT lane::text, calls FROM lastfm_calls") == [("person", 5)]
     ((spent, share, renews_at, frees_at),) = _rows(
         node, "SELECT spent, share, renews_at, frees_at FROM lastfm_shares WHERE lane = 'lookup'")
-    # the word holds until this key's oldest counted day — today — leaves the window
-    assert spent == 5 and share > spent and renews_at == _day(33) and frees_at is None
+    # the word holds until this key's count, begun today, ends with its 32 days
+    assert spent == 5 and share > spent and renews_at == _day(32) and frees_at is None
     assert lastfm.budget_left(lastfm.PERSON) == share - 5
 
     asked = len(harness.calls("artist.getInfo"))
@@ -211,8 +221,8 @@ def test_a_node_whose_certificate_the_worker_does_not_trust_is_refused(node, har
 
 def test_a_spent_share_is_kept_until_the_time_the_worker_named(node, monkeypatch):
     """The Worker's refusal as the node reads it: what it spent, its share,
-    and when it frees — here, when the key's oldest counted day leaves the
-    window, the word's own renewal."""
+    and when it frees — here, when the key's 32 days end, the word's own
+    renewal."""
     with _serve("--patch", json.dumps({LOOKUP: "lookup: { cap: 33_000, min: 2, max: 2, waitMs: 10_000 },"})) as small:
         key, pubkey = _key()
         cert = small.certify(pubkey)
@@ -223,12 +233,53 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named(node, monkeypatch
         svc.get_artist_info("Ride", ("info",))
         with pytest.raises(lastfm.BudgetSpent) as refused:
             svc.get_artist_info("Chapterhouse", ("info",))
-        assert refused.value.frees_at == _day(33)
+        assert refused.value.frees_at == _day(32)
         assert [c["artist"] for c in small.calls("artist.getInfo")] == ["Lush", "Ride"]
     assert _rows(node, "SELECT spent, share, renews_at, frees_at FROM lastfm_shares WHERE lane = 'lookup'") == [
-        (2, 2, _day(33), _day(33))]
+        (2, 2, _day(32), _day(32))]
     assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
-    assert lastfm.share() == {"spent": 2, "share": 2, "frees_at": _day(33).isoformat(), "background_spent": True}
+    assert lastfm.share() == {"spent": 2, "share": 2, "frees_at": _day(32).isoformat(), "background_spent": True}
+
+
+def test_a_node_whose_clock_is_off_signs_again_by_the_workers_time(node, harness, monkeypatch):
+    """An hour ahead: the Worker refuses the request as out of its minute
+    and names its own time; the node signs it again by that time — Last.fm
+    asked once — and every request after."""
+    monkeypatch.setattr(lastfm, "time", SimpleNamespace(time=lambda: time.time() + 3600,
+                                                        monotonic=time.monotonic, sleep=time.sleep))
+    asked = len(harness.calls("tag.getInfo"))
+    svc = lastfm.LastFmService(lastfm.PERSON)
+    assert svc.get_tag_info("shoegaze")["summary"].startswith("shoegaze is a genre")
+    assert len(harness.calls("tag.getInfo")) == asked + 1
+    assert -3602 < lastfm._skew < -3598
+    assert svc.get_tag_info("slowcore")["summary"].startswith("slowcore is a genre")
+    assert not api_cooldown.cooling_down("lastfm")
+
+
+def test_the_nodes_own_identity_files_are_what_the_worker_takes(node, harness, tmp_path, monkeypatch):
+    """No stand-in for the node's identity: its key and its birth
+    certificate as the identity folder holds them, read by the backend's
+    own readers (p2p_identity), are what the Worker admits."""
+    import birth_authority
+    import p2p_identity
+    from config import settings
+    key, pubkey = _key()
+    (tmp_path / "node_ed25519.key").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    (tmp_path / "node_info.json").write_text(json.dumps({
+        "node_id": pubkey[:16], "public_key_hex": pubkey, "username": "vale",
+        "invite_code": p2p_identity.make_invite_code("vale", bytes.fromhex(pubkey))}), encoding="utf-8")
+    (tmp_path / "birth_certificate.json").write_text(json.dumps(harness.certify(pubkey)), encoding="utf-8")
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
+    monkeypatch.setattr(birth_authority, "TRUSTED_AUTHORITIES", [harness.authority_pub])
+    monkeypatch.setattr(p2p_identity, "_served", (None, None))
+    monkeypatch.setattr(lastfm, "_identity", _OWN_IDENTITY)
+    p2p_identity.forget_cached()
+    try:
+        assert lastfm.available()
+        assert lastfm.LastFmService(lastfm.PERSON).get_tag_info("dream pop")["summary"].startswith("dream pop")
+    finally:
+        p2p_identity.forget_cached()
 
 
 # -- the history ------------------------------------------------------------------------

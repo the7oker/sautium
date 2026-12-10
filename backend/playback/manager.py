@@ -57,6 +57,10 @@ _PERSIST_AFTER_S = 1.0
 # does there is wait for a stream that has not come (_sounding)
 _SOUNDING = ("playing", "paused", "loading", "unknown")
 
+# The states of a listening going on — a track change loads between two
+# plays: leaving them is the listening's pause or end
+_LISTENING = ("playing", "loading")
+
 # How long the play path's one stat is waited for — the folder look's own
 # patience (scanner.LOOK_PATIENCE_S): a dead network mount answers a stat
 # never, and a Play's worker is not its to hold.
@@ -1322,13 +1326,14 @@ class PlaybackManager:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)
             self._schedule_persist()
-        if new_data["state"] in ("paused", "stopped") and self._latest_status.get("state") == "playing":
-            # The listening paused or stopped (a track change loads, it never
-            # stops): the Last.fm scrobbles waiting go — the batch's event
-            # (lastfm_scrobbles) — behind the write of the listen this tick
-            # ended, in the one writer's line, so that listen goes with them
+        if (new_data["state"] not in _LISTENING
+                and self._latest_status.get("state") in _LISTENING):
+            # The listening paused or stopped — a pause, a Stop, the queue's
+            # end, a load that failed, the output lost: the Last.fm scrobbles
+            # waiting may go (lastfm_scrobbles), behind the write of the
+            # listen this tick ended, so that listen goes with them
             import lastfm_scrobbles
-            tracker.hand_over(lastfm_scrobbles.flush)
+            tracker.behind_writes(lastfm_scrobbles.flush)
         if new_data["state"] == "stopped":
             # Where the queue's listen stopped, while the queue rests: the
             # history page draws it as the stop of the session this queue

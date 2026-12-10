@@ -230,9 +230,16 @@ def start(origin: str) -> str:
         try:
             auth_url = LastFmService(CONNECT).auth_url(callback_base + nonce)
         except Unborn as e:
-            # Draft words (WORDS-SITTING)
-            raise FlowError("Connecting Last.fm needs this node's Sautium account — "
-                            "create it first.") from e
+            # Draft words (WORDS-SITTING): no account yet, or one whose key
+            # or birth certificate has not arrived (its key still being made,
+            # the network's authority not reached yet)
+            import p2p_identity
+            from config import settings
+            if p2p_identity.resolve_identity(settings) is None:
+                raise FlowError("Connecting Last.fm needs this node's Sautium account — "
+                                "create it first.") from e
+            raise FlowError("This node's Sautium account is still on its way to the network — "
+                            "connect Last.fm once it has arrived.") from e
         except SourceUnavailable as e:
             raise FlowError(f"Last.fm cannot be reached now ({e}) — try again later.") from e
         with _lock:
@@ -282,7 +289,7 @@ def callback(nonce: str, token: str) -> str:
     page when nothing was earned. A stale or foreign nonce changes nothing
     and wakes nobody, and neither does a second callback while the first is
     still exchanging."""
-    from lastfm import CONNECT, LastFmError, LastFmService, SourceUnavailable
+    from lastfm import CONNECT, BudgetSpent, LastFmError, LastFmService, SourceUnavailable
     with _lock:
         flow = _flow
         if flow is None or not secrets.compare_digest(flow.nonce.encode(), nonce.encode()):
@@ -298,6 +305,14 @@ def callback(nonce: str, token: str) -> str:
     try:
         session = LastFmService(CONNECT).auth_session(token)
         persist(session["username"], session["sk"], session["ticket"])
+    except BudgetSpent as e:
+        # This node's share of the connections (the Worker's connect lane):
+        # nothing was asked of Last.fm, and the token's hour ends long before
+        # the share frees. Draft words (WORDS-SITTING)
+        when = f"after {e.frees_at.day} {e.frees_at:%B}" if e.frees_at else "later"
+        _end(flow, f"This node has connected Last.fm too often for now — connect it again {when}.")
+        raise FlowError(f"This node has connected Last.fm too often for now — connect it again {when}. "
+                        "Return to Sautium.") from e
     except SourceUnavailable as e:
         # No answer about the token, which Last.fm keeps good for an hour:
         # the flow stays, and reloading this page asks again — while it is

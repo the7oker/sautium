@@ -150,7 +150,7 @@ sautium/
 │   ├── artist_kin.py               # our own similar artists, computed on the node (artist_kin)
 │   ├── lastfm.py / covers.py       # enrichment (through the Last.fm Worker) + artist/album artwork
 │   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
-│   ├── lastfm_scrobbles.py         # the listens' outbox to Last.fm, sent in batches on events
+│   ├── lastfm_scrobbles.py         # the listens' outbox to Last.fm, sent in batches at its lane's pace
 │   ├── lb_dump_load.py             # ListenBrainz statistics dump loader
 │   ├── audio_analysis.py           # librosa features + the instruments record
 │   ├── ensemble_instruments.py     # AST + PaSST instrument tagger

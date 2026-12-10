@@ -250,7 +250,7 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named_and_said_once(cur
     assert [r.levelname for r in said_by_lastfm] == ["INFO"]
     assert "this node's share of the lookup lane is spent until" in said_by_lastfm[0].getMessage()
 
-    # its time passed — the node's oldest counted day gone from the window,
+    # its time passed — the node's 32 days over and its count started again,
     # the word with it: the next ask learns the new one
     cur.execute("UPDATE lastfm_shares SET frees_at = now() - interval '1 second', "
                 "renews_at = now() - interval '1 second'")
@@ -264,10 +264,9 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named_and_said_once(cur
 def test_a_word_its_own_asks_left_at_the_share_renews_when_the_worker_said(cur, worker):
     """The last ask the share held brings the word to it, and no refusal
     names a time: nothing asks on that word (a page's three asks would not
-    finish, the background keeps its part) until the node's oldest counted
-    day leaves the Worker's window — then the next ask learns how far its
-    spent fell. Kept for good, the word would hold the lane shut: no ask
-    could learn another."""
+    finish, the background keeps its part) until the node's 32 days end at
+    the Worker — then the next ask learns its count started again. Kept for
+    good, the word would hold the lane shut: no ask could learn another."""
     worker.shares["lookup"] = {"spent": 99, "share": 100}
     worker.artists["Heard Most"] = artist_info("Heard Most")
     lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
@@ -523,7 +522,7 @@ def test_the_delta_is_the_baselines_blocks_and_runs_again_as_a_no_op(cur):
         cur.execute("SELECT enum_range(NULL::lastfm_lane)::text, enum_range(NULL::lastfm_share_lane)::text")
         return cur.fetchone()
     assert lanes() == ("{person,background,history,scrobble,nowplaying}",
-                       "{lookup,history,scrobble,nowplaying}")
+                       "{lookup,history,scrobble,connect,nowplaying}")
     fresh = shape()
     assert not [c for c in fresh if c[1] == "refused_until"]
 
@@ -532,4 +531,4 @@ def test_the_delta_is_the_baselines_blocks_and_runs_again_as_a_no_op(cur):
     cur.execute(delta)
     assert shape() == fresh
     cur.execute(delta)
-    assert shape() == fresh and lanes()[1] == "{lookup,history,scrobble,nowplaying}"
+    assert shape() == fresh and lanes()[1] == "{lookup,history,scrobble,connect,nowplaying}"

@@ -325,8 +325,14 @@ def _share_spent(frees_at: Optional[datetime]) -> str:
 
 
 def _shares_frees_at() -> Optional[datetime]:
-    row = db_query_one("SELECT frees_at FROM lastfm_shares WHERE lane = 'history' AND frees_at > now()")
-    return row["frees_at"] if row else None
+    """When the history lane is the import's again: the time the Worker's
+    refusal named or, for a word that left the share spent before any
+    refusal, when that word renews."""
+    row = db_query_one("""
+        SELECT COALESCE(CASE WHEN frees_at > now() THEN frees_at END,
+                        CASE WHEN renews_at > now() THEN renews_at END) AS at
+          FROM lastfm_shares WHERE lane = 'history'""")
+    return row["at"] if row else None
 
 
 # Draft words (WORDS-SITTING): the older years' road, after the bound
@@ -378,8 +384,9 @@ def _run(user: str, reason: str) -> None:
             cur.execute("UPDATE lastfm_import SET reading_since = now() WHERE username = %s", (user,))
         svc = LastFmService(HISTORY)
         after = walk["watermark"] - LATE_SCROBBLE_WINDOW if walk["watermark"] else None
-        logger.info("Last.fm history: walk for %s (%s) from %s", user, reason,
-                    (walk["cursor"] or walk["top"]).isoformat())
+        # The account's name stays out of every line from INFO up: whose
+        # history it is is the listener's, not the log's
+        logger.info("Last.fm history: walk (%s) from %s", reason, (walk["cursor"] or walk["top"]).isoformat())
         _set(phase="fetching")
         from desktop.p2p import load_meter
         while not _cancel.is_set():
@@ -421,8 +428,8 @@ def _run(user: str, reason: str) -> None:
             _set(progress=f"{walk['fetched']:,} of {total:,} scrobbles read",
                  pct=int(walk["fetched"] * 100 / total) if total else None)
             if done:
-                logger.info("Last.fm history: walk for %s complete — %d scrobbles read in %d pages%s",
-                            user, walk["fetched"], pages,
+                logger.info("Last.fm history: walk complete — %d scrobbles read in %d pages%s",
+                            walk["fetched"], pages,
                             f", the newest {page['bound']:,} of {walk['total']:,}" if bounded else "")
                 _set(phase="done")
                 break

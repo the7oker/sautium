@@ -6,22 +6,25 @@ half the track or four minutes, at least 30 s): queue() writes it to the
 outbox (`lastfm_outbox`) in one statement, gated by the Scrobbling switch and
 a connected account — held, or waiting for the person to connect it again —
 and returns. Nothing waits on Last.fm, and a refusal or an outage loses
-nothing: a row leaves when Last.fm has answered for it. The switch decides
-at that point, as it did while a scrobble went at once: a listen queued
-while it was on goes with its batch whatever the switch says by then, and
-one heard while it is off is never queued.
+nothing: a row leaves when Last.fm has answered for it. A listen heard while
+the switch is off is never queued, and what waits goes only while it is on:
+turned off, nothing is posted from that moment; turned on again, what waited
+goes, within Last.fm's two weeks.
 
-A batch — at most 50 scrobbles, the most Last.fm takes in one call, and as
-many as the Worker's body holds — is sent on events, never on a timer's
-guess:
-  - the 50th scrobble waiting;
-  - the listening paused or stopped (a pause, Stop, the queue's end, another
-    app taking the output: playback.manager hands it to the tracker's one
-    writer, behind the write of the listen it ended);
-  - the backend's start (what a last run left), the account connected.
-So a scrobble reaches the profile when the listening it belongs to pauses or
-stops, or once 50 wait — about three hours of unbroken play — whichever
-comes first. Later only when the road says to wait, and then by its word:
+Every call spends this node's share of the Worker's scrobble lane — 60 to
+600 calls in 32 days, by how many nodes scrobble (worker/lastfm.js) — so a
+call carries what it can:
+  - a full batch — 50 scrobbles, the most Last.fm takes in one call, or as
+    many as the Worker's body holds — goes at once, on the 50th waiting;
+  - a partial one goes once the listening paused or stopped (a pause, Stop,
+    the queue's end, another app taking the output: playback.manager, behind
+    the write of the listen it ended), the backend started, the account
+    connected or the switch turned on — and then at the lane's turn: the
+    share spread evenly over the 32 days from the lane's last call (pace()),
+    one call every 12.8 hours on a share of 60, every 1.3 hours on 600.
+So a scrobble reaches the profile within about that pace — sooner once 50
+wait, about three hours of unbroken play. Later only when the road says to
+wait, and then by its word:
   - the Worker's "come back in N s" (busy): N seconds;
   - this node's share of the scrobble lane, or the network's, spent: until
     the time the Worker named;
@@ -33,9 +36,13 @@ comes first. Later only when the road says to wait, and then by its word:
     the Worker names no end for a stop;
   - the Worker cannot be reached: 30 minutes, never escalated (an outage
     costs Last.fm nothing).
+A call that failed is never asked again at once (lastfm.scrobble): its batch
+goes when the road next lets it — and one Last.fm took whose answer was lost
+on the way back reaches it twice (LASTFM-WORKER-1-PROPOSAL § 8).
 Last.fm takes a scrobble up to two weeks after it was played: one still
 waiting then is dropped, said — the one loss a durable outbox cannot spare
-(a road closed for two weeks).
+(the switch off, the account to connect again, or the road closed, for two
+weeks).
 
 The now-playing is the person's own choice (`lastfm.now_playing`, off until
 they turn it on): sent once at a listen's start, off the poller's thread,
@@ -65,21 +72,30 @@ _TEXT_MAX = 500
 _BACKOFF_FIRST = 30 * 60
 _BACKOFF_LAST = 24 * 60 * 60
 _NOW_PLAYING_KEY = "lastfm.now_playing"
+# The Worker's window: a node's share of a lane is what it may spend in 32
+# days from its first call in them (worker/lastfm.js WINDOW_DAYS)
+_PERIOD_S = 32 * 86_400
+# The least share of the scrobble lane the Worker gives a node while the
+# lane holds room (worker/lastfm.js LANES.scrobble.min): the pace the words
+# promise before the Worker's first word on this node's share
+SHARE_FLOOR = 60
 
 # The Scrobbling switch, on unless turned off — read in the statement that
 # queues, beside the connected account's name the row carries
 _SWITCH_ON_SQL = """COALESCE((SELECT value FROM user_settings WHERE key = 'lastfm.scrobbling_enabled'),
                              'true'::jsonb) = 'true'::jsonb"""
 # Last.fm's error 6, "Invalid parameters": its word on a scrobble as it was
-# sent — the one refusal a batch goes one by one for. Every other verdict on
-# a batch is on the request as the Worker built it — its method, its
+# sent — the one refusal a batch is halved for. Every other verdict on a
+# batch is on the request as the Worker built it — its method, its
 # signature, the key's permission — never on a play.
 _INVALID_PARAMETERS = 6
 
 _wake = threading.Event()
-# A partial batch may go: the listening stopped, the backend started, the
-# account connected, a wait ended. Cleared once the outbox is empty.
-_flush = threading.Event()
+# flush()es asked, and the count drain last found the outbox empty at: a
+# partial batch may go while a flush came since. A count, so one that lands
+# while drain finds the outbox empty is never lost with the one before it.
+_flushes = 0
+_flushes_seen = 0
 _started = False
 # Nothing is sent before it (time.time()): the Worker's word, or the backoff
 _held_until = 0.0
@@ -119,10 +135,29 @@ def queue(*, started_at: datetime, artist: str, title: str, album: Optional[str]
 
 
 def flush() -> None:
-    """The listening paused or stopped (playback.manager, through the
-    tracker's writer): what waits goes."""
-    _flush.set()
+    """The listening paused or stopped (playback.manager, behind the write of
+    the listen it ended), the backend started, the account connected, the
+    switch turned on: a partial batch may go, at the lane's turn."""
+    global _flushes
+    with _lock:
+        _flushes += 1
     _wake.set()
+
+
+def pace() -> float:
+    """The seconds between two partial batches: this node's share of the
+    scrobble lane spread evenly over the Worker's 32 days, by its last word —
+    the floor's before any. What the words' "within about N hours" reads."""
+    row = db_query_one("SELECT share FROM lastfm_shares WHERE lane = 'scrobble' AND share > 0")
+    return _PERIOD_S / (row["share"] if row else SHARE_FLOOR)
+
+
+def _turn() -> Optional[float]:
+    """When a partial batch may go (time.time()): a pace after the lane's
+    last word; None before any — the first call learns the share."""
+    row = db_query_one("""SELECT extract(epoch FROM said_at)::float8 AS said, share FROM lastfm_shares
+                           WHERE lane = 'scrobble' AND share > 0""")
+    return row["said"] + _PERIOD_S / row["share"] if row else None
 
 
 def connected() -> None:
@@ -135,7 +170,8 @@ def connected() -> None:
 
 
 def start() -> None:
-    """The consumer (backend startup); what a last run left is sent at once."""
+    """The consumer (backend startup); what a last run left may go, a
+    partial batch at the lane's turn."""
     global _started
     if _started:
         return
@@ -146,17 +182,16 @@ def start() -> None:
 
 
 def _consume() -> None:
+    due: Optional[float] = None
     while True:
-        with _lock:
-            wait = _held_until - time.time()
-        if not _wake.wait(timeout=wait if wait > 0 else None):
-            # the wait the road named is over: what waited through it goes
-            _flush.set()
+        # an event, or the time drain named: the road's word, the lane's turn
+        _wake.wait(timeout=None if due is None else max(0.0, due - time.time()))
         _wake.clear()
         try:
-            drain()
+            due = drain()
         except Exception as e:
             logger.error("Last.fm scrobbles: sending failed: %s", e, exc_info=True)
+            due = None
 
 
 def _hold(seconds: float, why: str, *, escalate: Optional[bool] = None) -> None:
@@ -183,10 +218,12 @@ def _held_by(e: Exception) -> bool:
     if isinstance(e, lastfm.WorkerBusy):
         _hold(e.retry_after, "the Last.fm proxy is busy")
     elif isinstance(e, lastfm.BudgetSpent):
-        if e.frees_at is None:
-            _hold(0, str(e), escalate=True)
+        wait = (e.frees_at - datetime.now(timezone.utc)).total_seconds() if e.frees_at else 0.0
+        if wait > 0:
+            _hold(wait, str(e))
         else:
-            _hold((e.frees_at - datetime.now(timezone.utc)).total_seconds(), str(e))
+            # no time named, or one this clock has passed: never asked again at once
+            _hold(0, str(e), escalate=True)
     elif isinstance(e, lastfm.Unreachable):
         # an outage costs Last.fm nothing: its first window, never escalated
         _hold(0, str(e), escalate=False)
@@ -270,71 +307,76 @@ def _prune(username: Optional[str]) -> None:
                        gone["other"])
 
 
-def drain() -> None:
-    """Send what waits, oldest first, in batches: a full one whenever it
-    waits, a partial one once something flushed — until the outbox is empty,
-    a batch is held back, or what is left waits for a full batch."""
-    import lastfm
+def _switch_on() -> bool:
+    return db_query_one(f"SELECT {_SWITCH_ON_SQL} AS enabled")["enabled"]
+
+
+def drain() -> Optional[float]:
+    """Send what waits, oldest first: a full batch at once, a partial one
+    once flushed and at the lane's turn — until the outbox is empty, or what
+    is left waits: for the road's word, the turn, the switch, the account, a
+    full batch or a flush. Returns when to look again with no event
+    (time.time()), or None."""
     import lastfm_auth
+    global _flushes_seen
     while True:
         with _lock:
-            if time.time() < _held_until:
-                return
+            held = _held_until
+        if time.time() < held:
+            return held
         session = lastfm_auth.held()
         _prune(session["username"] if session else None)
-        if session is None:
-            return
+        if session is None or not _switch_on():
+            return None
+        with _lock:
+            flushes = _flushes
         rows = db_query("""SELECT listened_at, artist, title, album, duration_s FROM lastfm_outbox
                             ORDER BY listened_at LIMIT %(n)s""", {"n": BATCH})
         if not rows:
-            _flush.clear()
-            return
-        if len(rows) < BATCH and not _flush.is_set():
-            return
+            with _lock:
+                _flushes_seen = max(_flushes_seen, flushes)
+            return None
         batch = _fit(rows)
-        try:
-            done = lastfm.scrobble(session, [_play(r) for r in batch])
-        except Exception as e:
-            if _held_by(e):
-                return
-            if not isinstance(e, lastfm.LastFmError):
-                raise
-            # Last.fm's word on a play as it was sent (its error 6): one by
-            # one, the one refused dropped
-            if len(batch) > 1:
-                if not _one_by_one(session, batch):
-                    return
-                continue
-            logger.error("Last.fm refused a scrobble for good (%s) — it is dropped", e)
-            _sent(batch)
-            continue
-        _answered()
-        if done["ignored"]:
-            logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
-                        done["accepted"], done["ignored"],
-                        sorted({c for c in done["ignored_codes"] if c}))
-        else:
-            logger.info("Last.fm scrobbles: %d sent", done["accepted"])
-        _sent(batch)
+        if len(batch) == len(rows) < BATCH:
+            with _lock:
+                flushed = _flushes > _flushes_seen
+            if not flushed:
+                return None
+            turn = _turn()
+            if turn is not None and time.time() < turn:
+                return turn
+        if not _carry(session, batch):
+            with _lock:
+                held = _held_until
+            return held if held > time.time() else None
 
 
-def _one_by_one(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
-    """A batch Last.fm refused for a play in it (its error 6): each
-    scrobble alone, the refused one dropped, the rest sent. False when a
-    send failed otherwise — the rest waits, as in drain."""
+def _carry(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
+    """`rows` to Last.fm in one call — halved while Last.fm refuses a play
+    in it (its error 6), down to the play refused, dropped. False when a call
+    did not go: the road said to wait, or the session was refused — what is
+    left waits."""
     import lastfm
-    for r in rows:
-        try:
-            lastfm.scrobble(session, [_play(r)])
-        except Exception as e:
-            if _held_by(e):
-                return False
-            if not isinstance(e, lastfm.LastFmError):
-                raise
+    try:
+        done = lastfm.scrobble(session, [_play(r) for r in rows])
+    except Exception as e:
+        if _held_by(e):
+            return False
+        if not isinstance(e, lastfm.LastFmError):
+            raise
+        if len(rows) == 1:
             logger.error("Last.fm refused a scrobble for good (%s) — it is dropped", e)
-        else:
-            _answered()
-        _sent([r])
+            _sent(rows)
+            return True
+        half = len(rows) // 2
+        return _carry(session, rows[:half]) and _carry(session, rows[half:])
+    _answered()
+    if done["ignored"]:
+        logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
+                    done["accepted"], done["ignored"], sorted({c for c in done["ignored_codes"] if c}))
+    else:
+        logger.info("Last.fm scrobbles: %d sent", done["accepted"])
+    _sent(rows)
     return True
 
 
