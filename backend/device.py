@@ -228,19 +228,21 @@ def audio_batch_budget_seconds(reserve_gb: float = 0.0) -> int:
 
 
 # On a CPU the chunked text passes (bios, genre texts, lyrics) take this many
-# rows a batch — their chunks still encoded in forwards of up to the batch
-# size —, so their seam (a hold for the music or the quiet hours, a give-way,
-# a Stop) comes after a minute or two, where a batch of 16 ran 5-15 min at a
-# Pi's 20-30 s a bio (B-295). Unmeasured as a batch: sized from that time a
-# bio (B-291), since no per-row time of the text passes is kept (analysis_pace
-# paces the audio passes alone). The track metadata pass, a short text a row,
+# rows a batch, so their seam (a hold for the music or the quiet hours, a
+# give-way, a Stop) comes after about 35 s on a Pi 5: 16 random bios took 8.6 s
+# each on its two-CPU share with their chunks a forward each, against 17.7 s in
+# the padded forward of a batch's chunks (INT8-EMBED-1, 2026-12-09), and a
+# batch's chunks go in runs of about one length there (text_embedder._runs),
+# about a chunk each for random bios. The rows set the seam alone, not the
+# forwards. Sized first (B-295) from a Pi's 20-30 s a bio (B-291), where a
+# batch of 16 rows ran 5-15 min. The track metadata pass, a short text a row,
 # keeps its batch: 16 of them run well inside that time
 CPU_TEXT_ROWS = 4
 
 
 def text_batch_rows(device: str, batch_size: int) -> int:
-    """The rows a chunked text pass's batch takes on `device`, its chunks
-    encoded in forwards of up to `batch_size`."""
+    """The rows a chunked text pass's batch takes on `device`; its chunks go
+    in the forwards text_embedder.encode makes there."""
     return min(batch_size, CPU_TEXT_ROWS) if device == "cpu" else batch_size
 
 

@@ -800,9 +800,21 @@ the sonic pass saves the rest's features at the cut, those tracks going again
 for CLAP alone. A cut batch records no pace; a pass waiting for the lane cuts a batch only
 once it has worked a track, so the run works a track a turn however soon the
 next pass asks. The chunked text passes (bios, genre texts, lyrics) take four
-rows a batch on a CPU (`device.text_batch_rows`; 16 elsewhere), their chunks
-still in forwards of up to 16, so their seam comes after a minute or two; the
-track metadata pass, a short text a row, keeps 16. Each heavy
+rows a batch on a CPU (`device.text_batch_rows`; 16 elsewhere), so their seam
+comes within a minute (about 35 s at the 8.6 s a bio a Pi 5 took with a chunk
+a forward); the track metadata pass, a short text a row, keeps 16. On a CPU
+the text encoder's forwards are runs of texts of about one length, whoever
+asks: sorted by tokens, a run's longest within 25 % of its shortest, at most
+the caller's batch (since 2026-12-10, EMBED-CPU-1, B-329; `text_embedder._runs`,
+read off the device the encoder runs on). A CPU pays for a forward's padding
+as for its words — a bio took 17.7 s in a batch's padded forward on a Pi 5's
+two-CPU share against 8.6 s alone (INT8-EMBED-1, 2026-12-09) — and for reading
+the weights once a forward, which short texts of one length share: a track
+text a forward ran at 0.77–0.80× the padded batch at 8 and 16 threads. Against
+the padded batch the runs give the bios 1.8–1.9× at 2, 8 and 16 threads and
+the track texts 1.17× at 2, 1.00× at 8 and 1.05× at 16, the vectors the same
+(cos ≥ 0.99999976) — measured on an x86 machine; a Pi's A76 has not run them.
+Each heavy
 hold's line is said where its work is shown (B-296): AI canon's under its
 "Canonizing" strip (`job.held`), the gear research drain's on a queued model's
 chip and sheet in place of "Awaiting research" (`research_waits`, woken
