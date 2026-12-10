@@ -1070,8 +1070,10 @@ the name; a Group's or a Choir's story is never read. The seed and the
 share export carry MusicBrainz's word alone — the node's own, else the one a
 bundle carried here; `'unknown'` where there is none and for a
 collaboration — and the bio's reading never travels (D5). A node keeps a
-bundle's word in `carried_gender`, which the Last.fm writer never touches,
-until its own MusicBrainz rows give one. An artist Last.fm does not know is asked
+bundle's word (its row's `mb_gender`) in `carried_gender`, which the Last.fm
+writer never touches, until its own MusicBrainz rows give one; a bundle made
+before 2026-12-10 carries its exporter's bio reading in `gender` alone, kept
+as a bio's word (`bio_gender`). An artist Last.fm does not know is asked
 once in 90 days: the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
