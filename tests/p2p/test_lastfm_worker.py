@@ -1,0 +1,458 @@
+"""The network's Last.fm proxy (worker/lastfm.js, LASTFM-WORKER-1), driven in
+Node by tests/p2p/lastfm_worker_harness.mjs: its desk on node:sqlite, Last.fm
+faked at `fetch` with a throwaway key — no request leaves the process. Each
+test names the box of LASTFM-PROXY-LEGAL-1 § 10 it holds the Worker to."""
+
+import functools
+import json
+import os
+import re
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+WORKER = HERE.parents[1] / "worker"
+DAY_MS = 86_400_000
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+
+LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
+
+
+@functools.cache
+def _run(scenario: str, *flags: str) -> dict:
+    out = subprocess.run(
+        ["node", str(HERE / "lastfm_worker_harness.mjs"), os.urandom(32).hex(), "--scenario", scenario, *flags],
+        capture_output=True, text=True, timeout=120, check=True,
+    ).stdout
+    return json.loads(out)
+
+
+def _patched(scenario: str, patches: dict, *flags: str) -> dict:
+    return _run(scenario, "--patch", json.dumps(patches), *flags)
+
+
+# --- Shape: only the app's few endpoints, one item each, reshaped, no image --
+
+def test_an_artist_is_asked_by_name_or_mbid_and_answered_with_the_fields_the_app_uses():
+    r = _run("shape")
+    data = r["info"]["data"]
+    assert data == {
+        "name": "ABBA", "mbid": "d87e52c5-bb8d-4da8-b941-9f4928627dc8", "url": "https://www.last.fm/music/Abba",
+        "listeners": 123456, "playcount": 7890123,
+        "bio": {"summary": data["bio"]["summary"], "content": data["bio"]["content"]},
+    }
+    assert r["infoParams"] == {"artist": "Abba", "method": "artist.getInfo", "api_key": "<the worker's>", "format": "json"}
+    assert r["mbidParams"]["mbid"] == "d87e52c5-bb8d-4da8-b941-9f4928627dc8" and "artist" not in r["mbidParams"]
+    assert r["keyIsTheWorkers"] is True
+
+
+def test_the_bios_licence_notices_and_lastfms_urls_are_kept():
+    r = _run("shape")
+    bio = r["info"]["data"]["bio"]
+    assert 'Read more on Last.fm</a>' in bio["summary"]
+    assert "Creative Commons By-SA License" in bio["content"]
+    assert all(t["url"].startswith("https://www.last.fm/tag/") for t in r["tags"]["data"]["tags"])
+    assert all(a["url"].startswith("https://www.last.fm/music/") for a in r["similar"]["data"]["similar"])
+
+
+def test_every_image_and_image_url_is_removed():
+    assert _run("shape")["images"] == []
+    assert _run("history")["first"]["images"] == []
+
+
+def test_tags_similar_and_tag_info_are_cut_to_what_the_app_keeps():
+    r = _run("shape")
+    tags = r["tags"]["data"]["tags"]
+    assert len(tags) == 30 and tags[0] == {"name": "tag 0", "count": 100, "url": "https://www.last.fm/tag/tag+0"}
+    similar = r["similar"]["data"]["similar"]
+    assert len(similar) == 20 and set(similar[0]) == {"name", "mbid", "match", "url"}
+    assert r["similarParams"]["limit"] == "20"
+    assert r["tag"]["data"]["wiki"]["summary"].startswith("dream pop is a genre")
+    assert set(r["tag"]["data"]) == {"name", "url", "wiki"}
+
+
+def test_no_search_batch_list_or_raw_passthrough():
+    r = _run("shape")
+    assert (r["both"], r["neither"], r["list"], r["extraField"], r["badMbid"]) == (400, 400, 400, 400, 400)
+    assert (r["search"], r["raw"]) == (404, 404)
+    assert r["upstreamCalls"] == 6         # the six good asks; none of the refused reached Last.fm
+
+
+def test_contents_go_in_post_bodies_both_ways_and_no_address_goes_upstream():
+    r = _run("shape")
+    assert r["get"] == 405
+    assert r["infoMethod"] == "POST"
+    headers = r["infoHeaders"]
+    assert "sautium" in headers["user-agent"].lower()
+    assert not {"x-forwarded-for", "cf-connecting-ip", "x-real-ip", "forwarded"} & set(headers)
+
+
+def test_health_says_nothing_but_that_it_answers():
+    assert _run("shape")["health"]["status"] == 200 and _run("shape")["health"]["body"] == {"ok": True}
+
+
+def test_not_found_is_lastfms_verdict_passed_on():
+    missing = _run("shape")["missing"]
+    assert missing["ok"] is False and missing["lastfm"]["error"] == 6
+
+
+# --- Who may ask: a birth certificate, a signed request bound to its time ----
+
+def test_asking_needs_a_birth_certificate_from_the_authority():
+    r = _run("admission")
+    assert r["noCert"] == 401
+    assert r["foreignAuthority"] == 401
+    assert r["tamperedCert"] == 401
+
+
+def test_every_request_is_signed_by_the_certified_key_over_its_path_time_nonce_and_bytes():
+    r = _run("admission")
+    assert r["otherKeysSignature"] == 401
+    assert r["otherRequestSigned"] == 401
+    assert r["otherPathSigned"] == 401
+    assert r["otherNonceSigned"] == 401
+    assert r["noNonce"] == 400
+
+
+def test_a_request_is_good_for_a_minute_either_side_and_answered_once():
+    r = _run("admission")
+    assert (r["stale"], r["ahead"]) == (401, 401)
+    assert (r["first"], r["replayed"]) == (200, 409)
+
+
+def test_malformed_bodies_are_refused_before_anything_is_verified():
+    r = _run("admission")
+    assert (r["notJson"], r["wrongType"], r["tooLarge"]) == (400, 415, 413)
+    assert r["upstreamBeforeGood"] == 0
+
+
+def test_a_denied_key_is_refused_by_the_owners_variable_and_no_other():
+    r = _run("admission")
+    assert r["denied"] == 403
+    assert r["otherStillServed"] == 200
+    assert r["upstreamCalls"] == 1
+
+
+def test_an_address_over_its_brake_is_told_to_wait_and_others_are_not():
+    r = _run("admission")
+    assert r["underBrake"] == 200
+    assert r["braked"] == [429, 60, "60"]
+    assert r["otherAddress"] == 200
+
+
+def test_an_ipv6_address_is_braked_by_its_48():
+    r = _run("admission")
+    assert r["v6Bucket"] == [200, 200]
+    assert [k for k in r["brakeKeys"] if ":" in k] == ["2001:db8:1::/48"]
+
+
+# --- Storage: one countable cache, 30 days at most, 14 unasked, 40 MB --------
+
+def test_a_lookup_is_kept_and_served_to_every_node_whatever_the_names_case():
+    r = _run("cache")
+    assert r["first"]["charged"] is True and "cached" not in r["first"]
+    assert r["second"]["cached"] is True and r["second"]["charged"] is False
+    assert r["second"]["data"] == r["first"]["data"]
+    assert r["callsAfterTwo"] == 1
+
+
+def test_an_answer_lives_at_most_30_days_from_its_fetch_however_often_asked():
+    r = _run("cache")
+    assert (r["day10"], r["day20"], r["day29"]) == (True, True, True)
+    assert r["day30"] is False and r["callsAfterMonth"] == 2
+
+
+def test_an_answer_unasked_for_14_days_is_dropped():
+    r = _run("cache")
+    assert r["tagDay13"] is True
+    assert r["tagAfterIdle"] is False and r["idleRefetched"] == 1
+
+
+def test_the_sweep_drops_what_expired_or_idled_and_asks_lastfm_nothing():
+    r = _run("cache")
+    assert r["keysAfterSweep"] == []
+    assert r["sweepCalls"] == 0
+    assert r["alarmAgain"] is True
+
+
+def test_a_shorter_cache_control_from_lastfm_wins_and_no_store_keeps_nothing():
+    r = _run("cache")
+    assert 3_500_000 < r["shortExpiresIn"] <= 3_600_000
+    assert r["shortAfter2h"] is False
+    assert r["noStoreKept"] is False
+
+
+def test_an_answer_carries_its_fetch_time_and_expiry():
+    first = _run("cache")["first"]
+    assert first["fetched_at"] < first["expires_at"]
+
+
+def test_not_found_is_kept_like_an_answer_and_a_failure_is_not():
+    r = _run("cache")
+    assert r["missingAgain"]["cached"] is True and r["missingAgain"]["lastfm"]["error"] == 6
+    assert r["transient"] == 502 and r["transientKept"] is False and r["flakyNext"] is False
+
+
+def test_two_nodes_asking_the_same_item_at_once_cost_one_call():
+    together = _run("cache")["together"]
+    assert together["calls"] == 1 and together["charged"] == [False, True] and together["same"]
+
+
+def test_the_cache_counts_its_bytes_and_never_holds_more_than_its_cap():
+    assert _run("cache")["bytesOk"] is True
+    r = _patched("eviction", {"const CACHE_CAP_BYTES = 40_000_000;": "const CACHE_CAP_BYTES = 4000;"},
+                 "--cache-cap", "4000")
+    assert r["total"] <= 4000 and r["count"] < 12
+    assert r["firstAgain"] is True          # asked again before the others: kept
+    assert r["secondAgain"] is False        # the least recently asked went first
+    assert r["callsForTheTwo"] == 1
+
+
+def test_the_cap_is_forty_megabytes():
+    assert "const CACHE_CAP_BYTES = 40_000_000;" in (WORKER / "lastfm.js").read_text()
+
+
+# --- Volume: one exact counter, 49 000 in any 32 days, lanes, shares ---------
+
+def test_every_call_is_counted_errors_failures_and_retries_too():
+    r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
+    assert r["statuses"][:3] == [502, 502, 502]      # Last.fm's 8, a 502 page, no connection at all
+    assert r["counted"] == 12 and r["upstreamAtCap"] == 12
+    assert r["statuses"][3:] == [200] * 9 + [503, 503]
+
+
+def test_the_network_cap_refuses_every_lane_and_says_when_it_frees():
+    r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
+    assert r["refusedStatus"] == 503 and r["refused"]["error"] == "spent" and r["refused"]["frees_at"]
+    assert r["scrobbleAtCap"] == 503
+    assert r["cachedStill"] is True          # a kept answer costs nothing
+
+
+def test_no_variable_raises_the_network_cap():
+    r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
+    assert r["raisedByVariable"] == 503
+    assert "const NETWORK_CAP = 49_000;" in (WORKER / "lastfm.js").read_text()
+
+
+def test_the_window_is_32_days_and_lets_the_old_calls_go():
+    r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
+    assert r["afterWindow"] == 200
+
+
+def test_the_lanes_add_up_to_the_network_cap():
+    src = (WORKER / "lastfm.js").read_text()
+    caps = [int(c.replace("_", "")) for c in re.findall(r"^\s+\w+: \{ cap: ([\d_]+),", src, re.M)]
+    assert len(caps) == 4 and sum(caps) == 49_000
+
+
+def test_a_full_lane_leaves_the_others_theirs():
+    r = _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 1, max: 5, waitMs: 10_000 },"})
+    assert r["lookup"] == [503, "spent"]
+    assert r["history"] == 200 and r["scrobble"] == 200
+    assert r["lanes"] == {"lookup": 5, "history": 1, "scrobble": 2}
+
+
+def test_a_keys_share_is_what_is_left_over_the_live_keys():
+    r = _patched("shares", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },"})
+    assert r["aStop"][0] == 403 and r["aStop"][1]["share"] == {"lane": "lookup", "spent": 60, "share": 60}
+    # with C live, B's share is (100 - 60) / 2
+    assert r["bStop"][0] == 403 and r["bStop"][1]["share"] == {"lane": "lookup", "spent": 20, "share": 20}
+    assert r["bStop"][1]["frees_at"]
+    assert r["cStop"][0] == 503 and r["cStop"][1]["error"] == "spent"
+    assert r["spent"] == {"a": 60, "b": 20, "c": 20}
+    assert r["cachedForSpent"] is True
+
+
+def test_keys_born_this_week_share_half_the_lookups_between_them():
+    r = _patched("young", {LOOKUP: "lookup: { cap: 100, min: 5, max: 40, waitMs: 10_000 },"})
+    assert (r["young1"], r["young2"]) == (40, 10)
+    assert r["refusal"]["young"] is True
+    assert r["old"] == 30
+
+
+def test_starts_are_a_full_pace_apart():
+    r = _run("pace", "--real-pace")
+    assert len(r["gaps"]) == 3 and min(r["gaps"]) >= 600
+    assert min(r["realGaps"]) > 590
+
+
+def test_a_turn_further_than_the_lane_waits_is_refused_with_its_wait_and_costs_nothing():
+    r = _run("busy", "--real-pace")
+    served = r["statuses"].count(200)
+    assert 2 <= served <= 4 and r["statuses"].count(429) == 12 - served     # 2 s of turns at 0.6 s
+    assert all(b["retry_after"] >= 1 for b in r["busy"])
+    assert r["counted"] == r["nowPlayingCalls"] == served
+
+
+# --- Stops: fail closed at 33, 26, 10 or the owner's word; back off at 29 ----
+
+def test_a_rate_limit_backs_the_pace_off_and_the_backoff_outlives_a_restart():
+    r = _run("stops")
+    assert r["limited"]["first"] == [429, 30]
+    assert r["limited"]["next"][0] == 429 and r["limited"]["next"][1] >= 29
+    assert r["limited"]["afterRestart"] == 429 and r["limited"]["calls"] == 0
+    assert r["limited"]["kept"][0]["ms"] == 30_000
+
+
+def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_backoff():
+    r = _run("stops")
+    assert r["challenge"] == [429, 60]
+    assert r["answered"] == 200 and r["backoffAfterAnswer"] == []
+
+
+def test_error_33_stops_every_read_and_the_scrobbling_methods_go_on():
+    r = _run("stops")
+    assert r["pro"]["error"] == "stopped"
+    assert r["afterPro"] == {"lookup": 503, "history": 503, "scrobble": 200, "nowplaying": 200}
+    assert r["afterProCalls"] == 2
+
+
+def test_a_stop_holds_until_the_owner_names_a_time_after_it():
+    r = _run("stops")
+    assert r["resumedBefore"] == 503
+    assert r["resumedAfter"] == 200
+    assert r["stillResumed"] == 200          # the variable gone, the lifted stop stays lifted
+
+
+def test_error_26_and_error_10_stop_everything():
+    r = _run("stops")
+    assert r["suspended"] == 503
+    assert r["afterSuspended"] == {"lookup": 503, "scrobble": 503, "session": 503}
+    assert r["afterSuspendedCalls"] == 0
+    assert r["stopRows"] == [["all", 26]]
+    assert r["liftedFrom26"] == 200
+    assert (r["invalidKey"], r["afterInvalidKey"]) == (503, 503)
+
+
+def test_the_owners_pause_refuses_every_route_and_asks_nothing():
+    r = _run("stops")
+    assert r["paused"] == [503, 503, 503] and r["pausedCalls"] == 0
+    assert r["unpaused"] == 200
+
+
+def test_a_deploy_without_its_secret_asks_nothing_and_records_no_stop():
+    r = _run("stops")
+    assert r["noSecret"] == 503 and r["noSecretCalls"] == 0
+    assert r["stopsAfterNoSecret"] == 0
+
+
+# --- Scrobbling: signed for the asking node's own session, batched ------------
+
+def test_the_authorisation_page_carries_the_workers_key_and_the_nodes_callback_and_costs_no_call():
+    r = _run("account")
+    assert r["url"]["url"].startswith("https://www.last.fm/api/auth/?api_key=")
+    assert r["url"]["url"].endswith("&cb=http%3A%2F%2F192.0.2.10%3A8800%2Flastfm%2Fauth%2Fcallback%2Fabc")
+    assert r["urlCarriesWorkerKey"] is True and r["urlCalls"] == 0
+    assert r["badCb"] == 400
+
+
+def test_the_session_exchange_hands_back_the_session_and_its_ticket():
+    r = _run("account")
+    data = r["session"]["data"]
+    assert data["username"] == "Alice-LFM" and data["sk"] and data["ticket"].startswith("1.")
+    assert r["badToken"]["ok"] is False and r["badToken"]["lastfm"]["error"] == 14
+
+
+def test_the_worker_signs_only_the_exempt_methods_and_never_a_read():
+    r = _run("account")
+    assert r["signedMethods"] == ["auth.getSession", "track.scrobble", "track.updateNowPlaying"]
+    assert r["unsignedWithSk"] == 0
+    assert _run("history")["firstParams"].keys() >= {"user", "limit"}
+    assert not {"sk", "api_sig"} & set(_run("history")["firstParams"])
+
+
+def test_a_batch_carries_at_most_fifty_scrobbles_each_as_lastfm_takes_it():
+    r = _run("account")
+    assert r["scrobbled"]["data"] == {"accepted": 2, "ignored": 1, "ignored_codes": [0, 1, 0]}
+    p = r["scrobbleParams"]
+    assert p["method"] == "track.scrobble" and p["api_sig"] and p["sk"]
+    assert (p["artist[0]"], p["track[0]"], p["album[0]"], p["duration[0]"]) == ("Artist 0", "Track 0", "Album", "245")
+    assert "album[1]" not in p and p["timestamp[2]"].isdigit()
+    assert (r["fifty"], r["fiftyOne"], r["empty"], r["extraPlayField"]) == (200, 400, 400, 400)
+
+
+def test_now_playing_goes_signed_in_its_own_lane():
+    r = _run("account")
+    assert r["nowPlaying"]["ok"] is True and r["nowPlaying"]["share"]["lane"] == "nowplaying"
+    assert r["nowPlayingParams"]["method"] == "track.updateNowPlaying" and r["nowPlayingParams"]["api_sig"]
+    assert r["lanes"] == {"lookup": 1, "nowplaying": 1, "scrobble": 5}
+
+
+def test_the_ticket_is_the_asking_keys_own_session_and_nothing_else():
+    r = _run("account")
+    assert r["otherKey"] == {"error": "ticket"}
+    assert (r["otherSk"], r["otherName"], r["forged"], r["oldVersion"]) == (403, 403, 403, 403)
+    assert r["historyOtherKey"] == 403
+    assert r["refusedCalls"] == 0
+
+
+def test_a_session_lastfm_no_longer_honours_is_its_verdict_and_stops_nothing():
+    r = _run("account")
+    assert r["revoked"]["ok"] is False and r["revoked"]["lastfm"]["error"] == 9
+    assert r["stopsAfterRevoked"] == 0
+
+
+# --- The history: the account's own newest listens, never kept ---------------
+
+def test_a_history_page_is_the_accounts_own_newest_listens_reshaped():
+    r = _run("history")
+    first = r["first"]
+    assert first["status"] == 200 and first["total"] == 1200 and first["count"] == 200
+    assert set(first["top"]) == {"played_at", "artist", "artist_mbid", "title", "mbid", "album", "album_mbid"}
+    assert first["top"]["title"] == "Song 0"          # the one playing now is no listen
+    assert r["firstParams"]["user"] == "Alice-LFM" and r["firstParams"]["limit"] == "200"
+    assert r["nextParams"]["to"] and r["nextParams"]["from"]
+    assert r["next"]["count"] == 200
+    assert r["single"] == 1                            # a one-listen page, as Last.fm answers it
+    assert r["badBound"] == 400
+
+
+def test_every_history_answer_carries_the_bound_the_owner_sets():
+    r = _run("history")
+    assert r["first"]["bound"] == 5000
+    assert r["boundFromVariable"] == 3000
+    assert r["boundTooSmall"] == 5000
+
+
+def test_no_user_scoped_answer_is_cached_or_served_to_another_node():
+    r = _run("history")
+    assert r["notCached"] == 1 and r["cacheRows"] == 0
+    assert r["first"]["stamps"] == [None, None]
+    assert r["otherAccount"] == 403
+
+
+# --- Privacy: counts only, contents forwarded and forgotten, no logs ---------
+
+def test_nothing_a_node_sent_is_kept_anywhere_in_the_workers_store():
+    r = _run("privacy")
+    assert r["leakedInStore"] == []
+    assert r["nodeRow"][0] == ["day", "lane", "n", "pubkey"]
+
+
+def test_the_worker_logs_nothing():
+    r = _run("privacy")
+    assert r["consoleLines"] == []
+    assert r["source"]["consoleCalls"] == 0
+
+
+def test_workers_logs_are_off_and_the_desk_is_one_sqlite_object():
+    config = tomllib.loads((WORKER / "lastfm.toml").read_text())
+    assert config["name"] == "sautium-lastfm" and config["main"] == "lastfm.js"
+    assert config["observability"]["enabled"] is False
+    assert config["observability"]["logs"] == {"enabled": False, "invocation_logs": False}
+    assert config["keep_vars"] is True
+    assert config["durable_objects"]["bindings"] == [{"name": "DESK", "class_name": "LastfmDesk"}]
+    assert config["exports"]["LastfmDesk"] == {"type": "durable-object", "storage": "sqlite"}
+    assert [b["name"] for b in config["ratelimits"]] == ["BRAKE_ADDRESS"]
+    assert "vars" not in config            # the owner's variables live in Cloudflare's dashboard
+
+
+def test_neither_the_key_nor_the_secret_is_in_the_workers_files():
+    for name in ("lastfm.js", "lastfm.toml", "birth.js"):
+        text = (WORKER / name).read_text()
+        assert not re.search(r"\b[0-9a-f]{32}\b", text), name

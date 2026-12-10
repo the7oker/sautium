@@ -1,0 +1,40 @@
+# sautium-lastfm: the network's Last.fm proxy (lastfm.js, LASTFM-WORKER-1).
+# Deployed by the owner alone: `npx wrangler deploy -c worker/lastfm.toml`, its
+# key and secret by `npx wrangler secret put LASTFM_API_KEY -c worker/lastfm.toml`
+# (and LASTFM_API_SECRET). Neither ever enters this tree.
+name = "sautium-lastfm"
+main = "lastfm.js"
+compatibility_date = "2025-09-01"
+# Variables set in Cloudflare's dashboard survive a deploy: PAUSED,
+# LASTFM_RESUMED_AT, DENIED_KEYS and HISTORY_BOUND are the owner's, set there,
+# never here.
+keep_vars = true
+
+# Workers Logs, invocation logs and traces off: what a node asks, plays or
+# holds is forwarded and forgotten, never recorded.
+[observability]
+enabled = false
+
+[observability.logs]
+enabled = false
+invocation_logs = false
+
+[observability.traces]
+enabled = false
+
+# The desk: one SQLite-backed Durable Object — the network's exact counter,
+# each key's share, the one pace, the stops and the cache (≤ 40 MB).
+[[durable_objects.bindings]]
+name = "DESK"
+class_name = "LastfmDesk"
+
+[exports.LastfmDesk]
+type = "durable-object"
+storage = "sqlite"
+
+# The per-address brake in front of everything: a Rate Limiting binding — a
+# 60 s window counted per location, held by Cloudflare, nothing stored here.
+[[ratelimits]]
+name = "BRAKE_ADDRESS"
+namespace_id = "1004"
+simple = { limit = 120, period = 60 }

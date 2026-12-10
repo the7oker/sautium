@@ -1,0 +1,859 @@
+/**
+ * sautium-lastfm — the network's one road to Last.fm (LASTFM-WORKER-1).
+ *
+ * Last.fm's API key and secret are this Worker's secrets alone
+ * (LASTFM_API_KEY, LASTFM_API_SECRET, set with `wrangler secret put` by the
+ * owner): no release ships them. A node asks with its born key — every
+ * request signed by it and bound to its time, its birth certificate checked
+ * here by worker/birth.js, the notary's own code — and the Worker asks
+ * Last.fm, on these routes alone:
+ *   - an artist's info, top tags and similar artists, by name or MBID, and a
+ *     tag's info: one item a request, the answer reshaped to the fields the
+ *     app uses — every image dropped, Last.fm's `url` fields and the bios'
+ *     licence notices kept — and kept in one countable cache: at most 40 MB,
+ *     a fetch's life at most 30 days (an upstream Cache-Control or Expires
+ *     that is shorter wins), gone after 14 days unasked, filled only by a
+ *     node's request;
+ *   - the person's own account, through the ticket their node was handed at
+ *     the session exchange: the scrobble (batches of at most 50), the
+ *     now-playing, the newest listens of their history. The Worker signs
+ *     only Last.fm's scrobbling methods, never a read, and only with the
+ *     session key the asking node sends; it keeps none of it.
+ * One Durable Object (LastfmDesk) holds the network's exact counter — at
+ * most 49 000 calls in any 32 days, every call, retry and error counted, in
+ * lanes for lookups, history, scrobbles and now-playing — each key's share,
+ * the one pace of 0.6 s, the stops (Last.fm's error 26 or 10 stops
+ * everything, 33 everything but the scrobbling methods, its 29 backs the
+ * pace off), and the cache. It keeps no record of who asked for what:
+ * counts per key, lane and day, the cache's answers (lookups only, nobody's
+ * in particular), and the signatures of the last two minutes. Workers Logs
+ * are off for this Worker (lastfm.toml), and nothing here logs a request's
+ * contents.
+ *
+ * The owner's variables (Cloudflare's dashboard; keep_vars keeps them over a
+ * deploy): PAUSED ("true": every route refuses), LASTFM_RESUMED_AT (an ISO
+ * time: the stops Last.fm caused before it are lifted), DENIED_KEYS (node
+ * public keys refused, whitespace-separated), HISTORY_BOUND (the newest
+ * listens a history import reads, 5 000 when unset).
+ */
+
+import { bytesToHex, verifyBirthCertificate, verifySignatureBytes } from "./birth.js";
+
+const UPSTREAM = "https://ws.audioscrobbler.com/2.0/";
+const AUTH_PAGE = "https://www.last.fm/api/auth/";
+// The client named, as Last.fm's terms ask; no address of a node's goes upstream.
+const USER_AGENT = "Sautium-LastfmProxy/1 (+https://sautium.net)";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+// The network's cap: every lane's calls in any 32 days. A constant, never a
+// variable: Last.fm's terms (4.4) allow 50 000 a calendar month, and 49 000
+// in any 32 days keeps every calendar month under it whatever clock Last.fm's
+// month follows. Counted in hours; the window reads one hour more than 32
+// days, so no stretch of 32 days escapes it.
+const NETWORK_CAP = 49_000;
+const WINDOW_HOURS = 32 * 24;
+// A key's spend is counted in days over the same window.
+const WINDOW_DAYS = 32;
+// Starts at least this far apart, every lane's: over 0.5 s keeps any 300 s
+// window within the terms' two a second on average.
+const PACE_MS = 600;
+// Last.fm's rate limit (error 29) pushes the pace's next start out, doubling
+// from the first wait to the last while it lasts; an answer resets it.
+const BACKOFF_FIRST_MS = 30_000;
+const BACKOFF_LAST_MS = 15 * MINUTE;
+const UPSTREAM_TIMEOUT_MS = 20_000;
+// A request is good this long either side of the Worker's clock; its
+// signature is remembered until then, so it is answered once.
+const SKEW_S = 60;
+const MAX_BODY_BYTES = 64 * 1024;
+// The cache: what it keeps, in UTF-8 bytes of key and answer (the terms
+// allow 50 MB, 4.3.4), how long a fetch lives, how long one unasked stays.
+const CACHE_CAP_BYTES = 40_000_000;
+const CACHE_LIFE_MS = 30 * DAY;
+const CACHE_IDLE_MS = 14 * DAY;
+const SWEEP_MS = 6 * HOUR;
+// Keys born this recently share at most half of the lookup lane between
+// them: a wave of fresh keys cannot take the network's month.
+const YOUNG_MS = 7 * DAY;
+const SCROBBLE_BATCH = 50;
+const HISTORY_PAGE = 200;
+const HISTORY_BOUND = 5_000;
+const TAGS_KEPT = 30;
+const SIMILAR_KEPT = 20;
+
+// Each lane's cap in any 32 days (together NETWORK_CAP), a key's share's
+// floor and ceiling (the history's follow the bound: one full read, a second
+// after a removal, a month of syncs), and how long a request may wait for
+// its turn in the pace before it is told when to come back.
+const LANES = {
+  lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },
+  history: { cap: 5_000, waitMs: 10_000 },
+  scrobble: { cap: 6_000, min: 60, max: 600, waitMs: 20_000 },
+  nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },
+};
+// Error 33 (Pro is gone) stops these; the scrobbling methods go on.
+const READ_LANES = new Set(["lookup", "history"]);
+
+// The six methods Last.fm exempts for scrobbling (LASTFM-PROXY-LEGAL-1 § 5.2):
+// the only ones a server may sign. This Worker signs three of them.
+const EXEMPT_METHODS = new Set([
+  "track.scrobble", "track.updateNowPlaying", "track.removeNowPlaying",
+  "auth.getSession", "auth.getToken", "auth.getMobileSession",
+]);
+const SIGNED_METHODS = new Set(["auth.getSession", "track.scrobble", "track.updateNowPlaying"]);
+
+const TICKET_VERSION = "1";
+const TICKET_LABEL = "sautium-lastfm-ticket-v1";
+
+const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// ---------------------------------------------------------------------------
+// The routes: what a node may ask, read and checked here, never passed on raw
+// ---------------------------------------------------------------------------
+
+const ROUTES = {
+  "/v1/artist/info": { read: (req) => artistAsk(req, "artist.getInfo", "artistInfo", {}) },
+  "/v1/artist/tags": { read: (req) => artistAsk(req, "artist.getTopTags", "artistTags", {}) },
+  "/v1/artist/similar": {
+    read: (req) => artistAsk(req, "artist.getSimilar", "artistSimilar", { limit: String(SIMILAR_KEPT) }),
+  },
+  "/v1/tag/info": { read: tagAsk },
+  "/v1/history": { read: historyAsk },
+  "/v1/auth/url": { read: authUrl },
+  "/v1/auth/session": { read: sessionAsk },
+  "/v1/scrobble": { read: scrobbleAsk },
+  "/v1/nowplaying": { read: nowPlayingAsk },
+};
+
+function artistAsk(req, method, shape, extra) {
+  // By name or by MBID, one of the two.
+  if (!onlyKeys(req, ["artist", "mbid"]) || ("artist" in req) === ("mbid" in req)) return invalid();
+  if ("mbid" in req) {
+    if (typeof req.mbid !== "string" || !MBID_RE.test(req.mbid)) return invalid();
+    return { lane: "lookup", method, shape, params: { mbid: req.mbid, ...extra },
+             cacheKey: `${method}|mbid:${req.mbid}` };
+  }
+  const name = text(req.artist, 512);
+  if (name === null) return invalid();
+  return { lane: "lookup", method, shape, params: { artist: name, ...extra },
+           cacheKey: `${method}|name:${nameKey(name)}` };
+}
+
+function tagAsk(req) {
+  const tag = onlyKeys(req, ["tag"]) ? text(req.tag, 256) : null;
+  if (tag === null) return invalid();
+  return { lane: "lookup", method: "tag.getInfo", shape: "tagInfo", params: { tag },
+           cacheKey: `tag.getInfo|name:${nameKey(tag)}` };
+}
+
+async function historyAsk(req, pubkey, env) {
+  // The newest listens of the person's own account, the one their ticket
+  // names, page by page down from `to`; never cached, never signed (a read).
+  if (!onlyKeys(req, ["session", "to", "from"])) return invalid();
+  const session = await readSession(req.session, pubkey, env);
+  if (session.error) return session;
+  const params = { user: session.username, limit: String(HISTORY_PAGE), extended: "0" };
+  for (const bound of ["to", "from"]) {
+    if (bound in req) {
+      if (!Number.isInteger(req[bound]) || req[bound] < 0 || req[bound] > 4_102_444_800) return invalid();
+      params[bound] = String(req[bound]);
+    }
+  }
+  return { lane: "history", method: "user.getRecentTracks", shape: "history", params,
+           cacheKey: null, bound: historyBound(env) };
+}
+
+function authUrl(req, pubkey, env) {
+  // Last.fm's authorisation page with this Worker's key and the node's own
+  // callback: nothing asked of Last.fm, nothing counted.
+  const cb = onlyKeys(req, ["cb"]) ? text(req.cb, 512) : null;
+  if (cb === null || !isHttpUrl(cb)) return invalid();
+  return { answer: { ok: true, url: `${AUTH_PAGE}?${new URLSearchParams({ api_key: env.LASTFM_API_KEY, cb })}` } };
+}
+
+function sessionAsk(req) {
+  // The token Last.fm sent the person's browser back with, exchanged for the
+  // session; the answer carries the ticket that binds it to the asking key.
+  const token = onlyKeys(req, ["token"]) ? text(req.token, 128) : null;
+  if (token === null) return invalid();
+  return { lane: "scrobble", method: "auth.getSession", shape: "session", params: { token }, cacheKey: null };
+}
+
+async function scrobbleAsk(req, pubkey, env) {
+  if (!onlyKeys(req, ["session", "scrobbles"]) || !Array.isArray(req.scrobbles)
+      || req.scrobbles.length < 1 || req.scrobbles.length > SCROBBLE_BATCH) return invalid();
+  const session = await readSession(req.session, pubkey, env);
+  if (session.error) return session;
+  const params = { sk: session.sk };
+  for (const [i, s] of req.scrobbles.entries()) {
+    const play = readPlay(s, true);
+    if (play === null) return invalid();
+    for (const [k, v] of Object.entries(play)) params[`${k}[${i}]`] = v;
+  }
+  return { lane: "scrobble", method: "track.scrobble", shape: "scrobbled", params, cacheKey: null };
+}
+
+async function nowPlayingAsk(req, pubkey, env) {
+  const { session: given, ...rest } = req;
+  const session = await readSession(given, pubkey, env);
+  if (session.error) return session;
+  const play = readPlay(rest, false);
+  if (play === null) return invalid();
+  return { lane: "nowplaying", method: "track.updateNowPlaying", shape: "nowPlaying",
+           params: { sk: session.sk, ...play }, cacheKey: null };
+}
+
+function readPlay(s, timed) {
+  // One play as Last.fm's scrobbling methods take it.
+  const keys = timed ? ["artist", "track", "timestamp", "album", "duration"] : ["artist", "track", "album", "duration"];
+  if (!isPlainObject(s) || !onlyKeys(s, keys)) return null;
+  const artist = text(s.artist, 512);
+  const track = text(s.track, 512);
+  if (artist === null || track === null) return null;
+  const play = { artist, track };
+  if (timed) {
+    if (!Number.isInteger(s.timestamp) || s.timestamp < 1_000_000_000 || s.timestamp > 4_102_444_800) return null;
+    play.timestamp = String(s.timestamp);
+  }
+  if (s.album !== undefined && s.album !== null) {
+    const album = text(s.album, 512);
+    if (album === null) return null;
+    play.album = album;
+  }
+  if (s.duration !== undefined && s.duration !== null) {
+    if (!Number.isInteger(s.duration) || s.duration < 1 || s.duration > 86_400) return null;
+    play.duration = String(s.duration);
+  }
+  return play;
+}
+
+function historyBound(env) {
+  const n = Number(env.HISTORY_BOUND);
+  return Number.isInteger(n) && n >= HISTORY_PAGE && n <= 100_000 ? n : HISTORY_BOUND;
+}
+
+// ---------------------------------------------------------------------------
+// The ticket: the session a node earned through this Worker, bound to its key
+// ---------------------------------------------------------------------------
+// HMAC-SHA-256 over (version, node key, username, session key) under a key
+// derived from the API secret with a fixed label, never the secret itself.
+// Stateless: the Worker stores no session, and a session another key holds
+// (a copied backup on a node of its own, a stolen key) signs nothing here. A
+// new API secret, or a node's new key, means connecting Last.fm again.
+
+async function ticketKey(env) {
+  const secret = await crypto.subtle.importKey("raw", utf8(env.LASTFM_API_SECRET), { name: "HMAC", hash: "SHA-256" },
+                                               false, ["sign"]);
+  const derived = await crypto.subtle.sign("HMAC", secret, utf8(TICKET_LABEL));
+  return crypto.subtle.importKey("raw", derived, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+function ticketMessage(pubkey, username, sk) {
+  return utf8(`${TICKET_VERSION}\n${pubkey}\n${username}\n${sk}`);
+}
+
+async function mintTicket(env, pubkey, username, sk) {
+  const mac = await crypto.subtle.sign("HMAC", await ticketKey(env), ticketMessage(pubkey, username, sk));
+  return `${TICKET_VERSION}.${base64Url(new Uint8Array(mac))}`;
+}
+
+async function readSession(session, pubkey, env) {
+  if (!isPlainObject(session) || !onlyKeys(session, ["username", "sk", "ticket"])) return invalid();
+  const username = text(session.username, 64);
+  const sk = text(session.sk, 128);
+  if (username === null || sk === null || typeof session.ticket !== "string") return invalid();
+  const [version, mac, ...more] = session.ticket.split(".");
+  const macBytes = version === TICKET_VERSION && more.length === 0 ? fromBase64Url(mac) : null;
+  if (macBytes === null || macBytes.length !== 32
+      || !(await crypto.subtle.verify("HMAC", await ticketKey(env), macBytes, ticketMessage(pubkey, username, sk)))) {
+    return { status: 403, error: "ticket" };
+  }
+  return { username, sk };
+}
+
+// ---------------------------------------------------------------------------
+// The front: who may ask
+// ---------------------------------------------------------------------------
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/health") {
+      return request.method === "GET" ? json({ ok: true }) : json({ error: "method" }, 405);
+    }
+    const route = Object.hasOwn(ROUTES, url.pathname) ? ROUTES[url.pathname] : null;
+    if (route === null) return json({ error: "not_found" }, 404);
+    if (request.method !== "POST") return json({ error: "method" }, 405);
+    if (!(await env.BRAKE_ADDRESS.limit({ key: addressKey(request.headers.get("CF-Connecting-IP") || "") })).success) {
+      return busy(60);
+    }
+    if (paused(env)) return json({ error: "stopped" }, 503);
+    const read = await readEnvelope(request);
+    if (read.error) return json({ error: read.error }, read.status);
+    const who = await admit(read.envelope, url.pathname, env);
+    if (who.error) return json({ error: who.error }, who.status);
+    const ask = await route.read(who.req, who.pubkey, env);
+    if (ask.error) return json({ error: ask.error }, ask.status);
+    if (ask.answer) return json(ask.answer);
+    const desk = env.DESK.get(env.DESK.idFromName("desk"));
+    return desk.fetch("https://desk/ask", {
+      method: "POST",
+      body: JSON.stringify({ ...ask, pubkey: who.pubkey, born: who.born, sig: who.sig, until: who.until }),
+    });
+  },
+};
+
+async function readEnvelope(request) {
+  // {cert, ts, nonce, req, sig}: `req` is the request's JSON text, so the
+  // signature covers its bytes as sent; the nonce makes two asks of the same
+  // thing in one second two requests, not one request and its replay.
+  const type = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return { status: 415, error: "type" };
+  if (!request.body) return { status: 400, error: "invalid" };
+  if (Number(request.headers.get("Content-Length")) > MAX_BODY_BYTES) return { status: 413, error: "too_large" };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel();
+      return { status: 413, error: "too_large" };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
+  let envelope;
+  try {
+    envelope = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return { status: 400, error: "invalid" };
+  }
+  if (!isPlainObject(envelope) || !onlyKeys(envelope, ["cert", "ts", "nonce", "req", "sig"])
+      || !Number.isInteger(envelope.ts) || typeof envelope.nonce !== "string" || !/^[0-9a-f]{32}$/.test(envelope.nonce)
+      || typeof envelope.req !== "string" || typeof envelope.sig !== "string") {
+    return { status: 400, error: "invalid" };
+  }
+  return { envelope };
+}
+
+async function admit(envelope, path, env) {
+  // The time first (nothing to verify for a stale request), then the
+  // certificate, the denylist, and the request's own signature.
+  const nowS = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowS - envelope.ts) > SKEW_S) return { status: 401, error: "stale" };
+  const cert = envelope.cert;
+  if (!(await verifyBirthCertificate(cert))) return { status: 401, error: "unborn" };
+  if (deniedKeys(env).has(cert.pubkey)) return { status: 403, error: "denied" };
+  const message = utf8(`sautium-lastfm:v1:${path}:${envelope.ts}:${envelope.nonce}:${await sha256Hex(envelope.req)}`);
+  if (!(await verifySignatureBytes(message, envelope.sig, cert.pubkey))) return { status: 401, error: "signature" };
+  let req;
+  try {
+    req = JSON.parse(envelope.req);
+  } catch {
+    return invalid();
+  }
+  if (!isPlainObject(req)) return invalid();
+  return { req, pubkey: cert.pubkey, born: Date.parse(cert.issued_at), sig: envelope.sig.toLowerCase(),
+           until: (envelope.ts + SKEW_S + 1) * 1000 };
+}
+
+function deniedKeys(env) {
+  return new Set(String(env.DENIED_KEYS || "").toLowerCase().split(/\s+/).filter(Boolean));
+}
+
+function paused(env) {
+  // The owner's brake, or a deploy without its key: nothing is asked of
+  // Last.fm, and no stop is recorded for a key that was never there.
+  return ["true", "1", "yes"].includes(String(env.PAUSED || "").trim().toLowerCase())
+    || !env.LASTFM_API_KEY || !env.LASTFM_API_SECRET;
+}
+
+function addressKey(ip) {
+  // The brake's bucket: the exact IPv4 address, an IPv6 address's /48 (one
+  // customer's allocation). Held by the binding for its minute, never here.
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right] : left;
+  return groups.slice(0, 3).map((g) => g.toLowerCase().replace(/^0+(?=.)/, "")).join(":") + "::/48";
+}
+
+// ---------------------------------------------------------------------------
+// The desk: the counter, the shares, the pace, the stops and the cache
+// ---------------------------------------------------------------------------
+
+export class LastfmDesk {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    this.sql = state.storage.sql;
+    // The pace's next start, and the backoff Last.fm's rate limit set: kept
+    // in storage too while one is armed, so a restart does not forget it.
+    this.next = 0;
+    this.backoffMs = 0;
+    this.lastStart = 0;
+    // Lookups on their way upstream, by cache key: a second asker of the
+    // same item waits for the first one's answer instead of a call of its own.
+    this.inflight = new Map();
+    state.blockConcurrencyWhile(async () => {
+      for (const ddl of [
+        `CREATE TABLE IF NOT EXISTS lane_calls (lane TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL,
+                                                PRIMARY KEY (lane, hour)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS node_calls (lane TEXT NOT NULL, pubkey TEXT NOT NULL, day INTEGER NOT NULL,
+                                                n INTEGER NOT NULL, PRIMARY KEY (lane, pubkey, day)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS nodes (pubkey TEXT PRIMARY KEY, born INTEGER NOT NULL) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS stops (kind TEXT PRIMARY KEY, at INTEGER NOT NULL, code INTEGER NOT NULL)
+           WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS seen (sig TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, bytes INTEGER NOT NULL,
+                                           used INTEGER NOT NULL, expires INTEGER NOT NULL)`,
+        "CREATE INDEX IF NOT EXISTS cache_used ON cache (used)",
+        `CREATE TABLE IF NOT EXISTS backoff (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL,
+                                             ms INTEGER NOT NULL)`,
+      ]) this.sql.exec(ddl);
+      const armed = this.sql.exec("SELECT until, ms FROM backoff").toArray()[0];
+      if (armed) [this.next, this.backoffMs] = [armed.until, armed.ms];
+      if ((await state.storage.getAlarm()) === null) await state.storage.setAlarm(Date.now() + SWEEP_MS);
+    });
+  }
+
+  async fetch(request) {
+    const [status, body] = await this.ask(await request.json());
+    return json(body, status);
+  }
+
+  async alarm() {
+    this.sweep(Date.now());
+    await this.state.storage.setAlarm(Date.now() + SWEEP_MS);
+  }
+
+  async ask(ask) {
+    const now = Date.now();
+    this.sql.exec("DELETE FROM seen WHERE until < ?", now);
+    if (!this.sql.exec("INSERT INTO seen (sig, until) VALUES (?, ?) ON CONFLICT (sig) DO NOTHING RETURNING sig",
+                       ask.sig, ask.until).toArray().length) {
+      return [409, { error: "replayed" }];
+    }
+    const stop = this.stopFor(ask.lane);
+    if (stop) return [503, { error: "stopped", since: new Date(stop.at).toISOString() }];
+    const extra = ask.lane === "history" ? { bound: ask.bound } : {};
+    if (ask.cacheKey !== null) {
+      const kept = this.cached(ask.cacheKey, now);
+      if (kept) return [200, { ...kept, ...extra, cached: true, charged: false, share: this.shareOf(ask, now) }];
+      const pending = this.inflight.get(ask.cacheKey);
+      if (pending) {
+        const [status, body] = await pending;
+        return [status, { ...body, ...extra, charged: false, share: this.shareOf(ask, Date.now()) }];
+      }
+    }
+    const refusal = this.reserve(ask, now);
+    if (refusal) return refusal;
+    const call = this.call(ask);
+    if (ask.cacheKey !== null) this.inflight.set(ask.cacheKey, call);
+    try {
+      const [status, body] = await call;
+      return [status, { ...body, ...extra, charged: true, share: this.shareOf(ask, Date.now()) }];
+    } finally {
+      if (ask.cacheKey !== null) this.inflight.delete(ask.cacheKey);
+    }
+  }
+
+  laneOf(name) {
+    if (name !== "history") return LANES[name];
+    const pages = Math.ceil(historyBound(this.env) / (HISTORY_PAGE - 1));
+    return { ...LANES.history, min: pages + 10, max: 2 * pages + 30 };
+  }
+
+  reserve(ask, now) {
+    // The network's cap, the lane's, the key's share (and the young keys'
+    // half of the lookups), then a turn in the pace — counted when given,
+    // before the call: what Last.fm receives, answered or not, is a call.
+    const lane = this.laneOf(ask.lane);
+    const hour = Math.floor(now / HOUR);
+    const day = Math.floor(now / DAY);
+    const sinceHour = hour - WINDOW_HOURS;
+    const network = this.sql.exec("SELECT coalesce(sum(n), 0) AS n FROM lane_calls WHERE hour >= ?", sinceHour).one().n;
+    const spentInLane = this.sql.exec("SELECT coalesce(sum(n), 0) AS n FROM lane_calls WHERE lane = ? AND hour >= ?",
+                                      ask.lane, sinceHour).one().n;
+    if (network >= NETWORK_CAP || spentInLane >= lane.cap) {
+      // Free again when the window's oldest hour of what is full leaves it.
+      const oldest = network >= NETWORK_CAP
+        ? this.sql.exec("SELECT min(hour) AS h FROM lane_calls WHERE hour >= ?", sinceHour).one().h
+        : this.sql.exec("SELECT min(hour) AS h FROM lane_calls WHERE lane = ? AND hour >= ?",
+                        ask.lane, sinceHour).one().h;
+      return [503, { error: "spent", lane: ask.lane,
+                     frees_at: new Date((oldest + WINDOW_HOURS + 1) * HOUR).toISOString() }];
+    }
+    const share = this.shareOf(ask, now);
+    const young = ask.lane === "lookup" && now - ask.born < YOUNG_MS
+      && this.sql.exec(`SELECT coalesce(sum(c.n), 0) AS n FROM node_calls c JOIN nodes k ON k.pubkey = c.pubkey
+                         WHERE c.lane = 'lookup' AND c.day >= ? AND k.born > ?`,
+                       day - WINDOW_DAYS, now - YOUNG_MS).one().n >= Math.floor(lane.cap / 2);
+    if (share.spent >= share.share || young) {
+      // The key's first counted day in the window leaving it frees some.
+      const first = this.sql.exec("SELECT min(day) AS d FROM node_calls WHERE lane = ? AND pubkey = ? AND day >= ?",
+                                  ask.lane, ask.pubkey, day - WINDOW_DAYS).one().d;
+      return [403, { error: "share_spent", share, young,
+                     frees_at: new Date(((first ?? day) + WINDOW_DAYS + 1) * DAY).toISOString() }];
+    }
+    const slot = Math.max(now, this.next);
+    if (slot - now > lane.waitMs) return busy429(slot - now);
+    this.next = slot + PACE_MS;
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(`INSERT INTO lane_calls (lane, hour, n) VALUES (?, ?, 1)
+                     ON CONFLICT (lane, hour) DO UPDATE SET n = n + 1`, ask.lane, hour);
+      this.sql.exec(`INSERT INTO node_calls (lane, pubkey, day, n) VALUES (?, ?, ?, 1)
+                     ON CONFLICT (lane, pubkey, day) DO UPDATE SET n = n + 1`, ask.lane, ask.pubkey, day);
+      this.sql.exec(`INSERT INTO nodes (pubkey, born) VALUES (?, ?)
+                     ON CONFLICT (pubkey) DO UPDATE SET born = excluded.born`, ask.pubkey, ask.born);
+    });
+    ask.slot = slot;
+    return null;
+  }
+
+  shareOf(ask, now) {
+    // The key's share: the water level that, every live key taking up to
+    // it, fills the lane — what the keys over it have spent comes off the
+    // lane, the rest is split between the others — within the lane's floor
+    // and ceiling. A key that spends rises to it alone; a quiet one's room
+    // stays the others' only while it is quiet.
+    const lane = this.laneOf(ask.lane);
+    const rows = this.sql.exec(`SELECT pubkey, sum(n) AS n FROM node_calls WHERE lane = ? AND day >= ?
+                                 GROUP BY pubkey`, ask.lane, Math.floor(now / DAY) - WINDOW_DAYS).toArray();
+    const own = rows.find((r) => r.pubkey === ask.pubkey);
+    const spends = rows.map((r) => r.n);
+    if (!own) spends.push(0);
+    const level = waterLevel(lane.cap, spends);
+    return { lane: ask.lane, spent: own ? own.n : 0, share: Math.min(lane.max, Math.max(lane.min, Math.floor(level))) };
+  }
+
+  async call(ask) {
+    // Its turn, and never closer to the last start than the pace, whatever a
+    // timer's lateness did to the turns given before.
+    for (let wait = ask.slot - Date.now(); wait > 0; wait = ask.slot - Date.now()) await sleep(wait);
+    for (let wait = this.lastStart + PACE_MS - Date.now(); wait > 0; wait = this.lastStart + PACE_MS - Date.now()) {
+      await sleep(wait);
+    }
+    this.lastStart = Date.now();
+    const answer = await upstream(ask, this.env);
+    const now = Date.now();
+    if (answer.kind === "stop") {
+      this.sql.exec(`INSERT INTO stops (kind, at, code) VALUES (?, ?, ?)
+                     ON CONFLICT (kind) DO UPDATE SET at = excluded.at, code = excluded.code`,
+                    answer.code === 33 ? "reads" : "all", now, answer.code);
+      return [503, { error: "stopped", since: new Date(now).toISOString() }];
+    }
+    if (answer.kind === "refused") {
+      this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
+      this.next = Math.max(this.next, now + this.backoffMs);
+      this.sql.exec(`INSERT INTO backoff (id, until, ms) VALUES (1, ?, ?)
+                     ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`, this.next, this.backoffMs);
+      return busy429(this.next - now);
+    }
+    if (answer.kind === "transient") return [502, { error: "upstream" }];
+    if (this.backoffMs) {
+      this.backoffMs = 0;
+      this.sql.exec("DELETE FROM backoff");
+    }
+    let body;
+    if (answer.kind === "verdict") {
+      body = { ok: false, lastfm: { error: answer.code, message: answer.message } };
+      // Not found is Last.fm's word on the item, kept like an answer.
+      if (answer.code !== 6 || ask.cacheKey === null) return [200, body];
+    } else {
+      const data = SHAPES[ask.shape](answer.doc);
+      if (ask.shape === "session") {
+        if (!data.username || !data.sk) return [502, { error: "upstream" }];
+        data.ticket = await mintTicket(this.env, ask.pubkey, data.username, data.sk);
+      }
+      if (ask.cacheKey === null) return [200, { ok: true, data }];
+      body = { ok: true, data };
+    }
+    const life = Math.min(CACHE_LIFE_MS, answer.lifeMs);
+    body = { ...body, fetched_at: new Date(now).toISOString(), expires_at: new Date(now + life).toISOString() };
+    if (life > 0) this.keep(ask.cacheKey, body, now, now + life);
+    return [200, body];
+  }
+
+  cached(key, now) {
+    const row = this.sql.exec("SELECT body, used, expires FROM cache WHERE k = ?", key).toArray()[0];
+    if (!row) return null;
+    if (row.expires <= now || row.used <= now - CACHE_IDLE_MS) {
+      this.sql.exec("DELETE FROM cache WHERE k = ?", key);
+      return null;
+    }
+    this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", now, key);
+    return JSON.parse(row.body);
+  }
+
+  keep(key, body, now, expires) {
+    // Into the cache, the least recently asked going first while it is full.
+    const text = JSON.stringify(body);
+    const bytes = utf8(key).byteLength + utf8(text).byteLength;
+    if (bytes > CACHE_CAP_BYTES) return;
+    this.state.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM cache WHERE k = ?", key);
+      let total = this.sql.exec("SELECT coalesce(sum(bytes), 0) AS n FROM cache").one().n;
+      while (total + bytes > CACHE_CAP_BYTES) {
+        total -= this.sql.exec(`DELETE FROM cache WHERE k = (SELECT k FROM cache ORDER BY used LIMIT 1)
+                                RETURNING bytes`).one().bytes;
+      }
+      this.sql.exec("INSERT INTO cache (k, body, bytes, used, expires) VALUES (?, ?, ?, ?, ?)",
+                    key, text, bytes, now, expires);
+    });
+  }
+
+  stopFor(lane) {
+    // A stop Last.fm caused holds until the owner's LASTFM_RESUMED_AT names a
+    // time after it; a lifted one is gone, so removing the variable later
+    // brings none back.
+    const resumed = Date.parse(this.env.LASTFM_RESUMED_AT || "");
+    if (!Number.isNaN(resumed)) this.sql.exec("DELETE FROM stops WHERE at < ?", resumed);
+    return this.sql.exec("SELECT kind, at, code FROM stops").toArray()
+      .find((s) => s.kind === "all" || (s.kind === "reads" && READ_LANES.has(lane))) ?? null;
+  }
+
+  sweep(now) {
+    const hour = Math.floor(now / HOUR);
+    const day = Math.floor(now / DAY);
+    this.sql.exec("DELETE FROM cache WHERE expires <= ? OR used <= ?", now, now - CACHE_IDLE_MS);
+    this.sql.exec("DELETE FROM lane_calls WHERE hour < ?", hour - WINDOW_HOURS);
+    this.sql.exec("DELETE FROM node_calls WHERE day < ?", day - WINDOW_DAYS);
+    this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_calls)");
+    this.sql.exec("DELETE FROM seen WHERE until < ?", now);
+  }
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function waterLevel(capacity, spends) {
+  const sorted = [...spends].sort((a, b) => b - a);
+  let rest = capacity;
+  for (let k = 0; k < sorted.length; k++) {
+    const level = rest / (sorted.length - k);
+    if (sorted[k] <= level) return level;
+    rest -= sorted[k];
+  }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Last.fm
+// ---------------------------------------------------------------------------
+
+async function upstream(ask, env) {
+  // One call: {kind: ok | verdict | stop | refused | transient}. Every
+  // request is a POST, its contents in the body, as Last.fm's clients send
+  // them; only the scrobbling methods are signed.
+  const params = { ...ask.params, method: ask.method, api_key: env.LASTFM_API_KEY };
+  if (SIGNED_METHODS.has(ask.method)) params.api_sig = await apiSignature(params, env.LASTFM_API_SECRET);
+  params.format = "json";
+  let response;
+  let body;
+  try {
+    response = await fetch(UPSTREAM, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT,
+                 Accept: "application/json" },
+      body: new URLSearchParams(params).toString(),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+    body = await response.text();
+  } catch {
+    return { kind: "transient" };
+  }
+  let doc = null;
+  try {
+    doc = JSON.parse(body);
+  } catch {
+    // not the API's answer
+  }
+  if (isPlainObject(doc) && doc.error !== undefined && doc.error !== null) {
+    const code = Number(doc.error);
+    if (code === 26 || code === 10 || code === 33) return { kind: "stop", code };
+    if (code === 29) return { kind: "refused" };
+    if (code === 8 || code === 11 || code === 16) return { kind: "transient" };
+    return { kind: "verdict", code, message: typeof doc.message === "string" ? doc.message.slice(0, 300) : "",
+             lifeMs: cacheLife(response.headers) };
+  }
+  if (response.status >= 500) return { kind: "transient" };
+  // A page that is not the API's answer (a challenge, a block) is a refusal.
+  if (!response.ok || !isPlainObject(doc)) return { kind: "refused" };
+  return { kind: "ok", doc, lifeMs: cacheLife(response.headers) };
+}
+
+async function apiSignature(params, secret) {
+  // Last.fm's api_sig: the parameters sorted by name, each name followed by
+  // its value, then the secret, MD5'd — for the exempt methods alone.
+  if (!EXEMPT_METHODS.has(params.method)) throw new Error("only Last.fm's scrobbling methods are signed");
+  const names = Object.keys(params).filter((k) => k !== "format" && k !== "callback").sort();
+  const digest = await crypto.subtle.digest("MD5", utf8(names.map((k) => k + params[k]).join("") + secret));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function cacheLife(headers) {
+  // How long an answer may be kept: 30 days, or less where Last.fm says less.
+  let life = CACHE_LIFE_MS;
+  const control = (headers.get("Cache-Control") || "").toLowerCase();
+  if (/\b(no-store|no-cache|private)\b/.test(control)) return 0;
+  const maxAge = control.match(/\bmax-age=(\d+)/);
+  if (maxAge) life = Math.min(life, Number(maxAge[1]) * 1000);
+  const expires = Date.parse(headers.get("Expires") || "");
+  if (!Number.isNaN(expires)) life = Math.min(life, expires - Date.now());
+  return Math.max(0, life);
+}
+
+// The answers as the app uses them: names, MBIDs, counts, texts, Last.fm's
+// own urls — never an image.
+const SHAPES = {
+  artistInfo(doc) {
+    const a = isPlainObject(doc.artist) ? doc.artist : {};
+    const stats = isPlainObject(a.stats) ? a.stats : {};
+    const bio = isPlainObject(a.bio) ? a.bio : {};
+    return { name: str(a.name), mbid: str(a.mbid), url: str(a.url), listeners: int(stats.listeners),
+             playcount: int(stats.playcount), bio: { summary: str(bio.summary), content: str(bio.content) } };
+  },
+  artistTags(doc) {
+    return { tags: list(doc.toptags?.tag).slice(0, TAGS_KEPT)
+      .map((t) => ({ name: str(t.name), count: int(t.count), url: str(t.url) })) };
+  },
+  artistSimilar(doc) {
+    return { similar: list(doc.similarartists?.artist).slice(0, SIMILAR_KEPT)
+      .map((a) => ({ name: str(a.name), mbid: str(a.mbid), match: num(a.match), url: str(a.url) })) };
+  },
+  tagInfo(doc) {
+    const t = isPlainObject(doc.tag) ? doc.tag : {};
+    const wiki = isPlainObject(t.wiki) ? t.wiki : {};
+    return { name: str(t.name), url: str(t.url), wiki: { summary: str(wiki.summary), content: str(wiki.content) } };
+  },
+  history(doc) {
+    // A page of listens, newest first; the one playing now carries no date
+    // and is no listen.
+    const page = isPlainObject(doc.recenttracks) ? doc.recenttracks : {};
+    const attr = isPlainObject(page["@attr"]) ? page["@attr"] : {};
+    return {
+      total: int(attr.total),
+      listens: list(page.track).filter((t) => isPlainObject(t.date) && t["@attr"]?.nowplaying !== "true")
+        .map((t) => ({ played_at: int(t.date.uts), artist: str(t.artist?.["#text"]), artist_mbid: str(t.artist?.mbid),
+                       title: str(t.name), mbid: str(t.mbid), album: str(t.album?.["#text"]),
+                       album_mbid: str(t.album?.mbid) })),
+    };
+  },
+  session(doc) {
+    const s = isPlainObject(doc.session) ? doc.session : {};
+    return { username: str(s.name), sk: str(s.key) };
+  },
+  scrobbled(doc) {
+    const attr = isPlainObject(doc.scrobbles?.["@attr"]) ? doc.scrobbles["@attr"] : {};
+    return { accepted: int(attr.accepted), ignored: int(attr.ignored),
+             ignored_codes: list(doc.scrobbles?.scrobble).map((s) => int(s.ignoredMessage?.code)) };
+  },
+  nowPlaying() {
+    return {};
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}
+
+function busy(retryAfterS) {
+  return new Response(JSON.stringify({ error: "busy", retry_after: retryAfterS }), {
+    status: 429, headers: { "Content-Type": "application/json", "Retry-After": String(retryAfterS) },
+  });
+}
+
+function busy429(waitMs) {
+  return [429, { error: "busy", retry_after: Math.max(1, Math.ceil(waitMs / 1000)) }];
+}
+
+function invalid() {
+  return { status: 400, error: "invalid" };
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function onlyKeys(obj, allowed) {
+  return isPlainObject(obj) && Object.keys(obj).every((k) => allowed.includes(k));
+}
+
+function text(v, max) {
+  // A non-empty string of at most `max` characters, else null.
+  return typeof v === "string" && v.trim() !== "" && [...v].length <= max ? v : null;
+}
+
+function isHttpUrl(v) {
+  try {
+    const u = new URL(v);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function nameKey(name) {
+  return name.normalize("NFC").trim().toLowerCase();
+}
+
+function list(v) {
+  // Last.fm answers a one-item list as the item itself.
+  if (Array.isArray(v)) return v.filter(isPlainObject);
+  return isPlainObject(v) ? [v] : [];
+}
+
+function str(v) {
+  return typeof v === "string" ? v : "";
+}
+
+function int(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function utf8(s) {
+  return new TextEncoder().encode(s);
+}
+
+async function sha256Hex(s) {
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8(s))));
+}
+
+function base64Url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(s) {
+  if (typeof s !== "string" || !/^[A-Za-z0-9_-]+$/.test(s)) return null;
+  try {
+    const bin = atob(s.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (s.length % 4)) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
