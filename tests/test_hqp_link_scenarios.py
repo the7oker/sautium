@@ -1548,11 +1548,26 @@ def _lost_for_good(world) -> None:
     assert world.mgr.remove(4, world.mgr.queue.item_at(4).track_id)
 
 
+@pytest.mark.parametrize("late", [False, True], ids=["answered", "a status answered late"])
 def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
-        fake, fake_b, listens, monkeypatch):
+        late, fake, fake_b, listens, monkeypatch):
     """A build past the limit leaves the link refusing until it hears
     HQPlayer answer again — the poller's next Status, a moment after the
-    silence: the rest waits for it, and its press is taken."""
+    silence: the rest waits for it, and its press is taken, the track it
+    starts playing. One Status HQPlayer answers only after the poller's
+    wait for it ran out, on the connection it kept (`late`, as a host too
+    slow for that wait makes it) is HQPlayer slow, never restarted: what it
+    holds is judged as at any tick, the mirror the refusal lost stays lost,
+    and the rest's press is still the hand-over — read as a restart, the
+    canary handed the queue to an HQPlayer that stayed stopped, nothing left
+    for the rest to press (B-338). A return read as a restart — a
+    connection HQPlayer ended, a burst of ticks it did not answer (two in
+    this world: a host stalled twice running) — hands it the queue as it
+    should: then the rest presses nothing, and the press is the test's
+    own."""
+    def returned(log) -> bool:
+        return any(e.kind == "mirror" and e.data["by"] == "silence" for e in log)
+
     with _a_world(fake, fake_b, monkeypatch) as world:
         _lost_for_good(world)
         link = world.mgr.active._link
@@ -1561,7 +1576,19 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
                          daemon=True).start()
         assert _wait(lambda: (link.build.state or {}).get("unfinished"), timeout=5)
         fake.service["Status"] = 0.15           # heard a little after the silence
+        m = len(world.log)
         world.settle(full=True)
+        if late:
+            k = len(world.log)              # past the build's own misses
+            release = fake.hold("Status")
+            try:
+                assert _wait(lambda: any(e.kind == "miss" for e in world.log[k:]))
+            finally:
+                release()
+            # the poller's next answer, its tick over: what it made of it is judged
+            j = len(world.log)
+            assert _wait(lambda: any(e.kind == "emit" and e.data["state"] != "unknown"
+                                     for e in world.log[j:])), world.log[j:]
         n = len(world.log)
         world.at_rest()
         fake.service.pop("Status", None)
@@ -1569,6 +1596,12 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
         assert not [e for e in world.log[n:] if e.kind == "step-refused"], world.log[n:]
         b = world.mgr.active
         want = [b._uri_of(it)[0] for it in b._layout().handed]
+        pressed = any(e.kind == "step" and e.data["name"] == "press (at rest)" for e in world.log[n:])
+        assert not late or (pressed and not returned(world.log[m:])), world.log[m:]
+        if not pressed:
+            assert returned(world.log[m:]), world.log[m:]
+            assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
+            assert world._press() and not world.violations, world.violations
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
 
 
