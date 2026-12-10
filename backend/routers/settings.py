@@ -41,7 +41,7 @@ from database import get_db_context
 from db_pool import Listener, db_execute, db_query, db_query_one, get_conn, transaction
 from desktop.p2p import load_meter
 from routers.auth import EmptyPayload, boxed
-from sql_queries import ARTIST_OWNED
+from sql_queries import ARTIST_OWNED_SET
 
 logger = logging.getLogger(__name__)
 
@@ -1127,13 +1127,21 @@ def _phantom_section() -> Dict[str, Any]:
     place to be approximate. The byte figure is the phantom-bearing tables
     whole; the owned share is ~1 %.
 
+    The artist figures judge phantoms, so they read the owned artists as a
+    set (ARTIST_OWNED_SET; DATABASE_ARCHITECTURE § "An owned artist is one
+    rule in two forms"): one pass over the artists, anti-joined to the set,
+    with the Last.fm bio a LEFT JOIN that uq_artist_bios keeps to one row.
+    That join stays a join whatever the bios number, where an IN in the
+    FILTER is hashed only when the planner expects it to fit in hash_mem,
+    and is otherwise rescanned per artist.
+
     Enrichment here is a count, never a ratio. A phantom track has no file,
     so no local pipeline can ever derive its embedding or features — those
     arrive over P2P as sealed foreign analysis. A progress bar against 3M
     would read 0 % forever and promise work that will never happen."""
     row = db_query_one(f"""
         SELECT GREATEST(t.total - o.tracks, 0)::bigint AS tracks,
-               (SELECT count(*) FROM artists a WHERE NOT {ARTIST_OWNED})    AS artists,
+               pa.artists, pa.lastfm,
                (SELECT count(*) FROM albums al
                  WHERE NOT EXISTS (SELECT 1 FROM album_variants av
                                      JOIN owned_files mf ON mf.album_variant_id = av.id
@@ -1152,16 +1160,16 @@ def _phantom_section() -> Dict[str, Any]:
                (SELECT count(*) FROM track_lyrics l
                  WHERE NOT EXISTS (SELECT 1 FROM owned_files mf
                                     WHERE mf.track_id = l.track_id))         AS lyrics,
-               (SELECT count(*) FROM artists a
-                 WHERE NOT {ARTIST_OWNED}
-                   AND EXISTS (SELECT 1 FROM artist_bios ab
-                                WHERE ab.artist_id = a.id AND ab.source = 'lastfm'))
-                                                                             AS lastfm,
                pg_total_relation_size('tracks') + pg_total_relation_size('album_tracks')
              + pg_total_relation_size('albums') + pg_total_relation_size('track_artists')
              + pg_total_relation_size('album_artists') AS size_bytes
         FROM (SELECT count(*) AS total FROM tracks) t,
-             (SELECT count(DISTINCT track_id) AS tracks FROM owned_files) o
+             (SELECT count(DISTINCT track_id) AS tracks FROM owned_files) o,
+             (SELECT count(*) AS artists, count(ab.artist_id) AS lastfm
+                FROM artists a
+                LEFT JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
+               WHERE NOT EXISTS (SELECT 1 FROM ({ARTIST_OWNED_SET}) ow
+                                  WHERE ow.artist_id = a.id)) pa
     """)
     from streaming import service as streaming_service
     return {
@@ -4214,9 +4222,10 @@ class PhantomPrefs(BaseModel):
 @router.get("/phantoms")
 def get_phantom_state() -> Dict[str, Any]:
     """Read for the Streaming library screen. Its own endpoint rather than a
-    field on /library: the counts cost ~0.4 s and the library screen wakes on
-    every scan/enrich progress tick, which would pay for them a hundred times
-    over for blocks that no longer live there."""
+    field on /library: the counts cost ~0.6 s on a copy of the master's data
+    (warm, 2026-12-10) and the library screen wakes on every scan/enrich
+    progress tick, which would pay for them a hundred times over for blocks
+    that no longer live there."""
     return _phantom_section()
 
 

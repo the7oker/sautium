@@ -458,10 +458,19 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
                  WHERE tc.artist_id = a.id)
      OR {ARTIST_ALBUM_CREDITED})"""
 
-# The same definition as the set of owned artists' ids, for a pass over all
-# of them (artist_kin): read from the files, where ARTIST_OWNED's three
-# probes per artist would walk the phantom layer's rows. The two are held
-# equal by tests/test_artist_kin_db.py.
+# The same rule in set form: the ids of the owned artists, driven from the
+# owned files (about 1 % of the tracks), so its cost is theirs whatever the
+# planner estimates. Per row, ARTIST_OWNED stops at an owned artist's first
+# owned file but walks every track of a phantom, and the planner hashes it
+# only where it expects many rows. A count of phantoms, or any pass that
+# judges every artist, therefore takes this set. The per-row form is for one
+# artist and a page's rows. Discovery's filters and sorts and the
+# assistant's name match keep it, as a measured exception. When to use which,
+# and the measurements: DATABASE_ARCHITECTURE § "An owned artist is one rule
+# in two forms". Read the set with NOT EXISTS (an anti-join). NOT IN reads no row
+# once the set holds a NULL. album_credits names an artist it has no row for as
+# a NULL, which is filtered here, and the anti-join stays exact even without
+# that filter. tests/test_artist_kin_db.py holds the two forms to one set.
 ARTIST_OWNED_SET = """SELECT ta.artist_id FROM owned_files f
                       JOIN track_artists ta ON ta.track_id = f.track_id
                     UNION
