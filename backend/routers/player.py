@@ -375,7 +375,7 @@ def _hqplayer_entries() -> list:
         # box that held it, its own entry (row_is_here); of this machine's
         # rows the loopback's, the registry's, is the one listed
         here = hqp_library.row_is_here(r)
-        key = _hqp_key(r["host"], r["port"]) if here else (r["host"].strip().lower(), int(r["port"]))
+        key = ("here", int(r["port"])) if here else (r["host"].strip().lower(), int(r["port"]))
         entries[key] = {
             "endpoint_id": r["id"], "name": r["name"], "host": r["host"], "port": int(r["port"]),
             "product": r["product"],
@@ -404,7 +404,10 @@ def _hqplayer_entries() -> list:
     if address is not None:
         host, port = address
         key = _hqp_key(host, port)
-        e = entries.get(key)
+        # the row at the very address picked is the pick's, here or not
+        # proven (row_is_here) — never a second entry made up beside it
+        e = next((e for e in entries.values() if e["known"] and (e["host"], e["port"]) == (host, port)),
+                 None) or entries.get(key)
         if e is None:
             entries[key] = {"endpoint_id": None, "name": None, "host": host, "port": port, "product": None,
                             "embedded": None, "here": key[0] == "here", "known": False, "seen": False,

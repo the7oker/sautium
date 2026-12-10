@@ -3506,7 +3506,8 @@ class HqpBackend(PlayerBackend):
                 elif status is not None:
                     self._failures = self._silent_misses = 0
                     if status.track_serial is not None:
-                        self._serial_seen = link.serial_seen = status.track_serial
+                        self._serial_seen = status.track_serial
+                        link.saw_take(status.track_serial)
                     if self._other_refused is not None and (
                             (status.state == PlaybackState.PLAYING and status.position > 0)
                             or (listed is not None

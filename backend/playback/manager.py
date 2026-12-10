@@ -547,10 +547,11 @@ class PlaybackManager:
 
     @staticmethod
     def _same_hqplayer(old: PlayerBackend) -> bool:
-        """The HQPlayer chosen now is the one `old` drove: the same link."""
-        import hqp_library
-        address = hqp_library.driven()
-        return address is not None and old.link.key == hqp_library.address_key(*address)
+        """The HQPlayer chosen now is the one `old` drove: the same link — never
+        the address keyed again, which may not name it as it did once this
+        machine's addresses changed (hqp_link.link_for)."""
+        from playback import hqp_link
+        return old.link is hqp_link.selected()
 
     def spot(self) -> Optional[Spot]:
         """Where the output stands in the queue, from its latest word: a

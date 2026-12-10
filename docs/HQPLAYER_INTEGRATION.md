@@ -2092,7 +2092,10 @@ computer" (a row at one of the machine's addresses only once proven,
 `row_is_here`) — and, for the HQPlayer driven, decided by its link at the
 link's events alone and read between them (`HqpLink.here`): made, chosen,
 attached, a connection made — an address that leaves the machine ends the
-connection, and the next one, HQPlayer's return, decides it again. The
+connection, and the next one, HQPlayer's return, decides it again; the
+chosen link stays the one link for the address it dials (`link_for`), so
+the play gate's re-attach is the same HQPlayer's and no caller opens a
+second connection to it. The
 way files reach HQPlayer, the hardware stamped on its row, its log's place
 and the host agent's watch read the link's answer, never the interfaces per
 queue item (since 2026-12-10, B-362): where the node shares the host's
