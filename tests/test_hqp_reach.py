@@ -12,6 +12,7 @@ its event is — and the lane fed by a provider on no network."""
 
 import logging
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -409,4 +410,61 @@ def test_a_stopped_hqplayer_takes_the_queue_afresh_when_what_opens_here_changes(
     n = len(fake.received)
     node["gone"](False)
     assert fake.playlist == FILES and [c for c, _ in _sent(fake, n)] == ["Stop"] + ["PlaylistAdd"] * 4
+    assert fake.state == STOPPED
+
+
+def test_a_read_the_lane_raced_writes_nothing_until_it_is_read_again_whole(node, fake):
+    """B-334: the folder is back while the lane still names, slot by slot,
+    the streams it resolved when the folder went — the read of the ways in
+    met slot 4's naming. A read any slot of which changed meanwhile is
+    written nowhere and made again, whole: the queue never holds a change
+    its output has not heard. Written in part — slots 1-3 files, the output
+    told only after slot 4's second read — HQPlayer's poller read its
+    horizon's slot, a file again, as a landing whose append was missed and
+    appended slots 1-3; the change came after, and Stop and the queue
+    afresh behind those three adds."""
+    mgr, monkeypatch = node["mgr"], node["monkeypatch"]
+    items = items_for_media_ids(node["files"])
+    node["attach"](items)
+    assert _wait(lambda: fake.playlist == FILES), fake.playlist
+    proxy, tracks = streaming_service._proxy, node["tracks"]
+    at_4, read, named = threading.Event(), threading.Event(), threading.Event()
+    mint, swap = proxy.mint, mgr.queue.swap_play
+
+    def mints_slot_4_once_read(query, chain):
+        # outside the lane's lock, which the folder's own change takes too
+        if query.track_id == tracks[3]:
+            at_4.set()
+            assert read.wait(10)
+        return mint(query, chain)
+
+    def swaps(item, expected, play, **kw):
+        took = swap(item, expected, play, **kw)
+        if item is items[3] and (play or {}).get("token"):
+            named.set()
+        return took
+    monkeypatch.setattr(proxy, "mint", mints_slot_4_once_read)
+    monkeypatch.setattr(mgr.queue, "swap_play", swaps)
+    n = len(fake.received)
+    node["gone"](True)
+    assert fake.playlist == [] and [c for c, _ in _sent(fake, n)] == ["Stop", "PlaylistClear"]
+    assert at_4.wait(10) and all((it.play or {}).get("token") for it in items[:3]), [it.play for it in items]
+
+    real, reads = mgr._read_reach, []
+
+    def read_reach(*among):
+        got = real(*among)
+        reads.append(among)
+        if len(reads) == 1:
+            read.set()                  # slot 4 named under this read
+            assert named.wait(10)
+        elif len(reads) == 2:
+            fake.world.reads(1)         # a pass of HQPlayer's poller between the two reads
+        return got
+    monkeypatch.setattr(mgr, "_read_reach", read_reach)
+    n = len(fake.received)
+    node["gone"](False)
+    assert len(reads) == 2 and _kinds(items) == ["file"] * 4, (reads, _kinds(items))
+    sent = [" ".join([c, a.get("uri", "").rsplit("/", 1)[-1], a.get("clear", "")]).strip() for c, a in _sent(fake, n)]
+    assert fake.playlist == FILES and [c for c, _ in _sent(fake, n)] == ["Stop"] + ["PlaylistAdd"] * 4, sent
     assert fake.state == STOPPED
