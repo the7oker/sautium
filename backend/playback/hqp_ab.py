@@ -235,7 +235,7 @@ TRY_LEFT = "{name}: {why}"
 # The pair's second the warm-up after the choice left out (AB-5): named, with why
 PAIR_SLOW = ("{name} cannot be compared here: it runs at {speed}× on this computer, and {line}× is "
              "what keeps up. Choose another.")
-PAIR_OUT = "{name} cannot be compared here: {why}. Choose another."
+PAIR_OUT = "{name} cannot be compared here. {why}. Choose another."
 # What Start's warm-up takes, said before it as a range (AB-5): a speed play
 # here is the span of this HQPlayer's own (init_s + settle_s of its marks in
 # the mode; _speed_play_s) — where it has none yet, the span AB-3 measured
@@ -293,8 +293,8 @@ WORDS = {
     "slow_before_dropout": "Dropped out at {at_src} → {at_out} on {at_engine}, and it cannot be "
                            "measured during a comparison here: {no_play}",
     "refused": "HQPlayer refuses it at this setting",
-    # its play in the warm-up after the choice failed (AB-5): HQPlayer's own word
-    "failed_now": "HQPlayer did not play it just now: {why}",
+    # HQPlayer refused its SetFilter in a warm-up of this sitting (AB-5): its own word
+    "refused_now": "HQPlayer refused it just now{said}",
     "unstarted": "HQPlayer never got it going on this computer",
     "identical": "The same output as {other}, so one of them is offered.",
     "other_rate": "Left out: it plays at {rate} here, and your DAC's display would show it.",   # W18
@@ -319,7 +319,7 @@ EMPTY = {
     "slow_before": "Every other filter was too slow before on this computer, and none can be measured "
                    "during a comparison here.",
     "refused": "HQPlayer refuses every other filter at this setting.",
-    "failed_now": "HQPlayer did not play the other filters here just now.",
+    "refused_now": "HQPlayer refused every other filter here just now.",
     "unstarted": "HQPlayer never got the other filters going on this computer.",
     "identical": "Every other filter gives the same output as yours here.",
     "other_rate": "Every other filter plays at another rate here, and your DAC's display would show it.",
@@ -363,6 +363,17 @@ class Refused(RuntimeError):
         self.way = way
         # code 'auto_rate': HQPlayer's output rates the sheet offers (AB-4, item 5)
         self.rates = rates
+
+
+class _FilterRefused(Refused):
+    """HQPlayer answered the SetFilter for `name` with an error: that
+    filter's own refusal, which a warm-up lets it leave on. Every other
+    refusal there is HQPlayer's, or their own filter's, and ends the
+    sitting (review round 2)."""
+
+    def __init__(self, name: str, said: str):
+        super().__init__(f"HQPlayer refused the filter ({said})")
+        self.name, self.said = name, said
 
 
 class _Stopped(Exception):
@@ -619,10 +630,10 @@ class Sitting:
         self._answers = 0         # duels answered: A3-9 says they stand
         self._slip_n = 0
         self.left_rates: Dict[str, int] = {}
-        # HQPlayer's own word for one whose play failed in the warm-up (failed_now)
-        self.left_whys: Dict[str, str] = {}
-        self._warming: Optional[str] = None     # the filter the warm-up plays now
-        self._warming_was: Optional[str] = None # ... and the one it ended on
+        # HQPlayer's own word for one it refused in a warm-up (refused_now)
+        self.left_said: Dict[str, str] = {}
+        # Find my filter cannot start for a reason only choosing its pool finds (_chain_pool)
+        self._pool_refused: Optional[Refused] = None
         self._steps = 0                         # the chain's steps played, checks among them
         self._long_said = False
         # the pause a filter left with, by the form whose bound it passed
@@ -786,6 +797,7 @@ class Sitting:
         """The chain's search and the pool warmed up front. The context's
         earlier answers order it and its earlier winners are heard first
         (AB-4) — none of it once the person started again (`fresh`)."""
+        self._pool_refused = None
         refused = self._chain_refusal()
         if refused is not None:
             raise refused
@@ -799,8 +811,10 @@ class Sitting:
         s.first = list(dict.fromkeys(self.tried + s.first))
         pool = search.pool(s)
         if not pool:
-            # Every candidate reads as yours on all three axes here
-            raise Refused(EMPTY["identical"], code="chain")
+            # Every candidate reads as yours on all three axes here: kept for
+            # the view, which no list of reasons says it to
+            self._pool_refused = Refused(EMPTY["identical"], code="chain")
+            raise self._pool_refused
         # What the first answers reach is warmed up front; the search runs on
         # every candidate, the rest warmed as the answers reach it (Q15)
         self.search, self.pool = s, pool
@@ -908,6 +922,12 @@ class Sitting:
                         self._stopped_result()
                     else:
                         ended, note = "failed", str(e) or type(e).__name__
+                        if self.phase == "testing":
+                            # HQPlayer failed inside the test: what was answered
+                            # shows as a Stop's does, with why it ended
+                            self._stopped_result()
+                            if self.result is not None:
+                                self.say = {"line": f"The comparison stopped: {note}"}
                 except Exception as e:      # the thread's boundary: recorded, never lost
                     logger.exception("Comparison failed")
                     ended, note = "failed", f"{type(e).__name__}: {e}"
@@ -953,7 +973,8 @@ class Sitting:
         if self.chain is not None:
             self.chain.stop()
             self.end_view = None
-            self.result, self.phase = self._chain_result(self.chain), "result"
+            # his own first even where every axis had its answer (left waiting on "Keep listening")
+            self.result, self.phase = self._chain_result(self.chain, cut=True), "result"
         elif self.pair is not None and self.pair.duels:
             self.pair.stop()
             self.result, self.phase = self._pair_result(self.pair), "result"
@@ -1077,9 +1098,9 @@ class Sitting:
         pair's second left (another is chosen), or every candidate of the
         chain. A chain that lost some says which before its first step."""
         self.dropped, self._said_dropped = [], 0
+        self._lower()           # refused, it is the sitting's end: nothing here to undo
         self._preparing = True
         self.phase = "warming"
-        self._lower()
         ready = False
         try:
             ready = self._warm_chosen()
@@ -1116,16 +1137,11 @@ class Sitting:
                 break
             except _Rekeyed:
                 self.dropped = []       # of the rate it does not play at
-            except Refused as e:
-                # One HQPlayer would not play (its SetFilter refused, no
-                # output delay, no frame): it leaves with HQPlayer's word,
-                # and the rest goes on. Their own, or a pause that never
-                # holds, is the sitting's end as it was
-                name = self._warming_was
-                if name in (None, self.yours) or str(e) in (NEVER_HOLDS, HELD_THEN_NOT):
+            except _FilterRefused as e:
+                # A candidate HQPlayer refuses to set leaves with HQPlayer's
+                # word, and the rest goes on
+                if not self._refused_now(e):
                     raise
-                self.left_whys[name] = str(e)
-                self._leave("failed_now", name, why=str(e))
                 if self.form == "pair":
                     return False
         if self.form == "pair":
@@ -1161,20 +1177,23 @@ class Sitting:
         self._speed_read, self._gone, self.tried = set(), set(), []
         self.left_rates, self.left_pauses = {}, {"pair": {}, "chain": {}}
         self.timings = {n: t for n, t in self.timings.items() if n == self.yours}
-        self.left_whys = {}
+        self.left_said = {}
+        self.dropped, self._said_dropped = [], 0       # of the rate it does not play at
         if self.second is not None and self.second not in {f.name for f in self.second_list.candidates}:
-            self.say = {"line": f"{self.second} is not in the list at {rate_name(rate)}: choose again."}
+            if self.form == "pair":
+                self.say = {"line": f"{self.second} is not in the list at {rate_name(rate)}: choose again."}
             self.second = None
         self.__dict__.pop("pool", None)
         self.__dict__.pop("search", None)
         self.earlier = _earlier(self.ep["id"], self.ctx)
         if self.form == "chain":
             # chosen again at the rate that plays: what Start warms, and the
-            # time it says; a refusal is the first screen's (chain.refused)
+            # time it says. A refusal is the first screen's (chain.refused:
+            # _chain_refusal, or the one _chain_pool kept)
             try:
                 self._chain_pool()
-            except Refused:
-                pass
+            except Refused as e:
+                logger.info("Comparison: Find my filter cannot start at %s Hz (%s)", rate, e)
         self.rate_note = (f"HQPlayer plays this track at {rate_name(rate)}, not {rate_name(listed)}: "
                           f"the comparison is at {rate_name(rate)}.")
         return True
@@ -1217,6 +1236,16 @@ class Sitting:
             self.lead_s = _lead(form)
             self._cut()
             self._note_row(lead_s=self.lead_s)
+
+    def _refused_now(self, e: _FilterRefused) -> bool:
+        """A filter HQPlayer refused to set in a warm-up leaves the sitting,
+        said with HQPlayer's own word. False for their own: that is the
+        sitting's end."""
+        if e.name == self.yours:
+            return False
+        self.left_said[e.name] = e.said
+        self._leave("refused_now", e.name, said=e.said)
+        return True
 
     def _try(self, name: str) -> None:
         """"Try it" on a filter left out by its speed (AB-4, item 2): its
@@ -1322,7 +1351,6 @@ class Sitting:
         rate leaves before its timing is played. Between two steps of a test
         (Q15, `_ahead`) the test's screen stays: its progress line says it
         (`ahead`)."""
-        self._warming_was = None
         owed = [n for n in names if self._needs_speed(n)]
         names = [n for n in names if n not in self.timings]
         if not names and not owed:
@@ -1360,7 +1388,7 @@ class Sitting:
                 ended = self._settle_on_own(ended)
             i = 0
             while i < len(names):
-                name = self._warming = names[i]
+                name = names[i]
                 i += 1
                 for _ in range(WARM_TRIES):
                     try:
@@ -1417,7 +1445,6 @@ class Sitting:
                 # Cut short: what still plays stops before the volume comes back
                 self.link("stop")
             self._unmute()
-            self._warming_was, self._warming = self._warming, None
             self.ahead = False
             self.phase = phase
 
@@ -1470,7 +1497,6 @@ class Sitting:
         hqp_meter.meter.detach()
         try:
             for i, name in enumerate(names):
-                self._warming = name
                 self._read_speed(name, self._speed(name, uri, token))
                 self.measuring["done"] = i + 1
                 self._publish()
@@ -1610,7 +1636,6 @@ class Sitting:
             # (AB-5, the owner 2026-12-10) — its own speed where that is why
             f = self._filter(name)
             why = self._reason_words(reason, name, **kw).rstrip(".")
-            why = why[len("Left out: "):] if why.startswith("Left out: ") else why
             self.say = {"line": (
                 PAIR_SLOW.format(name=name, speed=f"{f.speed:.1f}", line=f"{self.line['no']:.1f}")
                 if reason == "warm_slow" and f.speed is not None
@@ -1842,16 +1867,23 @@ class Sitting:
             raise Refused("HQPlayer did not report its state")
         # Before its first set (the sheet waits on the passage and the form,
         # AB-5) the slots are as the sitting read them at its open
-        held = self._slots(self.set_now) if self.set_now is not None else (self.before_nx, self.before_x1)
-        if (st["filterNx"], st["filter1x"]) != held:
+        held = [self._slots(self.set_now) if self.set_now is not None else (self.before_nx, self.before_x1)]
+        if self.sending is not None:
+            held.append(self._slots(self.sending))      # one sent whose answer said no, or was lost
+        if (st["filterNx"], st["filter1x"]) not in held:
             raise _Left("a DSP change came from elsewhere")
         nx, x1 = self._slots(name)
         if (st["filterNx"], st["filter1x"]) != (nx, x1):
-            self.sending = name         # the put-back's own, should its answer be lost
+            # On the row before it is sent, as in memory for the put-back: a
+            # sitting that dies with the send carried out and no word of it
+            # owes that filter's removal (recover) — whichever set it was,
+            # the first of a sitting among them (a candidate's speed play)
+            self.sending = name
+            self._note_row(sending=name)
             if not link("set_filter", nx, x1 if x1 is not None and x1 >= 0 else None):
-                raise Refused(f"HQPlayer refused the filter ({link.refusal()})")
+                raise _FilterRefused(name, link.refusal())
         self.set_now, self.sending = name, None
-        self._note_row(last_set=name)
+        self._note_row(last_set=name, sending=None)
 
     def _set_rate(self, index: int) -> None:
         """The output rate chosen for a stopped HQPlayer at Auto (AB-4): its
@@ -2107,7 +2139,12 @@ class Sitting:
                      if n not in self.timings]
             if not names:
                 break
-            self._warm(names)
+            try:
+                self._warm(names)
+            except _FilterRefused as e:
+                # between two steps as at Start: it leaves, said with the result
+                if not self._refused_now(e):
+                    raise
             warmed = True
         return warmed
 
@@ -2268,7 +2305,7 @@ class Sitting:
 
     _COLUMNS = {"form": "%s::hqp_ab_form", "fractional": "%s", "from_s": "%s", "length_s": "%s", "lead_s": "%s",
                 "silence_s": "%s", "slipped": "%s", "learn_plays": "%s", "champion": "%s",
-                "picked": "%s", "last_set": "%s", "fresh": "%s", "set_rate": "%s",
+                "picked": "%s", "last_set": "%s", "sending": "%s", "fresh": "%s", "set_rate": "%s",
                 "before_rate": "%s", "left_on": "%s"}
 
     def _note_row(self, **cols) -> None:
@@ -2284,7 +2321,8 @@ class Sitting:
             return
         own = own or ended
         picked = None
-        if self.chain is not None and own in ("done", "stopped") and self.chain.duels:
+        shown = own in ("done", "stopped") or (own == "failed" and self.result is not None)
+        if self.chain is not None and shown and self.chain.duels:
             # what the answers preferred — their own where "no difference"
             # alone changed the one to beat; whether they then made it theirs
             # is a DSP change of its own (adopt)
@@ -2357,7 +2395,7 @@ class Sitting:
                                     other=other or "another one",
                                     rate=rate_name(kw.get("rate") or self.ctx["rate_out"]),
                                     pause=math.ceil(kw.get("pause") or 0),
-                                    why=kw.get("why") or "",
+                                    said=f" ({kw['said']})" if kw.get("said") else "",
                                     from_rate=rate_name(f.implied_from) if f and f.implied_from else "")
 
     def _left_out(self, screened: search.Screened) -> List[Dict[str, Any]]:
@@ -2382,7 +2420,7 @@ class Sitting:
         they order the search, never close it; "Start again" forgets them)
         — or, before its pool, why it cannot start yet (review round 3)."""
         pooled = "pool" in self.__dict__
-        refused = None if pooled else self._chain_refusal()
+        refused = None if pooled else self._chain_refusal() or self._pool_refused
         return {"to_hear": min(search.CHAIN_STEPS, len(self.search.pool if pooled
                                                        else self.screened.candidates)),
                 "left_out": self._left_out(self.screened),
@@ -2401,7 +2439,8 @@ class Sitting:
         plays = sum(1 for n in names if n not in self.timings)
         # Before his filter's first play the rate is the rate slot's: at the
         # one HQPlayer plays, every filter may owe its speed play
-        may = measured if self.rate_seen or self.mute is None else sum(
+        can = self.mute is not None and self.no_play in (None, NO_PLAY["fractional"])
+        may = measured if self.rate_seen or not can else sum(
             1 for n in names if n not in self._speed_read)
         return {"measured": measured, "may_measure": may, "plays": plays,
                 "lo_s": round(measured * self.speed_play_s[0] + plays * TIMING_PLAY_S[0]),
@@ -2411,7 +2450,7 @@ class Sitting:
         """What a filter's reason names: the rate it played at, the pause
         it left with — the pair's list's, the pair's when it passed there."""
         pauses = self.left_pauses
-        return {"rate": self.left_rates.get(name), "why": self.left_whys.get(name),
+        return {"rate": self.left_rates.get(name), "said": self.left_said.get(name),
                 "pause": (pair and pauses["pair"].get(name)) or pauses["chain"].get(name)}
 
     def view(self) -> Dict[str, Any]:
@@ -2490,7 +2529,7 @@ class Sitting:
         t = self.timings.get(self.yours)
         return round(t.start, 1) if t is not None and t.start > search.START_MAX_S else None
 
-    def _chain_result(self, chain: search.Chain) -> Dict[str, Any]:
+    def _chain_result(self, chain: search.Chain, cut: bool = False) -> Dict[str, Any]:
         """What was heard, and the winner offered (AB-5, the owner
         2026-12-10): named with its speed beside theirs, "Make it my filter"
         or "Keep mine" (`make`; adopt) — preferred, or lighter where "no
@@ -2525,8 +2564,8 @@ class Sitting:
                    else f"{winner} is lighter here: it runs at {its:.1f}×, yours at {mine:.1f}×." if lighter
                    else f"It runs at {its:.1f}× here; yours, {chain.start}, at {mine:.1f}×."
                    if winner == preferred
-                   else f"{winner} is the lighter of the two here: it runs at {its:.1f}×; yours, "
-                        f"{chain.start}, at {mine:.1f}×.")
+                   else f"{winner} is the lighter of the two here: it runs at {its:.1f}×, {preferred} at "
+                        f"{speeds.get(preferred) or 0:.1f}×; yours, {chain.start}, at {mine:.1f}×.")
             # §5.2's cost, by the rule that asked mid-sitting before AB-5 (costly)
             if self.search.by_name[winner].klass == "tight":
                 sub = (sub + " That is close to what this computer keeps up with.").strip()
@@ -2538,7 +2577,7 @@ class Sitting:
                 "make": winner is not None,
                 # Cut short — stopped, or a failed check's break — the default
                 # is his own (C4): "Keep mine" first
-                "keep_first": lighter or chain.ended != "done",
+                "keep_first": lighter or cut or chain.ended != "done",
                 "head": head, "sub": sub, "context": context_words(self.ctx),
                 "heard": list(heard.values()),
                 # left out by a warm-up between two steps: not said before the first
@@ -2873,13 +2912,13 @@ def _put_row_back(row: dict, c, again: Callable[[], None]) -> bool:
     holds = names.get(st["filter1x"] if row["slot"] == "1x" else st["filterNx"])
     want = index.get(row["champion"] if row["form"] == "chain" else
                      (row["before_filter_1x"] if row["slot"] == "1x" else row["before_filter_nx"]))
-    # Only over the sitting's own mark: a slot holding something else
-    # than what it set last is the person's since (HQPlayer's window). A
-    # row with no mark never set the slot — the first set of a sitting is
-    # their own filter's, its first play's, which sends nothing and writes
-    # the mark — so a sitting that died on its first screen (AB-5: it waits
-    # there) puts no filter back over a change made meanwhile
-    if want is not None and row["last_set"] is not None and holds == row["last_set"]:
+    # Only over the sitting's own mark: a slot holding something else than
+    # what it set last, or was sending when it died (`sending`, on the row
+    # before the SetFilter goes out), is the person's since (HQPlayer's
+    # window). A row with neither never set the slot: a sitting that died on
+    # its first screen (AB-5: it waits there) puts no filter back over a
+    # change made meanwhile
+    if want is not None and holds is not None and holds in (row["last_set"], row["sending"]):
         nx, x1 = ((st["filterNx"], want) if row["slot"] == "1x" else (want, st["filter1x"]))
         if (st["filterNx"], st["filter1x"]) != (nx, x1):
             c.set_filter(nx, x1 if x1 is not None and x1 >= 0 else None)

@@ -1547,8 +1547,11 @@ the owner's design.
   play before it. *The warm-up runs after Start*, over what that choice
   plays: the pair's two (a second that cannot keep up is refused in words
   that name it and its measured speed), or the chain's candidates; one
-  HQPlayer will not play there (its SetFilter refused, no frame) leaves
-  with HQPlayer's own word, and the rest goes on. A word
+  HQPlayer refuses to set (its SetFilter answered with an error — at Start
+  or in a warm-up between two steps) leaves with HQPlayer's own word, and
+  the rest goes on; any other failure there is no filter's own and ends the
+  sitting. HQPlayer failing inside the test ends it with what was answered
+  shown as a Stop's is, "Keep mine" first, and why it ended. A word
   under the form says first how long getting ready takes, as a range, and
   how many filters are measured first — the 10th to 90th percentile of
   this HQPlayer build's own measured plays in the mode
@@ -1583,9 +1586,9 @@ the owner's design.
   as before, the others are said with what he can do (an output rate of the
   track's family, or adaptive output rate) — the Benchmark is not offered
   there, it asks only rates of the source's family. *The warm-up's words*
-  say what is heard: the test signal at the bottom of HQPlayer's volume
-  range, its level named (−60 dB on a default range), "on a quiet system
-  you may hear a faint hiss" (B-351).
+  say what is heard: HQPlayer playing at the bottom of its volume range, the
+  level named (−60 dB on a default range), "on a quiet system you may hear
+  it faintly" (B-351).
 - **The hold.** A sitting holds the output as the benchmark does
   (`PlaybackManager.hold`, label "Comparing filters"): nothing else drives
   HQPlayer, no surface names the filter, no listen is recorded. It drives
@@ -1594,9 +1597,11 @@ the owner's design.
   the end their filter (in the chain too since AB-5: a pick is his only by
   his tap at the result) and their volume are put back; a sitting cut short (the process died, the
   connection went) is put back at HQPlayer's next answer (`hqp_ab.recover`,
-  one put-back of a row at a time; a row with no `last_set` never set the
-  slot — a sitting that died on its first screen, where it waits since
-  AB-5 — and has no filter put back; a speed play's signal still playing at
+  one put-back of a row at a time, over the filter the row set last or was
+  sending — `sending`, on the row before each SetFilter goes out, since a
+  sitting's first can be a candidate's speed play; a row with neither never
+  set the slot — a sitting that died on its first screen, where it waits
+  since AB-5 — and has no filter put back; a speed play's signal still playing at
   the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
   HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends

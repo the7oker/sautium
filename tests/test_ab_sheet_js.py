@@ -64,7 +64,7 @@ const cut = (from, to) => {
 };
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const line = shell.split('\n').find(l => l.includes('const abNum = '));
-eval(line + cut('function fmtAbout', '// The run') + cut('function abReadying', 'function abLoop')
+eval(line + cut('function abReadying', 'function abLoop')
      + cut('// Either side, or both, played again', 'function abAnswers'));
 const cases = JSON.parse(process.argv[process.argv.length - 1]);
 console.log(JSON.stringify(cases.map(c => ({
@@ -363,19 +363,19 @@ def test_the_warm_up_says_its_level_and_what_it_left_out_is_said_once_with_each_
                                            {"name": "ringy", "why": "Left out: it plays at 768 kHz here, and your "
                                                                     "DAC's display would show it.",
                                             "speed": None, "line": None}]}})
-    assert ("HQPlayer plays a test signal and the passage at the bottom of its volume range (−60 dB) while it "
-            "measures. On a quiet system you may hear them faintly.") in _text(quiet)
+    assert ("HQPlayer plays at the bottom of its volume range (−60 dB) while it measures. On a quiet system "
+            "you may hear it faintly.") in _text(quiet)
     # what is left of it is the range said before Start, never one figure (review round 1)
     assert "About 1 to 3 minutes left." in _text(quiet) and "about 1 min" not in quiet
     assert "Then the test begins — or, if a filter cannot keep up here, you see which first." in _text(quiet)
     # a "Try it" measures one filter: no test follows it
     assert "Then the test begins" not in tried and "minutes left" not in tried
     assert "choose the passage" not in quiet and 'data-ab="cancel"' in quiet
-    assert "HQPlayer's volume is fixed" in _text(fixed).replace("&#39;", "'") and "test signal" not in fixed
+    assert "HQPlayer's volume is fixed" in _text(fixed).replace("&#39;", "'") and "volume range" not in fixed
     text = _text(dropped).replace("&#39;", "'")
-    assert text == ("Find my filter Stop 2 filters are left out, measured just now: sinc-L Runs at 0.8× here; it "
-                    "needs 1.0×. ringy Left out: it plays at 768 kHz here, and your DAC's display would show it. "
-                    "4 to hear. Start listening")
+    assert text == ("Find my filter Stop 2 filters are left out of this sitting: sinc-L Runs at 0.8× here, "
+                    "measured just now; it needs 1.0×. ringy Left out: it plays at 768 kHz here, and your DAC's "
+                    "display would show it. 4 to hear. Start listening")
     assert re.search(r'class="btn-primary"[^>]*data-ab="go"', dropped)
 
 
@@ -399,7 +399,8 @@ def test_the_winner_is_named_at_the_end_with_its_cost_and_is_his_only_by_his_tap
     lighter_r = _result(lighter=True, keep_first=True,
                         head="You heard no difference between yours, sinc-MG, and xtr-mp.",
                         sub="xtr-mp is lighter here: it runs at 9.1×, yours at 5.1×.")
-    brk_r = _result(keep_first=True)
+    brk_r = _result(keep_first=True, dropped=[{"name": "long-lp", "speed": 0.7, "line": 1.0,
+                                               "why": "Too slow here, measured just now: 0.7×"}])
     brk_r["phase"], brk_r["result"]["break"] = "break", True
     picked, lighter, none, made, brk, later, stopped = _ab4(
         {"screen": "chainResult", "view": _result()},
@@ -431,6 +432,7 @@ def test_the_winner_is_named_at_the_end_with_its_cost_and_is_his_only_by_his_tap
     assert foot(stopped) == kept and foot(brk) == kept
     assert _text(stopped).startswith("Done So far you preferred xtr-mp.")
     assert "Left out along the way: long-lp — Too slow here, measured just now: 0.7×" in _text(later)
+    assert "Left out along the way: long-lp" in _text(brk)        # review round 2: a break says them too
 
 
 def test_a_key_that_dropped_out_is_marked_as_that_in_the_picker():
@@ -472,3 +474,15 @@ def test_another_app_taking_hqplayer_is_said_and_his_filter_goes_back_on_his_tap
                            "poly-sinc-gauss-xla.",
                    "label": "Put mine back", "sent": [["poly-sinc-gauss-xla", "1x"]],
                    "toasts": ["Your filter is back"]}
+
+
+def test_the_first_screen_says_his_filters_slow_start_for_the_pair_alone():
+    """Review round 2: after a "Try it" the first screen knows his filter's
+    start is slow, and said so under Find my filter too — where the long
+    pause then comes before his side at every blind step, labelled by that
+    sentence."""
+    slow = {"own_slow": 12.3, "own_long": 7.5}
+    pair, chain = _ab4({"screen": "open", "view": _ready(second="xtr-mp", **slow)},
+                       {"screen": "open", "view": _ready(form="chain", **slow)})
+    assert "Your filter takes 12.3 s to start here" in _text(pair) and "pauses around it about 7.5 s" in _text(pair)
+    assert "to start here" not in _text(chain) and "pauses around it" not in _text(chain)

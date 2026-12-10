@@ -6,3 +6,8 @@
 -- one to beat always played first, and in the pair. Idempotent.
 
 ALTER TABLE hqp_ab_duels ADD COLUMN IF NOT EXISTS second_first BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- The filter whose SetFilter is going out, on the row before it is sent: a
+-- sitting that died between the send and its answer puts its own filter
+-- back over it (hqp_ab._put_row_back), the first set of a sitting included.
+ALTER TABLE hqp_ab_sittings ADD COLUMN IF NOT EXISTS sending TEXT;

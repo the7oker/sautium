@@ -12931,7 +12931,7 @@
   function abSpan(prep) {
     const lo = Math.floor(prep.lo_s / 60), hi = Math.ceil(prep.hi_s / 60);
     return prep.hi_s <= 60 ? 'under a minute'
-      : lo < 1 ? `up to ${abNum(hi)} ${hi === 1 ? 'minute' : 'minutes'}` : `about ${abNum(lo)} to ${abNum(hi)} minutes`;
+      : lo < 1 ? `up to ${abNum(hi)} minutes` : `about ${abNum(lo)} to ${abNum(hi)} minutes`;
   }
 
   // `may_measure` over `measured`: before his filter's first play the rate
@@ -13144,7 +13144,7 @@
           <div class="ab-progress"><i data-ab-width="${w.of ? w.done / w.of : 0}"></i></div>
           ${left ? `<p class="ab-warn">${left}</p>` : ''}
           <p class="ab-warn">${v.fixed ? escapeHtml(AB_W5)
-            : `HQPlayer plays a test signal and the passage at the bottom of its volume range${level} while it measures. On a quiet system you may hear them faintly.`}</p>
+            : `HQPlayer plays at the bottom of its volume range${level} while it measures. On a quiet system you may hear it faintly.`}</p>
           ${v.preparing ? `<p class="ab-warn">${v.form === 'pair' ? 'Then the test begins, if both keep up here.'
             : 'Then the test begins — or, if a filter cannot keep up here, you see which first.'}</p>` : ''}
           ${abSay(ab)}
@@ -13157,11 +13157,11 @@
     dropped: (ab) => {
       const v = ab.view, list = v.dropped || [];
       const rows = list.map(d => `<div class="ab-reason"><span><b>${escapeHtml(d.name)}</b><br>${
-        d.speed != null ? `Runs at ${abNum(abSpeed(d.speed))} here; it needs ${abNum(abSpeed(d.line))}.`
+        d.speed != null ? `Runs at ${abNum(abSpeed(d.speed))} here, measured just now; it needs ${abNum(abSpeed(d.line))}.`
           : escapeHtml(d.why)}</span></div>`).join('');
       return `${abBar('Find my filter', AB_STOP)}
         <div class="ab-body"><div class="ab-pad is-top">
-          <p class="ab-line">${abNum(list.length)} ${list.length === 1 ? 'filter is' : 'filters are'} left out, measured just now:</p>
+          <p class="ab-line">${abNum(list.length)} ${list.length === 1 ? 'filter is' : 'filters are'} left out of this sitting:</p>
           <div class="ab-reasons">${rows}</div>
           <p class="ab-warn">${abNum(v.chain.to_hear)} to hear.</p>
           ${abSay(ab)}
@@ -13256,7 +13256,7 @@
             <p class="ab-ctx">${abContext(v.context.words)}</p>
             ${v.rate_note ? `<p class="ab-warn">${abContext(v.rate_note)}</p>` : ''}
             <p class="ab-warn">Keep HQPlayer's window and your DAC's display out of sight.</p>
-            ${abOwnSlow(v)}
+            ${form === 'pair' ? abOwnSlow(v) : '' /* never in the chain: it would name the side heard after the long pause */}
             ${v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : ''}
             ${abSay(ab)}
           </div>
@@ -13287,7 +13287,7 @@
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
-            <p class="ab-warn">One of the two is the one to beat so far. Which of them plays first changes from step to step.</p>
+            <p class="ab-warn">One of the two is the one to beat so far. Which of them plays first is drawn at each step.</p>
             ${abWarnings(v)}
           </div>
         </div>`;
@@ -13369,7 +13369,7 @@
           <h3>Time for a break.</h3>
           <p class="ab-line">The last answers are set aside. ${r.made ? `${escapeHtml(r.picked)} is your filter now.`
             : 'Your filter has not changed.'}</p>
-          ${r.make ? `<p class="ab-line">${escapeHtml(r.head)} ${abContext(r.sub)}</p>` : ''}${abSay(ab)}
+          ${r.make ? `<p class="ab-line">${escapeHtml(r.head)} ${abContext(r.sub)}</p>` : ''}${abDroppedLater(r)}${abSay(ab)}
         </div></div>
         <div class="ab-foot">${abChainFoot(ab, r)}</div>`;
     },

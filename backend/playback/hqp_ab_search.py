@@ -156,7 +156,7 @@ class Filter:
 # (dominant)
 REASONS = ("not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas",
            "heavy_before",
-           "too_heavy", "slow_start", "long_start", "refused", "failed_now", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
+           "too_heavy", "slow_start", "long_start", "refused", "refused_now", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 # The reasons a speed play may take back ("Try it", AB-4): a speed moves with
 # the host's state; a refusal, the rate arithmetic, the atlas and a start
@@ -558,9 +558,6 @@ class Chain:
         self.since_check: List[int] = []      # duel numbers since that check
         self.duels: List[Duel] = []
         self.steps_left = steps
-        # The steps this sitting may take: CHAIN_STEPS, a round more for each
-        # "Keep listening" — what the sheet counts its steps against
-        self.budget = steps
         # Why it ended "done": 'probes' (none left to hear — every axis
         # closed) or 'steps' (the budget spent); only the first offers more
         self.out_of: Optional[str] = None
@@ -682,7 +679,6 @@ class Chain:
             return False
         self.search.reopen()
         self.ended = self.out_of = None
-        self.budget += CHAIN_STEPS - self.steps_left
         self.steps_left = CHAIN_STEPS
         return True
 

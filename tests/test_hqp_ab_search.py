@@ -196,7 +196,6 @@ def test_keep_listening_opens_the_axes_again_for_a_full_round():
     heard = {d.second for d in c.duels}
     assert c.more() and c.ended is None and c.steps_left == S.CHAIN_STEPS
     # its steps counted on from the first round's (review round 1)
-    assert c.budget == 3 + S.CHAIN_STEPS
     step = c.step()
     assert step is not None and step.probe.name not in heard
     c = _chain([F("only", 1, phase=1.0)])
