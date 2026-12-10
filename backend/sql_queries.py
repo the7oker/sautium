@@ -458,10 +458,20 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
                  WHERE tc.artist_id = a.id)
      OR {ARTIST_ALBUM_CREDITED})"""
 
-# The same definition as the set of owned artists' ids, for a pass over all
-# of them (artist_kin): read from the files, where ARTIST_OWNED's three
-# probes per artist would walk the phantom layer's rows. The two are held
-# equal by tests/test_artist_kin_db.py.
+# The same rule in set form: the ids of the owned artists, driven from the
+# owned files (about 1 % of the tracks). Both forms exist because each is
+# cheap at a different scale. ARTIST_OWNED is right for one artist or a short
+# list (a page, a row of tiles, a hydrated list, a sort over a bounded
+# candidate set). It is wrong for a count or a scan over all artists: there it
+# runs once per artist, and its first EXISTS walks each phantom artist's
+# tracks into owned_files. On the master's data (0.3.8), the Streaming
+# library's phantom count made 2.24 M such probes, 3.5 s warm and 11.5 s cold,
+# where this set answers both of its counts in 0.3 s (PHANTOM-STATS-1, B-348).
+# Read it with NOT EXISTS (an anti-join), never NOT IN: NOT IN reads no row at
+# all once the set holds a NULL. Never read it as all artists minus its size
+# either. album_credits names an artist it has no row for as a NULL (filtered
+# here), and only the anti-join stays exact without that filter. The two forms
+# are held to the same set by tests/test_artist_kin_db.py.
 ARTIST_OWNED_SET = """SELECT ta.artist_id FROM owned_files f
                       JOIN track_artists ta ON ta.track_id = f.track_id
                     UNION

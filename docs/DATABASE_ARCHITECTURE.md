@@ -827,6 +827,22 @@ every gate, and the link's own connect refuses an address that is neither
 chosen, registered nor being probed by the person's own look
 (`HqpLink._may_dial`).
 
+### An owned artist is one rule in two forms
+
+**An owned artist is one rule in two forms** (since 2026-12-10,
+PHANTOM-STATS-1, B-348). An artist is owned when an owned file credits him in
+any role or names him its composer, or when MusicBrainz credits him on the
+current group of an owned album. Everyone else is a phantom.
+`sql_queries.ARTIST_OWNED` asks this of one `artists` row, and
+`ARTIST_OWNED_SET` gives the owned artists' ids, driven from `owned_files`.
+`tests/test_artist_kin_db.py` holds the two forms to the same set. Use the
+per-row form for one artist or a short list. Use the set for a count or a
+scan over all artists (the Streaming library's phantom counts, artist_kin's
+round): per row, the predicate walks each phantom's tracks into
+`owned_files` (2.24 M probes, 3.5 s warm, for one count on the master's
+data). Read the set with `NOT EXISTS`, never `NOT IN` and never as all
+artists minus its size.
+
 ---
 
 ## External services and their pace

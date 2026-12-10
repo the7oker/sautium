@@ -430,29 +430,93 @@ def test_a_row_that_is_no_artist_is_nobodys_neighbour_and_nobodys_link(lib):
     assert set(lib.ranked(scenes["dub"][0], "library")[:7]) == set(scenes["dub"][1:])
 
 
-def test_the_owned_set_is_the_owned_predicate(lib):
+def _album_of(lib, artist: str) -> tuple:
+    """(track id, album id) of the artist's first owned track."""
+    lib.cur.execute("""SELECT ta.track_id, av.album_id FROM track_artists ta
+                         JOIN media_files mf ON mf.track_id = ta.track_id
+                         JOIN album_variants av ON av.id = mf.album_variant_id
+                        WHERE ta.artist_id = %s ORDER BY mf.id LIMIT 1""", (artist,))
+    return lib.cur.fetchone()
+
+
+def _credit(lib, album: str, group: str, position: int, name: str, artist) -> None:
+    lib.cur.execute("INSERT INTO album_credits (album_id, release_group, position, name, mbid, artist_id) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)", (album, group, position, name, str(uuid.uuid4()), artist))
+
+
+def test_the_owned_set_is_the_owned_predicate_and_the_streaming_librarys_counts_read_it(lib):
+    """ARTIST_OWNED (per artist) and ARTIST_OWNED_SET (the set) name the same
+    artists on every road to owning one and on the phantoms beside them, and
+    the Streaming library's phantom counts (the set, PHANTOM-STATS-1) are
+    the per-artist predicate's."""
+    from routers.settings import _phantom_section
     from sql_queries import ARTIST_OWNED, ARTIST_OWNED_SET
     scenes = lib.scenes()
-    lib.artist("Far Dub", "dub", owned=False)
+    far = lib.artist("Far Dub", "dub", owned=False)
     # owned through a composer's credit alone, and through an album's credit alone
     composer = lib.artist("Pen Only", "bop", owned=False, bound=False)
     headliner = lib.artist("Name On The Sleeve", "bop", owned=False, bound=False)
-    lib.cur.execute("""SELECT ta.track_id, mf.album_variant_id, av.album_id FROM track_artists ta
-                         JOIN media_files mf ON mf.track_id = ta.track_id
-                         JOIN album_variants av ON av.id = mf.album_variant_id
-                        WHERE ta.artist_id = %s LIMIT 1""", (scenes["bop"][0],))
-    track, _, album = lib.cur.fetchone()
+    track, album = _album_of(lib, scenes["bop"][0])
     lib.cur.execute("INSERT INTO track_credits (track_id, role, artist_id, source, position) "
                     "VALUES (%s, 'composer', %s, 'tag', 0)", (track, composer))
     group = str(uuid.uuid4())
     lib.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (group, album))
-    lib.cur.execute("INSERT INTO album_credits (album_id, release_group, position, name, mbid, artist_id) "
-                    "VALUES (%s, %s, 0, 'Name On The Sleeve', %s, %s)", (album, group, str(uuid.uuid4()), headliner))
+    _credit(lib, album, group, 0, "Name On The Sleeve", headliner)
+    # a name of the credit with no artist here: a NULL in album_credits
+    _credit(lib, album, group, 1, "Nobody Here", None)
+    # a credit left from the album's former group: it owns no one
+    stale = lib.artist("Former Sleeve", "bop", owned=False, bound=False)
+    _, other = _album_of(lib, scenes["bop"][1])
+    lib.cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (str(uuid.uuid4()), other))
+    _credit(lib, other, str(uuid.uuid4()), 0, "Former Sleeve", stale)
+    # a featured artist on an owned track
+    guest = lib.artist("Guest Only", "dub", owned=False, bound=False)
+    lib.track(scenes["dub"][0], "Dub A", "dub", 9, featured=guest)
+    # owned through a file at the HQPlayer alone
+    boxed = lib.artist("Box Only", "kraut", owned=False, bound=False)
+    box_track, box_album = str(uuid.uuid4()), str(uuid.uuid4())
+    lib.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'Box Only 1')", (box_track,))
+    lib.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (box_track, boxed))
+    lib.cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Box Only 1')", (box_album,))
+    lib.cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
+    lib.cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                    "VALUES (%s, '/smb/Box Only 1', 'hqplayer', %s) RETURNING id", (box_album, lib.cur.fetchone()[0]))
+    lib.cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path) "
+                    "VALUES (%s, %s, '/smb/Box Only 1/01.flac')", (box_track, lib.cur.fetchone()[0]))
+    # a phantom of many tracks, and an album credit on a phantom album
+    many = lib.artist("Long Phantom", "kraut", owned=False, bound=False)
+    sleeve = lib.artist("Sleeve Of A Phantom", "kraut", owned=False, bound=False)
+    phantom_album, phantom_group = str(uuid.uuid4()), str(uuid.uuid4())
+    lib.cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Long Phantom I', %s)",
+                    (phantom_album, phantom_group))
+    for n in range(60):
+        tid = str(uuid.uuid4())
+        lib.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, f"Long Phantom {n}"))
+        lib.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                        (tid, many))
+        lib.cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position, length_ms) "
+                        "VALUES (%s, %s, 1, %s, 200000)", (phantom_album, tid, n + 1))
+    _credit(lib, phantom_album, phantom_group, 0, "Sleeve Of A Phantom", sleeve)
+    # Last.fm's bios: of a phantom, of an owned artist, and another source's of a phantom
+    for artist, source in ((many, "lastfm"), (scenes["dub"][1], "lastfm"), (far, "wikipedia")):
+        lib.cur.execute("INSERT INTO artist_bios (artist_id, source, summary) VALUES (%s, %s, 'A bio.')",
+                        (artist, source))
+
     lib.cur.execute(f"SELECT a.id::text FROM artists a WHERE {ARTIST_OWNED} ORDER BY 1")
     by_predicate = [r[0] for r in lib.cur.fetchall()]
     lib.cur.execute(f"SELECT o.artist_id::text FROM ({ARTIST_OWNED_SET}) o ORDER BY 1")
     assert [r[0] for r in lib.cur.fetchall()] == by_predicate
-    assert {composer, headliner} < set(by_predicate) and len(by_predicate) == 26
+    owned = set(by_predicate)
+    assert {composer, headliner, guest, boxed} < owned and len(owned) == 28
+    assert not {far, stale, many, sleeve} & owned
+
+    lib.cur.execute(f"""SELECT count(*), count(*) FILTER (WHERE EXISTS (
+                               SELECT 1 FROM artist_bios ab WHERE ab.artist_id = a.id AND ab.source = 'lastfm'))
+                          FROM artists a WHERE NOT {ARTIST_OWNED}""")
+    phantoms, with_bio = lib.cur.fetchone()
+    section = _phantom_section()
+    assert (section["artists"], section["enrichment"]["lastfm"]) == (phantoms, with_bio) == (4, 1)
 
 
 # ─── the worker ──────────────────────────────────────────────────────────
