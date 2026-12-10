@@ -850,7 +850,29 @@ a budget of its own under it: `lastfm.MONTHLY_BUDGET` (500) requests a
 calendar month (UTC), counted by the pace itself as it lets each request
 through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
 node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
-lane's ceiling is reached. Every request names its lane (`lastfm.Lane`): a
+lane's ceiling is reached. Since 2026-12-10 (LASTFM-LEDGER-1, B-341) a
+request counts when it reaches Last.fm: the unit is still reserved at the
+slot, with the ceiling in the same statement — requests in flight at once
+(their starts a pace apart, each up to 25 s) cannot pass it together — and
+an attempt whose connection never opened (no name, no route, refused, a
+failed TLS handshake or proxy tunnel: pylast's `NetworkError` over httpx2's
+`ConnectError`, `ConnectTimeout`, `ProxyError`) gives it back to the month
+it was taken from (`lastfm._give_back`). Every HTTP answer counts, an error
+or a 5xx included, and so does a read timeout or a reset after the request
+went out. When the last retry of such an attempt finds the route still down,
+the 'lastfm' cooldown is armed for its first window, 30 minutes, never
+escalated (`api_cooldown.arm(escalate=False)`: an attempt that never left
+costs Last.fm nothing, so there is nothing to back off from; the strikes
+stay as the refusals left them; a row no success has cleared keeps its
+onset, so an outage is one notice, whose toast still up and rows say the
+re-armed end — `notices.apply` amends a same-onset item's words), and both lanes wait it out — before, one
+failing artist spent 4 of the background's share at each pass, so an
+outage emptied it in ~9 h. The person's scrobbles and now-playing heed a
+refusal alone: its deadline has a column of its own
+(`external_api_cooldown.refused_until`, delta 101; `api_cooldown.refusing`),
+which an outage's window, outlasting the outage, never moves; a report a
+refusal holds back is lost to Last.fm and logged at warning by its track's
+id. Every request names its lane (`lastfm.Lane`): a
 person looking (a page, Now Playing, the queue's next item) up to the whole
 budget; the person connecting their account counted, never
 refused; the history import and the background loop up to 70 % of the month

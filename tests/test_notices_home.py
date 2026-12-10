@@ -145,14 +145,14 @@ def test_the_enrichment_line_says_its_services_pauses():
     out = json.loads(subprocess.run([NODE, "-e", "'use strict';" + js + _ENRICHMENT % json.dumps(ONE_OF_EACH)],
                                     capture_output=True, text=True, check=True).stdout)
     text = {k: re.sub(r"<[^>]+>", "", v) for k, v in out.items()}
-    assert "Paused · Last.fm asked to slow down — resumes at 14:20" in text["on"]
+    assert "Paused · Last.fm is asked again at 14:20" in text["on"]
     assert "Idle" not in text["on"]
     deezer = "Artist photos and 30-second excerpts paused · Deezer asked to slow down (2× in a row) — resume at 14:20"
     assert deezer in text["on"] and deezer in text["off"]
     assert "Last.fm" not in text["off"]
     # the pass works on through Last.fm's pause (lyrics, the embeddings): it says so, the pause under it
     assert "Catching up · fetching lyrics" in text["working"] and "Paused ·" not in text["working"]
-    assert "Bios, tags and similar artists paused · Last.fm asked to slow down" in text["working"]
+    assert "Bios, tags and similar artists paused · Last.fm is asked again at 14:20" in text["working"]
     assert "Idle · last batch 3 min ago" in text["none"] and "paused" not in text["none"]
 
 
