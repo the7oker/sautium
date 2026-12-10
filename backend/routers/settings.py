@@ -3789,13 +3789,12 @@ def _put_output_prefs(req: OutputPrefs) -> tuple:
     if req.exclusive is not None:
         _write("output.local_exclusive", bool(req.exclusive))
     if req.renderer is not None:
-        from routers.player import keep_renderer, renderer_record
+        from routers.player import _say_listed, keep_renderer, renderer_record
         _write("output.dlna_renderer", renderer_record(req.renderer) if req.renderer else None)
-        if req.renderer:
-            # A renderer chosen is kept in the picker's list from now on,
-            # across restarts and other outputs chosen, until the owner's
-            # Forget (B-369)
-            keep_renderer(req.renderer)
+        # A renderer chosen is kept in the picker's list from now on, across
+        # restarts and other outputs chosen, until the owner's Forget (B-369)
+        if req.renderer and keep_renderer(req.renderer):
+            _say_listed()
 
     # A quality-only change must NOT re-activate the output (that would cut
     # the current track). It just alters the next track's media URL —

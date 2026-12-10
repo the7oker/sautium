@@ -535,11 +535,12 @@ def renderer_record(renderer: dict) -> dict:
     return {**{f: renderer[f] for f in _RECORD_FIELDS if f in renderer}, "udn": udn_key(renderer["udn"])}
 
 
-def keep_renderer(renderer: dict) -> None:
+def keep_renderer(renderer: dict) -> bool:
     """Keep a renderer among those the node lists at every start (the pins):
     the one just chosen as the output (routers.settings) or one a Forget took
     and its Undo puts back (dlna_restore). Kept already, its record is the
-    newer one and its addresses join those it was kept at, its own first."""
+    newer one and its addresses join those it was kept at, its own first.
+    Whether it was kept anew (a row the open pickers do not hold yet)."""
     from playback.dlna_backend import known_locations
     record = renderer_record(renderer)
     with _pins_lock:
@@ -549,6 +550,7 @@ def keep_renderer(renderer: dict) -> None:
         pins[record["udn"]] = {**(renderer_record(prior) if prior else {}), **record,
                                "location": known[0] if known else None, "locations": known}
         _dlna_save_pins(pins)
+    return not prior
 
 
 class AddDeviceRequest(BaseModel):
@@ -986,10 +988,13 @@ async def _unicast_sweep(found: dict, found_hqp: dict, course: "_ScanCourse") ->
 # told among the Library's words by name (`outputs`, routers/settings.py), the
 # whole state each time, so a page takes the newest by (boot, seq) and never
 # replays a course. Replaced, never mutated: readers on other threads keep
-# the dict they started with.
+# the dict they started with. `listed` counts the changes of the kept
+# renderers since the start (_say_listed): every open picker reads its list
+# again at one it has not read, whichever page or press made it.
 _SCAN_STEPS = 40          # the count is told at most this often a sweep (and at each answer)
 _scan_said_lock = threading.Lock()
 _scan_said: dict = {"boot": secrets.token_hex(4), "seq": 0, "running": None, "last": None}
+_listed = 0
 
 
 def scan_said() -> dict:
@@ -1002,6 +1007,17 @@ def _say_scan(**change) -> None:
     from routers.settings import _tell_library_streams
     with _scan_said_lock:
         _scan_said = {**_scan_said, **change, "seq": _scan_said["seq"] + 1}
+    _tell_library_streams("outputs")
+
+
+def _say_listed() -> None:
+    """The renderers the node keeps changed — one kept at a pick or an add,
+    a Forget, its Undo: told as the scan's state is (`listed`)."""
+    global _scan_said, _listed
+    from routers.settings import _tell_library_streams
+    with _scan_said_lock:
+        _listed += 1
+        _scan_said = {**_scan_said, "listed": _listed, "seq": _scan_said["seq"] + 1}
     _tell_library_streams("outputs")
 
 
@@ -1457,6 +1473,7 @@ async def add_device(req: AddDeviceRequest):
             _dlna_looked = {**_dlna_looked, key: True}
         if key in _dlna_discovered:
             _dlna_discovered = {**_dlna_discovered, key: info}
+    _say_listed()
     return {"kind": "dlna", **info}
 
 
@@ -1493,6 +1510,8 @@ async def dlna_remove(req: DlnaRemoveRequest):
     if key in facts:
         _write("output.dlna_opus_seek", {k: v for k, v in facts.items() if k != key})
     taken = pin or (active if chosen else None) or found
+    if taken is not None:
+        _say_listed()
     return {"ok": True, "removed": taken is not None,
             "renderer": renderer_record(taken) if taken is not None else None,
             "pinned": pin is not None, "chosen": chosen}
@@ -1529,6 +1548,7 @@ async def dlna_restore(req: DlnaRestoreRequest):
         with _dlna_lock:
             if record["udn"] not in _dlna_discovered:
                 _dlna_discovered = {**_dlna_discovered, record["udn"]: record}
+    _say_listed()
     return {"ok": True}
 
 

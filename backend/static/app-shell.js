@@ -19470,8 +19470,10 @@
       _takeOutputScan(data.scan);
       // the scan the drawn list was read after: a later end reads it again
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
-      // and the scan whose look at the kept renderers it was read after
+      // and the scan whose look at the kept renderers it was read after, and
+      // the change of the kept renderers it holds
       _outputListLook = data.scan && data.scan.running && data.scan.running.kept ? data.scan.running.id : null;
+      _outputListListed = data.scan ? (data.scan.listed ?? null) : null;
     }
     if (!data) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -19513,10 +19515,15 @@
      runs its line and bar are redrawn in place, never the list under them,
      but for one read when it tells what the renderers the node keeps
      answered at its start (`running.kept`, B-369); its end reads the list
-     again, once (B-222, OUTPUT-SCAN-1). */
+     again, once (B-222, OUTPUT-SCAN-1). A change of the kept renderers
+     (`listed`: one kept at a pick, a Forget, its Undo — on any page) reads
+     it once too. A word read for is marked read at once: the node writes
+     before it tells, so the read it starts holds it, and the words after
+     it start no other read to cancel this one. */
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
   let _outputListLook = null;      // the id of the scan whose look at the kept renderers it was read after
+  let _outputListListed = null;    // the change of the kept renderers it was read after
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19576,7 +19583,7 @@
 
   const _plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-  // An HQPlayer row's dot and its word
+  // A row's dot and its word: an HQPlayer's, a renderer's
   function _hqpDot(state) {
     const cls = state === 'online' ? 'green' : 'dim';
     const text = { online: 'Online', offline: 'Offline', silent: 'Found, but its control is closed',
@@ -19618,8 +19625,15 @@
     const scan = _outputScan;
     const running = scan && scan.running;
     const last = scan && scan.last;
-    if ((!running && (last ? last.id : null) !== _outputListScan)
-        || (running && running.kept && running.id !== _outputListLook)) {
+    if (!running && (last ? last.id : null) !== _outputListScan) {
+      renderOutputSettings(root, 'soft');
+      return;
+    }
+    const looked = running && running.kept && running.id !== _outputListLook;
+    const listed = scan && (scan.listed ?? null) !== _outputListListed;
+    if (looked || listed) {
+      if (looked) _outputListLook = running.id;
+      if (listed) _outputListListed = scan.listed;
       renderOutputSettings(root, 'soft');
       return;
     }
@@ -19671,7 +19685,7 @@
       said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
     }
     const why = !last.failed && block.dataset.quiet === '1'
-      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you have played to stays listed until you forget it. Wake it and Rescan — or add a new one by address.'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you have played to stays listed; × removes it. Wake it and Rescan — or add a new one by address.'
       : '';
     block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
       + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
@@ -19681,30 +19695,33 @@
   // and the toast's Undo hands back what the node answered it took — the
   // pin, the selection, a scan's row (routers/player.py dlna_restore) — so
   // nothing is lost that asks a dialog first. What its Seeks showed is
-  // learnt again at its next Seeks.
+  // learnt again at its next Seeks. One toast a renderer: a second Forget
+  // leaves the first one's Undo standing.
   async function _forgetRenderer(root, udn) {
+    const key = 'output.forget.' + udn;
     const post = (path, body) => fetch(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const refused = async (r, title) => {
+    const refused = async (r, title, words) => {
       const err = r ? await r.json().catch(() => ({})) : {};
-      notices.toast({ kind: 'error', key: 'output.forget', title,
-                      text: escapeProfileHtml(err.detail || 'The node is not answering right now. Try again.') });
+      notices.toast({ kind: 'error', key, title, text: escapeProfileHtml(
+        err.detail || (r ? words : 'The node is not answering right now. Try again.')) });
     };
     const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
-    renderOutputSettings(root, 'soft');
-    if (!r || !r.ok) { await refused(r, 'Renderer not forgotten'); return; }
+    await renderOutputSettings(root, 'soft');
+    if (!r || !r.ok) { await refused(r, 'Renderer not forgotten', 'Could not forget it.'); return; }
     const taken = await r.json();
     if (!taken.removed) return;
     const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
     notices.toast({
-      kind: 'info', key: 'output.forget', title: `${name} forgotten`,
-      text: 'It leaves the list until a scan finds it again or you add it by address.',
+      kind: 'info', key, title: `${name} forgotten`,
+      text: 'Removed from the list. A scan shows it again while it answers; play to it to keep it.'
+        + (taken.chosen ? ' It was your audio output: choose another before you play.' : ''),
       action: { label: 'Undo', run: async () => {
         const back = await post('/api/player/outputs/dlna/restore', {
           renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
         const now = screenRoot();
-        if (now && now.querySelector('[data-output-content]')) renderOutputSettings(now, 'soft');
-        if (!back || !back.ok) await refused(back, `${name} not put back`);
+        if (now && now.querySelector('[data-output-content]')) await renderOutputSettings(now, 'soft');
+        if (!back || !back.ok) await refused(back, `${name} not put back`, 'Could not put it back.');
       } },
     });
   }
@@ -20118,12 +20135,19 @@
     root.querySelectorAll('[data-action="set-quality"]').forEach(el =>
       el.addEventListener('click', () =>
         putOutput({ stream_quality: el.dataset.quality })));
+    // The renderer rows latch their list, not the tapped row: a Forget's
+    // repaint puts the next row under the finger, and its pick would keep
+    // that renderer for good; a desktop double-click's second click is none
+    const rendererList = root.querySelector('[data-output-content]');
     root.querySelectorAll('[data-action="select-renderer"]').forEach(el =>
-      el.addEventListener('click', async () => {
-        const outs = await fetch('/api/player/outputs').then(r => r.json()).catch(() => null);
-        const dlna = outs && (outs.outputs || []).find(o => o.type === 'dlna');
-        const r = dlna && (dlna.renderers || []).find(x => x.udn === el.dataset.udn);
-        if (r) putOutput({ type: 'dlna', renderer: r });
+      el.addEventListener('click', (e) => {
+        if (e.detail > 1) return;
+        onceInFlight(rendererList, async () => {
+          const outs = await fetch('/api/player/outputs').then(r => r.json()).catch(() => null);
+          const dlna = outs && (outs.outputs || []).find(o => o.type === 'dlna');
+          const r = dlna && (dlna.renderers || []).find(x => x.udn === el.dataset.udn);
+          if (r) await putOutput({ type: 'dlna', renderer: r });
+        });
       }));
     const gear = root.querySelector('[data-action="hqp-settings"]');
     if (gear) {
@@ -20150,7 +20174,8 @@
     root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
       el.addEventListener('click', (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
-        onceInFlight(el, () => _forgetRenderer(root, el.dataset.udn));
+        if (e.detail > 1) return;
+        onceInFlight(rendererList, () => _forgetRenderer(root, el.dataset.udn));
       }));
     const addDevice = root.querySelector('[data-action="add-device"]');
     if (addDevice) {

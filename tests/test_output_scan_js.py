@@ -57,11 +57,10 @@ const renderOutputSettings = () => {
   const scan = getAnswers.shift();
   _takeOutputScan(scan);
   _outputListScan = scan.last ? scan.last.id : null;
-  _outputListLook = scan.running && scan.running.kept ? scan.running.id : null;
   _drawOutputScan(lastRoot = picker(false, []));
 };
 let lastRoot = null;
-let _outputScan = null, _outputListScan = null, _outputListLook = null;
+let _outputScan = null, _outputListScan = null, _outputListLook = null, _outputListListed = null;
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
 // and bar made when markup names them), the Rescan button, the empty rows
@@ -173,7 +172,9 @@ getAnswers.push({ boot: 'b', seq: 51, running: run(9, 'reading', 256, 256, 0), l
 _takeOutputScan({ boot: 'b', seq: 52, running: null, last: ended(9, 1, 0) });
 _drawOutputScan(root);
 out.converged = { repaints, left: getAnswers.length, list: _outputListScan, view: view(lastRoot) };
+emulate = false;
 // -- the kept renderers' reach, told while the scan runs, reads the list once ------
+// (the read itself still in flight: the words after it start no other read)
 repaints = 0;
 const looking = { ...run(10, 'asking', 40, 256, 0), kept: null };
 const looked = { ...run(10, 'asking', 41, 256, 0), kept: { answered: 1, of: 2 } };
@@ -183,14 +184,19 @@ _outputListLook = null;
 root = picker(false, []);
 _drawOutputScan(root);
 const beforeLook = repaints;
-getAnswers.push({ boot: 'b', seq: 61, running: looked, last: ended(9, 1, 0) });
 _takeOutputScan({ boot: 'b', seq: 61, running: looked, last: ended(9, 1, 0) });
 _drawOutputScan(root);
-// the count goes on: the list stays as it was read
 _takeOutputScan({ boot: 'b', seq: 62, running: { ...looked, asked: 80 }, last: ended(9, 1, 0) });
-_drawOutputScan(lastRoot);
-out.look = { beforeLook, repaints, left: getAnswers.length, look: _outputListLook };
-emulate = false;
+_drawOutputScan(root);
+out.look = { beforeLook, repaints, look: _outputListLook, line: view(root).line };
+// -- a change of the kept renderers, on this page or another: one read ------------
+repaints = 0;
+_takeOutputScan({ boot: 'b', seq: 63, running: null, last: ended(10, 1, 0), listed: 1 });
+_outputListScan = 10;
+_drawOutputScan(root);
+_takeOutputScan({ boot: 'b', seq: 64, running: null, last: ended(10, 1, 0), listed: 1 });
+_drawOutputScan(root);
+out.listed = { repaints, listed: _outputListListed };
 
 const outputs = (renderers, hqplayers, scan, active = { type: 'hqplayer' }) => _renderOutputs({
   active, scan,
@@ -330,7 +336,14 @@ def test_the_kept_renderers_reach_reads_the_list_once_while_the_scan_runs(out):
     """The look at the kept renderers, told mid-scan, reads the list again
     once — the next counts of the same scan redraw only its line."""
     look = out["look"]
-    assert (look["beforeLook"], look["repaints"], look["left"], look["look"]) == (0, 1, 0, 10)
+    assert (look["beforeLook"], look["repaints"], look["look"]) == (0, 1, 10)
+    assert look["line"] == "Asked 80 of 256 addresses"
+
+
+def test_a_change_of_the_kept_renderers_reads_the_list_once(out):
+    """A Forget, its Undo or a renderer kept at a pick — on this page or
+    another — is told (`listed`), and the picker reads its list once."""
+    assert out["listed"] == {"repaints": 1, "listed": 1}
 
 
 def test_the_saved_address_nothing_answers_at_is_said_plainly(out):
@@ -430,7 +443,8 @@ def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
     assert forgot["reads"] == ["soft"]
     toast = forgot["toast"]
     assert toast["action"] == "Undo" and toast["kind"] == "info"
-    assert "Phone &lt;1>" in toast["title"] + toast["text"]
+    assert toast["key"] == "output.forget.uuid:phone"
+    assert "Phone &lt;1>" in toast["title"] and "audio output" not in toast["text"]
     (restore,) = undone["calls"]
     assert restore["url"] == "/api/player/outputs/dlna/restore"
     assert restore["body"] == {"renderer": {"udn": "uuid:phone", "name": "Phone <1>",
@@ -440,4 +454,5 @@ def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
     assert undone["reads"] == ["soft"]
     refused = said["refused"]
     assert refused["kind"] == "error" and "refused here" in refused["text"]
+    assert refused["key"] == "output.forget.uuid:gone"
     assert said["reads"] == ["soft", "soft", "soft"]
