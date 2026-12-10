@@ -3137,7 +3137,7 @@ def _gated_serve(n, monkeypatch):
     stage = playback_clocks.stage(monkeypatch)
 
     async def slow(item, url, *, front):
-        with stage.held():
+        with stage.held(gate):
             await asyncio.get_running_loop().run_in_executor(None, gate.wait, 10)
         return await ready(item, url, front=front)
     monkeypatch.setattr(n.backend, "_serve_ready", slow)

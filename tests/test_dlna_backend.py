@@ -247,7 +247,8 @@ class FakeRenderer:
         self.acts_first: set = set()
         # An action held until the test lets it go (hold): its request is
         # out exactly as long as the test needs it out
-        self._holds: dict[str, asyncio.Event] = {}
+        # (its wake, on the renderer's loop; the release, set on the test's thread)
+        self._holds: dict[str, tuple[asyncio.Event, threading.Event]] = {}
         self.answered: list[str] = []          # actions in the order their answers went
         self._base = 0.0                  # position at _t0
         self._t0: Optional[float] = None  # monotonic start while PLAYING
@@ -302,14 +303,17 @@ class FakeRenderer:
     def hold(self, action: str) -> Callable[[], None]:
         """`action` takes no effect and gets no answer until the release
         returned here is called."""
+        let_go = threading.Event()
+
         async def _held():
-            self._holds[action] = asyncio.Event()
+            self._holds[action] = (asyncio.Event(), let_go)
         self._run(_held())
 
         def release() -> None:         # again is harmless
             held = self._holds.pop(action, None)
             if held is not None:
-                self._loop.call_soon_threadsafe(held.set)
+                let_go.set()            # at work from here, before its loop runs (Stage.held)
+                self._loop.call_soon_threadsafe(held[0].set)
         return release
 
     def stop_answering(self) -> None:
@@ -578,9 +582,10 @@ class FakeRenderer:
     async def _answer(self, svc: str, st: str, action: str, args: dict):
         self.calls.append((action, args))
         playback_clocks.pulse.beat()
-        if action in self._holds:
-            with self.stage.held():
-                await self._holds[action].wait()
+        held = self._holds.get(action)
+        if held is not None:
+            with self.stage.held(held[1]):
+                await held[0].wait()
         if self.slow.get(action) and action not in self.acts_first:
             await self.stage.sleep(self.slow[action])
         before = self._avt_state()
