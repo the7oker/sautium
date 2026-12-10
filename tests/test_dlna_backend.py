@@ -1196,7 +1196,11 @@ def manager(monkeypatch):
 
 
 def _on_renderer(manager, r: FakeRenderer, items: list) -> None:
-    manager.store.update({"output.type": "dlna", "output.dlna_renderer": r.record})
+    """The renderer chosen as the output — and so kept among the renderers
+    the node lists (B-369), as the pick keeps it — playing `items`."""
+    import routers.player as player_router
+    manager.store["output.type"] = "dlna"
+    player_router.choose_renderer(r.record)
     manager.activate("dlna", renderer=r.record)
     added, _gen = manager.replace_queue(items, play=True)
     assert added == len(items)
@@ -1679,6 +1683,38 @@ def test_a_switch_from_a_paused_renderer_stays_paused_there(tmp_path, proxy, ren
     assert player_router.play()["ok"]
     wait_for(lambda: b.called("Seek"), what="sought on Play")
     assert b.called("Seek")[-1]["Target"] == f"0:00:{int(paused_at):02d}"
+
+
+def test_a_renderer_chosen_once_is_listed_after_a_restart_on_another_output(renderers, manager, picker,
+                                                                           switch, monkeypatch):
+    """B-369: a speaker played to in the morning, then another output
+    chosen, then the node restarted — the speaker is still a row of the
+    picker before any scan has ended, kept by its UDN with the address it was
+    chosen at, and what the row said of it then (answering, pinned) is not
+    kept with it. It used to leave the list until a scan found it again."""
+    speaker = renderers(name="Speaker")
+    switch(type="dlna", renderer={**speaker.record, "answering": True, "pinned": False})
+    switch(type="browser")
+    for name, value in (("_dlna_discovered", {}), ("_dlna_reached", None), ("_dlna_added", {}),
+                        ("_dlna_looked", {})):
+        monkeypatch.setattr(picker, name, value, raising=False)
+    rows = _rows(picker)
+    assert [(r["udn"], r["name"], r["location"], r["pinned"], r["answering"]) for r in rows] == [
+        (speaker.udn, "Speaker", speaker.location, True, None)]
+    (kept,) = manager.store["output.dlna_pinned"]
+    assert kept == {"udn": speaker.udn, "name": "Speaker", "location": speaker.location,
+                    "locations": [speaker.location]}
+
+
+@pytest.mark.parametrize("renderer", [{"udn": "  ", "location": "http://127.0.0.1:9/d.xml"},
+                                      {"udn": "uuid:x", "location": "https://127.0.0.1:9/d.xml"}])
+def test_a_pick_of_a_renderer_no_scan_would_have_taken_is_refused_and_writes_nothing(manager, switch,
+                                                                                   renderer):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        switch(type="dlna", renderer=renderer)
+    assert refused.value.status_code == 400
+    assert "output.dlna_renderer" not in manager.store and "output.dlna_pinned" not in manager.store
 
 
 @pytest.fixture
