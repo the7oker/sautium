@@ -1352,9 +1352,10 @@ sheet over the HQPlayer screen ("Compare by ear"): the minimal version of
 the owner's design.
 
 - **Two forms.** *Find my filter*: the person's filter (the slot the track's source
-  runs) against one candidate a step — Better / No difference / Worse —
-  the champion replayed after "worse" as a focus check, six steps a
-  sitting; candidates are probed contrast first on three axes the atlas
+  runs) against one candidate a step — blind since 2026-12-10 (AB-5): the
+  two play as A and B in an order drawn per step, A / No difference / B —
+  the same two played once more after an answer for the one to beat, as a
+  focus check, six steps a sitting; candidates are probed contrast first on three axes the atlas
   measures (the phase type, the −3 dB point over Nyquist, the ringing in
   source samples), a bracket per axis narrowed by the answers; it waits
   for the atlas. Since 2026-12-09 (AB-4) an earlier sitting's answers only
@@ -1363,7 +1364,7 @@ the owner's design.
   as the history's lines with "Start again", one tap that sets them aside
   from that sitting on (the rows stay; the sheet says it was done). *Two filters,
   blind*: their filter against one they choose from what this computer keeps
-  up with, "1 / 2" in blocks of two rounds (each side first once a block),
+  up with, "A / B" (since AB-5; "1 / 2" before) in blocks of two rounds (each side first once a block),
   stopped by two "no difference", a clear pick (a flat Beta prior,
   P > 95 %) or ten rounds. Filters only, in PCM and in SDM mode; never PCM
   against DSD; never a pair at two output rates. A list with no filter to
@@ -1386,15 +1387,16 @@ the owner's design.
   play, or refused by HQPlayer, it is said and stays listed. Find my filter
   refused at the open says why from the sitting's view, its left-out list
   with "Try it" beside it, and opens once a try gives it a candidate. Where no play can read it (a
-  multichannel track, a fixed volume, a conversion across families), a
+  multichannel track too short to be read on itself — since AB-5 a longer
+  one is — a fixed volume, a conversion across families), a
   prior measured as a mark is — a benchmark point or three listens — that
   keeps up admits, and one that does not is said at its key ("Too slow
   here: 1.20×, read at 48 kHz → 705.6 kHz on 6.3.2"). *One verdict*: a key that dropped out is class "no" in
   the picker as in the sheet ("drops out"); a filter the picker shows green
-  is never left out as slow. *The chain's end*: his filter replaced on "No
-  difference" alone is asked back (keep yours, the default, or the lighter
-  one) — however the sitting ends, a halt, a failure or a crash included,
-  it leaves him on his own unless he took the lighter one — and with every axis closed and filters unheard "Keep listening"
+  is never left out as slow. *The chain's end*: however the sitting ends, a
+  halt, a failure or a crash included, it leaves him on his own (since AB-5
+  nothing is written to HQPlayer's slot before his tap at the result; AB-4
+  asked back a filter replaced on "No difference" alone) — and with every axis closed and filters unheard "Keep listening"
   opens them again for the sitting. *Stopped at Auto*: the sheet offers the
   queue's track played or an output rate from HQPlayer's list, set for the
   sitting and put back at its end (`set_rate`, `before_rate`, written before
@@ -1464,7 +1466,7 @@ the owner's design.
   On the development machine SDM sinc-L's start (12.6 s) leaves it out of
   a sitting anyway.
 - **The warm-up** — at the bottom of HQPlayer's volume range, read back,
-  before the sheet — plays every filter the sitting may play once and
+  after Start since 2026-12-10 (AB-5; before the sheet until then) — plays every filter the sitting may play once and
   measures its delay, its start, its resume's way to the output and how
   long after its sound its end shows (HQPlayer
   sends all-zero frames through its output delay after an entry's end, and
@@ -1476,7 +1478,9 @@ the owner's design.
   over 10 s is left out ("Takes too long to start here to compare it");
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
-  rate families), and the sheet says its pauses are long. A candidate
+  rate families), and the pair's sheet says its pauses are long (never the
+  chain's since AB-5: there it would label the side heard after the long
+  pause). A candidate
   whose silence beside the person's filter, read from the warm-up, is over
   10 s is left out too, in either form (since 2026-12-09, AB-3: a listener
   forgets across a long silence; at PCM 1x sinc-M's output delay of 36.7 s
@@ -1485,8 +1489,8 @@ the owner's design.
   too long to compare by ear". The pair's round plays two resumes and an
   end, the chain's step one of each, so one over it in the pair alone
   leaves only the pair's list. The person's own filter over it is kept,
-  and the sheet says up front that the pauses around it are about that
-  long; each candidate is then held to the bound by its own need. Two
+  and the pair's sheet says up front that the pauses around it are about
+  that long; each candidate is then held to the bound by its own need. Two
   candidates are not held to it beside each other (a chain's step between
   two of them may be longer). The lead is
   0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
@@ -1499,7 +1503,9 @@ the owner's design.
   fragment whose silence missed plays on (since 2026-12-08, AB-3: until then
   the step was played again), the timings of the filters it played grown
   for the later steps, and each duel keeps the silence it was played at
-  (none in the chain) and each side's own (`gap_first_s`, `gap_second_s`);
+  (none in the chain) and each side's own (`gap_first_s`, `gap_second_s`:
+  in the chain by role since AB-5, the one to beat's and the candidate's;
+  in the pair by the order heard);
   the pair's round with a
   miss is answered and kept uncounted, its order heard again first. A pause
   that took hold inside the lead (`mark`) or let the music through
@@ -1509,7 +1515,8 @@ the owner's design.
   round's silence at least, the chain's unaligned as its steps; an answer tapped meanwhile is taken once the replay is
   over (`hqp_ab_duels.replays_first`, `replays_second`). *The chain plays
   two fragments every step* — the one before, then the next (the check:
-  the one before, then theirs) — and the filters its answers can reach
+  the one before, then theirs; since AB-5 the one to beat and the candidate
+  in a drawn order, the check the same two again) — and the filters its answers can reach
   next are warmed between two steps, never inside one, its screen saying
   so. *Priors* (AB-3; since AB-4 a play decides wherever one can read the
   filter): where the track's key has no mark of this engine build and
@@ -1524,15 +1531,92 @@ the owner's design.
   its speed with the benchmark's signal, the meter closed, and writes it as
   a `sitting` sample, read wherever a benchmark point is; one too slow
   there, or unread, leaves the sitting.
+- **Since 2026-12-10 (AB-5; the owner's sitting on the master, 0.3.8).**
+  *Blind in both forms*: a step of Find my filter names no filter and says
+  nothing of which is his; the order heard is drawn per step, balanced in
+  blocks of two, and kept on the duel (`hqp_ab_duels.second_first`, delta
+  102: the candidate was heard first — `first_name` is the one to beat,
+  `second_name` the candidate). "No difference" keeps the cheaper one as
+  the one to beat (more than 10 % faster). Nothing is said mid-sitting on a
+  pick and nothing is written to HQPlayer: the result names the filter
+  preferred, or the lighter one "no difference" left, with its cost beside
+  his, and "Make it my filter" writes it (`/api/hqplayer/ab/adopt`); "Keep
+  mine" writes nothing, and is the first button wherever the sitting was
+  cut short (a Stop, a break) or only "no difference" was heard. What a
+  step draws gives nothing away either: its dots count every step played,
+  the focus check like any other, with no total; each side's own silence
+  is not shown (his filter's would recur from step to step), and "Long
+  pauses…" stays once said. *The sheet opens on the passage and the form*, no
+  play before it. *The warm-up runs after Start*, over what that choice
+  plays: the pair's two (a second that cannot keep up is refused in words
+  that name it and its measured speed), or the chain's candidates; one
+  HQPlayer refuses to set (its SetFilter answered with an error — at Start
+  or in a warm-up between two steps) leaves with HQPlayer's own word, and
+  the rest goes on, those timed before it still held to the pause's bound;
+  any other failure there (a speed play's Status gone quiet among them) is
+  no filter's own and ends the sitting. A speed play that stops without
+  having moved is started again, once, as the benchmark's point is; only
+  one that stops again, a Play HQPlayer refuses, a start that never came or
+  a Status that names no source leaves its filter as unread ("Its speed could not be read here just now", with "Try it"); a
+  speed play cut short once it ran (stopped, starved, silent: "not the DSP
+  falling behind") is no filter's own and ends the sitting. HQPlayer failing inside the test,
+  after an answer, ends it with what was answered shown as a Stop's is (in
+  the chain "Keep mine" first) and why it ended; where HQPlayer did not
+  take their filter back the result or the break says so — not answering, or
+  refusing it — and offers no pick; a pick HQPlayer refuses at "Make it my
+  filter" is not said as made. A word
+  under the form says first how long getting ready takes, as a range, and
+  how many filters are measured first — the 10th to 90th percentile of
+  this HQPlayer build's own measured plays in the mode
+  (`hqp_dsp_samples.init_s + settle_s`), 11–21 s a speed play where it has
+  none, 2–6 s a timing play — never one figure, on the warm-up's screen
+  either ("About 1 to 3 minutes left"); before his filter's first play the
+  rate is not yet the one that plays, so it says "up to N filters".
+  *Proof, not guesses*: what is known only chooses and orders candidates; a
+  filter is left out as too slow on its own speed alone, measured in this
+  warm-up or held as a mark at this key (what else takes one out is its own
+  play's too: the rate it plays at, its start, its pause, HQPlayer's
+  refusal to set it), and each one the warm-up left out is
+  listed once before the first step with its reason and, when too slow,
+  its speed beside the line that keeps up ("Runs at 0.8× here, measured
+  just now; it needs 1.0×"); one a later warm-up between steps leaves out is said with the
+  result. A node that never ran the benchmark gets the same sitting, its
+  warm-up longer. *The rate is the one that plays*: stopped, HQPlayer's
+  rate slot lists a ceiling, and under its adaptive output rate the track
+  plays under it, so a sitting read at the listed rate judged every filter
+  at a key nothing plays at (the owner's question 4). His own filter's
+  first play — the passage, its speed play, its timing play — says the
+  rate (Status's `active_rate`); read at another, the context, the marks
+  and both lists are read again at it before a candidate is chosen, and
+  the sheet says "HQPlayer plays this track at 352.8 kHz, not 705.6 kHz:
+  the comparison is at 352.8 kHz." Until that play, a listed rate across
+  rate families from the track is said as that, with the way on ("Play the
+  passage once"); a local HQPlayer whose adaptive output rate is off is
+  taken at its listed rate. A candidate that plays at another rate
+  than his leaves at its first play, as before. *A source with no test
+  signal* (multichannel, a rate outside the benchmark's entries) has its
+  filters' speed read on the track itself (up to 120 s of it; a track
+  under 30 s is too short). *Across rate families*
+  nothing is measured during a comparison: a filter a prior admits compares
+  as before, the others are said with what he can do (an output rate of the
+  track's family, or adaptive output rate) — the Benchmark is not offered
+  there, it asks only rates of the source's family. *The warm-up's words*
+  say what is heard: HQPlayer playing at the bottom of its volume range, the
+  level named (−60 dB on a default range), "on a quiet system you may hear
+  it faintly" (B-351).
 - **The hold.** A sitting holds the output as the benchmark does
   (`PlaybackManager.hold`, label "Comparing filters"): nothing else drives
   HQPlayer, no surface names the filter, no listen is recorded. It drives
   HQPlayer on a connection of its own and taps HQPlayer's meter
-  (`hqp_meter.tap`). A swap writes the context's slot only (1x or Nx), at
-  once. At the end the champion (the chain) or their filter (the pair) and
-  their volume are put back; a sitting cut short (the process died, the
+  (`hqp_meter.tap`). A play writes the context's slot only (1x or Nx). At
+  the end their filter (in the chain too since AB-5: a pick is his only by
+  his tap at the result) and their volume are put back; a sitting cut short (the process died, the
   connection went) is put back at HQPlayer's next answer (`hqp_ab.recover`,
-  one put-back of a row at a time; a speed play's signal still playing at
+  one put-back of a row at a time, over the filter the row set last or was
+  sending — `sending`, on the row before each SetFilter goes out, since a
+  sitting's first can be a candidate's speed play; a row with neither never
+  set the slot — a sitting that died on its first screen, where it waits
+  since AB-5 — and has no filter put back; a speed play's signal still playing at
   the warm-up's level is stopped first (AB-3, 2026-12-08), anything else
   HQPlayer then plays left as it is); a DSP
   change from elsewhere, or another controller playing while it sits, ends

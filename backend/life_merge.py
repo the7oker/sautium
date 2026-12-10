@@ -661,10 +661,11 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         merged["duels"] = run("""
             INSERT INTO hqp_ab_duels (sitting_id, n, first_name, second_name, answer, axis,
                                       check_step, counted, swapped, silence_s, replays_first,
-                                      replays_second, gap_first_s, gap_second_s, answered_at)
+                                      replays_second, gap_first_s, gap_second_s, second_first,
+                                      answered_at)
             SELECT n.id, d.n, d.first_name, d.second_name, d.answer, d.axis, d.check_step,
                    d.counted, d.swapped, d.silence_s, d.replays_first, d.replays_second,
-                   d.gap_first_s, d.gap_second_s, d.answered_at
+                   d.gap_first_s, d.gap_second_s, d.second_first, d.answered_at
               FROM _S_.hqp_ab_duels d
               JOIN _S_.hqp_ab_sittings s ON s.id = d.sitting_id
               JOIN _ab_map m ON m.old_id = s.id

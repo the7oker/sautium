@@ -952,18 +952,16 @@ class AbOpen(BaseModel):
 
 
 class AbAsk(BaseModel):
-    name: Literal["learn", "passage", "form", "begin", "answer", "replay", "decide", "stop",
+    name: Literal["learn", "passage", "form", "begin", "go", "answer", "replay", "stop",
                   "try", "fresh", "end"]
     from_s: Optional[float] = None
     length_s: Optional[float] = Field(default=None, gt=0, le=60.0)   # the sitting clamps it to the view's `lengths`
     form: Optional[Literal["chain", "pair"]] = None
     second: Optional[str] = None
-    answer: Optional[Literal["better", "worse", "same", "1", "2"]] = None
+    answer: Optional[Literal["a", "b", "same"]] = None    # the side heard first, the second, no difference
     side: Optional[Literal["first", "second", "both"]] = None
-    make: Optional[bool] = None
     filter: Optional[str] = Field(default=None, max_length=200)    # "Try it": a filter left out (AB-4)
     more: Optional[bool] = None           # the chain's end: keep listening (AB-4)
-    lighter: Optional[bool] = None        # the chain's end: take the lighter one, not his own (AB-4)
     sitting: Optional[str] = Field(default=None, max_length=64)    # the view's `key`: the sheet's own
 
 
@@ -987,7 +985,8 @@ def get_ab() -> Dict[str, Any]:
 
 @router.post("/ab")
 def open_ab(req: AbOpen) -> Dict[str, Any]:
-    """A door's tap: the sitting starts with its warm-up; 409 with the
+    """A door's tap: the sitting opens on the passage and the form (its
+    warm-up comes after the choice, AB-5); 409 with the
     reason (and a `code` where the sheet offers a way on) when it cannot."""
     from playback import hqp_ab
     try:
@@ -1004,7 +1003,7 @@ def ask_ab(req: AbAsk) -> Dict[str, Any]:
     args = req.model_dump(exclude_none=True)
     name = args.pop("name")
     need = {"passage": ("from_s", "length_s"), "form": ("form",), "answer": ("answer",),
-            "replay": ("side",), "decide": ("make",), "try": ("filter",)}.get(name, ())
+            "replay": ("side",), "try": ("filter",)}.get(name, ())
     if any(k not in args for k in need):
         raise HTTPException(status_code=400, detail=f"{name} needs {', '.join(need)}")
     try:
@@ -1023,7 +1022,8 @@ def close_ab(req: AbClose) -> Dict[str, Any]:
 
 @router.post("/ab/adopt")
 def adopt_ab() -> Dict[str, Any]:
-    """The pair's "Make it my filter": the other one into the context's slot."""
+    """The result's "Make it my filter": the pair's other filter, or the
+    chain's winner (AB-5), into the context's slot."""
     from playback import hqp_ab
     try:
         out = hqp_ab.adopt()
