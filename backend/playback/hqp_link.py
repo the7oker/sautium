@@ -2214,7 +2214,11 @@ def probing(host: str, port: int):
 
 def selected() -> Optional[HqpLink]:
     """The link of the HQPlayer the person chose (hqp_library.driven), None
-    while none is chosen."""
+    while none is chosen. Taken as the chosen one here (the start's first
+    ask), it dials the address saved from then on, as choose has it: a link
+    another alias of the same HQPlayer made first (a library row's, the
+    picker's) would follow that alias out of this machine (_rekey) while
+    the pick stays."""
     global _chosen
     import hqp_library
     address = hqp_library.driven()
@@ -2222,8 +2226,11 @@ def selected() -> Optional[HqpLink]:
         return None
     link = link_for(*address)
     with _registry_lock:
-        if _chosen is None:
+        adopted = _chosen is None
+        if adopted:
             _chosen = link.key
+    if adopted:
+        link.readdress(*address)
     return link
 
 
@@ -2244,11 +2251,17 @@ def choose(host: str, port: int) -> HqpLink:
     other link goes on: a library sync of another box, the picker's
     probes."""
     global _chosen
-    link = link_for(host, port)
-    link.unretire()
-    with _registry_lock:
-        before, _chosen = _chosen, link.key
-        old = _links.get(before) if before is not None and before != link.key else None
+    while True:
+        link = link_for(host, port)
+        link.unretire()
+        with _registry_lock:
+            # moved off its key meanwhile by an event of its own (_rekey) —
+            # and retired, if another link held the key it went to: ask again
+            if _links.get(link.key) is not link:
+                continue
+            before, _chosen = _chosen, link.key
+            old = _links.get(before) if before is not None and before != link.key else None
+        break
     # Chosen first: the alias's answer read again here may move the link
     # (_rekey), and the chosen one keeps its key's place
     link.readdress(host, port)

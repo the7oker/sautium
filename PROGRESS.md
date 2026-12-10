@@ -2477,7 +2477,8 @@ B-158).
   (a rescan's forget, a forgotten endpoint: its delete trigger wakes the
   queue's files listener as `media_files`' does): a path no longer listed
   takes that HQPlayer's other copy of the track, else the best rip here,
-  else the track itself.
+  else the track itself; one whose listed file's track the canon rewrote
+  takes the new uuid, as a file slot does.
 
 ### A library of several folders (2026-11-26)
 

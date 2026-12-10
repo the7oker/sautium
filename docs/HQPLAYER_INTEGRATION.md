@@ -2102,7 +2102,10 @@ place and a link it displaces retiring; before such an event another alias
 of this machine (the loopback row's library requests) asking for its link
 moves it too and gets one of its own — this machine's loopback is never
 handed a link dialling a box that now holds the address (since 2026-12-10,
-B-368). The
+B-368). Moved that way, the link's `here` waits for its own next event (an
+address that left ends its connection; the next one decides). The chosen
+link dials the address saved, whichever alias made it (`selected`, as
+`choose`), so it moves with the pick's own key. The
 way files reach HQPlayer, the hardware stamped on its row, its log's place
 and the host agent's watch read the link's answer, never the interfaces per
 queue item (since 2026-12-10, B-362): where the node shares the host's
