@@ -522,14 +522,15 @@ opening their page (`artist_kin_seeds.asked`).
   analysed tracks of 3.5 k owned artists; 34 k artists with MusicBrainz
   rows; the dump) in a container held to four CPUs and 4 GB, the
   round on two of them at nice 19: 63 s for all 5 710 seeds (the snapshot
-  open for 23 of them), about 330 MB of its own memory
+  open for 19 of them), about 350 MB of its own memory
   at the peak (the track means, held once, are 2 KB a track).
 - **A merge or a delete** takes the rows with the artist (`ON DELETE
   CASCADE` on both columns), and the next round — the merge's own word wakes
   it — computes the artists its tracks went to.
 - **Readers**: one fragment, `artist_kin.KIN_SQL`, behind radio's kin arm
-  (`track_similarity`) and Discovery's `seed_kin`: the seed, its first 30
-  ranked neighbours of each side and its first 30 links of each reason;
+  (`track_similarity`) and Discovery's `seed_kin`: the seed, its first 20
+  ranked neighbours of each side and its first 20 links of each reason
+  (`KIN_ARM_NEIGHBOURS`: the width Last.fm's list had);
   Last.fm's `similar_artists` rows only for a seed with no ranked row of
   ours (`LASTFM_FILLS`, set in advance). The artist page shows ours the same
   way (`routers/artists._KIN_TILES_SQL`): the owned first — the links to

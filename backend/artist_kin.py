@@ -92,9 +92,10 @@ ERA_LINE_YEARS = 5
 # A line names at most this many tags, moods or instruments.
 DETAIL_NAMES = 2
 # How many of a seed's neighbours of each side, and of its links of each
-# reason, radio's kin arm and Discovery's seed_kin take (Last.fm gave at
-# most 20; the slice's probes show 30 against 50).
-KIN_ARM_NEIGHBOURS = 30
+# reason, radio's kin arm and Discovery's seed_kin take: Last.fm's width (it
+# gave at most 20), so the arm changed its source and not its breadth. Wider
+# is a listen test's to decide, not a probe's.
+KIN_ARM_NEIGHBOURS = 20
 # A seed's links kept of each reason, the most attested first: an artist of
 # fifty years has recorded with hundreds.
 LINKS_KEPT = 50

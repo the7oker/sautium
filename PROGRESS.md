@@ -603,12 +603,15 @@ implementation details live in the code, DB and git history.
   whole (63 s in a four-CPU container's share on the master's size) — what
   is current is decided by a digest of the inputs, and a row that stayed is
   not rewritten. The stated links (recorded with, plays songs by, played
-  together) are rows of their own, never a term of a score. On a copy of
-  the master's database the arm grows from Last.fm's ~20 artists a seed to
-  ~55, past `KIN_ARM_CAP` for ten of the eleven seeds probed (Sade: 799 → 2 233 analysed
-  tracks, the nearest 1 200 taken); a station's first 30 tracks stayed the
-  same and 192 of its first 200 (the arm is recall, the ranking is the
-  chamfer's). Phantom growth, the discovery graph and the slice asks still
+  together) are rows of their own, never a term of a score. The arm
+  takes a seed's first 20 of each side and of each link reason
+  (`KIN_ARM_NEIGHBOURS`: Last.fm's width, so the source changed and the
+  breadth was not widened on purpose; 30 or 50 is a listen test's). On a
+  copy of the master's database that is 41–56 artists a seed against
+  Last.fm's ~20 (both sides and the links), past `KIN_ARM_CAP` for seven of
+  the eleven seeds probed (Sade: 799 → 1 560 analysed tracks, the nearest
+  1 200 taken); a station's first 30 tracks stayed the same and 194 of its
+  first 200 (the arm is recall, the ranking is the chamfer's). Phantom growth, the discovery graph and the slice asks still
   read `similar_artists`. Mechanics: DATABASE_ARCHITECTURE § "Our own
   similar artists are computed on the node".
 - **The station dried up after four batches (2026-07-06).** HNSW's default
