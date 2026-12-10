@@ -80,7 +80,7 @@ def _ab3(*cases):
     return json.loads(out)
 
 
-def _step(kind, labels, **kw):
+def _step(labels, **kw):
     return {"phase": "testing", "form": "chain", "silence_s": None, "passage": {"length_s": 8},
             "step": {"labels": labels, "answerable": True, "replay": True, **kw}}
 
@@ -91,17 +91,17 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
     (the answer stays open); between steps the progress line says what is
     made ready, the speed play's first (A3-10)."""
     chain, check, pair, during, tapped, learning, ahead, measuring = _ab3(
-        {"view": _step("next", ["A", "B"])},
-        {"view": _step("check", ["A", "B"])},
-        {"view": {**_step("round", ["A", "B"]), "form": "pair"}},
-        {"view": _step("next", ["A", "B"], replay=False),
+        {"view": _step(["A", "B"])},
+        {"view": _step(["A", "B"])},
+        {"view": {**_step(["A", "B"]), "form": "pair"}},
+        {"view": _step(["A", "B"], replay=False),
          "sound": {"which": "B", "start": 0, "end": 1e12}},
-        {"view": _step("next", ["A", "B"]), "local": {"replay": 3}},
+        {"view": _step(["A", "B"]), "local": {"replay": 3}},
         {"view": {"phase": "learning", "form": "chain", "step": None, "passage": {"length_s": 8}},
          "sound": {"which": "yours", "start": 0, "end": 1e12}},
-        {"view": {**_step("next", ["A", "B"], answerable=False, replay=False), "ahead": True,
+        {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 1, "of": 3}, "measuring": None}},
-        {"view": {**_step("next", ["A", "B"], answerable=False, replay=False), "ahead": True,
+        {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}}})
     def words(html):
         return re.findall(r">([^<>]+)</button>", html)
@@ -119,7 +119,7 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
 
 
 def test_the_silence_under_way_names_no_length():
-    silent, = _ab3({"view": _step("next", ["A", "B"], answerable=False, replay=False)})
+    silent, = _ab3({"view": _step(["A", "B"], answerable=False, replay=False)})
     assert silent["state"] == "silence"
 
 

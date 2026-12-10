@@ -101,7 +101,8 @@ and keeps the person's answers.
   HQPlayer work), written as a 'sitting' sample (hqp_load.write); too slow,
   dropping out or unread, it leaves with that reason. A source the
   benchmark makes no signal for (multichannel, a rate outside its entries)
-  is read on a stretch of the track itself (AB-5; SPEED_CUT_S). It takes a
+  is read on a stretch of the track itself (AB-5; SPEED_CUT_MAX_S of it at
+  most, a track under SPEED_CUT_S being too short). It takes a
   volume the sitting can lower and the conversion in its rate family:
   elsewhere (`no_play`) a prior measured as a mark is (a benchmark point or
   PASSIVE_COVER listens) that keeps up admits, and nothing else — across
@@ -630,8 +631,8 @@ class Sitting:
         self.link = None
         self._halt = threading.Event()
         self._tokens: Tuple[str, ...] = ()
-        # What the sitting waits for an answer to: one answer (or cost
-        # sheet's decision) a window, taken under the condition (ask)
+        # What the sitting waits for an answer to: one answer (or the end's
+        # choice) a window, taken under the condition (ask)
         self._open_for: Optional[str] = None
         # A fragment's pause took hold before the source at least once (§13 Q8);
         # one of the test's: only there is the source due before the resume,
@@ -1713,7 +1714,7 @@ class Sitting:
         link("set_volume", value)
         st = link("get_state")
         if st is None or abs(st["volume"] - value) > _DB_EPS:
-            raise Refused("HQPlayer did not take the volume — the comparison stops")
+            raise Refused("HQPlayer did not take the volume")
 
     # -- one fragment (§15.1) -----------------------------------------------------------
 

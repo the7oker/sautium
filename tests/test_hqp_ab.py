@@ -3422,22 +3422,33 @@ def test_with_nothing_left_out_the_test_begins_by_itself(ab):
     assert ab.wait(lambda: ab.mgr.held is None, 20)
 
 
-def test_a_filter_hqplayer_did_not_take_back_is_said_at_the_result_and_no_pick_is_offered(ab, monkeypatch):
-    """Review round 3: with HQPlayer gone quiet at the end the result still
-    said "Nothing changed in HQPlayer" and offered the pick, while the
+@pytest.mark.parametrize("refused, owed", [
+    (None, "silent"),                       # HQPlayer did not answer
+    (("xla", None, False), "refused"),      # it answered, and would not take the filter
+    ((None, -10.0, False), None),           # the volume alone refused: his filter is back
+])
+def test_a_filter_hqplayer_did_not_take_back_is_said_at_the_result_and_no_pick_is_offered(ab, monkeypatch,
+                                                                                          refused, owed):
+    """Review rounds 3 and 4: with HQPlayer gone quiet at the end the result
+    still said "Nothing changed in HQPlayer" and offered the pick, while the
     filter last played sat in his slot until the put-back at HQPlayer's
-    next answer."""
+    next answer. Said by its cause — silent, or refusing the filter — and
+    not at all where only the volume was refused (the report's)."""
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     ab.begin(timeout=600)
-    ab.answer("same")
+    ab.answer("better")
     _answerable(ab)
-    monkeypatch.setattr(hqp_ab.Sitting, "_put_back", lambda self: False)
+
+    def not_put_back(self):
+        self.refused = refused
+        return False
+    monkeypatch.setattr(hqp_ab.Sitting, "_put_back", not_put_back)
     hqp_ab.command("stop")
     v = ab.wait_phase("result", "ended")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
     r = hqp_ab.view()["result"]
-    assert v["phase"] == "result" and r["owed"] == "silent" and not r["make"]
+    assert v["phase"] == "result" and r.get("owed") == owed and r["make"] is (owed is None)
 
 
 def test_hqplayer_failing_before_any_answer_ends_the_sitting_with_its_line_alone(ab):
@@ -3561,3 +3572,31 @@ def test_a_pick_hqplayer_refuses_is_not_said_as_made(ab):
     ab.fake.refuse = set()
     hqp_ab.adopt()
     assert hqp_ab.view()["result"]["made"] and ab.fake.FILTERS[ab.fake.slots["x1"]] == champ
+
+
+def test_hqplayer_going_quiet_in_a_speed_play_ends_the_sitting_and_blames_no_candidate(ab, monkeypatch):
+    """Review round 3, tested after the verifier: five Status reads with no
+    answer during a candidate's speed play are HQPlayer's failure — the
+    sitting ends, and no filter is left out as unread."""
+    _marks(monkeypatch, {})
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    real, quiet = s.link, {"left": 5}
+
+    class Quiet:
+        def __call__(self, method, *args, **kw):
+            if method == "get_status" and quiet["left"] and ab.fake.FILTERS[ab.fake.slots["x1"]] != "xla":
+                quiet["left"] -= 1
+                return None
+            return real(method, *args, **kw)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    s.link = Quiet()
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", timeout=600)
+    assert v["ended"] == "failed" and v["note"].startswith("HQPlayer stopped reporting its status")
+    assert quiet["left"] == 0 and v["dropped"] == [] and not s._gone
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"

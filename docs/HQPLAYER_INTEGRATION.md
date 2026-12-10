@@ -1556,8 +1556,8 @@ the owner's design.
   any other failure there (a speed play's Status gone quiet among them) is
   no filter's own and ends the sitting. A speed play that stops without
   having moved is started again, once, as the benchmark's point is; only
-  one that stops again, or a Play HQPlayer refuses, leaves its filter as
-  unread ("Its speed could not be read here just now", with "Try it"); a
+  one that stops again, a Play HQPlayer refuses, a start that never came or
+  a Status that names no source leaves its filter as unread ("Its speed could not be read here just now", with "Try it"); a
   speed play cut short once it ran (stopped, starved, silent: "not the DSP
   falling behind") is no filter's own and ends the sitting. HQPlayer failing inside the test,
   after an answer, ends it with what was answered shown as a Stop's is (in
