@@ -3557,8 +3557,8 @@ def get_hqplayer_prefs() -> Dict[str, Any]:
 def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
     """The one place the HQPlayer this node drives is set — the person's
     pick: persisted to user_settings — an HQPlayer on this machine under
-    the machine's own name, never one of its LAN addresses
-    (hqp_library.saved_as) — copied onto the runtime settings
+    its loopback where the node shares the host's network, never one of
+    its LAN addresses (hqp_library.saved_as) — copied onto the runtime settings
     (hqp_library.driven reads the copy), and its link chosen
     (hqp_link.choose) — another HQPlayer's link takes over and the old one
     retires: what it still owes goes, everything else it held gives up. The
@@ -3850,11 +3850,22 @@ def load_hqplayer_from_db() -> None:
     than the Output picker, which db_migrate's hqp_choice_v1 saved once; left
     in place it was the address every "saved, else the default" reader
     dialled on a node whose owner chose no HQPlayer. Dropped before the
-    read: a failed read leaves no default behind."""
+    read: a failed read leaves no default behind. A pick of this machine at
+    one of its addresses is saved under the loopback here (hqp_library.
+    saved_as), as a pick is since 2026-12-10."""
+    import hqp_library
     from config import settings as app_settings
     app_settings.hqplayer_host = None
     host = _read("hqplayer.host")
     port = _read("hqplayer.port")
+    if host and hqp_library.saved_as(host) != host:
+        # Picked at one of this machine's addresses before a pick of it was
+        # saved under its loopback (B-362): saved so now. Read at every
+        # start, never once — an address not on its interface yet (a Pi
+        # before its network is up) is the next start's to read
+        logger.info("the HQPlayer on this machine, picked at one of its addresses, is saved as the loopback")
+        host = hqp_library.saved_as(host)
+        _write("hqplayer.host", host)
     if host:
         app_settings.hqplayer_host = host
         app_settings.hqplayer_port = int(port or 4321)

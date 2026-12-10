@@ -469,7 +469,7 @@ def _write_listen(p: dict) -> None:
 def track_play_event(state_name: str, position: float, length: float,
                      item, *, external: bool = False, holds: bool = False,
                      corrected: bool = False, taken: bool = False, restart: bool = False,
-                     plays_on: bool = False, afresh: bool = False) -> bool:
+                     plays_on: bool = False, afresh: bool = False, again: bool = False) -> bool:
     """Advance listening-history / scrobble state from one status tick. Mirrors
     the retired daemon's _handle_event, but resolves identity from the
     canonical queue item (source-agnostic) — so phantom previews are tracked
@@ -530,7 +530,8 @@ def track_play_event(state_name: str, position: float, length: float,
     (`afresh`: its take counted afresh, said on the return's first answer)
     and holds no one else's play: cut where it was last heard, the stop
     stands (B-356). A sounding tick with no slot judges nothing: the word
-    that names one does."""
+    that names one does; nor does a status said `again` over a silence —
+    the last answer, not one HQPlayer gave since."""
     global _sounding, _heard_open, _heard_owed, _last_heard
     with _lock:
         before = _last_heard
@@ -542,7 +543,7 @@ def track_play_event(state_name: str, position: float, length: float,
         if sounds or settled:
             _heard_open = sounds and plays_on
         _sounding = sounds
-        if _heard_owed and state_name in _DECISIVE and not (sounds and item is None):
+        if _heard_owed and state_name in _DECISIVE and not again and not (sounds and item is None):
             _heard_owed = False
             ours = not (external or taken)
             if plays_on and not sounds:

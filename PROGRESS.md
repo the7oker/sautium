@@ -2460,9 +2460,11 @@ B-158).
   coming back after it went out of reach mid-play (`disconnected`) judges
   the stop kept there by its return's first word, the same way — except
   that a return HQPlayer itself says it restarted at (HQPlayer 6: its take
-  counted afresh, `afresh` on that answer alone) and that shows no one
-  else's play lets the stop stand: it was cut there, not played past. An
-  HQPlayer 5 names no take, so its restart is judged plainly. A stop HQPlayer's own word settled (pause, Stop, the queue's end, a
+  counted afresh, `afresh` on the first answer said after it) and that
+  shows no one else's play lets the stop stand: it was cut there, not
+  played past. An HQPlayer 5 names no take, so its restart is judged
+  plainly; a status said again over a silence (`again`) judges nothing. A
+  stop HQPlayer's own word settled (pause, Stop, the queue's end, a
   takeover) or the node's (a switch away, a job's hold) stands, and a stop
   on any other output is never open. A slot held at an HQPlayer (`hqp`) is
   stored as a file slot is: a queue of them comes back from storage, and

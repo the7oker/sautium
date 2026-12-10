@@ -1319,8 +1319,9 @@ class PlaybackManager:
             # ...and plays on with no node: a stop kept as it sounded may be
             # behind it at the start, or at its return
             plays_on=sender.id == "hqplayer",
-            # HQPlayer's own word that it restarted while away (B-356)
-            afresh=bool(s.extra.get("afresh")))
+            # HQPlayer's own word that it restarted while away; its last
+            # status said again over a silence, no word of it (B-356)
+            afresh=bool(s.extra.get("afresh")), again=bool(s.extra.get("again")))
         if settled:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)

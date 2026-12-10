@@ -1595,6 +1595,11 @@ class HqpBackend(PlayerBackend):
         # counts afresh (_judge_mirror). The poller's alone
         self._serial_seen: Optional[int] = None
         self._serial_before_return: Optional[int] = None
+        # HQPlayer's own word at a return that it restarted while away — its
+        # take counted afresh at the return's answer — said on the first
+        # answer said after it alone (`afresh`), the word an open stop kept
+        # through the silence is judged by (tracker, B-356)
+        self._restart_told = False
         # Another controller's track HQPlayer refused at F7's verdict, as its
         # log named it (ROON-COEX §6.1 P7): (its attempt's id, the node's
         # sentence, the spot's generation it was read under, the playlist it
@@ -3286,11 +3291,6 @@ class HqpBackend(PlayerBackend):
             check_due = False
             miss = None         # (what was said, whether HQPlayer kept the connection silent)
             came_back = learned = False
-            # HQPlayer's own word at its return that it restarted while away:
-            # its take counted afresh (HQPlayer 6) — said on this answer's
-            # status alone (`afresh`), the first word an open stop kept
-            # through the silence is judged by (tracker, B-356)
-            afresh = False
             att = self._attempt
             parked = self._rate_refused     # parked before this tick's status is asked for
             try:
@@ -3332,9 +3332,11 @@ class HqpBackend(PlayerBackend):
                         # connections it kept, fewer than that, are
                         # HQPlayer slow (B-338).
                         came_back = hqp.losses != self._losses or self._failures > 0
-                        afresh = came_back and self._counted_afresh(status, self._serial_seen) is True
+                        told = self._counted_afresh(status, self._serial_seen) is True
+                        if came_back:
+                            self._restart_told = told
                         may_be_restart = (hqp.losses != self._losses
-                                          or self._failures >= STATUS_FAILURE_THRESHOLD or afresh)
+                                          or self._failures >= STATUS_FAILURE_THRESHOLD or told)
                         if hqp.losses != self._losses:
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
@@ -3600,6 +3602,7 @@ class HqpBackend(PlayerBackend):
                             status, playing, position, length,
                             taken=self._listen_held(status, playing))
                         self._let_go(passed)
+                        afresh, self._restart_told = self._restart_told, False
                         self._say(replace(self._last_tick, extra={**self._last_tick.extra, "afresh": True})
                                   if afresh else self._last_tick)
                         if self._restarted and (status.state != PlaybackState.STOPPED
@@ -5863,9 +5866,11 @@ class HqpBackend(PlayerBackend):
         return building["since"], time.monotonic() + max(0.0, facts["usual_s"] - waited), facts
 
     def _emit_silence(self, why: dict) -> None:
-        """The last status again — HQPlayer said nothing new — with why."""
+        """The last status again — HQPlayer said nothing new — with why;
+        `again`: no answer of HQPlayer's, so no word an open stop is judged
+        by (tracker, B-356)."""
         last = self._last_tick
-        self._say(replace(last, extra={**last.extra, **why}) if last is not None
+        self._say(replace(last, extra={**last.extra, **why, "again": True}) if last is not None
                   else PlaybackStatus(state="unknown", extra=why))
 
     def _say(self, status: PlaybackStatus) -> None:
