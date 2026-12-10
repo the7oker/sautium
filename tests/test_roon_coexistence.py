@@ -637,7 +637,11 @@ def test_l11_next_and_previous_at_the_spot_roons_takeover_left_take_hqplayer_bac
     try:
         n = _mark(fake, roon)
         assert getattr(b, press)()
-        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and not _mid_start(fake) and fake.track == slot, timeout=15)
+        # HQPlayer playing the slot is the fake's; the status saying so is
+        # the node's next read of it, published after (B-366: read at the
+        # fake's word alone, a loaded run found the spot's status still)
+        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and not _mid_start(fake)
+              and fake.track == slot and mgr._latest_status.get("track_index") == slot, timeout=15)
         st = mgr._latest_status
         _observed("L11-" + press, node_commands=_node_commands(fake, n, roon), hqplayer=(fake.state, fake.track),
                   status={k_: st.get(k_) for k_ in ("state", "track_index", "source")})
