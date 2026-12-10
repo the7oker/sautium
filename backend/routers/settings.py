@@ -3749,6 +3749,8 @@ def _put_output_prefs(req: OutputPrefs) -> tuple:
                        "(launcher mode) for WASAPI/ASIO/CoreAudio output")
     if req.type == "dlna" and not (req.renderer or _read("output.dlna_renderer")):
         raise HTTPException(status_code=409, detail="No DLNA renderer selected")
+    if req.renderer and not str(req.renderer.get("udn") or "").strip():
+        raise HTTPException(status_code=400, detail="renderer.udn is required")
     if req.stream_quality is not None and req.stream_quality not in ("lossless", "opus_192",
                                                                      "opus_96"):
         raise HTTPException(status_code=400, detail=f"unknown stream quality: {req.stream_quality}")
@@ -3787,7 +3789,13 @@ def _put_output_prefs(req: OutputPrefs) -> tuple:
     if req.exclusive is not None:
         _write("output.local_exclusive", bool(req.exclusive))
     if req.renderer is not None:
-        _write("output.dlna_renderer", req.renderer or None)
+        from routers.player import keep_renderer, renderer_record
+        _write("output.dlna_renderer", renderer_record(req.renderer) if req.renderer else None)
+        if req.renderer:
+            # A renderer chosen is kept in the picker's list from now on,
+            # across restarts and other outputs chosen, until the owner's
+            # Forget (B-369)
+            keep_renderer(req.renderer)
 
     # A quality-only change must NOT re-activate the output (that would cut
     # the current track). It just alters the next track's media URL —

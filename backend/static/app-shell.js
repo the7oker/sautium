@@ -19470,6 +19470,8 @@
       _takeOutputScan(data.scan);
       // the scan the drawn list was read after: a later end reads it again
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
+      // and the scan whose look at the kept renderers it was read after
+      _outputListLook = data.scan && data.scan.running && data.scan.running.kept ? data.scan.running.id : null;
     }
     if (!data) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -19508,10 +19510,13 @@
      GET /outputs carries it, and every change rides the Library's words by
      name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
      whoever started the scan — this page, another, or a play press. While it
-     runs its line and bar are redrawn in place, never the list under them;
-     its end reads the list again, once (B-222, OUTPUT-SCAN-1). */
+     runs its line and bar are redrawn in place, never the list under them,
+     but for one read when it tells what the renderers the node keeps
+     answered at its start (`running.kept`, B-369); its end reads the list
+     again, once (B-222, OUTPUT-SCAN-1). */
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
+  let _outputListLook = null;      // the id of the scan whose look at the kept renderers it was read after
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19613,7 +19618,8 @@
     const scan = _outputScan;
     const running = scan && scan.running;
     const last = scan && scan.last;
-    if (!running && (last ? last.id : null) !== _outputListScan) {
+    if ((!running && (last ? last.id : null) !== _outputListScan)
+        || (running && running.kept && running.id !== _outputListLook)) {
       renderOutputSettings(root, 'soft');
       return;
     }
@@ -19665,10 +19671,42 @@
       said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
     }
     const why = !last.failed && block.dataset.quiet === '1'
-      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). Wake it and Rescan — or add it by address.'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you have played to stays listed until you forget it. Wake it and Rescan — or add a new one by address.'
       : '';
     block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
       + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
+  }
+
+  // A renderer's Forget, done at the tap: the list is read again (no scan),
+  // and the toast's Undo hands back what the node answered it took — the
+  // pin, the selection, a scan's row (routers/player.py dlna_restore) — so
+  // nothing is lost that asks a dialog first. What its Seeks showed is
+  // learnt again at its next Seeks.
+  async function _forgetRenderer(root, udn) {
+    const post = (path, body) => fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const refused = async (r, title) => {
+      const err = r ? await r.json().catch(() => ({})) : {};
+      notices.toast({ kind: 'error', key: 'output.forget', title,
+                      text: escapeProfileHtml(err.detail || 'The node is not answering right now. Try again.') });
+    };
+    const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
+    renderOutputSettings(root, 'soft');
+    if (!r || !r.ok) { await refused(r, 'Renderer not forgotten'); return; }
+    const taken = await r.json();
+    if (!taken.removed) return;
+    const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
+    notices.toast({
+      kind: 'info', key: 'output.forget', title: `${name} forgotten`,
+      text: 'It leaves the list until a scan finds it again or you add it by address.',
+      action: { label: 'Undo', run: async () => {
+        const back = await post('/api/player/outputs/dlna/restore', {
+          renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
+        const now = screenRoot();
+        if (now && now.querySelector('[data-output-content]')) renderOutputSettings(now, 'soft');
+        if (!back || !back.ok) await refused(back, `${name} not put back`);
+      } },
+    });
   }
 
   function _renderOutputs(data) {
@@ -19802,10 +19840,15 @@
     if (dlna && dlna.available) {
       const rows = (dlna.renderers || []).map(r => {
         const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
-        // Known — an earlier scan reached it, it is pinned or chosen — and
-        // not reached by the last one: listed, dimmed, instead of vanishing
+        // Known — kept (played to, or added by address) or reached by an
+        // earlier scan — and not answering the last look: listed, dimmed,
+        // instead of vanishing. A phone with its app closed is the everyday
+        // case, never an error. No word of it yet (a start, the scan's look
+        // still out): looked for, redrawn as the scan goes.
         const asleep = r.answering === false;
         if (asleep) quiet = true;
+        const unknown = r.answering == null;
+        const state = r.answering ? 'online' : asleep ? 'asleep' : lookedFor ? 'checking' : 'offline';
         // Removable whatever put it in the list. A renderer that was
         // discovered once and has since moved networks is exactly the entry a
         // user most wants gone, and it used to be the one entry they couldn't
@@ -19826,7 +19869,7 @@
             <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
           </div>
           <div class="row-stack-value">
-            <span style="font-family:var(--font-mono);font-size:calc(11.5*var(--px));color:var(--color-text-dim);letter-spacing:0.04em;">${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}${r.pinned ? ' · pinned' : ''}${asleep ? ' · not answering now' : ''}</span>
+            <span style="${mono}"><span${unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
           </div>
         </div>`;
       }).join('');
@@ -20105,14 +20148,9 @@
         });
       }));
     root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
-      el.addEventListener('click', async (e) => {
+      el.addEventListener('click', (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
-        await fetch('/api/player/outputs/dlna/remove', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ udn: el.dataset.udn }),
-        }).catch(() => {});
-        renderOutputSettings(root);
+        onceInFlight(el, () => _forgetRenderer(root, el.dataset.udn));
       }));
     const addDevice = root.querySelector('[data-action="add-device"]');
     if (addDevice) {
