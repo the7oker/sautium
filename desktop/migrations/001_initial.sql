@@ -4603,6 +4603,11 @@ CREATE TABLE IF NOT EXISTS external_api_cooldown (
     strikes         INTEGER NOT NULL DEFAULT 1,
     updated_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- The last refusal's own deadline (LASTFM-LEDGER-1, 2026-12-10): an outage's
+-- window may outlast it or end before it, and what heeds only the source's
+-- word — Last.fm's scrobbles and now-playing (api_cooldown.refusing) — waits
+-- for this one alone. Null until a refusal since the last success.
+ALTER TABLE external_api_cooldown ADD COLUMN IF NOT EXISTS refused_until TIMESTAMP WITH TIME ZONE;
 
 -- ============================================================
 -- Views

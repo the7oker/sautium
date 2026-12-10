@@ -1,6 +1,8 @@
 """The Scrobbling switch (Profile) holds back every play report to Last.fm —
 the live now-playing as well as the scrobble — and a switch that cannot be
-read sends nothing (playback/tracker._scrobble_async, the one gate).
+read sends nothing (playback/tracker._scrobble_async, the one gate). Of the
+'lastfm' cooldown only Last.fm's own refusal holds a report back, never the
+window an outage armed (LASTFM-LEDGER-1, api_cooldown.refusing).
 
 On a real PostgreSQL: the module's scratch database (conftest.scratch_dsn)
 holds the switch and takes the listens. Last.fm itself is a recorder in place
@@ -32,11 +34,13 @@ class _LastFm:
     def __init__(self):
         self.calls: list[str] = []
         self.called = threading.Event()
+        self.each = threading.Semaphore(0)
 
     def __getattr__(self, method):
         def call(**kwargs):
             self.calls.append(method)
             self.called.set()
+            self.each.release()
         return call
 
 
@@ -120,7 +124,8 @@ def test_a_node_with_no_last_fm_session_reads_no_switch(node, monkeypatch, caplo
     monkeypatch.setattr(db_pool, "_pool", pool)
     try:
         with caplog.at_level("ERROR", logger=tracker.logger.name):
-            assert tracker._scrobble_async("update_now_playing", artist="An Artist", title="A Title")
+            assert tracker._scrobble_async("update_now_playing", track_id=None,
+                                           artist="An Artist", title="A Title")
     finally:
         pool.closeall()
     assert not [r for r in caplog.records
@@ -136,3 +141,44 @@ def test_a_listen_the_switch_held_back_scrobbles_once_it_is_on_before_the_thresh
     _listen(track, (120.0,))              # past half of it: the scrobble goes
     assert lastfm.called.wait(5)
     assert lastfm.calls == ["scrobble"]
+
+
+@pytest.fixture
+def cooldowns(node, monkeypatch):
+    import api_cooldown
+    conn, _ = node
+    monkeypatch.setattr(api_cooldown, "_cache", {})
+    monkeypatch.setattr(api_cooldown, "_refused", {})
+    _switch(conn, True)
+    yield api_cooldown
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE external_api_cooldown")
+
+
+def test_an_outages_window_holds_no_report(node, cooldowns):
+    """The window an outage armed outlasts it: the route back, the person's
+    listen goes to Last.fm as it would with no window at all."""
+    _, lastfm = node
+    cooldowns.arm("lastfm", "Last.fm unreachable: ConnectError", escalate=False)
+    assert cooldowns.cooling_down("lastfm") is not None
+    _listen(str(uuid.uuid4()), (0.0, 150.0))
+    assert lastfm.each.acquire(timeout=5) and lastfm.each.acquire(timeout=5)
+    assert sorted(lastfm.calls) == ["scrobble", "update_now_playing"]   # each on a thread of its own
+
+
+def test_a_refusal_holds_every_report_back_and_says_so(node, cooldowns, caplog):
+    """Last.fm asked us to stop: nothing goes, and what does not go is lost
+    to Last.fm — said at warning, the track by its id, never its title."""
+    _, lastfm = node
+    until = cooldowns.arm("lastfm", "Last.fm rate limit (29)")
+    track = str(uuid.uuid4())
+    with caplog.at_level("WARNING", logger=tracker.logger.name):
+        _listen(track, (0.0, 150.0, 199.0))
+        tracker.track_play_event("stopped", 0.0, 0.0, None)
+    assert tracker.written(10) and _heard_nothing(lastfm)
+    said = [r.getMessage() for r in caplog.records
+            if r.name == tracker.logger.name and r.levelname == "WARNING"]
+    stop = f"Last.fm asked us to stop until {until:%H:%M} UTC"
+    assert said == [f"Last.fm update_now_playing of track {track} not sent: {stop}",
+                    f"Last.fm scrobble of track {track} not sent: {stop}"]
+    assert not [r for r in caplog.records if "A Title" in r.getMessage() or "An Artist" in r.getMessage()]

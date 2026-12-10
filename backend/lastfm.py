@@ -160,7 +160,10 @@ def _give_back() -> None:
     """The request this thread's last slot reserved never reached Last.fm
     (no connection opened): its unit goes back to the month it was taken
     from, not the month it failed in — a request begun before midnight of
-    the 1st was counted in the month that ended."""
+    the 1st was counted in the month that ended. Called only by _with_retry
+    for the NetworkError of the request that slot let through, which a
+    counted lane's slot reserved: pylast raises one solely from its send,
+    right after the slot (_delay_call)."""
     from db_pool import db_execute
     (month, ledger), _held.unit = _held.unit, None
     db_execute("UPDATE lastfm_calls SET calls = calls - 1 "
@@ -247,8 +250,9 @@ def lastfm_network(lane: Lane, session_key: str = "", username: str = "") -> pyl
 #      refused or failed handshake — never reached Last.fm: it costs the
 #      budget nothing (_give_back), and when the last retry finds the route
 #      still down the cooldown is armed for its first window (never
-#      escalated), so an outage spends nothing and the passes wait it out
-#      instead of asking at each one (B-341).
+#      escalated): an outage spends nothing, and pages, passes and the
+#      history import stop asking until that window ends (B-341). The
+#      person's scrobbles heed a refusal alone (playback/tracker).
 #   3. OUR OWN FAILURE: anything else — a UniqueViolation, a value too
 #      long, a TypeError. Nothing here is a statement about the artist, and
 #      recording it as a verdict turned a transient bug into permanent

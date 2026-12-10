@@ -6,7 +6,9 @@ never opened gives its unit back (lastfm._give_back) and, when the route is
 still down after the retries, arms the 'lastfm' cooldown for its first
 window, never escalated (api_cooldown.arm(escalate=False)). Before, one
 failing artist spent four of the background's share at every pass, and an
-outage emptied it in ~9 h (REL-038 F1).
+outage emptied it in ~9 h (REL-038 F1). A refusal keeps a deadline of its
+own (`refused_until`, delta 101), which the person's scrobbles heed alone
+(tests/test_scrobble_switch.py).
 
 The network is faked at its boundary alone: the name's resolution
 (`socket.getaddrinfo` — behind it a real refused connection, a real failed
@@ -75,6 +77,7 @@ def cur(scratch_dsn, monkeypatch):
     monkeypatch.setattr(lastfm, "_said_spent", set())
     monkeypatch.setattr(lastfm.settings, "lastfm_api_key", "k")
     monkeypatch.setattr(api_cooldown, "_cache", {})
+    monkeypatch.setattr(api_cooldown, "_refused", {})
     # the product's retries — 1 + 3 — without their backoff's seconds
     monkeypatch.setattr(lastfm.LastFmService._with_retry, "__defaults__", (3, 0.0))
     conn = psycopg2.connect(scratch_dsn)
@@ -121,7 +124,11 @@ def route(monkeypatch):
     makes every Last.fm request fail the way a node with no route out does —
     "no name" (it does not resolve), "refused" (a port of this host nobody
     listens on), "handshake" (a port that takes the connection and closes it
-    before TLS). `asked` counts the resolutions: one an attempt."""
+    before TLS). `asked` counts the resolutions: one an attempt. With no
+    proxy from the environment: through one, a connection closed before TLS
+    would be the tunnel's answer (RemoteProtocolError), not a handshake's."""
+    for proxy in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(proxy, raising=False)
     real = socket.getaddrinfo
     state = SimpleNamespace(asked=0)
     listener = socket.socket()
@@ -139,14 +146,15 @@ def route(monkeypatch):
             conn.close()
     closer = threading.Thread(target=close_each, daemon=True)
     closer.start()
+    # bound, never listening: a connection to it is refused, and no other
+    # socket of this host can take its port meanwhile
+    deaf = socket.socket()
+    deaf.bind(("127.0.0.1", 0))
 
     def cut(kind):
         port = None
         if kind == "refused":
-            free = socket.socket()
-            free.bind(("127.0.0.1", 0))
-            port = free.getsockname()[1]
-            free.close()
+            port = deaf.getsockname()[1]
         elif kind == "handshake":
             port = listener.getsockname()[1]
 
@@ -162,6 +170,7 @@ def route(monkeypatch):
     stop.set()
     closer.join(timeout=5)
     listener.close()
+    deaf.close()
 
 
 def _artist(cur, name: str, listened_secs=None) -> str:
@@ -197,6 +206,28 @@ def _cooldown(cur):
     cur.execute("SELECT strikes, cooldown_until - now(), reason FROM external_api_cooldown "
                 "WHERE source = 'lastfm'")
     return cur.fetchone()
+
+
+def _row(cur):
+    cur.execute("SELECT cooldown_until, refused_until, strikes FROM external_api_cooldown "
+                "WHERE source = 'lastfm'")
+    return cur.fetchone()
+
+
+def _onset() -> datetime:
+    """The 'lastfm' notice's onset, as the notices channel says it."""
+    from routers import settings as settings_router
+    return datetime.fromisoformat(next(n["since"] for n in settings_router._notice_items()
+                                       if n["key"] == "cooldown.lastfm"))
+
+
+def _age(cur, minutes: int) -> None:
+    """The 'lastfm' row's deadlines `minutes` nearer than armed, as a
+    restart would find them (load_from_db)."""
+    cur.execute("UPDATE external_api_cooldown SET cooldown_until = cooldown_until - %(m)s, "
+                "refused_until = refused_until - %(m)s WHERE source = 'lastfm'",
+                {"m": timedelta(minutes=minutes)})
+    api_cooldown.load_from_db()
 
 
 def _marked(cur, artist: str) -> bool:
@@ -259,6 +290,30 @@ def test_the_unit_goes_back_to_the_month_it_was_taken_from(cur):
     cur.execute("SELECT calls FROM lastfm_calls ORDER BY month")
     assert [r[0] for r in cur.fetchall()] == [6, 2]
     assert lastfm._held.unit is None
+
+
+def test_each_thread_gives_back_the_unit_its_own_slot_reserved(cur):
+    """Two requests in flight at once, the person's slot taken after the
+    background's: the background's attempt that never left gives back its
+    own unit, not the last one reserved on the node."""
+    took, person_took, given = threading.Event(), threading.Event(), threading.Event()
+
+    def background():
+        lastfm._take_slot(lastfm.BACKGROUND)
+        took.set()
+        assert person_took.wait(30)
+        lastfm._give_back()
+        given.set()
+    t = threading.Thread(target=background)
+    t.start()
+    assert took.wait(30)
+    lastfm._take_slot(lastfm.PERSON)
+    person_took.set()
+    assert given.wait(30)
+    t.join(30)
+    assert _ledger(cur) == {"background": 0, "person": 1}
+    lastfm._give_back()
+    assert _ledger(cur) == {"background": 0, "person": 0}
 
 
 # -- an answer counts ---------------------------------------------------------------
@@ -418,3 +473,123 @@ def test_a_first_refusal_after_an_outage_is_the_first_strike(cur):
     api_cooldown.arm("lastfm", "29")
     strikes, left, _ = _cooldown(cur)
     assert strikes == 1 and timedelta(minutes=29) < left <= _WINDOW
+
+
+def test_a_refusal_and_an_outage_keep_each_their_own_deadline(cur):
+    """A refusal with ten minutes left, then an outage: the window runs the
+    outage's half hour, the refusal still ends in ten minutes, its strike
+    untouched. The other way round, an outage then a refusal: the refusal's
+    window, which covers the outage's, is both deadlines."""
+    api_cooldown.arm("lastfm", "29")
+    _age(cur, 20)
+    refused = api_cooldown.refusing("lastfm")
+    assert timedelta(minutes=9) < refused - datetime.now(timezone.utc) <= timedelta(minutes=10)
+
+    outage = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    assert _row(cur) == (outage, refused, 1)
+    assert api_cooldown.cooling_down("lastfm") == outage and api_cooldown.refusing("lastfm") == refused
+
+    api_cooldown.clear("lastfm")
+    assert _row(cur) is None and api_cooldown.refusing("lastfm") is None
+    outage = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    assert _row(cur) == (outage, None, 0) and api_cooldown.refusing("lastfm") is None
+    refusal = api_cooldown.arm("lastfm", "29")
+    assert refusal >= outage and _row(cur) == (refusal, refusal, 1)
+    assert api_cooldown.refusing("lastfm") == refusal == api_cooldown.cooling_down("lastfm")
+
+
+def test_a_refusal_that_ended_holds_nothing_though_the_outages_window_stands(cur):
+    api_cooldown.arm("lastfm", "29")
+    _age(cur, 31)
+    api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    assert api_cooldown.cooling_down("lastfm") is not None
+    assert api_cooldown.refusing("lastfm") is None
+    assert _row(cur)[2] == 1
+
+
+def test_an_outage_is_one_onset_however_many_windows_it_lasts(cur):
+    """One notice an outage, not one every half hour: a re-arm after its
+    window lapsed keeps the onset the notice carries (`since`). A success
+    ends the condition — the next outage is news again — and a refusal's
+    arm is news of its own."""
+    api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    first = _onset()
+    for _ in range(3):
+        _age(cur, 31)
+        api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+        assert api_cooldown.cooling_down("lastfm") is not None
+    assert _onset() == first
+
+    api_cooldown.clear("lastfm")
+    api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    second = _onset()
+    assert second > first
+    api_cooldown.arm("lastfm", "29")
+    assert _onset() > second
+
+
+def test_an_outage_with_a_cold_cache_keeps_the_tables_longer_window(cur):
+    """The start's warm-up failed (main says so and goes on): a refusal's
+    day stands in the table, the cache holds nothing. An outage keeps the
+    day, and the cache learns it from the table — not a KeyError, which
+    _with_retry took for our own failure."""
+    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, refused_until, reason, "
+                "strikes) VALUES ('lastfm', now() + interval '1 day', now() + interval '1 day', '29', 6)")
+    deadline = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
+    until, refused, strikes = _row(cur)
+    assert deadline == until == refused == api_cooldown.cooling_down("lastfm")
+    assert strikes == 6
+
+
+def test_arms_at_once_leave_the_cache_with_the_tables_deadlines(cur):
+    """A page's outage, the background's and two refusals at the same
+    moment: what the hot-path guards read is what the table kept."""
+    start = threading.Barrier(8)
+
+    def arm(i):
+        start.wait(30)
+        refusal = i % 4 == 0
+        api_cooldown.arm("lastfm", "29" if refusal else "Last.fm unreachable", escalate=refusal)
+    threads = [threading.Thread(target=arm, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    until, refused, strikes = _row(cur)
+    assert strikes == 2 and refused == until
+    assert api_cooldown._cache["lastfm"] == until and api_cooldown._refused["lastfm"] == refused
+
+
+# -- the schema ----------------------------------------------------------------------
+
+def test_the_delta_is_the_baselines_column_and_runs_again_as_a_no_op(cur):
+    """A node before 101: its standing rows were every one a refusal's, and
+    keep their windows as the refusal's. Run again, the file changes
+    nothing; the table ends as 001 makes it."""
+    migrations = Path(__file__).resolve().parent.parent / "desktop" / "migrations"
+    delta = (migrations / "101_cooldown_refused_until.sql").read_text(encoding="utf-8")
+    baseline = (migrations / "001_initial.sql").read_text(encoding="utf-8")
+    ddl = next(line for line in delta.splitlines() if line.startswith("ALTER TABLE"))
+    assert ddl in baseline
+
+    def shape():
+        cur.execute("SELECT column_name, data_type, is_nullable, column_default "
+                    "FROM information_schema.columns WHERE table_name = 'external_api_cooldown' "
+                    "ORDER BY column_name")
+        return cur.fetchall()
+    fresh = shape()
+    assert ("refused_until", "timestamp with time zone", "YES", None) in fresh
+
+    cur.execute("ALTER TABLE external_api_cooldown DROP COLUMN refused_until")
+    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) VALUES "
+                "('lastfm', now() + interval '1 hour', '29', 2), "
+                "('deezer', now() - interval '1 hour', '429', 1)")
+    cur.execute(delta)
+    cur.execute("SELECT source, refused_until = cooldown_until FROM external_api_cooldown ORDER BY source")
+    assert cur.fetchall() == [("deezer", True), ("lastfm", True)]
+    cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
+    after = cur.fetchall()
+    cur.execute(delta)
+    cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
+    assert cur.fetchall() == after
+    assert shape() == fresh
