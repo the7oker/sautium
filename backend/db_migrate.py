@@ -172,6 +172,12 @@ environment's HQPLAYER_ENABLED or a saved host, with no `output.type` — is
 saved as the picker would have saved it, so that "chosen" is the saved rows
 alone from then on and no default address is ever dialled (2026-11-22).
 
+Then, once per database, the HQPlayer on this machine picked at one of
+its LAN addresses (`hqp_pick_here_v1`, _save_hqp_pick_here): saved under the
+machine's own name, as every pick is since 2026-12-10 (B-362) — the address
+went with the network, and the master Pi moved from Wi-Fi to the wire kept a
+pick of an address it no longer had.
+
 Then, once per database, the HQPlayer libraries imported before the
 registry (`hqp_synced_v1`, _stamp_synced_libraries): a row holding a library
 hash and no sync time takes its first sighting as that time, the day
@@ -355,6 +361,27 @@ def _save_hqp_choice(conn) -> dict:
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (key, json.dumps(value)))
     conn.commit()
     return {"chosen": chosen, "written": written}
+
+
+def _save_hqp_pick_here(conn) -> "str | None":
+    """The HQPlayer on this machine, picked at one of the machine's own LAN
+    addresses, saved under the machine's name as a pick is since 2026-12-10
+    (hqp_library.saved_as, B-362): the address it was found at goes with the
+    network. Read at this start: an address the machine no longer has is
+    another machine's to this rule, and its pick stays as it is — the
+    picker says nothing answers there. Returns the host written, or None."""
+    from hqp_library import saved_as
+    with conn.cursor() as cur:
+        cur.execute("SELECT value FROM user_settings WHERE key = 'hqplayer.host'")
+        row = cur.fetchone()
+        host = row[0] if row else None
+        named = saved_as(host) if host else host
+        if named == host:
+            return None
+        cur.execute("UPDATE user_settings SET value = %s::jsonb WHERE key = 'hqplayer.host'",
+                    (json.dumps(named),))
+    conn.commit()
+    return named
 
 
 def _rename_ai_provider(conn) -> int:
@@ -1195,6 +1222,10 @@ def apply_pending() -> dict:
             out["hqp_choice"] = _save_hqp_choice(conn)
             logger.info("the HQPlayer driven before the Output picker: %s", out["hqp_choice"])
             _mark(conn, "hqp_choice_v1")
+
+        if not _marked(conn, "hqp_pick_here_v1"):
+            out["hqp_pick_here"] = _save_hqp_pick_here(conn)
+            _mark(conn, "hqp_pick_here_v1")
 
         if not _marked(conn, "hqp_synced_v1"):
             out["hqp_libraries_stamped"] = _stamp_synced_libraries(conn)

@@ -3556,7 +3556,9 @@ def get_hqplayer_prefs() -> Dict[str, Any]:
 
 def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
     """The one place the HQPlayer this node drives is set — the person's
-    pick: persisted to user_settings, copied onto the runtime settings
+    pick: persisted to user_settings — an HQPlayer on this machine under
+    the machine's own name, never one of its LAN addresses
+    (hqp_library.saved_as) — copied onto the runtime settings
     (hqp_library.driven reads the copy), and its link chosen
     (hqp_link.choose) — another HQPlayer's link takes over and the old one
     retires: what it still owes goes, everything else it held gives up. The
@@ -3570,6 +3572,7 @@ def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
     from playback import hqp_benchmark, hqp_link
     before = hqp_link.selected()
     if host is not None:
+        host = hqp_library.saved_as(host)
         _write("hqplayer.host", host)
         app_settings.hqplayer_host = host
     if port is not None:

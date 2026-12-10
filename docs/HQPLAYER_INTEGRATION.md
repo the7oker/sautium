@@ -1999,7 +1999,15 @@ machine without touching its row. This machine's aliases — `localhost`,
 (`hqp_library.address_key`): every lookup by address finds the row another
 alias registered, and the row keeps the address it was registered at (on a
 Docker node `host.docker.internal` for a Desktop the scan sees at the LAN
-address). A row is listed while its box is off, like a pinned renderer;
+address). The pick itself is saved under the machine's own name, never
+one of its LAN addresses (since 2026-12-10, B-362,
+`hqp_library.saved_as`): `127.0.0.1` where the node shares the host's
+network (a launcher, a host-networked Docker node), `host.docker.internal`
+on a bridged Docker node — the master Pi, moved from Wi-Fi to the wire,
+had kept a pick of an address it no longer had. A pick saved before then
+moved once (`hqp_pick_here_v1`) where the address was still the machine's;
+the picker says on the selected row when nothing answers at the address
+saved. A row is listed while its box is off, like a pinned renderer;
 its `×` in the picker forgets it — the same confirmed goodbye Settings ›
 Library offered before 2026-09-28, when the block moved (below). The
 mini-player and the status name the selected one by the same label

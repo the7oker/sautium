@@ -35,6 +35,7 @@ the directory's (compilations, classical).
 
 import argparse
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -337,6 +338,31 @@ def address_key(host: str, port: int) -> Tuple[str, int]:
     HQPlayer, so they share a key; anywhere else the address is the key."""
     from auth_hmac import is_own_address
     return ("here" if is_own_address(host) else host.strip().lower(), int(port))
+
+
+def here_name() -> str:
+    """The name this node dials an HQPlayer on its own machine by — one no
+    change of network takes away, as it takes a LAN address: the loopback
+    where the node shares the host's network (a launcher, a host-networked
+    Docker node), Docker's name for the host on a bridged node (Docker
+    Desktop)."""
+    from claude_code_runner import IN_DOCKER
+    from config import settings
+    return "host.docker.internal" if IN_DOCKER and not settings.sautium_host_network else "127.0.0.1"
+
+
+def saved_as(host: str) -> str:
+    """The address a pick of the HQPlayer at `host` is saved under: an
+    address of this machine's own interfaces (a LAN's, a tailnet's) is the
+    machine's name (here_name) — the master Pi, moved from Wi-Fi to the
+    wire, kept a pick of an address it no longer had (B-362). A name, the
+    loopback and another machine's address are saved as given."""
+    try:
+        literal = ipaddress.ip_address(host.strip().strip("[]"))
+    except ValueError:
+        return host
+    from auth_hmac import is_own_address
+    return here_name() if not literal.is_loopback and is_own_address(host) else host
 
 
 def driven() -> Optional[Tuple[str, int]]:
