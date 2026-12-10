@@ -838,9 +838,9 @@ current group of an owned album. Everyone else is a phantom.
 `tests/test_artist_kin_db.py` holds the two forms to the same set.
 
 **How the per-row form costs.** It stops at an owned artist's first owned
-file, but it walks every track of a phantom: 54 on average on the master's
-data, the MusicBrainz tracklists. The planner hashes it only where it
-expects many rows.
+file, but it walks every track of a phantom (the MusicBrainz tracklists: ~8
+on average on the master's data, ~57 for the phantoms Last.fm has a bio
+of). The planner hashes it only where it expects many rows.
 
 **What happened on the master (0.3.8).** The Streaming library's count of
 phantoms with a Last.fm bio started from the bios. The planner expected
@@ -851,11 +851,15 @@ take 0.3 s (measured on a copy, 2026-12-10).
 
 **So.** A count of phantoms, or any pass that judges every artist, takes the
 set, whose cost is the owned files' whatever the estimates. artist_kin's
-round uses it too. The per-row form is for one artist, a page's rows, and
-the candidates of a search, which its gates or names have narrowed first. Discovery's sorts and corpus filters and the
-assistant's name match were measured: the planner hashes the predicate over
-their candidates. There the set gained little on a filter browse (up to
-15 %) and lost on a name search (up to 2.3×).
+round uses it too. The per-row form is for one artist and a page's rows.
+
+**One measured exception.** Discovery's artist sorts and corpus filters, and
+the assistant's name match, keep the per-row form over their candidates.
+Behind a broad gate those candidates can be most artists. On the master's
+statistics the planner hashes the predicate there in every browse tried.
+The set gained little on a filter browse (up to 15 %) and lost on a name
+search (up to 2.3×). Their cost still rests on that estimate, which is an
+open item of B-348.
 
 **Reading the set.** Use `NOT EXISTS`, an anti-join. `NOT IN` reads no row
 once the set holds a NULL. `album_credits.artist_id` is nullable and is

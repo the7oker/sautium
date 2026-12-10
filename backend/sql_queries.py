@@ -464,9 +464,10 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
 # owned file but walks every track of a phantom, and the planner hashes it
 # only where it expects many rows. A count of phantoms, or any pass that
 # judges every artist, therefore takes this set. The per-row form is for one
-# artist, a page's rows, and the candidates of a search. When to use which,
-# and the measurement: DATABASE_ARCHITECTURE § "An owned artist is one rule in
-# two forms". Read the set with NOT EXISTS (an anti-join). NOT IN reads no row
+# artist and a page's rows. Discovery's filters and sorts and the
+# assistant's name match keep it, as a measured exception. When to use which,
+# and the measurements: DATABASE_ARCHITECTURE § "An owned artist is one rule
+# in two forms". Read the set with NOT EXISTS (an anti-join). NOT IN reads no row
 # once the set holds a NULL. album_credits names an artist it has no row for as
 # a NULL, which is filtered here, and the anti-join stays exact even without
 # that filter. tests/test_artist_kin_db.py holds the two forms to one set.

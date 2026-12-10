@@ -1132,8 +1132,8 @@ def _phantom_section() -> Dict[str, Any]:
     rule in two forms"): one pass over the artists, anti-joined to the set,
     with the Last.fm bio a LEFT JOIN that uq_artist_bios keeps to one row.
     That join stays a join whatever the bios number, where an IN in the
-    FILTER, hashed only while it fits in memory, would turn into a rescan
-    per artist.
+    FILTER is hashed only when the planner expects it to fit in hash_mem,
+    and is otherwise rescanned per artist.
 
     Enrichment here is a count, never a ratio. A phantom track has no file,
     so no local pipeline can ever derive its embedding or features — those
