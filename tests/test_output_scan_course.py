@@ -310,7 +310,8 @@ def test_a_kept_renderer_is_a_row_at_once_and_its_reach_told_while_the_sweep_run
     lan.held["192.0.2.9"] = threading.Event()
     scan = player._scan()
     said = lan.wait_for(lambda s: s["running"] and s["running"].get("kept"), "the kept renderers' reach told")
-    assert said["running"]["kept"] == {"answered": ["uuid:speaker-1"], "of": 3}
+    assert said["running"]["kept"] == {"answered": ["uuid:speaker-1"],
+                                       "asked": ["uuid:moved-1", "uuid:phone-1", "uuid:speaker-1"]}
     assert said["running"]["phase"] in ("listening", "asking") and player.scan_said()["running"]
     looked = {r["name"]: r["answering"] for r in _rows()}
     assert looked == {"Speaker": True, "Phone": False, "Moved": False}

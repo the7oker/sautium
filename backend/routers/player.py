@@ -1074,10 +1074,11 @@ class _ScanCourse:
         else:
             self.running = {**self.running, "asked": asked}
 
-    def looked(self, answered: list, of: int) -> None:
-        """The kept renderers' look (_look_kept) ended: which of them answered
-        (their UDNs: the picker redraws their rows in place) of how many."""
-        self._tell(kept={"answered": answered, "of": of})
+    def looked(self, answered: list, asked: list) -> None:
+        """The kept renderers' look (_look_kept) ended: which of them it asked
+        and which answered (their UDNs: the picker redraws those rows in
+        place; one kept since, not asked, stays as its read drew it)."""
+        self._tell(kept={"answered": answered, "asked": asked})
 
     def reading(self) -> None:
         self._tell(phase="reading")
@@ -1188,7 +1189,7 @@ async def _look_kept(course: _ScanCourse) -> frozenset:
         # one added by hand since the scan began answered its add
         answered |= {key for key, at in _dlna_added.items() if at >= course.began and key in pins}
         _dlna_looked = {key: key in answered for key in pins}
-    course.looked(sorted(answered), len(pins))
+    course.looked(sorted(answered), sorted(pins))
     return frozenset(loc for loc, _ in kept_at) - set(described)
 
 
@@ -1505,8 +1506,7 @@ async def add_device(req: AddDeviceRequest):
         _dlna_added = {**_dlna_added, key: time.monotonic()}
         if _dlna_reached is not None:
             _dlna_reached = _dlna_reached | {key}
-        if key in _dlna_looked:
-            _dlna_looked = {**_dlna_looked, key: True}
+        _dlna_looked = {**_dlna_looked, key: True}
         if key in _dlna_discovered:
             _dlna_discovered = {**_dlna_discovered, key: info}
     _say_listed()
@@ -1549,9 +1549,13 @@ async def dlna_remove(req: DlnaRemoveRequest):
     taken = pin or (active if chosen else None) or found
     if taken is not None:
         _say_listed()
+    # `chosen` is what its Undo puts back; `output` whether it was the output
+    # playing to (the record stays the selection after another output is
+    # chosen) — the toast's word
     return {"ok": True, "removed": taken is not None,
             "renderer": renderer_record(taken) if taken is not None else None,
-            "pinned": pin is not None, "chosen": chosen}
+            "pinned": pin is not None, "chosen": chosen,
+            "output": chosen and _read("output.type") == "dlna"}
 
 
 class RendererRecord(BaseModel):
@@ -1590,8 +1594,9 @@ class DlnaRestoreRequest(BaseModel):
 @router.post("/outputs/dlna/restore")
 async def dlna_restore(req: DlnaRestoreRequest):
     """Put back what a Forget took (dlna_remove's answer) — the Undo of its
-    toast: the pin of a kept renderer, the selection where none was made
-    since, the row of one only a scan had found."""
+    toast: the pin of a kept renderer, the selection where it is empty (a
+    renderer chosen since holds it: that choice stands), the row of one only
+    a scan had found."""
     global _dlna_discovered
     from routers.settings import _read, _write
     record = renderer_record(req.renderer.model_dump(exclude_none=True))

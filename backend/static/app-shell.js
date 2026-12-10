@@ -19630,7 +19630,7 @@
       return;
     }
     if (scan && (scan.listed ?? null) !== _outputListListed) {
-      _outputListListed = scan.listed;
+      _outputListListed = scan.listed ?? null;
       renderOutputSettings(root, 'soft');
       return;
     }
@@ -19645,10 +19645,11 @@
     // an HQPlayer or a renderer no scan has reached or missed: looked for
     // until one ends — a renderer the node keeps until the scan's look at
     // the kept ones says whether it answered (`running.kept`), its row
-    // dimmed in place where it did not
+    // dimmed in place where it did not; one kept since the look asked
+    // stays looked for
     const kept = running && running.kept;
     root.querySelectorAll('[data-scan-unknown]').forEach(el => {
-      if (kept && el.dataset.kept) {
+      if (kept && el.dataset.kept && kept.asked.includes(el.dataset.kept)) {
         const answered = kept.answered.includes(el.dataset.kept);
         el.innerHTML = _hqpDot(answered ? 'online' : 'asleep');
         const row = el.closest('.form-row');
@@ -19720,12 +19721,16 @@
     const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
     if (!r || !r.ok) { await refused(r, 'Renderer not forgotten', 'Could not forget it.'); return; }
     const taken = await r.json();
-    if (!taken.removed) return;
+    if (!taken.removed) {
+      notices.toast({ kind: 'info', key, title: 'Already forgotten',
+                      text: 'The node no longer lists this renderer.' });
+      return;
+    }
     const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
     notices.toast({
       kind: 'info', key, title: `${name} forgotten`,
-      text: 'It is off the list. A scan lists it again when it answers; choose it to keep it.'
-        + (taken.chosen ? ' It was the audio output: choose another before you play.' : ''),
+      text: 'It is off the list. A scan lists it again if it can reach it, or add it by address; choose it to keep it.'
+        + (taken.output ? ' It was the audio output: choose another before you play.' : ''),
       action: { label: 'Undo', run: async () => {
         const back = await post('/api/player/outputs/dlna/restore', {
           renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
@@ -20143,16 +20148,13 @@
     root.querySelectorAll('[data-action="set-quality"]').forEach(el =>
       el.addEventListener('click', () =>
         putOutput({ stream_quality: el.dataset.quality })));
-    // The renderer rows latch the screen, not the tapped row: a Forget's
-    // repaint puts the next row under the finger (a new row, unlatched), and
-    // its pick would keep that renderer for good; a desktop double-click's
-    // second click is none. A pick is the row as the list was last read —
-    // into the output's write chain at the tap, in tap order.
+    // A pick is the row as the list was last read, into the output's write
+    // chain at the tap: taps land in tap order and the last one stands.
     root.querySelectorAll('[data-action="select-renderer"]').forEach(el =>
       el.addEventListener('click', (e) => {
         if (e.detail > 1) return;
         const r = _outputRenderers.get(el.dataset.udn);
-        if (r) onceInFlight(root, () => putOutput({ type: 'dlna', renderer: r }));
+        if (r) putOutput({ type: 'dlna', renderer: r });
       }));
     const gear = root.querySelector('[data-action="hqp-settings"]');
     if (gear) {
@@ -20179,6 +20181,10 @@
     root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
       el.addEventListener('click', (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
+        // one Forget at a time on the screen while its POST is out; the
+        // row goes at the node's word after it, and the next row then under
+        // the finger is open to a tap (a still row in its place is the
+        // owner's to decide: DLNA-REMEMBER-1 record § 8)
         if (e.detail > 1) return;
         onceInFlight(root, () => _forgetRenderer(el.dataset.udn));
       }));

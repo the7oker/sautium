@@ -181,10 +181,12 @@ emulate = false;
 // -- the kept renderers' reach, told while the scan runs, drawn in place --------
 repaints = 0;
 const looking = { ...run(10, 'asking', 40, 256, 0), kept: null };
-const looked = { ...run(10, 'asking', 41, 256, 0), kept: { answered: ['uuid:speaker'], of: 2 } };
+const looked = { ...run(10, 'asking', 41, 256, 0),
+                 kept: { answered: ['uuid:speaker'], asked: ['uuid:phone', 'uuid:speaker'] } };
 _outputScan = { boot: 'b', seq: 60, running: looking, last: ended(9, 1, 0) };
 _outputListScan = 9;
-root = picker(false, [], ['uuid:speaker', 'uuid:phone']);
+// the third kept since the look asked (added by address mid-scan)
+root = picker(false, [], ['uuid:speaker', 'uuid:phone', 'uuid:added']);
 _drawOutputScan(root);
 const dots = () => root.dots.map(d => ({ html: d.innerHTML, quiet: d.row.classList.contains('is-quiet') }));
 const beforeLook = dots();
@@ -344,9 +346,10 @@ def test_the_kept_renderers_reach_is_drawn_in_place_while_the_scan_runs(out):
     look = out["look"]
     assert {d["quiet"] for d in look["beforeLook"]} == {False}
     assert all("checking…" in d["html"] for d in look["beforeLook"])
-    speaker, phone = look["after"]
+    speaker, phone, added = look["after"]
     assert "Online" in speaker["html"] and not speaker["quiet"]
     assert "Not answering now" in phone["html"] and phone["quiet"]
+    assert "checking…" in added["html"] and not added["quiet"]
     assert look["repaints"] == 0
     assert look["line"] == "Asked 80 of 256 addresses"
 
@@ -433,23 +436,27 @@ globalThis.fetch = async (url, init) => {
   answers.push([false, { detail: 'refused here' }]);
   await _forgetRenderer('uuid:gone');
   // an Undo the node refuses (a 422's detail is a list): said in words
-  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: true }],
+  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: true, output: true }],
                [false, { detail: [{ loc: ['body'], msg: 'bad' }] }]);
   await _forgetRenderer('uuid:phone');
   const chosen = toasts[2].text;
   await toasts[2].action.run();
+  // forgotten already (another page's Forget): said, not silent
+  answers.push([true, { ok: true, removed: false, renderer: null, pinned: false, chosen: false, output: false }]);
+  await _forgetRenderer('uuid:phone');
   process.stdout.write(JSON.stringify({ forgot, undone, refused: toasts[1], chosen,
-                                        undoRefused: toasts[3], reads }));
+                                        undoRefused: toasts[3], already: toasts[4], reads }));
 })();
 """
 
 
 def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
     """A Forget is done at the tap, no dialog — nothing is lost that its
-    Undo cannot give back — the list read again without a scan; the toast
+    Undo cannot give back — and starts no scan; the toast
     names the renderer and its Undo puts back what the Forget answered it
-    took. The list is read again on the node's word (`listed`), never by
-    the Forget or its Undo. A refusal is said in words, never swallowed."""
+    took; the list is read again on the node's word (`listed`), never by
+    the Forget or its Undo. A refusal is said in words, never swallowed, and
+    so is a renderer already gone."""
     start = SHELL.index("\n  async function _forgetRenderer(udn) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     proc = subprocess.run([NODE, "-e", _FORGET % {"code": code}], capture_output=True, timeout=30)
@@ -475,4 +482,5 @@ def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
     undo_refused = said["undoRefused"]
     assert undo_refused["kind"] == "error" and "not put back" in undo_refused["title"]
     assert undo_refused["text"] == "Could not put it back."
+    assert said["already"]["title"] == "Already forgotten"
     assert said["reads"] == []

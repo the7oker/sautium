@@ -73,7 +73,7 @@ def test_forget_takes_a_kept_renderer_out_for_good_and_undo_puts_it_back(node, m
     _write("output.type", "dlna")
     _write("output.dlna_renderer", {**SPEAKER, "answering": True})
     answer = _forget("UUID:SPEAKER-1")
-    assert (answer["removed"], answer["pinned"], answer["chosen"]) == (True, True, True)
+    assert (answer["removed"], answer["pinned"], answer["chosen"], answer["output"]) == (True, True, True, True)
     assert answer["renderer"] == SPEAKER
     assert (_read("output.dlna_pinned"), _read("output.dlna_renderer")) == ([], None)
     _restart(monkeypatch)
@@ -91,7 +91,11 @@ def test_undo_takes_back_no_choice_made_since(node, monkeypatch):
     other = {**SPEAKER, "udn": "uuid:kitchen-1", "name": "Kitchen"}
     _write("output.dlna_pinned", [SPEAKER])
     _write("output.dlna_renderer", SPEAKER)
+    _write("output.type", "hqplayer")
     answer = _forget(SPEAKER["udn"])
+    # the selection it held is given back, but the output was HQPlayer: the
+    # toast says nothing of an output to choose
+    assert (answer["chosen"], answer["output"]) == (True, False)
     _write("output.dlna_renderer", other)
     _undo(answer)
     assert _read("output.dlna_renderer") == other
