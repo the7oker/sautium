@@ -37,6 +37,7 @@ from test_roon_coexistence import FakeRoon, _from_node  # noqa: E402
 
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
+from playback.hqp_backend import HqpBackend  # noqa: E402
 from playback import tracker  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
 from playback.queue import QueueItem, items_for_media_ids  # noqa: E402
@@ -891,25 +892,37 @@ def test_a_silence_before_hqplayers_return_judges_no_stop(stored, fake, monkeypa
     assert tracker.stop_in(mgr.queue.snapshot()) is None
 
 
+@pytest.mark.parametrize("first", ["the new poller's miss", "HQPlayer's return"])
 @pytest.mark.parametrize("back", ["played on and stopped", "restarted"])
-def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch, back):
+def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch, back, first):
     """The stop kept as HQPlayer went out of reach is its return's to judge:
     the same HQPlayer attached again meanwhile (the play gate, a pick of it
     by another name — the same link) still owes it, and judges it by its
     first word — played on and stopped: dropped; restarted (a reboot after
     the Play), by the take the link saw last, which the new attachment
-    counts from: the stop stands."""
+    counts from: the stop stands. Whether the new poller missed a read
+    before HQPlayer came back or HQPlayer answers its first: the return is
+    counted from the link's last answer, the attachment's before (B-366's
+    sibling: the return before the first read was no return, one run in
+    three)."""
     mgr = stored["mgr"]
     items = items_for_media_ids(stored["files"])
     _plays_slot_2(stored, fake, items, FILES)
     serial = _away(mgr, fake, monkeypatch)
     heard = _kept(stored)["heard"]
+    returned = threading.Event()
+    if first == "HQPlayer's return":
+        poll = HqpBackend._poll_loop
+        monkeypatch.setattr(HqpBackend, "_poll_loop", lambda b: (returned.wait(), poll(b)))
     mgr.activate("hqplayer", stop_old=False, again=True)
     stored["backends"].append(mgr.active)
+    if first == "the new poller's miss":
+        assert _wait(lambda: mgr.active._failures > 0, timeout=15)
     if back == "played on and stopped":
         with fake._lock:
             fake.playlist, fake.track_serial = list(FILES), serial + 1
     fake.come_back()
+    returned.set()
     if back == "restarted":
         _said(mgr, "stopped")
         _settled(fake)

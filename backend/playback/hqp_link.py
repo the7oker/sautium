@@ -963,14 +963,17 @@ class HqpLink:
         self.here = key[0] == "here"
         self._here_lock = threading.Lock()
         # The take HQPlayer 6 named at the last answer a backend attached to
-        # it read: the next attachment counts its restart from it
-        # (HqpBackend._counted_afresh) — a re-attach while it is away (the
-        # play gate) keeps the word its return gives (B-356). A person's
-        # switch away, or another HQPlayer chosen, ends it (release, retire)
-        # until the next attach — a poller still running past the switch
-        # writes it no more: what HQPlayer did meanwhile is no return of
-        # this node's (saw_take, under _take_lock)
+        # it read, and the connections HQPlayer had ended by then: the next
+        # attachment counts its restart (HqpBackend._counted_afresh) and its
+        # return from them — a re-attach while it is away (the play gate)
+        # keeps the word its return gives, whether HQPlayer answers again
+        # before the new poller's first read or after it (B-356). A person's
+        # switch away, or another HQPlayer chosen, ends them (release,
+        # retire) until the next attach — a poller still running past the
+        # switch writes them no more: what HQPlayer did meanwhile is no
+        # return of this node's (saw_answer, under _take_lock)
         self.serial_seen: Optional[int] = None
+        self.losses_seen: Optional[int] = None
         self._take_kept = True
         self._take_lock = threading.Lock()
         # The person's own acts of looking at this address going on now (the
@@ -1778,15 +1781,19 @@ class HqpLink:
         self.attachment = self.accept("attach")
         return self.attachment
 
-    def saw_take(self, serial: int) -> None:
-        """The attached backend read HQPlayer 6's take (serial_seen)."""
+    def saw_answer(self, losses: int, serial: Optional[int]) -> None:
+        """The attached backend had an answer, the client's losses at it
+        (losses_seen) and HQPlayer 6's take, where it names one (serial_seen)."""
         with self._take_lock:
             if self._take_kept:
-                self.serial_seen = serial
+                self.losses_seen = losses
+                if serial is not None:
+                    self.serial_seen = serial
 
     def _end_take(self) -> None:
         with self._take_lock:
-            self.serial_seen, self._take_kept = None, False
+            self.serial_seen = self.losses_seen = None
+            self._take_kept = False
 
     def detach(self, backend) -> None:
         """`backend` drives this HQPlayer no more — an output switch, the

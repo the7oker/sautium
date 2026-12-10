@@ -1385,8 +1385,10 @@ class HqpBackend(PlayerBackend):
         # poller backs off on them all the same
         self._silent_misses = 0
         # The connections HQPlayer had ended (the link's client) when the
-        # poller last had an answer: one more since is HQPlayer back — a
-        # restart drops the connection — never a reconnect of our own
+        # poller last had an answer — at the start, the link's last answer
+        # (losses_seen), read by the attachment before: one more since is
+        # HQPlayer back — a restart drops the connection — never a reconnect
+        # of our own
         self._losses = 0
         # HQPlayer restarted: every status says so (`restarted`) until one is
         # said with HQPlayer sounding or holding a track, or stopped with the
@@ -1803,7 +1805,8 @@ class HqpBackend(PlayerBackend):
             # attempt's start window wants it (_watch, _advance); each run of
             # frames it shows wakes the poller
             self._meter_attachment = hqp_meter.meter.attach(link.host, link.port + 1, self._sound_began)
-            self._losses = link.client.losses
+            seen = link.losses_seen
+            self._losses = link.client.losses if seen is None else seen
             self._running = True
             self._thread = threading.Thread(target=self._poll_loop, daemon=True,
                                             name="hqp-status-poller")
@@ -3507,7 +3510,7 @@ class HqpBackend(PlayerBackend):
                     self._failures = self._silent_misses = 0
                     if status.track_serial is not None:
                         self._serial_seen = status.track_serial
-                        link.saw_take(status.track_serial)
+                    link.saw_answer(self._losses, status.track_serial)
                     if self._other_refused is not None and (
                             (status.state == PlaybackState.PLAYING and status.position > 0)
                             or (listed is not None
