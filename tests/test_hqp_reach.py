@@ -563,15 +563,29 @@ def stored(node, monkeypatch):
     return node
 
 
-def _held_files() -> list:
+def _held_files(node) -> list:
     """Three files HQPlayer holds in its own library (hqp_library.sync), at
-    endpoint 7 — the fake's."""
-    return [QueueItem(track_id=str(uuid.uuid4()), media_file_id=None,
-                      source={"kind": "hqp", "path": f"D:/Library/NW/0{i}.flac", "format": "FLAC",
-                              "endpoint": 7},
-                      title=f"Held {i}", artist="Hidden Orchestra", album="Night Walks",
-                      duration_seconds=300.0)
-            for i in (1, 2, 3)]
+    endpoint 7 — the fake's: their rows are there, as a sync left them (the
+    restore reads every held slot against them, B-357)."""
+    cur = node["cur"]
+    cur.execute("INSERT INTO hqp_endpoints (id, name) VALUES (7, 'HQPlayerEmbedded')")
+    cur.execute("SELECT album_id FROM album_variants LIMIT 1")
+    album = cur.fetchone()[0]
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                "VALUES (%s, 'D:/Library/NW', 'hqplayer', 7) RETURNING id", (album,))
+    variant = cur.fetchone()[0]
+    items = []
+    for i in (1, 2, 3):
+        t = str(uuid.uuid4())
+        path = f"D:/Library/NW/0{i}.flac"
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (t, f"Held {i}"))
+        cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path, file_format, "
+                    "duration_seconds, track_number) VALUES (%s, %s, %s, 'FLAC', 300, %s)", (t, variant, path, i))
+        items.append(QueueItem(track_id=t, media_file_id=None,
+                               source={"kind": "hqp", "path": path, "format": "FLAC", "endpoint": 7},
+                               title=f"Held {i}", artist="Hidden Orchestra", album="Night Walks",
+                               duration_seconds=300.0))
+    return items
 
 
 def _kept(node) -> dict:
@@ -639,7 +653,7 @@ def test_a_queue_of_files_held_at_hqplayer_comes_back_with_its_stop(stored, fake
     a person's Stop at slot 2, the node restarted, HQPlayer too — its
     playlist gone — and the start gives it the queue again, at rest on the
     stop."""
-    items = _held_files()
+    items = _held_files(stored)
     b = _plays_slot_2(stored, fake, items, HELD)
     assert b.stop()
     _said(stored["mgr"], "stopped")
@@ -661,7 +675,7 @@ def test_a_mixed_queue_keeps_its_held_files_and_a_stopped_hqplayer_takes_them_al
     files alone, and an HQPlayer found stopped was given that — the held
     file gone from its playlist and the queue."""
     files = items_for_media_ids(stored["files"][:2])
-    items = [files[0], _held_files()[0], files[1]]
+    items = [files[0], _held_files(stored)[0], files[1]]
     stored["attach"](items)
     assert _wait(lambda: fake.playlist == [FILES[0], HELD[0], FILES[1]]), fake.playlist
     stored["mgr"]._schedule_persist()                # the write of the route that queued it
@@ -679,7 +693,7 @@ def test_hqplayer_playing_on_through_the_restart_plays_the_restored_queue(stored
     start restores the queue instead, and HQPlayer playing it on is judged
     in step — nothing sent that stops, clears or re-adds, the slot it plays
     and the stop on it, open as HQPlayer sounds."""
-    items = _held_files()
+    items = _held_files(stored)
     _plays_slot_2(stored, fake, items, HELD)
     _node_stops(stored)
     assert _kept(stored)["heard"]["open"] is True
