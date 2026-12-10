@@ -528,33 +528,63 @@ def test_an_outage_is_one_onset_however_many_windows_it_lasts(cur):
     assert _onset() > second
 
 
-def test_an_outage_with_a_cold_cache_keeps_the_tables_longer_window(cur):
-    """The start's warm-up failed (main says so and goes on): a refusal's
-    day stands in the table, the cache holds nothing. An outage keeps the
-    day, and the cache learns it from the table — not a KeyError, which
-    _with_retry took for our own failure."""
+@pytest.mark.parametrize("left", ["1 day", "10 minutes"], ids=["kept", "outlasted"])
+def test_an_outage_with_a_cold_cache_learns_the_tables_refusal(cur, left):
+    """The start's warm-up failed (main says so and goes on): a refusal
+    stands in the table, the caches hold nothing. An outage keeps a day's
+    window, or outlasts ten minutes' — and either way the caches learn the
+    table's deadlines: no KeyError, which _with_retry took for our own
+    failure, and no scrobble sent to a Last.fm that asked us to stop."""
     cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, refused_until, reason, "
-                "strikes) VALUES ('lastfm', now() + interval '1 day', now() + interval '1 day', '29', 6)")
+                "strikes) VALUES ('lastfm', now() + %(l)s::interval, now() + %(l)s::interval, '29', 6)",
+                {"l": left})
     deadline = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
     until, refused, strikes = _row(cur)
-    assert deadline == until == refused == api_cooldown.cooling_down("lastfm")
-    assert strikes == 6
+    assert deadline == until == api_cooldown.cooling_down("lastfm")
+    assert api_cooldown.refusing("lastfm") == refused and strikes == 6
+    assert (until == refused) is (left == "1 day")
+
+
+def test_a_clear_that_fails_leaves_the_caches_with_the_tables_row(cur, monkeypatch):
+    """A success whose DELETE fails: the row stands, and so do the guards
+    that read it — the next success clears both."""
+    api_cooldown.arm("lastfm", "29")
+    real = api_cooldown.db_execute
+
+    def refuse_delete(sql, params=None):
+        if sql.startswith("DELETE"):
+            raise RuntimeError("the database went away")
+        return real(sql, params)
+    monkeypatch.setattr(api_cooldown, "db_execute", refuse_delete)
+    with pytest.raises(RuntimeError):
+        api_cooldown.clear("lastfm")
+    assert _row(cur) is not None
+    assert api_cooldown.cooling_down("lastfm") and api_cooldown.refusing("lastfm")
+
+    monkeypatch.setattr(api_cooldown, "db_execute", real)
+    api_cooldown.clear("lastfm")
+    assert _row(cur) is None and not api_cooldown.cooling_down("lastfm")
+    assert not api_cooldown.refusing("lastfm")
 
 
 def test_arms_at_once_leave_the_cache_with_the_tables_deadlines(cur):
     """A page's outage, the background's and two refusals at the same
     moment: what the hot-path guards read is what the table kept."""
-    start = threading.Barrier(8)
+    start, raised = threading.Barrier(8), []
 
     def arm(i):
         start.wait(30)
         refusal = i % 4 == 0
-        api_cooldown.arm("lastfm", "29" if refusal else "Last.fm unreachable", escalate=refusal)
+        try:
+            api_cooldown.arm("lastfm", "29" if refusal else "Last.fm unreachable", escalate=refusal)
+        except Exception as e:
+            raised.append(e)
     threads = [threading.Thread(target=arm, args=(i,)) for i in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(30)
+    assert not any(t.is_alive() for t in threads) and raised == []
     until, refused, strikes = _row(cur)
     assert strikes == 2 and refused == until
     assert api_cooldown._cache["lastfm"] == until and api_cooldown._refused["lastfm"] == refused
@@ -581,15 +611,19 @@ def test_the_delta_is_the_baselines_column_and_runs_again_as_a_no_op(cur):
     assert ("refused_until", "timestamp with time zone", "YES", None) in fresh
 
     cur.execute("ALTER TABLE external_api_cooldown DROP COLUMN refused_until")
-    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) VALUES "
-                "('lastfm', now() + interval '1 hour', '29', 2), "
-                "('deezer', now() - interval '1 hour', '429', 1)")
-    cur.execute(delta)
-    cur.execute("SELECT source, refused_until = cooldown_until FROM external_api_cooldown ORDER BY source")
-    assert cur.fetchall() == [("deezer", True), ("lastfm", True)]
-    cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
-    after = cur.fetchall()
-    cur.execute(delta)
-    cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
-    assert cur.fetchall() == after
-    assert shape() == fresh
+    try:
+        cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) VALUES "
+                    "('lastfm', now() + interval '1 hour', '29', 2), "
+                    "('deezer', now() - interval '1 hour', '429', 1)")
+        cur.execute(delta)
+        cur.execute("SELECT source, refused_until = cooldown_until FROM external_api_cooldown "
+                    "ORDER BY source")
+        assert cur.fetchall() == [("deezer", True), ("lastfm", True)]
+        cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
+        after = cur.fetchall()
+        cur.execute(delta)
+        cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
+        assert cur.fetchall() == after
+        assert shape() == fresh
+    finally:
+        cur.execute(ddl)        # the module's later tests find the column whatever failed

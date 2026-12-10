@@ -144,9 +144,9 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
     it nothing — a week offline ends with 30 minutes to wait, not a day.
     The strikes and the refusal's deadline stay as the refusals left them
     (a fresh row holds none), so the next refusal escalates from where the
-    last one did; a longer window already armed is kept; and a row still
-    standing keeps its onset — only
-    a success ends the condition, so a night offline is one notice, not one
+    last one did; a longer window already armed is kept; and a row no
+    success has cleared keeps its onset, its window lapsed or not — only a
+    success ends the condition, so a night offline is one notice, not one
     every window."""
     with _lock:
         if escalate:
@@ -186,16 +186,19 @@ def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
                         cooldown_until = EXCLUDED.cooldown_until,
                         reason         = EXCLUDED.reason
                       WHERE external_api_cooldown.cooldown_until < EXCLUDED.cooldown_until
-                    RETURNING cooldown_until, updated_at = now() AS onset)
-                SELECT cooldown_until, TRUE AS moved, onset FROM armed
+                    RETURNING cooldown_until, refused_until, updated_at = now() AS onset)
+                SELECT cooldown_until, refused_until, TRUE AS moved, onset FROM armed
                 UNION ALL
-                SELECT cooldown_until, FALSE, FALSE FROM external_api_cooldown
+                SELECT cooldown_until, refused_until, FALSE, FALSE FROM external_api_cooldown
                  WHERE source = %(s)s AND NOT EXISTS (SELECT 1 FROM armed)
                 """,
                 {"s": source, "until": _now() + timedelta(seconds=_BASE_SEC),
                  "r": (reason or "")[:300]},
             )
             deadline = row["cooldown_until"]
+            # the row's refusal, which a cold cache (a failed warm-up) lacks
+            if row["refused_until"] is not None:
+                _refused[source] = row["refused_until"]
             if not row["moved"]:
                 _cache[source] = deadline   # a longer window stands
                 return deadline
@@ -216,9 +219,12 @@ def clear(source: str) -> None:
     if source not in _cache:
         return
     with _lock:
-        if _cache.pop(source, None) is not None:
-            _refused.pop(source, None)
+        if source in _cache:
+            # the row first: a DELETE that fails leaves the caches saying
+            # what the table still holds
             db_execute("DELETE FROM external_api_cooldown WHERE source = %(s)s", {"s": source})
+            _cache.pop(source)
+            _refused.pop(source, None)
             db_execute("NOTIFY sautium_notices")
 
 
