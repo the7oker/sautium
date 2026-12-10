@@ -459,19 +459,17 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
      OR {ARTIST_ALBUM_CREDITED})"""
 
 # The same rule in set form: the ids of the owned artists, driven from the
-# owned files (about 1 % of the tracks). Both forms exist because each is
-# cheap at a different scale. ARTIST_OWNED is right for one artist or a short
-# list (a page, a row of tiles, a hydrated list, a sort over a bounded
-# candidate set). It is wrong for a count or a scan over all artists: there it
-# runs once per artist, and its first EXISTS walks each phantom artist's
-# tracks into owned_files. On the master's data (0.3.8), the Streaming
-# library's phantom count made 2.24 M such probes, 3.5 s warm and 11.5 s cold,
-# where this set answers both of its counts in 0.3 s (PHANTOM-STATS-1, B-348).
-# Read it with NOT EXISTS (an anti-join), never NOT IN: NOT IN reads no row at
-# all once the set holds a NULL. Never read it as all artists minus its size
-# either. album_credits names an artist it has no row for as a NULL (filtered
-# here), and only the anti-join stays exact without that filter. The two forms
-# are held to the same set by tests/test_artist_kin_db.py.
+# owned files (about 1 % of the tracks), so its cost is theirs whatever the
+# planner estimates. Per row, ARTIST_OWNED stops at an owned artist's first
+# owned file but walks every track of a phantom, and the planner hashes it
+# only where it expects many rows. A count of phantoms, or any pass that
+# judges every artist, therefore takes this set. The per-row form is for one
+# artist, a page's rows, and the candidates of a search. When to use which,
+# and the measurement: DATABASE_ARCHITECTURE § "An owned artist is one rule in
+# two forms". Read the set with NOT EXISTS (an anti-join). NOT IN reads no row
+# once the set holds a NULL. album_credits names an artist it has no row for as
+# a NULL, which is filtered here, and the anti-join stays exact even without
+# that filter. tests/test_artist_kin_db.py holds the two forms to one set.
 ARTIST_OWNED_SET = """SELECT ta.artist_id FROM owned_files f
                       JOIN track_artists ta ON ta.track_id = f.track_id
                     UNION

@@ -835,13 +835,31 @@ any role or names him its composer, or when MusicBrainz credits him on the
 current group of an owned album. Everyone else is a phantom.
 `sql_queries.ARTIST_OWNED` asks this of one `artists` row, and
 `ARTIST_OWNED_SET` gives the owned artists' ids, driven from `owned_files`.
-`tests/test_artist_kin_db.py` holds the two forms to the same set. Use the
-per-row form for one artist or a short list. Use the set for a count or a
-scan over all artists (the Streaming library's phantom counts, artist_kin's
-round): per row, the predicate walks each phantom's tracks into
-`owned_files` (2.24 M probes, 3.5 s warm, for one count on the master's
-data). Read the set with `NOT EXISTS`, never `NOT IN` and never as all
-artists minus its size.
+`tests/test_artist_kin_db.py` holds the two forms to the same set.
+
+**How the per-row form costs.** It stops at an owned artist's first owned
+file, but it walks every track of a phantom: 54 on average on the master's
+data, the MusicBrainz tracklists. The planner hashes it only where it
+expects many rows.
+
+**What happened on the master (0.3.8).** The Streaming library's count of
+phantoms with a Last.fm bio started from the bios. The planner expected
+5 341 rows and met 39 078 phantoms, so it ran the predicate per row: 2.24 M
+probes into `owned_files`, 3.5 s warm and 11.5 s cold. The count of all
+phantoms beside it was hashed and took 0.6 s. Read as the set, both counts
+take 0.3 s (measured on a copy, 2026-12-10).
+
+**So.** A count of phantoms, or any pass that judges every artist, takes the
+set, whose cost is the owned files' whatever the estimates. artist_kin's
+round uses it too. The per-row form is for one artist, a page's rows, and
+the candidates of a search, which its gates or names have narrowed first. Discovery's sorts and corpus filters and the
+assistant's name match were measured: the planner hashes the predicate over
+their candidates. There the set gained little on a filter browse (up to
+15 %) and lost on a name search (up to 2.3×).
+
+**Reading the set.** Use `NOT EXISTS`, an anti-join. `NOT IN` reads no row
+once the set holds a NULL. `album_credits.artist_id` is nullable and is
+filtered in the set, and the anti-join stays exact without that filter.
 
 ---
 

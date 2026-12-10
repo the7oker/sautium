@@ -160,7 +160,7 @@ def lib(scratch_dsn, monkeypatch):
         cur.execute("""TRUNCATE mb_tag, mb_genre, mb_release_group_tag, mb_artist_tag, mb_release_country,
                                 mb_release_unknown_country, mb_release_group_secondary_type_join,
                                 embedding_models, similar_artists, listening_history, listening_sessions,
-                                mbws_artist_members CASCADE""")
+                                mbws_artist_members, hqp_endpoints CASCADE""")
         import artist_kin
         # a planted library is a few dozen tracks: a track's vote goes to its nearest few
         monkeypatch.setattr(artist_kin, "KNN_K", 12)
@@ -484,7 +484,8 @@ def test_the_owned_set_is_the_owned_predicate_and_the_streaming_librarys_counts_
                     "VALUES (%s, '/smb/Box Only 1', 'hqplayer', %s) RETURNING id", (box_album, lib.cur.fetchone()[0]))
     lib.cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path) "
                     "VALUES (%s, %s, '/smb/Box Only 1/01.flac')", (box_track, lib.cur.fetchone()[0]))
-    # a phantom of many tracks, and an album credit on a phantom album
+    # a phantom of many tracks (the per-row form walks them all; this proves
+    # the membership, not the cost), and an album credit on a phantom album
     many = lib.artist("Long Phantom", "kraut", owned=False, bound=False)
     sleeve = lib.artist("Sleeve Of A Phantom", "kraut", owned=False, bound=False)
     phantom_album, phantom_group = str(uuid.uuid4()), str(uuid.uuid4())

@@ -1127,11 +1127,13 @@ def _phantom_section() -> Dict[str, Any]:
     place to be approximate. The byte figure is the phantom-bearing tables
     whole; the owned share is ~1 %.
 
-    The artist figures read the owned artists as a set (ARTIST_OWNED_SET)
-    in one pass over the artists: an anti-join, and a hashed IN for the
-    Last.fm bios. The per-artist predicate (ARTIST_OWNED) probed owned_files
-    2.24 M times on the master's data, so the two counts took 4.1 s warm,
-    where the set takes 0.3 s (PHANTOM-STATS-1, B-348).
+    The artist figures judge phantoms, so they read the owned artists as a
+    set (ARTIST_OWNED_SET; DATABASE_ARCHITECTURE § "An owned artist is one
+    rule in two forms"): one pass over the artists, anti-joined to the set,
+    with the Last.fm bio a LEFT JOIN that uq_artist_bios keeps to one row.
+    That join stays a join whatever the bios number, where an IN in the
+    FILTER, hashed only while it fits in memory, would turn into a rescan
+    per artist.
 
     Enrichment here is a count, never a ratio. A phantom track has no file,
     so no local pipeline can ever derive its embedding or features — those
@@ -1163,10 +1165,9 @@ def _phantom_section() -> Dict[str, Any]:
              + pg_total_relation_size('album_artists') AS size_bytes
         FROM (SELECT count(*) AS total FROM tracks) t,
              (SELECT count(DISTINCT track_id) AS tracks FROM owned_files) o,
-             (SELECT count(*) AS artists,
-                     count(*) FILTER (WHERE a.id IN (SELECT ab.artist_id FROM artist_bios ab
-                                                      WHERE ab.source = 'lastfm')) AS lastfm
+             (SELECT count(*) AS artists, count(ab.artist_id) AS lastfm
                 FROM artists a
+                LEFT JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
                WHERE NOT EXISTS (SELECT 1 FROM ({ARTIST_OWNED_SET}) ow
                                   WHERE ow.artist_id = a.id)) pa
     """)
