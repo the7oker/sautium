@@ -44,17 +44,21 @@ the probes its answer tree reaches first, breadth-first, at most POOL_MAX
 answers left it (pool again, AHEAD steps deep) — warmed between two steps,
 never inside one. The search runs on every candidate.
 
-**The chain** (§1.1): every step plays two fragments back to back (unaligned
-since 2026-12-08: each as soon as HQPlayer can):
-step one the champion then a probe, every later step the fragment heard
-last then a new probe (AB-3 Q15: what is compared is always heard in the
-step); after "worse" the one before then the champion (check_step), and
-that is the focus check — failed ("no difference" or "worse" on it), the answers since the
-last passed check are set aside and a swap among them undone. "Better"
-swaps at once (after the cost sheet when the probe costs clearly more,
-§5.2); "no difference" keeps the faster one when it is more than 10 %
-faster (Q13). CHAIN_STEPS probes a sitting (Q5). His filter replaced by
-"no difference" alone is asked back at the end (AB-4 item 4, only_same).
+**The chain** (§1.1, blind since AB-5, the owner 2026-12-10): every step
+plays two fragments back to back (unaligned since 2026-12-08: each as soon
+as HQPlayer can) — the one to beat and a probe, as A and B in an order
+drawn per step, balanced over the sitting's steps in blocks of two (the one
+to beat first once a block: listeners lean to the second heard). The
+answer names a side; the chain reads it by who played there. A probe
+preferred becomes the one to beat at once, and nothing says so: what the
+sitting leaves him on is his own filter, and its end offers the winner.
+"No difference" keeps the faster one when it is more than 10 % faster
+(Q13). After an answer for the one to beat, the same two play once more,
+their order drawn afresh (check_step) — the focus check, with a known
+answer: the same filter again passes; anything else sets the answers since
+the last passed check aside, a change of the one to beat among them undone,
+and ends the sitting ("Time for a break"). CHAIN_STEPS probes a sitting
+(Q5).
 
 **Two filters, blind** (§14.3): their current filter against one they chose,
 in blocks of two rounds, each side first once a block in a drawn order;
@@ -152,7 +156,7 @@ class Filter:
 # (dominant)
 REASONS = ("not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas",
            "heavy_before",
-           "too_heavy", "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
+           "too_heavy", "slow_start", "long_start", "refused", "refused_now", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 # The reasons a speed play may take back ("Try it", AB-4): a speed moves with
 # the host's state; a refusal, the rate arithmetic, the atlas and a start
@@ -514,68 +518,81 @@ def pool(search: Search, *, steps: int = CHAIN_STEPS, limit: Optional[int] = Non
 
 @dataclass
 class Duel:
+    """The chain's: `first` the one to beat, `second` the candidate, whatever
+    the order heard (`second_first`: the candidate played first, as "A" —
+    AB-5); the pair's: the order heard."""
     n: int
-    first: str                       # heard first
+    first: str
     second: str
-    answer: str                      # 'first' | 'second' | 'same'
+    answer: str                      # 'first' | 'second' | 'same', by name
     axis: Optional[str] = None
     check: bool = False
     counted: bool = True
     swapped: Optional[bool] = None
+    second_first: bool = False
 
 
 @dataclass
 class Step:
-    kind: str                        # 'first' | 'next' | 'check'
-    plays: List[str]                 # in the order heard
-    probe: Optional[Probe] = None
+    kind: str                        # 'next' | 'check'
+    plays: List[str]                 # in the order heard: A, then B
+    ref: str                         # the one to beat
+    name: str                        # the candidate
+    probe: Optional[Probe] = None    # None: the check's repeat
 
 
 class Chain:
-    """The optician's chain over a search. The engine asks `step()`, plays
-    it, and hands the answer to `answer()`; a 'better' that needs the cost
-    sheet waits for `decide()`."""
+    """The optician's chain over a search, blind (AB-5). The engine asks
+    `step()`, plays it in its order, and hands the side tapped to
+    `outcome()` and that to `answer()`. `champion` is the one to beat now;
+    `start` their own filter, which the sitting leaves them on whatever was
+    answered — the winner is offered at its end (`winner`)."""
 
-    def __init__(self, search: Search, champion: Filter, *, steps: int = CHAIN_STEPS):
+    def __init__(self, search: Search, champion: Filter, *, steps: int = CHAIN_STEPS,
+                 rng: Optional[random.Random] = None):
         self.search = search
+        self.rng = rng or random.Random()
         self.start = champion.name
         self.champion = champion.name
-        self.checked = champion.name          # the champion of the last passed check
+        self.checked = champion.name          # the one to beat at the last passed check
         self.since_check: List[int] = []      # duel numbers since that check
         self.duels: List[Duel] = []
-        self.last: Optional[str] = None       # the fragment heard last
         self.steps_left = steps
-        # The steps this sitting may take: CHAIN_STEPS, a round more for each
-        # "Keep listening" — what the sheet counts its steps against
-        self.budget = steps
         # Why it ended "done": 'probes' (none left to hear — every axis
         # closed) or 'steps' (the budget spent); only the first offers more
         self.out_of: Optional[str] = None
         self.pending: Optional[Step] = None
-        self.deciding: Optional[Duel] = None
-        self.ended: Optional[str] = None      # 'done' | 'break'
-        self.note: Optional[Dict[str, Any]] = None
-        self._check_due = False
-        # "Take {lighter}" answered at the end (AB-4, item 4)
-        self.lighter = False
+        self.ended: Optional[str] = None      # 'done' | 'break' | 'stopped'
+        # The candidate just heard as worse: the check plays the two again
+        self._rejected: Optional[str] = None
+        # Whether the one to beat plays first, for the steps to come: blocks
+        # of two, each order once, drawn
+        self._block: List[bool] = []
 
     def speed(self, name: str) -> Optional[float]:
         return self.search.by_name[name].speed
 
-    def costly(self, probe: str) -> bool:
-        """§5.2: the probe costs clearly more here — near real time, or under
-        half the champion's speed (Q14)."""
-        f, c = self.search.by_name[probe], self.search.by_name[self.champion]
-        return f.klass == "tight" or (f.speed is not None and c.speed is not None
-                                      and f.speed < COSTLY_UNDER * c.speed)
+    def costly(self, name: str) -> bool:
+        """§5.2, said at the end (AB-5): `name` costs clearly more here than
+        their own — near real time, or under half their speed (Q14)."""
+        f, own = self.search.by_name[name], self.search.by_name[self.start]
+        return f.klass == "tight" or (f.speed is not None and own.speed is not None
+                                      and f.speed < COSTLY_UNDER * own.speed)
+
+    def _ordered(self, ref: str, name: str, ref_first: bool) -> List[str]:
+        return [ref, name] if ref_first else [name, ref]
 
     def step(self) -> Optional[Step]:
-        if self.ended is not None or self.deciding is not None:
+        if self.ended is not None:
             return None
         if self.pending is not None:
             return self.pending
-        if self._check_due:
-            self.pending = Step("check", [self.last, self.champion])
+        if self._rejected is not None:
+            # Drawn afresh, outside the blocks: a forced swap could be
+            # answered without listening by whoever notices the repeat
+            self.pending = Step("check", self._ordered(self.champion, self._rejected,
+                                                       self.rng.random() < 0.5),
+                                self.champion, self._rejected)
             return self.pending
         if self.steps_left <= 0:
             self.ended, self.out_of = "done", "steps"
@@ -584,26 +601,36 @@ class Chain:
         if probe is None:
             self.ended, self.out_of = "done", "probes"
             return None
-        plays = [self.last or self.champion, probe.name]
-        self.pending = Step("first" if self.last is None else "next", plays, probe)
+        if not self._block:
+            self._block = [True, False]
+            self.rng.shuffle(self._block)
+        self.pending = Step("next", self._ordered(self.champion, probe.name, self._block.pop(0)),
+                            self.champion, probe.name, probe)
         return self.pending
 
-    def _duel(self, first: str, second: str, answer: str, **kw) -> Duel:
-        d = Duel(len(self.duels) + 1, first, second, answer, **kw)
+    def outcome(self, side: str) -> str:
+        """The side tapped — 'a' (heard first), 'b' or 'same' — as the
+        candidate's outcome: 'better', 'worse' or 'same'."""
+        if side == "same":
+            return "same"
+        step = self.pending
+        return "better" if step.plays[0 if side == "a" else 1] == step.name else "worse"
+
+    def _duel(self, step: Step, outcome: str, **kw) -> Duel:
+        d = Duel(len(self.duels) + 1, step.ref, step.name, _ANSWER[outcome],
+                 second_first=step.plays[0] == step.name, **kw)
         self.duels.append(d)
         self.since_check.append(d.n)
         return d
 
     def answer(self, outcome: str) -> Duel:
-        """`outcome` — 'better', 'worse' or 'same' — of the step played."""
+        """`outcome` — 'better', 'worse' or 'same' — of the candidate in the
+        step played."""
         step, self.pending = self.pending, None
-        self.note = None
         if step.kind == "check":
-            # The champion again against the one before it
-            d = self._duel(self.last, self.champion, _ANSWER[outcome], check=True)
-            self._check_due = False
-            self.last = self.champion
-            if outcome == "better":
+            d = self._duel(step, outcome, check=True)
+            self._rejected = None
+            if outcome == "worse":
                 self.checked, self.since_check = self.champion, []
             else:
                 for x in self.duels:
@@ -612,64 +639,37 @@ class Chain:
                 self.champion = self.checked
                 self.ended = "break"
             return d
-        ref = step.plays[0]
         probe = step.probe
         self.steps_left -= 1
-        d = self._duel(ref, probe.name, _ANSWER[outcome], axis=probe.axis)
-        self.last = probe.name
+        d = self._duel(step, outcome, axis=probe.axis)
         if outcome == "better":
-            if self.costly(probe.name):
-                self.deciding = d
-                self.note = {"cost": True, "probe": self.speed(probe.name),
-                             "yours": self.speed(self.champion),
-                             "tight": self.search.by_name[probe.name].klass == "tight"}
-                return d
-            self._swap(d, True)
+            d.swapped = True
+            self.search.record(probe.axis, step.ref, probe.name, "better", champion=probe.name)
+            self.champion = probe.name
         elif outcome == "same":
             a, b = self.speed(probe.name), self.speed(self.champion)
-            faster = a is not None and b is not None and a > CHEAPER_BY * b
-            d.swapped = faster
-            self.note = {"same": True, "faster": faster, "a": a, "b": b}
-            self.search.record(probe.axis, ref, probe.name, "same",
-                               champion=probe.name if faster else self.champion)
-            if faster:
+            d.swapped = a is not None and b is not None and a > CHEAPER_BY * b
+            self.search.record(probe.axis, step.ref, probe.name, "same",
+                               champion=probe.name if d.swapped else self.champion)
+            if d.swapped:
                 self.champion = probe.name
         else:
-            self._check_due = True
-            self.search.record(probe.axis, ref, probe.name, "worse", champion=self.champion)
+            self._rejected = probe.name
+            self.search.record(probe.axis, step.ref, probe.name, "worse", champion=self.champion)
         return d
 
-    def decide(self, make: bool) -> Duel:
-        """The cost sheet's answer: Make it my filter, or Keep mine."""
-        d, self.deciding = self.deciding, None
-        self._swap(d, make)
-        return d
-
-    def _swap(self, d: Duel, make: bool) -> None:
-        d.swapped = make
-        self.search.record(d.axis, d.first, d.second, "better",
-                           champion=d.second if make else self.champion)
-        if make:
-            self.champion = d.second
+    def winner(self) -> Optional[str]:
+        """The one to beat at the end where it is not their own filter: what
+        the end offers (AB-5) — by the duels still counted."""
+        return self.champion if self.champion != self.start else None
 
     def only_same(self) -> bool:
-        """His filter replaced by "no difference" alone (AB-4, item 4): the
-        end asks whether to keep his own or the lighter one, his the default.
-        Read off the duels still counted: a swap on "better" a failed check
-        set aside is no pick (review round 2)."""
+        """Their filter replaced by "no difference" alone (AB-4, item 4):
+        the end says the winner is lighter, not preferred. Read off the
+        duels still counted: a pick a failed check set aside is none
+        (review round 2)."""
         return self.champion != self.start and not any(
             d.counted and not d.check and d.swapped and d.answer == _ANSWER["better"] for d in self.duels)
-
-    def keep_start(self) -> None:
-        """"Keep mine" at the end: his own filter is the champion again."""
-        self.champion = self.start
-
-    def kept(self) -> str:
-        """The filter the sitting leaves him on, however it ends (a halt, a
-        failure, a crash too — review round 2): the champion, but his own
-        while "no difference" alone replaced it and he has not taken the
-        lighter one at the end."""
-        return self.start if self.only_same() and not self.lighter else self.champion
 
     def more(self) -> bool:
         """"Keep listening" after the axes closed before the steps ran out
@@ -679,7 +679,6 @@ class Chain:
             return False
         self.search.reopen()
         self.ended = self.out_of = None
-        self.budget += CHAIN_STEPS - self.steps_left
         self.steps_left = CHAIN_STEPS
         return True
 
@@ -693,10 +692,7 @@ class Chain:
         return trial.next_probe() is not None
 
     def stop(self) -> None:
-        """Stop tapped: a step still owed its answer is not counted, and a
-        cost sheet left open keeps the champion."""
-        if self.deciding is not None:
-            self.decide(False)
+        """Stop tapped: a step still owed its answer is not counted."""
         self.pending = None
         self.ended = self.ended or "stopped"
 
