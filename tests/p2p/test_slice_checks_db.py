@@ -1296,9 +1296,7 @@ def _band(s, singers, attributes=("lead vocals",)):
     from tests.slice_certs import _ids
     cols = mb_slice_queries.SLICE_TABLES["mb_artist"]
     s.tables["mb_artist"][0][cols.index("type")] = 2
-    tree = {"vocal": (3, None), "lead vocals": (4, 3), "background vocals": (12, 3)}
-    for name, (i, parent) in tree.items():
-        s._add("mb_link_attribute_type", id=i, parent=parent, root=3, gid=str(uuid.uuid4()), name=name)
+    tree = {"vocal": (3, None), "lead vocals": (4, 3), "background vocals": (12, 3)}   # as 001 ships it
     member_link, vocal_link = next(_ids), next(_ids)
     s._add("mb_link", id=member_link, link_type=103, attribute_count=0)
     s._add("mb_link", id=vocal_link, link_type=149, attribute_count=len(attributes))
@@ -1314,17 +1312,32 @@ def _band(s, singers, attributes=("lead vocals",)):
     return rec
 
 
-def _voice_verdict(conn, dsn, musicbrainz, *, members_said, vocals_said):
+def _voice_verdict(conn, dsn, musicbrainz, *, members_said, vocals_said, unsung_said=None, merged=False):
+    """A group's blob checked: `unsung_said`, the attributes of the member's
+    credits MusicBrainz states on a second recording of the group the blob
+    gives no singer; `merged`, MusicBrainz answering the sung recording under
+    another MBID."""
     author, relay = _key(), _key()
     s = Subtree("Voiced Band")
     she = str(uuid.uuid4())
     rec = _band(s, [she])
+    unsung = s.recording() if unsung_said is not None else None
     _offer(dsn, author, s, relay=relay)
     musicbrainz.artist(s.gid, s.name, members=[she] if members_said else [])
-    musicbrainz.recording(rec, "Song", None, credit((s.name, s.gid)),
-                          vocals=[(she, vocals_said)] + [(str(uuid.uuid4()), ["lead vocals"])])  # a guest
+    said = [(she, vocals_said)] + [(str(uuid.uuid4()), ["lead vocals"])]               # a guest
+    if merged:
+        target = str(uuid.uuid4())
+        musicbrainz.merged[("recording", rec)] = target
+        musicbrainz.recording(target, "Song", None, credit((s.name, s.gid)), vocals=said)
+    else:
+        musicbrainz.recording(rec, "Song", None, credit((s.name, s.gid)), vocals=said)
+    if unsung is not None:
+        musicbrainz.recording(unsung, "Other Song", None, credit((s.name, s.gid)),
+                              vocals=[(she, attributes) for attributes in unsung_said])
     assert mb_slice_queries.serve_slices(conn, [s.name], own_pubkey=OWN)["missing"] == [s.name]
-    assert ("recording_vocals", rec) in _waiting(conn, "mb", "voiced band")
+    waiting = _waiting(conn, "mb", "voiced band")
+    assert ("recording_vocals", rec) in waiting
+    assert ("recording", rec) not in waiting              # one question settles both
     verdict = None
     while verdict is None:
         assert drain() > 0
@@ -1346,3 +1359,20 @@ def test_a_groups_voice_rows_musicbrainz_states_otherwise_hold_the_slice_back(
                           vocals_said=vocals_said) is False
     assert _rows(conn, "SELECT suspect FROM mb_slice_blobs") == [(True,)]
     assert _count(conn, "slice_evidence") == 0 and _penalties(conn) == {}
+
+
+@pytest.mark.parametrize("unsung_said, verdict", [([], True), ([["lead vocals"]], False)])
+def test_a_recording_of_the_group_the_blob_gives_no_singer_is_checked_too(
+        conn, scratch_dsn, musicbrainz, unsung_said, verdict):
+    """A blob that drops the credits where a woman sings leaves only the
+    men's to draw: a recording the group is credited on is a fact whether or
+    not the blob gives it a singer."""
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
+                          vocals_said=["lead vocals"], unsung_said=unsung_said) is verdict
+
+
+def test_a_merged_recording_is_not_compared(conn, scratch_dsn, musicbrainz):
+    """MusicBrainz answers a merged MBID with its target, whose relations are
+    the union of both: an honest older dump has only its own."""
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
+                          vocals_said=["background vocals"], merged=True) is True

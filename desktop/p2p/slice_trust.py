@@ -507,9 +507,11 @@ def subtree_ok(core: dict, rows: Dict[str, list]) -> bool:
     member of those credits, their groups, releases, media, tracks and
     recordings, the Bandcamp links, tags and areas, a matched group's members
     and its own singers' vocal credits on its recordings with their links and
-    attributes, and the whole dictionaries. A row the walk does not reach was put there by the author,
-    and so was a matched artist without its own row; such a blob is refused
-    whole (P2)."""
+    attributes, and the whole dictionaries. A row the walk does not reach was
+    put there by the author, and so was a matched artist without its own row;
+    such a blob is refused whole (P2). A link's attributes are not held to
+    its attribute_count: MusicBrainz's own rows disagree on ten vocal and
+    member links (2026-12 dump), and an honest author would be convicted."""
     from desktop.p2p.mb_slice_queries import SLICE_TABLES, _DICT_TABLES
 
     def col(table, name):
@@ -581,15 +583,17 @@ def subtree_ok(core: dict, rows: Dict[str, list]) -> bool:
                      if r[col("mb_artist_credit_name", "artist")] in groups}
     voiced = {r[col("mb_recording", "id")] for r in rows_of("mb_recording")
               if reach["mb_recording"](r) and r[col("mb_recording", "artist_credit")] in group_credits}
+    own = band | groups
     reach["mb_l_artist_recording"] = lambda r: (r[col("mb_l_artist_recording", "entity1")] in voiced
-                                                and r[col("mb_l_artist_recording", "entity0")] in band | groups)
+                                                and r[col("mb_l_artist_recording", "entity0")] in own)
     link_ids = ({r[col("mb_l_artist_artist", "link")] for r in rows_of("mb_l_artist_artist")
                  if reach["mb_l_artist_artist"](r)}
                 | {r[col("mb_l_artist_recording", "link")] for r in rows_of("mb_l_artist_recording")
                    if reach["mb_l_artist_recording"](r)})
     reach["mb_link"] = lambda r: r[col("mb_link", "id")] in link_ids
     reach["mb_link_attribute"] = lambda r: r[col("mb_link_attribute", "link")] in link_ids
-    reach["mb_artist"] = lambda r: r[col("mb_artist", "id")] in a_ids | members | band
+    artists = a_ids | members | band
+    reach["mb_artist"] = lambda r: r[col("mb_artist", "id")] in artists
     areas = {r[col("mb_artist", "area")] for r in rows_of("mb_artist") if reach["mb_artist"](r)} - {None}
     reach["mb_area"] = lambda r: r[col("mb_area", "id")] in areas
     for table in SLICE_TABLES:

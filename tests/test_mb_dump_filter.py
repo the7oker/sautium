@@ -74,8 +74,8 @@ def test_link_tables_load_after_url_and_relations_after_link():
     order = [t for t, _ in mb.TABLES]
     assert order.index("mb_url") < order.index("mb_l_artist_url") < order.index("mb_l_release_url")
     assert set(_filters()) == {"mb_url", "mb_l_artist_url", "mb_l_release_url", "mb_link",
-                               "mb_link_attribute", "mb_link_attribute_type", "mb_l_artist_artist",
-                               "mb_l_artist_recording"}
+                               "mb_link_attribute", "mb_l_artist_artist", "mb_l_artist_recording"}
+    assert "mb_link_attribute_type" not in order          # 001 ships the vocal tree
 
 
 LINK_ROWS = [                       # id, link_type, dates…, attribute_count, created, ended
@@ -96,7 +96,3 @@ def test_the_voice_filters_keep_vocal_and_member_links_and_what_hangs_on_them():
     rels = [b"1\t10\t5\t6\t0\t\\N\t0\t\t\n", b"2\t12\t5\t6\t0\t\\N\t0\t\t\n", b"3\t11\t5\t7\t0\t\\N\t0\t\t\n"]
     for t in ("mb_l_artist_recording", "mb_l_artist_artist"):
         assert _drain(mb._FilteredReader(io.BytesIO(b"".join(rels)), f[t]), 64) == rels[0] + rels[2]
-    types = [b"3\t\\N\t3\t0\tg\tvocal\t\t\\N\n", b"229\t\\N\t14\t0\tg\tguitar\t\t\\N\n",
-             b"4\t3\t3\t0\tg\tlead vocals\t\t\\N\n"]
-    assert _drain(mb._FilteredReader(io.BytesIO(b"".join(types)), f["mb_link_attribute_type"]), 64) \
-        == types[0] + types[2]

@@ -503,7 +503,12 @@ def store(kind: str, mbid: str, data: Optional[dict]) -> List[Item]:
         elif kind == "recording":
             _put_recording(cur, data)
         elif kind == "recording_vocals":
+            # its artist-credits too: a slice check asks a recording a group
+            # is credited on once, for its credits and its singers both
+            _put_recording(cur, data)
             _put_vocals(cur, data)
+            _mark(cur, "recording", mbid, "found" if target == mbid else "forwarded", target)
+            also.append(("recording", target))
         _mark(cur, kind, mbid, "found" if target == mbid else "forwarded", target)
         if target != mbid:
             also.append((kind, target))

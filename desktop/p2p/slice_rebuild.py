@@ -207,10 +207,10 @@ def rebuild(conn) -> dict:
 def _rebuild(conn) -> dict:
     from desktop.mb_slice_client import _as_the_loader_keeps, _note_clashes, _rows, carried, insert_rows
     from desktop.p2p import slice_trust, wire
-    from desktop.p2p.mb_slice_queries import MB_LOAD_LOCK_KEY, SLICE_TABLES, local_dump_available
+    from desktop.p2p.mb_slice_queries import MB_LOAD_LOCK_KEY, SLICE_TABLES, dump_held
     with conn.cursor() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (MB_LOAD_LOCK_KEY,))
-    if local_dump_available(conn):
+    if dump_held(conn):
         return {"rebuilt": 0}
     forgotten = _forget(conn, sorted(slice_trust.penalized_keys(conn)))
     with conn.cursor() as cur:

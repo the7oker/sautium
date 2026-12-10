@@ -69,8 +69,9 @@ def node(surface, no_secret, monkeypatch):  # noqa: F811
         monkeypatch.setattr(module.node_hints, "fetch", lambda *a, **kw: [])
     monkeypatch.setattr(slice_sources.master_hint, "fetch", lambda *a, **kw: None)
 
+    monkeypatch.setattr(mb_slice_cycle, "dump_held", lambda dsn: None)
+    monkeypatch.setattr(lb_slice_cycle, "local_dump_available", lambda dsn: None)
     for module in (mb_slice_cycle, lb_slice_cycle):
-        monkeypatch.setattr(module, "local_dump_available", lambda dsn: None)
         monkeypatch.setattr(module, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(mb_slice_cycle, "write_settings", lambda dsn, values: None)
     monkeypatch.setattr(mb_slice_cycle, "notify", lambda dsn, channel: None)

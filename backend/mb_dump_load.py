@@ -39,7 +39,7 @@ from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
 from desktop import tls_trust
-from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, VOCAL_ATTRIBUTE_ROOT, VOICE_LINK_TYPES
+from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
                          NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
                          rebuild_indexes, unlock_all, verify_sha256)
@@ -92,14 +92,13 @@ TABLES = [
     ("mb_url", "url"),
     ("mb_l_artist_url", "l_artist_url"),
     ("mb_l_release_url", "l_release_url"),
-    # The voice facts (VOICE-BUILD): vocal credits on recordings, band
-    # membership, and the vocal attribute tree — filtered at COPY time to the
-    # rows mb_artist_voice reads (_ROW_FILTERS). The two relation members
-    # precede link in the archive, so they are spooled until the surviving
-    # link ids are known.
+    # The voice facts (VOICE-BUILD): vocal credits on recordings and band
+    # membership — filtered at COPY time to the rows mb_artist_voice reads
+    # (_ROW_FILTERS). The two relation members precede link in the archive,
+    # so they are spooled until the surviving link ids are known. The vocal
+    # attribute tree is not loaded: 001 ships it (mb_link_attribute_type).
     ("mb_link", "link"),
     ("mb_link_attribute", "link_attribute"),
-    ("mb_link_attribute_type", "link_attribute_type"),
     ("mb_l_artist_artist", "l_artist_artist"),
     ("mb_l_artist_recording", "l_artist_recording"),
     # Folksonomy tags ship in the smaller mbdump-derived archive, not core
@@ -158,7 +157,7 @@ _LOAD_WEIGHT = {
     # is the walk, not the few rows that survive it.
     "mb_url": 0.04, "mb_l_artist_url": 0.02, "mb_l_release_url": 0.02,
     "mb_l_artist_recording": 0.03, "mb_link": 0.01, "mb_link_attribute": 0.0,
-    "mb_l_artist_artist": 0.0, "mb_link_attribute_type": 0.0,
+    "mb_l_artist_artist": 0.0,
     "mb_artist_alias": 0.02, "mb_area": 0.01,
     "mb_release_country": 0.01, "mb_release_unknown_country": 0.0,
     "mb_release_group_secondary_type_join": 0.0,
@@ -194,7 +193,6 @@ _LOAD_WEIGHT = {
 _BANDCAMP_URL = re.compile(BANDCAMP_PAGE.encode(), re.IGNORECASE)
 
 _VOICE_LINK_TYPES = {str(t).encode() for t in VOICE_LINK_TYPES}
-_VOCAL_ROOT = str(VOCAL_ATTRIBUTE_ROOT).encode()
 
 _FILTER_AFTER = {"mb_l_artist_url": "mb_url", "mb_l_release_url": "mb_url",
                  "mb_link_attribute": "mb_link", "mb_l_artist_artist": "mb_link",
@@ -229,7 +227,6 @@ def _row_filters(kept: Dict[str, set]) -> Dict[str, Callable[[list], bool]]:
             "mb_l_artist_url": keep_url_rel, "mb_l_release_url": keep_url_rel,
             "mb_link": keep_link,
             "mb_link_attribute": keep_on_link(0),
-            "mb_link_attribute_type": lambda fields: fields[2] == _VOCAL_ROOT,
             "mb_l_artist_artist": keep_on_link(1), "mb_l_artist_recording": keep_on_link(1)}
 
 

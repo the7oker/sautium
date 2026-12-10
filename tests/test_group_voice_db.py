@@ -9,8 +9,8 @@ once and the bio's word goes (the window). F1: the Last.fm bio reads one
 artist and she or he only (bio_gender_reading), and never a group.
 
 The rows are shaped as MusicBrainz states them: link types 149 (vocal) and
-103 (member of band), the vocal attribute tree under 3. The database is real
-(conftest.scratch_dsn)."""
+103 (member of band), the vocal attribute tree under 3 as 001 ships it. The
+database is real (conftest.scratch_dsn)."""
 
 import itertools
 import sys
@@ -39,18 +39,9 @@ def cur(scratch_dsn):
     conn.autocommit = True
     with conn.cursor() as c:
         c.execute("TRUNCATE artists, mb_artist, mb_artist_credit, mb_artist_credit_name, mb_recording, "
-                  "mb_link, mb_link_attribute, mb_link_attribute_type, mb_l_artist_recording, "
-                  "mb_l_artist_artist, mb_slice_fetches, slice_index, artist_bios CASCADE")
+                  "mb_link, mb_link_attribute, mb_l_artist_recording, mb_l_artist_artist, "
+                  "mb_slice_fetches, mb_slice_blobs, slice_index, artist_bios CASCADE")
         c.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
-        # The vocal attribute tree as the dump holds it (root 3)
-        c.execute("""INSERT INTO mb_link_attribute_type (id, parent, root, child_order, gid, name) VALUES
-                     (3, NULL, 3, 0, gen_random_uuid(), 'vocal'),
-                     (4, 3, 3, 0, gen_random_uuid(), 'lead vocals'),
-                     (10, 4, 3, 0, gen_random_uuid(), 'soprano vocals'),
-                     (12, 3, 3, 0, gen_random_uuid(), 'background vocals'),
-                     (13, 3, 3, 0, gen_random_uuid(), 'choir vocals'),
-                     (461, 3, 3, 0, gen_random_uuid(), 'other vocals'),
-                     (561, 461, 3, 0, gen_random_uuid(), 'spoken vocals')""")
         yield c
     conn.close()
 
@@ -63,6 +54,18 @@ def dump_node(cur) -> None:
     cur.execute("INSERT INTO mb_link_attribute (link, attribute_type) VALUES (1, 4)")
     cur.execute("INSERT INTO mb_l_artist_recording (id, link, entity0, entity1) VALUES (1, 1, 1, 1)")
     cur.execute("INSERT INTO mb_l_artist_artist (id, link, entity0, entity1) VALUES (1, 1, 1, 1)")
+
+
+def unloaded(cur) -> None:
+    """The dump node before its Update loads the voice tables: one of them
+    empty (its rows set aside in `held`)."""
+    cur.execute("CREATE TEMP TABLE held AS SELECT * FROM mb_link_attribute")
+    cur.execute("TRUNCATE mb_link_attribute")
+
+
+def loaded(cur) -> None:
+    cur.execute("INSERT INTO mb_link_attribute SELECT * FROM held")
+    cur.execute("DROP TABLE held")
 
 
 def mb_artist(cur, type_, gender=None, name="x") -> int:
@@ -304,8 +307,8 @@ def test_a_group_bound_twice_counts_both_its_mbids(cur):
 
 def test_a_dump_node_without_the_voice_tables_keeps_the_bios_word(cur):
     dump_node(cur)
-    cur.execute("TRUNCATE mb_link_attribute_type")
     band = mb_artist(cur, GROUP)
+    unloaded(cur)
     abba = artist(cur, "ABBA", band, bio="female")
 
     assert facts(cur, abba) == ("band", "female", "female")
@@ -313,16 +316,15 @@ def test_a_dump_node_without_the_voice_tables_keeps_the_bios_word(cur):
 
 def test_after_the_load_a_group_changes_once_and_its_bios_word_goes(cur):
     dump_node(cur)
-    cur.execute("CREATE TEMP TABLE held AS SELECT * FROM mb_link_attribute_type")
-    cur.execute("TRUNCATE mb_link_attribute_type")
     band = mb_artist(cur, GROUP)
-    abba = artist(cur, "ABBA", band, bio="mixed")
     she = mb_artist(cur, PERSON, FEMALE)
     member(cur, she, band)
     recordings(cur, band, 5, (she, LEAD))
+    unloaded(cur)
+    abba = artist(cur, "ABBA", band, bio="mixed")
     assert facts(cur, abba) == ("band", "mixed", "mixed")
 
-    cur.execute("INSERT INTO mb_link_attribute_type SELECT * FROM held")
+    loaded(cur)
     assert facts(cur, abba) == ("band", "female", None)
     cur.execute("SELECT apply_mb_artist_facts(ARRAY[%s::uuid])", (abba,))
     assert cur.fetchone() == (0,)
@@ -347,6 +349,49 @@ def test_a_dump_less_node_holds_a_groups_voice_once_a_v4_answer_covers_its_mbid(
     cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) "
                 "VALUES ('abba', 1, %s)", (payload,))
     assert facts(cur, abba) == ("band", "female", None)
+
+
+@pytest.mark.parametrize("how", ["matched nothing", "void", "contested"])
+def test_an_answer_whose_rows_did_not_land_opens_no_window(cur, how):
+    """A lost or clashed answer keeps its ledger and index rows, but its
+    rows never landed: the voice would be read from nothing."""
+    band = mb_artist(cur, GROUP)
+    abba = artist(cur, "ABBA", band, bio="mixed")
+    cur.execute("SELECT gid FROM mb_artist WHERE id = %s", (band,))
+    gid, payload = cur.fetchone()[0], "a" * 64
+    cur.execute("INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version, "
+                "subject_artists) VALUES ('mb', 'abba', %s, %s, %s, '20261205-002220', ARRAY[%s::uuid])",
+                ("b" * 64, "b" * 64, payload, gid))
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256, void) "
+                "VALUES ('abba', %s, %s, %s)", (0 if how == "matched nothing" else 1, payload, how == "void"))
+    if how == "contested":
+        cur.execute("INSERT INTO mb_slice_blobs (name_key, dump_version, author_pubkey, sig, blob_gz, "
+                    "contested, payload_sha256) VALUES ('abba', '20261205-002220', %s, %s, '\\x00', TRUE, %s)",
+                    ("b" * 64, "c" * 128, payload))
+
+    assert facts(cur, abba) == ("band", "mixed", "mixed")
+
+
+def test_a_voided_answer_takes_its_groups_voice_back(cur):
+    from desktop.p2p import slice_checks
+    band = mb_artist(cur, GROUP)
+    she = mb_artist(cur, PERSON, FEMALE)
+    member(cur, she, band)
+    recordings(cur, band, 5, (she, LEAD))
+    abba = artist(cur, "ABBA", band, bio="mixed")
+    cur.execute("SELECT gid FROM mb_artist WHERE id = %s", (band,))
+    gid, payload = cur.fetchone()[0], "a" * 64
+    cur.execute("INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version, "
+                "subject_artists) VALUES ('mb', 'abba', %s, %s, %s, '20261205-002220', ARRAY[%s::uuid])",
+                ("b" * 64, "b" * 64, payload, gid))
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES ('abba', 1, %s)",
+                (payload,))
+    assert facts(cur, abba) == ("band", "female", None)
+
+    slice_checks.reopen(cur.connection, ["abba"])
+
+    cur.execute("SELECT gender::text FROM artists WHERE id = %s", (abba,))
+    assert cur.fetchone() == ("unknown",)              # its bio's word went for good; the re-ask brings it back
 
 
 # -- F1: the bio reads one artist, she or he only -----------------------------------
@@ -385,6 +430,7 @@ def test_the_last_fm_writer_reads_by_the_one_rule_and_never_a_group(cur, scratch
     monkeypatch.setattr(db_pool, "_pool", psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=scratch_dsn))
     dump_node(cur)
     band = mb_artist(cur, GROUP)
+    unloaded(cur)                       # in the window: the group's stored reading is its value
     group, unbound = artist(cur, "ABBA", band, bio="mixed"), artist(cur, "Somebody")
     story = "ABBA were a band. She sang; her voice; she wrote; her solo career; she toured." + _FILL
     try:
@@ -396,7 +442,7 @@ def test_the_last_fm_writer_reads_by_the_one_rule_and_never_a_group(cur, scratch
         engine.dispose()
 
     assert facts(cur, unbound) == ("unknown", "female", "female")
-    assert facts(cur, group) == ("band", "unknown", None)           # its voice, not the story
+    assert facts(cur, group) == ("band", "mixed", "mixed")          # the story never read for it
 
 
 # -- the delta ----------------------------------------------------------------------
@@ -406,7 +452,7 @@ def test_the_delta_reads_every_bio_again_and_runs_twice_alike(cur):
     path = Path(db_init.__file__).resolve().parent / "migrations"
     delta = next(path.glob("*_group_voice.sql")).read_text(encoding="utf-8")
     dump_node(cur)
-    cur.execute("TRUNCATE mb_link_attribute_type")            # a dump node before the voice tables load
+    cur.execute("TRUNCATE mb_link_attribute")            # a dump node before the voice tables load
     band, person = mb_artist(cur, GROUP), mb_artist(cur, PERSON)
     many = artist(cur, "Argus", bio="mixed")
     told = artist(cur, "Told", bio="unknown")
@@ -432,6 +478,28 @@ def test_the_delta_reads_every_bio_again_and_runs_twice_alike(cur):
     assert state() == first
     assert first == ([("Argus", "unknown", None), ("Group", "male", "male"), ("Kept", "female", "female"),
                       ("No Bio", "unknown", None), ("Told", "female", "female")], 0)
+
+
+def test_the_delta_on_a_dump_less_node_keeps_every_groups_bio_word(cur):
+    """Its v3 answers go with the wipe before the facts are applied again:
+    the voice tables it just made are empty, and the window must stay shut."""
+    from desktop import db_init
+    path = Path(db_init.__file__).resolve().parent / "migrations"
+    delta = next(path.glob("*_group_voice.sql")).read_text(encoding="utf-8")
+    band = mb_artist(cur, GROUP)
+    abba = artist(cur, "ABBA", band, bio="mixed")
+    cur.execute("SELECT gid FROM mb_artist WHERE id = %s", (band,))
+    gid, payload = cur.fetchone()[0], "a" * 64
+    cur.execute("INSERT INTO slice_index (family, key, author, relay, payload_sha256, dump_version, "
+                "subject_artists) VALUES ('mb', 'abba', %s, %s, %s, '20261205-002220', ARRAY[%s::uuid])",
+                ("b" * 64, "b" * 64, payload, gid))
+    cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES ('abba', 1, %s)",
+                (payload,))
+
+    cur.execute(delta)
+
+    cur.execute("SELECT gender::text, bio_gender::text FROM artists WHERE id = %s", (abba,))
+    assert cur.fetchone() == ("mixed", "mixed")
 
 
 # -- slice v4: the voice subtree travels ----------------------------------------------
@@ -503,7 +571,7 @@ def test_a_v4_slice_carries_a_groups_voice_and_a_dump_less_node_derives_the_same
     assert slice_trust.subtree_ok(one, rows)
     assert len(rows["mb_l_artist_artist"]) == 2
     assert len(rows["mb_l_artist_recording"]) == 11        # own singers only: no guest's credit
-    assert {r[2] for r in rows["mb_link_attribute_type"]} == {3}
+    assert "mb_link_attribute_type" not in rows            # 001 ships the vocal tree; no blob carries it
 
     requester()
     key = Ed25519PrivateKey.generate()
@@ -564,14 +632,44 @@ def test_the_seed_and_the_share_carry_musicbrainzs_word_alone(cur, scratch_dsn):
     singer = artist(cur, "Singer", she, bio="male")
     group = artist(cur, "Group", band, bio="male")
     unbound = artist(cur, "Unbound", bio="female")
+    carried = artist(cur, "Carried", bio="female")
+    cur.execute("UPDATE artists SET carried_gender = 'male' WHERE id = %s", (carried,))
+    duo = artist(cur, "Singer & Group", mb_artist(cur, PERSON, FEMALE), bio="male")    # a member's MBID
+    cur.execute("UPDATE artists SET artist_type = 'collaboration', gender = 'male' WHERE id = %s", (duo,))
     conn = psycopg2.connect(scratch_dsn)
     try:
-        sections = dict(seed_export.structural_sections(conn, [], [], [singer, group, unbound]))
+        sections = dict(seed_export.structural_sections(conn, [], [], [singer, group, unbound, carried, duo]))
     finally:
         conn.close()
 
     assert {r["name"]: r["gender"] for r in sections["artists"]} == {
-        "Singer": "female", "Group": "female", "Unbound": "unknown"}
+        "Singer": "female", "Group": "female", "Unbound": "unknown",
+        "Carried": "male",                     # the word a bundle carried here passes on
+        "Singer & Group": "unknown"}           # a member's MBID is not the act's
+
+
+def test_a_bundles_word_is_kept_apart_from_the_bios_reading(cur, scratch_dsn, monkeypatch):
+    """The seed's MusicBrainz word is not the bio's: the Last.fm writer
+    replaces the bio's reading, never the word a bundle carried."""
+    import psycopg2.pool
+    import database
+    import db_pool
+    import lastfm
+    from sqlalchemy.orm import sessionmaker
+    a = str(uuid.uuid4())
+    cur.execute("INSERT INTO artists (id, name, carried_gender, gender) VALUES (%s, 'Carried', 'female', 'female')", (a,))
+    engine = database.make_engine(scratch_dsn)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(autocommit=False, autoflush=False, bind=engine))
+    monkeypatch.setattr(db_pool, "_pool", psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=scratch_dsn))
+    try:
+        with database.get_db_context() as db:
+            lastfm.LastFmService._update_artist_gender(db, a, "Short.")
+            db.commit()
+    finally:
+        engine.dispose()
+
+    cur.execute("SELECT gender::text, bio_gender::text, carried_gender::text FROM artists WHERE id = %s", (a,))
+    assert cur.fetchone() == ("female", None, "female")
 
 
 # -- D4: a dump node's Update loads the voice tables and its groups change once -------------
@@ -582,20 +680,20 @@ def test_the_update_that_adds_the_voice_tables_gives_each_group_its_voice(cur, s
     import psycopg2.pool
     monkeypatch.setattr(db_pool, "_pool", psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn))
     dump_node(cur)
-    cur.execute("CREATE TEMP TABLE held AS SELECT * FROM mb_link_attribute_type")
-    cur.execute("TRUNCATE mb_link_attribute_type")
     band = mb_artist(cur, GROUP)
     she = mb_artist(cur, PERSON, FEMALE)
     member(cur, she, band)
     recordings(cur, band, 5, (she, LEAD))
+    unloaded(cur)
     abba = artist(cur, "ABBA", band, bio="mixed")
-    voice_tables = [t for t, _ in mb.TABLES if t in ("mb_link", "mb_link_attribute", "mb_link_attribute_type",
+    voice_tables = [t for t, _ in mb.TABLES if t in ("mb_link", "mb_link_attribute",
                                                      "mb_l_artist_artist", "mb_l_artist_recording")]
-    loaded = []
+    assert len(voice_tables) == 4
+    took = []
 
     def stream_load(archive, version, progress_cb, tables=None, **kw):
-        loaded.extend(t for t, _ in tables)
-        cur.execute("INSERT INTO mb_link_attribute_type SELECT * FROM held")
+        took.extend(t for t, _ in tables)
+        loaded(cur)
 
     monkeypatch.setattr(mb, "latest_version", lambda: "20261205-002220")
     monkeypatch.setattr(mb, "loaded_version", lambda: "20261205-002220")
@@ -607,6 +705,108 @@ def test_the_update_that_adds_the_voice_tables_gives_each_group_its_voice(cur, s
 
     assert mb.download_and_load()["added"] == voice_tables
 
-    assert loaded == voice_tables
+    assert took == voice_tables
     cur.execute("SELECT gender::text, bio_gender::text FROM artists WHERE id = %s", (abba,))
     assert cur.fetchone() == ("female", None)
+
+
+# -- a dump node short of a wire table is a dump node still ---------------------------------
+
+@pytest.mark.parametrize("empty", ["mb_l_artist_recording", "mb_url"])
+def test_a_dump_node_short_of_a_wire_table_asks_imports_and_rebuilds_nothing(cur, scratch_dsn, monkeypatch, empty):
+    """Its dump predates a table the wire format gained — the voice tables
+    (v4), the url tables (v3): it serves no slice until its Update, and it
+    stays a dump node meanwhile. Taken for a requester, it would import
+    another author's rows into its catalogue, sign them later as its own,
+    and a rebuild would empty its catalogue."""
+    import psycopg2
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from desktop.p2p import mb_slice_cycle, mb_slice_queries, slice_rebuild
+    from tests.slice_certs import mb_entry, pub, trust
+    trust(monkeypatch)
+    monkeypatch.setattr(mb_slice_queries, "_WIRE_TABLES_POPULATED_SQL",
+                        f"SELECT EXISTS (SELECT 1 FROM {empty})")   # every other wire table populated
+    dump_node(cur)
+    band = _abba(cur)
+    one = _built(scratch_dsn, band)
+    entry = mb_entry(Ed25519PrivateKey.generate(), "ABBA", one)
+    cur.execute(f"TRUNCATE {empty}")
+    cur.execute("SELECT count(*) FROM mb_artist")
+    artists = cur.fetchone()[0]
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        assert mb_slice_queries.local_dump_available(conn) is None       # serves nothing
+        assert mb_slice_queries.dump_held(conn) == "20261205-002220"
+        assert mb_slice_cycle.dump_held(scratch_dsn)                       # asks for no slice
+
+        assert slice_rebuild.rebuild(conn) == {"rebuilt": 0}
+        conn.commit()
+    finally:
+        conn.close()
+    assert _take(scratch_dsn, entry, pub(Ed25519PrivateKey.generate())).get("error") == "this node holds the dump"
+
+    cur.execute("SELECT count(*) FROM mb_artist")
+    assert cur.fetchone() == (artists,)
+    cur.execute("SELECT count(*) FROM mb_slice_fetches")
+    assert cur.fetchone() == (0,)
+
+
+# -- a link's attributes are the ones it came with --------------------------------------------
+
+def test_a_held_link_keeps_its_attributes_whatever_a_later_slice_carries(cur):
+    """MusicBrainz shares one link row among every relation of its type and
+    attributes: an extra attribute on the common plain-vocal link would turn
+    every credit on it background, node-wide."""
+    from desktop import mb_slice_client
+    from desktop.p2p.mb_slice_queries import SLICE_TABLES
+    dump_node(cur)
+    plain = link(cur, VOCAL)
+    cols = SLICE_TABLES["mb_link"]
+    row = [None] * len(cols)
+    row[cols.index("id")], row[cols.index("link_type")], row[cols.index("attribute_count")] = plain, VOCAL, 1
+
+    mb_slice_client.insert_rows(cur.connection, "forged", {"mb_link": [row],
+                                                          "mb_link_attribute": [[plain, BACKGROUND, None]]})
+
+    cur.execute("SELECT count(*) FROM mb_link_attribute WHERE link = %s", (plain,))
+    assert cur.fetchone() == (0,)
+
+
+# -- the share's edges, a group's own credit ------------------------------------------------------
+
+@pytest.mark.parametrize("f, m, b, word", [
+    (2, 1, 0, "female"),          # exactly two thirds
+    (1, 2, 0, "male"),            # exactly one third
+    (4, 1, 1, "female"),          # (4 + 0.5) / 6 = 0.75
+    (3, 2, 1, "mixed"),           # (3 + 0.5) / 6 ≈ 0.58
+    (0, 0, 5, "mixed"),           # every recording both: half each way
+])
+def test_the_share_at_its_edges(cur, f, m, b, word):
+    cur.execute("SELECT mb_voice_share(%s, %s, %s)::text", (f, m, b))
+    assert cur.fetchone() == (word,)
+
+
+def test_a_lead_credit_held_by_the_group_itself_says_nothing_of_a_voice(cur):
+    """The group is one of its own singers, with no gender: where it alone
+    holds the lead, the recording counts for no one — its members' plain
+    credits there stand aside for the lead."""
+    dump_node(cur)
+    band = mb_artist(cur, GROUP)
+    she, he = mb_artist(cur, PERSON, FEMALE), mb_artist(cur, PERSON, MALE)
+    member(cur, she, band)
+    member(cur, he, band)
+    recordings(cur, band, 5, (band, LEAD), (he, VOCALS))
+    recordings(cur, band, 5, (she, LEAD))
+    a = artist(cur, "Band", band)
+
+    assert voice(cur, a) == "female"
+
+
+# -- F1: a one-artist bio that only looks like a disambiguation page --------------------------
+
+def test_a_bio_that_counts_people_is_still_one_artists(cur):
+    assert reading(cur, "Many people consider her the queen of soul. She sang for decades; her voice." + _FILL) \
+        == "female"
+    assert reading(cur, "Early on she formed a duo with two musicians called the Twins. She sang; her songs." + _FILL) \
+        == "female"
+    assert reading(cur, "There's two bands named Argus. He plays; his drums; he sings; his band." + _FILL) is None

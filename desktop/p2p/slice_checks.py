@@ -248,7 +248,7 @@ def _lb_recordings(core: dict, mbid: str) -> List[str]:
     return sorted({mbid_key(r[0]) for r in core.get("recordings") or [] if _row_of(r, mbid)})
 
 
-def _mb_facts(core: dict, rows: Dict[str, list]) -> dict:
+def _mb_facts(core: dict, rows: Dict[str, list], vocal_names: Dict[int, str]) -> dict:
     """The blob's subject artists, the groups it credits to each, and each
     group's releases in the blob's own order — what the classes read."""
     from desktop.p2p.mb_slice_queries import SLICE_TABLES
@@ -282,8 +282,10 @@ def _mb_facts(core: dict, rows: Dict[str, list]) -> dict:
     group_of_release = {r[col("mb_release", "gid")]: group_gid.get(r[col("mb_release", "release_group")])
                         for r in rows.get("mb_release") or []}
     # The voice subtree (mb_slice_queries._voice_subtree): each matched
-    # group's members, and each recording's own singers with the names of
-    # their credits' vocal attributes.
+    # group's members, each recording's own singers with the names of their
+    # credits' vocal attributes, and every recording a matched group is
+    # credited on — one the blob gives no singer is a fact too: a blob that
+    # drops the credits where a woman sings leaves only the men's to draw.
     type_col = col("mb_artist", "type")
     bands = {r[col("mb_artist", "id")] for r in rows.get("mb_artist") or []
              if r[col("mb_artist", "id")] in matched and r[type_col] in (2, 6)}
@@ -292,8 +294,6 @@ def _mb_facts(core: dict, rows: Dict[str, list]) -> dict:
         g, m = r[col("mb_l_artist_artist", "entity1")], r[col("mb_l_artist_artist", "entity0")]
         if g in bands and gid_of.get(g) and gid_of.get(m):
             members[gid_of[g]].add(gid_of[m])
-    vocal_names = {r[col("mb_link_attribute_type", "id")]: r[col("mb_link_attribute_type", "name")]
-                   for r in rows.get("mb_link_attribute_type") or []}
     named: Dict[int, set] = {}
     for r in rows.get("mb_link_attribute") or []:
         name = vocal_names.get(r[col("mb_link_attribute", "attribute_type")])
@@ -308,10 +308,26 @@ def _mb_facts(core: dict, rows: Dict[str, list]) -> dict:
             vocals.setdefault(rec, set()).add(
                 (singer, tuple(sorted(named.get(r[col("mb_l_artist_recording", "link")], ())))))
     own = {gid_of[g] for g in bands if gid_of.get(g)} | {m for ms in members.values() for m in ms}
+    band_credits = {c for c, artists in credits.items() if artists & bands}
+    sung = sorted({r[col("mb_recording", "gid")] for r in rows.get("mb_recording") or []
+                   if r[col("mb_recording", "artist_credit")] in band_credits and r[col("mb_recording", "gid")]})
     return {"subjects": subjects, "groups": groups, "recordings": recordings,
             "releases": all_releases, "group_of_release": group_of_release,
-            "members": members, "vocals": vocals, "own_singers": own,
+            "members": members, "vocals": vocals, "own_singers": own, "sung": sung,
             "vocal_names": set(vocal_names.values())}
+
+
+def _vocal_names(conn) -> Dict[int, str]:
+    """The vocal attribute tree's names by id, as 001 ships it."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, name FROM mb_link_attribute_type")
+        return dict(cur.fetchall())
+
+
+def _asked_as(facts: dict, kind: str, mbid: str) -> str:
+    """The kind a drawn fact is asked as: a recording a matched group is
+    credited on by its vocal credits too (recording_vocals answers both)."""
+    return "recording_vocals" if kind == "recording" and mbid in facts["sung"] else kind
 
 
 def _plan(facts: dict, rng: random.Random) -> Tuple[List[str], List[Tuple[str, str]]]:
@@ -320,10 +336,11 @@ def _plan(facts: dict, rng: random.Random) -> Tuple[List[str], List[Tuple[str, s
     picked = subjects if len(subjects) <= SUBJECTS_PER_CHECK else rng.sample(subjects, SUBJECTS_PER_CHECK)
     pool = [("release", g) for g in facts["releases"]] + [("recording", g) for g in facts["recordings"]]
     extra = pool if len(pool) <= RANDOM_FACTS else rng.sample(pool, RANDOM_FACTS)
-    voiced = sorted(facts["vocals"])
-    if voiced and not any(k == "recording" and m in facts["vocals"] for k, m in extra):
-        # One of the facts is always a recording the voice rows sing on.
-        extra = extra[:RANDOM_FACTS - 1] + [("recording", rng.choice(voiced))]
+    sung = facts["sung"]
+    if sung and not any(k == "recording" and m in sung for k, m in extra):
+        # One of the facts is always a recording a matched group is credited
+        # on, whether or not the blob gives it a singer.
+        extra = extra[:RANDOM_FACTS - 1] + [("recording", rng.choice(sung))]
     return sorted(picked), sorted(extra)
 
 
@@ -361,11 +378,10 @@ def request_check(conn, family: str, key: str, rng: Optional[random.Random] = No
         # under its target, whom the drawn recordings may credit.
         items = list(extra) + ([("artist", key)] if extra else [])
     else:
-        facts = _mb_facts(core, rows)
+        facts = _mb_facts(core, rows, _vocal_names(conn))
         subjects, extra = _plan(facts, rng)
         items = ([("artist", a) for a in subjects] + [("artist_release_groups", a) for a in subjects]
-                 + list(extra) + [("recording_vocals", m) for k, m in extra
-                                  if k == "recording" and m in facts["vocals"]])
+                 + [(_asked_as(facts, k, m), m) for k, m in extra])
     with conn.cursor() as cur:
         cur.execute("""
             INSERT INTO slice_check_plans (family, key, subjects, releases, recordings, planned_at)
@@ -531,7 +547,7 @@ def evaluate(conn, family: str, key: str) -> Optional[bool]:
     if plan is None:
         request_check(conn, family, key)
         return None
-    facts = _mb_facts(core, rows)
+    facts = _mb_facts(core, rows, _vocal_names(conn))
     # (kind, entity, MBID, covered): covered when found through a subject
     # artist of a blob with no more subjects than a check draws — every
     # node's check of it found the same (slice_trust.judge, rule 2 (b)).
@@ -579,7 +595,7 @@ def evaluate(conn, family: str, key: str) -> Optional[bool]:
     subject_of = {g: s for s, groups in facts["groups"].items() for g, _ in groups}
     hit = {subject_of.get(m, m) for _kind, _entity, m, _covered in events}
     for kind, mbid in plan["extra"]:
-        st = _status(conn, kind, mbid, need)
+        st = _status(conn, _asked_as(facts, kind, mbid), mbid, need)
         if st is None or st[0] != "unknown" or kind != "release":
             continue
         g = facts["group_of_release"].get(mbid)
@@ -603,13 +619,15 @@ def evaluate(conn, family: str, key: str) -> Optional[bool]:
 def _voice_differs(conn, facts: dict, plan: dict, need: list) -> bool:
     """Whether a drawn subject group's members, or a drawn recording's own
     singers' vocal credits, differ from MusicBrainz's word on them (rule 3a);
-    what is still to be asked goes to `need`."""
+    what is still to be asked goes to `need`. An MBID MusicBrainz answers
+    under another (merged) is not compared: the target's relations are the
+    union of both, and an honest older dump has only its own."""
     differs = False
     for subject in plan["subjects"]:
         if subject not in facts["members"]:
             continue
         a = _status(conn, "artist", subject, need)
-        if a is None or a[0] == "unknown":
+        if a is None or a[0] != "found":
             continue
         with conn.cursor() as cur:
             cur.execute("""SELECT member_mbid::text FROM mbws_artist_members
@@ -617,17 +635,17 @@ def _voice_differs(conn, facts: dict, plan: dict, need: list) -> bool:
             theirs = {r[0] for r in cur.fetchall()}
         differs |= facts["members"][subject] != theirs
     for kind, m in plan["extra"]:
-        if kind != "recording" or m not in facts["vocals"]:
+        if _asked_as(facts, kind, m) != "recording_vocals":
             continue
         v = _status(conn, "recording_vocals", m, need)
-        if v is None or v[0] == "unknown":
+        if v is None or v[0] != "found":
             continue
         with conn.cursor() as cur:
             cur.execute("SELECT singer::text, attributes FROM mbws_recording_vocals WHERE recording = %s::uuid",
                         (v[1],))
             theirs = {(singer, tuple(sorted(set(attributes) & facts["vocal_names"])))
                       for singer, attributes in cur.fetchall() if singer in facts["own_singers"]}
-        differs |= facts["vocals"][m] != theirs
+        differs |= facts["vocals"].get(m, set()) != theirs
     return differs
 
 
@@ -763,13 +781,20 @@ def _win_allowed(conn, author: str) -> bool:
 def reopen(conn, keys: List[str]) -> None:
     """The names whose answer counts for nothing now (its blob lost or is in a
     clash, or a rebuild left it out): asked again at once, of another author
-    first (mb_slice_cycle.reopened_authors), the slice cycle woken for them."""
+    first (mb_slice_cycle.reopened_authors), the slice cycle woken for them.
+    Their subjects' word follows: a group's voice is held only through an
+    answer that counts (mb_artist_voice)."""
     if not keys:
         return
     with conn.cursor() as cur:
         cur.execute("UPDATE mb_slice_fetches SET void = TRUE WHERE name_key = ANY(%s)", (sorted(keys),))
         if cur.rowcount:
             cur.execute("NOTIFY sautium_mb_pending")
+            cur.execute("""SELECT apply_mb_artist_facts(ARRAY(
+                               SELECT DISTINCT am.artist_id FROM artist_mbids am
+                                 JOIN slice_index i ON i.family = 'mb' AND i.key = ANY(%s)
+                                                   AND i.subject_artists @> ARRAY[am.mbid]))""",
+                        (sorted(keys),))
 
 
 def _lose_held(conn, row: tuple, key: str) -> None:

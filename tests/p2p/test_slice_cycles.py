@@ -97,7 +97,7 @@ def mb_steps(monkeypatch):
     unread, two owned names pending, `reopened` the names a zero-match
     closed and the author that signed it."""
     reopened: dict = {}
-    monkeypatch.setattr(mb_slice_cycle, "local_dump_available", lambda dsn: None)
+    monkeypatch.setattr(mb_slice_cycle, "dump_held", lambda dsn: None)
     monkeypatch.setattr(mb_slice_cycle, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(mb_slice_cycle, "pending_names", lambda dsn, n: ["Owned One", "Gone Quiet"])
     monkeypatch.setattr(mb_slice_cycle, "reopened_authors",

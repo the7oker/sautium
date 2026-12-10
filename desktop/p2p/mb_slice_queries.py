@@ -163,19 +163,16 @@ SLICE_TABLES = {
     ],
     # A matched Group's or Choir's voice facts (VOICE-BUILD, v4 receipts):
     # its member-of-band relations, its own singers' vocal credits on the
-    # recordings this blob carries, the links and attributes they name, and
-    # the vocal attribute tree whole (_DICT_TABLES) — what mb_artist_voice
-    # reads, so a dump-less node derives the voice a dump node does.
+    # recordings this blob carries, the links and the attributes they name —
+    # what mb_artist_voice reads besides the vocal attribute tree, which no
+    # blob carries: 001 ships it (mb_link_attribute_type), so no author can
+    # move a voice type from lead to background on every node at once.
     "mb_link": [
         "id", "link_type", "begin_date_year", "begin_date_month", "begin_date_day",
         "end_date_year", "end_date_month", "end_date_day", "attribute_count",
         "created", "ended",
     ],
     "mb_link_attribute": ["link", "attribute_type", "created"],
-    "mb_link_attribute_type": [
-        "id", "parent", "root", "child_order", "gid", "name", "description",
-        "last_updated",
-    ],
     "mb_l_artist_artist": [
         "id", "link", "entity0", "entity1", "edits_pending", "last_updated",
         "link_order", "entity0_credit", "entity1_credit",
@@ -191,13 +188,11 @@ SLICE_TABLES = {
 
 # The voice subtree's links, as the dump loader keeps them
 # (mb_dump_load._ROW_FILTERS reads these): artist–recording "vocal"
-# and "member of band"; the vocal attribute tree's root.
+# and "member of band".
 VOICE_LINK_TYPES = (149, 103)
-VOCAL_ATTRIBUTE_ROOT = 3
 
 # Type dictionaries: tiny, shipped whole in every response (idempotent on import).
-_DICT_TABLES = ("mb_release_group_primary_type", "mb_release_group_secondary_type",
-                "mb_link_attribute_type")
+_DICT_TABLES = ("mb_release_group_primary_type", "mb_release_group_secondary_type")
 
 # The one store a Buy button opens (docs/design/PHANTOM-DISCOVERY.md D5): a
 # Bandcamp shop's own page. daily.bandcamp.com is editorial, bare
@@ -241,17 +236,19 @@ class DumpBusy(Exception):
 # for good on the requester — so a v3 requester must not verify one.
 # Migration 016 empties every node's blob cache and provenance log.
 # v4 (2026-12-10, VOICE-BUILD) = a matched group's voice subtree rides in the
-# blob (mb_link, mb_link_attribute, mb_link_attribute_type,
-# mb_l_artist_artist, mb_l_artist_recording), for the same reason: a v3 blob
-# is a signed statement that a group has no singers. Migration 102 empties
-# every node's blob cache and provenance log.
+# blob (mb_link, mb_link_attribute, mb_l_artist_artist,
+# mb_l_artist_recording), for the same reason: a v3 blob is a signed
+# statement that a group has no singers. Migration 103 empties every node's
+# blob cache and provenance log.
 RECEIPT_CONTEXT = b"sautium-mb-slice-v4:"
 # Protocol v4 (2026-11-07), apart from the receipt's context: any dump holder
 # may author slices, so an entry carries its author's birth certificate
 # (author_cert, and author_proof for `pow`); the signed bytes are the
 # receipt's. A node passes a blob on only once its own check
-# against MusicBrainz ran (desktop/p2p/slice_checks.py).
-PROTOCOL_VERSION = 4
+# against MusicBrainz ran (desktop/p2p/slice_checks.py). v5 (2026-12-10,
+# VOICE-BUILD) with the v4 receipts: a node not yet updated answers v4, and
+# its whole answer is set aside at once rather than refused name by name.
+PROTOCOL_VERSION = 5
 
 
 def name_key(name: str) -> str:
@@ -433,10 +430,25 @@ _WIRE_TABLES_POPULATED_SQL = "SELECT " + " AND ".join(
     f"EXISTS (SELECT 1 FROM {t})" for t in SLICE_TABLES)
 
 
+def dump_held(conn):
+    """Dump version string if the loader's marker is here: this node holds a
+    full load, so it asks no peer for slices, imports none and a rebuild
+    never empties its catalogue — whether or not every wire table is
+    populated yet. A dump loaded before a table joined the wire format
+    serves nothing until its Update (local_dump_available) and stays a dump
+    node meanwhile: taken for a requester, it would import other authors'
+    rows into its catalogue and sign them later as its own builds."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT value FROM user_settings WHERE key = %s",
+                    (DB_VERSION_KEY,))
+        row = cur.fetchone()
+    return row[0] if row and row[0] else None
+
+
 def local_dump_available(conn):
     """Dump version string if this node holds a COMPLETED full load on this
-    DSN (serve-slices / serve-search / search-locally authority), else
-    None. The in-DB marker is the per-DSN truth; populated wire tables are
+    DSN with every wire table populated (serve-slices / serve-search
+    authority), else None. The in-DB marker is the per-DSN truth; populated wire tables are
     the sanity check that the data is all there and was not dropped
     underneath it."""
     with conn.cursor() as cur:

@@ -322,8 +322,11 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
         SELECT id::text AS id, name, raw_name, name_latin,
                artist_type::text AS artist_type,
                -- MusicBrainz's word alone (CC0): a Person's gender, a group's
-               -- voice; the Last.fm bio's reading never travels (VOICE-BUILD D5)
-               coalesce(mb_artist_word(id), 'unknown')::text AS gender,
+               -- voice, this node's or the one a bundle carried here; the
+               -- Last.fm bio's reading never travels, nor a collaboration's,
+               -- which is the bio's alone (VOICE-BUILD D5)
+               CASE WHEN artist_type = 'collaboration' THEN 'unknown'
+                    ELSE coalesce(mb_artist_word(id), carried_gender, 'unknown') END::text AS gender,
                is_vocalist::text AS is_vocalist
         FROM artists WHERE id = ANY(%s::uuid[]) ORDER BY id""", [artist_ids])
     yield "albums", albums
