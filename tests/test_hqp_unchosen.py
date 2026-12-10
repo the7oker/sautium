@@ -188,26 +188,38 @@ WIFI = "192.0.2.7"
 
 @pytest.fixture
 def wifi(monkeypatch):
-    """This machine's Wi-Fi address, while the test holds it — `gone()` is the
-    network change; a launcher or a host-networked node, whose own name is the
-    loopback the fake listens on."""
+    """This machine's Wi-Fi address on its interface while the test holds it
+    — `gone()` is the network change, `up()` the network back; a launcher or
+    a host-networked node, whose own name is the loopback the fake listens
+    on. The Host guard's set holds it too, as it would have learned it."""
     import auth_hmac
     import claude_code_runner
+    import tls_gen
     monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
     monkeypatch.setattr(auth_hmac, "_allowed_hosts", auth_hmac._allowed_host_set() | {WIFI})
     monkeypatch.setattr(auth_hmac, "_host_misses", {})
+    held = {WIFI}
+    monkeypatch.setattr(tls_gen, "detect_own_ipv4s", lambda: sorted(held))
 
-    def gone():
-        auth_hmac._allowed_hosts = auth_hmac._allowed_hosts - {WIFI}
-        auth_hmac._last_scan = float("-inf")
-    return gone
+    class Net:
+        @staticmethod
+        def gone():
+            held.discard(WIFI)
+            auth_hmac._allowed_hosts = auth_hmac._allowed_hosts - {WIFI}
+            auth_hmac._last_scan = float("-inf")
+
+        @staticmethod
+        def up():
+            held.add(WIFI)
+            auth_hmac._allowed_hosts = auth_hmac._allowed_hosts | {WIFI}
+    return Net
 
 
 def test_a_pick_of_this_machine_at_its_lan_address_outlives_the_address(default_hqp, cur, wifi):
     fake = default_hqp
     settings_router._apply_hqplayer_address(WIFI, fake.port)
     assert _saved(cur)["hqplayer.host"] == "127.0.0.1"
-    wifi()
+    wifi.gone()
     settings.hqplayer_host = None
     settings_router.load_hqplayer_from_db()
     assert hqp_library.driven() == ("127.0.0.1", fake.port)
@@ -234,25 +246,6 @@ def test_a_bridged_docker_node_saves_the_hosts_address_as_picked(default_hqp, cu
     assert _saved(cur)["hqplayer.host"] == "127.0.0.1"
 
 
-@pytest.mark.parametrize("still_here", [True, False])
-def test_a_saved_pick_of_this_machines_address_is_saved_as_the_loopback_at_a_start(
-        default_hqp, cur, wifi, still_here):
-    """A pick saved before the rule takes the loopback at the first start
-    that reads its address as the machine's — never once and for all: an
-    address not on its interface yet (a Pi before its network is up) is the
-    next start's. One the machine no longer has is another machine's
-    address to the rule, and stays."""
-    _set(cur, output_type="hqplayer", hqplayer_host=WIFI, hqplayer_port=4321)
-    wifi()
-    settings_router.load_hqplayer_from_db()
-    assert (hqp_library.driven(), _saved(cur)["hqplayer.host"]) == ((WIFI, 4321), WIFI)
-    if still_here:
-        import auth_hmac
-        auth_hmac._allowed_hosts = auth_hmac._allowed_hosts | {WIFI}     # its network up
-        settings_router.load_hqplayer_from_db()
-        assert (hqp_library.driven(), _saved(cur)["hqplayer.host"]) == (("127.0.0.1", 4321), "127.0.0.1")
-
-
 # The registry row of this machine's HQPlayer is the loopback's too: at one of
 # the machine's LAN addresses it was lost with the address, and the next
 # contact minted a row without its measurements.
@@ -262,10 +255,10 @@ _SEEN = {"hqp_name": "pi", "product": "Signalyst HQPlayer Embedded", "current_ha
                   "platform": "Linux"}}
 
 
-def _row(cur, host, facts=None) -> int:
-    cur.execute("INSERT INTO hqp_endpoints (name, host, port, product, hqp_name, host_cpu, host_cores) "
-                "VALUES (%s, %s, 4321, 'Signalyst HQPlayer Embedded', 'pi', %s, %s) RETURNING id",
-                (host, host, *(facts or (None, None))))
+def _row(cur, host, facts=None, hqp_name="pi") -> int:
+    cur.execute("INSERT INTO hqp_endpoints (name, host, port, product, hqp_name, host_cpu, host_cores, host_gpu) "
+                "VALUES (%s, %s, 4321, 'Signalyst HQPlayer Embedded', %s, %s, %s, %s) RETURNING id",
+                (host, host, hqp_name, *(facts or (None, None, None))))
     return cur.fetchone()[0]
 
 
@@ -286,7 +279,26 @@ def machine(monkeypatch):
     """This machine's host facts, as a row of its HQPlayer holds them."""
     monkeypatch.setattr(hqp_library, "_unproven_said", set(), raising=False)
     here = hqp_library._this_machine()
-    return here["cpu"], here["cores"]
+    return here["cpu"], here["cores"], here["gpu"]
+
+
+@pytest.mark.parametrize("row", ["this machine's", "a box's"])
+def test_a_saved_pick_of_this_machines_address_is_saved_as_the_loopback_at_a_start(
+        default_hqp, cur, wifi, machine, row):
+    """A pick saved before the rule takes the loopback at the first start
+    that has its address on an interface — never once and for all: an
+    address not up yet (a Pi before its network is) is the next start's —
+    and only where its row proves it this machine's HQPlayer: a café's DHCP
+    may give the machine the address of the box picked at home."""
+    _row(cur, WIFI, machine if row == "this machine's" else None)
+    _set(cur, output_type="hqplayer", hqplayer_host=WIFI, hqplayer_port=4321)
+    wifi.gone()
+    settings_router.load_hqplayer_from_db()
+    assert (hqp_library.driven(), _saved(cur)["hqplayer.host"]) == ((WIFI, 4321), WIFI)
+    wifi.up()                                               # its network up
+    settings_router.load_hqplayer_from_db()
+    saved = "127.0.0.1" if row == "this machine's" else WIFI
+    assert (hqp_library.driven(), _saved(cur)["hqplayer.host"]) == ((saved, 4321), saved)
 
 
 def test_this_machines_row_at_its_lan_address_is_the_loopbacks_and_files_go_by_path(
@@ -298,7 +310,7 @@ def test_this_machines_row_at_its_lan_address_is_the_loopbacks_and_files_go_by_p
     cur.execute("SELECT host FROM hqp_endpoints WHERE id = %s", (old,))
     assert cur.fetchone()[0] == "127.0.0.1"
     settings_router._apply_hqplayer_address(WIFI, 4321)
-    wifi()                                                  # the network changed
+    wifi.gone()                                             # the network changed
     assert hqp_library.driven_endpoint()["id"] == old
     assert hqp_backend._stream_mode() is False              # by path, as on this machine
     cur.execute("SELECT count(*) FROM hqp_dsp_speed WHERE hqp_endpoint_id = %s", (old,))
@@ -334,14 +346,17 @@ def test_this_machines_two_rows_are_folded_the_newer_speed_kept_nothing_dropped(
     assert cur.fetchall() == [(keep, "127.0.0.1")]
 
 
-@pytest.mark.parametrize("facts", ["another machine's", "none"])
+@pytest.mark.parametrize("facts", ["another machine's", "another HQPlayer's", "none"])
 def test_a_row_at_this_machines_address_not_proven_its_own_is_left_alone(
         default_hqp, cur, wifi, machine, caplog, facts):
     """DHCP may give this machine an address an Embedded box once held: an
-    address being the machine's now proves nothing, its host facts do."""
+    address being the machine's now proves nothing; its row's hardware, and
+    the HQPlayer it met, do."""
     import logging
     caplog.set_level(logging.WARNING, logger="hqp_library")
-    box = _row(cur, WIFI, ("Cortex-A76 elsewhere", 99) if facts == "another machine's" else None)
+    box = _row(cur, WIFI, ("Cortex-A76 elsewhere", 99, None) if facts == "another machine's"
+               else machine if facts == "another HQPlayer's" else None,
+               hqp_name="elsewhere" if facts == "another HQPlayer's" else "pi")
     _speed(cur, box, "sinc-L", "2026-12-01")
     here = _contact(WIFI)
     _contact(WIFI)
@@ -350,8 +365,33 @@ def test_a_row_at_this_machines_address_not_proven_its_own_is_left_alone(
     assert cur.fetchone()[0] == WIFI
     cur.execute("SELECT count(*) FROM hqp_dsp_speed WHERE hqp_endpoint_id = %s", (box,))
     assert cur.fetchone()[0] == 1
-    said = [r for r in caplog.records if "names another machine" in r.getMessage()]
-    assert len(said) == (1 if facts == "another machine's" else 0)
+    said = [r for r in caplog.records if "is another HQPlayer" in r.getMessage()]
+    assert len(said) == (0 if facts == "none" else 1)
+
+
+def test_the_attach_finding_this_machines_row_at_its_address_makes_it_the_loopbacks(
+        default_hqp, cur, wifi, machine, monkeypatch):
+    """The output's attach (check_library) finds the row by the loopback's
+    alias of the machine's address: it registers it, so the row is the
+    loopback's before the address can go — not only once a scan runs."""
+    monkeypatch.setattr(hqp_library, "get_info", lambda host, port: _SEEN["info"])
+    monkeypatch.setattr(hqp_library, "current_hash", lambda host, port, info: "")
+    old = _row(cur, WIFI, machine)
+    settings_router._apply_hqplayer_address(WIFI, 4321)
+    hqp_library.check_library("127.0.0.1", 4321, first=True)
+    cur.execute("SELECT id, host FROM hqp_endpoints")
+    assert cur.fetchall() == [(old, "127.0.0.1")]
+    wifi.gone()
+    assert hqp_library.driven_endpoint()["id"] == old
+
+
+def test_a_row_met_on_another_machine_keeps_no_hardware_of_this_one(default_hqp, cur, wifi, machine):
+    """The row's hardware proves it this machine's HQPlayer: a box met at the
+    address since (the same name, the default one) never inherits it."""
+    row = _row(cur, WIFI, machine)
+    hqp_library.note_info(row, _SEEN["info"], here=False)
+    cur.execute("SELECT host_cpu, host_cores, host_gpu FROM hqp_endpoints WHERE id = %s", (row,))
+    assert cur.fetchone() == (None, None, None)
 
 
 def _scan_finding(monkeypatch, host):
