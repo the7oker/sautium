@@ -636,6 +636,46 @@ const scenarios = {
              refused: await plans(asks(["Over 0", "Over 1", "Over 2", "Over 3", "Over 4"])) };
   },
 
+  async boundaries() {
+    // --patch: lookup lane cap 100, a share between 5 and 60. A lane's level
+    // is kept until time moves it, and not an instant longer. A's 32 days
+    // end at tomorrow's start: B, at the share today's level gives it, is
+    // refused a second before and served at that instant, with no call
+    // counted in between. Then, on a new instance, Y2 is refused while Y1,
+    // born six days ago, holds the young keys' half, and served the instant
+    // Y1 turns seven days old. Each ask: its status, the word it heard, and
+    // whether it summed the lane.
+    const day0 = Math.floor(Date.now() / DAY);
+    const b = await newNode();
+    const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, ?)");
+    const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
+    spend.run("a".repeat(64), day0 - 31, 70);
+    born.run("a".repeat(64), Date.now() - 40 * DAY);
+    spend.run(b.key.pubHex, day0, 30);
+    born.run(b.key.pubHex, Date.parse(b.cert.issued_at));
+    let i = 0;
+    const at = async (node, ms) => {
+      if (ms !== null) clock.offset = ms - realNow();
+      desk.sql.trace = [];
+      const r = await ask(node, "/v1/artist/info", { artist: `Boundary ${i++}` });
+      const summed = desk.sql.trace.some(([q]) => q.includes("FROM node_spend WHERE lane = ? AND started > ?"));
+      desk.sql.trace = null;
+      return { status: r.status, word: r.body.share ?? null, young: r.body.young ?? null, summed };
+    };
+    const out = { first: await at(b, null), before: await at(b, (day0 + 1) * DAY - 1000),
+                  after: await at(b, (day0 + 1) * DAY) };
+    await restartDesk();
+    const y1 = "c".repeat(64);
+    const now1 = Date.now();
+    spend.run(y1, day0 + 1, 50);
+    born.run(y1, now1 - 6 * DAY);
+    const y2 = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
+    Object.assign(out, { youngFirst: await at(y2, null), youngBefore: await at(y2, now1 + DAY - 1000),
+                         youngAfter: await at(y2, now1 + DAY) });
+    clock.offset = 0;
+    return out;
+  },
+
   async young() {
     // --patch: lookup lane cap 100, a share between 5 and 40; keys born this week share half the lane.
     const [y1, y2] = [await newNode({ issuedAt: new Date(realNow() - DAY) }), await newNode({ issuedAt: new Date(realNow() - DAY) })];

@@ -334,7 +334,8 @@ def test_keys_born_this_week_share_half_the_lookups_between_them():
 def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
     """With 2 000 keys counting, an answer from the cache and an ask past
     the key's share each read by key alone: the lane's level is computed again
-    only once a call in it was counted, the window's totals once an hour."""
+    only once a call in it was counted (or time moved it: the test below),
+    the window's totals once an hour."""
     r = _patched("reads", {LOOKUP: "lookup: { cap: 33_000, min: 1, max: 1, waitMs: 10_000 },"})
     assert r["called"]["statuses"] == [200] and r["firstHit"]["statuses"] == [200]
     assert r["hits"]["statuses"] == [200] * 5 and r["refused"]["statuses"] == [403] * 5
@@ -344,6 +345,28 @@ def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
     for step in ("firstHit", "hits", "refused"):
         plans = r[step]["plans"]
         assert level not in plans and [p for p in plans if whole.match(p)] == []
+
+
+def test_a_lanes_level_is_kept_until_time_moves_it_and_not_an_instant_longer():
+    """Between counted calls a refusal sums nothing — but the level is kept
+    only until the first instant time moves it: a key's 32 days ending, a
+    key turning 7 days old. At that instant the next ask is answered by the
+    moved level, though no call was counted since: a refusal is never
+    answered from a level time has moved."""
+    r = _patched("boundaries", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },"})
+    first, before, after = r["first"], r["before"], r["after"]
+    # A's 70 and B's 30 fill the lane of 100: B's share is 30, spent
+    assert first["status"] == 403 and (first["word"]["spent"], first["word"]["share"]) == (30, 30)
+    assert first["summed"]
+    assert before["status"] == 403 and before["word"]["share"] == 30 and not before["summed"]
+    # A's 32 days over: B alone counts, its share the ceiling
+    assert after["status"] == 200 and (after["word"]["spent"], after["word"]["share"]) == (31, 60)
+    assert after["summed"]
+
+    young_first, young_before, young_after = r["youngFirst"], r["youngBefore"], r["youngAfter"]
+    assert young_first["status"] == 403 and young_first["young"] is True and young_first["summed"]
+    assert young_before["status"] == 403 and young_before["young"] is True and not young_before["summed"]
+    assert young_after["status"] == 200 and young_after["summed"]
 
 
 def test_starts_are_a_full_pace_apart():

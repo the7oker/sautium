@@ -61,10 +61,6 @@ const WINDOW_HOURS = 32 * 24;
 // call in them — the legal read's "per key for the month" (§ 7), never which
 // day it asked; its next call after them starts a new count.
 const WINDOW_DAYS = 32;
-// A lane's water level is computed again once a call in it was counted (a
-// spend moved) or an hour on (counts ended, keys grew old): never for a
-// request that is answered from the cache or refused, however many come.
-const LEVEL_LIFE_MS = HOUR;
 // Starts at least this far apart, every lane's: over 0.5 s keeps any 300 s
 // window within the terms' two a second on average.
 const PACE_MS = 600;
@@ -417,7 +413,7 @@ export class LastfmDesk {
     // turn given or given back in between — no request sums the store.
     this.totals = null;
     // Each lane's water level (levelOf), until a call in the lane is counted
-    // or its hour is up.
+    // or given back, or time moves it.
     this.levels = new Map();
     // Lookups on their way upstream, by cache key: a second asker of the
     // same item waits for the first one's answer instead of a call of its own.
@@ -586,18 +582,30 @@ export class LastfmDesk {
   levelOf(laneName, now) {
     // The lane's water level over the keys counting in it — a key among them,
     // or one more key that has spent nothing — and, for the lookups, what
-    // the keys born this week have spent between them.
+    // the keys born this week have spent between them. Kept until a call in
+    // the lane is counted or given back, or until the first instant time
+    // moves it: a key's 32 days ending (it counts no more), a key turning 7
+    // days old (its spend leaves the young keys' half). Both instants are
+    // read in the pass that sums the spends, so keeping costs no read, and a
+    // refusal is never answered from a level time has moved.
     const kept = this.levels.get(laneName);
     if (kept !== undefined && now < kept.until) return kept;
     const cap = this.laneOf(laneName).cap;
     const since = Math.floor(now / DAY) - WINDOW_DAYS;
-    const spends = this.sql.exec("SELECT n FROM node_spend WHERE lane = ? AND started > ?", laneName, since)
-      .toArray().map((r) => r.n);
-    const young = laneName !== "lookup" ? 0
-      : this.sql.exec(`SELECT coalesce(sum(s.n), 0) AS n FROM node_spend s JOIN nodes k ON k.pubkey = s.pubkey
-                        WHERE s.lane = 'lookup' AND s.started > ? AND k.born > ?`, since, now - YOUNG_MS).one().n;
-    const level = { counting: waterLevel(cap, spends), newcomer: waterLevel(cap, [...spends, 0]), young,
-                    until: now + LEVEL_LIFE_MS };
+    const rows = this.sql.exec("SELECT started, n FROM node_spend WHERE lane = ? AND started > ?", laneName, since)
+      .toArray();
+    const spends = rows.map((r) => r.n);
+    let until = rows.reduce((first, r) => Math.min(first, (r.started + WINDOW_DAYS) * DAY), Infinity);
+    let young = 0;
+    if (laneName === "lookup") {
+      const kids = this.sql.exec(`SELECT coalesce(sum(s.n), 0) AS n, min(k.born) AS first
+                                    FROM node_spend s JOIN nodes k ON k.pubkey = s.pubkey
+                                   WHERE s.lane = 'lookup' AND s.started > ? AND k.born > ?`,
+                                 since, now - YOUNG_MS).one();
+      young = kids.n;
+      if (kids.first !== null) until = Math.min(until, kids.first + YOUNG_MS);
+    }
+    const level = { counting: waterLevel(cap, spends), newcomer: waterLevel(cap, [...spends, 0]), young, until };
     this.levels.set(laneName, level);
     return level;
   }
