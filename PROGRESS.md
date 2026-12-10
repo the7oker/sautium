@@ -2470,7 +2470,14 @@ B-158).
   takeover) or the node's (a switch away, a job's hold) stands, and a stop
   on any other output is never open. A slot held at an HQPlayer (`hqp`) is
   stored as a file slot is: a queue of them comes back from storage, and
-  HQPlayer's playlist is adopted only when nothing was stored.
+  HQPlayer's playlist is adopted only when nothing was stored. Since
+  2026-12-10 (HQP-FOLLOW-1, B-357) such a slot is read against its
+  HQPlayer's library (`hqp_library_files`, by endpoint and path) wherever a
+  file slot is re-bound — the restore, and every row that leaves that table
+  (a rescan's forget, a forgotten endpoint: its delete trigger wakes the
+  queue's files listener as `media_files`' does): a path no longer listed
+  takes that HQPlayer's other copy of the track, else the best rip here,
+  else the track itself.
 
 ### A library of several folders (2026-11-26)
 

@@ -2930,6 +2930,17 @@ DO $$ BEGIN
     FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+-- A slot held at an HQPlayer (`hqp`: a path in its own library) is stored with
+-- the queue too: a rescan forgetting its path, or a forgotten endpoint, wakes
+-- the same listener, which re-binds it to another copy of its track (B-357,
+-- 103).
+DO $$ BEGIN
+    CREATE TRIGGER trg_hqp_library_files_removed_notify
+    AFTER DELETE ON hqp_library_files
+    REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 DO $$ BEGIN CREATE TRIGGER trg_covers_updated_at BEFORE UPDATE ON covers
     FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

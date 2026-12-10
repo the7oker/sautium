@@ -1874,8 +1874,10 @@ class PlaybackManager:
         """Re-bind every slot whose file left the library: it takes a live
         copy of its track, or the track itself, and a slot whose way in named
         a gone file is re-read for the active output (playback.queue.
-        rebind_origins). The media_files delete trigger wakes the files
-        listener below — a rescan's prune, a superseded CUE image, a cascade,
+        rebind_origins) — and every slot held at an HQPlayer whose path its
+        library no longer lists. The media_files and hqp_library_files
+        delete triggers wake the files listener below — a rescan's prune, a
+        superseded CUE image, an HQPlayer library's forget, a cascade,
         whichever process ran it — as do a Rescan that sets a copy aside as
         away and an import while copies are away (a slot on an away file
         moves to a copy here; with none it keeps its file and streams, and
@@ -2253,9 +2255,9 @@ def repoint_stored_queue() -> None:
 
 manager = PlaybackManager()
 
-# Re-binds the queue on sautium_files_removed (the media_files delete
-# trigger, a Rescan that sets a copy aside as away, an import while copies
-# are away, the canon's rewrite of a track's uuid) and on every (re)connect. A burst — a CUE reconcile commits per
+# Re-binds the queue on sautium_files_removed (the media_files and
+# hqp_library_files delete triggers, a Rescan that sets a copy aside as away,
+# an import while copies are away, the canon's rewrite of a track's uuid) and on every (re)connect. A burst — a CUE reconcile commits per
 # image — folds into few passes. The manager is looked up at each call.
 def _files_changed(notifies: list) -> None:
     """The files listener's wake: the queue re-binds, with the canon's words

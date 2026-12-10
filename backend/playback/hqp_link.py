@@ -2003,15 +2003,17 @@ class HqpLink:
         if attached is not None:
             attached.readdressed()          # its meter follows the alias
 
-    def decide_here(self, at: Optional[tuple] = None) -> None:
+    def decide_here(self, at: Optional[tuple] = None, here: Optional[bool] = None) -> None:
         """Decide `here` — at one of the link's events, never per request —
         for `at`, the address a connection reached, or the one dialled; the
         answer stands only while the link still dials that address: a choice
         made while it was read (readdress, a route's thread) decides its
-        own, and the read here, done outside the lock, never lands over it."""
+        own, and the read here, done outside the lock, never lands over it.
+        `here`: the answer the event read already (the registry's re-key)."""
         import hqp_library
         at = at or (self.host, self.port)
-        here = hqp_library.is_here(at[0])
+        if here is None:
+            here = hqp_library.is_here(at[0])
         with self._here_lock:
             if at == (self.host, self.port):
                 self.here = here
@@ -2119,7 +2121,11 @@ def link_for(host: str, port: int) -> HqpLink:
     is this machine's may change under it (the interfaces, B-362), and the
     HQPlayer it reaches keeps its one link, which decides that at its own
     events (HqpLink.here) — a second link would be a second connection to
-    it, and another HQPlayer to the output switch (manager._same_hqplayer)."""
+    it, and another HQPlayer to the output switch (manager._same_hqplayer).
+    A link registered under this machine's key that dials an address the
+    machine no longer has is that address's HQPlayer now, never this
+    machine's: asked for by another of its aliases, it moves to its
+    address's key and the alias gets a link of its own (_rekey, B-368)."""
     with _registry_lock:
         link = _links.get(_chosen) if _chosen is not None else None
         if link is not None and link.state != "closed" and (link.host, link.port) == (host, port):
@@ -2127,11 +2133,43 @@ def link_for(host: str, port: int) -> HqpLink:
     key = _key(host, port)
     with _registry_lock:
         link = _links.get(key)
+        dials = None if link is None or link.state == "closed" else (link.host, link.port)
+    if dials is not None and dials != (host, port):
+        moved = _key(*dials)
+        if moved != key:
+            _rekey(link, key, moved, dials)
+    with _registry_lock:
+        link = _links.get(key)
         if link is None or link.state == "closed":
             link = _links[key] = HqpLink(key, host, port)
             if _closed_why is not None:
                 link.close(_closed_why)
         return link
+
+
+def _rekey(link: HqpLink, key: tuple, moved: tuple, dials: tuple) -> None:
+    """`link`, registered under `key`, dials `dials`, which keys to `moved`
+    now: an address that left this machine (B-368). It goes to `moved` — the
+    chosen one even where another link holds that key, for the HQPlayer
+    driven keeps its one link; another stays out of the registry beside
+    that address's own link, nothing driving it — and its `here` is decided
+    by its new key, the answer just read. Nothing moves if the registry or
+    the address it dials changed meanwhile: the next ask reads again."""
+    global _chosen
+    with _registry_lock:
+        if _links.get(key) is not link or (link.host, link.port) != dials:
+            return
+        del _links[key]
+        chosen = _chosen == key
+        there = _links.get(moved)
+        if chosen or there is None or there.state == "closed":
+            _links[moved] = link
+        if chosen:
+            _chosen = moved
+        link.key = moved
+    logger.info("HQPlayer's link to %s:%d is that address's from now on: it is no longer "
+                "this machine's", *dials)
+    link.decide_here(dials, here=moved[0] == "here")
 
 
 @contextmanager
