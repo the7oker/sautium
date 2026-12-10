@@ -314,8 +314,9 @@ const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]':
 %(code)s
 (async () => {
   const seen = [];
-  for (const [connected, scanSees, ok] of [[true, '0', true], [false, '0', true], [false, '1', true],
-                                           [false, '0', false]]) {
+  // each case after one that shows the line: a case that hides it hides it
+  for (const [connected, scanSees, ok] of [[false, '0', true], [true, '0', true], [false, '0', true],
+                                           [false, '1', true], [false, '0', true], [false, '0', false]]) {
     globalThis.fetch = async () => ({ ok, json: async () => ({ connected }) });
     el.dataset.seen = scanSees;
     await _refreshOutputHqpDot(root);
@@ -335,4 +336,4 @@ def test_the_live_check_shows_the_line_only_where_nothing_answers():
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
-    assert json.loads(proc.stdout) == [True, False, True, True]
+    assert json.loads(proc.stdout) == [False, True, False, True, False, True]

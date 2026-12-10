@@ -343,7 +343,28 @@ def test_this_machines_two_rows_are_folded_the_newer_speed_kept_nothing_dropped(
     cur.execute("INSERT INTO hqp_benchmark_runs (hqp_endpoint_id, hqp_engine, mode, points_planned, pre_mode, "
                 "pre_rate, pre_filter, pre_filter1x, pre_shaper, pre_volume) "
                 "VALUES (%s, '6.3.3', 'PCM', 4, 0, 0, 0, 0, 0, -3)", (old,))
+    # one sitting under both rows (life_merge's key, its start): the survivor's stays, with its duels
+    for endpoint, answer in ((keep, "first"), (old, "second")):
+        cur.execute("INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form, from_s, "
+                    "length_s, tolerance_s, started_at) VALUES (%s, '6.3.3', 'pcm', '1x', false, 'pair', 60, 8, "
+                    "0.15, '2026-12-03 20:00+00') RETURNING id", (endpoint,))
+        twin = cur.fetchone()[0]
+        cur.execute("INSERT INTO hqp_ab_duels (sitting_id, n, first_name, second_name, answer) "
+                    "VALUES (%s, 1, 'sinc-L', 'sinc-M', %s)", (twin, answer))
+    cur.execute("INSERT INTO hqp_dsp_samples (hqp_endpoint_id, hqp_engine, source, mode, rate_out, filter, shaper, "
+                "convolution, adaptive, src_rate, src_channels, src_sdm, process_speed) VALUES "
+                "(%s, '6.3.3', 'listen', 'PCM', 705600, 'sinc-L', 'none', false, false, 44100, 2, false, 2.0)", (old,))
+    album = "6f1c2a3e-0000-4000-8000-0000000000b1"
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Fold')", (album,))
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                "VALUES (%s, '/Fold', 'hqplayer', %s)", (album, old))
     assert _contact(WIFI)["id"] == keep
+    cur.execute("SELECT d.answer::text FROM hqp_ab_sittings s JOIN hqp_ab_duels d ON d.sitting_id = s.id "
+                "WHERE s.started_at = '2026-12-03 20:00+00'")
+    assert cur.fetchall() == [("first",)]
+    cur.execute("SELECT hqp_endpoint_id FROM hqp_dsp_samples UNION ALL "
+                "SELECT hqp_endpoint_id FROM album_variants WHERE album_id = %s", (album,))
+    assert cur.fetchall() == [(keep,), (keep,)]
     cur.execute("SELECT filter, last_seen::date::text FROM hqp_dsp_speed WHERE hqp_endpoint_id = %s ORDER BY filter",
                 (keep,))
     assert cur.fetchall() == [("poly-sinc-gauss", "2026-11-20"), ("sinc-L", "2026-12-05"), ("sinc-M", "2026-12-02")]
@@ -386,6 +407,8 @@ def test_this_machines_hardware_is_never_stamped_on_another_boxs_row(default_hqp
     guard still holding it) is no HQPlayer of this machine."""
     box = _row(cur, WIFI, None, hqp_name="box")
     hqp_library.note_info(box, _SEEN["info"], here=True)            # this machine's "pi" answering
+    cur.execute("SELECT host_cpu, host_cores, host_gpu FROM hqp_endpoints WHERE id = %s", (box,))
+    assert cur.fetchone() == (None, None, None)
     wifi.gone()
     _contact(WIFI, "box")                                            # the box, back at its address
     cur.execute("SELECT host, host_cpu, host_cores, host_gpu FROM hqp_endpoints WHERE id = %s", (box,))
@@ -434,7 +457,60 @@ def test_no_pick_on_a_node_sharing_the_hosts_network_is_no_error(default_hqp, wi
     monkeypatch.setattr(settings, "hqplayer_host", None)
     assert hqp_library.is_here(None) is True
     assert hqp_backend._stream_mode() is False
-    assert diag.log_source(settings.hqplayer_host, {})["kind"] == "local"
+    assert diag.log_source(hqp_link.selected(), {})["kind"] == "local"
+
+
+def test_whether_the_hqplayer_driven_is_here_is_decided_at_its_links_events(default_hqp, wifi, monkeypatch):
+    """B-362's case: this machine's addresses change under a saved pick (one
+    saved at its Wi-Fi address before the rule, no row of its own to prove
+    it — never rewritten). Whether the HQPlayer driven is this machine's is
+    its link's, decided at the link's events — made, chosen, readdressed,
+    attached, a connection made — and read between them: a queue's items
+    ask it per item, never the interfaces. The address leaving the machine
+    ends the connection; the link's next one, HQPlayer's return, decides it
+    again — here, a box that has the address now: streams."""
+    import hqplayer_client
+    from playback import hqp_backend
+    from playback import hqp_diagnostics as diag
+    fake = default_hqp
+    real = hqplayer_client.connect_address
+    monkeypatch.setattr(hqplayer_client, "connect_address", lambda h: "127.0.0.1" if h == WIFI else real(h))
+    monkeypatch.setattr(hqp_link, "CIRCUIT_COOLDOWN_S", 0.0)
+    monkeypatch.setattr(settings, "hqplayer_host", WIFI)
+    monkeypatch.setattr(settings, "hqplayer_port", fake.port)
+    link = hqp_link.selected()
+    with link.asking() as c:
+        assert c.get_status() is not None
+    assert hqp_backend._stream_mode() is False                       # by path
+    asked = []
+    real_is_here = hqp_library.is_here
+    monkeypatch.setattr(hqp_library, "is_here", lambda host: asked.append(host) or real_is_here(host))
+    wifi.gone()
+    for _ in range(3):                                               # a queue's items: no event among them
+        assert hqp_backend._stream_mode() is False
+        assert diag.log_source(hqp_link.selected(), {})["kind"] == "local"
+    assert asked == []
+    fake.close()
+    with pytest.raises(ConnectionError):
+        with link.asking() as c:
+            c.get_status()
+    fake.come_back()
+    with link.asking() as c:
+        assert c.get_status() is not None
+    assert hqp_link.selected() is link
+    assert hqp_backend._stream_mode() is True
+    assert diag.log_source(link, {"product": "Signalyst HQPlayer Embedded"})["kind"] == "web"
+    assert asked == [WIFI]
+
+
+def test_the_picker_keeps_this_machines_row_beside_a_boxs_row_at_its_address(default_hqp, cur, wifi, machine):
+    """A row left at an address this machine has now, not proven its own (a
+    box that held it), is that box in the picker — never "this computer",
+    whose loopback row keeps its own entry."""
+    here = _row(cur, "127.0.0.1", machine)
+    box = _row(cur, WIFI, ("Cortex-A76 elsewhere", 4, None), hqp_name="box")
+    entries = {e["endpoint_id"]: (e["host"], e["here"]) for e in player._hqplayer_entries() if e["known"]}
+    assert entries == {here: ("127.0.0.1", True), box: (WIFI, False)}
 
 
 def test_the_nodes_own_re_save_of_a_pick_never_writes_over_a_persons_pick_since(default_hqp, cur, wifi):

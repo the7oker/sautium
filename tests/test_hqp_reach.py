@@ -877,19 +877,30 @@ def test_a_silence_before_hqplayers_return_judges_no_stop(stored, fake, monkeypa
     assert tracker.stop_in(mgr.queue.snapshot()) is None
 
 
-def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch):
+@pytest.mark.parametrize("back", ["played on and stopped", "restarted"])
+def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch, back):
     """The stop kept as HQPlayer went out of reach is its return's to judge:
     the same HQPlayer attached again meanwhile (the play gate, a pick of it
     by another name — the same link) still owes it, and judges it by its
-    first word — here it played on and stopped: dropped."""
+    first word — played on and stopped: dropped; restarted (a reboot after
+    the Play), by the take the link saw last, which the new attachment
+    counts from: the stop stands."""
     mgr = stored["mgr"]
     items = items_for_media_ids(stored["files"])
     _plays_slot_2(stored, fake, items, FILES)
     serial = _away(mgr, fake, monkeypatch)
+    heard = _kept(stored)["heard"]
     mgr.activate("hqplayer", stop_old=False, again=True)
     stored["backends"].append(mgr.active)
-    with fake._lock:
-        fake.playlist, fake.track_serial = list(FILES), serial + 1
+    if back == "played on and stopped":
+        with fake._lock:
+            fake.playlist, fake.track_serial = list(FILES), serial + 1
     fake.come_back()
-    assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
-                 timeout=15), (mgr._latest_status, _kept(stored))
+    if back == "restarted":
+        _said(mgr, "stopped")
+        _settled(fake)
+        assert tracker.stop_in(mgr.queue.snapshot()) == (1, round(heard["second"], 2))
+        assert _kept(stored)["heard"] == dict(heard, open=False)
+    else:
+        assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
+                     timeout=15), (mgr._latest_status, _kept(stored))
