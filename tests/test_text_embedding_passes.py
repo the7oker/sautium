@@ -19,6 +19,10 @@ CPU took them until 2026-12-05. No text of a pass is over that: a pass chunks
 its texts by the encoder's own count (text_embedder.chunked), and a query is
 cut to its index's chunk (encode_query, B-18).
 
+On a CPU a forward is a run of texts of about one length (B-329): a CPU pays
+for a forward's padding as for its words, and for reading the encoder's
+weights once a forward.
+
 The encoder is a fake that fails as MPS fails; the database is real. What
 the real MPS keeps is tests/test_mps_encoder.py's.
 """
@@ -207,24 +211,24 @@ def _owned(db, texts):
                         "VALUES (:t, :v, :p)"), {"t": tid, "v": variant, "p": f"/music/{i:02d}.flac"})
 
 
-def _genre_pass(db):
+def _genre_pass(db, device_name="cpu"):
     from enrichment_embeddings import GenreDescEmbeddingGenerator
-    return GenreDescEmbeddingGenerator(batch_size=4, device="cpu")
+    return GenreDescEmbeddingGenerator(batch_size=4, device=device_name)
 
 
-def _bio_pass(db):
+def _bio_pass(db, device_name="cpu"):
     from enrichment_embeddings import ArtistBioEmbeddingGenerator
-    return ArtistBioEmbeddingGenerator(batch_size=4, device="cpu")
+    return ArtistBioEmbeddingGenerator(batch_size=4, device=device_name)
 
 
-def _lyrics_pass(db):
+def _lyrics_pass(db, device_name="cpu"):
     from lyrics_embeddings import LyricsEmbeddingGenerator
-    return LyricsEmbeddingGenerator(batch_size=4, device="cpu")
+    return LyricsEmbeddingGenerator(batch_size=4, device=device_name)
 
 
-def _text_pass(db):
+def _text_pass(db, device_name="cpu"):
     from text_embeddings import TextEmbeddingGenerator
-    return TextEmbeddingGenerator(batch_size=4, device="cpu")
+    return TextEmbeddingGenerator(batch_size=4, device=device_name)
 
 
 # (rows, generator, the rows embedded, the chunks' text and vector, its logger,
@@ -273,9 +277,9 @@ def _texts(*long_at):
             for i in range(10)]
 
 
-def _run(db, kind, encoder):
+def _run(db, kind, encoder, device_name="cpu"):
     import text_embedder
-    gen = PASSES[kind][1](db)
+    gen = PASSES[kind][1](db, device_name)
     key = (gen.model_name, gen.device)
     text_embedder._cache[key] = encoder
     try:
@@ -313,25 +317,27 @@ def said_afresh(monkeypatch):
     monkeypatch.setattr(text_embedder, "_one_at_a_time", set())
 
 
+# A CPU's run of four texts of one length is the batch's forward
+@pytest.mark.parametrize("device_name", ["cuda", "cpu"])
 @pytest.mark.parametrize("kind", PASSES)
 def test_a_pass_the_full_device_stops_says_so_once_and_leaves_the_rest_to_the_next(db, caplog,
-                                                                                   kind):
+                                                                                   kind, device_name):
     PASSES[kind][0](db, _texts())
     db.commit()
     caplog.set_level(logging.DEBUG)
     full = Encoder(lambda texts, batch_size: True)
-    stats = _run(db, kind, full)
+    stats = _run(db, kind, full, device_name)
     # tried at its batch size, then its first text alone, then a text of a few tokens — and no
     # batch after it
     assert full.calls == [(4, 4), (1, 1), (1, 1)]
-    assert stats["stopped"].startswith("out of memory on cpu: MPS backend out of memory")
+    assert stats["stopped"].startswith(f"out of memory on {device_name}: MPS backend out of memory")
     assert (stats["success"], stats["failed"], _embedded(db, kind)) == (0, 4, set())
     errors = _lines(caplog, kind, logging.ERROR)
     assert len(errors) == 1 and errors[0].startswith(PASSES[kind][5]), errors
     assert not [m for m in _lines(caplog, kind, logging.INFO) if m.startswith(PASSES[kind][6])]
     # the next pass selects them all again
     caplog.clear()
-    stats = _run(db, kind, Encoder())
+    stats = _run(db, kind, Encoder(), device_name)
     assert (stats["success"], stats["failed"], "stopped" in stats, _embedded(db, kind)) == (
         10, 0, False, set(range(10)))
     done = [m for m in _lines(caplog, kind, logging.INFO) if m.startswith(PASSES[kind][6])]
@@ -399,43 +405,61 @@ def test_a_pass_keeps_no_encoder_of_its_own_across_its_seams(db, kind, monkeypat
     assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
 
 
+@pytest.mark.parametrize("device_name, tries, said", [
+    # the long text's batch at its size, then one text at a time — the long one, a text of a
+    # few tokens after it, the other three — and the batches after it at their size
+    ("cuda", [(4, 4), (1, 1), (1, 1), (1, 1), (1, 1), (1, 1), (4, 4), (2, 4)],
+     ["Text encoder out of memory on cuda at 4 texts a batch: such a batch goes one text at a "
+      "time"]),
+    # the long text's batch in two runs: the three short ones, then the long one alone and a
+    # text of a few tokens after it — no batch to fall back from; the runs after it whole
+    ("cpu", [(3, 3), (1, 1), (1, 1), (4, 4), (2, 2)], []),
+])
 @pytest.mark.parametrize("kind", PASSES)
-def test_a_text_that_does_not_fit_alone_fails_its_row_and_the_rest_are_written(db, caplog, kind):
+def test_a_text_that_does_not_fit_alone_fails_its_row_and_the_rest_are_written(db, caplog, kind,
+                                                                               device_name, tries,
+                                                                               said):
     PASSES[kind][0](db, _texts(0))
     db.commit()
     caplog.set_level(logging.DEBUG)
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
-    stats = _run(db, kind, tight)
+    stats = _run(db, kind, tight, device_name)
     assert (stats["success"], stats["failed"], "stopped" in stats) == (9, 1, False), stats
     assert _embedded(db, kind) == set(range(1, 10))     # the long one alone left out
-    # the long text's batch at its size, then one text at a time — the long one, a text of a
-    # few tokens after it, the other three — and the batches after it at their size
-    assert tight.calls == [(4, 4), (1, 1), (1, 1), (1, 1), (1, 1), (1, 1), (4, 4), (2, 4)], \
-        tight.calls
+    assert tight.calls == tries, tight.calls
     assert not _lines(caplog, kind, logging.ERROR)
     warned = [m for m in _lines(caplog, kind, logging.WARNING) if "finished with failures" in m]
     assert len(warned) == 1, warned
     assert [r.getMessage() for r in caplog.records
-            if r.name == "text_embedder" and r.levelno == logging.WARNING] == [
-        "Text encoder out of memory on cpu at 4 texts a batch: such a batch goes one text at a "
-        "time"]
+            if r.name == "text_embedder" and r.levelno == logging.WARNING] == said
 
 
+@pytest.mark.parametrize("device_name", ["cuda", "cpu"])
 @pytest.mark.parametrize("kind", PASSES)
-def test_a_batch_of_long_texts_only_fails_its_rows_and_the_pass_goes_on(db, caplog, kind):
+def test_a_batch_of_long_texts_only_fails_its_rows_and_the_pass_goes_on(db, caplog, kind,
+                                                                        device_name):
     """The rows a pass left out come first in the next (the selection is by
     id): a batch may hold nothing but texts too long for what the device has
     free. Its texts fail, never the device: the pass goes on past it."""
     PASSES[kind][0](db, _texts(0, 1, 2, 3))
     db.commit()
     caplog.set_level(logging.DEBUG)
-    stats = _run(db, kind, Encoder(lambda texts, batch_size: any(LONG in t for t in texts)))
+    stats = _run(db, kind, Encoder(lambda texts, batch_size: any(LONG in t for t in texts)),
+                 device_name)
     assert (stats["success"], stats["failed"], "stopped" in stats) == (6, 4, False), stats
     assert _embedded(db, kind) == set(range(4, 10))
     assert not _lines(caplog, kind, logging.ERROR)
 
 
-def test_a_row_of_several_chunks_fails_whole_when_one_does_not_fit(db, caplog):
+@pytest.mark.parametrize("device_name, tries", [
+    # the first batch's four artists, five chunks, at once; then one at a time, a text of a few
+    # tokens after the one that did not fit; the batches after it at their size
+    ("cuda", [(5, 4)] + [(1, 1)] * 6 + [(4, 4), (2, 4)]),
+    # the first batch's three one-chunk artists, then the two chunks of about one length together,
+    # then one at a time, a text of a few tokens after the one that did not fit; the runs after it
+    ("cpu", [(3, 3), (2, 2), (1, 1), (1, 1), (1, 1), (4, 4), (2, 2)]),
+])
+def test_a_row_of_several_chunks_fails_whole_when_one_does_not_fit(db, caplog, device_name, tries):
     """A bio long enough for two chunks, the second too long for what the
     device has free: the artist is written with neither — a row with a chunk
     is a row embedded, never selected again — and the others are written."""
@@ -446,8 +470,8 @@ def test_a_row_of_several_chunks_fails_whole_when_one_does_not_fit(db, caplog):
     db.commit()
     caplog.set_level(logging.DEBUG)
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
-    stats = _run(db, "artist bios", tight)
-    assert tight.calls[0] == (5, 4)             # the first batch's four artists: five chunks
+    stats = _run(db, "artist bios", tight, device_name)
+    assert tight.calls == tries, tight.calls
     assert (stats["success"], stats["failed"], "stopped" in stats) == (9, 1, False), stats
     assert _embedded(db, "artist bios") == set(range(10)) - {2}
     assert not _lines(caplog, "artist bios", logging.ERROR)
@@ -496,7 +520,7 @@ def test_a_batch_of_one_text_that_does_not_fit_is_tried_alone_once():
     import text_embedder
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
     vectors, left_out = text_embedder.encode(tight, [" ".join([LONG] * 40)], batch_size=4,
-                                             device="cpu")
+                                             device="cuda")
     assert (vectors, left_out) == ([None], {0})
     assert tight.calls == [(1, 4), (1, 1)]          # the text, then a text of a few tokens
 
@@ -516,7 +540,7 @@ def test_a_batch_of_one_text_on_a_full_device_stops_in_the_few_tokens_own_words(
             raise RuntimeError(f"{FULL} [{texts[0]}]")
 
     with pytest.raises(text_embedder.OutOfMemory) as stop:
-        text_embedder.encode(Naming(), ["A short one."], batch_size=4, device="cpu")
+        text_embedder.encode(Naming(), ["A short one."], batch_size=4, device="cuda")
     assert events == ["A short one.", "freed", text_embedder._CANARY, "freed"]
     assert str(stop.value).endswith(f"[{text_embedder._CANARY}]"), stop.value
 
@@ -534,7 +558,7 @@ def test_the_devices_cache_is_freed_before_every_try_after_a_failed_one(monkeypa
 
     tight = Logged(lambda texts, batch_size: any(LONG in t for t in texts))
     text_embedder.encode(tight, [" ".join([LONG] * 40), "A short one."], batch_size=2,
-                         device="cpu")
+                         device="cuda")
     assert events == [2, "freed", 1, "freed", 1, 1]
 
 
@@ -544,11 +568,61 @@ def test_the_fall_back_to_one_text_at_a_time_is_said_once_a_process(caplog):
     tight = Encoder(lambda texts, batch_size: len(texts) > 1)     # every text fits alone
     for _ in range(2):
         vectors, left_out = text_embedder.encode(tight, ["A first.", "A second."], batch_size=2,
-                                                 device="cpu")
+                                                 device="cuda")
         assert left_out == set() and [float(v[0]) for v in vectors] == pytest.approx(
             [_mark("A first."), _mark("A second.")])
     said = [r.levelno for r in caplog.records if r.name == "text_embedder"]
     assert said == [logging.WARNING, logging.DEBUG], said
+
+
+@pytest.mark.parametrize("lengths, batch_size, runs", [
+    ([100, 40, 124, 49, 300, 50, 126, 125], 16, [[1, 3, 5], [0, 2, 7], [6], [4]]),
+    ([50, 50, 50], 2, [[0, 1], [2]]),           # never more than the caller's batch
+    ([60, 61, 62], 1, [[0], [1], [2]]),
+    ([], 16, []),
+])
+def test_on_a_cpu_a_forward_is_a_run_of_texts_of_about_one_length(lengths, batch_size, runs):
+    """Sorted by tokens, a run goes on while its longest is within the spread
+    of its shortest — 25 %, the measured one (HARDWARE-TIERS § 7): 50 joins
+    40, 126 does not join 100."""
+    import text_embedder
+    assert text_embedder._runs(lengths, batch_size) == runs
+
+
+@pytest.mark.parametrize("device_name, forwards", [
+    # 7, 12, then 40-42 together, 90, 300: runs of about one length
+    ("cpu", [(1, 1), (1, 1), (3, 3), (1, 1), (1, 1)]),
+    ("cuda", [(7, 16)]),            # the caller's batch
+])
+def test_the_forwards_follow_the_device_the_encoder_runs_on(device_name, forwards):
+    """B-329: a CPU pays for a forward's padding as for its words — a bio took
+    17.7 s in a pass's padded forward on a Pi 5, 8.6 s alone, the same vector
+    (INT8-EMBED-1) — and for reading the weights once a forward, which short
+    texts of one length share. So on a CPU every caller's texts go in runs of
+    about one length; a GPU keeps the caller's batches. Each vector comes back
+    in its text's place."""
+    import text_embedder
+    texts = [_words(n, i) for i, n in enumerate((40, 7, 300, 41, 12, 42, 90))]
+    encoder = Encoder()
+    vectors, left_out = text_embedder.encode(encoder, texts, batch_size=16, device=device_name)
+    assert encoder.calls == forwards
+    assert left_out == set()
+    assert [float(v[0]) for v in vectors] == pytest.approx([_mark(t) for t in texts])
+
+
+def test_on_a_cpu_the_text_that_does_not_fit_alone_is_left_out_and_the_rest_encoded_once(caplog):
+    """A long text runs alone: out of memory, it has no batch to fall back
+    from — it is tried against the text of a few tokens and left out, the run
+    of the short ones around it is encoded once, and no fall-back is said."""
+    import text_embedder
+    caplog.set_level(logging.DEBUG, logger="text_embedder")
+    texts = ["A first.", " ".join([LONG] * 40), "A third."]
+    tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
+    vectors, left_out = text_embedder.encode(tight, texts, batch_size=16, device="cpu")
+    assert left_out == {1} and vectors[1] is None
+    assert [float(vectors[i][0]) for i in (0, 2)] == pytest.approx([_mark(texts[0]), _mark(texts[2])])
+    assert tight.texts == [texts[0], texts[2], texts[1], text_embedder._CANARY]
+    assert not [r for r in caplog.records if r.name == "text_embedder" and r.levelno >= logging.WARNING]
 
 
 def test_an_analysis_run_whose_text_pass_stopped_is_no_success(monkeypatch):
@@ -964,20 +1038,23 @@ def test_a_query_ten_times_too_long_reaches_the_encoder_cut_to_its_indexs_chunk(
         assert model.forwards == [(1, 2016)]
 
 
-def test_a_query_off_mps_is_the_encoders_vector_and_fails_when_the_device_cannot_take_it():
+@pytest.mark.parametrize("device_name", ["cuda", "cpu"])
+def test_a_query_off_mps_is_the_encoders_vector_and_fails_when_the_device_cannot_take_it(device_name):
     """CUDA and the CPU keep nothing per shape: the query goes through
-    sentence-transformers' encode as it always did — one text, a vector — and
-    out of memory only when a text of a few tokens does not fit either, or when
-    this text does not fit alone and that one does."""
+    sentence-transformers' encode as it always did — a forward of one text, a
+    vector — and out of memory only when a text of a few tokens does not fit
+    either, or when this text does not fit alone and that one does."""
     import text_embedder
-    vector = text_embedder.encode_query(Encoder(), _words(10), device="cuda", max_tokens=2000)
+    encoder = Encoder()
+    vector = text_embedder.encode_query(encoder, _words(10), device=device_name, max_tokens=2000)
     assert vector.shape == (1024,) and float(vector[0]) == pytest.approx(_mark(_words(10)))
+    assert encoder.calls == [(1, 1)]
     tight = Encoder(lambda texts, batch_size: any(LONG in t for t in texts))
-    with pytest.raises(text_embedder.OutOfMemory, match="does not fit on cuda alone"):
-        text_embedder.encode_query(tight, " ".join([LONG] * 8), device="cuda", max_tokens=2000)
-    with pytest.raises(text_embedder.OutOfMemory, match="out of memory on cuda"):
+    with pytest.raises(text_embedder.OutOfMemory, match=f"does not fit on {device_name} alone"):
+        text_embedder.encode_query(tight, " ".join([LONG] * 8), device=device_name, max_tokens=2000)
+    with pytest.raises(text_embedder.OutOfMemory, match=f"out of memory on {device_name}"):
         text_embedder.encode_query(Encoder(lambda texts, batch_size: True), _words(10),
-                                   device="cuda", max_tokens=2000)
+                                   device=device_name, max_tokens=2000)
 
 
 def test_the_search_queries_go_through_the_closed_set(mps_share, monkeypatch):
@@ -1592,9 +1669,9 @@ def test_a_merge_that_commits_while_the_batch_is_written_is_waited_for_and_skipp
 @pytest.mark.parametrize("kind", ["genre wikis", "artist bios", "lyrics"])
 def test_on_a_cpu_a_batch_takes_four_rows_and_the_music_holds_the_pass_after_them(db, kind):
     """B-295 (T1): on a CPU a chunked text pass's batch is four rows, their
-    chunks in forwards of up to the batch size — so music that begins during
-    a batch holds the pass after four rows, not sixteen (a batch of 16 ran
-    5-15 min at a Pi's 20-30 s a bio)."""
+    chunks in runs of about one length (B-329) — so music that begins during a
+    batch holds the pass after four rows, not sixteen (a batch of 16 ran 5-15
+    min at a Pi's 20-30 s a bio, then padded in forwards of up to 16)."""
     from desktop.p2p import load_meter
     PASSES[kind][0](db, _texts())
     db.commit()
@@ -1622,24 +1699,27 @@ def test_on_a_cpu_a_batch_takes_four_rows_and_the_music_holds_the_pass_after_the
     finally:
         text_embedder._cache.pop((gen.model_name, gen.device), None)
         load_meter.listening.set(False)
-    assert at_the_wait == [[(4, 16)], [(4, 16), (4, 16)]]
-    assert encoder.calls == [(4, 16), (4, 16), (2, 16)]
+    assert at_the_wait == [[(4, 4)], [(4, 4), (4, 4)]]
+    assert encoder.calls == [(4, 4), (4, 4), (2, 2)]
     assert stats["success"] == 10 and _embedded(db, kind) == set(range(10))
 
 
 def test_the_track_metadata_pass_keeps_its_batch_on_a_cpu(db):
-    """A short text a row: sixteen of them run well inside a minute."""
+    """A short text a row: sixteen of them run well inside a minute — the
+    pass's seam comes after sixteen rows, texts of one length one forward."""
     PASSES["track metadata"][0](db, _texts())
     db.commit()
     from text_embeddings import TextEmbeddingGenerator
     gen, encoder = TextEmbeddingGenerator(batch_size=16, device="cpu"), Encoder()
     import text_embedder
     text_embedder._cache[(gen.model_name, gen.device)] = encoder
+    seams = []
     try:
-        assert gen.generate_all(db)["success"] == 10
+        assert gen.generate_all(db, cancel_flag=lambda: seams.append(len(encoder.calls)))["success"] == 10
     finally:
         text_embedder._cache.pop((gen.model_name, gen.device), None)
-    assert encoder.calls == [(10, 16)]
+    assert seams == [0]                 # the ten rows, one batch
+    assert encoder.calls == [(10, 10)]
 
 
 def test_a_text_batch_is_four_rows_on_a_cpu_alone():

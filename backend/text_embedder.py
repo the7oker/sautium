@@ -9,13 +9,15 @@ The model is loaded once on first acquire and shared; how long it stays is
 model_cache's residency (kept, or given back when no work holds it —
 release()).
 
-On MPS the model loads with eager attention (device.attn_implementation).
-Every forward there runs a shape of a closed set — a rung of lengths, a power
-of two of texts (_rungs), and every caller, the search queries too, goes
-through encode. One model, the lane's: no copy of it is loaded elsewhere for a
-text the device should not take (B-25) — a pass's text is at most a chunk of
-the encoder's own count (chunked), which the device takes alone, and a query
-at most a chunk of the index it searches (encode_query, B-18).
+Every caller, the search queries too, goes through encode, which shapes the
+forwards for the device the encoder runs on: on a CPU runs of texts of about
+one length (_runs); on MPS, where the model loads with eager attention
+(device.attn_implementation), a shape of a closed set — a rung of lengths, a
+power of two of texts (_rungs); elsewhere the batches the caller asks. One
+model, the lane's: no copy of it is loaded elsewhere for a text the device
+should not take (B-25) — a pass's text is at most a chunk of the encoder's own
+count (chunked), which the device takes alone, and a query at most a chunk of
+the index it searches (encode_query, B-18).
 """
 
 import logging
@@ -170,18 +172,37 @@ _BYTES_PER_SCORE_ALONE = 10
 _FIRST_RUNGS = (64, 128, 256)
 _RUNG_STEP = 160                # tokens, from the last of those up to the top
 
+# A CPU pays for a forward's pad tokens as for its words, and for reading the
+# encoder's weights once a forward, however many texts it carries: so its
+# forwards are runs of texts of about one length (_runs). Against the caller's
+# padded batch, on an x86 machine (the node's image, the arms interleaved in
+# one process; EMBED-CPU-1, 2026-12-10): track texts, 16 a batch, 1.17x at 2
+# threads, 1.00x at 8 and 1.05x at 16, where a text a forward ran 1.05x, 0.77x
+# and 0.80x; bios, 4 rows a batch, 1.92x, 1.91x and 1.76x, at 0.97x, 1.06x and
+# 0.99x of a chunk a forward. A spread of 10 % ran the tracks at 0.95x at 8
+# threads; one of 50 %, the bios at 0.93x of a chunk a forward at 2. The
+# vectors are the same (cos >= 0.99999976)
+_RUNS_OF_ONE_LENGTH = {"cpu"}
+# How much longer than its shortest text a run's longest may be
+_SPREAD = 0.25
+
 
 def encode(model, texts: List[str], *, batch_size: int,
            device: str) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
-    """`texts` embedded and normalized, as every pass of the text encoder
-    asks, and the indices of the texts left out (None in their place): a text
-    the device cannot take alone fails its own row, the rest are written. On a
-    device that materializes its attention (MPS), the texts go in forwards of
-    the closed set of shapes (_rungs) within its share, each forward's cache
-    given back after it, and a text over what the share admits alone is left
-    out. Out of memory, a forward's texts go one at a time (_encode_on); a
-    device that does not take a text of a few tokens either is OutOfMemory."""
+    """`texts` embedded and normalized on `model`, which runs on `device` (the
+    one it was loaded on, get_text_embedder's key), as every pass of the text
+    encoder asks, and the indices of the texts left out
+    (None in their place): a text the device cannot take alone fails its own
+    row, the rest are written. On a CPU a forward is a run of texts of about
+    one length, at most the batch size (_runs). On a device that materializes
+    its attention (MPS), the texts go in forwards of the closed set of shapes
+    (_rungs) within its share, each forward's cache given back after it, and a
+    text over what the share admits alone is left out. Out of memory, a
+    forward's texts go one at a time (_encode_on); a device that does not take
+    a text of a few tokens either is OutOfMemory."""
     from device import empty_cache
+    if device in _RUNS_OF_ONE_LENGTH:
+        return _in_forwards(model, texts, _runs(_counts(model, texts), batch_size), device)
     if device not in _MATERIALIZES_ATTENTION:
         return _encode_on(model, texts, batch_size, device)
     out: List[Optional[np.ndarray]] = [None] * len(texts)
@@ -363,6 +384,34 @@ def _forwards(model, texts: List[str],
 
 def _power_of_two_within(n: int) -> int:
     return 1 << (n.bit_length() - 1)
+
+
+def _runs(lengths: List[int], batch_size: int) -> List[List[int]]:
+    """The forwards on a CPU of texts of `lengths` tokens, by their indices:
+    sorted by length, a run while its longest is within _SPREAD of its
+    shortest, and at most `batch_size` texts."""
+    forwards: List[List[int]] = []
+    for i in sorted(range(len(lengths)), key=lambda i: lengths[i]):
+        run = forwards[-1] if forwards else None
+        if run and len(run) < batch_size and lengths[i] <= lengths[run[0]] * (1 + _SPREAD):
+            run.append(i)
+        else:
+            forwards.append([i])
+    return forwards
+
+
+def _in_forwards(model, texts: List[str], forwards: List[List[int]],
+                 device: str) -> Tuple[List[Optional[np.ndarray]], Set[int]]:
+    """`texts` on `model`, a forward each of `forwards` (indices), each vector
+    in its text's place (_encode_on)."""
+    out: List[Optional[np.ndarray]] = [None] * len(texts)
+    left_out: Set[int] = set()
+    for group in forwards:
+        vectors, left = _encode_on(model, [texts[i] for i in group], len(group), device)
+        for j, i in enumerate(group):
+            out[i] = vectors[j]
+        left_out.update(group[j] for j in left)
+    return out, left_out
 
 
 def _encode_on(model, texts: List[str], batch_size: int, device: str,
