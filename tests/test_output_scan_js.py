@@ -314,8 +314,9 @@ const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]':
 %(code)s
 (async () => {
   const seen = [];
-  for (const [connected, scanSees] of [[true, '0'], [false, '0'], [false, '1']]) {
-    globalThis.fetch = async () => ({ ok: true, json: async () => ({ connected }) });
+  for (const [connected, scanSees, ok] of [[true, '0', true], [false, '0', true], [false, '1', true],
+                                           [false, '0', false]]) {
+    globalThis.fetch = async () => ({ ok, json: async () => ({ connected }) });
     el.dataset.seen = scanSees;
     await _refreshOutputHqpDot(root);
     seen.push(gone.hidden);
@@ -328,9 +329,10 @@ const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]':
 def test_the_live_check_shows_the_line_only_where_nothing_answers():
     """The link answers: no line. Nothing answers: the line. The scan sees
     HQPlayer at that address while the link does not answer yet: the address
-    is its own, the line would say otherwise — none."""
+    is its own, the line would say otherwise — none. The node not answering
+    the check itself (a phone off the Wi-Fi): no word on HQPlayer — none."""
     start = SHELL.index("\n  async function _refreshOutputHqpDot(root) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
-    assert json.loads(proc.stdout) == [True, False, True]
+    assert json.loads(proc.stdout) == [True, False, True, True]

@@ -191,7 +191,8 @@ def wifi(monkeypatch):
     """This machine's Wi-Fi address on its interface while the test holds it
     — `gone()` is the network change, `up()` the network back; a launcher or
     a host-networked node, whose own name is the loopback the fake listens
-    on. The Host guard's set holds it too, as it would have learned it."""
+    on. The Host guard's set holds it too, as it would have learned it, and
+    keeps it past `gone()`, as it does."""
     import auth_hmac
     import claude_code_runner
     import tls_gen
@@ -204,14 +205,13 @@ def wifi(monkeypatch):
     class Net:
         @staticmethod
         def gone():
+            # the Host guard keeps what it learned until the process ends:
+            # this machine's HQPlayer is read off the interfaces alone
             held.discard(WIFI)
-            auth_hmac._allowed_hosts = auth_hmac._allowed_hosts - {WIFI}
-            auth_hmac._last_scan = float("-inf")
 
         @staticmethod
         def up():
             held.add(WIFI)
-            auth_hmac._allowed_hosts = auth_hmac._allowed_hosts | {WIFI}
     return Net
 
 
@@ -269,9 +269,14 @@ def _speed(cur, endpoint, filter_, seen):
                 (endpoint, filter_, seen))
 
 
-def _contact(host):
-    """The scan's or the attach's first contact at `host`, HQPlayer's word read."""
-    return hqp_library.ensure_endpoint(host, 4321, (hqp_library.endpoint_by_address(host, 4321), "address", _SEEN))
+def _contact(host, name="pi"):
+    """The scan's or the attach's first contact at `host`, answered by the
+    HQPlayer called `name`: resolve_endpoint's answer, its network read
+    standing in (the row at the address, if it met that HQPlayer)."""
+    facts = {**_SEEN, "hqp_name": name, "info": {**_SEEN["info"], "name": name}}
+    ep = hqp_library.endpoint_by_address(host, 4321)
+    same = ep is not None and (ep["hqp_name"] or name) == name
+    return hqp_library.ensure_endpoint(host, 4321, (ep, "address", facts) if same else (None, None, facts))
 
 
 @pytest.fixture
@@ -282,15 +287,20 @@ def machine(monkeypatch):
     return here["cpu"], here["cores"], here["gpu"]
 
 
-@pytest.mark.parametrize("row", ["this machine's", "a box's"])
+@pytest.mark.parametrize("row", ["this machine's", "a box's", "none of its own"])
 def test_a_saved_pick_of_this_machines_address_is_saved_as_the_loopback_at_a_start(
         default_hqp, cur, wifi, machine, row):
     """A pick saved before the rule takes the loopback at the first start
     that has its address on an interface — never once and for all: an
     address not up yet (a Pi before its network is) is the next start's —
-    and only where its row proves it this machine's HQPlayer: a café's DHCP
-    may give the machine the address of the box picked at home."""
-    _row(cur, WIFI, machine if row == "this machine's" else None)
+    and only where its own row proves it this machine's HQPlayer: a café's
+    DHCP may give the machine the address of the box picked at home. A pick
+    with no row of its own is never rewritten, a proven row of this machine
+    at the loopback notwithstanding."""
+    if row == "none of its own":
+        _row(cur, "127.0.0.1", machine)
+    else:
+        _row(cur, WIFI, machine if row == "this machine's" else None)
     _set(cur, output_type="hqplayer", hqplayer_host=WIFI, hqplayer_port=4321)
     wifi.gone()
     settings_router.load_hqplayer_from_db()
@@ -367,6 +377,78 @@ def test_a_row_at_this_machines_address_not_proven_its_own_is_left_alone(
     assert cur.fetchone()[0] == 1
     said = [r for r in caplog.records if "is another HQPlayer" in r.getMessage()]
     assert len(said) == (0 if facts == "none" else 1)
+
+
+def test_this_machines_hardware_is_never_stamped_on_another_boxs_row(default_hqp, cur, wifi, machine):
+    """The hardware is the proof: an HQPlayer on this machine stamps it only
+    on a row of that HQPlayer — not on a box's row at the machine's address
+    — and a box met at an address this machine no longer has (the Host
+    guard still holding it) is no HQPlayer of this machine."""
+    box = _row(cur, WIFI, None, hqp_name="box")
+    hqp_library.note_info(box, _SEEN["info"], here=True)            # this machine's "pi" answering
+    wifi.gone()
+    _contact(WIFI, "box")                                            # the box, back at its address
+    cur.execute("SELECT host, host_cpu, host_cores, host_gpu FROM hqp_endpoints WHERE id = %s", (box,))
+    assert cur.fetchone() == (WIFI, None, None, None)
+    wifi.up()
+    assert not hqp_library.pick_proven_here(WIFI, 4321)
+
+
+def test_a_fold_never_lands_in_another_hqplayers_loopback_row(default_hqp, cur, wifi, machine):
+    """This machine's HQPlayer renamed (a Desktop takes its computer's
+    name): the loopback's row is another HQPlayer's now, which has moved on
+    — it gives the address up with everything it holds; the proven row at
+    the machine's address is the loopback's, with its own."""
+    other = _row(cur, "127.0.0.1", machine, hqp_name="old-name")
+    _speed(cur, other, "sinc-L", "2026-11-01")
+    mine = _row(cur, WIFI, machine)
+    _speed(cur, mine, "sinc-M", "2026-12-01")
+    assert _contact(WIFI)["id"] == mine
+    cur.execute("SELECT e.id, e.host, s.filter FROM hqp_endpoints e JOIN hqp_dsp_speed s "
+                "ON s.hqp_endpoint_id = e.id ORDER BY e.id")
+    assert cur.fetchall() == [(other, None, "sinc-L"), (mine, "127.0.0.1", "sinc-M")]
+
+
+def test_the_row_the_attached_output_holds_is_the_one_a_fold_keeps(default_hqp, cur, wifi, machine, monkeypatch):
+    """The attached output writes its samples, the Benchmark's run and a
+    sitting under the row it holds: a fold keeps that row — at the loopback,
+    the other's measurements in it — and tells the output to look it up
+    again; nothing it writes next lands on a row that is gone."""
+    from playback import manager as manager_mod
+
+    class Attached:
+        id = "hqplayer"
+        told = 0
+
+        def __init__(self, held):
+            self.held_endpoint_id = held
+
+        def endpoint_forgotten(self):
+            Attached.told += 1
+    keep = _row(cur, "127.0.0.1", machine)
+    _speed(cur, keep, "sinc-L", "2026-12-01")
+    held = _row(cur, WIFI, machine)
+    _speed(cur, held, "sinc-M", "2026-12-02")
+    monkeypatch.setattr(manager_mod.manager, "_active", Attached(held))
+    assert _contact(WIFI)["id"] == held
+    assert Attached.told == 1
+    cur.execute("SELECT e.id, e.host, s.filter FROM hqp_endpoints e JOIN hqp_dsp_speed s "
+                "ON s.hqp_endpoint_id = e.id ORDER BY s.filter")
+    assert cur.fetchall() == [(held, "127.0.0.1", "sinc-L"), (held, "127.0.0.1", "sinc-M")]
+    _speed(cur, held, "poly-sinc-gauss", "2026-12-03")                 # what it writes next lands
+
+
+def test_the_pick_at_the_address_a_row_moves_from_moves_with_it(default_hqp, cur, wifi, machine):
+    """The start found the address not up yet; a contact later moves the
+    proven row to the loopback — the pick at that address goes with it, on
+    the same proof, never left at an address with no row of its own."""
+    _row(cur, WIFI, machine)
+    _set(cur, output_type="hqplayer", hqplayer_host=WIFI, hqplayer_port=4321)
+    wifi.gone()
+    settings_router.load_hqplayer_from_db()
+    wifi.up()
+    _contact(WIFI)
+    assert (hqp_library.driven(), _saved(cur)["hqplayer.host"]) == (("127.0.0.1", 4321), "127.0.0.1")
 
 
 def test_the_attach_finding_this_machines_row_at_its_address_makes_it_the_loopbacks(

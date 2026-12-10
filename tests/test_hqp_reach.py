@@ -612,7 +612,7 @@ def _node_starts(node, monkeypatch):
     attached."""
     from playback import manager as manager_mod
     for name, value in (("_play_session", None), ("_carried", False), ("_last_heard", None),
-                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", False)):
+                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", None)):
         monkeypatch.setattr(tracker, name, value, raising=False)
     fresh = PlaybackManager()
     monkeypatch.setattr(fresh, "_schedule_persist", fresh._persist_queue)
@@ -746,24 +746,44 @@ def test_a_stop_hqplayer_settled_by_its_own_word_stands_at_the_start(stored, fak
 
 
 
-def test_hqplayer_paused_on_a_slot_of_ours_at_the_start_is_the_stop_there(stored, fake, monkeypatch):
+@pytest.mark.parametrize("whose", ["ours", "another controller's"])
+def test_hqplayer_paused_on_a_slot_of_ours_at_the_start_is_the_stop_there(stored, fake, monkeypatch, whose):
     """B-355: HQPlayer played slot 2 as the node went, played on with no
     node, and holds slot 3 paused at 0:42 by the next start. That word names
     where the listen stopped — its slot and its second — and the start takes
     it, standing, where it dropped the open stop as it drops one HQPlayer
-    went past."""
+    went past. Paused on another controller's entry, it names nothing of
+    ours: dropped."""
     items = items_for_media_ids(stored["files"])
     _plays_slot_2(stored, fake, items, FILES)
     _node_stops(stored)
     assert _kept(stored)["heard"]["open"] is True
     with fake._lock:
-        fake.state, fake.track, fake.position = PAUSED, 3, 42.0
+        if whose == "ours":
+            fake.state, fake.track, fake.position = PAUSED, 3, 42.0
+        else:
+            fake.playlist = ["file:///Elsewhere/theirs.flac"]
+            fake.state, fake.track, fake.position = PAUSED, 1, 42.0
     fresh, _b = _node_starts(stored, monkeypatch)
     _settled(fake)
+    if whose != "ours":
+        assert _wait(lambda: "heard" not in _kept(stored)), _kept(stored)
+        assert tracker.stop_in(fresh.queue.snapshot()) is None
+        return
     assert _said(fresh, "paused").get("track_index") == 3
     assert tracker.stop_in(fresh.queue.snapshot()) == (2, 42.0)
     heard = _kept(stored)["heard"]
     assert (heard["slot"], heard["second"], heard["open"]) == (2, 42.0, False), heard
+
+
+def test_a_starts_open_stop_takes_no_restart_word(stored):
+    """HQPlayer's word that it restarted lets a stop stand at its return
+    alone: at a start, what it played before the node started is not known
+    — the open stop goes on any word but a slot of ours, a restart's too."""
+    items = items_for_media_ids(stored["files"])
+    tracker.heard_before(items[1], 20.0, 300.0, True)
+    tracker.track_play_event("stopped", 0.0, 0.0, None, plays_on=True, afresh=True)
+    assert tracker.heard_to_keep() is None
 
 
 # -- B-356: HQPlayer back within one process --------------------------------------
@@ -846,12 +866,30 @@ def test_a_silence_before_hqplayers_return_judges_no_stop(stored, fake, monkeypa
     items = items_for_media_ids(stored["files"])
     b = _plays_slot_2(stored, fake, items, FILES)
     serial = _away(mgr, fake, monkeypatch)
-    quiet = _seen(mgr, "not_answering")
+    quiet, states = _seen(mgr, "not_answering"), _seen(mgr, "state")
     b._register_failure(silent=True)
-    assert any(quiet) and mgr._latest_status.get("state") == "playing", quiet
+    assert any(quiet) and "playing" in states, (quiet, states)
     with fake._lock:
         fake.playlist, fake.track_serial = list(FILES), serial + 1
     fake.come_back()
     assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
                  timeout=15), (mgr._latest_status, _kept(stored))
     assert tracker.stop_in(mgr.queue.snapshot()) is None
+
+
+def test_the_same_hqplayer_attached_again_while_away_still_judges_the_stop(stored, fake, monkeypatch):
+    """The stop kept as HQPlayer went out of reach is its return's to judge:
+    the same HQPlayer attached again meanwhile (the play gate, a pick of it
+    by another name — the same link) still owes it, and judges it by its
+    first word — here it played on and stopped: dropped."""
+    mgr = stored["mgr"]
+    items = items_for_media_ids(stored["files"])
+    _plays_slot_2(stored, fake, items, FILES)
+    serial = _away(mgr, fake, monkeypatch)
+    mgr.activate("hqplayer", stop_old=False, again=True)
+    stored["backends"].append(mgr.active)
+    with fake._lock:
+        fake.playlist, fake.track_serial = list(FILES), serial + 1
+    fake.come_back()
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
+                 timeout=15), (mgr._latest_status, _kept(stored))
