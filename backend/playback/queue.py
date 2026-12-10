@@ -782,7 +782,7 @@ _REBIND_HQP_SQL = f"""
             FROM hqp_library_files hf
             JOIN album_variants av ON av.id = hf.album_variant_id
             WHERE hf.hqp_path = u.path AND av.hqp_endpoint_id = u.endpoint
-            ORDER BY hf.last_seen_at DESC, hf.id
+            ORDER BY hf.last_seen_at DESC NULLS LAST, hf.id
             LIMIT 1
         ) l ON true
     )
