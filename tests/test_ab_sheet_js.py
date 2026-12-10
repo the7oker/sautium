@@ -367,7 +367,7 @@ def test_the_warm_up_says_its_level_and_what_it_left_out_is_said_once_with_each_
             "you may hear it faintly.") in _text(quiet)
     # what is left of it is the range said before Start, never one figure (review round 1)
     assert "About 1 to 3 minutes left." in _text(quiet) and "about 1 min" not in quiet
-    assert "Then the test begins — or, if a filter cannot keep up here, you see which first." in _text(quiet)
+    assert "Then the test begins — or, if a filter is left out here, you see which first." in _text(quiet)
     # a "Try it" measures one filter: no test follows it
     assert "Then the test begins" not in tried and "minutes left" not in tried
     assert "choose the passage" not in quiet and 'data-ab="cancel"' in quiet
@@ -486,3 +486,27 @@ def test_the_first_screen_says_his_filters_slow_start_for_the_pair_alone():
                        {"screen": "open", "view": _ready(form="chain", **slow)})
     assert "Your filter takes 12.3 s to start here" in _text(pair) and "pauses around it about 7.5 s" in _text(pair)
     assert "to start here" not in _text(chain) and "pauses around it" not in _text(chain)
+
+
+def test_the_result_of_a_sitting_hqplayer_failed_says_why_and_what_became_of_his_filter():
+    """Review rounds 2 and 3: a sitting HQPlayer failed inside the test
+    arrives with its result — why it stopped drawn over it, his own first —
+    and one whose filter HQPlayer did not take back says that, never
+    "Nothing changed in HQPlayer", and offers no pick."""
+    failed = _result(keep_first=True, head="So far you preferred xtr-mp.")
+    failed.update(ended="failed", say={"line": "The comparison stopped: HQPlayer refused the filter (busy)"})
+    owed = _result(make=False, owed=True, keep_first=True)
+    owed.update(ended="failed", say={"line": "The comparison stopped: HQPlayer is not answering"})
+    none = _result(picked=None, make=False, owed=True, head="Your filter stays: sinc-MG.",
+                   sub="Nothing changed in HQPlayer · PCM 1x")
+    failed_html, owed_html, none_html = _ab4({"screen": "chainResult", "view": failed},
+                                             {"screen": "chainResult", "view": owed},
+                                             {"screen": "chainResult", "view": none})
+    foot = lambda html: re.findall(r'<button class="([\w -]+)" type="button" data-ab="(\w+)">([^<]+)</button>',
+                                   html[html.index('class="ab-foot"'):])
+    assert "The comparison stopped: HQPlayer refused the filter (busy)" in _text(failed_html)
+    assert foot(failed_html)[0] == ("btn-primary", "close", "Keep mine")
+    said = "HQPlayer is not answering: your filter is put back when it answers again."
+    for html in (owed_html, none_html):
+        assert said in _text(html) and "Nothing changed in HQPlayer" not in _text(html)
+        assert foot(html) == [("btn-primary", "close", "Done")]

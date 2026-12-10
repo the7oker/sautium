@@ -1478,7 +1478,9 @@ the owner's design.
   over 10 s is left out ("Takes too long to start here to compare it");
   the person's own filter is excepted, measured again after another
   filter when its first start was (the first play may pay a build across
-  rate families), and the sheet says its pauses are long. A candidate
+  rate families), and the pair's sheet says its pauses are long (never the
+  chain's since AB-5: there it would label the side heard after the long
+  pause). A candidate
   whose silence beside the person's filter, read from the warm-up, is over
   10 s is left out too, in either form (since 2026-12-09, AB-3: a listener
   forgets across a long silence; at PCM 1x sinc-M's output delay of 36.7 s
@@ -1487,8 +1489,8 @@ the owner's design.
   too long to compare by ear". The pair's round plays two resumes and an
   end, the chain's step one of each, so one over it in the pair alone
   leaves only the pair's list. The person's own filter over it is kept,
-  and the sheet says up front that the pauses around it are about that
-  long; each candidate is then held to the bound by its own need. Two
+  and the pair's sheet says up front that the pauses around it are about
+  that long; each candidate is then held to the bound by its own need. Two
   candidates are not held to it beside each other (a chain's step between
   two of them may be longer). The lead is
   0.5 s, one a sitting (1 s until AB-3's lab evening of 2026-12-08, on
@@ -1549,9 +1551,12 @@ the owner's design.
   that name it and its measured speed), or the chain's candidates; one
   HQPlayer refuses to set (its SetFilter answered with an error — at Start
   or in a warm-up between two steps) leaves with HQPlayer's own word, and
-  the rest goes on; any other failure there is no filter's own and ends the
-  sitting. HQPlayer failing inside the test ends it with what was answered
-  shown as a Stop's is, "Keep mine" first, and why it ended. A word
+  the rest goes on, those timed before it still held to the pause's bound;
+  any other failure there (a speed play's Status gone quiet among them) is
+  no filter's own and ends the sitting. HQPlayer failing inside the test,
+  after an answer, ends it with what was answered shown as a Stop's is (in
+  the chain "Keep mine" first) and why it ended; where HQPlayer did not
+  take their filter back the result says that and offers no pick. A word
   under the form says first how long getting ready takes, as a range, and
   how many filters are measured first — the 10th to 90th percentile of
   this HQPlayer build's own measured plays in the mode
@@ -1560,11 +1565,13 @@ the owner's design.
   either ("About 1 to 3 minutes left"); before his filter's first play the
   rate is not yet the one that plays, so it says "up to N filters".
   *Proof, not guesses*: what is known only chooses and orders candidates; a
-  filter leaves the chain on its own speed alone, measured in this warm-up
-  or held as a mark at this key, and each one the warm-up left out is
+  filter is left out as too slow on its own speed alone, measured in this
+  warm-up or held as a mark at this key (what else takes one out is its own
+  play's too: the rate it plays at, its start, its pause, HQPlayer's
+  refusal to set it), and each one the warm-up left out is
   listed once before the first step with its reason and, when too slow,
-  its speed beside the line that keeps up ("Runs at 0.8× here; it needs
-  1.0×"); one a later warm-up between steps leaves out is said with the
+  its speed beside the line that keeps up ("Runs at 0.8× here, measured
+  just now; it needs 1.0×"); one a later warm-up between steps leaves out is said with the
   result. A node that never ran the benchmark gets the same sitting, its
   warm-up longer. *The rate is the one that plays*: stopped, HQPlayer's
   rate slot lists a ceiling, and under its adaptive output rate the track

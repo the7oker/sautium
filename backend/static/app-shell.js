@@ -13070,6 +13070,8 @@
   }
 
   // A filter's tag in the chain's result (hqp_ab._chain_result), in words
+  // Their filter not taken back by HQPlayer at the end: recover's, at its next answer
+  const AB_OWED = 'HQPlayer is not answering: your filter is put back when it answers again.';
   const AB_TAG = { yours: 'yours', better: 'preferred', worse: 'not preferred', same: 'no difference',
                    picked: 'your pick', lighter: 'lighter' };
 
@@ -13146,7 +13148,7 @@
           <p class="ab-warn">${v.fixed ? escapeHtml(AB_W5)
             : `HQPlayer plays at the bottom of its volume range${level} while it measures. On a quiet system you may hear it faintly.`}</p>
           ${v.preparing ? `<p class="ab-warn">${v.form === 'pair' ? 'Then the test begins, if both keep up here.'
-            : 'Then the test begins — or, if a filter cannot keep up here, you see which first.'}</p>` : ''}
+            : 'Then the test begins — or, if a filter is left out here, you see which first.'}</p>` : ''}
           ${abSay(ab)}
           <div><button class="hqp-chip-btn" type="button" data-ab="cancel">Cancel</button></div>
         </div></div>`;
@@ -13256,7 +13258,7 @@
             <p class="ab-ctx">${abContext(v.context.words)}</p>
             ${v.rate_note ? `<p class="ab-warn">${abContext(v.rate_note)}</p>` : ''}
             <p class="ab-warn">Keep HQPlayer's window and your DAC's display out of sight.</p>
-            ${form === 'pair' ? abOwnSlow(v) : '' /* never in the chain: it would name the side heard after the long pause */}
+            ${v.form === 'pair' && form === 'pair' ? abOwnSlow(v) : '' /* never in the chain: it would name the side heard after the long pause */}
             ${v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : ''}
             ${abSay(ab)}
           </div>
@@ -13287,7 +13289,7 @@
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
-            <p class="ab-warn">One of the two is the one to beat so far. Which of them plays first is drawn at each step.</p>
+            <p class="ab-warn">One of the two is the one to beat so far. Which of them plays first is drawn, each about as often as the other.</p>
             ${abWarnings(v)}
           </div>
         </div>`;
@@ -13315,13 +13317,15 @@
 
     chainResult: (ab) => {
       const r = ab.view.result;
+      const sub = r.owed && r.picked == null ? r.context : r.sub;
       const rows = r.heard.map(h => abHeardRow(h.name, AB_TAG[h.tag] || h.tag, h.tag === 'picked', h.speed,
         h.differed ? `<span class="ab-heard-sub">differed in ${escapeHtml(AB_AXIS[h.differed] || h.differed)}</span>` : '')).join('');
       const note = r.made ? `${escapeHtml(r.picked)} is your filter now.`
+        : r.owed ? AB_OWED
         : r.make ? 'Nothing changed in HQPlayer: your filter stays unless you take the other one.' : '';
       return `${abBar('Done')}
         <div class="ab-body">
-          <div class="ab-pad ab-res-head"><h3>${escapeHtml(r.head)}</h3><p>${abContext(r.sub)}</p></div>
+          <div class="ab-pad ab-res-head"><h3>${escapeHtml(r.head)}</h3><p>${abContext(sub)}</p></div>
           <section class="hqp-section"><div class="hqp-section-label">What you heard</div>${rows}</section>
           <div class="ab-pad">${note ? `<p class="ab-warn">${note}</p>` : ''}
             <p class="ab-warn">Speeds are this computer's: how much faster than real time HQPlayer runs each here.</p>
@@ -13334,6 +13338,7 @@
       const v = ab.view, r = v.result;
       const rows = r.rows.map(x => abHeardRow(x.name, `${x.picks} picked`, x.name === r.winner, x.speed)).join('');
       const note = r.made ? `${escapeHtml(v.second)} is your filter now.`
+        : r.owed ? AB_OWED
         : r.make ? 'Your filter stays as it was unless you make the other one yours.' : 'Yours stays.';
       return `${abBar('Done')}
         <div class="ab-body">

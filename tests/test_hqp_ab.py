@@ -1011,7 +1011,8 @@ def test_the_pairs_second_over_the_cap_is_cleared_with_its_reason(ab, monkeypatc
     v = ab.begin()
     # refused after the choice, naming it and why: the first screen again
     assert v["phase"] == "ready" and v["second"] is None
-    assert v["say"]["line"] == "sinc-M: Takes too long to start here to compare it. Choose another."
+    assert v["say"]["line"] == ("sinc-M cannot be compared here: takes too long to start here to compare it. "
+                                "Choose another.")
     assert "sinc-M" in {r["name"] for r in v["seconds"]["left_out"]}
 
 
@@ -1061,7 +1062,7 @@ def test_the_pairs_second_over_the_pause_bound_is_cleared_with_its_reason(ab, mo
     hqp_ab.open_sitting("pair", "sinc-M")
     v = ab.begin()
     assert v["phase"] == "ready" and v["second"] is None
-    assert v["say"]["line"].startswith("sinc-M: Its delay here makes the pause "), v["say"]
+    assert v["say"]["line"].startswith("sinc-M cannot be compared here: its delay here makes the pause "), v["say"]
     assert v["say"]["line"].endswith(" s: too long to compare by ear. Choose another."), v["say"]
     assert "sinc-M" in {r["name"] for r in v["seconds"]["left_out"]}
 
@@ -1097,7 +1098,7 @@ def test_a_second_left_for_the_pairs_pause_stays_in_the_chain_its_need_there_wit
     assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and hqp_ab.view()["phase"] == "ready", 60)
     assert "sinc-M" in s.pool
     hqp_ab.command("form", form="pair", second="sinc-M")
-    said = "sinc-M cannot be compared here: Its delay here makes the pause "
+    said = "sinc-M cannot be compared here: its delay here makes the pause "
     assert ab.wait(lambda: (hqp_ab.view()["say"] or {}).get("line", "").startswith(said), 60), hqp_ab.view()["say"]
     assert float(hqp_ab.view()["say"]["line"][len(said):].split(" s")[0]) > 3.6, hqp_ab.view()["say"]
 
@@ -1953,8 +1954,8 @@ def test_a_filter_at_another_output_rate_is_left_out_with_its_reason(ab):
     ab.wait_phase("ready")
     v = ab.begin()
     assert v["phase"] == "ready" and v["second"] is None
-    assert v["say"]["line"] == ("ringy cannot be compared here. Left out: it plays at 768 kHz here, and your "
-                                "DAC's display would show it. Choose another.")
+    assert v["say"]["line"] == ("ringy cannot be compared here: it plays at 768 kHz here, and your DAC's "
+                                "display would show it. Choose another.")
     assert any(x["name"] == "ringy" and "plays at" in x["why"] for x in v["seconds"]["left_out"])
     # the slot held it last, left out or not: Stop puts the person's own back
     yours = hqp_ab._sitting.yours
@@ -2812,7 +2813,8 @@ def test_a_speed_play_that_reads_nothing_leaves_the_filter_and_a_stop_in_one_put
     assert ab.wait(lambda: hqp_ab.view()["second"] == "sinc-M" and hqp_ab.view()["phase"] == "ready", 60)
     v = ab.begin(timeout=240)
     assert v["phase"] == "ready" and v["second"] is None
-    assert v["say"]["line"] == f"sinc-M: {hqp_ab.WORDS['unread']}. Choose another."
+    assert v["say"]["line"] == ("sinc-M cannot be compared here: its speed could not be read here just now. "
+                                "Choose another.")
     assert ab.q("SELECT count(*) FROM hqp_dsp_samples WHERE source = 'sitting' AND filter = 'sinc-M'") == [(0,)]
     before = hqp_ab._sitting.volume
 
@@ -3081,7 +3083,7 @@ def test_the_end_says_which_one_he_preferred_when_a_lighter_one_took_its_place(a
     r = v["result"]
     assert r["picked"] == y and r["make"] and not r["lighter"]
     assert r["head"] == f"So far you preferred {x}, and heard no difference between it and {y}."
-    assert r["sub"] == f"{y} is the lighter of the two here: it runs at 5.0×; yours, xla, at 2.0×."
+    assert r["sub"] == f"{y} is the lighter of the two here: it runs at 5.0×, {x} at 3.0×; yours, xla, at 2.0×."
     assert {h["name"]: h["tag"] for h in r["heard"]} == {"xla": "yours", x: "better", y: "lighter"}
 
 
@@ -3131,7 +3133,7 @@ def test_the_pairs_second_hqplayer_refuses_is_refused_by_name_and_the_sheet_stay
     ab.wait_phase("ready")
     v = ab.begin(timeout=600)
     assert v["phase"] == "ready" and v["second"] is None
-    assert v["say"]["line"] == ("ringy cannot be compared here. HQPlayer refused it just now (Filter not "
+    assert v["say"]["line"] == ("ringy cannot be compared here: HQPlayer refused it just now (Filter not "
                                 "available in this mode). Choose another.")
     assert "ringy" not in [f["name"] for f in v["seconds"]["list"]]
     hqp_ab.command("stop")
@@ -3371,3 +3373,77 @@ def test_a_second_gone_with_the_rate_that_plays_is_named_on_no_blind_step(ab, mo
     hqp_ab.command("stop")
     ab.wait_phase("result", "ended")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
+
+
+# -- review round 3 -----------------------------------------------------------------------------
+
+def test_a_refusal_in_the_warm_up_still_holds_the_others_to_the_pauses_bound(ab, monkeypatch):
+    """Review round 3: the refusal cut the warm-up short and its retry
+    skipped those already timed, so one whose silence beside his passes the
+    bound stayed in the pool. The refusal is taken inside the warm-up: both
+    leave, each with its own reason."""
+    monkeypatch.setattr(S, "SILENCE_MAX_S", 2.5)
+    ab.fake.params["hires"] = Params(d=2.5)
+    ab.fake.refuse = {"ringy"}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(go=False, timeout=600)
+    s = hqp_ab._sitting
+    assert v["phase"] == "dropped"
+    why = {d["name"]: d["why"] for d in v["dropped"]}
+    assert set(why) == {"hires", "ringy"}, why
+    assert why["hires"].startswith("Its delay here makes the pause ")
+    assert why["ringy"] == "HQPlayer refused it just now (Filter not available in this mode)"
+    assert s.pool and not {"hires", "ringy"} & set(s.pool) and "hires" not in s.timings
+
+
+def test_with_nothing_left_out_the_test_begins_by_itself(ab):
+    """C7: the screen that lists what the warm-up left out shows only when
+    it left something out; otherwise Start goes to the first step, and
+    "go" has nothing to answer."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(go=False, timeout=600)
+    assert v["phase"] == "testing" and v["dropped"] == []
+    with pytest.raises(hqp_ab.Refused):
+        hqp_ab.command("go")
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+
+
+def test_a_filter_hqplayer_did_not_take_back_is_said_at_the_result_and_no_pick_is_offered(ab, monkeypatch):
+    """Review round 3: with HQPlayer gone quiet at the end the result still
+    said "Nothing changed in HQPlayer" and offered the pick, while the
+    filter last played sat in his slot until the put-back at HQPlayer's
+    next answer."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin(timeout=600)
+    ab.answer("same")
+    _answerable(ab)
+    monkeypatch.setattr(hqp_ab.Sitting, "_put_back", lambda self: False)
+    hqp_ab.command("stop")
+    v = ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    r = hqp_ab.view()["result"]
+    assert v["phase"] == "result" and r["owed"] and not r["make"]
+    assert ab.q("SELECT owed FROM hqp_ab_sittings")[0] == (True,)
+
+
+def test_hqplayer_failing_before_any_answer_ends_the_sitting_with_its_line_alone(ab):
+    """Review round 3: with nothing answered there is no result to show —
+    the pair's had none, the chain's said "Your filter stays" over the
+    failure."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(timeout=600)
+    assert v["phase"] == "testing"
+    _answerable(ab)
+    ab.fake.refuse = set(TimedHqp.FILTERS) - {"xla"}
+    hqp_ab.command("replay", side="both")
+    v = ab.wait_phase("ended", "result", timeout=600)
+    assert v["phase"] == "ended" and v["ended"] == "failed" and v["result"] is None
+    assert v["note"].startswith("HQPlayer refused the filter")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
