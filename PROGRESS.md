@@ -2455,7 +2455,18 @@ B-158).
   plays on with no node, so the HQPlayer the start attaches drops an open
   stop when its first word is not a slot of ours playing — on a host where
   HQPlayer died with the node too; an output attached later never judges
-  it. A stop HQPlayer's own word settled (pause, Stop, the queue's end, a
+  it. Since 2026-12-10 (HQP-STOP-FIXES-1, B-355/B-356) a first word that is
+  a slot of ours paused is the stop, at that slot and second, and HQPlayer
+  coming back after it went out of reach mid-play (`disconnected`) judges
+  the stop kept there by its return's first word, the same way — except
+  that a return HQPlayer itself says it restarted at (HQPlayer 6: its take
+  counted afresh, `afresh` on the first answer said after it) and that
+  shows no one else's play lets the stop stand: it was cut there, not
+  played past — a return's judgment alone, never a start's. An HQPlayer 5
+  names no take, so its restart is judged plainly; a status said again over
+  a silence (`again`) judges nothing; the same HQPlayer attached again (its
+  link: the play gate, a pick of it by another name) still owes it. A
+  stop HQPlayer's own word settled (pause, Stop, the queue's end, a
   takeover) or the node's (a switch away, a job's hold) stands, and a stop
   on any other output is never open. A slot held at an HQPlayer (`hqp`) is
   stored as a file slot is: a queue of them comes back from storage, and

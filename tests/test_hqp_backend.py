@@ -2756,7 +2756,7 @@ def test_an_atlas_not_published_never_reaches_a_verdict_its_line_does(traced, fa
     assert a.verdict["sentence"] == ("HQPlayer stopped on it: “Requested filter not possible with this rate "
                                      "combination 48000/12288000, stop”.")
     assert a.verdict["next"] == "Pick another filter, modulator or output rate." and a.verdict["cause"] == "line"
-    bundle = diag.bundle_view(diag.log_source(traced.link.host, traced.info), traced.info)
+    bundle = diag.bundle_view(diag.log_source(traced.link, traced.info), traced.info)
     # the file holds DMX7 512+fs refused at DSD256 (48k) from 48k: none of it anywhere
     for said in (json.dumps(a.facts, ensure_ascii=False), json.dumps(a.verdict, ensure_ascii=False),
                  caplog.text, json.dumps(bundle, ensure_ascii=False)):
@@ -18256,7 +18256,7 @@ def test_the_nodes_own_copy_and_an_undated_file_give_the_assistant_nothing(fake,
     said = [text for name, args in _ASSISTANT_CALLS for text in _both_say(server, name, args)]
     assert "Sautium has published no measurement of it." in said[0]
     every = "\n".join(said) + caplog.text + json.dumps(
-        diag.bundle_view(diag.log_source("127.0.0.1", {}), {}), ensure_ascii=False)
+        diag.bundle_view(diag.log_source(None, {}), {}), ensure_ascii=False)
     for token in (canary, "17.532", "12.346", "24.69", "Same output", "fictional", "Fictional", "sautium.net",
                   "Measured on HQPlayer engine", "the node's own atlas copy"):
         assert token not in every, token

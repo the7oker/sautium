@@ -102,12 +102,12 @@ def controllable(view: Optional[Dict[str, Any]]) -> bool:
     return bool(unit.get("loaded") and unit.get("runs_hqplayer"))
 
 
-def here() -> Optional[Tuple[str, int]]:
-    """The HQPlayer this node drives, when it is on this machine."""
-    import hqp_library
-    from auth_hmac import is_own_address
-    address = hqp_library.driven()
-    return address if address is not None and is_own_address(address[0]) else None
+def here():
+    """The link of the HQPlayer this node drives, when it is on this machine
+    — as the link decided (HqpLink.here)."""
+    from playback import hqp_link
+    link = hqp_link.selected()
+    return link if link is not None and link.here else None
 
 
 # -- HQPlayer's own word -----------------------------------------------------------
@@ -119,11 +119,10 @@ def look() -> Optional[str]:
     thread gone), or a build of ours it never finished (whose own word is
     "restart HQPlayer"); `building` — a build of ours under way; or None
     where the node drives no HQPlayer here."""
-    address = here()
-    if address is None:
+    link = here()
+    if link is None:
         return None
     from playback import hqp_link
-    link = hqp_link.link_for(*address)
     try:
         why = link.probe()
     except hqp_link.NotAnswering:
@@ -177,8 +176,8 @@ def _wanted():
     output is not that HQPlayer nor lent to a job that drives it (the
     benchmark, an AB sitting: their connection is HQPlayer's only one), and
     the node is not stopping."""
-    address = here()
-    if address is None:
+    link = here()
+    if link is None:
         return None
     from playback import hqp_link
     from playback.manager import manager
@@ -187,7 +186,7 @@ def _wanted():
     active = manager.active
     if manager.held is not None or (active is not None and active.id == "hqplayer"):
         return None
-    return hqp_link.link_for(*address)
+    return link
 
 
 def _heard(watch, playing: bool) -> None:
@@ -464,13 +463,12 @@ def dsp_snapshot() -> Optional[Dict[str, Any]]:
     it (_named): HQPlayer asked now, or — when it does not answer — what the
     HQPlayer backend read of it last (its held State and the lists of that
     State's own mode). None when neither is to be had."""
-    address = here()
-    if address is None:
+    link = here()
+    if link is None:
         return None
     reads = None
-    from playback import hqp_link
     try:
-        with hqp_link.link_for(*address).asking() as c:
+        with link.asking() as c:
             reads = _lists(c)
     except (ConnectionError, OSError) as e:
         logger.debug("HQPlayer's DSP not read before its restart: %s", e)
@@ -492,11 +490,10 @@ def dsp_snapshot() -> Optional[Dict[str, Any]]:
 def read_back() -> Optional[Dict[str, Any]]:
     """What HQPlayer here plays with now, by name (_named), asked of it —
     never the node's own reads; None when it did not answer."""
-    address = here()
-    if address is None:
+    link = here()
+    if link is None:
         return None
-    from playback import hqp_link
-    with hqp_link.link_for(*address).asking() as c:
+    with link.asking() as c:
         reads = _lists(c)
     return None if reads is None else _named(*reads)
 
@@ -517,16 +514,15 @@ def start_settings() -> Dict[str, str]:
     holds them; an Auto rate leaves the file's rate (its limit). [source] is refused: which mode's lists its State
     points into is not proved (the shapers of PCM and the modulators of SDM differ), and a guess written is a start
     with another selection."""
-    address = here()
-    if address is None:
+    link = here()
+    if link is None:
         raise NotRead("HQPlayer is not on this computer")
     from playback.manager import OutputHeld, manager
     # a run lent the output plays its own test selection: never one to start with
     if manager.held is not None:
         raise NotRead(str(OutputHeld(manager.held)))
-    from playback import hqp_link
     try:
-        with hqp_link.link_for(*address).asking() as c:
+        with link.asking() as c:
             reads = _lists(c)
     except (ConnectionError, OSError) as e:
         raise NotRead(f"HQPlayer did not answer ({e}): what it plays with is read off it") from e
@@ -562,10 +558,9 @@ def start_settings() -> Dict[str, str]:
 def answered_on_the_host() -> None:
     """The host's agent heard HQPlayer here answer: the node's link to it
     dials at once again (HqpLink.answered_elsewhere)."""
-    address = here()
-    if address is not None:
-        from playback import hqp_link
-        hqp_link.link_for(*address).answered_elsewhere()
+    link = here()
+    if link is not None:
+        link.answered_elsewhere()
     _watch_nudge()
 
 
@@ -695,8 +690,8 @@ def summary(asked: bool = False) -> Dict[str, Any]:
     """The HQPlayer screen's block: whether this node may act on HQPlayer
     here, the host's view, the DAC, and — `asked` — HQPlayer's own word now."""
     view = host_view() if host_channel.available() else None
-    address = here()
-    return {"agent": host_channel.available(), "here": address is not None,
+    link = here()
+    return {"agent": host_channel.available(), "here": link is not None,
             "host": view, "controllable": controllable(view), "rows": host_channel.HQP_ROWS,
-            "dac": dac_state(), "answer": look() if asked and address is not None else None,
+            "dac": dac_state(), "answer": look() if asked and link is not None else None,
             "restarted_by_node": restarted_by_node(), "plays": plays()}

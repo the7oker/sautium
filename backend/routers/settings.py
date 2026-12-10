@@ -3554,9 +3554,17 @@ def get_hqplayer_prefs() -> Dict[str, Any]:
     }
 
 
-def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
+# The pick is written by one writer at a time: a person's, or the node's own
+# re-save of it over the address it read (_apply_hqplayer_address's only_if)
+_pick_lock = threading.RLock()
+
+
+def _apply_hqplayer_address(host: Optional[str], port: Optional[int], *,
+                            only_if: Optional[str] = None) -> bool:
     """The one place the HQPlayer this node drives is set — the person's
-    pick: persisted to user_settings, copied onto the runtime settings
+    pick: persisted to user_settings — an HQPlayer on this machine under
+    its loopback where the node shares the host's network, never one of
+    its LAN addresses (hqp_library.saved_as) — copied onto the runtime settings
     (hqp_library.driven reads the copy), and its link chosen
     (hqp_link.choose) — another HQPlayer's link takes over and the old one
     retires: what it still owes goes, everything else it held gives up. The
@@ -3564,30 +3572,38 @@ def _apply_hqplayer_address(host: Optional[str], port: Optional[int]) -> None:
     may be in stays watched. Its endpoint row comes from the output's first
     contact (hqp_library.request_sync) or the next scan — never from here:
     a save must return at once, not after two control round-trips. A port
-    alone moves a chosen HQPlayer's port and chooses none."""
-    import hqp_library
-    from config import settings as app_settings
-    from playback import hqp_benchmark, hqp_link
-    before = hqp_link.selected()
-    if host is not None:
-        _write("hqplayer.host", host)
-        app_settings.hqplayer_host = host
-    if port is not None:
-        _write("hqplayer.port", port)
-        app_settings.hqplayer_port = port
-    address = hqp_library.driven()
-    if address is None:
-        return
-    logger.info("HQPlayer settings updated: host=%s, port=%s", *address)
-    if hqp_link.choose(*address) is not before and before is not None:
-        # Another HQPlayer chosen: a run cut short on the one before owes
-        # its put-back no more
-        hqp_benchmark.left_by_person(before.host, before.port, "another HQPlayer was chosen")
-        from playback import hqp_ab
-        hqp_ab.left_by_person(before.host, before.port)
-    # The HQPlayer on this machine is another one, or none now: its watch follows
-    import hqp_here
-    hqp_here.follow()
+    alone moves a chosen HQPlayer's port and chooses none. `only_if`: the
+    node's own re-save (hqp_library.ensure_endpoint, B-362), written only
+    over the pick it read — one pick written at a time (_pick_lock), so a
+    person's pick since stays his. Whether it was written."""
+    with _pick_lock:
+        import hqp_library
+        from config import settings as app_settings
+        from playback import hqp_benchmark, hqp_link
+        before = hqp_link.selected()
+        if only_if is not None and _read("hqplayer.host") != only_if:
+            return False
+        if host is not None:
+            host = hqp_library.saved_as(host)
+            _write("hqplayer.host", host)
+            app_settings.hqplayer_host = host
+        if port is not None:
+            _write("hqplayer.port", port)
+            app_settings.hqplayer_port = port
+        address = hqp_library.driven()
+        if address is None:
+            return True
+        logger.info("HQPlayer settings updated: host=%s, port=%s", *address)
+        if hqp_link.choose(*address) is not before and before is not None:
+            # Another HQPlayer chosen: a run cut short on the one before owes
+            # its put-back no more
+            hqp_benchmark.left_by_person(before.host, before.port, "another HQPlayer was chosen")
+            from playback import hqp_ab
+            hqp_ab.left_by_person(before.host, before.port)
+        # The HQPlayer on this machine is another one, or none now: its watch follows
+        import hqp_here
+        hqp_here.follow()
+        return True
 
 
 @router.put("/hqplayer")
@@ -3847,11 +3863,25 @@ def load_hqplayer_from_db() -> None:
     than the Output picker, which db_migrate's hqp_choice_v1 saved once; left
     in place it was the address every "saved, else the default" reader
     dialled on a node whose owner chose no HQPlayer. Dropped before the
-    read: a failed read leaves no default behind."""
+    read: a failed read leaves no default behind. A pick of this machine at
+    one of its addresses is saved under the loopback here (hqp_library.
+    saved_as), as a pick is since 2026-12-10."""
+    import hqp_library
     from config import settings as app_settings
     app_settings.hqplayer_host = None
     host = _read("hqplayer.host")
     port = _read("hqplayer.port")
+    if (host and hqp_library.saved_as(host) != host
+            and hqp_library.pick_proven_here(host, int(port or 4321))):
+        # Picked at one of this machine's addresses before a pick of it was
+        # saved under its loopback (B-362): saved so now — once its row
+        # proves it this machine's HQPlayer (a café's DHCP may give the
+        # machine the address of the box picked at home). Read at every
+        # start, never once — an address not on its interface yet (a Pi
+        # before its network is up) is the next start's to read
+        logger.info("the HQPlayer on this machine, picked at one of its addresses, is saved as the loopback")
+        host = hqp_library.saved_as(host)
+        _write("hqplayer.host", host)
     if host:
         app_settings.hqplayer_host = host
         app_settings.hqplayer_port = int(port or 4321)

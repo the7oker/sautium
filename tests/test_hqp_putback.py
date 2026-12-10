@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_hqp_backend import _read_on, fake, listens, output  # noqa: E402,F401
 
 import hqp_here  # noqa: E402
+from playback import hqp_link as hl  # noqa: E402
 
 _MODES = (("[source]", -1), ("PCM", 0), ("SDM (DSD)", 1))
 _RATES = (0, 44100, 88200, 768000)
@@ -81,7 +82,7 @@ class Selection:
 
 @pytest.fixture
 def selection(fake, output, monkeypatch):
-    monkeypatch.setattr(hqp_here, "here", lambda: ("127.0.0.1", fake.port))
+    monkeypatch.setattr(hqp_here, "here", lambda: hl.link_for("127.0.0.1", fake.port))
     return Selection(fake)
 
 

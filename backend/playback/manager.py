@@ -545,6 +545,14 @@ class PlaybackManager:
     def active(self) -> Optional[PlayerBackend]:
         return self._active
 
+    @staticmethod
+    def _same_hqplayer(old: PlayerBackend) -> bool:
+        """The HQPlayer chosen now is the one `old` drove: the same link — never
+        the address keyed again, which may not name it as it did once this
+        machine's addresses changed (hqp_link.link_for)."""
+        from playback import hqp_link
+        return old.link is hqp_link.selected()
+
     def spot(self) -> Optional[Spot]:
         """Where the output stands in the queue, from its latest word: a
         track it plays, starts or holds paused, or the spot a stopped one's
@@ -645,8 +653,13 @@ class PlaybackManager:
                 # sounds on unheard unless the switch or the hold's job stops it
                 if tracker.silenced(plays_on=old.id == "hqplayer" and not (stop_old or by_hold)):
                     self._schedule_persist()
-                # The start's open stop is the output it attached to judge
-                tracker.stop_stands()
+                # The start's open stop is the output it attached to judge,
+                # and a stop owed HQPlayer's return its return's: the same
+                # HQPlayer attached again (its link: the play gate's
+                # re-attach) judges it still, any other
+                # output's word says nothing of where that one went (B-356)
+                if not (old.id == output_type == "hqplayer" and self._same_hqplayer(old)):
+                    tracker.stop_stands()
             if output_type is None:
                 # No output ⇒ no status source at all (§2.6).
                 self._push_status({"state": "disconnected"})
@@ -1163,9 +1176,10 @@ class PlaybackManager:
         if s.state == "disconnected":
             self._push_status({"state": "disconnected"})
             self._reach_follows(None, s.state)
-            if tracker.silenced(plays_on=sender.id == "hqplayer"):
+            if tracker.silenced(plays_on=sender.id == "hqplayer", away=True):
                 # Gone mid-play (HQPlayer unreachable, a renderer away): the
-                # stop is what it sounded last, kept with the queue
+                # stop is what it sounded last, kept with the queue — on
+                # HQPlayer open, judged by its return's first word
                 self._schedule_persist()
             return
 
@@ -1316,8 +1330,11 @@ class PlaybackManager:
             # HQPlayer restarted under the listen (B-286)
             restart=bool(s.extra.get("restarted")),
             # ...and plays on with no node: a stop kept as it sounded may be
-            # behind it at the start
-            plays_on=sender.id == "hqplayer")
+            # behind it at the start, or at its return
+            plays_on=sender.id == "hqplayer",
+            # HQPlayer's own word that it restarted while away; its last
+            # status said again over a silence, no word of it (B-356)
+            afresh=bool(s.extra.get("afresh")), again=bool(s.extra.get("again")))
         if settled:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)
@@ -2127,8 +2144,10 @@ class PlaybackManager:
     # slot (tracker.heard_before): a restart between a stop and the next Play
     # keeps the stop the archive and the resting queue's status read (B-353).
     # An open one — kept while the output still sounded — HQPlayer may have
-    # played past with no node: the start keeps it only if HQPlayer's first
-    # word is a slot of ours playing.
+    # played past with no node: the start, or HQPlayer's return from out of
+    # reach, judges it by HQPlayer's first word (tracker.track_play_event:
+    # kept while a slot of ours plays, the stop where one is paused, standing
+    # where HQPlayer says it restarted while away — B-355, B-356).
 
     def _schedule_persist(self) -> None:
         with self._persist_timer_lock:

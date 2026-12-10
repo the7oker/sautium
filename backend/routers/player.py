@@ -361,20 +361,26 @@ def _hqplayer_entries() -> list:
     Docker node that is host.docker.internal for a Desktop the scan sees at
     the LAN address."""
     import hqp_library
-    from auth_hmac import is_own_address
     entries: dict[tuple, dict] = {}
     for r in _db_query("""
         SELECT e.id, e.name, e.host, e.port, e.product, e.last_synced_at IS NOT NULL AS synced,
                (SELECT count(*) FROM album_variants av JOIN hqp_library_files f ON f.album_variant_id = av.id
                  WHERE av.hqp_endpoint_id = e.id) AS files,
                (SELECT count(*) FROM hqp_dsp_speed s WHERE s.hqp_endpoint_id = e.id) AS measured,
-               (SELECT count(*) FROM hqp_ab_sittings a WHERE a.hqp_endpoint_id = e.id) AS compared
-          FROM hqp_endpoints e WHERE e.host IS NOT NULL ORDER BY e.id"""):
-        entries[_hqp_key(r["host"], r["port"])] = {
+               (SELECT count(*) FROM hqp_ab_sittings a WHERE a.hqp_endpoint_id = e.id) AS compared,
+               e.host_cpu, e.host_cores, e.host_gpu
+          FROM hqp_endpoints e WHERE e.host IS NOT NULL ORDER BY e.host = %(lo)s, e.id""",
+                        {"lo": hqp_library.LOOPBACK}):
+        # A row at one of this machine's addresses not proven its own is the
+        # box that held it, its own entry (row_is_here); of this machine's
+        # rows the loopback's, the registry's, is the one listed
+        here = hqp_library.row_is_here(r)
+        key = ("here", int(r["port"])) if here else (r["host"].strip().lower(), int(r["port"]))
+        entries[key] = {
             "endpoint_id": r["id"], "name": r["name"], "host": r["host"], "port": int(r["port"]),
             "product": r["product"],
             "embedded": hqp_library.is_embedded(r["product"]) if r["product"] else None,
-            "here": is_own_address(r["host"]), "known": True, "seen": False, "control": None,
+            "here": here, "known": True, "seen": False, "control": None,
             "synced": bool(r["synced"]), "files": int(r["files"] or 0),
             "measured": int(r["measured"] or 0), "compared": int(r["compared"] or 0),
             "configured": False}
@@ -398,7 +404,10 @@ def _hqplayer_entries() -> list:
     if address is not None:
         host, port = address
         key = _hqp_key(host, port)
-        e = entries.get(key)
+        # the row at the very address picked is the pick's, here or not
+        # proven (row_is_here) — never a second entry made up beside it
+        e = next((e for e in entries.values() if e["known"] and (e["host"], e["port"]) == (host, port)),
+                 None) or entries.get(key)
         if e is None:
             entries[key] = {"endpoint_id": None, "name": None, "host": host, "port": port, "product": None,
                             "embedded": None, "here": key[0] == "here", "known": False, "seen": False,
@@ -1891,7 +1900,7 @@ def hqplayer_diagnostics():
     owed = b.link.owed if b is not None and b.id == "hqplayer" else None
     return {"attempts": [diag.summary(a) for a in diag.attempts()],
             "failing": diag.failing_run(),
-            "log_source": diag.log_source(settings.hqplayer_host, _hqp_info()),
+            "log_source": diag.log_source(hqp_link.selected(), _hqp_info()),
             "client_errors": HQPlayerClient.last_errors(),
             # The add HQPlayer owes the answer to, while its mirror waits for it
             "owed": owed.view() if owed is not None else None}
@@ -1902,7 +1911,7 @@ def hqplayer_log():
     """HQPlayer's own log, read now — never tailed in the background."""
     from playback import hqp_diagnostics as diag
     info = _hqp_info()
-    return diag.read_log(diag.log_source(settings.hqplayer_host, info), info)
+    return diag.read_log(diag.log_source(hqp_link.selected(), info), info)
 
 
 @router.get("/diagnostics/hqplayer/bundle")
@@ -1910,7 +1919,7 @@ def hqplayer_diagnostics_bundle():
     """The `playback` scope of a support warrant (desktop/diag_bundle.py)."""
     from playback import hqp_diagnostics as diag
     info = _hqp_info()
-    return diag.bundle_view(diag.log_source(settings.hqplayer_host, info), info)
+    return diag.bundle_view(diag.log_source(hqp_link.selected(), info), info)
 
 
 @router.get("/diagnostics/hqplayer/{attempt_id}")

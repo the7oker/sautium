@@ -952,6 +952,27 @@ class HqpLink:
         self.key = key
         self.host = host
         self.port = port
+        # Whether this HQPlayer is on this machine (hqp_library.is_here of the
+        # address dialled), decided at the link's events alone — made (the
+        # key's own answer), chosen (readdress), attached, a connection made
+        # (_reached: HQPlayer's return; an address that left the machine
+        # ends the connection) — and read between them: a queue's every item
+        # asks it (_stream_mode), and on a launcher the answer reads the
+        # interfaces (B-362). Written under _here_lock, with the address it
+        # answers for (decide_here)
+        self.here = key[0] == "here"
+        self._here_lock = threading.Lock()
+        # The take HQPlayer 6 named at the last answer a backend attached to
+        # it read: the next attachment counts its restart from it
+        # (HqpBackend._counted_afresh) — a re-attach while it is away (the
+        # play gate) keeps the word its return gives (B-356). A person's
+        # switch away, or another HQPlayer chosen, ends it (release, retire)
+        # until the next attach — a poller still running past the switch
+        # writes it no more: what HQPlayer did meanwhile is no return of
+        # this node's (saw_take, under _take_lock)
+        self.serial_seen: Optional[int] = None
+        self._take_kept = True
+        self._take_lock = threading.Lock()
         # The person's own acts of looking at this address going on now (the
         # picker's scan, "Add device by address": probing()): while one
         # lasts the link may dial an address neither chosen nor registered
@@ -1555,11 +1576,13 @@ class HqpLink:
         self._unreachable_until = 0.0
 
     def _reached(self, at: tuple) -> None:
-        """A connect to `at` went through: the breaker closes, and an HQPlayer
+        """A connect to `at` went through: whether HQPlayer is this machine's
+        is decided again (decide_here), the breaker closes, and an HQPlayer
         unreachable until now is said back, with how long it was away — or,
         reached at once at an address chosen since, said reached there, with
         how long the one before failed (one that failed there first is an
         episode of its own, _unreachable)."""
+        self.decide_here(at)
         self._unreachable_until = 0.0
         self.unreachable_why = ""
         watcher = self.watcher
@@ -1748,9 +1771,22 @@ class HqpLink:
         """`backend` drives this HQPlayer now: an attach intent, which
         supersedes the Stop a switch away owed it. Returns its number — the
         attachment."""
+        self.decide_here()
+        with self._take_lock:
+            self._take_kept = True
         self.attached = backend
         self.attachment = self.accept("attach")
         return self.attachment
+
+    def saw_take(self, serial: int) -> None:
+        """The attached backend read HQPlayer 6's take (serial_seen)."""
+        with self._take_lock:
+            if self._take_kept:
+                self.serial_seen = serial
+
+    def _end_take(self) -> None:
+        with self._take_lock:
+            self.serial_seen, self._take_kept = None, False
 
     def detach(self, backend) -> None:
         """`backend` drives this HQPlayer no more — an output switch, the
@@ -1777,6 +1813,7 @@ class HqpLink:
         and returns at once while HQPlayer is known to build: the Stop then
         stays owed, and what the person is told comes back. Past the build
         limit HQPlayer is left as it is."""
+        self._end_take()
         n = self.accept("switch")
         if ours is None:
             return None
@@ -1851,6 +1888,7 @@ class HqpLink:
             if self.state != "open":
                 return
             self.state, self.why = "retiring", why
+        self._end_take()
         with self._conn:
             self._conn.notify_all()
         self.lock.wake()
@@ -1928,9 +1966,7 @@ class HqpLink:
         self.client.close()
 
     def _selected(self) -> bool:
-        import hqp_library
-        address = hqp_library.driven()
-        return address is not None and self.key == _key(*address)
+        return selected() is self
 
     def _may_dial(self, at: tuple) -> bool:
         """The net under every caller's own rule (routes and tools ask
@@ -1953,15 +1989,32 @@ class HqpLink:
         node the host's address replaces a container loopback that reaches
         nothing. A live connection stays until it ends, a dial on its way
         goes on to the alias it dials (_connect), and the attached backend's
-        meter follows the alias at once."""
+        meter follows the alias at once. Chosen, the same alias included,
+        whether it is this machine's is decided again (decide_here)."""
         if (host, port) == (self.host, self.port):
+            self.decide_here()
             return
-        self.host, self.port = host, port
+        with self._here_lock:
+            self.host, self.port = host, port
         self.client.host, self.client.port = host, port
+        self.decide_here()
         logger.info("HQPlayer's link dials %s:%d from now on", host, port)
         attached = self.attached
         if attached is not None:
             attached.readdressed()          # its meter follows the alias
+
+    def decide_here(self, at: Optional[tuple] = None) -> None:
+        """Decide `here` — at one of the link's events, never per request —
+        for `at`, the address a connection reached, or the one dialled; the
+        answer stands only while the link still dials that address: a choice
+        made while it was read (readdress, a route's thread) decides its
+        own, and the read here, done outside the lock, never lands over it."""
+        import hqp_library
+        at = at or (self.host, self.port)
+        here = hqp_library.is_here(at[0])
+        with self._here_lock:
+            if at == (self.host, self.port):
+                self.here = here
 
     # -- the play gate ----------------------------------------------------------------
 
@@ -2061,7 +2114,16 @@ def _key(host: str, port: int) -> tuple:
 
 def link_for(host: str, port: int) -> HqpLink:
     """The link of the HQPlayer at this address — this machine's aliases are
-    one — made on first use; a closed one is made afresh."""
+    one — made on first use; a closed one is made afresh. The chosen link
+    while it dials that very address, never keyed again: whether an address
+    is this machine's may change under it (the interfaces, B-362), and the
+    HQPlayer it reaches keeps its one link, which decides that at its own
+    events (HqpLink.here) — a second link would be a second connection to
+    it, and another HQPlayer to the output switch (manager._same_hqplayer)."""
+    with _registry_lock:
+        link = _links.get(_chosen) if _chosen is not None else None
+        if link is not None and link.state != "closed" and (link.host, link.port) == (host, port):
+            return link
     key = _key(host, port)
     with _registry_lock:
         link = _links.get(key)

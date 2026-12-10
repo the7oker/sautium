@@ -19716,6 +19716,12 @@
       const unknown = scannable && !sel && !scanned && !asleep;
       const state = sel ? (scanned || 'checking')
         : scanned || (asleep ? 'asleep' : lookedFor ? 'checking' : 'offline');
+      // The saved address of the HQPlayer driven, said plainly where nothing
+      // answers there — an address can go with the network it was on
+      // (B-362): drawn hidden, shown by the live check alone (a box the
+      // scan cannot reach, on a tailnet, may answer all the same); this
+      // computer's own row has its line of the host's word instead.
+      const gone = sel && !h.here;
       const forget = h.known ? `
             <button data-action="remove-hqplayer" data-endpoint-id="${escapeProfileHtml(String(h.endpoint_id))}"
               data-name="${escapeProfileHtml(h.label || '')}" data-files="${escapeProfileHtml(String(h.files || 0))}"
@@ -19738,6 +19744,7 @@
           <span style="${mono}"><span${sel ? ' data-hqp-dot data-seen="' + (h.seen ? '1' : '0') + '" data-asleep="' + (asleep ? '1' : '0') + '"' : unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(where)}</span>
         </div>
         ${h.here ? '<div class="row-stack-sub output-hqp-here" data-hqp-here-line hidden></div>' : ''}
+        ${gone ? `<div class="row-stack-sub" data-hqp-gone hidden>${escapeProfileHtml(`Nothing answers at ${where}: HQPlayer is off there, or this is no longer its address. If it moved, choose it where the scan finds it, or add it by address.`)}</div>` : ''}
       </div>`;
     }).join('');
     const hqpRow = hqpRows || `
@@ -20231,9 +20238,10 @@
     if (!el) return;
     const gear = root.querySelector('[data-action="hqp-settings"]');
     let connected = false;
+    let told = false;                // the node's own word on the link, not a fetch that failed
     try {
       const r = await fetch('/api/hqplayer/state');
-      if (r.ok) connected = !!(await r.json()).connected;
+      if (r.ok) { connected = !!(await r.json()).connected; told = true; }
     } catch (_) {}
     // the last scan's word stands where the live check finds no connection
     const asleep = !connected && el.dataset.asleep === '1';
@@ -20242,6 +20250,10 @@
     el.innerHTML = `<span class="status-dot ${connected ? 'green' : 'dim'}"></span>${text}`;
     const row = el.closest('.form-row');
     if (row) row.classList.toggle('is-quiet', asleep);
+    const gone = root.querySelector('[data-hqp-gone]');
+    // Said on the node's word alone, and never where the scan sees it at
+    // that address: its own still, whatever the link says
+    if (gone) gone.hidden = !told || connected || el.dataset.seen === '1';
     if (gear) gear.hidden = !connected;
   }
 

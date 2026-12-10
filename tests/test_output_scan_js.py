@@ -189,6 +189,10 @@ out.rows = {
   unknownBefore: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null })),
   unknownFailed: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: ended(5, 0, 0, true) })),
   selectedAsleep: outputs([phone(true)], [{ ...hqp(false), configured: true }], last),
+  selectedHere: outputs([], [{ ...hqp(false), configured: true, here: true }], last),
+  selectedSeen: outputs([], [{ ...hqp(true, true), configured: true }], last),
+  selectedUnscanned: (_outputScan = null, outputs([], [{ ...hqp(null), configured: true }],
+                                                  { boot: 'b', seq: 1, running: null, last: null })),
   none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
 };
@@ -282,3 +286,54 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     assert 'data-quiet="1"' in rows["none"]
     assert "None answered this scan." in rows["none"]
     assert "None so far — the scan is still looking." in rows["running"]
+
+
+def test_the_saved_address_nothing_answers_at_is_said_plainly(out):
+    """B-362: the HQPlayer driven, at an address nothing answers at — one
+    that went with the network it was on, or a box that is off — says so on
+    its row, with what to do: drawn hidden, the live check alone shows it
+    (a box on a tailnet no scan reaches may answer all the same). Never for
+    this computer's row (its line is the host's word), nor a row not
+    chosen."""
+    rows = out["rows"]
+    said = ("Nothing answers at 192.0.2.7: HQPlayer is off there, or this is no longer its address. "
+            "If it moved, choose it where the scan finds it, or add it by address.")
+    for case in ("selectedAsleep", "selectedSeen", "selectedUnscanned"):
+        assert rows[case].count("<div class=\"row-stack-sub\" data-hqp-gone hidden>") == 1, case
+        assert said in rows[case], case
+    for case in ("asleep", "selectedHere"):
+        assert "data-hqp-gone" not in rows[case], case
+
+
+_LIVE_CHECK = r"""
+'use strict';
+const SETTINGS_ICONS = {};
+const el = { dataset: { seen: '0', asleep: '1' }, innerHTML: '', closest: () => ({ classList: { toggle() {} } }) };
+const gone = { hidden: true };
+const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]': gone }[sel] || null) };
+%(code)s
+(async () => {
+  const seen = [];
+  // each case after one that shows the line: a case that hides it hides it
+  for (const [connected, scanSees, ok] of [[false, '0', true], [true, '0', true], [false, '0', true],
+                                           [false, '1', true], [false, '0', true], [false, '0', false]]) {
+    globalThis.fetch = async () => ({ ok, json: async () => ({ connected }) });
+    el.dataset.seen = scanSees;
+    await _refreshOutputHqpDot(root);
+    seen.push(gone.hidden);
+  }
+  process.stdout.write(JSON.stringify(seen));
+})();
+"""
+
+
+def test_the_live_check_shows_the_line_only_where_nothing_answers():
+    """The link answers: no line. Nothing answers: the line. The scan sees
+    HQPlayer at that address while the link does not answer yet: the address
+    is its own, the line would say otherwise — none. The node not answering
+    the check itself (a phone off the Wi-Fi): no word on HQPlayer — none."""
+    start = SHELL.index("\n  async function _refreshOutputHqpDot(root) {\n") + 1
+    code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+    proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    assert json.loads(proc.stdout) == [False, True, False, True, False, True]
