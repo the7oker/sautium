@@ -33,6 +33,7 @@ from mutagen.id3 import ID3, TALB, TCOM, TIT2, TPE1, TPE2  # noqa: E402
 from mutagen.mp4 import MP4  # noqa: E402
 
 import scanner  # noqa: E402
+from tests.lastfm_fakes import FakeWorker  # noqa: E402
 from tests.test_scan_unreachable import cur, library, main_module  # noqa: E402,F401
 from uuid_utils import artist_uuid  # noqa: E402
 
@@ -257,6 +258,7 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
 
     import lastfm
     from routers import artists as artists_router
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     asked = []
 
     def info(self, name, parts):
@@ -972,6 +974,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     _flac(templates, library / "A" / "B" / "01.flac", "Air", AKAMUS, "B", [BACH])
     _scan()
     bach = _artist_id(cur, BACH)
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     monkeypatch.setattr(lastfm, "_asked", set())
     calls = []
 
@@ -1006,6 +1009,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     bach, page_url = _artist_id(cur, BACH), "https://www.last.fm/music/Johann+Sebastian+Bach"
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners, playcount) "
                 "VALUES (%s, 'lastfm', %s, 9, 30)", (bach, page_url))
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     monkeypatch.setattr(lastfm, "_asked", set())
     asked = []
 
