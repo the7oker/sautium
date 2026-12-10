@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -369,7 +370,38 @@ def test_a_lanes_level_is_kept_until_time_moves_it_and_not_an_instant_longer():
     assert young_after["status"] == 200 and young_after["summed"]
 
 
+def test_a_key_at_its_share_hears_the_first_instant_the_level_would_carry_it_and_no_other():
+    """A key at its share hears, beside its own renewal, the first instant
+    the others' 32 days ending would raise its share past what it spent
+    (`moves_at`), and its refusal frees then: it asks at that instant, not a
+    month on. An end that raises the level but not past the floor holding
+    the key is not said; with no end before its own that would carry it,
+    nothing is — the refusal frees at its renewal. A young key the young
+    keys' half holds as well is freed at the later of the two."""
+    r = _patched("moves", {LOOKUP: "lookup: { cap: 100, min: 20, max: 60, waitMs: 10_000 },"})
+    day0, refused = r["day0"], r["refused"]
+    # 40 + 20 + 5 × 10 over a lane of 100: the level is 0, F's share the floor's 20, all spent
+    assert refused["status"] == 403 and (refused["word"]["spent"], refused["word"]["share"]) == (20, 20)
+    # tomorrow X leaves and the level is 16, under the floor: not said; the crowd's end carries F
+    assert _day(refused["word"]["moves_at"]) == day0 + 2 and refused["frees"] == refused["word"]["moves_at"]
+    assert _day(refused["word"]["renews_at"]) == day0 + 32
+    assert r["dayBefore"]["status"] == 403
+    served = r["served"]
+    assert served["status"] == 200 and (served["word"]["spent"], served["word"]["share"]) == (21, 60)
+    assert served["word"]["moves_at"] is None
+    never = r["never"]
+    assert never["status"] == 403 and (never["word"]["spent"], never["word"]["share"]) == (20, 20)
+    assert never["word"]["moves_at"] is None and never["frees"] == never["word"]["renews_at"]
+    assert _day(never["frees"]) == r["day2"] + 32
+    # a young key the young keys' half holds too: freed at the later of the two, its week's end
+    held = r["youngHeld"]
+    assert held["status"] == 403 and _day(held["word"]["moves_at"]) == r["day3"] + 2
+    assert r["youngFreesAfterBirthDays"] == pytest.approx(7, abs=1e-6)
+
+
 def test_starts_are_a_full_pace_apart():
+    """The desk's starts, by its clock, are the pace apart; Last.fm receives
+    them as far apart, give or take the signing of each request."""
     r = _run("pace", "--real-pace")
     assert len(r["gaps"]) == 3 and min(r["gaps"]) >= 600
     assert min(r["realGaps"]) > 590
@@ -402,6 +434,24 @@ def test_turns_waiting_when_lastfm_backs_off_or_stops_go_back_unasked_and_uncoun
     assert r["limitedCounted"] == [1, 1]
     assert r["stopped"] == [[503, "stopped"]] * 5 and r["stoppedCalls"] == 1
     assert r["stoppedCounted"] == [2, 2]
+
+
+def test_a_call_on_its_way_when_a_29_came_answers_within_that_backoff():
+    """Last.fm slow to answer one call while the next draws a 29: the slow
+    call's success, a call that left before the backoff, does not end it —
+    the turns still waiting go back unasked, uncounted and uncharged — and
+    its 29 is the same episode's, doubling nothing. A call after the
+    backoff that draws a 29 doubles it; one after that answered ends it."""
+    r = _run("overlap", "--real-pace")
+    # (status, error, charged) — the asks reach the desk in no set order
+    answers = lambda key: Counter(map(tuple, r[key]))
+    assert answers("slow") == {(200, None, True): 1, (429, "busy", True): 1, (429, "busy", False): 3}
+    assert r["slowCalls"] == 2 and r["slowCounted"] == 2 and r["slowKept"] == [30_000]
+    # the backoff over: a fresh 29 doubles it, the slow call's own 29 does not
+    assert answers("both") == {(429, "busy", True): 2, (429, "busy", False): 3}
+    assert r["bothCalls"] == 2 and r["bothKept"] == [60_000]
+    assert r["again"] == 429 and r["againKept"] == [120_000]
+    assert r["after"] == 200 and r["afterKept"] == []
 
 
 def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_backoff():

@@ -215,7 +215,10 @@ globalThis.fetch = async (url, init) => {
                         headers: Object.fromEntries(Object.entries(init.headers).map(([k, v]) => [k.toLowerCase(), v])) });
   if (upstream.down) throw new TypeError("fetch failed: connect ECONNREFUSED");
   const forced = upstream.next.shift();
-  if (forced) {
+  // An answer Last.fm is slow to give, in real time: its call is still on
+  // its way while the next turns start
+  if (forced?.delayMs) await new Promise((resolve) => setTimeout(resolve, forced.delayMs));
+  if (forced && (forced.body !== undefined || forced.text !== undefined)) {
     return new Response(forced.text ?? JSON.stringify(forced.body),
                         { status: forced.status ?? 200, headers: forced.headers ?? {} });
   }
@@ -604,6 +607,40 @@ const scenarios = {
     return out;
   },
 
+  async overlap() {
+    // --real-pace: five asks at once, 0.6 s apart. Last.fm takes a second to
+    // answer the first; the second's answer is a 29 at once. The first's
+    // success, a call that left before the backoff, ends nothing: the three
+    // turns still waiting go back unasked and uncharged. Then, the backoff
+    // over, a slow call and a 29 again: the slow one's 29 is the same
+    // episode's, doubling nothing; a call after the backoff that draws a
+    // 29 doubles it, and one after that answered ends it.
+    const node = await newNode();
+    const five = (tag) => Promise.all(Array.from({ length: 5 }, (_, i) => ask(node, "/v1/tag/info", { tag: `${tag} ${i}` })));
+    const counted = () => tables().lane_calls.reduce((s, r) => s + r.n, 0);
+    const kept = () => tables().backoff.map((r) => r.ms);
+    const rateLimit = { status: 200, body: { error: 29, message: "Rate Limit Exceeded" } };
+    upstream.next.push({ delayMs: 1_000 }, rateLimit);
+    let calls = upstreamCount();
+    const slow = await five("Slow");
+    const out = { slow: slow.map((r) => [r.status, r.body.error ?? null, r.body.charged]),
+                  slowCalls: upstreamCount() - calls, slowCounted: counted(), slowKept: kept() };
+    clock.offset += 31_000;
+    upstream.next.push({ ...rateLimit, delayMs: 1_000 }, rateLimit);
+    calls = upstreamCount();
+    const both = await five("Both");
+    Object.assign(out, { both: both.map((r) => [r.status, r.body.error ?? null, r.body.charged]),
+                         bothCalls: upstreamCount() - calls, bothKept: kept() });
+    clock.offset += 61_000;
+    upstream.next.push(rateLimit);
+    const again = await ask(node, "/v1/tag/info", { tag: "Again" });
+    Object.assign(out, { again: again.status, againKept: kept() });
+    clock.offset += 121_000;
+    const after = await ask(node, "/v1/tag/info", { tag: "After" });
+    Object.assign(out, { after: after.status, afterKept: kept() });
+    return out;
+  },
+
   async reads() {
     // --patch: a lookup share of one. A store of 2 000 keys counting in the
     // lookups; then one node's call, its answer asked again from the cache,
@@ -676,6 +713,54 @@ const scenarios = {
     return out;
   },
 
+  async moves() {
+    // --patch: lookup lane cap 100, a share between 20 and 60. F has spent
+    // its floor's 20 in a crowd that holds the level under it. X's 32 days
+    // end tomorrow: the level rises, not past the floor — nothing said of
+    // it. The crowd's end two days on carries F: its refusal frees then, and
+    // F is served at that instant. Then a crowd whose ends carry F nowhere
+    // before its own: no moves_at, the refusal frees at F's own renewal.
+    // Last, G, born an hour ago, at its share with another young key: the
+    // young keys' half full holds G past the crowd's end — its refusal frees
+    // at its week's end.
+    const f = await newNode();
+    const fBorn = Date.parse(f.cert.issued_at);
+    const seed = async (day, crowdStarted, young = []) => {
+      for (const t of ["node_spend", "nodes"]) deskDb.exec(`DELETE FROM ${t}`);
+      const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, ?)");
+      const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
+      const old = Date.now() - 40 * DAY;
+      const rows = [["a".repeat(64), day - 31, 40, old], [f.key.pubHex, day, 20, fBorn],
+                    ...[1, 2, 3, 4, 5].map((k) => [String(k).repeat(64), crowdStarted, 10, old]), ...young];
+      for (const [key, started, n, at] of rows) {
+        spend.run(key, started, n);
+        born.run(key, at);
+      }
+      await restartDesk();
+    };
+    let i = 0;
+    const at = async (ms, node = f) => {
+      if (ms !== null) clock.offset = ms - realNow();
+      const r = await ask(node, "/v1/artist/info", { artist: `Moves ${i++}` });
+      return { status: r.status, word: r.body.share ?? null, frees: r.body.frees_at ?? null };
+    };
+    const day0 = Math.floor(Date.now() / DAY);
+    await seed(day0, day0 - 30);
+    const out = { day0, refused: await at(null), dayBefore: await at((day0 + 2) * DAY - 1000),
+                  served: await at((day0 + 2) * DAY) };
+    const day2 = Math.floor(Date.now() / DAY);
+    await seed(day2, day2);
+    Object.assign(out, { day2, never: await at(null) });
+    clock.offset = 0;
+    const g = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
+    const gBorn = Date.parse(g.cert.issued_at);
+    const day3 = Math.floor(Date.now() / DAY);
+    await seed(day3, day3 - 30, [[g.key.pubHex, day3, 20, gBorn], ["9".repeat(64), day3, 30, Date.now() - DAY]]);
+    const youngHeld = await at(null, g);
+    Object.assign(out, { day3, youngHeld, youngFreesAfterBirthDays: (Date.parse(youngHeld.frees) - gBorn) / DAY });
+    return out;
+  },
+
   async young() {
     // --patch: lookup lane cap 100, a share between 5 and 40; keys born this week share half the lane.
     const [y1, y2] = [await newNode({ issuedAt: new Date(realNow() - DAY) }), await newNode({ issuedAt: new Date(realNow() - DAY) })];
@@ -697,12 +782,21 @@ const scenarios = {
   },
 
   async pace() {
-    // The real 0.6 s, four calls asked at once.
+    // The real 0.6 s, four calls asked at once: the starts the desk gave
+    // them, as its clock read them, and Last.fm's receipt of each — later
+    // than its start by the request's signing, unevenly.
     const node = await newNode();
     const names = ["Pace 1", "Pace 2", "Pace 3", "Pace 4"];
+    const starts = [];
+    const upstreamFetch = globalThis.fetch;
+    globalThis.fetch = (url, init) => {
+      starts.push(desk.obj.lastStart);
+      return upstreamFetch(url, init);
+    };
     await Promise.all(names.map((artist) => ask(node, "/v1/artist/info", { artist })));
+    globalThis.fetch = upstreamFetch;
     const gaps = (times) => times.slice(1).map((t, k) => t - times[k]);
-    return { gaps: gaps(upstream.calls.map((c) => c.at)), realGaps: gaps(upstream.calls.map((c) => c.real)) };
+    return { gaps: gaps(starts), realGaps: gaps(upstream.calls.map((c) => c.real)) };
   },
 
   async busy() {

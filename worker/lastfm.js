@@ -475,8 +475,8 @@ export class LastfmDesk {
     const call = this.call(ask);
     if (ask.cacheKey !== null) this.inflight.set(ask.cacheKey, call);
     try {
-      const [status, body] = await call;
-      return [status, { ...body, ...extra, charged: true, share: this.shareOf(ask, Date.now()) }];
+      const [status, body, charged = true] = await call;
+      return [status, { ...body, ...extra, charged, share: this.shareOf(ask, Date.now()) }];
     } finally {
       if (ask.cacheKey !== null) this.inflight.delete(ask.cacheKey);
     }
@@ -507,9 +507,11 @@ export class LastfmDesk {
     const young = ask.lane === "lookup" && now - ask.born < YOUNG_MS
       && this.levelOf("lookup", now).young >= Math.floor(lane.cap / 2);
     if (share.spent >= share.share || young) {
-      // The key's 32 days ending frees it; a young key held by the young
-      // keys' half alone, its first week's end.
-      const frees = share.spent < share.share ? ask.born + YOUNG_MS : Date.parse(share.renews_at);
+      // The later of what holds the key: its share — until the first instant
+      // the level would carry it past its spent, or its own 32 days ending —
+      // and, for a young key, the young keys' half — its first week's end.
+      const frees = Math.max(young ? ask.born + YOUNG_MS : 0,
+                             share.spent >= share.share ? Date.parse(share.moves_at ?? share.renews_at) : 0);
       return [403, { error: "share_spent", share, young, frees_at: new Date(frees).toISOString() }];
     }
     const slot = Math.max(now, this.next);
@@ -595,7 +597,15 @@ export class LastfmDesk {
     const rows = this.sql.exec("SELECT started, n FROM node_spend WHERE lane = ? AND started > ?", laneName, since)
       .toArray();
     const spends = rows.map((r) => r.n);
-    let until = rows.reduce((first, r) => Math.min(first, (r.started + WINDOW_DAYS) * DAY), Infinity);
+    // The level at each of the next instants a key's 32 days end — at most
+    // 32 of them, one a day — while no call is counted: a call counted only
+    // lowers it, so none comes sooner. A key at its share hears the first
+    // that would carry it (shareOf's moves_at).
+    const ends = [...new Set(rows.map((r) => (r.started + WINDOW_DAYS) * DAY))].sort((a, b) => a - b);
+    const largest = [...rows].sort((a, b) => b.n - a.n);
+    const schedule = ends.map((end) => [end, sortedLevel(cap, largest.filter((r) => (r.started + WINDOW_DAYS) * DAY > end)
+                                                               .map((r) => r.n))]);
+    let until = ends.length ? ends[0] : Infinity;
     let young = 0;
     if (laneName === "lookup") {
       const kids = this.sql.exec(`SELECT coalesce(sum(s.n), 0) AS n, min(k.born) AS first
@@ -605,7 +615,8 @@ export class LastfmDesk {
       young = kids.n;
       if (kids.first !== null) until = Math.min(until, kids.first + YOUNG_MS);
     }
-    const level = { counting: waterLevel(cap, spends), newcomer: waterLevel(cap, [...spends, 0]), young, until };
+    const level = { counting: waterLevel(cap, spends), newcomer: waterLevel(cap, [...spends, 0]), young, schedule,
+                    until };
     this.levels.set(laneName, level);
     return level;
   }
@@ -618,20 +629,28 @@ export class LastfmDesk {
     // stays the others' only while it is quiet. The word holds for the key
     // until its 32 days end (`renews_at`): its count starts over then, and
     // only an ask learns the new word — a node that keeps it asks again from
-    // that time, never before. A key with no count hears again the next day:
-    // the level moves with the others' spends.
+    // that time, never before. A key at its share hears, too, the first
+    // instant before then that the others' 32 days ending would raise its
+    // share past what it spent (`moves_at`), and only one that would: a key
+    // the floor or the ceiling holds hears none. A key with no count hears
+    // again the next day: the level moves with the others' spends.
     const lane = this.laneOf(ask.lane);
     const own = this.ownOf(ask.lane, ask.pubkey, now);
     const level = this.levelOf(ask.lane, now);
+    const bounded = (l) => Math.min(lane.max, Math.max(lane.min, Math.floor(l)));
+    const share = bounded(own !== null ? level.counting : level.newcomer);
     const renews = own !== null ? (own.started + WINDOW_DAYS) * DAY : (Math.floor(now / DAY) + 1) * DAY;
-    return { lane: ask.lane, spent: own !== null ? own.n : 0,
-             share: Math.min(lane.max, Math.max(lane.min, Math.floor(own !== null ? level.counting : level.newcomer))),
-             renews_at: new Date(renews).toISOString() };
+    const moves = own !== null && own.n >= share
+      ? level.schedule.find(([end, l]) => end < renews && bounded(l) > own.n)?.[0] ?? null
+      : null;
+    return { lane: ask.lane, spent: own !== null ? own.n : 0, share, renews_at: new Date(renews).toISOString(),
+             moves_at: moves === null ? null : new Date(moves).toISOString() };
   }
 
   async call(ask) {
     // Its turn, and never closer to the last start than the pace, whatever a
-    // timer's lateness did to the turns given before.
+    // timer's lateness did to the turns given before. The answer, and
+    // whether Last.fm was asked: a turn given back unasked is no charge.
     for (let wait = ask.slot - Date.now(); wait > 0; wait = ask.slot - Date.now()) await sleep(wait);
     for (let wait = this.lastStart + PACE_MS - Date.now(); wait > 0; wait = this.lastStart + PACE_MS - Date.now()) {
       await sleep(wait);
@@ -641,15 +660,21 @@ export class LastfmDesk {
     const stop = this.stopFor(ask.lane);
     if (stop) {
       this.release(ask);
-      return [503, { error: "stopped", since: new Date(stop.at).toISOString() }];
+      return [503, { error: "stopped", since: new Date(stop.at).toISOString() }, false];
     }
     if (this.backoffUntil > Date.now()) {
       this.release(ask);
-      return busy429(this.backoffUntil - Date.now());
+      return [...busy429(this.backoffUntil - Date.now()), false];
     }
-    this.lastStart = Date.now();
+    const started = Date.now();
+    this.lastStart = started;
     const answer = await upstream(ask, this.env);
     const now = Date.now();
+    // A call that left before the backoff now armed — another call's 29
+    // came while it was on its way — answers within that backoff's episode:
+    // its 29 doubles nothing, its success ends nothing, and the turns
+    // waiting go back unasked until the backoff is over.
+    const fresh = started >= this.backoffUntil;
     if (answer.kind === "stop") {
       this.sql.exec(`INSERT INTO stops (kind, at, code) VALUES (?, ?, ?)
                      ON CONFLICT (kind) DO UPDATE SET at = excluded.at, code = excluded.code`,
@@ -657,8 +682,8 @@ export class LastfmDesk {
       return [503, { error: "stopped", since: new Date(now).toISOString() }];
     }
     if (answer.kind === "refused") {
-      this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
-      this.backoffUntil = now + this.backoffMs;
+      if (fresh) this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
+      this.backoffUntil = Math.max(this.backoffUntil, now + this.backoffMs);
       this.next = Math.max(this.next, this.backoffUntil);
       this.sql.exec(`INSERT INTO backoff (id, until, ms) VALUES (1, ?, ?)
                      ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`,
@@ -666,7 +691,7 @@ export class LastfmDesk {
       return busy429(this.next - now);
     }
     if (answer.kind === "transient") return [502, { error: "upstream" }];
-    if (this.backoffMs) {
+    if (this.backoffMs && fresh) {
       this.backoffMs = 0;
       this.backoffUntil = 0;
       this.sql.exec("DELETE FROM backoff");
@@ -747,7 +772,11 @@ function sleep(ms) {
 }
 
 function waterLevel(capacity, spends) {
-  const sorted = [...spends].sort((a, b) => b - a);
+  return sortedLevel(capacity, [...spends].sort((a, b) => b - a));
+}
+
+function sortedLevel(capacity, sorted) {
+  // waterLevel over spends already sorted, the largest first
   let rest = capacity;
   for (let k = 0; k < sorted.length; k++) {
     const level = rest / (sorted.length - k);
