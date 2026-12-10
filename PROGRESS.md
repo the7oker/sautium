@@ -2465,7 +2465,10 @@ B-158).
   played past — a return's judgment alone, never a start's. An HQPlayer 5
   names no take, so its restart is judged plainly; a status said again over
   a silence (`again`) judges nothing; the same HQPlayer attached again (its
-  link: the play gate, a pick of it by another name) still owes it. A
+  link: the play gate, a pick of it by another name) still owes it — its
+  return and its take counted from the link's last answer, so HQPlayer back
+  before the new attachment's first read is a return all the same
+  (2026-12-10, HQP-FOLLOW-1: it was not, one run in three). A
   stop HQPlayer's own word settled (pause, Stop, the queue's end, a
   takeover) or the node's (a switch away, a job's hold) stands, and a stop
   on any other output is never open. A slot held at an HQPlayer (`hqp`) is
