@@ -2170,7 +2170,8 @@ def _notice_items() -> List[Dict[str, Any]]:
     Each item: `key` (stable — what toasts coalesce on), `kind`, `domain`
     (whose screen holds it: `network` alone is a row of Network; every
     other state shows on its own domain's screen), `since` (the onset: a
-    re-arm bumps it), `until` (when the condition clears or is retried, or
+    refusal's re-arm bumps it, an outage's re-arm of a cooldown no success
+    has cleared keeps it — api_cooldown.arm), `until` (when the condition clears or is retried, or
     null), `data` (facts for the copy), `seen` (a report the person has
     seen at this onset: _REPORTS, dropped by _notices_state)."""
     items: List[Dict[str, Any]] = []

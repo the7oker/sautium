@@ -23,7 +23,7 @@ from typing import Callable, Optional, Union
 
 from psycopg2.extras import RealDictCursor
 
-from api_cooldown import cooling_down
+from api_cooldown import refusing
 from config import settings
 from db_pool import transaction as _transaction
 from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
@@ -160,7 +160,7 @@ def _get_scrobbler():
     return _scrobbler
 
 
-def _scrobble_async(method: str, **kwargs) -> bool:
+def _scrobble_async(method: str, *, track_id: Optional[str], **kwargs) -> bool:
     """Fire a Last.fm play report (scrobble / update_now_playing) off the
     poller thread — the network round-trip must never stall status polling.
 
@@ -168,14 +168,23 @@ def _scrobble_async(method: str, **kwargs) -> bool:
     live now-playing obeys it as the scrobble does. False when the switch held
     the report back — the caller keeps the listen unscrobbled, and a switch
     turned on before the listen's threshold still scrobbles it. A node with no
-    Last.fm session has nothing to send and reads no switch."""
+    Last.fm session has nothing to send and reads no switch.
+
+    Only Last.fm's own refusal holds a report back (api_cooldown.refusing),
+    never the window an outage armed: a report that may not reach Last.fm
+    costs it nothing, and that window outlasts the outage (LASTFM-LEDGER-1).
+    One held back is lost to Last.fm — no queue keeps it — so it is said."""
     net = _get_scrobbler()
     if net is None:
         return True
     if not _scrobbling_enabled():
         return False
-    if cooling_down('lastfm'):
-        return True  # Last.fm is rate-limiting us — skip the scrobble, keep polling
+    refused = refusing('lastfm')
+    if refused:
+        # The track by its id: its title stays out of every line from INFO up.
+        logger.warning("Last.fm %s of track %s not sent: Last.fm asked us to stop until %s UTC",
+                       method, track_id, refused.strftime("%H:%M"))
+        return True
 
     def _work():
         try:
@@ -320,7 +329,7 @@ def _save_play_session(s: "_PlaySession") -> None:
         if completed:
             _submit(s)
             if not s.scrobbled and _scrobble_async(
-                    "scrobble", artist=s.artist, title=s.title,
+                    "scrobble", track_id=s.track_id, artist=s.artist, title=s.title,
                     timestamp=int(s.started_at.timestamp()), album=s.album,
                     duration=int(s.duration) if s.duration else None):
                 s.scrobbled = True
@@ -584,7 +593,7 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
         # every launcher listen hours off (play_stats.repaired_start).
         _play_session = _PlaySession(ident, datetime.now(timezone.utc), length)
         _scrobble_async(
-            "update_now_playing", artist=ident["artist"] or "",
+            "update_now_playing", track_id=ident["track_id"], artist=ident["artist"] or "",
             title=ident["title"] or "", album=ident.get("album"),
             duration=int(ident["duration"]) if ident.get("duration") else None)
         try:
@@ -601,7 +610,8 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
         _submit(_play_session)
     if (not _play_session.scrobbled and _play_session.scrobble_ready
             and _scrobble_async(
-                "scrobble", artist=_play_session.artist, title=_play_session.title,
+                "scrobble", track_id=_play_session.track_id,
+                artist=_play_session.artist, title=_play_session.title,
                 timestamp=int(_play_session.started_at.timestamp()),
                 album=_play_session.album,
                 duration=int(_play_session.duration) if _play_session.duration else None)):

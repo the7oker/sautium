@@ -28,6 +28,13 @@ def _ws(status):
     (_ws(503), "transient"),                                      # pylast: HTTP 5xx as the code
     (_ws("16"), "transient"),                                     # "try again"
     (pylast.NetworkError(_Net(), TimeoutError("read")), "transient"),
+    # the connection never opened: the request never left (LASTFM-LEDGER-1)
+    (pylast.NetworkError(_Net(), pylast.httpx.ConnectError("no name")), "unreachable"),
+    (pylast.NetworkError(_Net(), pylast.httpx.ConnectTimeout("handshake")), "unreachable"),
+    (pylast.NetworkError(_Net(), pylast.httpx.ProxyError("tunnel")), "unreachable"),
+    # it left, and no answer came back: it may have been served
+    (pylast.NetworkError(_Net(), pylast.httpx.ReadTimeout("read")), "transient"),
+    (pylast.NetworkError(_Net(), pylast.httpx.RemoteProtocolError("reset")), "transient"),
     (_ws("6"), None),                                             # not found: a verdict
     (_ws("7"), None),                                             # any other verdict
     (TypeError("ours"), None),
@@ -69,6 +76,38 @@ def test_transient_failure_outlives_retries_as_unavailable(monkeypatch):
         LastFmService._with_retry(fn, max_retries=2, base_delay=0)
     assert not isinstance(info.value, SourceRefused)
     assert len(calls) == 3
+    assert armed == []
+
+
+def test_a_route_still_down_gives_every_unit_back_and_arms_the_first_window(monkeypatch):
+    armed, given_back = [], []
+    monkeypatch.setattr("api_cooldown.arm",
+                        lambda source, reason="", escalate=True: armed.append((source, escalate)))
+    monkeypatch.setattr(lastfm, "_give_back", lambda: given_back.append(1))
+    attempts = iter([pylast.httpx.ConnectError("no name"), pylast.httpx.ReadTimeout("read"),
+                     pylast.httpx.ConnectError("no name")])
+
+    def fn():
+        raise pylast.NetworkError(_Net(), next(attempts))
+
+    with pytest.raises(SourceUnavailable) as info:
+        LastFmService._with_retry(fn, max_retries=2, base_delay=0)
+    assert not isinstance(info.value, SourceRefused)
+    assert len(given_back) == 2                 # the read timeout's request left: it keeps its unit
+    assert armed == [("lastfm", False)]
+
+
+def test_a_route_back_by_the_last_retry_arms_nothing(monkeypatch):
+    armed = []
+    monkeypatch.setattr("api_cooldown.arm", lambda source, reason="", escalate=True: armed.append(source))
+    monkeypatch.setattr(lastfm, "_give_back", lambda: None)
+    attempts = iter([pylast.httpx.ConnectError("no name"), pylast.httpx.ReadTimeout("read")])
+
+    def fn():
+        raise pylast.NetworkError(_Net(), next(attempts))
+
+    with pytest.raises(SourceUnavailable):
+        LastFmService._with_retry(fn, max_retries=1, base_delay=0)
     assert armed == []
 
 
