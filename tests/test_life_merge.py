@@ -592,8 +592,10 @@ def test_comparisons_by_ear_merge_by_their_hqplayer_and_start_once(clones, tmp_p
               (sitting, ("Studio PC", T0, T0 + timedelta(minutes=3), "done", True)),
               (sitting, ("Studio PC", T0 + timedelta(hours=1), None, None, False)),        # still going
               (sitting, ("Elsewhere", T0 + timedelta(hours=2), T0 + timedelta(hours=2), "done", False)),
-              ("""INSERT INTO hqp_ab_duels (sitting_id, n, first_name, second_name, answer, axis, silence_s)
-                  SELECT id, n, 'xla', 'ext2', 'same', 'phase', 2.5 FROM hqp_ab_sittings, generate_series(1, 2) n
+              ("""INSERT INTO hqp_ab_duels (sitting_id, n, first_name, second_name, answer, axis, silence_s,
+                                            second_first)
+                  SELECT id, n, 'xla', 'ext2', 'same', 'phase', 2.5, n = 2
+                    FROM hqp_ab_sittings, generate_series(1, 2) n
                    WHERE started_at = %s""", (T0,)),
               ("""INSERT INTO hqp_ab_slips (sitting_id, n, filter, cause, warm)
                   SELECT id, 1, 'ext2', 'check', FALSE FROM hqp_ab_sittings WHERE started_at = %s""", (T0,))])
@@ -601,6 +603,8 @@ def test_comparisons_by_ear_merge_by_their_hqplayer_and_start_once(clones, tmp_p
     assert got["merged"]["comparisons"] == 1 and got["merged"]["duels"] == 2 and got["merged"]["slips"] == 1
     # AB-2: each duel's silence and each slip's cause come with it
     assert _rows(a, "SELECT DISTINCT silence_s::float FROM hqp_ab_duels") == [(2.5,)]
+    # AB-5: and the order a blind step was heard in
+    assert _rows(a, "SELECT n, second_first FROM hqp_ab_duels ORDER BY n") == [(1, False), (2, True)]
     assert _rows(a, "SELECT filter, cause::text, warm FROM hqp_ab_slips") == [("ext2", "check", False)]
     assert got["waiting"]["comparisons"] == 1
     assert _rows(a, """SELECT e.name, s.ended::text, s.owed, s.picked, count(d.n)
