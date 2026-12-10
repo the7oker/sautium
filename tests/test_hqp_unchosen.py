@@ -394,12 +394,28 @@ def test_this_machines_hardware_is_never_stamped_on_another_boxs_row(default_hqp
     assert not hqp_library.pick_proven_here(WIFI, 4321)
 
 
-def test_a_fold_never_lands_in_another_hqplayers_loopback_row(default_hqp, cur, wifi, machine):
+class _Attached:
+    """The attached HQPlayer output, as the registry sees it: the row it
+    holds, and how often it was told to look it up again."""
+    id = "hqplayer"
+
+    def __init__(self, held):
+        self.held_endpoint_id, self.told = held, 0
+
+    def endpoint_forgotten(self):
+        self.told += 1
+
+
+def test_a_fold_never_lands_in_another_hqplayers_loopback_row(default_hqp, cur, wifi, machine, monkeypatch):
     """This machine's HQPlayer renamed (a Desktop takes its computer's
     name): the loopback's row is another HQPlayer's now, which has moved on
-    — it gives the address up with everything it holds; the proven row at
-    the machine's address is the loopback's, with its own."""
+    — it gives the address up with everything it holds, and the output that
+    held it looks its row up again; the proven row at the machine's address
+    is the loopback's, with its own."""
+    from playback import manager as manager_mod
     other = _row(cur, "127.0.0.1", machine, hqp_name="old-name")
+    attached = _Attached(other)
+    monkeypatch.setattr(manager_mod.manager, "_active", attached)
     _speed(cur, other, "sinc-L", "2026-11-01")
     mine = _row(cur, WIFI, machine)
     _speed(cur, mine, "sinc-M", "2026-12-01")
@@ -407,6 +423,26 @@ def test_a_fold_never_lands_in_another_hqplayers_loopback_row(default_hqp, cur, 
     cur.execute("SELECT e.id, e.host, s.filter FROM hqp_endpoints e JOIN hqp_dsp_speed s "
                 "ON s.hqp_endpoint_id = e.id ORDER BY e.id")
     assert cur.fetchall() == [(other, None, "sinc-L"), (mine, "127.0.0.1", "sinc-M")]
+    assert attached.told == 1
+
+
+def test_no_pick_on_a_node_sharing_the_hosts_network_is_no_error(default_hqp, wifi, monkeypatch):
+    """Unset counts as here, as the Host guard says: the HQPlayer screen's
+    settings and the diagnostics' log source answer with no pick at all."""
+    from playback import hqp_backend
+    from playback import hqp_diagnostics as diag
+    monkeypatch.setattr(settings, "hqplayer_host", None)
+    assert hqp_library.is_here(None) is True
+    assert hqp_backend._stream_mode() is False
+    assert diag.log_source(settings.hqplayer_host, {})["kind"] == "local"
+
+
+def test_the_nodes_own_re_save_of_a_pick_never_writes_over_a_persons_pick_since(default_hqp, cur, wifi):
+    """The re-save is written only over the pick it read: one the person
+    made since stays his."""
+    settings_router._apply_hqplayer_address("192.0.2.10", 4321)       # the person's, since
+    assert settings_router._apply_hqplayer_address("127.0.0.1", None, only_if=WIFI) is False
+    assert _saved(cur)["hqplayer.host"] == "192.0.2.10"
 
 
 def test_the_row_the_attached_output_holds_is_the_one_a_fold_keeps(default_hqp, cur, wifi, machine, monkeypatch):
@@ -415,23 +451,14 @@ def test_the_row_the_attached_output_holds_is_the_one_a_fold_keeps(default_hqp, 
     the other's measurements in it — and tells the output to look it up
     again; nothing it writes next lands on a row that is gone."""
     from playback import manager as manager_mod
-
-    class Attached:
-        id = "hqplayer"
-        told = 0
-
-        def __init__(self, held):
-            self.held_endpoint_id = held
-
-        def endpoint_forgotten(self):
-            Attached.told += 1
     keep = _row(cur, "127.0.0.1", machine)
     _speed(cur, keep, "sinc-L", "2026-12-01")
     held = _row(cur, WIFI, machine)
     _speed(cur, held, "sinc-M", "2026-12-02")
-    monkeypatch.setattr(manager_mod.manager, "_active", Attached(held))
+    attached = _Attached(held)
+    monkeypatch.setattr(manager_mod.manager, "_active", attached)
     assert _contact(WIFI)["id"] == held
-    assert Attached.told == 1
+    assert attached.told == 1
     cur.execute("SELECT e.id, e.host, s.filter FROM hqp_endpoints e JOIN hqp_dsp_speed s "
                 "ON s.hqp_endpoint_id = e.id ORDER BY s.filter")
     assert cur.fetchall() == [(held, "127.0.0.1", "sinc-L"), (held, "127.0.0.1", "sinc-M")]
