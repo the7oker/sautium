@@ -283,6 +283,10 @@ def _store_genre_list() -> List[Item]:
     if db_query_one(mb_asks.DUMP_HELD_SQL) is not None:
         from canon.genres import refresh_album_mb_genres
         refresh_album_mb_genres()
+    # which tags are genres is what artist_kin's genre lines and its whole
+    # outward side are read through
+    import artist_kin
+    artist_kin.kin.wake()
     return [GENRE_LIST]
 
 

@@ -60,7 +60,7 @@ ASSISTANT_ROLE = "sautium_assistant"
 ASSISTANT_READS = (
     "album_artists", "album_credits", "album_descriptions", "album_genres", "album_tracks",
     "album_variants", "albums", "artist_bio_embeddings", "artist_bios",
-    "artist_mbids", "artist_members", "artist_name_aliases", "artist_tags",
+    "artist_kin", "artist_mbids", "artist_members", "artist_name_aliases", "artist_tags",
     "artists", "assistant_settings", "audio_features", "demo_plays", "embedding_models",
     "embedding_segments", "embeddings", "external_metadata",
     "gear_brands", "gear_measured_caveats", "gear_model_technologies",

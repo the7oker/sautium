@@ -22,7 +22,8 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_UNPERFORMED, HERE, album_away, best_rip_order, owned_rank
+from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, HERE, album_away, best_rip_order,
+                         owned_rank)
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +172,109 @@ def _gone() -> list:
     from scanner import gone_prefixes
     return gone_prefixes()
 
+# A similar-artist tile's picture and its one playable file.
+_SIMILAR_TILE = """               (SELECT mf.cover_id::text
+                FROM media_files mf
+                JOIN tracks t ON t.id = mf.track_id
+                JOIN track_artists ta ON ta.track_id = t.id
+                WHERE ta.artist_id = a.id AND mf.cover_id IS NOT NULL
+                LIMIT 1) AS cover_id,
+               -- the external cover only where no file here carries one
+               CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mfc
+                                     JOIN track_artists tac ON tac.track_id = mfc.track_id
+                                     WHERE tac.artist_id = a.id AND mfc.cover_id IS NOT NULL)
+                    THEN (SELECT al.cover_url
+                          FROM owned_files f
+                          JOIN album_variants av ON av.id = f.album_variant_id
+                          JOIN albums al ON al.id = av.album_id
+                          JOIN track_artists ta ON ta.track_id = f.track_id
+                          WHERE ta.artist_id = a.id AND al.cover_url IS NOT NULL
+                          LIMIT 1) END AS cover_url,
+               (SELECT mf2.id
+                FROM media_files mf2
+                JOIN tracks t2 ON t2.id = mf2.track_id
+                JOIN track_artists ta2 ON ta2.track_id = t2.id AND ta2.role = 'primary'
+                WHERE ta2.artist_id = a.id
+                LIMIT 1) AS media_file_id,"""
+
+# What a page shows of the table's rows: the row is one horizontal scroll,
+# the neighbours not owned come after the owned ones, and an artist of fifty
+# years has recorded with more people than a row holds. The owned ranked
+# neighbours of LIBRARY_KEPT, and the links of each reason of LINKS_KEPT.
+PAGE_LIBRARY_TILES = 20
+PAGE_LINK_TILES = 6
+
+# Ours for a page (artist_kin): one tile a neighbour. A pair with a stated
+# link and a ranked row is one tile under the link's line (the first of its
+# links in the enum's order, at that link's place); `group` is where the
+# neighbour stands — in the library or not — read here, as everywhere, never
+# stored. Owned first; in each group the links, the most attested first, then
+# the ranking. A link to a bare name (a compound credit's part with no track
+# and no MBID) is no tile: its page would be empty, as Last.fm's list has it.
+_KIN_TILES_SQL = f"""
+    SELECT a.id::text AS id,
+           a.name,
+{_SIMILAR_TILE}
+           o.owned AS is_owned,
+           'ours' AS source,
+           CASE WHEN o.owned THEN 'library' ELSE 'outward' END AS "group",
+           coalesce(l.reason, r.reason)::text AS reason,
+           CASE WHEN l.reason IS NULL THEN r.detail ELSE '{{}}'::text[] END AS detail,
+           r.position
+      FROM (SELECT DISTINCT ON (kin_artist_id) kin_artist_id, reason, position
+              FROM artist_kin
+             WHERE artist_id = %(id)s::uuid AND score IS NULL AND position <= %(links)s
+             ORDER BY kin_artist_id, reason) l
+      FULL JOIN (SELECT kin_artist_id, reason, detail, position
+                   FROM artist_kin
+                  WHERE artist_id = %(id)s::uuid
+                    AND (side = 'outward' OR (side = 'library' AND position <= %(top)s))) r
+        USING (kin_artist_id)
+      JOIN artists a ON a.id = kin_artist_id
+     CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS owned) o
+     WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
+        OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+     ORDER BY o.owned DESC, l.position NULLS LAST, l.reason, r.position, a.name"""
+
+# Last.fm's list for a page ours does not answer, whole, by its match score
+# (0..1): the row is a horizontal scroll, so the full set lets a person
+# explore beyond the obvious top-5 without a separate "see all" screen.
+#
+# SYMMETRIC read: edges are stored directed (Last.fm getSimilar is a
+# per-artist top-20, so A→B often exists while B's own list truncates
+# A away — e.g. Submotion Orchestra→Hidden Orchestra at 0.95 with no
+# reverse edge). Similarity is mutual, so both screens must surface
+# the pair; max(score) wins when both directions exist.
+_LASTFM_TILES_SQL = f"""
+        WITH edges AS (
+            SELECT sa.similar_artist_id AS other_id, sa.match_score
+            FROM similar_artists sa
+            WHERE sa.artist_id = %(id)s::uuid
+            UNION ALL
+            SELECT sa.artist_id, sa.match_score
+            FROM similar_artists sa
+            WHERE sa.similar_artist_id = %(id)s::uuid
+        )
+        SELECT a.id::text AS id,
+               a.name,
+{_SIMILAR_TILE}
+               EXISTS (SELECT 1 FROM owned_files mf3
+                       JOIN track_artists ta3 ON ta3.track_id = mf3.track_id
+                       WHERE ta3.artist_id = a.id) AS is_owned,
+               'lastfm' AS source, NULL::text AS "group", NULL::text AS reason,
+               '{{}}'::text[] AS detail
+        FROM (SELECT other_id, MAX(match_score) AS match_score
+              FROM edges GROUP BY other_id) e
+        JOIN artists a ON a.id = e.other_id
+        -- Show only owned or phantom-CANONIZED similars; hide bare phantom-
+        -- uncanonized rows (no tracks, no MBID — just a Last.fm name).
+        WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
+           OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+        ORDER BY e.match_score DESC NULLS LAST, a.name
+"""
+
+
+
 @router.get("/{artist_id}")
 def get_artist(
     artist_id: str,
@@ -179,17 +283,19 @@ def get_artist(
 ) -> dict:
     if sort not in _ALBUM_SORTS:
         sort = "release_year"
-    artist = db_query_one("""
+    artist = db_query_one(f"""
         SELECT a.id::text AS id,
                a.name,
                NULL::text AS photo_url,
-               a.last_album_sync
+               a.last_album_sync,
+               {ARTIST_OWNED} AS page_owned
         FROM artists a
         WHERE a.id = %(id)s::uuid
     """, {"id": artist_id})
 
     if not artist:
         raise HTTPException(status_code=404, detail="artist not found")
+    page_owned = artist.pop("page_owned")
 
     # last_album_sync drives the fetch-on-view refresh decision; it's not
     # part of the response shape the screen consumes.
@@ -700,69 +806,30 @@ def get_artist(
         any(t.pop("from_listenbrainz", False) for t in artist["popular_tracks"])
         or album_pop_used)
 
-    # Whole similar-artists list, ordered by the Last.fm match score
-    # (0..1). No cap — the row is a horizontal scroll, so showing the
-    # full set lets the user explore beyond the obvious top-5 without
-    # a separate "see all" screen.
-    #
-    # SYMMETRIC read: edges are stored directed (Last.fm getSimilar is a
-    # per-artist top-20, so A→B often exists while B's own list truncates
-    # A away — e.g. Submotion Orchestra→Hidden Orchestra at 0.95 with no
-    # reverse edge). Similarity is mutual, so both screens must surface
-    # the pair; max(score) wins when both directions exist.
-    artist["similar_artists"] = db_query("""
-        WITH edges AS (
-            SELECT sa.similar_artist_id AS other_id, sa.match_score
-            FROM similar_artists sa
-            WHERE sa.artist_id = %(id)s::uuid
-            UNION ALL
-            SELECT sa.artist_id, sa.match_score
-            FROM similar_artists sa
-            WHERE sa.similar_artist_id = %(id)s::uuid
-        )
-        SELECT a.id::text AS id,
-               a.name,
-               (SELECT mf.cover_id::text
-                FROM media_files mf
-                JOIN tracks t ON t.id = mf.track_id
-                JOIN track_artists ta ON ta.track_id = t.id
-                WHERE ta.artist_id = a.id AND mf.cover_id IS NOT NULL
-                LIMIT 1) AS cover_id,
-               -- the external cover only where no file here carries one
-               CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mfc
-                                     JOIN track_artists tac ON tac.track_id = mfc.track_id
-                                     WHERE tac.artist_id = a.id AND mfc.cover_id IS NOT NULL)
-                    THEN (SELECT al.cover_url
-                          FROM owned_files f
-                          JOIN album_variants av ON av.id = f.album_variant_id
-                          JOIN albums al ON al.id = av.album_id
-                          JOIN track_artists ta ON ta.track_id = f.track_id
-                          WHERE ta.artist_id = a.id AND al.cover_url IS NOT NULL
-                          LIMIT 1) END AS cover_url,
-               (SELECT mf2.id
-                FROM media_files mf2
-                JOIN tracks t2 ON t2.id = mf2.track_id
-                JOIN track_artists ta2 ON ta2.track_id = t2.id AND ta2.role = 'primary'
-                WHERE ta2.artist_id = a.id
-                LIMIT 1) AS media_file_id,
-               EXISTS (SELECT 1 FROM owned_files mf3
-                       JOIN track_artists ta3 ON ta3.track_id = mf3.track_id
-                       WHERE ta3.artist_id = a.id) AS is_owned
-        FROM (SELECT other_id, MAX(match_score) AS match_score
-              FROM edges GROUP BY other_id) e
-        JOIN artists a ON a.id = e.other_id
-        -- Show only owned or phantom-CANONIZED similars; hide bare phantom-
-        -- uncanonized rows (no tracks, no MBID — just a Last.fm name).
-        WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
-           OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-        ORDER BY e.match_score DESC NULLS LAST, a.name
-    """, {"id": artist_id})
-
-    # Last.fm's name-based similar list belongs to whichever namesake it
-    # actually describes (artists.lastfm_mbid). Show it only on that namesake;
-    # the others get no similar block rather than a misattributed one.
-    if split and not is_external:
-        artist["similar_artists"] = []
+    # Ours first (artist_kin, ARTIST-KIN-1): the stated links, then the
+    # ranked neighbours, the owned ones ahead of those not in the library.
+    # Last.fm's list fills only a page ours has no ranked row for — the kin
+    # arm's rule (artist_kin.KIN_SQL) — and is never mixed into a ranking of
+    # ours. A name several owned namesakes share has a profile mixed of
+    # them all: its pages show none of ours, and Last.fm's name-based list
+    # only on the namesake it describes (artists.lastfm_mbid) — the others
+    # get no similar block rather than a misattributed one.
+    ours = [] if split else db_query(_KIN_TILES_SQL, {"id": artist_id, "top": PAGE_LIBRARY_TILES,
+                                                       "links": PAGE_LINK_TILES})
+    ranked = any([t.pop("position") is not None for t in ours])
+    if not ranked:
+        # the two groups are the ranking's; a page with links alone, and
+        # Last.fm's list after them in its own order, has no such divide
+        for t in ours:
+            t["group"] = None
+    lastfm_similar = ([] if ranked or (split and not is_external)
+                      else db_query(_LASTFM_TILES_SQL, {"id": artist_id}))
+    named = {t["id"] for t in ours}
+    artist["similar_artists"] = ours + [t for t in lastfm_similar if t["id"] not in named]
+    # A not-owned artist's first list is computed when its page is first
+    # opened (artist_kin.ask_page); the page shows without it meanwhile
+    import artist_kin
+    artist["kin_pending"] = (not split and not page_owned and artist_kin.ask_page(artist_id))
 
     # New albums the user doesn't own — phantom albums derived from the
     # MB-dump discography (canonized artists only), in the same order the

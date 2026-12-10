@@ -920,6 +920,14 @@ async def lifespan(app: FastAPI):
     # the database's word of a group set or a copy come, swept at its start
     from credits import album_credits
     album_credits.start()
+    # Our own similar artists (artist_kin): computed again on the word that
+    # something they are a function of changed, the first round at its
+    # listener's connect
+    import artist_kin
+    artist_kin.kin.start()
+    # ... and on a canon run's end, which binds MBIDs and merges artists
+    from canon import on_algo_released
+    on_algo_released("artist_kin", artist_kin.kin.wake)
     _start_slice_rebuilder()
     _start_slice_checker()
 
@@ -1476,12 +1484,13 @@ async def lifespan(app: FastAPI):
         if _playback_signal is not None:
             _playback_signal.close()
 
+    import artist_kin
     from credits import album_credits
     waits = [asyncio.create_task(asyncio.to_thread(stop)) for stop in (
         _stop_playback, _stop_load_meter, notary.stop, stop_gear_research_worker,
         stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
-        album_credits.stop,
+        album_credits.stop, artist_kin.kin.stop,
         notary.stop_witness_listener, device_auth.stop_born_listener)]
     if _mailbox_stop:
         _mailbox_stop.set()

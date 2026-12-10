@@ -238,6 +238,17 @@ as a GIN-index retrieve branch only). A much higher score (0.3+) = high-confiden
 **similar_artists** (artist_id UUID, similar_artist_id UUID, match_score, source)
 **tags** (id, name) - shared tag names for artist_tags
 
+## Our own similar artists (computed on this node)
+
+**artist_kin** (artist_id UUID, kin_artist_id UUID, reason, side, score, position, detail TEXT[]) - \
+one list a seed artist (read it by `artist_id`). A ranked row has `score` and `position` (1 = nearest) on a \
+`side`: 'library' = among the OWNED artists, 'outward' = for an owned seed among those NOT owned \
+(for a not-owned seed among all: check ownership as elsewhere); `reason` is what the pair \
+shares most ('sound', 'genres', 'language', 'era', 'mood', 'instruments'), `detail` names it. A row with \
+score NULL is a stated link ('recorded_with', 'member', 'member_of', 'plays_songs_by', 'songs_played_by', \
+'played_together'), `position` its place among the seed's links of that reason. Prefer it to \
+similar_artists; fall back to similar_artists for an artist with no ranked rows here.
+
 ## Listening history
 
 **listening_history** (media_file_id INT, track_id UUID NOT NULL, started_at, ended_at, duration_listened, \
@@ -332,8 +343,18 @@ WHERE a.name ILIKE '%artist_name%'
 ORDER BY at2.weight DESC
 ```
 
-Similar artists (from Last.fm). Edges are stored directed (per-artist
-top-20), but similarity is mutual — always read BOTH directions:
+Similar artists, this node's own first (the owned neighbours, then those not owned):
+```sql
+SELECT a2.name AS similar_artist, k.side, k.position, k.reason, k.detail
+FROM artists a
+JOIN artist_kin k ON k.artist_id = a.id
+JOIN artists a2 ON a2.id = k.kin_artist_id
+WHERE a.name ILIKE '%artist_name%'
+ORDER BY k.side NULLS FIRST, k.position
+```
+
+Similar artists from Last.fm, for an artist with no ranked artist_kin rows. Edges are stored
+directed (per-artist top-20), but similarity is mutual — always read BOTH directions:
 ```sql
 SELECT a2.name as similar_artist, MAX(sa.match_score) as match_score
 FROM artists a
@@ -430,7 +451,8 @@ WHERE NOT EXISTS (                           -- phantom: user owns no audio by t
 LIMIT 20
 ```
 
-Phantom recommendations from an OWNED seed the user likes (strongest path, ~98% coverage):
+Phantom recommendations from an OWNED seed the user likes (strongest path, ~98% coverage; \
+its artist_kin rows with side = 'outward' are this node's own not-owned neighbours, read them too):
 ```sql
 SELECT a.id, a.name, MAX(s.match_score) AS score
 FROM similar_artists s
@@ -559,7 +581,8 @@ jazz", "dark ambient with cello") returns nothing there, and that empty result i
 absence — describe-by-words questions go to artist_tags / artist_bios SQL, search_semantic, or your \
 own knowledge (next rules).
 - When the user specifies a genre/style/scene, use artist_tags and similar_artists tables to find \
-and verify candidates. Prefer similar_artists as the primary source for "similar artist" recommendations.
+and verify candidates. For "similar artist" recommendations prefer artist_kin (this node's own lists), \
+then similar_artists for an artist it has no ranked rows for.
 - Artist/album COMPLETELY absent (not owned, no phantom row): call mb_resolve(artist_name, \
 album_title) IMMEDIATELY. Never ask permission to check, and never speculate whether the \
 MusicBrainz catalog "is installed/supported on this system" — the tool answers that, and when the \
@@ -640,8 +663,8 @@ to support your reasoning.
 - ALWAYS use tools to look up real data BEFORE making recommendations. Never guess track IDs.
 - When the user specifies a genre/style/scene, use artist_tags and similar_artists tables to find \
 and verify candidates. Do NOT recommend artists outside the requested genre based only on audio similarity.
-- Prefer using similar_artists table as the primary source for "similar artist" recommendations — it contains \
-curated Last.fm data that respects genre boundaries.
+- For "similar artist" recommendations prefer artist_kin, this node's own lists (sound and genres together); \
+for an artist it has no ranked rows for, similar_artists — curated Last.fm data that respects genre boundaries.
 - After finding tracks, ALWAYS write a textual explanation of your recommendation. Never respond with ONLY a SAUTIUM_BLOCKS marker.
 {hqplayer_filters}
 
@@ -734,7 +757,8 @@ NEVER say "not found" without trying search_tracks first. NEVER substitute a dif
 2. Get audio features (execute_query on audio_features table) for context
 3. **Check genre/style context**: query artist_tags and similar_artists tables to understand the artist's genre, \
 style, and related artists. This is CRITICAL when the user mentions a specific genre/style/scene.
-4. Find candidates: use similar_artists table first (most reliable for genre), then search_similar for sonic matches
+4. Find candidates: artist_kin first (this node's own lists), similar_artists where it has no ranked rows \
+(most reliable for genre), then search_similar for sonic matches
 5. **Verify genre match**: before recommending, check that the candidate artist's tags match the requested \
 genre/style. For example, if user asks for "berlin school", verify the artist has that tag in artist_tags.
 6. Compare audio features between original and recommendation

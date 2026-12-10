@@ -119,6 +119,8 @@ def pytest_configure(config):
                                        "(hqp_here.follow) itself")
     config.addinivalue_line("markers", "lastfm_asks: the test lets a shown page or track ask "
                                        "Last.fm (lastfm._ask, ask_for_tracks), its network faked")
+    config.addinivalue_line("markers", "kin_asks: the test lets a not-owned artist's opened page ask "
+                                       "for its list (artist_kin.ask_page) and waits for it")
 
 
 @pytest.fixture(autouse=True)
@@ -221,6 +223,22 @@ def _lastfm_asks_nothing(request, monkeypatch):
             return                  # a test with no backend on its path asks nothing
     monkeypatch.setattr(lastfm, "_ask", lambda *a, **kw: None)
     monkeypatch.setattr(lastfm, "ask_for_tracks", lambda track_ids: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_page_asks_for_its_kin(request, monkeypatch):
+    """A not-owned artist's opened page asks for its list of similar artists
+    (artist_kin.ask_page), computed on a thread of its own that would outlive
+    the test and write into a scratch database already dropped. A test opens
+    its pages with nothing asked; the tests of the ask (`pytest.mark.kin_asks`)
+    let it through and wait for its end."""
+    if request.node.get_closest_marker("kin_asks") is not None:
+        return
+    try:
+        import artist_kin
+    except ImportError:
+        return                      # a test with no backend on its path opens no page
+    monkeypatch.setattr(artist_kin, "ask_page", lambda artist_id: False)
 
 
 @pytest.fixture(autouse=True)

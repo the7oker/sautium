@@ -668,7 +668,8 @@ Support, the DHT's key re-announce.
 **The share** (since 2026-12-07, QUIET-PI-1, B-291): on a node whose models
 run on the processor (`HardwareProfile.models_on_cpu`), on Linux, each
 thread whose work no person waits on — the background loop, the analysis
-run, the CLI's analysis, a stream's analysis — first moves itself into the
+run, the CLI's analysis, a stream's analysis, the similar artists' rounds
+(the worker's and the CLI's, since 2026-12-09) — first moves itself into the
 background's share (`hardware_profile.into_the_share`): the last half, at
 least one, of the CPUs the node may use (`machine_tier.background_cpus`:
 the affinity cut to the CFS quota), at nice 19. Linux copies both into
@@ -770,7 +771,11 @@ run's seams and turns (a person's "Analyse library" pressed at night runs
 from the hours' end; one under way waits for their end outside the
 accelerator's lane, `device.step_out`, so a stream's analysis is never
 held behind it), the canon trigger, AI canon, the gear research
-drain, the dump jobs, the walk. Not held by them: a stream's analysis (a
+drain, the dump jobs, the walk, the rounds of our own similar artists
+(`artist_kin`, since 2026-12-09: before a round and between its chunks of
+200 seeds; 63 s a whole round on the master's size in a four-CPU
+container's share, DATABASE_ARCHITECTURE § "Our own similar artists are
+computed on the node"). Not held by them: a stream's analysis (a
 person is listening; it runs in the share), the CLI's analysis (a command
 a person types; its process keeps no hours), the slice cycles, the history
 imports, the notary, `mb_answers`, the album credits' derive, and what

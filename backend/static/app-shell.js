@@ -5991,7 +5991,37 @@
     // (routers/artists.py composed), in the page's album sort.
     const composedHtml = (d.composed || []).map(ownedAlbumTileHtml).join('');
 
+    // Why a neighbour of ours is on the page (routers/artists.py
+    // similar_artists: reason + detail, artist_kin). A tile is 76 design px
+    // wide — the genres and the instruments stand there as their names alone.
+    const KIN_MOODS = {
+      'aggressive and angry': 'aggressive', 'calm and relaxing': 'calm',
+      'dark and ominous': 'dark', 'energetic and intense': 'energetic',
+      'happy and upbeat': 'happy', 'mysterious and atmospheric': 'atmospheric',
+      'romantic and dreamy': 'romantic', 'sad and melancholic': 'melancholic',
+    };
+    const kinReasonText = s => {
+      const names = (s.detail || []).join(', ');
+      // a ranked neighbour whose strongest signal has nothing true to name
+      // comes with no detail and gets no line
+      const named = text => names ? text : '';
+      switch (s.reason) {
+        case 'sound': return 'similar in sound';
+        case 'genres': case 'instruments': return names;
+        case 'language': return named('sung in ' + names);
+        case 'era': return named('same era: the ' + names);
+        case 'mood': return named('same mood: ' + (KIN_MOODS[names] || names));
+        case 'recorded_with': return 'recorded with ' + d.name;
+        case 'member': return 'member of ' + d.name;
+        case 'member_of': return d.name + ' is a member';
+        case 'plays_songs_by': return 'wrote songs ' + d.name + ' plays';
+        case 'songs_played_by': return 'plays songs by ' + d.name;
+        case 'played_together': return 'you play them together';
+        default: return '';
+      }
+    };
     const similarSectionHtml = list => {
+      let outwardSaid = false;
       const row = (list || []).map(s => {
         const sph = avatarPlaceholder(s.name || '?');
         const initialsBlock = `<div class="similar-avatar-fallback"
@@ -5999,10 +6029,17 @@
                   escapeHtml(sph.initials)}</div>`;
         const inner = artistAvatarInner(s.id, initialsBlock, coverUrl(s));
         const sphantom = s.is_owned === false ? ' is-phantom' : '';
-        return `
+        const reason = kinReasonText(s);
+        // ours puts the neighbours the library does not hold after the
+        // owned ones, behind one label
+        const label = s.group === 'outward' && !outwardSaid
+          ? '<div class="similar-group-label">Not in your library</div>' : '';
+        if (label) outwardSaid = true;
+        return `${label}
           <button class="similar-artist${sphantom}" type="button" data-artist-id="${escapeHtml(s.id)}">
             <div class="similar-avatar">${inner}</div>
-            <div class="similar-name">${escapeHtml(s.name || '')}</div>
+            <div class="similar-name">${escapeHtml(s.name || '')}</div>${
+              reason ? `<div class="similar-reason">${escapeHtml(reason)}</div>` : ''}
           </button>`;
       }).join('');
       return row ? `
@@ -6139,11 +6176,13 @@
 
     wireProseBlock(screen, bioSummary, bioFull);
 
-    // This artist's Last.fm data is on its way (routers/artists.py
-    // bio_pending, lastfm.ask_page): when the fetch ends,
-    // 'sautium:artist-changed' arrives over the ONE /api/events stream —
-    // re-fetch this page's snapshot and patch the tags and the bio in place.
-    if (d.bio_pending) {
+    // This artist's Last.fm data (routers/artists.py bio_pending,
+    // lastfm.ask_page) or its list of ours (kin_pending, artist_kin.ask_page)
+    // is on its way: when one ends, 'sautium:artist-changed' arrives over the
+    // ONE /api/events stream — re-fetch this page's snapshot and patch the
+    // tags, the bio and the similar artists in place.
+    if (d.bio_pending || d.kin_pending) {
+      let bioDue = !!d.bio_pending, kinDue = !!d.kin_pending;
       const detachBio = () => {
         window.removeEventListener('sautium:artist-changed', onBio);
         window.removeEventListener('sautium:route', onBioRoute);
@@ -6158,18 +6197,24 @@
           if (r.ok) fresh = await r.json();
         } catch (_) {}
         if (!fresh || !document.contains(screen)) return;
-        if (fresh.bio_pending) return;
-        detachBio();
+        const bioCame = bioDue && !fresh.bio_pending;
+        const kinCame = kinDue && !fresh.kin_pending;
+        if (!bioCame && !kinCame) return;
+        bioDue = bioDue && !bioCame;
+        kinDue = kinDue && !kinCame;
+        if (!bioDue && !kinDue) detachBio();
         const about = screen.querySelector('[data-artist-about]');
-        if (!about) return;
-        const summary = trimLastFmTail(stripHtml(fresh.bio_summary || ''));
-        const full = trimLastFmTail(stripHtml(fresh.bio || ''));
-        about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags),
-          proseBlockHtml(summary, full, lastFmNoticeHtml(fresh.bio_notice, fresh.lastfm_url))
-          || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
-        wireProseBlock(about, summary, full);
-        wireDetailHandlers(about);
-        // an opened page's fetch brings his similars too (lastfm.ask_page)
+        if (bioCame && about) {
+          const summary = trimLastFmTail(stripHtml(fresh.bio_summary || ''));
+          const full = trimLastFmTail(stripHtml(fresh.bio || ''));
+          about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags),
+            proseBlockHtml(summary, full, lastFmNoticeHtml(fresh.bio_notice, fresh.lastfm_url))
+            || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
+          wireProseBlock(about, summary, full);
+          wireDetailHandlers(about);
+        }
+        // an opened page's fetch brings his similars too (lastfm.ask_page),
+        // and so does his list of ours
         const similar = screen.querySelector('[data-similar-section]');
         if (similar) {
           similar.innerHTML = similarSectionHtml(fresh.similar_artists);

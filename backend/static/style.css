@@ -2494,6 +2494,36 @@ body.sautium-base {
   overflow: hidden;
 }
 
+/* Why a neighbour of ours is here (artist_kin): the tile's third line. */
+.similar-reason {
+  font-size: calc(10 * var(--px));
+  text-align: center;
+  color: var(--color-text-muted);
+  line-height: 1.3;
+  max-width: calc(76 * var(--px));
+  margin-top: calc(-4 * var(--px));
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* "Not in your library", standing in the row before the tiles it names:
+   a tile's height of avatar, its words where a face would be. */
+.similar-group-label {
+  flex: 0 0 calc(64 * var(--px));
+  height: calc(72 * var(--px));
+  display: grid;
+  place-items: center;
+  text-align: center;
+  font-size: calc(10 * var(--px));
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  border-left: 1px solid var(--color-divider);
+  padding-left: calc(10 * var(--px));
+}
+
 /* ---- Namesake disambiguation: pointer (dominant page) + lean page ---- */
 .namesake-pointer {
   margin: calc(18 * var(--px)) calc(16 * var(--px)) 0;

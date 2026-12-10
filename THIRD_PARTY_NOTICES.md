@@ -262,7 +262,10 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   into the public domain (`tests/fixtures/canon_classical/anchor_musopen.json`,
   its licence page named there; no audio). The list of MusicBrainz's
   special-purpose artists in `backend/canon/positional.py` is the one
-  musicbrainz-server's `Constants.pm` holds (`SPECIAL_ARTIST_GIDS`).
+  musicbrainz-server's `Constants.pm` holds (`SPECIAL_ARTIST_GIDS`). The
+  English names of 29 of its languages, by their ids
+  (`backend/artist_kin.py`, `LANGUAGE_NAMES`; since 2026-12-09), are its CC0
+  core data's.
 - **Cover Art Archive** — album art, fetched by the node and served to its
   clients from there.
 - **Deezer public API** — artist images, catalog lookup (barcode → album

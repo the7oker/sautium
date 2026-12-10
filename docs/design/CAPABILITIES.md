@@ -1,7 +1,7 @@
 # Sautium — Capabilities
 
 _2026-09-29 · derived from the code at commit `c5613ce`, brought current by
-hand in the commits since (last 2026-12-05) · regenerate by running
+hand in the commits since (last 2026-12-09) · regenerate by running
 `CAPABILITIES-DOC-PROMPT.md` (private) against a newer commit._
 
 What Sautium does, what it deliberately does not do, and what is planned.
@@ -58,6 +58,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI] "Analyse library": the sonic pass (segments + features) on every tier, the instrument pass after it while "Recognise instruments" is on, then the text encoders — `POST /api/settings/library/enrich`, `/enrich/cancel`; `embeddings.py: sonic_pass`; `audio_analysis.py: instrument_pass`
 - [UI] "Recognise instruments": the owner's switch for the instrument pass and the tagging of streams, on by default for Curator and Standard, off for Lite, with this machine's estimate of what is left — `PUT /api/settings/library/instruments`; `analysis_pace.py: estimate`
 - [auto] Last.fm per artist: bio, top 30 tags, listeners, up to 20 similar artists (engaged artists only); genre descriptions — `lastfm.py: enrich_artist`, `backfill_similar`, `enrich_genre`
+- [auto][CLI] Similar artists computed on the node (since 2026-12-09, ARTIST-KIN-1): for an owned artist its neighbours in the library (sound, MusicBrainz tags, language, era, mood) and those not in it (MusicBrainz genres, era, language), and the stated links (recorded with, member, plays songs by, played together), each with the reason its tile names; a not-owned artist's on its page's first open; Last.fm's list only where ours has no ranked row — `artist_kin.py: run_round`, `KIN_SQL`; `cli.py artist-kin`
 - [auto] Gender and vocalist classified from the bio — `lastfm.py: _update_artist_gender`, `_update_artist_is_vocalist`
 - [UI] An album page shows a description where one exists; today they come with the cold-start picks and travel in a share file — nothing fetches or writes a new one — `routers/albums.py: _album_description`; `seed_import.py: apply_seed`
 - [UI] Last.fm listening history import: walk, resume, sync, remove imported — `lastfm_history.py: start`, `remove_imported`; `POST /api/profile/lastfm/history/sync`, `/remove`

@@ -304,6 +304,29 @@ def test_what_waits_for_an_idle_accelerator_runs_once_after_the_last_pass():
     assert calls == [second.name]       # once, at the end of the last pass, in its thread
 
 
+def test_a_standing_subscriber_hears_every_fall_to_idle_until_its_subscription_ends():
+    calls = []
+    off = device.on_idle(lambda: calls.append(threading.current_thread().name))
+    assert device.idle() and calls == []
+    first = Pass("first").begin()
+    second = Pass("second")
+    second.start()
+    _until(device.heavy_pass_wanted)
+    assert not device.idle()
+    first.finish()
+    assert second.inside.wait(WAIT)
+    assert calls == []                  # a pass waited: not idle yet
+    second.finish()
+    assert calls == [second.name] and device.idle()
+    with device.heavy_pass("third"):
+        assert not device.idle()
+    assert len(calls) == 2              # again, where call_when_idle is told once
+    off()
+    with device.heavy_pass("fourth"):
+        pass
+    assert len(calls) == 2
+
+
 def test_a_subscriber_that_fails_is_said_and_keeps_neither_the_pass_nor_the_others(caplog):
     caplog.set_level(logging.ERROR, logger="device")
     calls = []

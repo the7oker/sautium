@@ -440,6 +440,118 @@ the design session, 2026-12-07). Its word to the pages
 credits named (past 500, "all"): only a page among them reads again. Local: no seal, no sync,
 not in the seed or the share.
 
+### Our own similar artists are computed on the node
+
+**`artist_kin`** (since 2026-12-09, ARTIST-KIN-1; delta 100;
+`backend/artist_kin.py`): for a seed artist, the artists this node finds
+close to it, computed here from what the node holds — no Last.fm row is read
+to make it, and no constant of it was fitted on one (Last.fm's API terms,
+4.3.5). The seeds are the owned artists (`sql_queries.ARTIST_OWNED_SET`, the
+set form of `ARTIST_OWNED`) and the not-owned ones a person asked for by
+opening their page (`artist_kin_seeds.asked`).
+
+- **A ranked row** (`score`, `position`, `side`) is a neighbour on one of two
+  sides. `library`: among the owned artists with three analysed tracks (a
+  seed needs one; every analysed track of an owned artist counts, on a file
+  or not — an artist owned through a guest spot is often known only by a
+  stream once heard), by five signals — the votes of the tracks' nearest neighbours by CLAP mean
+  (weight 0.7), MusicBrainz's release-group tags (1.0), release language
+  (0.6), era (0.4), the zero-shot moods (0.3); each a z-score over the seed's
+  candidates, the score their weighted mean over the signals the pair has;
+  the first 50 with a score above zero. `outward`: for an owned seed, among
+  the artists the node has a row for and does not own (for an asked seed,
+  among all of them) that share a MusicBrainz genre with it — genres (0.7),
+  era (0.7), language (0.2), a z-score within the 200 that share most; the
+  first 20. An artist's era is the median first-release year of its studio
+  albums, else of all its groups, else the year it began. A row that is no
+  artist — bound to one of MusicBrainz's special-purpose MBIDs, or holding
+  the id of one of their names (a compilation's "Various Artists") — is
+  nobody's neighbour and nobody's link. `reason` is the
+  signal of the largest weighted z that has something true to name ("similar
+  in sound" only of a pair nearer in sound than the seed's average
+  candidate; a pair with nothing to name keeps its strongest signal and an
+  empty `detail`, and its tile no line), `detail` what its line names: genres MusicBrainz lists as genres, a language where
+  both artists sing (`artists.is_vocalist`), the pair's decade where the two are
+  within five years, a mood, the instruments both show on a third of their
+  tracks (never theremin or accordion). The instruments are stored as a line
+  and a re-rank whose weight is 0 (`INSTRUMENT_RERANK_BETA`).
+- **A link row** (`score` NULL) is a stated fact of its own, never a term of
+  a score (a track two artists are primarily by casts no sound vote between
+  them): `recorded_with` (a MusicBrainz credit naming both, its joint uses
+  at least five and more than its "/" and "vs." ones; two performers of one
+  owned track; a compound credit's parts; an owned album's credit),
+  `member` / `member_of` (MusicBrainz's answers where the node holds them:
+  none on a dump node, whose dump load does not take artist relations),
+  `plays_songs_by` / `songs_played_by` (a track's composer who performs
+  himself), `played_together` (the owner's own completed listens, outside
+  radio and mixes, in sittings of at most sixty artists split where
+  thirty minutes pass between a listen's end and the next's start, met in
+  two of them and more often than their counts give). Its `position` is its place among the seed's links of that reason,
+  the most attested first; fifty of a reason are kept.
+- **The pass** (`artist_kin.ArtistKin`) is event-driven: the database's word
+  (`sautium_sync_done`, `sautium_scan_done`, `sautium_files_removed`,
+  `sautium_mb_dump`, and its listener's every connect), the accelerator
+  falling idle (`device.on_idle`: an analysis run ended), the last
+  algorithmic canon run letting go (`canon.on_algo_released`), album credits
+  derived again, MusicBrainz's genre list stored. A
+  round reads two digests of everything the rows are a function of (the
+  formula's constants among it: `artist_kin._formula`, `RULES` for a rule
+  the constants do not show) and computes the seeds whose mark is not the
+  current one — every seed when an input moved, since each score is a
+  z-score over the pool — in chunks of 200, each written as a diff with its
+  mark; the links are read again when their own mark moved (a listen moves
+  that one alone). The scored digest holds the library's inputs: an analysis
+  of a track by an artist nobody owns (a stream's, a peer's) moves nothing,
+  one of an owned artist's track is that artist's sound and brings a round,
+  and whether
+  an artist not owned sings — a line's matter — is left to the next round
+  another input brings; MusicBrainz's genre vocabulary (`mb_genre`, asked
+  after a load, in no dump's version) is in it. The rows are read in one
+  snapshot and the arithmetic done after its end. A round does not start
+  while a heavy pass holds the accelerator or an algorithmic canon run binds
+  and merges (`_settled`): the end of each is its event. It does not wait
+  out the background loop's drain, whose other steps write nothing the
+  lists read. A round with nothing due is the two digests, about
+  a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
+  after its reads, so no artist is merged or deleted under it and the CLI's
+  round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
+  HQPlayer plays here and in the quiet hours, before a round and between
+  chunks; on a CPU node it runs in the background's share; a node's stop
+  does not wait for a round under way (each write is a transaction of its
+  own). Measured 2026-12-09 on a copy of the master's database (39.7 k
+  analysed tracks of 3.5 k owned artists; 34 k artists with MusicBrainz
+  rows; the dump) in a container held to four CPUs and 4 GB, the
+  round on two of them at nice 19: 63 s for all 5 710 seeds (the snapshot
+  open for 19 of them), about 350 MB of its own memory
+  at the peak (the track means, held once, are 2 KB a track).
+- **A merge or a delete** takes the rows with the artist (`ON DELETE
+  CASCADE` on both columns), and the next round — the merge's own word wakes
+  it — computes the artists its tracks went to.
+- **Readers**: one fragment, `artist_kin.KIN_SQL`, behind radio's kin arm
+  (`track_similarity`) and Discovery's `seed_kin`: the seed, its first 20
+  ranked neighbours of each side and its first 20 links of each reason
+  (`KIN_ARM_NEIGHBOURS`: the width Last.fm's list had);
+  Last.fm's `similar_artists` rows only for a seed with no ranked row of
+  ours (`LASTFM_FILLS`, set in advance). The artist page shows ours the same
+  way (`routers/artists._KIN_TILES_SQL`): the owned first — the links to
+  them, then the neighbours — then those not in the library the same way,
+  each with its line; Last.fm's list only on
+  a page ours has no ranked row for. A not-owned artist's list is computed
+  when its page is first opened (`artist_kin.ask_page`: the ask is the
+  seed's committed fact, the list a thread's, one at a time — 6–10 s and
+  ~90 MB on the master's size, nothing loaded for a bare name — and its end
+  is said on the artists' stream;
+  one that fails is the rounds' to compute, never asked for again by the
+  page). A name several owned namesakes share has a profile mixed of them:
+  its pages show none of ours. The assistant
+  reads the table (`db_init.ASSISTANT_READS`), not the seeds' ledger.
+- **What still reads `similar_artists`**: phantom growth
+  (`backfill_similar`), the discovery graph's tiers and the MusicBrainz
+  slice asks — the next step's.
+
+Derived and local: no seal, no sync, no carry, not in the seed or the share;
+in the node's backup as any table of the dump is.
+
 ### Genre is album-grain
 
 **Genre is album-grain** (`album_genres`, since 2026-06-17): the filetag
@@ -905,7 +1017,9 @@ similar_artists:
 
 **Purpose**: Many-to-many artist relationships with similarity scores
 **Sources**: Last.fm (73,171 rows on 2026-09-18). Minted neighbours become phantom artists —
-see `docs/design/PHANTOM-DISCOVERY.md`
+see `docs/design/PHANTOM-DISCOVERY.md`. Since 2026-12-09 radio's kin arm, Discovery's
+`seed_kin` and the artist page read the node's own `artist_kin` first and these rows only
+for an artist it has no ranked row for (§ "Our own similar artists are computed on the node")
 **Use cases**:
 - "Find artists similar to X"
 - "Show me music like Y"
@@ -1135,6 +1249,7 @@ feeds none of the Last.fm tables above. Sources still open (2026-12-05):
 - `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` — The ListenBrainz statistics loader (stream the archive once, COPY two members into staging, `GROUP BY` into `lb_recording`/`lb_artist`, swap), the download/checksum/index mechanics both loaders share, and the one background-job runner both dump families use (queued one at a time)
 - `backend/play_stats.py` — `local_play_stats` is DERIVED from `listening_history` — the one statement the play tracker and the merge share; never increment those counters in place. Also the one "same listen" rule (`same_listen`, `LISTENS_LOCK_KEY`) and the repair of pre-2026-09-24 naive listen starts
 - `backend/lastfm_history.py` + `backend/canon/scrobbles.py` — The Last.fm history import: the walk into the waiting room (single flight, resumable, event-triggered) and the canon that places waiting scrobbles on canonical tracks (stages A–E, one consumer thread woken by events; `python -m canon.scrobbles --eval / --gap` measure it read-only, never asking Last.fm)
+- `backend/artist_kin.py` — Our own similar artists (`artist_kin`): the formula and its named constants, the round that brings the table to the node's data (marks, diff writes, the event-driven worker), a not-owned artist's first open, and `KIN_SQL`, the one fragment radio's kin arm and Discovery's `seed_kin` read.
 - `backend/track_similarity.py` — The ONE "similar tracks" scorer — recall by mean-KNN plus a kin arm, rank by segment chamfer minus a Last.fm tag bonus — behind radio, the Now Playing Similar shelf, `play-similar` and Discovery's seed (`_SEED_SCORE` imports its weights). Radio itself (the drifting batch fill, the refill observer on the status tick, `manager.radio_mode`) is `backend/routers/player.py` § "Radio mode"; the decisions are in PROGRESS.md § "Radio and track similarity"
 - `backend/hqp_library.py` + `backend/playback/substitute.py` — An HQPlayer's own library as album variants (`<LibraryGet/>` → `scanner.import_metadata` with an HQPlayer `FileSink`; `hqp_endpoints` as the library's identity and the registry of chosen HQPlayers; a sync never removes rows) and what the ACTIVE output opens for each queue slot (`QueueItem.play`, re-read on an output switch: a rip here, that HQPlayer's copy, else a stream fetched lazily a lead window ahead of the playhead)
 - `backend/zero_shot.py` + `backend/zero_shot_labels/labels.json` — The zero-shot values as readers see them: the release's label embeddings (made once by `scripts/make_zero_shot_labels.py`, loaded only under the pinned digest), the read-time thresholds (`MOOD_MIN`, `DANCEABLE_MIN`) and the SQL fragments the gates share. The derivation itself is SQL — `zero_shot_derive` and the two triggers on `embedding_segments` in `001_initial.sql`; `db_migrate`'s `zero_shot_labels_v1` loads the labels and scores what a node already held

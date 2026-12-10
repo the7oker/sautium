@@ -264,6 +264,7 @@ class _Lane:
         self.thread: Optional[int] = None
         self.queue: collections.deque = collections.deque()
         self.idle: List[Callable[[], None]] = []
+        self.standing: List[Callable[[], None]] = []
         self.closed = False
 
     def wait_turn(self, name: str, before: Optional[Callable[[], None]] = None,
@@ -421,6 +422,8 @@ def _leave(lane: _Lane) -> None:
             idle = []
             if not lane.queue:
                 idle, lane.idle[:] = lane.idle[:], []
+                if not lane.closed:
+                    idle += lane.standing
     for fn in idle:
         _call(fn)
 
@@ -463,6 +466,26 @@ def call_when_idle(fn: Callable[[], None]) -> None:
                 _lane.idle.append(fn)
             return
     _call(fn)
+
+
+def on_idle(fn: Callable[[], None]) -> Callable[[], None]:
+    """fn() every time the accelerator falls idle — a pass ended and none
+    waits — in that pass's thread: the standing form of call_when_idle, for
+    a consumer of what the passes write (an analysis run's end is its
+    event). Returns what ends the subscription."""
+    with _lane.cv:
+        _lane.standing.append(fn)
+
+    def off() -> None:
+        with _lane.cv:
+            _lane.standing.remove(fn)
+    return off
+
+
+def idle() -> bool:
+    """No pass holds the accelerator or waits for it."""
+    with _lane.cv:
+        return _lane.holder is None and not _lane.queue
 
 
 def interrupt_waits() -> None:
