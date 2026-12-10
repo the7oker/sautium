@@ -1473,6 +1473,10 @@ async def lifespan(app: FastAPI):
         hqp_ab.shutdown(6.0)
         hqp_benchmark.shutdown(6.0)
         stop_status_poller()
+        # The queue and where its listen stopped — let go above if it
+        # sounded — written now, not by a timer that goes with the process
+        # (B-353)
+        playback_manager.persist_owed()
         # The listens the last ticks ended, written before the pool closes —
         # inside the six seconds this stop takes at most: a write held past
         # them waits on a rewrite of its track still in flight (said)

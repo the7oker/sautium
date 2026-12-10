@@ -79,7 +79,9 @@ def start_status_poller():
 def stop_status_poller():
     """Detach the active backend WITHOUT touching playback — clearing the
     HQPlayer host or shutting the app down must leave an externally-
-    running player alone (the next start adopts its queue). A lent output
+    running player alone (the next start restores the stored queue and
+    judges its playlist against it; it adopts that playlist only where no
+    queue was stored). A lent output
     is detached already: the app stopping while a benchmark still puts
     HQPlayer back (hqp_benchmark.shutdown) leaves it to that."""
     if manager.held is None:

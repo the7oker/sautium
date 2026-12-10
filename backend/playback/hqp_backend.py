@@ -3187,9 +3187,11 @@ class HqpBackend(PlayerBackend):
 
     def _adopt_hqp_playlist(self) -> None:
         """One-time bootstrap on attach: when OUR queue is empty but HQPlayer
-        still holds a playlist (backend restarted mid-listening — a normal
-        operation), import it so Now Playing and play tracking resume. This
-        is NOT bidirectional sync; after adoption the canonical queue is
+        still holds a playlist — a backend restarted mid-listening with no
+        queue stored (one of streams alone; the stored queue is restored
+        before the attach, PlaybackManager._restore_persisted_queue) —
+        import it so Now Playing and play tracking resume. This is NOT
+        bidirectional sync; after adoption the canonical queue is
         authoritative again."""
         if len(self._queue):
             return
