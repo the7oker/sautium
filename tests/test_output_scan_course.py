@@ -310,7 +310,7 @@ def test_a_kept_renderer_is_a_row_at_once_and_its_reach_told_while_the_sweep_run
     lan.held["192.0.2.9"] = threading.Event()
     scan = player._scan()
     said = lan.wait_for(lambda s: s["running"] and s["running"].get("kept"), "the kept renderers' reach told")
-    assert said["running"]["kept"] == {"answered": 1, "of": 3}
+    assert said["running"]["kept"] == {"answered": ["uuid:speaker-1"], "of": 3}
     assert said["running"]["phase"] in ("listening", "asking") and player.scan_said()["running"]
     looked = {r["name"]: r["answering"] for r in _rows()}
     assert looked == {"Speaker": True, "Phone": False, "Moved": False}
@@ -340,6 +340,29 @@ def test_the_kept_renderers_look_failing_fails_no_scan(lan, renderers, monkeypat
         asyncio.run(player._scan_run())
     assert lan.told[-1]["last"]["failed"] is False and lan.told[-1]["last"]["renderers"] == 1
     assert any("early look failed" in r.message for r in caplog.records)
+
+
+def test_a_scan_failing_while_its_look_runs_ends_with_the_look_and_keeps_no_word_of_it(lan, monkeypatch):
+    """A scan that fails ends after its look (a press joining it meanwhile
+    joins this failure, never a dead future), and the look's word goes
+    with it: the rows fall back to what the last scan that ended said."""
+    looked = []
+
+    async def slow(course):
+        with player._dlna_lock:
+            player._dlna_looked = {"uuid:speaker-1": True}
+        await asyncio.sleep(0.2)
+        looked.append("ended")
+
+    async def broken(course, look):
+        raise RuntimeError("the sweep broke")
+    monkeypatch.setattr(player, "_look_kept", slow)
+    monkeypatch.setattr(player, "_scan_look", broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(player._scan_run())
+    assert looked == ["ended"]
+    assert player._dlna_looked == {}
+    assert lan.told[-1]["last"]["failed"] is True
 
 
 def test_older_addresses_crowd_out_no_renderer_new_to_the_network():

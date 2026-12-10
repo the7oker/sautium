@@ -60,7 +60,7 @@ const renderOutputSettings = () => {
   _drawOutputScan(lastRoot = picker(false, []));
 };
 let lastRoot = null;
-let _outputScan = null, _outputListScan = null, _outputListLook = null, _outputListListed = null;
+let _outputScan = null, _outputListScan = null, _outputListListed = null;
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
 // and bar made when markup names them), the Rescan button, the empty rows
@@ -91,16 +91,21 @@ function block() {
   b.querySelector = sel => b.kids[sel] || null;
   return b;
 }
-function picker(quiet, empties) {
+function picker(quiet, empties, kept = []) {
   const b = block();
   b.dataset.quiet = quiet ? '1' : '0';
   const btn = element({ disabled: false, textContent: 'Rescan network' });
   const rows = empties.map(kind => element({ dataset: { scanEmpty: kind } }));
+  // the dots of renderers the node keeps, no word of them yet: each in its row
+  const dots = kept.map(udn => {
+    const row = element();
+    return element({ dataset: { kept: udn }, innerHTML: '', row, closest: () => row });
+  });
   return {
-    block: b, btn, rows,
+    block: b, btn, rows, dots,
     querySelector: sel => sel === '[data-output-scan]' ? b
       : sel === '[data-action="refresh-outputs"]' ? btn : null,
-    querySelectorAll: sel => sel === '[data-scan-empty]' ? rows : [],
+    querySelectorAll: sel => sel === '[data-scan-empty]' ? rows : sel === '[data-scan-unknown]' ? dots : [],
   };
 }
 %(code)s
@@ -173,22 +178,21 @@ _takeOutputScan({ boot: 'b', seq: 52, running: null, last: ended(9, 1, 0) });
 _drawOutputScan(root);
 out.converged = { repaints, left: getAnswers.length, list: _outputListScan, view: view(lastRoot) };
 emulate = false;
-// -- the kept renderers' reach, told while the scan runs, reads the list once ------
-// (the read itself still in flight: the words after it start no other read)
+// -- the kept renderers' reach, told while the scan runs, drawn in place --------
 repaints = 0;
 const looking = { ...run(10, 'asking', 40, 256, 0), kept: null };
-const looked = { ...run(10, 'asking', 41, 256, 0), kept: { answered: 1, of: 2 } };
+const looked = { ...run(10, 'asking', 41, 256, 0), kept: { answered: ['uuid:speaker'], of: 2 } };
 _outputScan = { boot: 'b', seq: 60, running: looking, last: ended(9, 1, 0) };
 _outputListScan = 9;
-_outputListLook = null;
-root = picker(false, []);
+root = picker(false, [], ['uuid:speaker', 'uuid:phone']);
 _drawOutputScan(root);
-const beforeLook = repaints;
+const dots = () => root.dots.map(d => ({ html: d.innerHTML, quiet: d.row.classList.contains('is-quiet') }));
+const beforeLook = dots();
 _takeOutputScan({ boot: 'b', seq: 61, running: looked, last: ended(9, 1, 0) });
 _drawOutputScan(root);
 _takeOutputScan({ boot: 'b', seq: 62, running: { ...looked, asked: 80 }, last: ended(9, 1, 0) });
 _drawOutputScan(root);
-out.look = { beforeLook, repaints, look: _outputListLook, line: view(root).line };
+out.look = { beforeLook, after: dots(), repaints, line: view(root).line };
 // -- a change of the kept renderers, on this page or another: one read ------------
 repaints = 0;
 _takeOutputScan({ boot: 'b', seq: 63, running: null, last: ended(10, 1, 0), listed: 1 });
@@ -327,16 +331,23 @@ def test_a_renderer_row_says_whether_it_answers_as_an_hqplayer_row_does(out):
     assert "status-dot dim" in rows["phoneAsleep"] and "Not answering now" in rows["phoneAsleep"]
     assert "is-quiet" in rows["phoneAsleep"] and 'data-quiet="1"' in rows["phoneAsleep"]
     assert "checking…" in rows["phoneLooking"] and "data-scan-unknown" in rows["phoneLooking"]
+    assert 'data-kept="uuid:phone"' in rows["phoneLooking"]
     assert "is-quiet" not in rows["phoneLooking"]
     assert "pinned" not in rows["phoneLooking"]
     assert "192.0.2.40 · BubbleUPnP" in rows["phoneAwake"]
 
 
-def test_the_kept_renderers_reach_reads_the_list_once_while_the_scan_runs(out):
-    """The look at the kept renderers, told mid-scan, reads the list again
-    once — the next counts of the same scan redraw only its line."""
+def test_the_kept_renderers_reach_is_drawn_in_place_while_the_scan_runs(out):
+    """The look at the kept renderers, told mid-scan, redraws their dots in
+    place — the one that answered Online, the other dimmed, not answering
+    now — and reads nothing: the list is not repainted under the scan."""
     look = out["look"]
-    assert (look["beforeLook"], look["repaints"], look["look"]) == (0, 1, 10)
+    assert {d["quiet"] for d in look["beforeLook"]} == {False}
+    assert all("checking…" in d["html"] for d in look["beforeLook"])
+    speaker, phone = look["after"]
+    assert "Online" in speaker["html"] and not speaker["quiet"]
+    assert "Not answering now" in phone["html"] and phone["quiet"]
+    assert look["repaints"] == 0
     assert look["line"] == "Asked 80 of 256 addresses"
 
 
@@ -401,8 +412,6 @@ _FORGET = r"""
 'use strict';
 const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const calls = [], toasts = [], reads = [];
-const picker = { querySelector: sel => (sel === '[data-output-content]' ? {} : null) };
-const screenRoot = () => picker;
 const renderOutputSettings = (root, how) => reads.push(how);
 const notices = { toast: t => toasts.push(t) };
 const answers = [];
@@ -417,13 +426,20 @@ globalThis.fetch = async (url, init) => {
                  locations: ['http://192.0.2.40:49152/d.xml'] };
   answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: false }],
                [true, { ok: true }]);
-  await _forgetRenderer(picker, 'uuid:phone');
+  await _forgetRenderer('uuid:phone');
   const forgot = { calls: calls.slice(), reads: reads.slice(), toast: { ...toasts[0], action: toasts[0].action.label } };
   await toasts[0].action.run();
   const undone = { calls: calls.slice(1), reads: reads.slice(1) };
   answers.push([false, { detail: 'refused here' }]);
-  await _forgetRenderer(picker, 'uuid:gone');
-  process.stdout.write(JSON.stringify({ forgot, undone, refused: toasts[1], reads }));
+  await _forgetRenderer('uuid:gone');
+  // an Undo the node refuses (a 422's detail is a list): said in words
+  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: true }],
+               [false, { detail: [{ loc: ['body'], msg: 'bad' }] }]);
+  await _forgetRenderer('uuid:phone');
+  const chosen = toasts[2].text;
+  await toasts[2].action.run();
+  process.stdout.write(JSON.stringify({ forgot, undone, refused: toasts[1], chosen,
+                                        undoRefused: toasts[3], reads }));
 })();
 """
 
@@ -432,15 +448,16 @@ def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
     """A Forget is done at the tap, no dialog — nothing is lost that its
     Undo cannot give back — the list read again without a scan; the toast
     names the renderer and its Undo puts back what the Forget answered it
-    took. A refusal is said, never swallowed."""
-    start = SHELL.index("\n  async function _forgetRenderer(root, udn) {\n") + 1
+    took. The list is read again on the node's word (`listed`), never by
+    the Forget or its Undo. A refusal is said in words, never swallowed."""
+    start = SHELL.index("\n  async function _forgetRenderer(udn) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     proc = subprocess.run([NODE, "-e", _FORGET % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     said = json.loads(proc.stdout)
     forgot, undone = said["forgot"], said["undone"]
     assert forgot["calls"] == [{"url": "/api/player/outputs/dlna/remove", "body": {"udn": "uuid:phone"}}]
-    assert forgot["reads"] == ["soft"]
+    assert forgot["reads"] == []
     toast = forgot["toast"]
     assert toast["action"] == "Undo" and toast["kind"] == "info"
     assert toast["key"] == "output.forget.uuid:phone"
@@ -451,8 +468,11 @@ def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
                                             "location": "http://192.0.2.40:49152/d.xml",
                                             "locations": ["http://192.0.2.40:49152/d.xml"]},
                                "pinned": True, "chosen": False}
-    assert undone["reads"] == ["soft"]
     refused = said["refused"]
     assert refused["kind"] == "error" and "refused here" in refused["text"]
     assert refused["key"] == "output.forget.uuid:gone"
-    assert said["reads"] == ["soft", "soft", "soft"]
+    assert "It was the audio output" in said["chosen"]
+    undo_refused = said["undoRefused"]
+    assert undo_refused["kind"] == "error" and "not put back" in undo_refused["title"]
+    assert undo_refused["text"] == "Could not put it back."
+    assert said["reads"] == []

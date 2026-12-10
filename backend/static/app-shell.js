@@ -19470,10 +19470,10 @@
       _takeOutputScan(data.scan);
       // the scan the drawn list was read after: a later end reads it again
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
-      // and the scan whose look at the kept renderers it was read after, and
-      // the change of the kept renderers it holds
-      _outputListLook = data.scan && data.scan.running && data.scan.running.kept ? data.scan.running.id : null;
+      // and the change of the kept renderers it holds
       _outputListListed = data.scan ? (data.scan.listed ?? null) : null;
+      const dlna = (data.outputs || []).find(o => o.type === 'dlna');
+      _outputRenderers = new Map(((dlna && dlna.renderers) || []).map(r => [r.udn, r]));
     }
     if (!data) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -19512,18 +19512,18 @@
      GET /outputs carries it, and every change rides the Library's words by
      name (`outputs`), whole each time: the newest by (boot, seq) is drawn,
      whoever started the scan — this page, another, or a play press. While it
-     runs its line and bar are redrawn in place, never the list under them,
-     but for one read when it tells what the renderers the node keeps
-     answered at its start (`running.kept`, B-369); its end reads the list
+     runs its line and bar are redrawn in place, never the list under them —
+     what the renderers the node keeps answered at its start (`running.kept`,
+     B-369) redraws their rows' dots in place too; its end reads the list
      again, once (B-222, OUTPUT-SCAN-1). A change of the kept renderers
      (`listed`: one kept at a pick, a Forget, its Undo — on any page) reads
-     it once too. A word read for is marked read at once: the node writes
-     before it tells, so the read it starts holds it, and the words after
-     it start no other read to cancel this one. */
+     it once: marked read as the read starts — the node writes before it
+     tells, so that read holds it, and the words after it start no other
+     read to cancel this one. */
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
-  let _outputListLook = null;      // the id of the scan whose look at the kept renderers it was read after
   let _outputListListed = null;    // the change of the kept renderers it was read after
+  let _outputRenderers = new Map(); // the renderer rows as the list was last read, by UDN
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19629,11 +19629,8 @@
       renderOutputSettings(root, 'soft');
       return;
     }
-    const looked = running && running.kept && running.id !== _outputListLook;
-    const listed = scan && (scan.listed ?? null) !== _outputListListed;
-    if (looked || listed) {
-      if (looked) _outputListLook = running.id;
-      if (listed) _outputListListed = scan.listed;
+    if (scan && (scan.listed ?? null) !== _outputListListed) {
+      _outputListListed = scan.listed;
       renderOutputSettings(root, 'soft');
       return;
     }
@@ -19645,8 +19642,19 @@
     root.querySelectorAll('[data-scan-empty]').forEach(el => {
       el.textContent = _outputEmptyWords(el.dataset.scanEmpty, scan);
     });
-    // an HQPlayer no scan has reached or missed: looked for until one ends
+    // an HQPlayer or a renderer no scan has reached or missed: looked for
+    // until one ends — a renderer the node keeps until the scan's look at
+    // the kept ones says whether it answered (`running.kept`), its row
+    // dimmed in place where it did not
+    const kept = running && running.kept;
     root.querySelectorAll('[data-scan-unknown]').forEach(el => {
+      if (kept && el.dataset.kept) {
+        const answered = kept.answered.includes(el.dataset.kept);
+        el.innerHTML = _hqpDot(answered ? 'online' : 'asleep');
+        const row = el.closest('.form-row');
+        if (row) row.classList.toggle('is-quiet', !answered);
+        return;
+      }
       el.innerHTML = _hqpDot(running || !last ? 'checking' : 'offline');
     });
     if (running) {
@@ -19685,7 +19693,7 @@
       said = `${_scanCovered(last)} at ${at} — ${answered ? answered + ' answered' : 'nothing answered'}.`;
     }
     const why = !last.failed && block.dataset.quiet === '1'
-      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you have played to stays listed; × removes it. Wake it and Rescan — or add a new one by address.'
+      ? 'A player that sleeps does not answer: a phone with its app closed or its screen off, a streamer out of its network mode (e.g. AK Connect). One you chose or added by address stays listed until you forget it with ×. Wake it and Rescan — or add a new one by address.'
       : '';
     block.innerHTML = `<div class="output-scan-said">${escapeProfileHtml(said)}</div>`
       + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
@@ -19697,30 +19705,30 @@
   // nothing is lost that asks a dialog first. What its Seeks showed is
   // learnt again at its next Seeks. One toast a renderer: a second Forget
   // leaves the first one's Undo standing.
-  async function _forgetRenderer(root, udn) {
+  async function _forgetRenderer(udn) {
     const key = 'output.forget.' + udn;
     const post = (path, body) => fetch(path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const refused = async (r, title, words) => {
       const err = r ? await r.json().catch(() => ({})) : {};
+      const detail = typeof err.detail === 'string' ? err.detail : '';
       notices.toast({ kind: 'error', key, title, text: escapeProfileHtml(
-        err.detail || (r ? words : 'The node is not answering right now. Try again.')) });
+        detail || (r ? words : 'The node is not answering right now. Try again.')) });
     };
+    // the list is read again on the node's word of the change (`listed`),
+    // on this page and any other, never from here
     const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
-    await renderOutputSettings(root, 'soft');
     if (!r || !r.ok) { await refused(r, 'Renderer not forgotten', 'Could not forget it.'); return; }
     const taken = await r.json();
     if (!taken.removed) return;
     const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
     notices.toast({
       kind: 'info', key, title: `${name} forgotten`,
-      text: 'Removed from the list. A scan shows it again while it answers; play to it to keep it.'
-        + (taken.chosen ? ' It was your audio output: choose another before you play.' : ''),
+      text: 'It is off the list. A scan lists it again when it answers; choose it to keep it.'
+        + (taken.chosen ? ' It was the audio output: choose another before you play.' : ''),
       action: { label: 'Undo', run: async () => {
         const back = await post('/api/player/outputs/dlna/restore', {
           renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
-        const now = screenRoot();
-        if (now && now.querySelector('[data-output-content]')) await renderOutputSettings(now, 'soft');
         if (!back || !back.ok) await refused(back, `${name} not put back`, 'Could not put it back.');
       } },
     });
@@ -19886,7 +19894,7 @@
             <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
           </div>
           <div class="row-stack-value">
-            <span style="${mono}"><span${unknown ? ' data-scan-unknown' : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
+            <span style="${mono}"><span${unknown ? ` data-scan-unknown${r.pinned ? ` data-kept="${escapeProfileHtml(r.udn)}"` : ''}` : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
           </div>
         </div>`;
       }).join('');
@@ -20135,19 +20143,16 @@
     root.querySelectorAll('[data-action="set-quality"]').forEach(el =>
       el.addEventListener('click', () =>
         putOutput({ stream_quality: el.dataset.quality })));
-    // The renderer rows latch their list, not the tapped row: a Forget's
-    // repaint puts the next row under the finger, and its pick would keep
-    // that renderer for good; a desktop double-click's second click is none
-    const rendererList = root.querySelector('[data-output-content]');
+    // The renderer rows latch the screen, not the tapped row: a Forget's
+    // repaint puts the next row under the finger (a new row, unlatched), and
+    // its pick would keep that renderer for good; a desktop double-click's
+    // second click is none. A pick is the row as the list was last read —
+    // into the output's write chain at the tap, in tap order.
     root.querySelectorAll('[data-action="select-renderer"]').forEach(el =>
       el.addEventListener('click', (e) => {
         if (e.detail > 1) return;
-        onceInFlight(rendererList, async () => {
-          const outs = await fetch('/api/player/outputs').then(r => r.json()).catch(() => null);
-          const dlna = outs && (outs.outputs || []).find(o => o.type === 'dlna');
-          const r = dlna && (dlna.renderers || []).find(x => x.udn === el.dataset.udn);
-          if (r) await putOutput({ type: 'dlna', renderer: r });
-        });
+        const r = _outputRenderers.get(el.dataset.udn);
+        if (r) onceInFlight(root, () => putOutput({ type: 'dlna', renderer: r }));
       }));
     const gear = root.querySelector('[data-action="hqp-settings"]');
     if (gear) {
@@ -20175,7 +20180,7 @@
       el.addEventListener('click', (e) => {
         e.stopPropagation();   // the × sits inside the select-renderer row
         if (e.detail > 1) return;
-        onceInFlight(rendererList, () => _forgetRenderer(root, el.dataset.udn));
+        onceInFlight(root, () => _forgetRenderer(el.dataset.udn));
       }));
     const addDevice = root.querySelector('[data-action="add-device"]');
     if (addDevice) {

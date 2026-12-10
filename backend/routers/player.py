@@ -298,7 +298,8 @@ _UNREACHED_KEPT = 32
 # own thread, an add, a remove and an address learnt or forgotten on others —
 # one replacing what another wrote meanwhile lost it
 _dlna_lock = threading.Lock()
-# Held over each read-and-replace of the kept renderers (`output.dlna_pinned`):
+# Held over each read-and-replace of the kept renderers (`output.dlna_pinned`)
+# and of the selection (`output.dlna_renderer`), which is always one of them:
 # a pick keeps one while a scan's end teaches another its address, and the
 # later write dropped what the earlier added. Never taken under _dlna_lock
 _pins_lock = threading.Lock()
@@ -475,10 +476,12 @@ def note_renderer_location(udn: str, location: str) -> None:
         if key in pins and pins[key].get("location") != location:
             pins[key] = remember_location(pins[key], {"location": location})
             _dlna_save_pins(pins)
-    active = _read("output.dlna_renderer")
-    if active and udn_key(active.get("udn")) == key and active.get("location") != location:
-        _write("output.dlna_renderer",
-               remember_location(active, {"location": location}))
+        # the selection under the same lock: a Forget or a pick between its
+        # read and its write was undone by it
+        active = _read("output.dlna_renderer")
+        if active and udn_key(active.get("udn")) == key and active.get("location") != location:
+            _write("output.dlna_renderer",
+                   remember_location(active, {"location": location}))
     with _dlna_lock:
         if key in _dlna_discovered:
             _dlna_discovered = {**_dlna_discovered,
@@ -510,9 +513,9 @@ def forget_renderer_location(udn: str, location: str) -> None:
         if key in pins and remembered(pins[key]):
             pins[key] = _without_location(pins[key], location)
             _dlna_save_pins(pins)
-    active = _read("output.dlna_renderer")
-    if active and udn_key(active.get("udn")) == key and remembered(active):
-        _write("output.dlna_renderer", _without_location(active, location))
+        active = _read("output.dlna_renderer")
+        if active and udn_key(active.get("udn")) == key and remembered(active):
+            _write("output.dlna_renderer", _without_location(active, location))
     with _dlna_lock:
         if key in _dlna_discovered and remembered(_dlna_discovered[key]):
             _dlna_discovered = {**_dlna_discovered,
@@ -1071,8 +1074,9 @@ class _ScanCourse:
         else:
             self.running = {**self.running, "asked": asked}
 
-    def looked(self, answered: int, of: int) -> None:
-        """The kept renderers' look (_look_kept) ended: how many of them answered."""
+    def looked(self, answered: list, of: int) -> None:
+        """The kept renderers' look (_look_kept) ended: which of them answered
+        (their UDNs: the picker redraws their rows in place) of how many."""
         self._tell(kept={"answered": answered, "of": of})
 
     def reading(self) -> None:
@@ -1138,6 +1142,7 @@ async def scan_outputs():
 async def _scan_run():
     """One scan (_scan_look) with its course said (_ScanCourse): its start,
     its phases and its end — the end also where it failed."""
+    global _dlna_looked
     try:
         import async_upnp_client.search  # noqa: F401 — presence check only
     except ImportError:
@@ -1147,16 +1152,20 @@ async def _scan_run():
     try:
         result, found = await _scan_look(course, look)
     except BaseException:
-        if look.done() and not look.cancelled() and look.exception() is not None:
+        # the scan ends with its look (bounded by the describe timeouts): a
+        # press that joins it meanwhile joins this failure, never a dead one
+        await asyncio.wait([look])
+        if look.exception() is not None:
             logger.warning("the kept renderers' early look failed (%s)", type(look.exception()).__name__)
-        look.cancel()
+        with _dlna_lock:
+            _dlna_looked = {}
         course.ended(None, None)
         raise
     course.ended(*found)
     return result
 
 
-async def _look_kept(course: _ScanCourse) -> None:
+async def _look_kept(course: _ScanCourse) -> frozenset:
     """The renderers the node keeps, each asked at once at every address it
     is kept at — its description, one fetch an address (_describe_all), as
     the scan's end asks a renderer it holds — and what answered told among
@@ -1164,12 +1173,14 @@ async def _look_kept(course: _ScanCourse) -> None:
     still runs: the picker's opening says within seconds whether the speaker
     is on, where the scan's end takes ten and more. An address that answers
     with another UDN is not the renderer kept there. Where it moved is the
-    scan's to find."""
+    scan's to find. The addresses that did not answer: the scan's end asks
+    them within the short timeout, as one it alone remembers — they were
+    waited for once."""
     global _dlna_looked
     from playback.dlna_backend import known_locations
     pins = _dlna_pins()
     if not pins:
-        return
+        return frozenset()
     kept_at = [(loc, key) for key, record in pins.items() for loc in known_locations(record)]
     described = await asyncio.to_thread(_describe_all, list(dict.fromkeys(loc for loc, _ in kept_at)))
     answered = {key for loc, key in kept_at if loc in described and udn_key(described[loc]["udn"]) == key}
@@ -1177,7 +1188,8 @@ async def _look_kept(course: _ScanCourse) -> None:
         # one added by hand since the scan began answered its add
         answered |= {key for key, at in _dlna_added.items() if at >= course.began and key in pins}
         _dlna_looked = {key: key in answered for key in pins}
-    course.looked(len(answered), len(pins))
+    course.looked(sorted(answered), len(pins))
+    return frozenset(loc for loc, _ in kept_at) - set(described)
 
 
 async def _scan_look(course: _ScanCourse, look: asyncio.Future):
@@ -1306,9 +1318,13 @@ async def _scan_look(course: _ScanCourse, look: asyncio.Future):
     # A renderer the node holds is asked within the whole describe timeout (a
     # KANN in Wi-Fi power-save wakes its radio seconds after the first packet:
     # the attach's probe waits 5 s for it); one an earlier scan alone found,
-    # within the short one
+    # within the short one, as is one the look found silent and that did not
+    # answer the search since (it was waited for once)
+    silent = (look.result() if look.done() and not look.cancelled() and look.exception() is None
+              else frozenset())
     described = await asyncio.to_thread(_describe_all, locations,
-                                        frozenset(locations) - set(found.values()) - held_at)
+                                        (frozenset(locations) - set(found.values()) - held_at)
+                                        | (silent - set(found.values())))
     answers: dict[str, list] = {}
     for loc in locations:
         info = described.get(loc)

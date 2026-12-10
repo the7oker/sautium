@@ -1706,6 +1706,17 @@ def test_a_renderer_chosen_once_is_listed_after_a_restart_on_another_output(rend
                     "locations": [speaker.location]}
 
 
+@pytest.mark.parametrize("renderer", [{"udn": "  ", "location": "http://127.0.0.1:9/d.xml"},
+                                      {"udn": "uuid:x", "location": "https://127.0.0.1:9/d.xml"}])
+def test_a_pick_of_a_renderer_no_scan_would_have_taken_is_refused_and_writes_nothing(manager, switch,
+                                                                                   renderer):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        switch(type="dlna", renderer=renderer)
+    assert refused.value.status_code == 400
+    assert "output.dlna_renderer" not in manager.store and "output.dlna_pinned" not in manager.store
+
+
 @pytest.fixture
 def heard(monkeypatch):
     """The play tracker as the manager drives it, its writes and Last.fm

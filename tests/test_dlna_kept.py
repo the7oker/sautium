@@ -138,10 +138,15 @@ def test_undo_after_a_pick_keeps_what_the_pick_wrote(node):
     {**SPEAKER, "udn": ""}, {**SPEAKER, "udn": "   "}, {**SPEAKER, "location": "https://192.0.2.40/d.xml"},
     {**SPEAKER, "locations": ["file:///etc/passwd"]}])
 def test_undo_refuses_a_record_a_scan_would_not_have_taken(node, renderer):
-    from pydantic import ValidationError
-    with pytest.raises(ValidationError):
-        _undo({"renderer": renderer, "pinned": True, "chosen": False})
-    assert _read("output.dlna_pinned") is None
+    """Refused at the route's door (a 422), before anything is written."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    app.include_router(player.router)
+    r = TestClient(app).post("/api/player/outputs/dlna/restore",
+                             json={"renderer": renderer, "pinned": True, "chosen": True})
+    assert r.status_code == 422
+    assert _read("output.dlna_pinned") is None and _read("output.dlna_renderer") is None
 
 
 # -- dlna_kept_v1: the renderer last chosen, kept once at the start ----------------------------
@@ -179,6 +184,20 @@ def test_the_renderer_last_chosen_is_kept_by_the_start_step_once(node, scratch_d
 def test_the_start_step_writes_nothing_on_a_node_that_never_chose_a_renderer(node, scratch_dsn):
     assert _keep_last(scratch_dsn) is False
     assert _read("output.dlna_pinned") is None
+
+
+def test_the_start_step_keeps_what_the_picker_keeps_of_a_renderer():
+    """db_migrate runs before anything serves and imports no router: its
+    copy of the record's fields is the router's."""
+    assert db_migrate._RENDERER_FIELDS == player._RECORD_FIELDS
+
+
+def test_a_pick_keeps_the_renderer_under_its_udns_one_form(node, monkeypatch):
+    player.choose_renderer({**SPEAKER, "udn": "UUID:SPEAKER-1", "answering": False, "pinned": True})
+    assert _read("output.dlna_renderer") == SPEAKER
+    assert _read("output.dlna_pinned") == [SPEAKER]
+    _restart(monkeypatch)
+    assert _rows() == [("uuid:speaker-1", "Speaker", True)]
 
 
 def test_the_start_step_is_wired_into_the_start():
