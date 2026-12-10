@@ -550,7 +550,7 @@ def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = Tru
     tracker, player = node["tracker"], node["player"]
     _written(node)
     for name, value in (("_play_session", None), ("_carried", False), ("_last_heard", None),
-                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", False)):
+                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", None)):
         monkeypatch.setattr(tracker, name, value, raising=False)
     monkeypatch.setattr(sessions, "_current", sessions._AS_STORED)
     fresh = PlaybackManager()

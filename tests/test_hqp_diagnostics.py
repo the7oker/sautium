@@ -1068,7 +1068,7 @@ def test_a_trace_leaves_naming_its_track_by_its_ids_format_and_length(fresh):
            handover={**facts["handover"], "title": named["title"], "artist": named["artist"],
                      "format": "flac", "length": 241.0},
            expected_uri="file:///music/Some Artist/Some Album/05 Some Song Title.flac")
-    view = diag.bundle_view(diag.log_source("127.0.0.1", {}), {})
+    view = diag.bundle_view(diag.log_source(None, {}), {})
     assert "Some" not in json.dumps(scrub_detail(view), ensure_ascii=False)
     [sent] = view["attempts"]
     assert sent["facts"]["item"] == {"track_id": "t-3", "media_file_id": 33, "kind": "file",

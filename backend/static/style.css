@@ -5678,19 +5678,6 @@ a.am-kind { text-decoration: none; }
   line-height: var(--lh-normal);
   color: var(--color-text-muted);
 }
-.ab-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-.ab-two .hqp-chip-btn {
-  justify-content: center;
-  padding: var(--space-3) calc(6 * var(--px));
-  font-size: calc(13 * var(--px));
-  border-radius: var(--radius-md);
-}
-.ab-two .hqp-chip-btn.is-make {
-  background: var(--color-amber);
-  border-color: var(--color-amber);
-  color: var(--color-foundation);
-  font-weight: 600;
-}
 .ab-reasons {
   display: grid;
   gap: calc(10 * var(--px));

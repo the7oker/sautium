@@ -799,7 +799,7 @@ submission's MBIDs and the listening-session archive's slots (B-276). The stored
 queue is moved through the map at the backend's start, which drops what
 it read: the map lives one process's life. A slot that is a file is read by its `media_file_id`, never by
 the track uuid its enqueue saw (the canon rewrites it). How an owned file reaches HQPlayer is read off its
-address, never configured (`_stream_mode`, `auth_hmac.is_own_address`):
+address, never configured (`_stream_mode`, `hqp_library.is_here` as the link decided it):
 on this machine by path, anywhere else as a stream from the media proxy
 — a share the HQPlayer would mount is an extra setup for the same bytes,
 so there is no mount mode. Only an HQPlayer on another machine has a

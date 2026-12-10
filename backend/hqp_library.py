@@ -35,6 +35,7 @@ the directory's (compilations, classical).
 
 import argparse
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -55,7 +56,7 @@ from caa import fill_held_album_covers
 from canon.identity import ORPHAN_TRACK_SQL
 from credits import derive_composers, lock_credits, split_names
 from database import get_db_context
-from db_pool import db_execute, db_query
+from db_pool import db_execute, db_query, db_query_one, transaction
 from hqplayer_client import connect_address
 from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, import_metadata,
                      without_rights_societies)
@@ -331,12 +332,84 @@ def label(name: Optional[str], product: Optional[str]) -> str:
     return f"{kind} · {name}"
 
 
-def address_key(host: str, port: int) -> Tuple[str, int]:
+def address_key(host: str, port: int, here: Optional[bool] = None) -> Tuple[str, int]:
     """One HQPlayer per box: this machine's aliases — localhost, the Docker
-    host, its LAN address (auth_hmac.is_own_address) — name the same
-    HQPlayer, so they share a key; anywhere else the address is the key."""
+    host, its LAN address (is_here) — name the same HQPlayer, so they share
+    a key; anywhere else the address is the key. `here`: is_here's answer,
+    where the caller read it already."""
+    if here is None:
+        here = is_here(host)
+    return ("here" if here else host.strip().lower(), int(port))
+
+
+# The name of this machine's HQPlayer where the node shares the host's
+# network: its pick and its registry row (B-362)
+LOOPBACK = "127.0.0.1"
+# The registry rows at one of this machine's addresses that are another
+# HQPlayer, said once each (_settle_here)
+_unproven_said: set = set()
+# The loopback's row of this machine's HQPlayer is settled and registered by
+# one contact at a time: a scan's thread and the attach's both land on it
+_here_lock = threading.Lock()
+
+
+def _by_loopback() -> bool:
+    """The node shares the host's network (a launcher, a host-networked
+    Docker node): an HQPlayer on this machine answers on its loopback. Not
+    a bridged Docker node: its loopback is its own container."""
+    from claude_code_runner import IN_DOCKER
+    from config import settings
+    return not (IN_DOCKER and not settings.sautium_host_network)
+
+
+def _literal(host: str) -> Optional[Any]:
+    try:
+        return ipaddress.ip_address(host.strip().strip("[]"))
+    except ValueError:
+        return None
+
+
+def _on_interface(host: str) -> bool:
+    """`host` is an IPv4 address on one of this machine's interfaces right
+    now — read off the interfaces themselves, never the Host guard's set,
+    which keeps every address it learned until the process ends and holds
+    SAUTIUM_HOST_IPS: a laptop that slept into another network no longer
+    has the address it had, an Embedded box may (B-362)."""
+    from tls_gen import detect_own_ipv4s
+    return host.strip() in detect_own_ipv4s()
+
+
+def is_here(host: str) -> bool:
+    """Is the HQPlayer at `host` this machine's — the one answer every site
+    asks: the pick's save and the start's, the registry's lookup, move and
+    fold, the hardware stamped on a row, the way files reach HQPlayer, the
+    picker's "this computer" (B-362). Where the node shares the host's
+    network an address is this machine's while it is on its interfaces now
+    (_on_interface) or is the loopback; a name, and every address on a
+    bridged Docker node — whose interfaces are its container's, the host's
+    given by SAUTIUM_HOST_IPS — is the Host guard's to say
+    (auth_hmac.is_own_address)."""
     from auth_hmac import is_own_address
-    return ("here" if is_own_address(host) else host.strip().lower(), int(port))
+    literal = _literal(host) if host and _by_loopback() else None
+    if literal is None:
+        return is_own_address(host)             # unset counts as here, as the guard says
+    return literal.is_loopback or _on_interface(str(literal))
+
+
+def saved_as(host: str) -> str:
+    """The address a pick of the HQPlayer at `host` is saved under: where
+    the node shares the host's network (a launcher, a host-networked Docker
+    node), an address of this machine's own interfaces — a LAN's, a
+    tailnet's — is the loopback, which no change of network takes away: the
+    master Pi, moved from Wi-Fi to the wire, kept a pick of an address it no
+    longer had (B-362). A name, the loopback and another machine's address
+    are saved as given, and so is every address on a bridged Docker node,
+    whose loopback is its own container and where Docker's name for the host
+    does not always reach HQPlayer (HQPLAYER_INTEGRATION § "Docker
+    Connection Issues")."""
+    literal = _literal(host)
+    here = _by_loopback() and literal is not None and not literal.is_loopback and is_here(host)
+    return LOOPBACK if here else host
 
 
 def driven() -> Optional[Tuple[str, int]]:
@@ -362,7 +435,15 @@ def driven_endpoint() -> Optional[Dict[str, Any]]:
 def endpoint_by_address(host: str, port: int) -> Optional[Dict[str, Any]]:
     """The row at this address — the alias of it another caller registered
     included: a Desktop the picker met at host.docker.internal is the one
-    the scan sees at the LAN address."""
+    the scan sees at the LAN address. Where the node shares the host's
+    network, this machine's HQPlayer is the loopback's row (B-362): a row
+    left at one of the machine's addresses is found only once proven this
+    machine's (_proven_here) — never another box's that held the address."""
+    if _by_loopback() and is_here(host):
+        rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints "
+                        "WHERE host IS NOT NULL AND port = %(p)s ORDER BY host <> %(lo)s, host <> %(h)s, id",
+                        {"p": port, "lo": LOOPBACK, "h": host})
+        return next((dict(r) for r in rows if row_is_here(r)), None)
     rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE host = %(h)s AND port = %(p)s",
                     {"h": host, "p": port})
     if rows:
@@ -548,7 +629,11 @@ def note_info(endpoint_id: int, info: Dict[str, str], *, here: bool) -> None:
     answered <GetInfo/>: the build (`engine`) is what DSP measurements are
     valid for, and an update makes the old ones stale. For an HQPlayer on
     this machine, the machine and the CUDA offload its settings hold — as
-    they hold it, a value not known included (local_cuda)."""
+    they hold it, a value not known included (local_cuda); for one met
+    elsewhere, no machine: the row's hardware is the proof that it is this
+    machine's HQPlayer (_proven_here, the restore's fit), never left from a
+    time the row was, nor stamped on a row of another HQPlayer — one whose
+    name or product is not the one answering (B-362)."""
     facts = {"id": endpoint_id, "version": info.get("version") or None,
              "engine": info.get("engine") or None, "platform": info.get("platform") or None,
              "cuda_read": False, "cuda": None, "cpu": None, "cores": None, "gpu": None,
@@ -559,20 +644,25 @@ def note_info(endpoint_id: int, info: Dict[str, str], *, here: bool) -> None:
             # No NVIDIA GPU here: no offload, whatever a file not read says
             cuda_read, cuda = True, "off"
         facts.update(_this_machine(), cuda_read=cuda_read, cuda=cuda)
-    db_execute("""
+    same = ("COALESCE(NULLIF(hqp_name, ''), %(name)s) IS NOT DISTINCT FROM %(name)s "
+            "AND COALESCE(NULLIF(product, ''), %(product)s) IS NOT DISTINCT FROM %(product)s")
+    hw = {col: (f"CASE WHEN NOT %(here)s THEN NULL WHEN {same} THEN COALESCE(%({key})s{cast}, {col}) "
+                f"ELSE {col} END")
+          for col, key, cast in (("host_cpu", "cpu", ""), ("host_cores", "cores", "::smallint"),
+                                 ("host_gpu", "gpu", ""), ("host_ram_gb", "ram_gb", "::real"))}
+    db_execute(f"""
         UPDATE hqp_endpoints
            SET hqp_version = %(version)s, hqp_engine = %(engine)s, hqp_platform = %(platform)s,
                cuda = CASE WHEN %(cuda_read)s THEN %(cuda)s::hqp_cuda ELSE cuda END,
-               host_cpu = COALESCE(%(cpu)s, host_cpu), host_cores = COALESCE(%(cores)s, host_cores),
-               host_gpu = COALESCE(%(gpu)s, host_gpu), host_ram_gb = COALESCE(%(ram_gb)s, host_ram_gb)
+               host_cpu = {hw["host_cpu"]}, host_cores = {hw["host_cores"]},
+               host_gpu = {hw["host_gpu"]}, host_ram_gb = {hw["host_ram_gb"]}
          WHERE id = %(id)s
            AND (hqp_version, hqp_engine, hqp_platform, cuda, host_cpu, host_cores, host_gpu, host_ram_gb)
                IS DISTINCT FROM
                (%(version)s, %(engine)s, %(platform)s,
                 CASE WHEN %(cuda_read)s THEN %(cuda)s::hqp_cuda ELSE cuda END,
-                COALESCE(%(cpu)s, host_cpu), COALESCE(%(cores)s::smallint, host_cores),
-                COALESCE(%(gpu)s, host_gpu), COALESCE(%(ram_gb)s::real, host_ram_gb))
-    """, facts)
+                {hw["host_cpu"]}, {hw["host_cores"]}, {hw["host_gpu"]}, {hw["host_ram_gb"]})
+    """, {**facts, "here": here, "name": info.get("name") or None, "product": info.get("product") or None})
 
 
 def set_cuda(endpoint_id: int, value: Optional[str]) -> None:
@@ -592,9 +682,148 @@ def has_own_library(host: str) -> bool:
     machine, whatever the product, reads the node's own music folder: its
     library IS this catalogue, and importing it brought every album in as
     a copy once (2026-09-27), so it is never synced. Read off the address
-    (auth_hmac.is_own_address), as the way files reach it is."""
-    from auth_hmac import is_own_address
-    return not is_own_address(host)
+    (is_here), as the way files reach it is."""
+    return not is_here(host)
+
+
+def _same_hqplayer(row: Dict[str, Any], facts: Dict[str, Any]) -> bool:
+    """The row met the HQPlayer that answered now: the same name and product
+    (a row that never heard one matches any)."""
+    return ((row["hqp_name"] or facts["hqp_name"]) == facts["hqp_name"]
+            and (row["product"] or facts["product"]) == facts["product"])
+
+
+def _proven_here(row: Dict[str, Any], facts: Optional[Dict[str, Any]] = None) -> bool:
+    """The row is this machine's HQPlayer: the hardware note_info stamped on
+    it — only ever for an HQPlayer on the node's own machine — is this
+    machine's (the restore's test, node_backup._HQP_SAME), and, where an
+    HQPlayer answered, the HQPlayer is the one it met. An address proves
+    nothing: DHCP may give this machine one an Embedded box held."""
+    if row["host_cpu"] is None:
+        return False
+    machine = _this_machine()
+    return ((row["host_cpu"], row["host_cores"], row["host_gpu"])
+            == (machine["cpu"], machine["cores"], machine["gpu"])
+            and (facts is None or _same_hqplayer(row, facts)))
+
+
+def row_is_here(row: Dict[str, Any]) -> bool:
+    """Is the registry row this machine's HQPlayer — where its address alone
+    does not say: on a node sharing the host's network, a row at one of the
+    machine's own addresses other than the loopback is only once proven so
+    (_proven_here); DHCP may give the machine an address a box's row holds
+    (B-362)."""
+    if not is_here(row["host"]):
+        return False
+    literal = _literal(row["host"]) if _by_loopback() else None
+    return literal is None or literal.is_loopback or _proven_here(row)
+
+
+def pick_proven_here(host: str, port: int) -> bool:
+    """The saved pick at `host` is this machine's HQPlayer: its own row — the
+    row at that very address, never an alias's, never another row's
+    hardware — is proven so (_proven_here). A pick with no such row stays
+    as it is: an address on an interface now may be a box the pick named
+    before the network changed."""
+    row = db_query_one(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE host = %(h)s AND port = %(p)s",
+                       {"h": host, "p": port})
+    return row is not None and _proven_here(row)
+
+
+def _settle_here(port: int, facts: Dict[str, Any]) -> List[str]:
+    """Where the node reaches this machine's HQPlayer by its loopback, a
+    registry row at another of the machine's names is moved to the loopback
+    — or folded into the loopback's row of the same HQPlayer — once it is
+    proven this machine's HQPlayer, the one answering now (_proven_here);
+    a row of another HQPlayer at the loopback has moved on, and gives the
+    address up as the mint's does. A row whose hardware or HQPlayer is
+    another's is left where it is and said once; one with no hardware
+    proves nothing (B-362). Under _here_lock. The names a row was moved
+    from."""
+    rows = db_query(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints "
+                    "WHERE port = %(p)s AND host IS NOT NULL ORDER BY id", {"p": port})
+    at_loopback = next((r for r in rows if r["host"] == LOOPBACK), None)
+    keep = at_loopback if at_loopback is not None and _same_hqplayer(at_loopback, facts) else None
+    moved: List[str] = []
+    for r in rows:
+        if r["host"] == LOOPBACK or r["host_cpu"] is None or not is_here(r["host"]):
+            continue
+        if not _proven_here(r, facts):
+            if r["id"] not in _unproven_said:
+                _unproven_said.add(r["id"])
+                logger.warning("HQPlayer endpoint %s at an address of this machine is another HQPlayer "
+                               "(%s, %s; %s, %s cores): left where it is", r["id"], r["hqp_name"],
+                               r["product"], r["host_cpu"], r["host_cores"])
+            continue
+        if keep is None:
+            with transaction() as cur:
+                if at_loopback is not None:
+                    cur.execute("UPDATE hqp_endpoints SET host = NULL, port = NULL WHERE id = %s",
+                                (at_loopback["id"],))
+                cur.execute("UPDATE hqp_endpoints SET host = %s WHERE id = %s", (LOOPBACK, r["id"]))
+            logger.info("HQPlayer endpoint %s on this machine is known by its loopback from now on", r["id"])
+            _tell_attached(r["id"], *([at_loopback["id"]] if at_loopback is not None else []))
+            keep = r
+        else:
+            keep = _fold(r, keep)
+        moved.append(r["host"])
+    return moved
+
+
+# The key of a speed row (uq_hqp_dsp_speed_key) beside its endpoint
+_SPEED_KEY = ("hqp_engine", "cuda", "mode", "rate_out", "filter", "shaper", "matrix_profile", "convolution",
+              "src_rate", "src_channels")
+# Every table that names an endpoint (001's REFERENCES hqp_endpoints)
+_ENDPOINT_TABLES = ("hqp_dsp_speed", "hqp_ab_sittings", "hqp_dsp_samples", "hqp_benchmark_runs", "album_variants")
+
+
+def _attached_endpoint_id() -> Optional[int]:
+    """The registry row the attached HQPlayer output holds — its samples,
+    the Benchmark's run and a Compare by ear sitting write under it."""
+    from playback.manager import manager
+    b = manager.active
+    return b.held_endpoint_id if b is not None and b.id == "hqplayer" else None
+
+
+def _tell_attached(*ids: int) -> None:
+    """The attached output holding one of `ids` looks its row up again."""
+    from playback.manager import manager
+    b = manager.active
+    if b is not None and b.id == "hqplayer" and b.held_endpoint_id in ids:
+        b.endpoint_forgotten()
+
+
+def _fold(row: Dict[str, Any], keep: Dict[str, Any]) -> Dict[str, Any]:
+    """One HQPlayer under two registry rows, `row` at another of this
+    machine's names and `keep` at its loopback: one row stays — the one the
+    attached output holds, else `keep` — at the loopback, everything
+    measured or compared on the other re-pointed to it, in one transaction
+    that holds both rows first (a sample written meanwhile waits for it),
+    and the other removed. Where both hold a speed at one key the newer
+    (`last_seen`) stays; a sitting both hold (one start: the same sitting,
+    life_merge's key) stays the survivor's. An identity merge, never a
+    retention step. Album variants re-point as they are: an HQPlayer on this
+    machine has no library of its own (has_own_library). The row that
+    stays."""
+    held = _attached_endpoint_id()
+    stay, go = (row, keep) if held == row["id"] else (keep, row)
+    same = " AND ".join(f"s.{c} IS NOT DISTINCT FROM g.{c}" for c in _SPEED_KEY)
+    ids = {"stay": stay["id"], "go": go["id"], "lo": LOOPBACK}
+    with transaction() as cur:
+        cur.execute("SELECT id FROM hqp_endpoints WHERE id IN (%(stay)s, %(go)s) ORDER BY id FOR UPDATE", ids)
+        cur.execute(f"DELETE FROM hqp_dsp_speed s USING hqp_dsp_speed g WHERE s.hqp_endpoint_id = %(stay)s "
+                    f"AND g.hqp_endpoint_id = %(go)s AND {same} AND s.last_seen < g.last_seen", ids)
+        cur.execute(f"DELETE FROM hqp_dsp_speed g USING hqp_dsp_speed s WHERE g.hqp_endpoint_id = %(go)s "
+                    f"AND s.hqp_endpoint_id = %(stay)s AND {same}", ids)
+        cur.execute("DELETE FROM hqp_ab_sittings g USING hqp_ab_sittings s WHERE g.hqp_endpoint_id = %(go)s "
+                    "AND s.hqp_endpoint_id = %(stay)s AND s.started_at = g.started_at", ids)
+        for table in _ENDPOINT_TABLES:
+            cur.execute(f"UPDATE {table} SET hqp_endpoint_id = %(stay)s WHERE hqp_endpoint_id = %(go)s", ids)
+        cur.execute("DELETE FROM hqp_endpoints WHERE id = %(go)s", ids)
+        cur.execute("UPDATE hqp_endpoints SET host = %(lo)s WHERE id = %(stay)s", ids)
+    logger.info("HQPlayer endpoint %s on this machine folded into endpoint %s", go["id"], stay["id"])
+    _tell_attached(stay["id"], go["id"])
+    return stay
 
 
 def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
@@ -602,13 +831,48 @@ def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
     the same library answers from a new address, minted when it is new
     (named after what HQPlayer calls itself), the address freed from a row
     another HQPlayer left behind. Stores what the HQPlayer reported.
-    `resolved` is a resolve_endpoint answer the caller already holds."""
+    `resolved` is a resolve_endpoint answer the caller already holds.
+    Where the node reaches this machine's HQPlayer by its loopback, a
+    contact at any of its names is the loopback's row (_settle_here; since
+    2026-12-10, B-362) — one contact at a time (_here_lock): the scan's
+    thread and the attach's both land on it; the pick at a name a row was
+    moved from is saved as the loopback with it, on the same proof."""
     ep, how, facts = resolved or resolve_endpoint(host, port)
+    if not (_by_loopback() and is_here(host)):
+        return _register_at(host, port, ep, how, facts)
+    with _here_lock:
+        moved = _settle_here(port, facts)
+        held = db_query_one(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE host = %(h)s AND port = %(p)s",
+                            {"h": LOOPBACK, "p": port})
+        if held is not None and _same_hqplayer(held, facts):
+            ep, how = held, "address"
+        elif how == "library":
+            # read again: the settle may have moved or folded it
+            ep = db_query_one(f"SELECT {_ENDPOINT_COLS} FROM hqp_endpoints WHERE id = %(id)s", {"id": ep["id"]})
+            how = "library" if ep is not None else None
+        else:
+            ep, how = None, None
+        row = _register_at(LOOPBACK, port, ep, how, facts)
+    address = driven()
+    if address is not None and address[1] == port and address[0] in moved:
+        from routers.settings import _apply_hqplayer_address
+        # only over the pick it read: a person's pick since stays his
+        if _apply_hqplayer_address(LOOPBACK, None, only_if=address[0]):
+            logger.info("the HQPlayer on this machine, picked at %s, is saved as the loopback with its row",
+                        address[0])
+    return row
+
+
+def _register_at(host: str, port: int, ep, how, facts) -> Dict[str, Any]:
+    """ensure_endpoint's write: the row `ep` (`how` it was found) at
+    host:port, or a row minted there."""
     if ep is None or how == "library":
         # the address is this library's now: whoever held it before has moved on
-        db_execute("UPDATE hqp_endpoints SET host = NULL, port = NULL "
-                   "WHERE host = %(h)s AND port = %(p)s AND id IS DISTINCT FROM %(id)s",
-                   {"h": host, "p": port, "id": ep["id"] if ep else None})
+        freed = db_execute("UPDATE hqp_endpoints SET host = NULL, port = NULL "
+                           "WHERE host = %(h)s AND port = %(p)s AND id IS DISTINCT FROM %(id)s RETURNING id",
+                           {"h": host, "p": port, "id": ep["id"] if ep else None})
+        if freed is not None:
+            _tell_attached(freed["id"])
     if ep is None:
         # the attach's first contact and a scan can mint the same box at
         # once: the address's partial unique index makes the second a no-op
@@ -642,8 +906,7 @@ def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
     # The build its DSP measurements are valid for, from the GetInfo just
     # read: a row minted again after a forget had none, and every listen's
     # sample was dropped until the output reconnected (2026-10-04)
-    from auth_hmac import is_own_address
-    note_info(ep["id"], facts["info"], here=is_own_address(host))
+    note_info(ep["id"], facts["info"], here=is_here(host))
     ep["current_hash"] = facts["current_hash"]
     return ep
 
@@ -963,8 +1226,12 @@ def request_sync(host: str, port: int, *, first: bool) -> None:
 
 def check_library(host: str, port: int, *, first: bool) -> None:
     """request_sync's check, on the thread it runs in."""
-    # the first contact of an HQPlayer chosen while it was off registers it
-    ep = endpoint_by_address(host, port) or register(host, port)
+    # the first contact of an HQPlayer chosen while it was off registers it;
+    # so does every contact with this machine's HQPlayer while its row is at
+    # one of the machine's addresses: the loopback's row (B-362)
+    ep = endpoint_by_address(host, port)
+    if ep is None or (_by_loopback() and ep["host"] != LOOPBACK and is_here(ep["host"])):
+        ep = register(host, port)
     if ep is None or not synced(ep):
         return
     try:

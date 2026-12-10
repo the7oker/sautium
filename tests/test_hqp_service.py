@@ -696,8 +696,7 @@ def test_hqplayers_own_word_is_read_by_the_dials_reason(monkeypatch, link, unit,
     elif link in ("building", "unfinished"):
         link = _Link(raises=hqp_link.Building.__new__(hqp_link.Building),
                      build={"silent": True, "unfinished": link == "unfinished"})
-    monkeypatch.setattr(hqp_here, "here", lambda: ("127.0.0.1", 4321))
-    monkeypatch.setattr(hqp_link, "link_for", lambda host, port: link)
+    monkeypatch.setattr(hqp_here, "here", lambda: link)
     monkeypatch.setattr(hqp_here.host_channel, "available", lambda: unit is not None)
     monkeypatch.setattr(hqp_here, "host_view", lambda: {"unit": {"active": unit}})
     assert hqp_here.look() == said

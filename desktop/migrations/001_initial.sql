@@ -875,6 +875,10 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     before_volume NUMERIC(6,2),
     muted_to NUMERIC(6,2),
     last_set TEXT,                          -- the filter it set last: its mark, which a put-back after a crash stands on
+    -- The filter whose SetFilter is going out, written before it is sent and
+    -- cleared with last_set at its answer (AB-5): a sitting that died in
+    -- between owes its removal as it does last_set's
+    sending TEXT,
     -- A stopped HQPlayer at Auto: the output rate (HQPlayer's index) the
     -- person chose for the sitting, and the one it puts back (AB-4)
     set_rate SMALLINT,
@@ -882,7 +886,11 @@ CREATE TABLE IF NOT EXISTS hqp_ab_sittings (
     -- "Start again": the context's earlier answers are not read from this
     -- sitting on, as hints neither (AB-4)
     fresh BOOLEAN NOT NULL DEFAULT FALSE,
-    champion TEXT,                          -- the chain's champion now; the pair's: their own filter
+    -- What a put-back after a crash writes: their own filter (the chain's
+    -- champion of the moment before AB-5, 2026-12-10, when a step's answer
+    -- wrote the slot; since then a sitting writes it only at its end, on
+    -- "Make it my filter")
+    champion TEXT,
     picked TEXT,                            -- the chain's champion at its end, the pair's winner; NULL: none
     started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ended_at TIMESTAMPTZ,
@@ -909,15 +917,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_hqp_ab_sittings_start
 CREATE TABLE IF NOT EXISTS hqp_ab_duels (
     sitting_id BIGINT NOT NULL REFERENCES hqp_ab_sittings(id) ON DELETE CASCADE,
     n SMALLINT NOT NULL,
-    first_name TEXT NOT NULL,               -- heard first
+    -- The pair: first_name was heard first. The chain: first_name is the one
+    -- to beat, second_name the candidate, whichever played first
+    -- (second_first), so an answer reads alike whatever the order
+    first_name TEXT NOT NULL,
     second_name TEXT NOT NULL,
     answer hqp_ab_answer NOT NULL,          -- the chain: better = second, worse = first
+    -- The chain since AB-5 (2026-12-10), blind, its order drawn per step:
+    -- second_name was heard first. FALSE on every row before, when the one
+    -- to beat always played first, and in the pair
+    second_first BOOLEAN NOT NULL DEFAULT FALSE,
     axis hqp_ab_axis,                       -- the chain: the axis probed; NULL in the pair and the replay
-    check_step BOOLEAN NOT NULL DEFAULT FALSE,   -- the champion's replay after "worse"
+    -- After "worse": the champion heard again before AB-5; since, the same
+    -- two again, their order drawn afresh
+    check_step BOOLEAN NOT NULL DEFAULT FALSE,
     -- FALSE: the chain's, set aside by a failed focus check; the pair's (since
     -- AB-3), a round whose pauses came out uneven
     counted BOOLEAN NOT NULL DEFAULT TRUE,
-    swapped BOOLEAN,                        -- the chain: the answer made it champion (FALSE: kept theirs)
+    swapped BOOLEAN,                        -- the chain: the answer made it the one to beat (FALSE: kept)
     silence_s NUMERIC(5,2),                 -- the P its fragments were played at; NULL: before AB-2 (2026-11-23), or the chain's since 2026-12-08 (unaligned: gap_*_s)
     -- Since AB-3 (2026-12-08): how often each side was played again on demand
     -- ("Both again" counts on both), and the silence each was heard after at
@@ -1083,6 +1100,9 @@ CREATE TABLE IF NOT EXISTS hqp_library_files (
     CONSTRAINT chk_hqp_library_files_duration CHECK (duration_seconds IS NULL OR duration_seconds >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_track_id ON hqp_library_files(track_id);
+-- A queued slot held at an HQPlayer names its file by path: the queue's
+-- re-bind reads each one by it (playback/queue.py, _REBIND_HQP_SQL; 103)
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_path ON hqp_library_files(hqp_path);
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_recording_mbid
     ON hqp_library_files(recording_mbid) WHERE recording_mbid IS NOT NULL;
 
@@ -2972,6 +2992,17 @@ END $$ LANGUAGE plpgsql;
 DO $$ BEGIN
     CREATE TRIGGER trg_media_files_removed_notify
     AFTER DELETE ON media_files
+    REFERENCING OLD TABLE AS gone
+    FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- A slot held at an HQPlayer (`hqp`: a path in its own library) is stored with
+-- the queue too: a rescan forgetting its path, or a forgotten endpoint, wakes
+-- the same listener, which re-binds it to another copy of its track (B-357,
+-- 103).
+DO $$ BEGIN
+    CREATE TRIGGER trg_hqp_library_files_removed_notify
+    AFTER DELETE ON hqp_library_files
     REFERENCING OLD TABLE AS gone
     FOR EACH STATEMENT EXECUTE FUNCTION notify_files_removed();
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

@@ -952,6 +952,30 @@ class HqpLink:
         self.key = key
         self.host = host
         self.port = port
+        # Whether this HQPlayer is on this machine (hqp_library.is_here of the
+        # address dialled), decided at the link's events alone — made (the
+        # key's own answer), chosen (readdress), attached, a connection made
+        # (_reached: HQPlayer's return; an address that left the machine
+        # ends the connection) — and read between them: a queue's every item
+        # asks it (_stream_mode), and on a launcher the answer reads the
+        # interfaces (B-362). Written under _here_lock, with the address it
+        # answers for (decide_here)
+        self.here = key[0] == "here"
+        self._here_lock = threading.Lock()
+        # The take HQPlayer 6 named at the last answer a backend attached to
+        # it read, and the connections HQPlayer had ended by then: the next
+        # attachment counts its restart (HqpBackend._counted_afresh) and its
+        # return from them — a re-attach while it is away (the play gate)
+        # keeps the word its return gives, whether HQPlayer answers again
+        # before the new poller's first read or after it (B-356). A person's
+        # switch away, or another HQPlayer chosen, ends them (release,
+        # retire) until the next attach — a poller still running past the
+        # switch writes them no more: what HQPlayer did meanwhile is no
+        # return of this node's (saw_answer, under _take_lock)
+        self.serial_seen: Optional[int] = None
+        self.losses_seen: Optional[int] = None
+        self._take_kept = True
+        self._take_lock = threading.Lock()
         # The person's own acts of looking at this address going on now (the
         # picker's scan, "Add device by address": probing()): while one
         # lasts the link may dial an address neither chosen nor registered
@@ -1555,11 +1579,13 @@ class HqpLink:
         self._unreachable_until = 0.0
 
     def _reached(self, at: tuple) -> None:
-        """A connect to `at` went through: the breaker closes, and an HQPlayer
+        """A connect to `at` went through: whether HQPlayer is this machine's
+        is decided again (decide_here), the breaker closes, and an HQPlayer
         unreachable until now is said back, with how long it was away — or,
         reached at once at an address chosen since, said reached there, with
         how long the one before failed (one that failed there first is an
         episode of its own, _unreachable)."""
+        self.decide_here(at)
         self._unreachable_until = 0.0
         self.unreachable_why = ""
         watcher = self.watcher
@@ -1748,9 +1774,26 @@ class HqpLink:
         """`backend` drives this HQPlayer now: an attach intent, which
         supersedes the Stop a switch away owed it. Returns its number — the
         attachment."""
+        self.decide_here()
+        with self._take_lock:
+            self._take_kept = True
         self.attached = backend
         self.attachment = self.accept("attach")
         return self.attachment
+
+    def saw_answer(self, losses: int, serial: Optional[int]) -> None:
+        """The attached backend had an answer, the client's losses at it
+        (losses_seen) and HQPlayer 6's take, where it names one (serial_seen)."""
+        with self._take_lock:
+            if self._take_kept:
+                self.losses_seen = losses
+                if serial is not None:
+                    self.serial_seen = serial
+
+    def _end_take(self) -> None:
+        with self._take_lock:
+            self.serial_seen = self.losses_seen = None
+            self._take_kept = False
 
     def detach(self, backend) -> None:
         """`backend` drives this HQPlayer no more — an output switch, the
@@ -1777,6 +1820,7 @@ class HqpLink:
         and returns at once while HQPlayer is known to build: the Stop then
         stays owed, and what the person is told comes back. Past the build
         limit HQPlayer is left as it is."""
+        self._end_take()
         n = self.accept("switch")
         if ours is None:
             return None
@@ -1851,6 +1895,7 @@ class HqpLink:
             if self.state != "open":
                 return
             self.state, self.why = "retiring", why
+        self._end_take()
         with self._conn:
             self._conn.notify_all()
         self.lock.wake()
@@ -1928,9 +1973,7 @@ class HqpLink:
         self.client.close()
 
     def _selected(self) -> bool:
-        import hqp_library
-        address = hqp_library.driven()
-        return address is not None and self.key == _key(*address)
+        return selected() is self
 
     def _may_dial(self, at: tuple) -> bool:
         """The net under every caller's own rule (routes and tools ask
@@ -1953,15 +1996,38 @@ class HqpLink:
         node the host's address replaces a container loopback that reaches
         nothing. A live connection stays until it ends, a dial on its way
         goes on to the alias it dials (_connect), and the attached backend's
-        meter follows the alias at once."""
+        meter follows the alias at once. Chosen, the same alias included,
+        whether it is this machine's is decided again (decide_here)."""
         if (host, port) == (self.host, self.port):
+            self.decide_here()
             return
-        self.host, self.port = host, port
+        with self._here_lock:
+            self.host, self.port = host, port
         self.client.host, self.client.port = host, port
+        self.decide_here()
         logger.info("HQPlayer's link dials %s:%d from now on", host, port)
         attached = self.attached
         if attached is not None:
             attached.readdressed()          # its meter follows the alias
+
+    def decide_here(self, at: Optional[tuple] = None) -> None:
+        """Decide `here` — at one of the link's events, never per request —
+        for `at`, the address a connection reached, or the one dialled; the
+        answer stands only while the link still dials that address: a choice
+        made while it was read (readdress, a route's thread) decides its
+        own, and the read here, done outside the lock, never lands over it.
+        An answer its key no longer gives moves the link to the key it
+        gives (_rekey): an address that left this machine, or came back to
+        it, the HQPlayer driven keeping its one link (B-368)."""
+        import hqp_library
+        at = at or (self.host, self.port)
+        here = hqp_library.is_here(at[0])
+        with self._here_lock:
+            if at != (self.host, self.port):
+                return
+            self.here = here
+        if (self.key[0] == "here") != here:
+            _rekey(self, at, here)
 
     # -- the play gate ----------------------------------------------------------------
 
@@ -2061,8 +2127,32 @@ def _key(host: str, port: int) -> tuple:
 
 def link_for(host: str, port: int) -> HqpLink:
     """The link of the HQPlayer at this address — this machine's aliases are
-    one — made on first use; a closed one is made afresh."""
+    one — made on first use; a closed one is made afresh. The chosen link
+    while it dials that very address, never keyed again: whether an address
+    is this machine's may change under it (the interfaces, B-362), and the
+    HQPlayer it reaches keeps its one link, which decides that at its own
+    events (HqpLink.here) — a second link would be a second connection to
+    it, and another HQPlayer to the output switch (manager._same_hqplayer).
+    A link registered under this machine's key that dials an address the
+    machine no longer has is that address's HQPlayer now, never this
+    machine's: asked for by another of its aliases — before any event of
+    its own has moved it (HqpLink.decide_here) — it moves to its address's
+    key and the alias gets a link of its own (_rekey, B-368). That look
+    reads the interfaces only while the link registered dials an alias
+    other than the one asked."""
+    with _registry_lock:
+        link = _links.get(_chosen) if _chosen is not None else None
+        if link is not None and link.state != "closed" and (link.host, link.port) == (host, port):
+            return link
     key = _key(host, port)
+    with _registry_lock:
+        link = _links.get(key)
+        dials = None if link is None or link.state == "closed" else (link.host, link.port)
+    if dials is not None and dials != (host, port):
+        import hqp_library
+        here = hqp_library.is_here(dials[0])
+        if hqp_library.address_key(*dials, here=here) != key:
+            _rekey(link, dials, here)
     with _registry_lock:
         link = _links.get(key)
         if link is None or link.state == "closed":
@@ -2070,6 +2160,45 @@ def link_for(host: str, port: int) -> HqpLink:
             if _closed_why is not None:
                 link.close(_closed_why)
         return link
+
+
+def _rekey(link: HqpLink, dials: tuple, here: bool) -> None:
+    """`link` dials `dials`, whose answer to "this machine's?" is `here` now,
+    and its key says otherwise: an address that left this machine, or came
+    back to it (B-368). It goes to the key that answer gives — the chosen
+    link even where another link holds that key, for the HQPlayer driven
+    keeps its one link (that other, nothing driving it, retires); a link not
+    chosen finding that key held retires itself. `here` itself stays the
+    link's events' to decide (HqpLink.decide_here). Nothing moves if the
+    link left the registry, or the address it dials changed meanwhile:
+    checked and moved under the link's address lock, which readdress takes
+    to write the address."""
+    global _chosen
+    import hqp_library
+    moved = hqp_library.address_key(*dials, here=here)
+    gone = None
+    with _registry_lock:
+        key = link.key
+        if moved == key or _links.get(key) is not link:
+            return
+        with link._here_lock:
+            if (link.host, link.port) != dials:
+                return
+            del _links[key]
+            chosen = _chosen == key
+            there = _links.get(moved)
+            if chosen or there is None or there.state == "closed":
+                _links[moved] = link
+                gone = there if there is not None and there.state != "closed" else None
+            else:
+                gone = link
+            if chosen:
+                _chosen = moved
+            link.key = moved
+    logger.info("HQPlayer's link to %s:%d is %s from now on", dials[0], dials[1],
+                "this machine's" if here else "that address's, no longer this machine's")
+    if gone is not None:
+        gone.retire("another link is this HQPlayer's")
 
 
 @contextmanager
@@ -2092,17 +2221,18 @@ def probing(host: str, port: int):
 
 def selected() -> Optional[HqpLink]:
     """The link of the HQPlayer the person chose (hqp_library.driven), None
-    while none is chosen."""
-    global _chosen
+    while none is chosen. The start's first ask takes it as the chosen one
+    through choose: it dials the address saved from then on — a link
+    another alias of the same HQPlayer made first (a library row's, the
+    picker's) would follow that alias out of this machine (_rekey) while
+    the pick stays."""
     import hqp_library
     address = hqp_library.driven()
     if address is None:
         return None
-    link = link_for(*address)
     with _registry_lock:
-        if _chosen is None:
-            _chosen = link.key
-    return link
+        unchosen = _chosen is None
+    return choose(*address) if unchosen else link_for(*address)
 
 
 def chosen() -> HqpLink:
@@ -2122,12 +2252,20 @@ def choose(host: str, port: int) -> HqpLink:
     other link goes on: a library sync of another box, the picker's
     probes."""
     global _chosen
-    link = link_for(host, port)
-    link.readdress(host, port)
+    while True:
+        link = link_for(host, port)
+        with _registry_lock:
+            # moved off its key meanwhile by an event of its own (_rekey) —
+            # and retired, if another link held the key it went to: ask again
+            if _links.get(link.key) is not link:
+                continue
+            before, _chosen = _chosen, link.key
+            old = _links.get(before) if before is not None and before != link.key else None
+        break
     link.unretire()
-    with _registry_lock:
-        before, _chosen = _chosen, link.key
-        old = _links.get(before) if before is not None and before != link.key else None
+    # Chosen first: the alias's answer read again here may move the link
+    # (_rekey), and the chosen one keeps its key's place
+    link.readdress(host, port)
     if old is not None:
         old.retire("another HQPlayer was chosen")
     return link

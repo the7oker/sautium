@@ -178,6 +178,12 @@ hash and no sync time takes its first sighting as that time, the day
 "imported" became the sync time (2026-12-02, HQP5-COMPAT-1: an HQPlayer 5's
 library has no hash to say it).
 
+Then, once per database, the renderer last chosen as the output
+(`dlna_kept_v1`, _keep_last_renderer; DLNA-REMEMBER-1, 2026-12-10, B-369)
+joins the renderers the node keeps (`output.dlna_pinned`), the day every
+renderer chosen came to be kept: before it, one the owner switched away from
+left the Output picker at the next start until a scan found it again.
+
 Then, once per database, the library's folders (`library_folders_v1`,
 _library_folders; LIBRARY-FOLDERS-1, 2026-11-26): the one folder a node read
 until then becomes the first rows of `library_folders`. A node with roots
@@ -355,6 +361,33 @@ def _save_hqp_choice(conn) -> dict:
                         "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (key, json.dumps(value)))
     conn.commit()
     return {"chosen": chosen, "written": written}
+
+
+# What the node keeps of a renderer (routers.player._RECORD_FIELDS, which
+# this module does not import: it runs before anything serves)
+_RENDERER_FIELDS = ("udn", "name", "model", "manufacturer", "location", "locations")
+
+
+def _keep_last_renderer(conn) -> bool:
+    """dlna_kept_v1: the renderer last chosen as the output, kept among those
+    the Output picker lists at every start (`output.dlna_pinned`) under its
+    UDN's one form (routers.player.udn_key), what its row said when it was
+    chosen dropped. Whether it was added: a node that never chose one, or
+    keeps it already, is left as it is."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT key, value FROM user_settings "
+                    "WHERE key IN ('output.dlna_renderer', 'output.dlna_pinned')")
+        held = dict(cur.fetchall())
+        chosen, pins = held.get("output.dlna_renderer"), held.get("output.dlna_pinned") or []
+        udn = str((chosen or {}).get("udn") or "").strip().lower()
+        added = bool(udn) and udn not in {str(p.get("udn") or "").strip().lower() for p in pins}
+        if added:
+            record = {**{f: chosen[f] for f in _RENDERER_FIELDS if f in chosen}, "udn": udn}
+            cur.execute("INSERT INTO user_settings (key, value) VALUES ('output.dlna_pinned', %s::jsonb) "
+                        "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                        (json.dumps([*pins, record]),))
+    conn.commit()
+    return added
 
 
 def _rename_ai_provider(conn) -> int:
@@ -1199,6 +1232,10 @@ def apply_pending() -> dict:
         if not _marked(conn, "hqp_synced_v1"):
             out["hqp_libraries_stamped"] = _stamp_synced_libraries(conn)
             _mark(conn, "hqp_synced_v1")
+
+        if not _marked(conn, "dlna_kept_v1"):
+            out["dlna_kept"] = _keep_last_renderer(conn)
+            _mark(conn, "dlna_kept_v1")
 
         # First: it reads the seals to tell this node's records from another
         # author's, and the identity re-normalization below sheds every seal

@@ -1,7 +1,7 @@
 """AB-1's choices that need no HQPlayer (backend/playback/hqp_ab_search.py):
 who is compared and who is left out with what reason, the search that
 probes the strongest contrast first and narrows a bracket per axis, the
-chain's replay and focus check, the swap rules, the pair's balanced order
+blind chain's drawn order and focus check, the swap rules, the pair's balanced order
 and its stops, and the sitting's silence and lead (AB-1-DESIGN §9 tests
 4–10 and 12, on the logic itself)."""
 
@@ -195,8 +195,6 @@ def test_keep_listening_opens_the_axes_again_for_a_full_round():
     assert c.step() is None and c.ended == "done" and c.steps_left == S.CHAIN_STEPS - 3
     heard = {d.second for d in c.duels}
     assert c.more() and c.ended is None and c.steps_left == S.CHAIN_STEPS
-    # its steps counted on from the first round's (review round 1)
-    assert c.budget == 3 + S.CHAIN_STEPS
     step = c.step()
     assert step is not None and step.probe.name not in heard
     c = _chain([F("only", 1, phase=1.0)])
@@ -204,25 +202,20 @@ def test_keep_listening_opens_the_axes_again_for_a_full_round():
     assert c.step() is None and c.ended == "done" and not c.can_more() and not c.more()
 
 
-def test_a_better_swap_a_failed_check_set_aside_is_no_pick():
-    """Review round 2 (AB-4 item 4): a swap on "same", a check passed, a
-    swap on "better", then a failed check — the champion back on the "same"
-    swap while a flag still said "picked better": the break kept the
-    lighter one unasked. Read off the duels still counted, it is "no
-    difference" alone, and the sitting leaves him on his own."""
+def test_a_pick_a_failed_check_set_aside_is_no_pick():
+    """Review round 2 (AB-4 item 4): the one to beat changed on "same", a
+    check passed, changed again on "better", then a failed check — the one
+    to beat back on the "same" change: read off the duels still counted, it
+    is "no difference" alone, and the end says lighter, never preferred."""
     field = [F(f.name, f.order, speed=10.0, phase=f.at["phase"], cutoff=f.at["cutoff"],
                ringing=f.at["ringing"]) for f in FIELD]
     c = S.Chain(S.Search(field, CHAMP), CHAMP)
-    for a in ("same", "worse", "better", "better", "worse", "same"):
+    for a in ("same", "worse", "worse", "better", "worse", "same"):
         if c.step() is None:
             break
         c.answer(a)
-        if c.deciding is not None:
-            c.decide(True)
-    assert c.ended == "break" and c.champion != c.start
-    assert c.only_same() and c.kept() == c.start
-    c.lighter = True
-    assert c.kept() == c.champion
+    assert c.ended == "break" and c.winner() == c.champion != c.start
+    assert c.only_same()
 
 
 def test_a_chain_that_spent_its_steps_is_not_offered_more():
@@ -237,19 +230,19 @@ def test_a_chain_that_spent_its_steps_is_not_offered_more():
     assert not c.can_more() and not c.more()
 
 
-def test_his_filter_replaced_by_no_difference_alone_is_asked_back_at_the_end():
-    """AB-4 item 4: "no difference" still moves the champion to the faster
-    one within the sitting (Q13); at the end, a sitting whose every swap was
-    on "no difference" asks — his own the default; one swap on "better"
-    ends as before."""
+def test_a_winner_by_no_difference_alone_is_told_from_one_preferred():
+    """AB-4 item 4, AB-5: "no difference" still moves the one to beat to the
+    faster one within the sitting (Q13); the end offers it as lighter where
+    every change was on "no difference", as preferred after one "better"."""
     c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
     _play(c, "same", "same")
-    assert c.champion == "fast2" and c.only_same()
-    c.keep_start()
-    assert c.champion == "champ"
+    assert c.winner() == "fast2" and c.only_same() and c.start == "champ"
     c = _chain([F("fast", 1, speed=3.0, phase=1.0), F("fast2", 2, speed=5.0, cutoff=0.5)])
     _play(c, "better", "same")
-    assert c.champion == "fast2" and not c.only_same()
+    assert c.winner() == "fast2" and not c.only_same()
+    c = _chain([F("close", 1, speed=2.1, phase=1.0)])
+    _play(c, "same")
+    assert c.winner() is None
 
 
 def test_the_pool_is_the_answer_trees_first_probes_and_bounded():
@@ -266,50 +259,105 @@ def _chain(field=FIELD, champ=CHAMP, **kw):
 
 
 def _play(chain, *answers):
+    """Each step answered by the candidate's outcome; the steps as played."""
     played = []
     for a in answers:
         step = chain.step()
-        played.append(step.plays)
+        played.append(step)
         chain.answer(a)
     return played
 
 
-def test_every_step_plays_the_one_before_then_the_next_and_the_duels_name_who_was_heard():
-    """AB-3 Q15: every step plays both fragments it compares, back to back —
-    the one heard last, then the next one; after "worse" the one before,
-    then the champion."""
-    c = _chain()
-    plays = _play(c, "better", "worse", "better", "same")
-    a, b = plays[0][1], plays[1][1]
-    assert plays[0] == ["champ", a] and plays[1] == [a, b]
-    assert plays[2] == [b, a]                 # the one before, then the champion (a, since the swap)
-    nxt = plays[3][1]
-    assert plays[3] == [a, nxt]
-    d = [(x.first, x.second, x.answer, x.check) for x in c.duels]
-    assert d == [("champ", a, "second", False), (a, b, "first", False),
-                 (b, a, "second", True), (a, nxt, "same", False)]
+def test_every_step_plays_the_one_to_beat_and_a_probe_in_an_order_drawn_per_step():
+    """AB-5 (the owner, 2026-12-10): each step plays A and B, the order
+    drawn per step; what it compares is the one to beat and the probe, and
+    the duel names them by role whatever the order heard."""
+    firsts = set()
+    for seed in range(40):
+        c = _chain(rng=random.Random(seed))
+        step = c.step()
+        assert sorted(step.plays) == sorted(["champ", step.probe.name])
+        assert (step.ref, step.name) == ("champ", step.probe.name)
+        firsts.add(step.plays[0] == "champ")
+        d = c.answer("better")
+        assert (d.first, d.second, d.answer) == ("champ", step.name, "second")
+        assert d.second_first == (step.plays[0] == step.name)
+        # the probe preferred is the one to beat from the next step on
+        nxt = c.step()
+        assert nxt.ref == step.name and nxt.name not in ("champ", step.name)
+    assert firsts == {True, False}
 
 
-def test_a_failed_focus_check_sets_the_answers_since_aside_and_undoes_the_swap():
-    c = _chain()
-    _play(c, "better", "worse", "same")       # the replay: no difference
-    assert c.ended == "break" and c.champion == "champ"
-    assert [x.counted for x in c.duels] == [False, False, False]
-    assert c.step() is None
+def test_the_side_tapped_is_read_by_who_played_there():
+    for seed in range(20):
+        c = _chain(rng=random.Random(seed))
+        step = c.step()
+        a_is_probe = step.plays[0] == step.name
+        assert c.outcome("a") == ("better" if a_is_probe else "worse")
+        assert c.outcome("b") == ("worse" if a_is_probe else "better")
+        assert c.outcome("same") == "same"
+
+
+def test_over_a_sitting_the_one_to_beat_plays_first_in_half_the_steps():
+    """C1: the draw is balanced over the sitting's steps in blocks of two —
+    listeners lean to the second heard, and the lean must favour neither
+    the candidates nor the one to beat."""
+    field = [F(f"f{i}", i, phase=i / 20, cutoff=(i * 7 % 20) / 20, ringing=float(i * 13 % 20))
+             for i in range(1, 20)]
+    orders = set()
+    for seed in range(300):
+        c = _chain(field, rng=random.Random(seed))
+        firsts = []
+        while (step := c.step()) is not None:
+            firsts.append(step.plays[0] == step.ref)
+            c.answer("better")
+            if len(firsts) % 2 == 0:
+                assert firsts.count(True) == len(firsts) // 2
+        assert len(firsts) == S.CHAIN_STEPS
+        orders.add(tuple(firsts[:2]))
+    assert orders == {(True, False), (False, True)}            # not fixed within a block
+
+
+def test_after_an_answer_for_the_one_to_beat_the_same_two_play_again_in_a_fresh_order():
+    """The focus check, blind (AB-5 Q3): the same two as an ordinary step,
+    the order drawn afresh — never a forced swap, which could be answered
+    without listening."""
+    same_order = set()
+    for seed in range(60):
+        c = _chain(rng=random.Random(seed))
+        first, = _play(c, "worse")
+        check = c.step()
+        assert check.kind == "check" and (check.ref, check.name) == (first.ref, first.name)
+        same_order.add(check.plays == first.plays)
+        d = c.answer("worse")                       # the one to beat again: passed
+        assert d.check and (d.first, d.second, d.answer) == ("champ", first.name, "first")
+        assert c.ended is None and c.step().kind == "next"
+        assert c.steps_left == S.CHAIN_STEPS - 1    # the check is no step of the budget
+    assert same_order == {True, False}
+
+
+def test_a_failed_focus_check_sets_the_answers_since_aside_and_undoes_the_change():
+    for failed in ("same", "better"):
+        c = _chain()
+        _play(c, "better", "worse", failed)
+        assert c.ended == "break" and c.champion == "champ" and c.winner() is None
+        assert [x.counted for x in c.duels] == [False, False, False]
+        assert c.step() is None
 
 
 def test_a_passed_check_keeps_what_came_before_it():
     c = _chain()
-    _play(c, "better", "worse", "better", "worse", "worse")
+    _play(c, "better", "worse", "worse", "worse", "same")
     assert c.ended == "break" and c.champion == c.duels[0].second
     assert [x.counted for x in c.duels] == [True, True, True, False, False]
 
 
-def test_better_swaps_at_once():
+def test_a_probe_preferred_is_the_one_to_beat_at_once_and_their_own_stays_the_start():
     c = _chain()
     step = c.step()
     c.answer("better")
-    assert c.champion == step.plays[1] and c.duels[0].swapped is True
+    assert c.champion == step.name and c.duels[0].swapped is True
+    assert c.start == "champ" and c.winner() == step.name
 
 
 def test_no_difference_keeps_the_faster_only_past_ten_per_cent():
@@ -318,21 +366,22 @@ def test_no_difference_keeps_the_faster_only_past_ten_per_cent():
     c = _chain(fast)
     _play(c, "same")
     assert c.champion == "fast" and c.duels[0].swapped is True
-    assert c.note == {"same": True, "faster": True, "a": 3.0, "b": 2.0}
     c = _chain(close)
     _play(c, "same")
     assert c.champion == "champ" and c.duels[0].swapped is False
 
 
-def test_a_costly_probe_asks_before_the_swap_and_keep_mine_keeps_it():
-    for field in ([F("tight", 1, klass="tight", speed=1.9, phase=1.0)],
-                  [F("slow-ish", 1, speed=0.9, phase=1.0)]):        # under half of 2.0
+def test_a_winner_that_costs_clearly_more_than_theirs_is_known_at_the_end():
+    """§5.2's rule, said at the end since AB-5: near real time, or under
+    half their own speed — never asked mid-sitting."""
+    for field, costly in (([F("tight", 1, klass="tight", speed=1.9, phase=1.0)], True),
+                          ([F("slow-ish", 1, speed=0.9, phase=1.0)], True),        # under half of 2.0
+                          ([F("light", 1, speed=1.6, phase=1.0)], False)):
         c = _chain(field)
-        c.step()
+        step = c.step()
         c.answer("better")
-        assert c.deciding is not None and c.note["cost"] and c.step() is None
-        c.decide(False)
-        assert c.champion == "champ" and c.duels[0].swapped is False
+        assert c.step() is None or c.step().kind == "next"     # nothing waits for a decision
+        assert c.winner() == step.name and c.costly(step.name) is costly
 
 
 def test_the_chain_ends_at_its_cap_or_when_no_probe_is_left():
