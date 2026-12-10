@@ -378,6 +378,8 @@ const scenarios = {
       upstreamBeforeGood: upstreamCount(),
       first: (await raw("/v1/artist/info", good)).status,
       replayed: (await raw("/v1/artist/info", good)).status,
+      seen: tables().seen.map((r) => r.until),
+      goodTs: good.ts,
     };
     env.DENIED_KEYS = `  ${"ab".repeat(32)}\n${node.key.pubHex.toUpperCase()} `;
     out.denied = (await ask(node, "/v1/artist/info", req)).status;
@@ -470,6 +472,7 @@ const scenarios = {
     out.together = { calls: upstreamCount() - before, charged: [x.body.charged, y.body.charged].sort(),
                      same: JSON.stringify(x.body.data) === JSON.stringify(y.body.data) };
     out.bytesOk = tables().cache.every((r) => r.bytes === Buffer.byteLength(r.k) + Buffer.byteLength(r.body));
+    out.usedAreDays = tables().cache.every((r) => r.used % DAY === 0);
     return out;
   },
 
@@ -494,6 +497,7 @@ const scenarios = {
   async counter() {
     // --patch makes the network's cap 12: every call counts, errors and retries too.
     const node = await newNode();
+    const day0 = Math.floor(Date.now() / DAY);
     const statuses = [];
     upstream.next.push({ status: 200, body: { error: 8, message: "Operation failed - try again" } });
     upstream.next.push({ status: 502, text: "<html>bad gateway</html>" });
@@ -511,11 +515,16 @@ const scenarios = {
     env.NETWORK_CAP = "1000000";
     const raisedByVariable = (await ask(node, "/v1/artist/info", { artist: "Variable" })).status;
     delete env.NETWORK_CAP;
-    // 32 days and an hour on, the window has let the first calls go.
-    clock.offset = 32 * DAY + 2 * 3_600_000;
+    // A call counts for the day under way and the 32 after it: still a
+    // minute before the midnight that ends them, gone at it.
+    const frees = Date.parse(refused.body.frees_at);
+    clock.offset = frees - 60_000 - realNow();
+    const lastMinute = (await ask(node, "/v1/artist/info", { artist: "Not Yet" })).status;
+    clock.offset = frees - realNow();
     const after = await ask(node, "/v1/artist/info", { artist: "Next Window" });
-    return { statuses, counted, upstreamAtCap: callsAtCap, refused: refused.body, refusedStatus: refused.status,
-             cachedStill, scrobbleAtCap, raisedByVariable, afterWindow: after.status, nodeRows: tables().node_spend };
+    return { day0, statuses, counted, upstreamAtCap: callsAtCap, refused: refused.body, refusedStatus: refused.status,
+             cachedStill, scrobbleAtCap, raisedByVariable, lastMinute, afterWindow: after.status,
+             nodeRows: tables().node_spend };
   },
 
   async lanes() {
@@ -607,7 +616,9 @@ const scenarios = {
   async queued() {
     // --real-pace: five asks at once hold their turns 0.6 s apart. Last.fm's
     // first answer is a 29: the turns still waiting go back unasked. The
-    // backoff over, five again, and its first answer a 26.
+    // backoff over, five again, and Last.fm takes a second to give the first
+    // its 26: the second has left by then, and the three still waiting meet
+    // the stop at their start.
     const node = await newNode();
     const five = (tag) => Promise.all(Array.from({ length: 5 }, (_, i) => ask(node, "/v1/tag/info", { tag: `${tag} ${i}` })));
     const counted = () => tables().lane_calls.reduce((s, r) => s + r.n, 0);
@@ -618,7 +629,7 @@ const scenarios = {
     const out = { limited: limited.map((r) => [r.status, r.body.error]), limitedCalls: upstreamCount() - calls,
                   limitedCounted: [counted(), spent()] };
     clock.offset += 31_000;
-    upstream.next.push({ status: 403, body: { error: 26, message: "Suspended API key" } });
+    upstream.next.push({ status: 403, body: { error: 26, message: "Suspended API key" }, delayMs: 1_000 });
     calls = upstreamCount();
     const stopped = await five("Stopped");
     Object.assign(out, { stopped: stopped.map((r) => [r.status, r.body.error]), stoppedCalls: upstreamCount() - calls,
@@ -664,7 +675,7 @@ const scenarios = {
     // --patch: a lookup share of one. A store of 2 000 keys counting in the
     // lookups; then one node's call, its answer asked again from the cache,
     // and its asks past its share: what each ran, and how SQLite runs it.
-    clock.offset = Math.floor(realNow() / 3_600_000) * 3_600_000 + 1_800_000 - realNow();
+    clock.offset = Math.floor(realNow() / DAY) * DAY + DAY / 2 - realNow();
     const day = Math.floor(Date.now() / DAY);
     const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, 5)");
     const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
@@ -739,23 +750,27 @@ const scenarios = {
     // it. The crowd's end two days on carries F: its refusal frees then, and
     // F is served at that instant. Then a crowd whose ends carry F nowhere
     // before its own: no moves_at, the refusal frees at F's own renewal.
-    // Last, G, born an hour ago, at its share with another young key: the
-    // young keys' half full holds G past the crowd's end — its refusal frees
-    // at its week's end.
+    // Then F at the ceiling: X's end tomorrow lifts the level past it, and
+    // F's share no further than the ceiling — nothing said either. Last, G,
+    // born an hour ago, at its share with another young key: the young keys'
+    // half full holds G past the crowd's end — its refusal frees at its
+    // week's end.
     const f = await newNode();
     const fBorn = Date.parse(f.cert.issued_at);
-    const seed = async (day, crowdStarted, young = []) => {
+    const plant = async (rows) => {
       for (const t of ["node_spend", "nodes"]) deskDb.exec(`DELETE FROM ${t}`);
       const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, ?)");
       const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
-      const old = Date.now() - 40 * DAY;
-      const rows = [["a".repeat(64), day - 31, 40, old], [f.key.pubHex, day, 20, fBorn],
-                    ...[1, 2, 3, 4, 5].map((k) => [String(k).repeat(64), crowdStarted, 10, old]), ...young];
       for (const [key, started, n, at] of rows) {
         spend.run(key, started, n);
         born.run(key, at);
       }
       await restartDesk();
+    };
+    const seed = (day, crowdStarted, young = []) => {
+      const old = Date.now() - 40 * DAY;
+      return plant([["a".repeat(64), day - 31, 40, old], [f.key.pubHex, day, 20, fBorn],
+                    ...[1, 2, 3, 4, 5].map((k) => [String(k).repeat(64), crowdStarted, 10, old]), ...young]);
     };
     let i = 0;
     const at = async (ms, node = f) => {
@@ -770,6 +785,8 @@ const scenarios = {
     const day2 = Math.floor(Date.now() / DAY);
     await seed(day2, day2);
     Object.assign(out, { day2, never: await at(null) });
+    await plant([["a".repeat(64), day2 - 31, 30, Date.now() - 40 * DAY], [f.key.pubHex, day2, 60, fBorn]]);
+    Object.assign(out, { ceiling: await at(null) });
     clock.offset = 0;
     const g = await newNode({ issuedAt: new Date(realNow() - 3_600_000) });
     const gBorn = Date.parse(g.cert.issued_at);

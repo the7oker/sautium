@@ -8,8 +8,8 @@ a connected account — held, or waiting for the person to connect it again —
 and returns. Nothing waits on Last.fm, and a refusal or an outage loses
 nothing: a row leaves when Last.fm has answered for it. A listen heard while
 the switch is off is never queued, and what waits goes only while it is on:
-turned off, nothing is posted from that moment; turned on again, what waited
-goes, within Last.fm's two weeks.
+turned off, nothing is posted from that moment — not the rest of a batch being
+halved either; turned on again, what waited goes, within Last.fm's two weeks.
 
 Every call spends this node's share of the Worker's scrobble lane — 60 to
 600 calls in 32 days, by how many nodes scrobble (worker/lastfm.js) — so a
@@ -35,7 +35,9 @@ wait, and then by its word:
     its code): a backoff of this process's, 30 minutes doubling to a day —
     the Worker names no end for a stop;
   - the Worker cannot be reached: 30 minutes, never escalated (an outage
-    costs Last.fm nothing).
+    costs Last.fm nothing);
+  - a pass of its own that failed (the database gone, a fault): the
+    backoff, so plays set aside do not wait for the next play to come back.
 A call that failed is never asked again at once (lastfm.scrobble): its batch
 goes when the road next lets it — and one Last.fm took whose answer was lost
 on the way back reaches it twice (LASTFM-WORKER-1-PROPOSAL § 8).
@@ -202,7 +204,11 @@ def _consume() -> None:
             due = drain()
         except Exception as e:
             logger.error("Last.fm scrobbles: sending failed: %s", e, exc_info=True)
-            due = None
+            # A pass that failed read no time to come back — plays set aside
+            # would wait for the next play — so the backoff names one
+            _hold(0, "sending failed", escalate=True)
+            with _lock:
+                due = _held_until
 
 
 def _hold(seconds: float, why: str, *, escalate: Optional[bool] = None) -> None:
@@ -380,11 +386,15 @@ def _carry(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
     (_set_aside), so the plays behind it go first; with nothing carried the
     fault may be the request's, and the outbox waits on the backoff as well.
     True when the outbox may go on; False when it waits: for the road's word,
-    the backoff, or the account connected again."""
+    the backoff, the account connected again, or the switch."""
     import lastfm
     calls = 2 * math.ceil(math.log2(len(rows))) + 1
     parts, alone, carried, held, why = deque([rows]), [], False, False, None
     while parts and calls and not held:
+        if not _switch_on():
+            # Scrobbling turned off: nothing more goes from that moment
+            held = True
+            break
         part = parts.popleft()
         calls -= 1
         try:
@@ -415,7 +425,7 @@ def _carry(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
             _sent([row])
         alone = []
     if held:
-        # what the road's word stopped waits for it, as any play does
+        # what the road's word or the switch stopped waits for it, as any play does
         return False
     left = [r for part in parts for r in part] + [row for row, _ in alone]
     if left:

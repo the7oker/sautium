@@ -12,8 +12,8 @@
  *     app uses — every image dropped, Last.fm's `url` fields and the bios'
  *     licence notices kept — and kept in one countable cache: at most 40 MB,
  *     a fetch's life at most 30 days (an upstream Cache-Control or Expires
- *     that is shorter wins), gone after 14 days unasked, filled only by a
- *     node's request;
+ *     that is shorter wins), gone 14 days after the day it was last asked,
+ *     filled only by a node's request;
  *   - the person's own account, through the ticket their node was handed at
  *     the session exchange: the scrobble (batches of at most 50), the
  *     now-playing, the newest listens of their history. The Worker signs
@@ -27,13 +27,15 @@
  * everything, 33 everything but the scrobbling methods, its 29 backs the
  * pace off), and the cache. It keeps no record of who asked for what: one
  * count per key and lane over the key's own 32 days (never a day of it), the
- * cache's answers (lookups only, nobody's in particular, each under exactly
- * what Last.fm was asked), and the signatures of the last two minutes. Workers Logs
- * are off for this Worker (lastfm.toml), and nothing here logs a request's
- * contents. What an answer tells a node of the others is in its share: the
- * level their counts leave it and, once it has spent its share, the first day
- * one of their 32 days ends that would carry it further (`moves_at`, a UTC
- * midnight) — never whose.
+ * network's count per lane and day, the cache's answers (lookups only,
+ * nobody's in particular, each under exactly what Last.fm was asked, with the
+ * day each was last asked), and the signatures of the last three minutes.
+ * Workers Logs are off for this Worker (lastfm.toml), and nothing here logs a
+ * request's contents. What an answer tells a node of the others is in its
+ * share — the level their counts leave it and, once it has spent its share,
+ * the first day one of their 32 days ends that would carry it further
+ * (`moves_at`, a UTC midnight) — and in a kept answer: that the item was asked
+ * before, and on which day (`fetched_at`, a UTC midnight); never whose.
  *
  * The owner's variables (Cloudflare's dashboard; keep_vars keeps them over a
  * deploy): PAUSED ("true": every route refuses), LASTFM_RESUMED_AT (an ISO
@@ -56,13 +58,15 @@ const DAY = 24 * HOUR;
 // The network's cap: every lane's calls in any 32 days. A constant, never a
 // variable: Last.fm's terms (4.4) allow 50 000 a calendar month, and 49 000
 // in any 32 days keeps every calendar month under it whatever clock Last.fm's
-// month follows. Counted in hours; the window reads one hour more than 32
-// days, so no stretch of 32 days escapes it.
+// month follows. Counted in days, the day under way and the 32 before it: a
+// call counts for 32 days at least and 33 at most, so no stretch of 32 days
+// escapes it — and no hour is kept, which for the few nodes of a lane would
+// be their listening hours.
 const NETWORK_CAP = 49_000;
-const WINDOW_HOURS = 32 * 24;
-// A key's spend in a lane is one count over its own 32 days, from its first
-// call in them — the legal read's "per key for the month" (§ 7), never which
-// day it asked; its next call after them starts a new count.
+// The network's window, in days; and a key's spend in a lane is one count
+// over its own 32 days, from its first call in them — the legal read's "per
+// key for the month" (§ 7), never which day it asked; its next call after
+// them starts a new count.
 const WINDOW_DAYS = 32;
 // Starts at least this far apart, every lane's: over 0.5 s keeps any 300 s
 // window within the terms' two a second on average.
@@ -73,7 +77,9 @@ const BACKOFF_FIRST_MS = 30_000;
 const BACKOFF_LAST_MS = 15 * MINUTE;
 const UPSTREAM_TIMEOUT_MS = 20_000;
 // A request is good this long either side of the Worker's clock; its
-// signature is remembered until then, so it is answered once.
+// signature is remembered a whole window past the last instant the front
+// takes it — a copy sent at that edge still meets it at the desk, its way
+// there and the two clocks' difference included — so it is answered once.
 const SKEW_S = 60;
 const MAX_BODY_BYTES = 64 * 1024;
 // The cache: what it keeps, in UTF-8 bytes of key and answer (the terms
@@ -371,7 +377,7 @@ async function admit(envelope, path, env) {
   }
   if (!isPlainObject(req)) return invalid();
   return { req, pubkey: cert.pubkey, born: Date.parse(cert.issued_at), sig: envelope.sig.toLowerCase(),
-           until: (envelope.ts + SKEW_S + 1) * 1000 };
+           until: (envelope.ts + 2 * SKEW_S + 1) * 1000 };
 }
 
 function deniedKeys(env) {
@@ -412,7 +418,7 @@ export class LastfmDesk {
     this.backoffUntil = 0;
     this.lastStart = 0;
     // The window's counts, the network's and each lane's, in memory: read
-    // from storage once an hour (the window moves by hours), kept with every
+    // from storage once a day (the window moves by days), kept with every
     // turn given or given back in between — no request sums the store.
     this.totals = null;
     // Each lane's water level (levelOf), until a call in the lane is counted
@@ -423,8 +429,8 @@ export class LastfmDesk {
     this.inflight = new Map();
     state.blockConcurrencyWhile(async () => {
       for (const ddl of [
-        `CREATE TABLE IF NOT EXISTS lane_calls (lane TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL,
-                                                PRIMARY KEY (lane, hour)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS lane_calls (lane TEXT NOT NULL, day INTEGER NOT NULL, n INTEGER NOT NULL,
+                                                PRIMARY KEY (lane, day)) WITHOUT ROWID`,
         `CREATE TABLE IF NOT EXISTS node_spend (lane TEXT NOT NULL, pubkey TEXT NOT NULL, started INTEGER NOT NULL,
                                                 n INTEGER NOT NULL, PRIMARY KEY (lane, pubkey)) WITHOUT ROWID`,
         `CREATE TABLE IF NOT EXISTS nodes (pubkey TEXT PRIMARY KEY, born INTEGER NOT NULL) WITHOUT ROWID`,
@@ -496,15 +502,14 @@ export class LastfmDesk {
     // half of the lookups), then a turn in the pace — counted when given,
     // before the call: what Last.fm receives, answered or not, is a call.
     const lane = this.laneOf(ask.lane);
-    const hour = Math.floor(now / HOUR);
     const day = Math.floor(now / DAY);
-    const totals = this.totalsAt(hour);
+    const totals = this.totalsAt(day);
     const inLane = totals.lanes.get(ask.lane) ?? 0;
     if (totals.network >= NETWORK_CAP || inLane >= lane.cap) {
-      // Free again when the window's oldest hour of what is full leaves it.
+      // Free again when the window's oldest day of what is full leaves it.
       const oldest = totals.network >= NETWORK_CAP ? Math.min(...totals.oldest.values()) : totals.oldest.get(ask.lane);
       return [503, { error: "spent", lane: ask.lane,
-                     frees_at: new Date((oldest + WINDOW_HOURS + 1) * HOUR).toISOString() }];
+                     frees_at: new Date((oldest + WINDOW_DAYS + 1) * DAY).toISOString() }];
     }
     const share = this.shareOf(ask, now);
     const young = ask.lane === "lookup" && now - ask.born < YOUNG_MS
@@ -522,8 +527,8 @@ export class LastfmDesk {
     this.next = slot + PACE_MS;
     const since = day - WINDOW_DAYS;
     const started = this.state.storage.transactionSync(() => {
-      this.sql.exec(`INSERT INTO lane_calls (lane, hour, n) VALUES (?, ?, 1)
-                     ON CONFLICT (lane, hour) DO UPDATE SET n = n + 1`, ask.lane, hour);
+      this.sql.exec(`INSERT INTO lane_calls (lane, day, n) VALUES (?, ?, 1)
+                     ON CONFLICT (lane, day) DO UPDATE SET n = n + 1`, ask.lane, day);
       this.sql.exec(`INSERT INTO nodes (pubkey, born) VALUES (?, ?)
                      ON CONFLICT (pubkey) DO UPDATE SET born = excluded.born`, ask.pubkey, ask.born);
       // The key's count, or a new one once its 32 days have ended
@@ -535,9 +540,9 @@ export class LastfmDesk {
     });
     totals.network += 1;
     totals.lanes.set(ask.lane, inLane + 1);
-    if (!totals.oldest.has(ask.lane)) totals.oldest.set(ask.lane, hour);
+    if (!totals.oldest.has(ask.lane)) totals.oldest.set(ask.lane, day);
     this.levels.delete(ask.lane);
-    Object.assign(ask, { slot, hour, started });
+    Object.assign(ask, { slot, day, started });
     return null;
   }
 
@@ -545,7 +550,7 @@ export class LastfmDesk {
     // A turn given and not taken — a stop, or the backoff a 29 began, came
     // while it waited: Last.fm was asked nothing, and nothing is counted.
     this.state.storage.transactionSync(() => {
-      this.sql.exec("UPDATE lane_calls SET n = n - 1 WHERE lane = ? AND hour = ?", ask.lane, ask.hour);
+      this.sql.exec("UPDATE lane_calls SET n = n - 1 WHERE lane = ? AND day = ?", ask.lane, ask.day);
       this.sql.exec("UPDATE node_spend SET n = n - 1 WHERE lane = ? AND pubkey = ? AND started = ?",
                     ask.lane, ask.pubkey, ask.started);
       // A count the turn began is no count: the key has none, as before it.
@@ -558,22 +563,22 @@ export class LastfmDesk {
     this.levels.delete(ask.lane);
   }
 
-  totalsAt(hour) {
+  totalsAt(day) {
     // The window's counts, the network's and each lane's, and each lane's
-    // oldest counted hour, as of this hour: read from storage when the hour
+    // oldest counted day, as of this day: read from storage when the day
     // turns (and a new instance's first ask), kept with every turn given or
     // given back in between.
-    if (this.totals !== null && this.totals.hour === hour) return this.totals;
+    if (this.totals !== null && this.totals.day === day) return this.totals;
     const lanes = new Map();
     const oldest = new Map();
     let network = 0;
-    for (const r of this.sql.exec(`SELECT lane, sum(n) AS n, min(hour) AS first FROM lane_calls
-                                    WHERE hour >= ? AND n > 0 GROUP BY lane`, hour - WINDOW_HOURS).toArray()) {
+    for (const r of this.sql.exec(`SELECT lane, sum(n) AS n, min(day) AS first FROM lane_calls
+                                    WHERE day >= ? AND n > 0 GROUP BY lane`, day - WINDOW_DAYS).toArray()) {
       lanes.set(r.lane, r.n);
       oldest.set(r.lane, r.first);
       network += r.n;
     }
-    this.totals = { hour, network, lanes, oldest };
+    this.totals = { day, network, lanes, oldest };
     return this.totals;
   }
 
@@ -714,7 +719,10 @@ export class LastfmDesk {
       body = { ok: true, data };
     }
     const life = Math.min(CACHE_LIFE_MS, answer.lifeMs);
-    body = { ...body, fetched_at: new Date(now).toISOString(), expires_at: new Date(now + life).toISOString() };
+    // Their days, never their instants: a hit costs nothing, and an instant
+    // would date, for any node that asks, one person's page or play.
+    body = { ...body, fetched_at: new Date(midnight(now)).toISOString(),
+             expires_at: new Date(midnight(now + life)).toISOString() };
     if (life > 0) this.keep(ask.cacheKey, body, now, now + life);
     return [200, body];
   }
@@ -727,13 +735,14 @@ export class LastfmDesk {
       return null;
     }
     // The order the cap evicts in, and the 14 days unasked, read in days: a
-    // hit writes its row at most once a day.
-    if (row.used <= now - DAY) this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", now, key);
+    // hit writes the day it came, never its instant, at most once a day.
+    if (row.used < midnight(now)) this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", midnight(now), key);
     return JSON.parse(row.body);
   }
 
   keep(key, body, now, expires) {
-    // Into the cache, the least recently asked going first while it is full.
+    // Into the cache, under the day it was asked: the least recently asked
+    // going first while it is full.
     const text = JSON.stringify(body);
     const bytes = utf8(key).byteLength + utf8(text).byteLength;
     if (bytes > CACHE_CAP_BYTES) return;
@@ -745,7 +754,7 @@ export class LastfmDesk {
                                 RETURNING bytes`).one().bytes;
       }
       this.sql.exec("INSERT INTO cache (k, body, bytes, used, expires) VALUES (?, ?, ?, ?, ?)",
-                    key, text, bytes, now, expires);
+                    key, text, bytes, midnight(now), expires);
     });
   }
 
@@ -760,10 +769,9 @@ export class LastfmDesk {
   }
 
   sweep(now) {
-    const hour = Math.floor(now / HOUR);
     const day = Math.floor(now / DAY);
     this.sql.exec("DELETE FROM cache WHERE expires <= ? OR used <= ?", now, now - CACHE_IDLE_MS);
-    this.sql.exec("DELETE FROM lane_calls WHERE hour < ?", hour - WINDOW_HOURS);
+    this.sql.exec("DELETE FROM lane_calls WHERE day < ?", day - WINDOW_DAYS);
     this.sql.exec("DELETE FROM node_spend WHERE started <= ?", day - WINDOW_DAYS);
     this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_spend)");
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
@@ -772,6 +780,11 @@ export class LastfmDesk {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function midnight(ms) {
+  // The UTC day an instant falls in, as its first millisecond
+  return Math.floor(ms / DAY) * DAY;
 }
 
 function waterLevel(capacity, spends) {

@@ -217,10 +217,12 @@ as a line below says. What leaves, and where:
   offline. And every request to Last.fm: your node's address and key, the artist or tag asked, and, once you
   connect Last.fm, your account's session key, each play you scrobble, the now-playing if you turn it on, and
   your newest listens as your node imports them. It keeps no record of which node asked for what — only counts
-  per key over 32 days and per address over seconds, for each node's share and its limits — and Last.fm's
-  answers for up to 30 days, tied to no node; session keys, plays and listens pass through and are never kept or
-  logged. What it tells a node of the others is in that node's share: the level their counts leave it and, once
-  the node has spent its share, the first day one of their 32 days ends that would give it more — never whose.
+  per key over 32 days, the network's per lane and day, and per address over seconds, for each node's share and
+  its limits — and Last.fm's answers for up to 30 days, tied to no node, with the day each was last asked;
+  session keys, plays and listens pass through and are never kept or logged. What it tells a node of the others
+  is in that node's share — the level their counts leave it and, once the node has spent its share, the first
+  day one of their 32 days ends that would give it more — and in an answer it kept: that the artist or tag was
+  asked before, and on which day; never whose.
   Cloudflare processes it all as the maintainer's processor, also outside the EEA, under its
   data-processing addendum (the EU's standard contractual clauses and the Data Privacy Framework). Why: to
   serve Last.fm's data within Last.fm's limits under one key, and your plays because you connected your account.
@@ -230,9 +232,10 @@ as a line below says. What leaves, and where:
   (biographies, tags, similar artists, seen by Last.fm with the Worker's address, not yours; your plays under
   your account only once you connect it and keep **Scrobbling** on — sent in batches, at once when 50 wait and
   otherwise within hours of a pause or stop (13 at most while this node's share of the network's scrobbles
-  lasts), and a play left unsent for two weeks — Scrobbling off, the account to connect again, the road closed,
-  the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
-  then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
+  lasts; a play Last.fm refuses waits longer, set aside so the plays after it go), and a play left unsent for two
+  weeks — Scrobbling off, the account to connect again, the road closed, the share spent — dropped, as Last.fm
+  takes none older; switch it off in **Profile**, which sends nothing from then on and what waits once it is on
+  again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
   Archive, the Deezer public API (artist photos, catalogue lookup, 30-second previews), LRCLIB and, with your
   own token, Genius. The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,

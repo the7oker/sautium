@@ -488,6 +488,35 @@ def test_a_failed_call_is_never_asked_again_at_once(node, worker):
     assert len(_outbox(node)) == 2
 
 
+def test_a_pass_that_fails_arms_the_backoff_and_looks_again_at_its_end(node, monkeypatch, caplog):
+    """A pass that failed — the database gone, a fault — read no time to
+    come back: the backoff names one, so plays set aside come back on their
+    own, not with the next play."""
+    class Woken(Exception):
+        pass
+
+    waits = []
+
+    class Wake:
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 2:
+                raise Woken
+
+        def clear(self):
+            pass
+
+    def failing():
+        raise RuntimeError("the database is gone")
+    monkeypatch.setattr(lastfm_scrobbles, "_wake", Wake())
+    monkeypatch.setattr(lastfm_scrobbles, "drain", failing)
+    with caplog.at_level("ERROR", logger=lastfm_scrobbles.logger.name), pytest.raises(Woken):
+        lastfm_scrobbles._consume()
+    assert waits[0] is None and 29 * 60 < waits[1] <= 30 * 60 and 29 * 60 < _held_for() <= 30 * 60
+    said = [r.getMessage() for r in caplog.records if r.name == lastfm_scrobbles.logger.name]
+    assert said == ["Last.fm scrobbles: sending failed: the database is gone"]
+
+
 def _refusing(worker, monkeypatch, *titles: str) -> None:
     """Last.fm's error 6 on every batch that carries one of `titles` — on
     every batch, with none named."""
@@ -581,6 +610,27 @@ def test_plays_the_calls_cannot_resolve_are_set_aside_and_the_plays_behind_them_
     assert len(worker.requests) == 2 * 6 + 2
     assert _sent(worker) == first + [[f"Song {i}" for i in range(50, 100)]]
     assert [title for title, _ in _aside(node)] == [f"Song {i}" for i in range(50) if i not in carried]
+
+
+def test_scrobbling_turned_off_while_a_batch_is_halved_sends_nothing_more(node, worker, monkeypatch):
+    """The switch is read before every part the halving sends: turned off
+    once Last.fm refused the batch, nothing more goes — no part sent, none
+    set aside, none dropped — and on again, the plays go."""
+    answer = worker._answer
+
+    def refused_then_off(path, req):
+        _setting(node, "lastfm.scrobbling_enabled", False)
+        return 200, {"ok": False, "lastfm": {"error": 6, "message": "Invalid parameters"}, "charged": True}
+    monkeypatch.setattr(worker, "_answer", refused_then_off)
+    _queue(50)
+    lastfm_scrobbles.drain()
+    assert len(worker.requests) == 1 and worker.scrobbled == []
+    assert len(_outbox(node)) == 50 and _aside(node) == [] and _held_for() < 0
+
+    monkeypatch.setattr(worker, "_answer", answer)
+    _setting(node, "lastfm.scrobbling_enabled", True)
+    lastfm_scrobbles.drain()
+    assert [len(batch) for batch in worker.scrobbled] == [50] and _outbox(node) == []
 
 
 def test_a_refused_session_keeps_the_plays_for_the_account_connected_again(node, worker):

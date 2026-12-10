@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tomllib
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -124,9 +124,13 @@ def test_every_request_is_signed_by_the_certified_key_over_its_path_time_nonce_a
 
 
 def test_a_request_is_good_for_a_minute_either_side_and_answered_once():
+    """Its signature is kept a whole window past the last instant the front
+    takes it: a copy sent at that edge meets it at the desk, however long its
+    way there or however far the desk's clock is ahead (under a minute)."""
     r = _run("admission")
     assert (r["stale"], r["ahead"]) == (401, 401)
     assert (r["first"], r["replayed"]) == (200, 409)
+    assert r["seen"] == [(r["goodTs"] + 2 * 60 + 1) * 1000]
 
 
 def test_a_request_out_of_its_minute_hears_the_workers_time_to_sign_by():
@@ -221,9 +225,15 @@ def test_a_shorter_cache_control_from_lastfm_wins_and_no_store_keeps_nothing():
     assert r["noStoreKept"] is False
 
 
-def test_an_answer_carries_its_fetch_time_and_expiry():
-    first = _run("cache")["first"]
-    assert first["fetched_at"] < first["expires_at"]
+def test_an_answer_carries_its_fetch_day_and_expiry_day_and_the_cache_keeps_no_instant_of_an_ask():
+    """The days, never the instants: a hit costs nothing, so an instant would
+    tell any node when one person asked. The cache keeps the day each item
+    was last asked, not its moment."""
+    r = _run("cache")
+    fetched, expires = (datetime.fromisoformat(r["first"][k].replace("Z", "+00:00"))
+                        for k in ("fetched_at", "expires_at"))
+    assert fetched.time() == expires.time() == time(0) and expires - fetched == timedelta(days=30)
+    assert r["usedAreDays"] is True
 
 
 def test_not_found_is_kept_like_an_answer_and_a_failure_is_not():
@@ -274,8 +284,12 @@ def test_no_variable_raises_the_network_cap():
 
 
 def test_the_window_is_32_days_and_lets_the_old_calls_go():
+    """Counted by day, never by hour: a call counts for the day under way and
+    the 32 after it — still a minute before the midnight that ends them, gone
+    at it, which the refusal names."""
     r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
-    assert r["afterWindow"] == 200
+    assert r["refused"]["frees_at"].endswith("T00:00:00.000Z") and _day(r["refused"]["frees_at"]) == r["day0"] + 33
+    assert r["lastMinute"] == 503 and r["afterWindow"] == 200
 
 
 def test_the_lanes_add_up_to_the_network_cap():
@@ -349,7 +363,7 @@ def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
     """With 2 000 keys counting, an answer from the cache and an ask past
     the key's share each read by key alone: the lane's level is computed again
     only once a call in it was counted (or time moved it: the test below),
-    the window's totals once an hour."""
+    the window's totals once a day."""
     r = _patched("reads", {LOOKUP: "lookup: { cap: 33_000, min: 1, max: 1, waitMs: 10_000 },"})
     assert r["called"]["statuses"] == [200] and r["firstHit"]["statuses"] == [200]
     assert r["hits"]["statuses"] == [200] * 5 and r["refused"]["statuses"] == [403] * 5
@@ -390,7 +404,9 @@ def test_a_key_at_its_share_hears_the_first_instant_the_level_would_carry_it_and
     month on. An end that raises the level but not past the floor holding
     the key is not said; with no end before its own that would carry it,
     nothing is — the refusal frees at its renewal. A young key the young
-    keys' half holds as well is freed at the later of the two."""
+    keys' half holds as well is freed at the later of the two. A key the
+    ceiling holds hears nothing either: an end that lifts the level past the
+    ceiling carries it nowhere."""
     r = _patched("moves", {LOOKUP: "lookup: { cap: 100, min: 20, max: 60, waitMs: 10_000 },"})
     day0, refused = r["day0"], r["refused"]
     # 40 + 20 + 5 × 10 over a lane of 100: the level is 0, F's share the floor's 20, all spent
@@ -406,6 +422,10 @@ def test_a_key_at_its_share_hears_the_first_instant_the_level_would_carry_it_and
     assert never["status"] == 403 and (never["word"]["spent"], never["word"]["share"]) == (20, 20)
     assert never["word"]["moves_at"] is None and never["frees"] == never["word"]["renews_at"]
     assert _day(never["frees"]) == r["day2"] + 32
+    # at the ceiling: tomorrow's level is the whole lane, the share still the ceiling's 60 — not said
+    ceiling = r["ceiling"]
+    assert ceiling["status"] == 403 and (ceiling["word"]["spent"], ceiling["word"]["share"]) == (60, 40)
+    assert ceiling["word"]["moves_at"] is None and ceiling["frees"] == ceiling["word"]["renews_at"]
     # a young key the young keys' half holds too: freed at the later of the two, its week's end
     held = r["youngHeld"]
     assert held["status"] == 403 and _day(held["word"]["moves_at"]) == r["day3"] + 2
@@ -439,14 +459,16 @@ def test_a_rate_limit_backs_the_pace_off_and_the_backoff_outlives_a_restart():
 
 
 def test_turns_waiting_when_lastfm_backs_off_or_stops_go_back_unasked_and_uncounted():
-    """Five asks hold turns 0.6 s apart. A 29 on the first, then (the
-    backoff over) a 26 on the first of five more: the turns still waiting ask
-    Last.fm nothing, and only the calls it received are counted."""
+    """Five asks hold turns 0.6 s apart. A 29 on the first: the turns still
+    waiting ask Last.fm nothing. The backoff over, five more, and Last.fm
+    takes a second to give the first its 26: the second has left by then
+    and is answered; the three still waiting meet the stop at their start
+    and ask nothing. Only the calls Last.fm received are counted."""
     r = _run("queued", "--real-pace")
     assert r["limited"] == [[429, "busy"]] * 5 and r["limitedCalls"] == 1
     assert r["limitedCounted"] == [1, 1]
-    assert r["stopped"] == [[503, "stopped"]] * 5 and r["stoppedCalls"] == 1
-    assert r["stoppedCounted"] == [2, 2]
+    assert Counter(map(tuple, r["stopped"])) == {(503, "stopped"): 4, (200, None): 1}
+    assert r["stoppedCalls"] == 2 and r["stoppedCounted"] == [3, 3]
 
 
 def test_a_call_on_its_way_when_a_29_came_answers_within_that_backoff():

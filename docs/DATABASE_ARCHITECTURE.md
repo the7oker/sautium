@@ -880,7 +880,9 @@ rewritten terms see: at most 50 000 calls a month and an average of two a
 second over any rolling five minutes (4.4). The Worker counts each call it
 makes, exactly, in one Durable Object — 49 000 in any 32 days, in lanes
 (lookups 33 000, the history 5 000, scrobbles 5 500, the session exchange
-500, now-playing 5 000) — makes them a pace apart (0.6 s), stops on
+500, now-playing 5 000), by the day since 2026-12-11 — a call counts for 32
+days at least and 33 at most, and no hour is kept, which for the few nodes
+of a lane would be their listening hours — makes them a pace apart (0.6 s), stops on
 Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
 call still waiting for its turn when one of them comes is given back unasked,
 uncounted and uncharged, and the answer to a call already on its way when a
@@ -905,9 +907,14 @@ is the same refusal. It costs a key at its share one refusal at each
 boundary it asks at. The Worker keeps a
 lookup's answer under exactly the name it asked Last.fm — composed and
 trimmed, its case its own — so no spelling a node sends stands in for
-another's. A request is the node's birth
-certificate and an Ed25519 signature over its path, its second, a nonce and
-its digest; the answer is Last.fm's data reshaped (no image; its licence
+another's; a kept answer carries the day it was fetched and the day it
+expires (`fetched_at`, `expires_at`: UTC midnights since 2026-12-11 — a hit
+costs nothing, so an instant would tell any node when one person asked),
+and the cache keeps the day each item was last asked, never its moment. A
+request is the node's birth certificate and an Ed25519 signature over its
+path, its second, a nonce and its digest, good for a minute either side of
+the Worker's clock, its signature kept a minute past that (since
+2026-12-11), so a copy sent at the edge still meets it; the answer is Last.fm's data reshaped (no image; its licence
 notices and urls kept), its verdict (`lastfm.LastFmError`), or the Worker's
 refusal (`lastfm._ask_worker`). The node keeps a pace of its own in the
 backend process — 0.6 s since 2026-12-09 (LASTFM-PACE-1; 0.34 s before); no
@@ -941,13 +948,16 @@ before the time a refusal named. The person's
 listening reaches Last.fm through a durable outbox (`lastfm_outbox`,
 `backend/lastfm_scrobbles.py`, since 2026-12-10): a listen is queued at the
 scrobble rule's point by the one statement that reads the Scrobbling
-switch, and sent while it is on — a full batch (50) at once, a partial one
+switch, and sent while it is on (read again before each part a halving
+sends, since 2026-12-11) — a full batch (50) at once, a partial one
 after an event (the listening paused or stopped, the backend's start, a
 connection, the switch turned on) at the lane's turn: the node's scrobble
 share spread over the Worker's 32 days from the lane's last call
 (`lastfm_scrobbles.pace`, 12.8 hours at the floor's 60). Held otherwise by
 the road's word alone — a spent share's too, until it frees — never asked
-again at once (a lost answer would reach Last.fm twice), it is dropped only
+again at once (a lost answer would reach Last.fm twice; a pass of its own
+that failed arms the same backoff and looks again at its end, since
+2026-12-11), it is dropped only
 by Last.fm's word on that play (a batch halved down to it, a level at a time
 and the oldest part first, within 2·⌈log₂ n⌉ + 1 calls, and only once
 another part of it was carried: an error on every part may be the
