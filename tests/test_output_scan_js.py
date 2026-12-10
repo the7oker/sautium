@@ -289,16 +289,19 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
 
 
 def test_the_saved_address_nothing_answers_at_is_said_plainly(out):
-    """B-362: the HQPlayer driven, saved at an address the last scan did not
-    reach — one that went with the network it was on, or a box that is off —
-    says so on its row, with what to do. Not before a scan has ended, not
-    for a box the scan reached, not for this computer's row (its line is
-    the host's word), never for a row not chosen."""
+    """B-362: the HQPlayer driven, at an address nothing answers at — one
+    that went with the network it was on, or a box that is off — says so on
+    its row, with what to do: drawn hidden, the live check alone shows it
+    (a box on a tailnet no scan reaches may answer all the same). Never for
+    this computer's row (its line is the host's word), nor a row not
+    chosen."""
     rows = out["rows"]
     said = ("Nothing answers at 192.0.2.7: HQPlayer is off there, or this is no longer its address. "
             "If it moved, choose it where the scan finds it, or add it by address.")
-    assert rows["selectedAsleep"].count("data-hqp-gone") == 1 and said in rows["selectedAsleep"]
-    for case in ("asleep", "selectedHere", "selectedSeen", "selectedUnscanned"):
+    for case in ("selectedAsleep", "selectedSeen", "selectedUnscanned"):
+        assert rows[case].count("<div class=\"row-stack-sub\" data-hqp-gone hidden>") == 1, case
+        assert said in rows[case], case
+    for case in ("asleep", "selectedHere"):
         assert "data-hqp-gone" not in rows[case], case
 
 
@@ -306,13 +309,14 @@ _LIVE_CHECK = r"""
 'use strict';
 const SETTINGS_ICONS = {};
 const el = { dataset: { seen: '0', asleep: '1' }, innerHTML: '', closest: () => ({ classList: { toggle() {} } }) };
-const gone = { hidden: false };
+const gone = { hidden: true };
 const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]': gone }[sel] || null) };
 %(code)s
 (async () => {
   const seen = [];
-  for (const connected of [true, false]) {
+  for (const [connected, scanSees] of [[true, '0'], [false, '0'], [false, '1']]) {
     globalThis.fetch = async () => ({ ok: true, json: async () => ({ connected }) });
+    el.dataset.seen = scanSees;
     await _refreshOutputHqpDot(root);
     seen.push(gone.hidden);
   }
@@ -321,9 +325,12 @@ const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]':
 """
 
 
-def test_the_live_check_takes_the_line_away_where_the_link_answers():
+def test_the_live_check_shows_the_line_only_where_nothing_answers():
+    """The link answers: no line. Nothing answers: the line. The scan sees
+    HQPlayer at that address while the link does not answer yet: the address
+    is its own, the line would say otherwise — none."""
     start = SHELL.index("\n  async function _refreshOutputHqpDot(root) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
-    assert json.loads(proc.stdout) == [True, False]
+    assert json.loads(proc.stdout) == [True, False, True]

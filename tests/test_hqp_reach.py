@@ -786,25 +786,47 @@ def _away(mgr, fake, monkeypatch) -> int:
     return serial
 
 
-@pytest.mark.parametrize("back", ["played on and stopped", "restarted", "restarted into another's play"])
+@pytest.mark.parametrize("back", ["played on and stopped", "played on and paused on ours", "restarted",
+                                  "restarted, its first answer naming no slot", "restarted into another's play"])
 def test_an_open_stop_is_judged_when_hqplayer_comes_back(stored, fake, monkeypatch, back):
     mgr = stored["mgr"]
     items = items_for_media_ids(stored["files"])
-    _plays_slot_2(stored, fake, items, FILES)
+    b = _plays_slot_2(stored, fake, items, FILES)
     serial = _away(mgr, fake, monkeypatch)
     heard = _kept(stored)["heard"]
     assert (heard["slot"], heard["open"]) == (1, True), heard
     with fake._lock:
-        if back == "played on and stopped":
+        if back.startswith("played on"):
             # Its path cut, not restarted: the playlist it held, the take
             # counting on from the one before the silence
             fake.playlist, fake.track_serial = list(FILES), serial + 1
+            if back.endswith("paused on ours"):
+                fake.state, fake.track, fake.position = PAUSED, 3, 42.0
         elif back == "restarted into another's play":
             fake.playlist = ["file:///Elsewhere/theirs.flac"]
             fake.state, fake.track, fake.position = PLAYING, 1, 10.0
+    if back == "restarted, its first answer naming no slot":
+        # The return's answer gives the poller no slot verdict (a mutation
+        # in flight, a busy read): nothing said on it, the restart HQPlayer
+        # told is said on the first answer that is
+        real, blind = b._playing, [True]
+
+        def _playing(status, **kw):
+            if blind[0] and sys._getframe(1).f_code.co_name == "_poll_loop":
+                blind[0] = False            # the tick's own verdict, the return's answer
+                return None
+            return real(status, **kw)
+        monkeypatch.setattr(b, "_playing", _playing)
     fake.come_back()
-    if back == "restarted":
+    if back.endswith("paused on ours"):
+        _said(mgr, "paused")
+        assert tracker.stop_in(mgr.queue.snapshot()) == (2, 42.0)
+        heard = _kept(stored)["heard"]
+        assert (heard["slot"], heard["second"], heard["open"]) == (2, 42.0, False), heard
+    elif back.startswith("restarted") and "another" not in back:
         _said(mgr, "stopped")
+        if "no slot" in back:
+            assert not blind[0]
         _settled(fake)
         assert tracker.stop_in(mgr.queue.snapshot()) == (1, round(heard["second"], 2))
         assert _kept(stored)["heard"] == dict(heard, open=False)
@@ -812,3 +834,24 @@ def test_an_open_stop_is_judged_when_hqplayer_comes_back(stored, fake, monkeypat
         assert _wait(lambda: mgr._latest_status.get("state") in ("stopped", "playing")
                      and "heard" not in _kept(stored), timeout=15), (mgr._latest_status, _kept(stored))
         assert tracker.stop_in(mgr.queue.snapshot()) is None
+
+
+def test_a_silence_before_hqplayers_return_judges_no_stop(stored, fake, monkeypatch):
+    """HQPlayer back on its port but silent at first: past the threshold the
+    poller says its last answer again, not answering (_register_failure's
+    silent miss) — the slot of ours it played before it went. That is no
+    word of HQPlayer's since: the stop stays owed to the first answer, which
+    here shows it played on and stopped."""
+    mgr = stored["mgr"]
+    items = items_for_media_ids(stored["files"])
+    b = _plays_slot_2(stored, fake, items, FILES)
+    serial = _away(mgr, fake, monkeypatch)
+    quiet = _seen(mgr, "not_answering")
+    b._register_failure(silent=True)
+    assert any(quiet) and mgr._latest_status.get("state") == "playing", quiet
+    with fake._lock:
+        fake.playlist, fake.track_serial = list(FILES), serial + 1
+    fake.come_back()
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "heard" not in _kept(stored),
+                 timeout=15), (mgr._latest_status, _kept(stored))
+    assert tracker.stop_in(mgr.queue.snapshot()) is None
