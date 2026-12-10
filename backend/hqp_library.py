@@ -387,9 +387,9 @@ def is_here(host: str) -> bool:
     given by SAUTIUM_HOST_IPS — is the Host guard's to say
     (auth_hmac.is_own_address)."""
     from auth_hmac import is_own_address
-    literal = _literal(host) if _by_loopback() else None
+    literal = _literal(host) if host and _by_loopback() else None
     if literal is None:
-        return is_own_address(host)
+        return is_own_address(host)             # unset counts as here, as the guard says
     return literal.is_loopback or _on_interface(str(literal))
 
 
@@ -748,7 +748,7 @@ def _settle_here(port: int, facts: Dict[str, Any]) -> List[str]:
                                 (at_loopback["id"],))
                 cur.execute("UPDATE hqp_endpoints SET host = %s WHERE id = %s", (LOOPBACK, r["id"]))
             logger.info("HQPlayer endpoint %s on this machine is known by its loopback from now on", r["id"])
-            _tell_attached(r["id"])
+            _tell_attached(r["id"], *([at_loopback["id"]] if at_loopback is not None else []))
             keep = r
         else:
             keep = _fold(r, keep)
@@ -842,8 +842,10 @@ def ensure_endpoint(host: str, port: int, resolved=None) -> Dict[str, Any]:
     address = driven()
     if address is not None and address[1] == port and address[0] in moved:
         from routers.settings import _apply_hqplayer_address
-        logger.info("the HQPlayer on this machine, picked at %s, is saved as the loopback with its row", address[0])
-        _apply_hqplayer_address(LOOPBACK, None)
+        # only over the pick it read: a person's pick since stays his
+        if _apply_hqplayer_address(LOOPBACK, None, only_if=address[0]):
+            logger.info("the HQPlayer on this machine, picked at %s, is saved as the loopback with its row",
+                        address[0])
     return row
 
 
@@ -852,9 +854,11 @@ def _register_at(host: str, port: int, ep, how, facts) -> Dict[str, Any]:
     host:port, or a row minted there."""
     if ep is None or how == "library":
         # the address is this library's now: whoever held it before has moved on
-        db_execute("UPDATE hqp_endpoints SET host = NULL, port = NULL "
-                   "WHERE host = %(h)s AND port = %(p)s AND id IS DISTINCT FROM %(id)s",
-                   {"h": host, "p": port, "id": ep["id"] if ep else None})
+        freed = db_execute("UPDATE hqp_endpoints SET host = NULL, port = NULL "
+                           "WHERE host = %(h)s AND port = %(p)s AND id IS DISTINCT FROM %(id)s RETURNING id",
+                           {"h": host, "p": port, "id": ep["id"] if ep else None})
+        if freed is not None:
+            _tell_attached(freed["id"])
     if ep is None:
         # the attach's first contact and a scan can mint the same box at
         # once: the address's partial unique index makes the second a no-op
