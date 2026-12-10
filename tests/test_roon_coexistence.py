@@ -176,6 +176,15 @@ def _statuses(fake, since: int) -> int:
     return sum(1 for c, _ in fake.commands[since:] if c == "Status")
 
 
+def _says_playing(mgr, slot: int) -> bool:
+    """The node's own word that HQPlayer plays `slot`: the status its poller
+    publishes once it has read that — after the fake's word, which a wait
+    on the fake alone ends at, the spot's status (stopped, external) still
+    the last said (B-366)."""
+    st = mgr._latest_status
+    return st.get("state") == "playing" and st.get("track_index") == slot
+
+
 def _refused_said(status) -> str | None:
     """The other app's refused track as the status says it: its event's
     reason, the node's sentence for the cause (§6.1 P7, §12.6)."""
@@ -360,8 +369,7 @@ def _takes_back(fake, mgr, b, roon, scenario, **context):
     spot = mgr._latest_status.get("resume")
     assert b.play()
     # ...its Seek gone too: SelectTrack starts a stopped HQPlayer, the Seek follows
-    _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING
-          and (mgr._latest_status.get("track_index") or 0) >= 1
+    _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and _says_playing(mgr, 2)
           and any(c == "Seek" for c, _ in fake.commands[n[0]:]), timeout=15)
     st = mgr._latest_status
     seeks = [int(float(a["position"])) for c, a in fake.commands[n[0]:] if c == "Seek"]
@@ -637,11 +645,8 @@ def test_l11_next_and_previous_at_the_spot_roons_takeover_left_take_hqplayer_bac
     try:
         n = _mark(fake, roon)
         assert getattr(b, press)()
-        # HQPlayer playing the slot is the fake's; the status saying so is
-        # the node's next read of it, published after (B-366: read at the
-        # fake's word alone, a loaded run found the spot's status still)
         _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and not _mid_start(fake)
-              and fake.track == slot and mgr._latest_status.get("track_index") == slot, timeout=15)
+              and fake.track == slot and _says_playing(mgr, slot), timeout=15)
         st = mgr._latest_status
         _observed("L11-" + press, node_commands=_node_commands(fake, n, roon), hqplayer=(fake.state, fake.track),
                   status={k_: st.get(k_) for k_ in ("state", "track_index", "source")})
@@ -681,7 +686,8 @@ def test_a_tap_or_a_stop_while_roon_holds_hqplayer(fake, listens, monkeypatch, p
         assert _node_commands(fake, n, roon) == [] and mgr._latest_status.get("resume") == spot
         m = len(fake.commands)
         assert b.select(3, "track-3")
-        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == 3, timeout=15)
+        _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING and fake.track == 3
+              and _says_playing(mgr, 3), timeout=15)
         assert fake.track == 3 and not any(c == "Seek" for c, _ in fake.commands[m:])
         assert mgr._latest_status.get("source") != "external"
     finally:
@@ -2304,7 +2310,8 @@ def test_l11_a_stop_while_a_take_back_waits_under_roon_keeps_its_spot_and_next_t
         assert b.next()
         prov.go.set()
         _wait(lambda: fake.state == PLAYING and not _mid_start(fake) and fake.track == 4
-              and not any(u.endswith("/stream.raw") for u in fake.playlist), timeout=15)
+              and not any(u.endswith("/stream.raw") for u in fake.playlist) and _says_playing(mgr, 4),
+              timeout=15)
         st = mgr._latest_status
         _observed("L11-stop-then-next", stopped=stopped.get("resume"), hqplayer=(fake.state, fake.track),
                   status=(st.get("state"), st.get("track_index"), st.get("source")))

@@ -503,13 +503,20 @@ def test_whether_the_hqplayer_driven_is_here_is_decided_at_its_links_events(defa
     assert asked == [WIFI]
 
 
+def _registry():
+    with hqp_link._registry_lock:
+        return dict(hqp_link._links)
+
+
 def test_this_machines_loopback_never_gets_the_link_dialling_an_address_it_lost(default_hqp, wifi, monkeypatch):
     """B-368: a pick at this machine's Wi-Fi address (saved before B-362's
     rule) has its link under this machine's key while the address is here —
     the loopback's one link too. Once the address leaves, the loopback (the
     loopback row's library requests) is never handed the link that dials
-    it: that link moves to the address's own key, still the one link of the
-    HQPlayer driven, and the loopback gets a link of its own."""
+    it, though no event of that link's own has come yet: it moves to the
+    address's own key, still the one link of the HQPlayer driven — whether
+    it is here its own next event's to decide — and the loopback gets a
+    link of its own."""
     fake = default_hqp
     monkeypatch.setattr(settings, "hqplayer_host", WIFI)
     monkeypatch.setattr(settings, "hqplayer_port", fake.port)
@@ -520,11 +527,38 @@ def test_this_machines_loopback_never_gets_the_link_dialling_an_address_it_lost(
     assert loop is not link
     assert (loop.host, loop.client.host, loop.here) == ("127.0.0.1", "127.0.0.1", True)
     assert hqp_link.selected() is link and hqp_link.link_for(WIFI, fake.port) is link
-    assert (link.key, link.host, link.here) == ((WIFI, fake.port), WIFI, False)
+    assert (link.key, link.host, link.here) == ((WIFI, fake.port), WIFI, True)
     assert hqp_link.link_for("127.0.0.1", fake.port) is loop
-    with hqp_link._registry_lock:
-        assert hqp_link._links == {("here", fake.port): loop, (WIFI, fake.port): link}
+    assert _registry() == {("here", fake.port): loop, (WIFI, fake.port): link}
+    link.decide_here()                                               # its next event: a connection
+    assert not link.here and _registry() == {("here", fake.port): loop, (WIFI, fake.port): link}
     assert hqp_link.choose("127.0.0.1", fake.port) is loop and link.state != "open"
+
+
+def test_a_link_follows_its_address_out_of_this_machine_and_back_at_its_own_events(default_hqp, wifi, monkeypatch):
+    """The driven link moves at its own event — a connection made — when its
+    address has left this machine, so the loopback's next ask reads no
+    interface; and when the address comes back (a Wi-Fi hand-off, a DHCP
+    renew), its next event puts it back under this machine's key, where the
+    loopback's own link retires: one link for this machine's HQPlayer."""
+    fake = default_hqp
+    monkeypatch.setattr(settings, "hqplayer_host", WIFI)
+    monkeypatch.setattr(settings, "hqplayer_port", fake.port)
+    link = hqp_link.selected()
+    wifi.gone()
+    link._reached((WIFI, fake.port))
+    assert (link.key, link.here) == ((WIFI, fake.port), False)
+    asked = []
+    real_is_here = hqp_library.is_here
+    monkeypatch.setattr(hqp_library, "is_here", lambda host: asked.append(host) or real_is_here(host))
+    loop = hqp_link.link_for("127.0.0.1", fake.port)
+    assert loop is not link and WIFI not in asked
+    assert _registry() == {("here", fake.port): loop, (WIFI, fake.port): link}
+    wifi.up()
+    link._reached((WIFI, fake.port))
+    assert (link.key, link.here) == (("here", fake.port), True)
+    assert _registry() == {("here", fake.port): link} and loop.state != "open"
+    assert hqp_link.link_for("127.0.0.1", fake.port) is link and hqp_link.selected() is link
 
 
 def test_the_picker_keeps_this_machines_row_beside_a_boxs_row_at_its_address(default_hqp, cur, wifi, machine):

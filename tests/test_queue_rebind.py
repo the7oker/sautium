@@ -328,6 +328,37 @@ def test_a_held_path_with_no_copy_left_is_the_track_or_an_inert_entry(conn, mgr)
     assert (slots[1].track_id, slots[1].source) == (None, {"kind": "uri", "uri": f"file:///media/FLASH/{lost}/01.flac"})
 
 
+def test_a_held_slot_follows_its_files_track_through_the_canons_rewrite(conn, dsn, mgr):
+    """The canon rewrites the uuid of a held file's track: the slot takes the
+    track its file belongs to now (a listen against a uuid that is gone is
+    no row) — and once that path is forgotten too, its other copies are
+    that track's, never an inert entry for a track the catalogue kept."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from canon.identity import _update_track_uuid
+    with conn.cursor() as cur:
+        lib = Library(cur)
+        album = lib.album()
+        t = lib.track()
+        endpoint = lib.endpoint()
+        gone = lib.held(t, album, endpoint, HELD)
+        rip = lib.file(t, album, OLD)
+    held = _held_slot(t, album, endpoint)
+    mgr.queue.replace([held])
+    new = str(uuid.uuid4())
+    engine = create_engine(dsn)
+    with Session(engine) as db:
+        _update_track_uuid(db, str(t), new)
+        db.commit()
+    engine.dispose()
+    mgr.rebind_files()
+    assert (held.track_id, held.source["path"]) == (new, HELD)
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM hqp_library_files WHERE id = %s", (gone,))
+    mgr.rebind_files()
+    assert (held.track_id, held.media_file_id, held.source["kind"]) == (new, rip, "file")
+
+
 def test_the_restore_rebinds_a_stored_held_slot(conn, mgr, monkeypatch):
     """A queue stored for days across a rescan of HQPlayer's library: the
     restore reads its held slots against that library before any output
