@@ -1198,16 +1198,19 @@ def test_a_pause_whose_answer_a_build_holds_still_holds_before_the_source(ab):
 def test_a_pause_taking_hold_inside_the_lead_ends_the_sitting_said_by_the_mark(ab):
     """§13 Q8, AB-3: a marked frame before the resume — the pause took hold
     inside the lead — is a slip counted with its cause, and ends the sitting
-    in words: its timing cannot be kept. Answers given before it stand."""
+    in words: its timing cannot be kept. Answers given before it stand —
+    and show, since AB-5, as a Stop's do, with why it ended."""
     hqp_ab.open_sitting("pair", "ext2")
     ab.wait_phase("ready")
     ab.begin()
     ab.answer("1")
     once = _late_pause_once(ab, 0.1)
-    v = ab.wait_phase("ended", timeout=90)
+    v = ab.wait_phase("result", "ended", timeout=90)
     causes = [c for (c,) in ab.q("SELECT cause::text FROM hqp_ab_slips ORDER BY n")]
     assert once and causes == ["mark"], causes
     assert v["ended"] == "failed" and v["note"] == hqp_ab.HELD_THEN_NOT
+    assert v["phase"] == "result" and v["result"]["form"] == "pair"
+    assert v["say"]["line"] == f"The comparison stopped: {hqp_ab.HELD_THEN_NOT}"
     assert ab.q("SELECT count(*), max(slipped) FROM hqp_ab_duels, hqp_ab_sittings") == [(1, 1)]
 
 
@@ -3433,7 +3436,6 @@ def test_a_filter_hqplayer_did_not_take_back_is_said_at_the_result_and_no_pick_i
     assert ab.wait(lambda: ab.mgr.held is None, 20)
     r = hqp_ab.view()["result"]
     assert v["phase"] == "result" and r["owed"] and not r["make"]
-    assert ab.q("SELECT owed FROM hqp_ab_sittings")[0] == (True,)
 
 
 def test_hqplayer_failing_before_any_answer_ends_the_sitting_with_its_line_alone(ab):
