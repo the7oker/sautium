@@ -15910,10 +15910,20 @@
       // stands again at another onset (a toast of its own, below). A
       // connect-time snapshot that names another onset of a state still
       // standing (the backend started again and dated it anew) keeps the
-      // toast up, under the new onset.
+      // toast up, under the new onset. The same onset standing with other
+      // words (a cooldown an outage re-armed to a later end — one condition
+      // until a success, LASTFM-LEDGER-1) redraws a toast still up in place.
       this.items.forEach((prev, key) => {
         const n = next.get(key);
-        if (prev.domain === 'network' || (n && n.since === prev.since)) return;
+        if (prev.domain === 'network') return;
+        if (n && n.since === prev.since) {
+          if (!n.report) {
+            const c = noticeCopy(n);
+            this.amend(key, n.since, { kind: n.kind, title: c.title, text: c.text, why: c.why || null,
+                                       action: c.action || null });
+          }
+          return;
+        }
         if (n && snapshot.initial && !n.report) {
           // its words too: a re-arm made while the stream was down
           const c = noticeCopy(n);

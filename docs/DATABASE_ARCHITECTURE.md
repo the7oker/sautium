@@ -864,7 +864,8 @@ the 'lastfm' cooldown is armed for its first window, 30 minutes, never
 escalated (`api_cooldown.arm(escalate=False)`: an attempt that never left
 costs Last.fm nothing, so there is nothing to back off from; the strikes
 stay as the refusals left them; a row no success has cleared keeps its
-onset, so an outage is one notice), and both lanes wait it out — before, one
+onset, so an outage is one notice, whose toast still up and rows say the
+re-armed end — `notices.apply` amends a same-onset item's words), and both lanes wait it out — before, one
 failing artist spent 4 of the background's share at each pass, so an
 outage emptied it in ~9 h. The person's scrobbles and now-playing heed a
 refusal alone: its deadline has a column of its own
