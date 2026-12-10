@@ -361,7 +361,6 @@ def _hqplayer_entries() -> list:
     Docker node that is host.docker.internal for a Desktop the scan sees at
     the LAN address."""
     import hqp_library
-    from auth_hmac import is_own_address
     entries: dict[tuple, dict] = {}
     for r in _db_query("""
         SELECT e.id, e.name, e.host, e.port, e.product, e.last_synced_at IS NOT NULL AS synced,
@@ -374,7 +373,7 @@ def _hqplayer_entries() -> list:
             "endpoint_id": r["id"], "name": r["name"], "host": r["host"], "port": int(r["port"]),
             "product": r["product"],
             "embedded": hqp_library.is_embedded(r["product"]) if r["product"] else None,
-            "here": is_own_address(r["host"]), "known": True, "seen": False, "control": None,
+            "here": hqp_library.is_here(r["host"]), "known": True, "seen": False, "control": None,
             "synced": bool(r["synced"]), "files": int(r["files"] or 0),
             "measured": int(r["measured"] or 0), "compared": int(r["compared"] or 0),
             "configured": False}

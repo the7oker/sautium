@@ -79,10 +79,12 @@ _sounding = False
 # of reach by its first word (track_play_event, B-356). A stop on any other
 # output is never open
 _heard_open = False
-# An open stop not judged yet: the start's (heard_before), by the output the
-# start attached alone (stop_stands), or one kept as HQPlayer went out of
-# reach (silenced(away=True)), by its return (B-356)
-_heard_owed = False
+# An open stop not judged yet, and what it is owed for: "start" — the start's
+# (heard_before), by the output the start attached alone (stop_stands) — or
+# "away" — one kept as HQPlayer went out of reach (silenced(away=True)), by
+# its return (B-356); None when nothing is owed. Only a return's judgment
+# takes HQPlayer's word that it restarted (`afresh`)
+_heard_owed: Optional[str] = None
 # The words that say whether an output sounds: an open stop owed a judgment
 # is judged by the first of them
 _DECISIVE = ("playing", "paused", "stopped")
@@ -338,7 +340,8 @@ def heard_before(item, second: float, length: float, open_: bool) -> None:
     global _last_heard, _heard_open, _heard_owed
     with _lock:
         _last_heard = (item, second, length)
-        _heard_open = _heard_owed = open_
+        _heard_open = open_
+        _heard_owed = "start" if open_ else None
 
 
 def silenced(*, plays_on: bool, away: bool = False) -> bool:
@@ -355,7 +358,7 @@ def silenced(*, plays_on: bool, away: bool = False) -> bool:
         was, _sounding = _sounding, False
         if was:
             _heard_open = plays_on
-            _heard_owed = _heard_owed or (plays_on and away)
+            _heard_owed = _heard_owed or ("away" if plays_on and away else None)
     return was
 
 
@@ -365,7 +368,7 @@ def stop_stands() -> None:
     word says nothing of where that one went (heard_before)."""
     global _heard_owed
     with _lock:
-        _heard_owed = False
+        _heard_owed = None
 
 
 def _play_identity(item) -> Optional[dict]:
@@ -527,10 +530,11 @@ def track_play_event(state_name: str, position: float, length: float,
     ours sounding keeps it (its ticks replace it); a slot of ours paused is
     the stop, at its second, standing (B-355); any other word drops it — it
     went on past the stop, or stopped where no word of it was heard (B-353)
-    — unless that word is HQPlayer's own that it restarted while away
-    (`afresh`: its take counted afresh, said on the return's first answer)
-    and holds no one else's play: cut where it was last heard, the stop
-    stands (B-356). A sounding tick with no slot judges nothing: the word
+    — unless, judging a return, that word is HQPlayer's own that it
+    restarted while away (`afresh`: its take counted afresh, said on the
+    first status after the return) and holds no one else's play: cut where
+    it was last heard, the stop stands (B-356). A start's judgment takes no
+    such word: what HQPlayer did before the node started is not known. A sounding tick with no slot judges nothing: the word
     that names one does; nor does a status said `again` over a silence —
     the last answer, not one HQPlayer gave since."""
     global _sounding, _heard_open, _heard_owed, _last_heard
@@ -545,7 +549,7 @@ def track_play_event(state_name: str, position: float, length: float,
             _heard_open = sounds and plays_on
         _sounding = sounds
         if _heard_owed and state_name in _DECISIVE and not again and not (sounds and item is None):
-            _heard_owed = False
+            owed, _heard_owed = _heard_owed, None
             ours = not (external or taken)
             if plays_on and not sounds:
                 settled = True
@@ -553,7 +557,7 @@ def track_play_event(state_name: str, position: float, length: float,
                     _last_heard = (item, 0.0 if item.excerpt else position,
                                    0.0 if item.excerpt else length)
                     _heard_open = False
-                elif afresh and ours:
+                elif afresh and ours and owed == "away":
                     _heard_open = False
                 else:
                     _last_heard = None

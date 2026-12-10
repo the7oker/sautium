@@ -105,9 +105,8 @@ def controllable(view: Optional[Dict[str, Any]]) -> bool:
 def here() -> Optional[Tuple[str, int]]:
     """The HQPlayer this node drives, when it is on this machine."""
     import hqp_library
-    from auth_hmac import is_own_address
     address = hqp_library.driven()
-    return address if address is not None and is_own_address(address[0]) else None
+    return address if address is not None and hqp_library.is_here(address[0]) else None
 
 
 # -- HQPlayer's own word -----------------------------------------------------------

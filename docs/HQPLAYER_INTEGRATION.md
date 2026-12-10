@@ -2083,34 +2083,44 @@ machine without touching its row. This machine's aliases — `localhost`,
 (`hqp_library.address_key`): every lookup by address finds the row another
 alias registered, and the row keeps the address it was registered at (on a
 Docker node `host.docker.internal` for a Desktop the scan sees at the LAN
-address). Where the node shares the host's network (a launcher, a
-host-networked Docker node) the pick itself is saved as `127.0.0.1`, never
-one of the machine's LAN addresses (since 2026-12-10, B-362,
-`hqp_library.saved_as`): the master Pi, moved from Wi-Fi to the wire, had
-kept a pick of an address it no longer had. "One of the machine's
-addresses" is read off its interfaces at that moment
-(`hqp_library._on_interface`), never the Host guard's set, which keeps
-every address it learned until the process ends. A pick saved before then
-is saved so at a start that has its address on an interface and whose
-registry row proves it this machine's HQPlayer (`load_hqplayer_from_db`,
-every start; `pick_proven_here`): a café's DHCP may give the laptop the
-address of the box picked at home. The row is the loopback's too (since
-2026-12-10): a contact at the loopback or one of the machine's addresses —
-a scan's, an Add by address, the output's attach (`check_library`) — moves
-a row left at such an address to `127.0.0.1`, or folds it into the row
-already there (its DSP speeds, the newer at a key both hold, benchmark
-runs, samples and A/B sittings with their duels re-pointed in one
-transaction), one contact at a time, only once the row is proven this
-machine's HQPlayer: the hardware `note_info` stamped on it (`host_cpu`,
-`host_cores`, `host_gpu`, the restore's test) is this machine's and the
-HQPlayer that answers is the one it met (its name and product). An
-address being the machine's now proves nothing; a row that is another
-HQPlayer is left where it is, said once in a warning
-(`hqp_library._settle_here`; on contact, never on a timer). A bridged
-Docker node keeps the address picked and the row where it was registered
-(below, "Docker Connection Issues"). The picker says on the selected row
-when nothing answers at the address saved and the scan does not see it
-there (the live check shows the line, `data-hqp-gone`). A row is listed
+address) — but where the node shares the host's network, this machine's
+row is the loopback's (below). Whether an HQPlayer is this machine's has
+one answer, `hqp_library.is_here`, asked by every site — the pick's save
+and the start's, the registry's lookup, move and fold, the hardware
+stamped on a row, the way files reach HQPlayer, the picker's "this
+computer" (since 2026-12-10, B-362): where the node shares the host's
+network (a launcher, a host-networked Docker node) an address is this
+machine's while it is on its interfaces now or is the loopback, never by
+the Host guard's set, which keeps every address it learned until the
+process ends; a name, and every address on a bridged Docker node, the
+guard says. There the pick itself is saved as `127.0.0.1`, never one of
+the machine's LAN addresses (`hqp_library.saved_as`): the master Pi, moved
+from Wi-Fi to the wire, had kept a pick of an address it no longer had. A
+pick saved before then is saved so at a start only where its own row — the
+row at that very address — proves it this machine's HQPlayer
+(`load_hqplayer_from_db`, every start; `pick_proven_here`), or together
+with its row when a contact moves that row: a café's DHCP may give the
+laptop the address of the box picked at home. The proof is the row's own
+hardware: `note_info` stamps `host_cpu`, `host_cores`, `host_gpu` (the
+restore's test) only for an HQPlayer this machine's, on a row of the
+HQPlayer answering (its name and product), and clears them on a contact
+anywhere else. A contact at any of the machine's names — a scan's, an Add
+by address, the output's attach (`check_library`) — moves a proven row to
+`127.0.0.1`, or folds it into the loopback's row of the same HQPlayer: one
+row stays, the one the attached output holds, else the loopback's, with
+the other's DSP speeds (the newer at a key both hold), benchmark runs,
+samples and A/B sittings with their duels re-pointed to it in one
+transaction that holds both rows first, and the attached output told
+(`endpoint_forgotten`). A row of another HQPlayer at the loopback has
+moved on and gives the address up; a row at one of the machine's
+addresses that is not proven is left where it is, said once in a warning,
+and never found for this machine (`endpoint_by_address`). One contact at a
+time (`_here_lock`), never on a timer (`hqp_library._settle_here`). A
+bridged Docker node keeps the address picked and the row where it was
+registered (below, "Docker Connection Issues"). The picker says on the
+selected row when the node says nothing answers at the address saved and
+the scan does not see it there (the live check shows the line,
+`data-hqp-gone`). A row is listed
 while its box is off, like a pinned renderer;
 its `×` in the picker forgets it — the same confirmed goodbye Settings ›
 Library offered before 2026-09-28, when the block moved (below). The

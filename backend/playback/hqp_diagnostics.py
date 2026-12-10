@@ -1639,8 +1639,7 @@ def log_source(host: str, info: dict) -> dict:
     """Where this HQPlayer's log can be read from: a file on this machine, the
     web interface of an Embedded box, or nowhere from here."""
     import hqp_library
-    from auth_hmac import is_own_address
-    if is_own_address(host):
+    if hqp_library.is_here(host):
         d = local_log_dir()
         return {"kind": "local", "where": str(d) if d else None}
     if hqp_library.is_embedded((info or {}).get("product")):

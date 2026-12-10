@@ -20238,9 +20238,10 @@
     if (!el) return;
     const gear = root.querySelector('[data-action="hqp-settings"]');
     let connected = false;
+    let told = false;                // the node's own word on the link, not a fetch that failed
     try {
       const r = await fetch('/api/hqplayer/state');
-      if (r.ok) connected = !!(await r.json()).connected;
+      if (r.ok) { connected = !!(await r.json()).connected; told = true; }
     } catch (_) {}
     // the last scan's word stands where the live check finds no connection
     const asleep = !connected && el.dataset.asleep === '1';
@@ -20250,8 +20251,9 @@
     const row = el.closest('.form-row');
     if (row) row.classList.toggle('is-quiet', asleep);
     const gone = root.querySelector('[data-hqp-gone]');
-    // The scan sees it at that address: its own still, whatever the link says
-    if (gone) gone.hidden = connected || el.dataset.seen === '1';
+    // Said on the node's word alone, and never where the scan sees it at
+    // that address: its own still, whatever the link says
+    if (gone) gone.hidden = !told || connected || el.dataset.seen === '1';
     if (gear) gear.hidden = !connected;
   }
 

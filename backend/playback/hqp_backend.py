@@ -733,8 +733,8 @@ def _stream_mode() -> bool:
     """Streams, unless HQPlayer runs on this very machine (auth_hmac's
     own-address test): a mounted share is an extra setup on the HQPlayer
     side for bytes the proxy hands over just the same, so it is not a mode."""
-    from auth_hmac import is_own_address
-    return not is_own_address(settings.hqplayer_host)
+    import hqp_library
+    return not hqp_library.is_here(settings.hqplayer_host)
 
 
 def hqp_media_host() -> str:
@@ -1907,7 +1907,9 @@ class HqpBackend(PlayerBackend):
         if ep_id is not None and self._info:
             import hqp_library
             try:
-                hqp_library.note_info(ep_id, self._info, here=not _stream_mode())
+                # this machine's by the link's own address, never the pick's
+                # (the global one moves first at a switch)
+                hqp_library.note_info(ep_id, self._info, here=hqp_library.is_here(self._link.host))
             except psycopg2.Error as e:
                 logger.warning("HQPlayer's GetInfo not recorded: %s", e)
 
@@ -7511,8 +7513,15 @@ class HqpBackend(PlayerBackend):
         return self._endpoint_row
 
     def endpoint_forgotten(self) -> None:
-        """Its row was forgotten (and registered afresh): looked up again."""
+        """Its row was forgotten (and registered afresh), or moved or folded
+        into another (hqp_library._settle_here): looked up again."""
         self._endpoint_row = {}
+
+    @property
+    def held_endpoint_id(self) -> Optional[int]:
+        """The row it holds now, without a lookup: the one a fold keeps
+        (hqp_library._fold)."""
+        return self._endpoint_row.get("id")
 
     @property
     def endpoint_id(self) -> Optional[int]:
