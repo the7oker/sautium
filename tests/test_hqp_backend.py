@@ -1923,6 +1923,73 @@ def test_a_return_holding_only_entries_of_ours_is_a_restart(fake, monkeypatch):
         b.shutdown()
 
 
+@pytest.mark.parametrize("burst", [False, True], ids=["one late answer", "a burst"])
+def test_a_return_on_the_connections_hqplayer_kept_is_a_restart_only_after_a_burst(fake, monkeypatch, burst):
+    """HQPlayer silent on the connections it keeps, then answering with a
+    playlist of the node's own that is not the queue. After a burst of
+    polls it did not answer — the node said it not answering: a hang the
+    person ended by a restart — the return is a restart: the mirror lost,
+    the queue handed back. After one late answer it is HQPlayer slow, never
+    restarted: the playlist is judged as at any canary tick — drift, nothing
+    sent (B-338: read as a restart, a mirror lost by a refusal went to a
+    stopped HQPlayer with no press)."""
+    _quick_polls(monkeypatch, threshold=3)
+    from playback import manager as manager_mod
+    mgr = PlaybackManager()
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)])
+    b = _attach(mgr)
+    try:
+        queue = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
+        assert fake.playlist == queue
+        losses = b.mirror_losses
+        release = fake.hold("Status")
+        try:
+            assert _wait(lambda: b._failures >= (3 if burst else 1), timeout=30)
+            fake.playlist = queue[1:]
+            k = len(fake.commands)
+        finally:
+            release()
+        if burst:
+            assert _poked(lambda: b, lambda: b.mirror_losses > losses, timeout=15.0), \
+                "a return after the burst was not read as a restart"
+            assert _wait(lambda: fake.playlist == queue, timeout=10.0)
+        else:
+            assert _poked(lambda: b, lambda: b._mirror == "drift", timeout=15.0), b._mirror
+            assert b.mirror_losses == losses
+            assert [c for c, _ in fake.commands[k:] if c not in _QUESTIONS] == [], fake.commands[k:]
+            assert fake.playlist == queue[1:]
+    finally:
+        b.shutdown()
+
+
+def test_an_attach_hqplayer_leaves_unanswered_reads_a_restart_at_its_first_answer(fake, monkeypatch):
+    """The attach found HQPlayer silent — its Status unanswered — and left
+    what it holds to the poller's first answer. That read may be a
+    restart's, as before: HQPlayer stopped on a stale playlist of the
+    node's own takes the queue. The poller's own late answers meanwhile —
+    no restart's evidence of their own — leave it so (_verify_return)."""
+    _quick_polls(monkeypatch, threshold=5)
+    from playback import manager as manager_mod
+    mgr = PlaybackManager()
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    queue = ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
+    mgr.queue.replace([_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2)])
+    fake.playlist = queue[1:]
+    release = fake.hold("Status")
+    try:
+        b = _attach(mgr)
+        assert b._verify_mirror and fake.playlist == queue[1:]
+        assert _wait(lambda: b._failures >= 1, timeout=30)
+    finally:
+        release()
+    try:
+        assert _poked(lambda: b, lambda: fake.playlist == queue, timeout=15.0), fake.playlist
+        assert b._mirror != "drift"
+    finally:
+        b.shutdown()
+
+
 def test_reachable_needs_a_protocol_answer(fake):
     b = HqpBackend(emit=lambda *_: None, queue=PlaybackManager().queue)
     assert b.reachable()

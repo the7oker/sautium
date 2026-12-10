@@ -1870,7 +1870,16 @@ after failed polls (a power cycle, a restart that takes longer than one
 poll; that second shape was missed until a live Pi reboot on 2026-09-27) —
 reads the playlist at once and, when it differs from the queue, marks the
 mirror lost; HQPlayer, back and stopped, takes the queue afresh at once (the
-mirror's state, above), and the play press rebuilds whatever is left. A
+mirror's state, above), and the play press rebuilds whatever is left. Only a
+return with a restart's evidence is read so (since 2026-12-10,
+SUITE-FLAKES-2, B-338): a connection HQPlayer ended, or a burst of polls it
+did not answer — the one the node says it is not answering after
+(`STATUS_FAILURE_THRESHOLD`: a hang the person ends by a restart) — and an
+attach's read. Fewer answers late on the connections it kept are HQPlayer
+slow, not restarted: what it holds is judged as at any canary tick (a
+playlist of the node's own that is not the queue drifts, a mirror lost by a
+refusal stays lost until the next press); read as a restart, it handed a
+mirror lost by a refusal to a stopped HQPlayer, no press asked. A
 playlist read back so that holds an entry the node never gave HQPlayer is no
 restart (since 2026-11-09): another controller's — Roon's
 cycle went on while HQPlayer answered nothing past the client's timeout, a
@@ -1881,7 +1890,10 @@ HQPlayer 6 an empty one only where its take counts afresh (since 2026-11-09, the
 design session's evening note): one whose `track_serial` counts on from the one
 read before the silence is Roon's Clear read before its add, and drifts too.
 HQPlayer 5, which names no take, and one that had taken nothing yet to count on
-read an empty playlist as a restart still. A tail mirror
+read an empty playlist as a restart still where the return carries a restart's
+evidence; back from answers late on the connections it kept, an empty playlist
+drifts on HQPlayer 5 too (since 2026-12-10: a kept connection is evidence of no
+restart). A tail mirror
 whose tail still holds — HQPlayer's own entries before the one it reads — stays
 the node's: lost and reconverged as at any return. The reconverge holds to the same
 rule whatever road lost the mirror (an add HQPlayer owed and carried out into

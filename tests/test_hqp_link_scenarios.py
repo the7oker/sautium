@@ -1554,14 +1554,16 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
     """A build past the limit leaves the link refusing until it hears
     HQPlayer answer again — the poller's next Status, a moment after the
     silence: the rest waits for it, and its press is taken, the track it
-    starts playing. Unless the node handed HQPlayer the queue first (`late`:
-    one Status HQPlayer answers only after the poller's wait for it ran
-    out, as a host too slow for that wait makes it, B-338): the poller
-    reads its next answer as a return, HQPlayer's playlist is not the
-    queue (the mirror was lost), and the reconverge hands the queue to an
-    HQPlayer that stays stopped — the rest finds it there and presses
-    nothing, and the press is the test's own. Which of the two a run takes
-    unforced is the host's: each is held to its own outcome."""
+    starts playing. One Status HQPlayer answers only after the poller's
+    wait for it ran out, on the connection it kept (`late`, as a host too
+    slow for that wait makes it) is HQPlayer slow, never restarted: what it
+    holds is judged as at any tick, the mirror the refusal lost stays lost,
+    and the rest's press is still the hand-over — read as a restart, the
+    canary handed the queue to an HQPlayer that stayed stopped, nothing left
+    for the rest to press (B-338). A return read as a restart — a
+    connection HQPlayer ended, a burst of ticks it did not answer — hands it
+    the queue as it should: then the rest presses nothing, and the press is
+    the test's own."""
     def returned(log) -> bool:
         return any(e.kind == "mirror" and e.data["by"] == "silence" for e in log)
 
@@ -1582,7 +1584,10 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
                 assert _wait(lambda: any(e.kind == "miss" for e in world.log[k:]))
             finally:
                 release()
-            assert _wait(lambda: returned(world.log[m:])), world.log[m:]
+            # the poller's next answer, its tick over: what it made of it is judged
+            j = len(world.log)
+            assert _wait(lambda: any(e.kind == "emit" and e.data["state"] != "unknown"
+                                     for e in world.log[j:])), world.log[j:]
         n = len(world.log)
         world.at_rest()
         fake.service.pop("Status", None)
@@ -1591,7 +1596,7 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
         b = world.mgr.active
         want = [b._uri_of(it)[0] for it in b._layout().handed]
         pressed = any(e.kind == "step" and e.data["name"] == "press (at rest)" for e in world.log[n:])
-        assert not (late and pressed), world.log[n:]
+        assert not late or (pressed and not returned(world.log[m:])), world.log[m:]
         if not pressed:
             assert returned(world.log[m:]), world.log[m:]
             assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
