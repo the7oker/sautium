@@ -121,6 +121,10 @@ function signatureOk(params) {
   return params.api_sig === md5Hex(names.map((k) => k + params[k]).join("") + TEST_SECRET);
 }
 
+// A spelling of a name no page of Last.fm's is under — padded, its letters
+// decomposed: Last.fm answers it as another name, "not found" here.
+const variant = (name) => name !== name.trim() || name !== name.normalize("NFC");
+
 function lastfmAnswer(params) {
   // What Last.fm's API answers, in its JSON shape — images and all.
   if (params.api_key !== TEST_KEY) return [403, { error: 10, message: "Invalid API key" }];
@@ -128,7 +132,7 @@ function lastfmAnswer(params) {
   switch (params.method) {
     case "artist.getInfo": {
       const name = params.artist ?? "Artist By Mbid";
-      if (name === UNKNOWN) return fail(6, "The artist you supplied could not be found", 404);
+      if (name === UNKNOWN || variant(name)) return fail(6, "The artist you supplied could not be found", 404);
       return [200, { artist: {
         name: name.toUpperCase() === "ABBA" ? "ABBA" : name, mbid: params.mbid ?? "d87e52c5-bb8d-4da8-b941-9f4928627dc8",
         url: `https://www.last.fm/music/${encodeURIComponent(name)}`, image: IMAGES, streamable: "0", ontour: "0",
@@ -156,6 +160,7 @@ function lastfmAnswer(params) {
         url: `https://www.last.fm/music/Like+${i}`, image: IMAGES, streamable: "0" })), "@attr": { artist: name } } }];
     }
     case "tag.getInfo":
+      if (variant(params.tag)) return fail(6, "Tag not found");
       return [200, { tag: { name: params.tag, total: 10, reach: 5,
         wiki: { summary: `${params.tag} is a genre. <a href="https://www.last.fm/tag/${params.tag}">Read more on Last.fm</a>`,
                 content: `${params.tag} is a genre with a long story. ${LICENCE}` } } }];
@@ -253,7 +258,7 @@ async function restartDesk() {
   desk = objectOf(workerModule.LastfmDesk, deskDb, env);
   await desk.ready;
 }
-const tables = () => Object.fromEntries(["lane_calls", "node_calls", "nodes", "stops", "seen", "cache", "backoff"]
+const tables = () => Object.fromEntries(["lane_calls", "node_spend", "nodes", "stops", "seen", "cache", "backoff"]
   .map((t) => [t, deskDb.prepare(`SELECT * FROM ${t}`).all()]));
 
 async function certify(pubHex, { issuedAt = new Date(realNow() - 30 * DAY), signer = authority } = {}) {
@@ -362,6 +367,7 @@ const scenarios = {
       otherNonceSigned: (await raw("/v1/artist/info", { ...good, nonce: "0".repeat(32) })).status,
       noNonce: (await raw("/v1/artist/info", { cert: good.cert, ts: good.ts, req: good.req, sig: good.sig })).status,
       stale: (await ask(node, "/v1/artist/info", req, { ts: nowS() - 61 })).status,
+      staleSays: await ask(node, "/v1/artist/info", req, { ts: nowS() - 3600 }).then((r) => [r.body.error, r.body.now - nowS()]),
       ahead: (await ask(node, "/v1/artist/info", req, { ts: nowS() + 61 })).status,
       notJson: (await raw("/v1/artist/info", "{", {})).status,
       wrongType: (await raw("/v1/artist/info", good, { type: "text/plain" })).status,
@@ -390,21 +396,21 @@ const scenarios = {
   async cache() {
     const [a, b] = [await newNode(), await newNode()];
     const first = await ask(a, "/v1/artist/info", { artist: "Abba" });
-    const second = await ask(b, "/v1/artist/info", { artist: "ABBA " });
+    const second = await ask(b, "/v1/artist/info", { artist: "\u3000Abba\ufeff " });
     const out = { first: first.body, second: second.body, callsAfterTwo: upstreamCount() };
     // Asked every 10 days, it lives 30 from its fetch, then is fetched again.
     const cached = async (node, path, req) => (await ask(node, path, req)).body.cached === true;
     for (const day of [10, 20, 29]) {
       clock.offset = day * DAY;
-      out[`day${day}`] = await cached(a, "/v1/artist/info", { artist: "abba" });
+      out[`day${day}`] = await cached(a, "/v1/artist/info", { artist: "Abba" });
     }
     clock.offset = 30 * DAY + 60_000;
-    out.day30 = await cached(a, "/v1/artist/info", { artist: "abba" });
+    out.day30 = await cached(a, "/v1/artist/info", { artist: "Abba" });
     out.callsAfterMonth = upstreamCount();
     // Unasked for 14 days, it goes — the next ask fetches.
     await ask(a, "/v1/tag/info", { tag: "shoegaze" });
     clock.offset += 13 * DAY;
-    out.tagDay13 = await cached(b, "/v1/tag/info", { tag: "Shoegaze" });
+    out.tagDay13 = await cached(b, "/v1/tag/info", { tag: "shoegaze" });
     clock.offset += 14 * DAY + 60_000;
     const callsBeforeIdle = upstreamCount();
     out.tagAfterIdle = await cached(b, "/v1/tag/info", { tag: "shoegaze" });
@@ -420,12 +426,12 @@ const scenarios = {
     // A shorter Cache-Control from Last.fm wins; no-store keeps nothing.
     upstream.headers = { "Cache-Control": "public, max-age=3600" };
     await ask(a, "/v1/artist/tags", { artist: "Short Lived" });
-    out.shortExpiresIn = tables().cache.find((r) => r.k.includes("short lived")).expires - Date.now();
+    out.shortExpiresIn = tables().cache.find((r) => r.k.includes("Short Lived")).expires - Date.now();
     clock.offset += 2 * 3_600_000;
     out.shortAfter2h = await cached(a, "/v1/artist/tags", { artist: "Short Lived" });
     upstream.headers = { "Cache-Control": "no-store" };
     await ask(a, "/v1/artist/tags", { artist: "Never Kept" });
-    out.noStoreKept = tables().cache.some((r) => r.k.includes("never kept"));
+    out.noStoreKept = tables().cache.some((r) => r.k.includes("Never Kept"));
     upstream.headers = {};
     // Not found is kept like an answer; a transient failure is not.
     await ask(a, "/v1/artist/info", { artist: UNKNOWN });
@@ -433,12 +439,12 @@ const scenarios = {
     out.missingAgain = missingAgain.body;
     upstream.next.push({ status: 503, text: "<html>busy</html>" });
     out.transient = (await ask(a, "/v1/artist/info", { artist: "Flaky" })).status;
-    out.transientKept = tables().cache.some((r) => r.k.includes("flaky"));
+    out.transientKept = tables().cache.some((r) => r.k.includes("Flaky"));
     out.flakyNext = await cached(a, "/v1/artist/info", { artist: "Flaky" });
     // Two asking for the same item at once: one call.
     const before = upstreamCount();
     const [x, y] = await Promise.all([ask(a, "/v1/artist/similar", { artist: "Together" }),
-                                      ask(b, "/v1/artist/similar", { artist: "together" })]);
+                                      ask(b, "/v1/artist/similar", { artist: "Together" })]);
     out.together = { calls: upstreamCount() - before, charged: [x.body.charged, y.body.charged].sort(),
                      same: JSON.stringify(x.body.data) === JSON.stringify(y.body.data) };
     out.bytesOk = tables().cache.every((r) => r.bytes === Buffer.byteLength(r.k) + Buffer.byteLength(r.body));
@@ -451,7 +457,7 @@ const scenarios = {
     const cap = Number(option("--cache-cap"));
     const names = Array.from({ length: 12 }, (_, i) => `Evict ${i}`);
     for (const [i, name] of names.entries()) {
-      clock.offset = i * 1000;
+      clock.offset = i * DAY;
       await ask(node, "/v1/tag/info", { tag: name });
       if (i === 5) await ask(node, "/v1/tag/info", { tag: names[0] });     // the first stays recently asked
     }
@@ -487,7 +493,7 @@ const scenarios = {
     clock.offset = 32 * DAY + 2 * 3_600_000;
     const after = await ask(node, "/v1/artist/info", { artist: "Next Window" });
     return { statuses, counted, upstreamAtCap: callsAtCap, refused: refused.body, refusedStatus: refused.status,
-             cachedStill, scrobbleAtCap, raisedByVariable, afterWindow: after.status, nodeRows: tables().node_calls };
+             cachedStill, scrobbleAtCap, raisedByVariable, afterWindow: after.status, nodeRows: tables().node_spend };
   },
 
   async lanes() {
@@ -514,7 +520,7 @@ const scenarios = {
         if (r.status !== 200) return r;
       }
     };
-    const spentBy = (node) => tables().node_calls.filter((r) => r.pubkey === node.key.pubHex).reduce((s, r) => s + r.n, 0);
+    const spentBy = (node) => tables().node_spend.filter((r) => r.pubkey === node.key.pubHex).reduce((s, r) => s + r.n, 0);
     const aStop = await take(a);
     await ask(c, "/v1/artist/info", { artist: `Share ${i++}` });
     const bStop = await take(b);
@@ -526,18 +532,108 @@ const scenarios = {
   },
 
   async renews() {
-    // A key's word on its share holds until its oldest counted day leaves
-    // the window: one call today, one ten days on, one past the window.
+    // A key's word on its share holds until its own 32 days end: one call
+    // today, one ten days on, one past its 32 days — and what the store
+    // holds of the key meanwhile.
     const [node, other] = [await newNode(), await newNode()];
     const day0 = Math.floor(Date.now() / DAY);
+    const rows = () => tables().node_spend.filter((r) => r.pubkey === node.key.pubHex);
     const first = (await ask(node, "/v1/artist/info", { artist: "Renew 0" })).body.share;
     const otherCached = (await ask(other, "/v1/artist/info", { artist: "Renew 0" })).body.share;
     clock.offset = 10 * DAY;
     const later = (await ask(node, "/v1/artist/info", { artist: "Renew 1" })).body.share;
+    const rowsAt10 = rows();
     clock.offset = 33 * DAY + 3_600_000;
     const renewed = (await ask(node, "/v1/artist/info", { artist: "Renew 2" })).body.share;
+    const rowsAt33 = rows();
+    const dayRenewed = Math.floor(Date.now() / DAY);
     clock.offset = 0;
-    return { day0, first, otherCached, later, renewed };
+    return { day0, first, otherCached, later, renewed, rowsAt10, rowsAt33, dayRenewed };
+  },
+
+  async zero() {
+    // --patch: a now-playing share of nothing. A key with no count hears its
+    // word again the next day: the level moves with the others' spends.
+    const node = await newNode();
+    const session = await connect(node);
+    const r = await ask(node, "/v1/nowplaying", { session, artist: "A", track: "T" });
+    return { status: r.status, body: r.body, day0: Math.floor(Date.now() / DAY) };
+  },
+
+  async spellings() {
+    // An answer is kept under exactly what Last.fm was asked: a padded or a
+    // decomposed spelling is asked composed and trimmed — the string the
+    // cache keys — and another case is a question of its own. Last.fm (the
+    // fake) answers a padded or decomposed spelling "not found".
+    const [a, b] = [await newNode(), await newNode()];
+    const before = upstreamCount();
+    const nfd = await ask(a, "/v1/artist/info", { artist: "Sigur Ro\u0301s" });
+    const padded = await ask(a, "/v1/artist/info", { artist: "\u3000Abba\ufeff\v" });
+    const tagPadded = await ask(a, "/v1/tag/info", { tag: " shoegaze\t" });
+    const asked = upstream.calls.slice(before).map((c) => c.params.artist ?? c.params.tag);
+    const composed = await ask(b, "/v1/artist/info", { artist: "Sigur R\u00f3s" });
+    const plain = await ask(b, "/v1/artist/info", { artist: "Abba" });
+    const tag = await ask(b, "/v1/tag/info", { tag: "shoegaze" });
+    const upper = await ask(b, "/v1/artist/info", { artist: "ABBA" });
+    return { asked, answers: [nfd, padded, tagPadded].map((r) => r.body.ok),
+             cached: [composed, plain, tag, upper].map((r) => r.body.cached === true),
+             composedData: composed.body.data?.name, plainData: plain.body.data?.name,
+             upperAsked: upstream.calls.at(-1).params.artist,
+             keys: tables().cache.map((r) => r.k).sort() };
+  },
+
+  async queued() {
+    // --real-pace: five asks at once hold their turns 0.6 s apart. Last.fm's
+    // first answer is a 29: the turns still waiting go back unasked. The
+    // backoff over, five again, and its first answer a 26.
+    const node = await newNode();
+    const five = (tag) => Promise.all(Array.from({ length: 5 }, (_, i) => ask(node, "/v1/tag/info", { tag: `${tag} ${i}` })));
+    const counted = () => tables().lane_calls.reduce((s, r) => s + r.n, 0);
+    const spent = () => tables().node_spend.reduce((s, r) => s + r.n, 0);
+    upstream.next.push({ status: 200, body: { error: 29, message: "Rate Limit Exceeded" } });
+    let calls = upstreamCount();
+    const limited = await five("Limited");
+    const out = { limited: limited.map((r) => [r.status, r.body.error]), limitedCalls: upstreamCount() - calls,
+                  limitedCounted: [counted(), spent()] };
+    clock.offset += 31_000;
+    upstream.next.push({ status: 403, body: { error: 26, message: "Suspended API key" } });
+    calls = upstreamCount();
+    const stopped = await five("Stopped");
+    Object.assign(out, { stopped: stopped.map((r) => [r.status, r.body.error]), stoppedCalls: upstreamCount() - calls,
+                         stoppedCounted: [counted(), spent()] });
+    return out;
+  },
+
+  async reads() {
+    // --patch: a lookup share of one. A store of 2 000 keys counting in the
+    // lookups; then one node's call, its answer asked again from the cache,
+    // and its asks past its share: what each ran, and how SQLite runs it.
+    clock.offset = Math.floor(realNow() / 3_600_000) * 3_600_000 + 1_800_000 - realNow();
+    const day = Math.floor(Date.now() / DAY);
+    const spend = deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, 5)");
+    const born = deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)");
+    for (let i = 0; i < 2000; i++) {
+      const key = i.toString(16).padStart(64, "0");
+      spend.run(key, day - 3);
+      born.run(key, Date.now() - 30 * DAY);
+    }
+    const node = await newNode();
+    const plans = async (fn) => {
+      desk.sql.trace = [];
+      const statuses = await fn();
+      const ran = desk.sql.trace;
+      desk.sql.trace = null;
+      return { statuses, plans: ran.flatMap(([q, params]) => deskDb.prepare(`EXPLAIN QUERY PLAN ${q}`).all(...params)
+                                                        .map((r) => r.detail)) };
+    };
+    const asks = (names) => async () => {
+      const out = [];
+      for (const artist of names) out.push((await ask(node, "/v1/artist/info", { artist })).status);
+      return out;
+    };
+    return { called: await plans(asks(["Counted"])), firstHit: await plans(asks(["Counted"])),
+             hits: await plans(asks(Array(5).fill("Counted"))),
+             refused: await plans(asks(["Over 0", "Over 1", "Over 2", "Over 3", "Over 4"])) };
   },
 
   async young() {
@@ -611,7 +707,8 @@ const scenarios = {
     out.afterPro = { lookup: (await ask(node, "/v1/tag/info", { tag: "pro" })).status,
                      history: (await ask(node, "/v1/history", { session })).status,
                      scrobble: (await scrobble()).status,
-                     nowplaying: (await ask(node, "/v1/nowplaying", { session, artist: "A", track: "T" })).status };
+                     nowplaying: (await ask(node, "/v1/nowplaying", { session, artist: "A", track: "T" })).status,
+                     session: (await ask(node, "/v1/auth/session", { token: GOOD_TOKEN })).status };
     out.afterProCalls = upstreamCount() - calls;
     // The owner's word lifts it: a LASTFM_RESUMED_AT after the stop; one before it does not.
     env.LASTFM_RESUMED_AT = new Date(Date.now() - DAY).toISOString();
@@ -754,7 +851,7 @@ const scenarios = {
     const needles = [session.sk, session.ticket, GOOD_TOKEN, USER, secretTitle, "Private Artist", "Private Album",
                      "Song 0", "203.0.113.9"];
     return { leakedInStore: needles.filter((n) => kept.includes(n)), consoleLines,
-             nodeRow: tables().node_calls.map((r) => Object.keys(r).sort()),
+             nodeRow: tables().node_spend.map((r) => Object.keys(r).sort()),
              source: { consoleCalls: (readFileSync(join(workerDir, "lastfm.js"), "utf-8").match(/console\./g) || []).length } };
   },
 };

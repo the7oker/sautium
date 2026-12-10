@@ -21,12 +21,14 @@
  *     session key the asking node sends; it keeps none of it.
  * One Durable Object (LastfmDesk) holds the network's exact counter — at
  * most 49 000 calls in any 32 days, every call, retry and error counted, in
- * lanes for lookups, history, scrobbles and now-playing — each key's share,
+ * lanes for lookups, history, scrobbles, the session exchange and
+ * now-playing — each key's share,
  * the one pace of 0.6 s, the stops (Last.fm's error 26 or 10 stops
  * everything, 33 everything but the scrobbling methods, its 29 backs the
- * pace off), and the cache. It keeps no record of who asked for what:
- * counts per key, lane and day, the cache's answers (lookups only, nobody's
- * in particular), and the signatures of the last two minutes. Workers Logs
+ * pace off), and the cache. It keeps no record of who asked for what: one
+ * count per key and lane over the key's own 32 days (never a day of it), the
+ * cache's answers (lookups only, nobody's in particular, each under exactly
+ * what Last.fm was asked), and the signatures of the last two minutes. Workers Logs
  * are off for this Worker (lastfm.toml), and nothing here logs a request's
  * contents.
  *
@@ -55,8 +57,14 @@ const DAY = 24 * HOUR;
 // days, so no stretch of 32 days escapes it.
 const NETWORK_CAP = 49_000;
 const WINDOW_HOURS = 32 * 24;
-// A key's spend is counted in days over the same window.
+// A key's spend in a lane is one count over its own 32 days, from its first
+// call in them — the legal read's "per key for the month" (§ 7), never which
+// day it asked; its next call after them starts a new count.
 const WINDOW_DAYS = 32;
+// A lane's water level is computed again once a call in it was counted (a
+// spend moved) or an hour on (counts ended, keys grew old): never for a
+// request that is answered from the cache or refused, however many come.
+const LEVEL_LIFE_MS = HOUR;
 // Starts at least this far apart, every lane's: over 0.5 s keeps any 300 s
 // window within the terms' two a second on average.
 const PACE_MS = 600;
@@ -91,7 +99,10 @@ const SIMILAR_KEPT = 20;
 const LANES = {
   lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },
   history: { cap: 5_000, waitMs: 10_000 },
-  scrobble: { cap: 6_000, min: 60, max: 600, waitMs: 20_000 },
+  scrobble: { cap: 5_500, min: 60, max: 600, waitMs: 20_000 },
+  // The session exchange, apart from the scrobbles: a key whose scrobble
+  // share is spent still connects — the connection that sends what waits.
+  connect: { cap: 500, min: 10, max: 20, waitMs: 20_000 },
   nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },
 };
 // Error 33 (Pro is gone) stops these; the scrobbling methods go on.
@@ -136,17 +147,15 @@ function artistAsk(req, method, shape, extra) {
     return { lane: "lookup", method, shape, params: { mbid: req.mbid, ...extra },
              cacheKey: `${method}|mbid:${req.mbid}` };
   }
-  const name = text(req.artist, 512);
+  const name = askedName(req.artist, 512);
   if (name === null) return invalid();
-  return { lane: "lookup", method, shape, params: { artist: name, ...extra },
-           cacheKey: `${method}|name:${nameKey(name)}` };
+  return { lane: "lookup", method, shape, params: { artist: name, ...extra }, cacheKey: `${method}|name:${name}` };
 }
 
 function tagAsk(req) {
-  const tag = onlyKeys(req, ["tag"]) ? text(req.tag, 256) : null;
+  const tag = onlyKeys(req, ["tag"]) ? askedName(req.tag, 256) : null;
   if (tag === null) return invalid();
-  return { lane: "lookup", method: "tag.getInfo", shape: "tagInfo", params: { tag },
-           cacheKey: `tag.getInfo|name:${nameKey(tag)}` };
+  return { lane: "lookup", method: "tag.getInfo", shape: "tagInfo", params: { tag }, cacheKey: `tag.getInfo|name:${tag}` };
 }
 
 async function historyAsk(req, pubkey, env) {
@@ -179,7 +188,7 @@ function sessionAsk(req) {
   // session; the answer carries the ticket that binds it to the asking key.
   const token = onlyKeys(req, ["token"]) ? text(req.token, 128) : null;
   if (token === null) return invalid();
-  return { lane: "scrobble", method: "auth.getSession", shape: "session", params: { token }, cacheKey: null };
+  return { lane: "connect", method: "auth.getSession", shape: "session", params: { token }, cacheKey: null };
 }
 
 async function scrobbleAsk(req, pubkey, env) {
@@ -294,7 +303,7 @@ export default {
     const read = await readEnvelope(request);
     if (read.error) return json({ error: read.error }, read.status);
     const who = await admit(read.envelope, url.pathname, env);
-    if (who.error) return json({ error: who.error }, who.status);
+    if (who.error) return json(who.now === undefined ? { error: who.error } : { error: who.error, now: who.now }, who.status);
     const ask = await route.read(who.req, who.pubkey, env);
     if (ask.error) return json({ error: ask.error }, ask.status);
     if (ask.answer) return json(ask.answer);
@@ -348,7 +357,8 @@ async function admit(envelope, path, env) {
   // The time first (nothing to verify for a stale request), then the
   // certificate, the denylist, and the request's own signature.
   const nowS = Math.floor(Date.now() / 1000);
-  if (Math.abs(nowS - envelope.ts) > SKEW_S) return { status: 401, error: "stale" };
+  // A node whose clock is off hears this one's, to sign by it.
+  if (Math.abs(nowS - envelope.ts) > SKEW_S) return { status: 401, error: "stale", now: nowS };
   const cert = envelope.cert;
   if (!(await verifyBirthCertificate(cert))) return { status: 401, error: "unborn" };
   if (deniedKeys(env).has(cert.pubkey)) return { status: 403, error: "denied" };
@@ -400,7 +410,15 @@ export class LastfmDesk {
     // in storage too while one is armed, so a restart does not forget it.
     this.next = 0;
     this.backoffMs = 0;
+    this.backoffUntil = 0;
     this.lastStart = 0;
+    // The window's counts, the network's and each lane's, in memory: read
+    // from storage once an hour (the window moves by hours), kept with every
+    // turn given or given back in between — no request sums the store.
+    this.totals = null;
+    // Each lane's water level (levelOf), until a call in the lane is counted
+    // or its hour is up.
+    this.levels = new Map();
     // Lookups on their way upstream, by cache key: a second asker of the
     // same item waits for the first one's answer instead of a call of its own.
     this.inflight = new Map();
@@ -408,12 +426,13 @@ export class LastfmDesk {
       for (const ddl of [
         `CREATE TABLE IF NOT EXISTS lane_calls (lane TEXT NOT NULL, hour INTEGER NOT NULL, n INTEGER NOT NULL,
                                                 PRIMARY KEY (lane, hour)) WITHOUT ROWID`,
-        `CREATE TABLE IF NOT EXISTS node_calls (lane TEXT NOT NULL, pubkey TEXT NOT NULL, day INTEGER NOT NULL,
-                                                n INTEGER NOT NULL, PRIMARY KEY (lane, pubkey, day)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS node_spend (lane TEXT NOT NULL, pubkey TEXT NOT NULL, started INTEGER NOT NULL,
+                                                n INTEGER NOT NULL, PRIMARY KEY (lane, pubkey)) WITHOUT ROWID`,
         `CREATE TABLE IF NOT EXISTS nodes (pubkey TEXT PRIMARY KEY, born INTEGER NOT NULL) WITHOUT ROWID`,
         `CREATE TABLE IF NOT EXISTS stops (kind TEXT PRIMARY KEY, at INTEGER NOT NULL, code INTEGER NOT NULL)
            WITHOUT ROWID`,
         `CREATE TABLE IF NOT EXISTS seen (sig TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID`,
+        "CREATE INDEX IF NOT EXISTS seen_until ON seen (until)",
         `CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, bytes INTEGER NOT NULL,
                                            used INTEGER NOT NULL, expires INTEGER NOT NULL)`,
         "CREATE INDEX IF NOT EXISTS cache_used ON cache (used)",
@@ -421,7 +440,7 @@ export class LastfmDesk {
                                              ms INTEGER NOT NULL)`,
       ]) this.sql.exec(ddl);
       const armed = this.sql.exec("SELECT until, ms FROM backoff").toArray()[0];
-      if (armed) [this.next, this.backoffMs] = [armed.until, armed.ms];
+      if (armed) [this.next, this.backoffMs, this.backoffUntil] = [armed.until, armed.ms, armed.until];
       if ((await state.storage.getAlarm()) === null) await state.storage.setAlarm(Date.now() + SWEEP_MS);
     });
   }
@@ -480,44 +499,107 @@ export class LastfmDesk {
     const lane = this.laneOf(ask.lane);
     const hour = Math.floor(now / HOUR);
     const day = Math.floor(now / DAY);
-    const sinceHour = hour - WINDOW_HOURS;
-    const network = this.sql.exec("SELECT coalesce(sum(n), 0) AS n FROM lane_calls WHERE hour >= ?", sinceHour).one().n;
-    const spentInLane = this.sql.exec("SELECT coalesce(sum(n), 0) AS n FROM lane_calls WHERE lane = ? AND hour >= ?",
-                                      ask.lane, sinceHour).one().n;
-    if (network >= NETWORK_CAP || spentInLane >= lane.cap) {
+    const totals = this.totalsAt(hour);
+    const inLane = totals.lanes.get(ask.lane) ?? 0;
+    if (totals.network >= NETWORK_CAP || inLane >= lane.cap) {
       // Free again when the window's oldest hour of what is full leaves it.
-      const oldest = network >= NETWORK_CAP
-        ? this.sql.exec("SELECT min(hour) AS h FROM lane_calls WHERE hour >= ?", sinceHour).one().h
-        : this.sql.exec("SELECT min(hour) AS h FROM lane_calls WHERE lane = ? AND hour >= ?",
-                        ask.lane, sinceHour).one().h;
+      const oldest = totals.network >= NETWORK_CAP ? Math.min(...totals.oldest.values()) : totals.oldest.get(ask.lane);
       return [503, { error: "spent", lane: ask.lane,
                      frees_at: new Date((oldest + WINDOW_HOURS + 1) * HOUR).toISOString() }];
     }
     const share = this.shareOf(ask, now);
     const young = ask.lane === "lookup" && now - ask.born < YOUNG_MS
-      && this.sql.exec(`SELECT coalesce(sum(c.n), 0) AS n FROM node_calls c JOIN nodes k ON k.pubkey = c.pubkey
-                         WHERE c.lane = 'lookup' AND c.day >= ? AND k.born > ?`,
-                       day - WINDOW_DAYS, now - YOUNG_MS).one().n >= Math.floor(lane.cap / 2);
+      && this.levelOf("lookup", now).young >= Math.floor(lane.cap / 2);
     if (share.spent >= share.share || young) {
-      // The key's first counted day in the window leaving it frees some; a
-      // young key held by the young keys' half alone, its first week's end.
-      const frees = share.spent < share.share ? ask.born + YOUNG_MS
-        : share.renews_at === null ? (day + WINDOW_DAYS + 1) * DAY : Date.parse(share.renews_at);
+      // The key's 32 days ending frees it; a young key held by the young
+      // keys' half alone, its first week's end.
+      const frees = share.spent < share.share ? ask.born + YOUNG_MS : Date.parse(share.renews_at);
       return [403, { error: "share_spent", share, young, frees_at: new Date(frees).toISOString() }];
     }
     const slot = Math.max(now, this.next);
     if (slot - now > lane.waitMs) return busy429(slot - now);
     this.next = slot + PACE_MS;
-    this.state.storage.transactionSync(() => {
+    const since = day - WINDOW_DAYS;
+    const started = this.state.storage.transactionSync(() => {
       this.sql.exec(`INSERT INTO lane_calls (lane, hour, n) VALUES (?, ?, 1)
                      ON CONFLICT (lane, hour) DO UPDATE SET n = n + 1`, ask.lane, hour);
-      this.sql.exec(`INSERT INTO node_calls (lane, pubkey, day, n) VALUES (?, ?, ?, 1)
-                     ON CONFLICT (lane, pubkey, day) DO UPDATE SET n = n + 1`, ask.lane, ask.pubkey, day);
       this.sql.exec(`INSERT INTO nodes (pubkey, born) VALUES (?, ?)
                      ON CONFLICT (pubkey) DO UPDATE SET born = excluded.born`, ask.pubkey, ask.born);
+      // The key's count, or a new one once its 32 days have ended
+      return this.sql.exec(`INSERT INTO node_spend (lane, pubkey, started, n) VALUES (?, ?, ?, 1)
+                            ON CONFLICT (lane, pubkey) DO UPDATE SET
+                              n = CASE WHEN started > ? THEN n + 1 ELSE 1 END,
+                              started = CASE WHEN started > ? THEN started ELSE excluded.started END
+                            RETURNING started`, ask.lane, ask.pubkey, day, since, since).one().started;
     });
-    ask.slot = slot;
+    totals.network += 1;
+    totals.lanes.set(ask.lane, inLane + 1);
+    if (!totals.oldest.has(ask.lane)) totals.oldest.set(ask.lane, hour);
+    this.levels.delete(ask.lane);
+    Object.assign(ask, { slot, hour, started });
     return null;
+  }
+
+  release(ask) {
+    // A turn given and not taken — a stop, or the backoff a 29 began, came
+    // while it waited: Last.fm was asked nothing, and nothing is counted.
+    this.state.storage.transactionSync(() => {
+      this.sql.exec("UPDATE lane_calls SET n = n - 1 WHERE lane = ? AND hour = ?", ask.lane, ask.hour);
+      this.sql.exec("UPDATE node_spend SET n = n - 1 WHERE lane = ? AND pubkey = ? AND started = ?",
+                    ask.lane, ask.pubkey, ask.started);
+      // A count the turn began is no count: the key has none, as before it.
+      this.sql.exec("DELETE FROM node_spend WHERE lane = ? AND pubkey = ? AND n = 0", ask.lane, ask.pubkey);
+    });
+    if (this.totals !== null) {
+      this.totals.network -= 1;
+      this.totals.lanes.set(ask.lane, this.totals.lanes.get(ask.lane) - 1);
+    }
+    this.levels.delete(ask.lane);
+  }
+
+  totalsAt(hour) {
+    // The window's counts, the network's and each lane's, and each lane's
+    // oldest counted hour, as of this hour: read from storage when the hour
+    // turns (and a new instance's first ask), kept with every turn given or
+    // given back in between.
+    if (this.totals !== null && this.totals.hour === hour) return this.totals;
+    const lanes = new Map();
+    const oldest = new Map();
+    let network = 0;
+    for (const r of this.sql.exec(`SELECT lane, sum(n) AS n, min(hour) AS first FROM lane_calls
+                                    WHERE hour >= ? AND n > 0 GROUP BY lane`, hour - WINDOW_HOURS).toArray()) {
+      lanes.set(r.lane, r.n);
+      oldest.set(r.lane, r.first);
+      network += r.n;
+    }
+    this.totals = { hour, network, lanes, oldest };
+    return this.totals;
+  }
+
+  ownOf(lane, pubkey, now) {
+    // The key's count in the lane while its 32 days run; null once they ended.
+    const row = this.sql.exec("SELECT started, n FROM node_spend WHERE lane = ? AND pubkey = ?", lane, pubkey)
+      .toArray()[0];
+    return row !== undefined && row.started > Math.floor(now / DAY) - WINDOW_DAYS ? row : null;
+  }
+
+  levelOf(laneName, now) {
+    // The lane's water level over the keys counting in it — a key among them,
+    // or one more key that has spent nothing — and, for the lookups, what
+    // the keys born this week have spent between them.
+    const kept = this.levels.get(laneName);
+    if (kept !== undefined && now < kept.until) return kept;
+    const cap = this.laneOf(laneName).cap;
+    const since = Math.floor(now / DAY) - WINDOW_DAYS;
+    const spends = this.sql.exec("SELECT n FROM node_spend WHERE lane = ? AND started > ?", laneName, since)
+      .toArray().map((r) => r.n);
+    const young = laneName !== "lookup" ? 0
+      : this.sql.exec(`SELECT coalesce(sum(s.n), 0) AS n FROM node_spend s JOIN nodes k ON k.pubkey = s.pubkey
+                        WHERE s.lane = 'lookup' AND s.started > ? AND k.born > ?`, since, now - YOUNG_MS).one().n;
+    const level = { counting: waterLevel(cap, spends), newcomer: waterLevel(cap, [...spends, 0]), young,
+                    until: now + LEVEL_LIFE_MS };
+    this.levels.set(laneName, level);
+    return level;
   }
 
   shareOf(ask, now) {
@@ -526,19 +608,17 @@ export class LastfmDesk {
     // lane, the rest is split between the others — within the lane's floor
     // and ceiling. A key that spends rises to it alone; a quiet one's room
     // stays the others' only while it is quiet. The word holds for the key
-    // until its oldest counted day leaves the window (`renews_at`): its
-    // spent falls then, and only an ask learns the new word — a node that
-    // keeps it asks again from that time, never before.
+    // until its 32 days end (`renews_at`): its count starts over then, and
+    // only an ask learns the new word — a node that keeps it asks again from
+    // that time, never before. A key with no count hears again the next day:
+    // the level moves with the others' spends.
     const lane = this.laneOf(ask.lane);
-    const rows = this.sql.exec(`SELECT pubkey, sum(n) AS n, min(day) AS first FROM node_calls
-                                 WHERE lane = ? AND day >= ? GROUP BY pubkey`,
-                               ask.lane, Math.floor(now / DAY) - WINDOW_DAYS).toArray();
-    const own = rows.find((r) => r.pubkey === ask.pubkey);
-    const spends = rows.map((r) => r.n);
-    if (!own) spends.push(0);
-    const level = waterLevel(lane.cap, spends);
-    return { lane: ask.lane, spent: own ? own.n : 0, share: Math.min(lane.max, Math.max(lane.min, Math.floor(level))),
-             renews_at: own ? new Date((own.first + WINDOW_DAYS + 1) * DAY).toISOString() : null };
+    const own = this.ownOf(ask.lane, ask.pubkey, now);
+    const level = this.levelOf(ask.lane, now);
+    const renews = own !== null ? (own.started + WINDOW_DAYS) * DAY : (Math.floor(now / DAY) + 1) * DAY;
+    return { lane: ask.lane, spent: own !== null ? own.n : 0,
+             share: Math.min(lane.max, Math.max(lane.min, Math.floor(own !== null ? level.counting : level.newcomer))),
+             renews_at: new Date(renews).toISOString() };
   }
 
   async call(ask) {
@@ -547,6 +627,17 @@ export class LastfmDesk {
     for (let wait = ask.slot - Date.now(); wait > 0; wait = ask.slot - Date.now()) await sleep(wait);
     for (let wait = this.lastStart + PACE_MS - Date.now(); wait > 0; wait = this.lastStart + PACE_MS - Date.now()) {
       await sleep(wait);
+    }
+    // What Last.fm said while the turn waited holds for it too: a stop, or
+    // the backoff its 29 began, gives the turn back unasked.
+    const stop = this.stopFor(ask.lane);
+    if (stop) {
+      this.release(ask);
+      return [503, { error: "stopped", since: new Date(stop.at).toISOString() }];
+    }
+    if (this.backoffUntil > Date.now()) {
+      this.release(ask);
+      return busy429(this.backoffUntil - Date.now());
     }
     this.lastStart = Date.now();
     const answer = await upstream(ask, this.env);
@@ -559,14 +650,17 @@ export class LastfmDesk {
     }
     if (answer.kind === "refused") {
       this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
-      this.next = Math.max(this.next, now + this.backoffMs);
+      this.backoffUntil = now + this.backoffMs;
+      this.next = Math.max(this.next, this.backoffUntil);
       this.sql.exec(`INSERT INTO backoff (id, until, ms) VALUES (1, ?, ?)
-                     ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`, this.next, this.backoffMs);
+                     ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`,
+                    this.backoffUntil, this.backoffMs);
       return busy429(this.next - now);
     }
     if (answer.kind === "transient") return [502, { error: "upstream" }];
     if (this.backoffMs) {
       this.backoffMs = 0;
+      this.backoffUntil = 0;
       this.sql.exec("DELETE FROM backoff");
     }
     let body;
@@ -596,7 +690,9 @@ export class LastfmDesk {
       this.sql.exec("DELETE FROM cache WHERE k = ?", key);
       return null;
     }
-    this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", now, key);
+    // The order the cap evicts in, and the 14 days unasked, read in days: a
+    // hit writes its row at most once a day.
+    if (row.used <= now - DAY) this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", now, key);
     return JSON.parse(row.body);
   }
 
@@ -632,8 +728,8 @@ export class LastfmDesk {
     const day = Math.floor(now / DAY);
     this.sql.exec("DELETE FROM cache WHERE expires <= ? OR used <= ?", now, now - CACHE_IDLE_MS);
     this.sql.exec("DELETE FROM lane_calls WHERE hour < ?", hour - WINDOW_HOURS);
-    this.sql.exec("DELETE FROM node_calls WHERE day < ?", day - WINDOW_DAYS);
-    this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_calls)");
+    this.sql.exec("DELETE FROM node_spend WHERE started <= ?", day - WINDOW_DAYS);
+    this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_spend)");
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
   }
 }
@@ -815,8 +911,15 @@ function isHttpUrl(v) {
   }
 }
 
-function nameKey(name) {
-  return name.normalize("NFC").trim().toLowerCase();
+function askedName(v, max) {
+  // An artist's or a tag's name as Last.fm is asked it — composed (NFC),
+  // without the whitespace round it, its case its own — and as the cache
+  // keys the answer: one string for both, so an answer is kept only under
+  // what was asked, and no spelling a node chooses (a padding, decomposed
+  // letters, another case) stands in for another's.
+  if (typeof v !== "string") return null;
+  const name = v.normalize("NFC").trim();
+  return name !== "" && [...name].length <= max ? name : null;
 }
 
 function list(v) {

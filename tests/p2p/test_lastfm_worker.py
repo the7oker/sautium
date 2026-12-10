@@ -126,6 +126,11 @@ def test_a_request_is_good_for_a_minute_either_side_and_answered_once():
     assert (r["first"], r["replayed"]) == (200, 409)
 
 
+def test_a_request_out_of_its_minute_hears_the_workers_time_to_sign_by():
+    error, off_by = _run("admission")["staleSays"]
+    assert error == "stale" and abs(off_by) <= 2
+
+
 def test_malformed_bodies_are_refused_before_anything_is_verified():
     r = _run("admission")
     assert (r["notJson"], r["wrongType"], r["tooLarge"]) == (400, 415, 413)
@@ -154,12 +159,26 @@ def test_an_ipv6_address_is_braked_by_its_48():
 
 # --- Storage: one countable cache, 30 days at most, 14 unasked, 40 MB --------
 
-def test_a_lookup_is_kept_and_served_to_every_node_whatever_the_names_case():
+def test_a_lookup_is_kept_and_served_to_every_node_however_the_name_is_padded():
     r = _run("cache")
     assert r["first"]["charged"] is True and "cached" not in r["first"]
     assert r["second"]["cached"] is True and r["second"]["charged"] is False
     assert r["second"]["data"] == r["first"]["data"]
     assert r["callsAfterTwo"] == 1
+
+
+def test_an_answer_is_kept_under_exactly_what_lastfm_was_asked():
+    """A spelling a node chooses never stands in for another's answer: a
+    padded or decomposed name is asked composed and trimmed — the very string
+    the cache keys — and another case is a question of its own."""
+    r = _run("spellings")
+    assert r["asked"] == ["Sigur R\u00f3s", "Abba", "shoegaze"]
+    assert r["answers"] == [True, True, True]
+    assert r["cached"] == [True, True, True, False]
+    assert (r["composedData"], r["plainData"]) == ("Sigur R\u00f3s", "ABBA")
+    assert r["upperAsked"] == "ABBA"
+    assert r["keys"] == ["artist.getInfo|name:ABBA", "artist.getInfo|name:Abba",
+                         "artist.getInfo|name:Sigur R\u00f3s", "tag.getInfo|name:shoegaze"]
 
 
 def test_an_answer_lives_at_most_30_days_from_its_fetch_however_often_asked():
@@ -248,14 +267,14 @@ def test_the_window_is_32_days_and_lets_the_old_calls_go():
 def test_the_lanes_add_up_to_the_network_cap():
     src = (WORKER / "lastfm.js").read_text()
     caps = [int(c.replace("_", "")) for c in re.findall(r"^\s+\w+: \{ cap: ([\d_]+),", src, re.M)]
-    assert len(caps) == 4 and sum(caps) == 49_000
+    assert len(caps) == 5 and sum(caps) == 49_000
 
 
 def test_a_full_lane_leaves_the_others_theirs():
     r = _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 1, max: 5, waitMs: 10_000 },"})
     assert r["lookup"] == [503, "spent"]
     assert r["history"] == 200 and r["scrobble"] == 200
-    assert r["lanes"] == {"lookup": 5, "history": 1, "scrobble": 2}
+    assert r["lanes"] == {"lookup": 5, "history": 1, "connect": 1, "scrobble": 1}
 
 
 def _day(iso: str) -> int:
@@ -268,23 +287,40 @@ def test_a_keys_share_is_what_is_left_over_the_live_keys():
     assert r["aStop"][0] == 403 and (a["lane"], a["spent"], a["share"]) == ("lookup", 60, 60)
     # with C live, B's share is (100 - 60) / 2
     assert r["bStop"][0] == 403 and (b["lane"], b["spent"], b["share"]) == ("lookup", 20, 20)
-    # spent today, it frees when today leaves the window
-    assert r["bStop"][1]["frees_at"] == b["renews_at"] and _day(b["renews_at"]) == r["day0"] + 33
+    # its count began today: it frees when its 32 days end
+    assert r["bStop"][1]["frees_at"] == b["renews_at"] and _day(b["renews_at"]) == r["day0"] + 32
     assert r["cStop"][0] == 503 and r["cStop"][1]["error"] == "spent"
     assert r["spent"] == {"a": 60, "b": 20, "c": 20}
     assert r["cachedForSpent"] is True
 
 
-def test_a_keys_word_holds_until_its_oldest_counted_day_leaves_the_window():
-    """Every answer's share names when the key's spent next falls: a node
+def test_a_keys_word_holds_until_its_own_32_days_end_and_its_count_then_starts_over():
+    """Every answer's share names when the key's count starts over: a node
     keeping the word asks again from then — never before, and never stuck on
-    a word its own spending left at the share."""
+    a word its own spending left at the share. The store holds one count per
+    key and lane for its 32 days, never which day it asked (§ 7, "per key
+    for the month")."""
     r = _run("renews")
-    assert r["first"]["spent"] == 1 and _day(r["first"]["renews_at"]) == r["day0"] + 33
-    assert r["otherCached"]["spent"] == 0 and r["otherCached"]["renews_at"] is None
+    day0 = r["day0"]
+    assert r["first"]["spent"] == 1 and _day(r["first"]["renews_at"]) == day0 + 32
     assert r["later"]["spent"] == 2 and r["later"]["renews_at"] == r["first"]["renews_at"]
-    # 33 days on, the first day's call has left: the word renews with the next
-    assert r["renewed"]["spent"] == 2 and _day(r["renewed"]["renews_at"]) == r["day0"] + 10 + 33
+    assert [(row["lane"], row["started"], row["n"]) for row in r["rowsAt10"]] == [("lookup", day0, 2)]
+    # past its 32 days, the next call begins a new count: the old one is gone
+    assert r["renewed"]["spent"] == 1 and _day(r["renewed"]["renews_at"]) == r["dayRenewed"] + 32
+    assert [(row["lane"], row["started"], row["n"]) for row in r["rowsAt33"]] == [("lookup", r["dayRenewed"], 1)]
+
+
+def test_a_key_with_no_count_hears_its_word_again_the_next_day():
+    """The level a quiet key's share is read from moves with the others'
+    spends: its word holds a day, a refused one's too — even a share of none."""
+    other = _run("renews")["otherCached"]
+    assert other["spent"] == 0 and _day(other["renews_at"]) == _run("renews")["day0"] + 1
+    r = _patched("zero", {"nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
+                          "nowplaying: { cap: 5_000, min: 0, max: 0, waitMs: 2_000 },"})
+    assert r["status"] == 403 and r["body"]["error"] == "share_spent"
+    assert (r["body"]["share"]["spent"], r["body"]["share"]["share"]) == (0, 0)
+    assert r["body"]["frees_at"] == r["body"]["share"]["renews_at"]
+    assert _day(r["body"]["frees_at"]) == r["day0"] + 1
 
 
 def test_keys_born_this_week_share_half_the_lookups_between_them():
@@ -293,6 +329,21 @@ def test_keys_born_this_week_share_half_the_lookups_between_them():
     assert r["refusal"]["young"] is True
     assert r["refusalFreesAfterBirthDays"] == 7       # its first week's end, not its window's
     assert r["old"] == 30
+
+
+def test_a_cache_hit_or_a_refusal_reads_no_table_whole():
+    """With 2 000 keys counting, an answer from the cache and an ask past
+    the key's share each read by key alone: the lane's level is computed again
+    only once a call in it was counted, the window's totals once an hour."""
+    r = _patched("reads", {LOOKUP: "lookup: { cap: 33_000, min: 1, max: 1, waitMs: 10_000 },"})
+    assert r["called"]["statuses"] == [200] and r["firstHit"]["statuses"] == [200]
+    assert r["hits"]["statuses"] == [200] * 5 and r["refused"]["statuses"] == [403] * 5
+    level = "SEARCH node_spend USING PRIMARY KEY (lane=?)"          # every key's count in the lane
+    assert level in r["called"]["plans"]
+    whole = re.compile(r"^SCAN (TABLE )?(node_spend|lane_calls|nodes|seen|cache)\b")
+    for step in ("firstHit", "hits", "refused"):
+        plans = r[step]["plans"]
+        assert level not in plans and [p for p in plans if whole.match(p)] == []
 
 
 def test_starts_are_a_full_pace_apart():
@@ -319,6 +370,17 @@ def test_a_rate_limit_backs_the_pace_off_and_the_backoff_outlives_a_restart():
     assert r["limited"]["kept"][0]["ms"] == 30_000
 
 
+def test_turns_waiting_when_lastfm_backs_off_or_stops_go_back_unasked_and_uncounted():
+    """Five asks hold turns 0.6 s apart. A 29 on the first, then (the
+    backoff over) a 26 on the first of five more: the turns still waiting ask
+    Last.fm nothing, and only the calls it received are counted."""
+    r = _run("queued", "--real-pace")
+    assert r["limited"] == [[429, "busy"]] * 5 and r["limitedCalls"] == 1
+    assert r["limitedCounted"] == [1, 1]
+    assert r["stopped"] == [[503, "stopped"]] * 5 and r["stoppedCalls"] == 1
+    assert r["stoppedCounted"] == [2, 2]
+
+
 def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_backoff():
     r = _run("stops")
     assert r["challenge"] == [429, 60]
@@ -328,8 +390,8 @@ def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_
 def test_error_33_stops_every_read_and_the_scrobbling_methods_go_on():
     r = _run("stops")
     assert r["pro"]["error"] == "stopped"
-    assert r["afterPro"] == {"lookup": 503, "history": 503, "scrobble": 200, "nowplaying": 200}
-    assert r["afterProCalls"] == 2
+    assert r["afterPro"] == {"lookup": 503, "history": 503, "scrobble": 200, "nowplaying": 200, "session": 200}
+    assert r["afterProCalls"] == 3
 
 
 def test_a_stop_holds_until_the_owner_names_a_time_after_it():
@@ -400,7 +462,7 @@ def test_now_playing_goes_signed_in_its_own_lane():
     r = _run("account")
     assert r["nowPlaying"]["ok"] is True and r["nowPlaying"]["share"]["lane"] == "nowplaying"
     assert r["nowPlayingParams"]["method"] == "track.updateNowPlaying" and r["nowPlayingParams"]["api_sig"]
-    assert r["lanes"] == {"lookup": 1, "nowplaying": 1, "scrobble": 5}
+    assert r["lanes"] == {"lookup": 1, "nowplaying": 1, "connect": 2, "scrobble": 3}   # sessions: their own lane
 
 
 def test_the_ticket_is_the_asking_keys_own_session_and_nothing_else():
@@ -451,7 +513,7 @@ def test_no_user_scoped_answer_is_cached_or_served_to_another_node():
 def test_nothing_a_node_sent_is_kept_anywhere_in_the_workers_store():
     r = _run("privacy")
     assert r["leakedInStore"] == []
-    assert r["nodeRow"][0] == ["day", "lane", "n", "pubkey"]
+    assert r["nodeRow"][0] == ["lane", "n", "pubkey", "started"]
 
 
 def test_the_worker_logs_nothing():
