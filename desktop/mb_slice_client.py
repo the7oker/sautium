@@ -574,10 +574,12 @@ class MBSliceClient:
                           payload, core.get("dump_version") or "", artists, groups)
         # A group's voice is held once its MBID is the subject of an answer
         # in the ledger (mb_artist_voice): only now, after both rows, does
-        # the apply insert_rows made see it.
-        with conn.cursor() as cur:
-            cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT artist_id FROM artist_mbids "
-                        "WHERE mbid = ANY(%s::uuid[])))", (artists,))
+        # the apply insert_rows made see it. A clashed answer landed no rows
+        # (its blob is stored contested below): nothing to apply.
+        if not clashed:
+            with conn.cursor() as cur:
+                cur.execute("SELECT apply_mb_artist_facts(ARRAY(SELECT artist_id FROM artist_mbids "
+                            "WHERE mbid = ANY(%s::uuid[])))", (artists,))
         # Replica inventory: keep the verified blob verbatim so this node can
         # re-serve it with the author's signature once it has checked it —
         # unless it came for the imported history or the person's own lookup

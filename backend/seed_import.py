@@ -104,14 +104,18 @@ _UNSTATED_RECORDS = {"segments": 3, "audio_features": 4, "instruments": 1, "trac
 # albums and slots seal columns, which are not read.
 _STRUCTURAL_INSERTS = [
     ("artists",
-     "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, carried_gender, is_vocalist) "
-     "VALUES %s ON CONFLICT DO NOTHING",
-     # a bundle's gender is MusicBrainz's word where its exporter held one
-     # (seed_export), kept apart from the bio's reading until this node holds
-     # its own rows, applied as artist_mbids binds (apply_mb_artist_facts)
+     "INSERT INTO artists (id, name, raw_name, name_latin, artist_type, gender, bio_gender, "
+     "carried_gender, is_vocalist) VALUES %s ON CONFLICT DO NOTHING",
+     # a bundle's `mb_gender` is MusicBrainz's word where its exporter held
+     # one (seed_export, since 2026-12-10), kept apart from the bio's reading
+     # until this node holds its own rows; one made before carries the
+     # exporter's bio reading in `gender` alone, kept as a bio's word, which
+     # never travels on. Applied as artist_mbids binds (apply_mb_artist_facts)
      "(%s::uuid, %s, %s, %s, %s::artist_type, %s::artist_gender, "
+     "CASE WHEN %s::text IS NULL THEN NULLIF(%s, 'unknown')::artist_gender END, "
      "NULLIF(%s, 'unknown')::artist_gender, %s::artist_vocalist)",
-     ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "gender", "is_vocalist")),
+     ("id", "name", "raw_name", "name_latin", "artist_type", "gender", "mb_gender", "gender",
+      "mb_gender", "is_vocalist")),
     ("albums",
      """INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number,
                             total_tracks, musicbrainz_id, mb_match_confidence, cover_url, imported)

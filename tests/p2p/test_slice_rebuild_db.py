@@ -256,12 +256,11 @@ def test_a_dropped_blobs_clashes_go_with_it(conn, scratch_dsn):
 # The rebuild
 # --------------------------------------------------------------------------
 
-def test_a_rebuild_that_waited_on_a_full_load_leaves_the_dump_alone(conn, scratch_dsn, monkeypatch):
+def test_a_rebuild_that_waited_on_a_full_load_leaves_the_dump_alone(conn, scratch_dsn):
     """The loader holds its lock from the first COPY until the completion
     marker; a rebuild that waited on it finds the marker and truncates
     nothing."""
     _offer(scratch_dsn, _key(), _honest("Kept Name"))
-    monkeypatch.setattr(mb_slice_queries, "local_dump_available", lambda c: _marker(c))
     loader = psycopg2.connect(scratch_dsn)
     loader.autocommit = True
     loaded = str(uuid.uuid4())
@@ -292,13 +291,6 @@ def test_a_rebuild_that_waited_on_a_full_load_leaves_the_dump_alone(conn, scratc
         loader.close()
     assert out["result"] == {"rebuilt": 0}
     assert loaded in _gids(conn, "mb_artist")
-
-
-def _marker(c):
-    with c.cursor() as cur:
-        cur.execute("SELECT value FROM user_settings WHERE key = 'musicbrainz.db_version'")
-        row = cur.fetchone()
-    return row[0] if row else None
 
 
 def test_a_rebuild_that_fails_leaves_the_catalogue_and_the_request_as_they_were(conn, scratch_dsn, monkeypatch):

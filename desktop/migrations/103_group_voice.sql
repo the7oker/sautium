@@ -233,7 +233,7 @@ BEGIN
                     ELSE bool_or(s.gender = 2) END AS f,
                CASE WHEN bool_or(c.lead) THEN bool_or(s.gender = 1) FILTER (WHERE c.lead)
                     ELSE bool_or(s.gender = 1) END AS m
-          FROM counted c JOIN mb_artist s ON s.id = c.singer
+          FROM counted c LEFT JOIN mb_artist s ON s.id = c.singer
          GROUP BY c.rec
     )
     SELECT count(*) FILTER (WHERE voiced.f AND NOT voiced.m),
@@ -298,9 +298,9 @@ CREATE OR REPLACE FUNCTION bio_gender_reading(_content text) RETURNS artist_gend
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN _content IS NULL OR length(_content) < 200 THEN NULL
                 WHEN h ~ '^\W*(1\s*[\).:\]]|\(1\)|\[1\])'
-                  OR h ~ '^\W*(\*?note:\s*)?(there (are|is|were|have been)|there''s|the are)\s+(\S+\s+){0,3}(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M'
-                  OR h ~ '^\W*(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mnamed\M|\mcalled\M|\mshare\M|\msharing\M|\mgo(es)? by\M)'
-                  OR h ~ '\m(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mshare (this|the|a|that) name\M|\msharing (this|the|a|that) name\M|\mgo(es)? by (this|the|that) name\M)'
+                  OR h ~ '^\W*(\*?note:\s*)?(there (are|is|were|have been)|there(''|’)s|the are)\s+(at least |more than |over |about )?(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|multiple|many|a few|a couple of|\d+)\s+(other\s+)?(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|people|entities)\M'
+                  OR h ~ '^\W*(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mnamed\M|\mcalled\M|\mshare\M|\msharing\M|\mgo(es)? by\M)'
+                  OR h ~ '\m(more than one|several|multiple|many|a couple of|at least \w+|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(different\s+)?(music\s+)?(artists?|bands?|acts?|musicians?|groups?|projects?|djs?|producers?|entities)\M.{0,40}(\m(this|the|same|that) name\M|\mshare (this|the|a|that) name\M|\msharing (this|the|a|that) name\M|\mgo(es)? by (this|the|that) name\M)'
                   OR h ~ '\mname of (at least \w+|several|multiple|many|two|three|\d+) '
                 THEN NULL
                 WHEN fe >= 2 AND fe > ma * 2 AND (ma = 0 OR fe - ma >= 4) THEN 'female'

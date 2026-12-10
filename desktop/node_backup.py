@@ -136,11 +136,13 @@ ARCHIVE_DIR = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}")
 # The MusicBrainz and ListenBrainz layers stay out (their dumps and the
 # network make them again), the slices' ledgers and blobs with them: a
 # ledger over tables that came back empty would keep every name it holds
-# closed against rows that are gone. One table of the prefix is the node's
-# own verdict, which neither re-makes: a binding MusicBrainz's answers
-# refuted (without it a slice still carrying the claim binds it again).
+# closed against rows that are gone. Two tables of the prefix ride: the
+# node's own verdict, which neither re-makes — a binding MusicBrainz's
+# answers refuted (without it a slice still carrying the claim binds it
+# again) — and the vocal attribute tree, which 001 alone writes (no dump
+# load nor slice brings it, and a restore runs no migration again).
 EXCLUDED_TABLE_LIKES = ["mb\\_%", "lb\\_%"]
-RIDING_TABLES = ["mb_refuted_bindings"]
+RIDING_TABLES = ["mb_refuted_bindings", "mb_link_attribute_type"]
 # What a restore says of what did not come: a dump's completion marker
 # (its loader's), and the ledgers of the slices a node without it took
 DUMP_MARKERS = {"musicbrainz.db_version": "MusicBrainz", "listenbrainz.db_version": "ListenBrainz"}

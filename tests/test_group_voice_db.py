@@ -810,3 +810,72 @@ def test_a_bio_that_counts_people_is_still_one_artists(cur):
     assert reading(cur, "Early on she formed a duo with two musicians called the Twins. She sang; her songs." + _FILL) \
         == "female"
     assert reading(cur, "There's two bands named Argus. He plays; his drums; he sings; his band." + _FILL) is None
+    assert reading(cur, "There’s two bands named Argus. He plays; his drums; he sings; his band." + _FILL) is None
+    assert reading(cur, "There is no other musician quite like her. She sang; her voice; she wrote." + _FILL) \
+        == "female"
+    assert reading(cur, "Many people called her the queen of soul. She sang; her voice; she wrote." + _FILL) \
+        == "female"
+
+
+# -- round 2: a restore, a bundle of before, a clash ------------------------------------------
+
+def test_a_backup_carries_the_vocal_tree(cur):
+    """A restore runs no migration again, and neither a dump load nor a
+    slice brings the tree: the backup carries its rows."""
+    from desktop import node_backup
+    assert "mb_link_attribute_type" in node_backup.own_tables(cur.connection)
+    assert "mb_link" not in node_backup.own_tables(cur.connection)
+
+
+@pytest.mark.parametrize("row, kept", [
+    ({"gender": "female"}, ("female", "female", None)),                       # a bundle of before: a bio's reading
+    ({"gender": "female", "mb_gender": "female"}, ("female", None, "female")),  # MusicBrainz's word
+])
+def test_a_bundle_says_whose_word_its_gender_is(cur, row, kept):
+    import seed_import
+    a = str(uuid.uuid4())
+    seed_import.insert_structural(cur.connection, {"artists": [dict(
+        {"id": a, "name": "Bundled", "raw_name": "Bundled", "name_latin": None, "artist_type": "unknown",
+         "is_vocalist": "unknown"}, **row)]})
+    cur.execute("SELECT gender::text, bio_gender::text, carried_gender::text FROM artists WHERE id = %s", (a,))
+    assert cur.fetchone() == kept
+
+
+def test_the_export_says_its_gender_is_musicbrainzs(cur, scratch_dsn):
+    import psycopg2
+    import seed_export
+    a = artist(cur, "Somebody", mb_artist(cur, PERSON, MALE))
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        sections = dict(seed_export.structural_sections(conn, [], [], [a]))
+    finally:
+        conn.close()
+    assert [(r["gender"], r["mb_gender"]) for r in sections["artists"]] == [("male", "male")]
+
+
+def test_a_clashed_answer_moves_no_groups_word(cur, requester, scratch_dsn):
+    """Its rows did not land: the window must not open on what the node held
+    before (the group's row from another spelling's slice)."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from desktop.p2p.mb_slice_queries import SLICE_TABLES
+    from tests.slice_certs import mb_entry, pub
+    dump_node(cur)
+    band = _abba(cur)
+    one = _built(scratch_dsn, band)
+    a_cols, r_cols = SLICE_TABLES["mb_artist"], SLICE_TABLES["mb_recording"]
+    group = next(r for r in one["tables"]["mb_artist"] if r[a_cols.index("id")] == band)
+    rec_id = one["tables"]["mb_recording"][0][r_cols.index("id")]
+    requester()
+    cur.execute("INSERT INTO mb_artist (id, gid, name, sort_name, type) VALUES (%s, %s, 'ABBA', 'ABBA', 2)",
+                (band, group[a_cols.index("gid")]))
+    cur.execute("INSERT INTO mb_recording (id, gid, name, artist_credit) VALUES (%s, gen_random_uuid(), 'x', 1)",
+                (rec_id,))                                       # its id held under another MBID: a clash
+    abba = artist(cur, "ABBA", band, bio="mixed")
+    key = Ed25519PrivateKey.generate()
+
+    _take(scratch_dsn, mb_entry(key, "ABBA", one), pub(key))
+
+    cur.execute("SELECT contested FROM mb_slice_blobs WHERE name_key = 'abba'")
+    assert cur.fetchone() == (True,)
+    cur.execute("SELECT gender::text, bio_gender::text FROM artists WHERE id = %s", (abba,))
+    assert cur.fetchone() == ("mixed", "mixed")

@@ -680,8 +680,8 @@ class LastFmService:
     def _update_artist_gender(db: Session, artist_id, bio_content: str) -> None:
         """The bio's reading of the artist's gender (bio_gender_reading, the
         one rule), kept apart in bio_gender; the gender shown is
-        MusicBrainz's word where it gives one, else this one
-        (apply_mb_artist_facts). A Group's or a Choir's story is never read:
+        MusicBrainz's word where it gives one, else the one a bundle carried
+        (carried_gender), else this one (apply_mb_artist_facts). A Group's or a Choir's story is never read:
         its gender is its singers' voice (VOICE-BUILD)."""
         db.execute(
             text("UPDATE artists SET bio_gender = bio_gender_reading(:content) "

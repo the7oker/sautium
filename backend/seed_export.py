@@ -324,11 +324,17 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                -- MusicBrainz's word alone (CC0): a Person's gender, a group's
                -- voice, this node's or the one a bundle carried here; the
                -- Last.fm bio's reading never travels, nor a collaboration's,
-               -- which is the bio's alone (VOICE-BUILD D5)
-               CASE WHEN artist_type = 'collaboration' THEN 'unknown'
-                    ELSE coalesce(mb_artist_word(id), carried_gender, 'unknown') END::text AS gender,
+               -- which is the bio's alone (VOICE-BUILD D5). `mb_gender` says
+               -- whose word it is to an importer: a bundle made before
+               -- 2026-12-10 carries the exporter's bio reading in `gender`;
+               -- `gender` stays for the importers of before.
+               w.word::text AS gender, w.word::text AS mb_gender,
                is_vocalist::text AS is_vocalist
-        FROM artists WHERE id = ANY(%s::uuid[]) ORDER BY id""", [artist_ids])
+        FROM artists
+        CROSS JOIN LATERAL (SELECT CASE WHEN artist_type = 'collaboration' THEN 'unknown'
+                                        ELSE coalesce(mb_artist_word(id), carried_gender, 'unknown')
+                                   END AS word) w
+        WHERE id = ANY(%s::uuid[]) ORDER BY id""", [artist_ids])
     yield "albums", albums
     yield "tracks", q(conn, """
         SELECT id::text AS id, title, title_latin, occurrence
