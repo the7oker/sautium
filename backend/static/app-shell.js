@@ -13071,7 +13071,11 @@
 
   // A filter's tag in the chain's result (hqp_ab._chain_result), in words
   // Their filter not taken back by HQPlayer at the end: recover's, at its next answer
-  const AB_OWED = 'HQPlayer is not answering: your filter is put back when it answers again.';
+  const AB_OWED = { silent: 'HQPlayer is not answering: your filter is put back when it answers again.',
+                    refused: 'HQPlayer refused your filter back: check the filter in HQPlayer.' };
+  const AB_LEFT = 'The comparison ended: HQPlayer was changed or taken elsewhere.';
+  // What became of their filter at an end that did not leave it as it was
+  const abKept = (v, r) => (r.owed ? AB_OWED[r.owed] : v.ended === 'left' ? AB_LEFT : null);
   const AB_TAG = { yours: 'yours', better: 'preferred', worse: 'not preferred', same: 'no difference',
                    picked: 'your pick', lighter: 'lighter' };
 
@@ -13321,8 +13325,8 @@
       const rows = r.heard.map(h => abHeardRow(h.name, AB_TAG[h.tag] || h.tag, h.tag === 'picked', h.speed,
         h.differed ? `<span class="ab-heard-sub">differed in ${escapeHtml(AB_AXIS[h.differed] || h.differed)}</span>` : '')).join('');
       const note = r.made ? `${escapeHtml(r.picked)} is your filter now.`
-        : r.owed ? AB_OWED
-        : r.make ? 'Nothing changed in HQPlayer: your filter stays unless you take the other one.' : '';
+        : abKept(ab.view, r)
+        || (r.make ? 'Nothing changed in HQPlayer: your filter stays unless you take the other one.' : '');
       return `${abBar('Done')}
         <div class="ab-body">
           <div class="ab-pad ab-res-head"><h3>${escapeHtml(r.head)}</h3><p>${abContext(sub)}</p></div>
@@ -13338,8 +13342,8 @@
       const v = ab.view, r = v.result;
       const rows = r.rows.map(x => abHeardRow(x.name, `${x.picks} picked`, x.name === r.winner, x.speed)).join('');
       const note = r.made ? `${escapeHtml(v.second)} is your filter now.`
-        : r.owed ? AB_OWED
-        : r.make ? 'Your filter stays as it was unless you make the other one yours.' : 'Yours stays.';
+        : abKept(v, r)
+        || (r.make ? 'Your filter stays as it was unless you make the other one yours.' : 'Yours stays.');
       return `${abBar('Done')}
         <div class="ab-body">
           <div class="ab-pad ab-res-head"><h3>${escapeHtml(r.head)}</h3><p>${escapeHtml(r.verdict)}</p></div>
@@ -13373,15 +13377,15 @@
         <div class="ab-body"><div class="ab-pad ab-res-head is-break">
           <h3>Time for a break.</h3>
           <p class="ab-line">The last answers are set aside. ${r.made ? `${escapeHtml(r.picked)} is your filter now.`
-            : 'Your filter has not changed.'}</p>
-          ${r.make ? `<p class="ab-line">${escapeHtml(r.head)} ${abContext(r.sub)}</p>` : ''}${abDroppedLater(r)}${abSay(ab)}
+            : abKept(ab.view, r) || 'Your filter has not changed.'}</p>
+          ${r.picked != null && !r.made ? `<p class="ab-line">${escapeHtml(r.head)} ${abContext(r.sub)}</p>` : ''}${abDroppedLater(r)}${abSay(ab)}
         </div></div>
         <div class="ab-foot">${abChainFoot(ab, r)}</div>`;
     },
 
     ended: (ab) => {
       const v = ab.view;
-      const words = v.ended === 'left' ? 'The comparison ended: HQPlayer was changed or taken elsewhere.'
+      const words = v.ended === 'left' ? AB_LEFT
         : v.ended === 'failed' ? `The comparison stopped${v.note ? `: ${v.note}` : '.'}`
         : 'The comparison ended.';
       return `${abBar('Compare by ear')}

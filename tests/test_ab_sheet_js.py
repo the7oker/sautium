@@ -482,10 +482,14 @@ def test_the_first_screen_says_his_filters_slow_start_for_the_pair_alone():
     pause then comes before his side at every blind step, labelled by that
     sentence."""
     slow = {"own_slow": 12.3, "own_long": 7.5}
-    pair, chain = _ab4({"screen": "open", "view": _ready(second="xtr-mp", **slow)},
-                       {"screen": "open", "view": _ready(form="chain", **slow)})
+    pair, chain, tapped = _ab4(
+        {"screen": "open", "view": _ready(second="xtr-mp", **slow)},
+        {"screen": "open", "view": _ready(form="chain", **slow)},
+        # "Two filters, blind" tapped, the view still the chain's (review round 3)
+        {"screen": "open", "view": _ready(form="chain", **slow), "local": {"form": "pair", "second": "xtr-mp"}})
     assert "Your filter takes 12.3 s to start here" in _text(pair) and "pauses around it about 7.5 s" in _text(pair)
-    assert "to start here" not in _text(chain) and "pauses around it" not in _text(chain)
+    for html in (chain, tapped):
+        assert "to start here" not in _text(html) and "pauses around it" not in _text(html)
 
 
 def test_the_result_of_a_sitting_hqplayer_failed_says_why_and_what_became_of_his_filter():
@@ -495,13 +499,21 @@ def test_the_result_of_a_sitting_hqplayer_failed_says_why_and_what_became_of_his
     "Nothing changed in HQPlayer", and offers no pick."""
     failed = _result(keep_first=True, head="So far you preferred xtr-mp.")
     failed.update(ended="failed", say={"line": "The comparison stopped: HQPlayer refused the filter (busy)"})
-    owed = _result(make=False, owed=True, keep_first=True)
+    owed = _result(make=False, owed="silent", keep_first=True)
     owed.update(ended="failed", say={"line": "The comparison stopped: HQPlayer is not answering"})
-    none = _result(picked=None, make=False, owed=True, head="Your filter stays: sinc-MG.",
-                   sub="Nothing changed in HQPlayer · PCM 1x")
-    failed_html, owed_html, none_html = _ab4({"screen": "chainResult", "view": failed},
-                                             {"screen": "chainResult", "view": owed},
-                                             {"screen": "chainResult", "view": none})
+    none = _result(picked=None, make=False, owed="silent", head="Nothing was preferred to your filter, sinc-MG.",
+                   sub="Nothing changed in HQPlayer · PCM 1x",
+                   heard=[{"name": "sinc-MG", "tag": "yours", "speed": 5.1},
+                          {"name": "ext2", "tag": "worse", "speed": 3.0, "differed": "cutoff"}])
+    refused = _result(make=False, owed="refused", keep_first=True)
+    brk = _result(make=False, owed="silent", keep_first=True)
+    brk["phase"], brk["result"]["break"] = "break", True
+    left = _result(make=False, keep_first=True)
+    left["phase"], left["result"]["break"], left["ended"] = "break", True, "left"
+    failed_html, owed_html, none_html, refused_html, brk_html, left_html = _ab4(
+        {"screen": "chainResult", "view": failed}, {"screen": "chainResult", "view": owed},
+        {"screen": "chainResult", "view": none}, {"screen": "chainResult", "view": refused},
+        {"screen": "brk", "view": brk}, {"screen": "brk", "view": left})
     foot = lambda html: re.findall(r'<button class="([\w -]+)" type="button" data-ab="(\w+)">([^<]+)</button>',
                                    html[html.index('class="ab-foot"'):])
     assert "The comparison stopped: HQPlayer refused the filter (busy)" in _text(failed_html)
@@ -510,3 +522,38 @@ def test_the_result_of_a_sitting_hqplayer_failed_says_why_and_what_became_of_his
     for html in (owed_html, none_html):
         assert said in _text(html) and "Nothing changed in HQPlayer" not in _text(html)
         assert foot(html) == [("btn-primary", "close", "Done")]
+    # HQPlayer answered and refused it: said as that, not as silence
+    assert "HQPlayer refused your filter back: check the filter in HQPlayer." in _text(refused_html)
+    assert said not in _text(refused_html)
+    # a break says it too (review round 4), with what was preferred so far
+    assert said in _text(brk_html) and "Your filter has not changed" not in _text(brk_html)
+    assert "You preferred xtr-mp." in _text(brk_html) and foot(brk_html) == [("btn-primary", "close", "Done")]
+    assert "The comparison ended: HQPlayer was changed or taken elsewhere." in _text(left_html)
+    assert "Your filter has not changed" not in _text(left_html)
+
+
+def test_the_pairs_result_says_what_became_of_his_filter():
+    """Review round 4: the pair's result was drawn by no test. Its note is
+    the offer where there is one, "Yours stays." where there is none — and
+    never either where his filter was not put back, or HQPlayer was taken
+    elsewhere."""
+    r = {"form": "pair", "head": "You picked sinc-MG 1 times, xtr-mp 3 times; no difference 0 times.",
+         "verdict": "A leaning, not shown.", "winner": "xtr-mp", "make": True, "uneven": None,
+         "rows": [{"name": "sinc-MG", "picks": 1, "speed": 5.1}, {"name": "xtr-mp", "picks": 3, "speed": 9.1}]}
+    v = {"phase": "result", "seq": 40, "form": "pair", "second": "xtr-mp", "say": None, "ended": "stopped",
+         "result": r}
+    failed = {**v, "ended": "failed", "say": {"line": "The comparison stopped: HQPlayer refused the filter (busy)"}}
+    offer, stays, owed, left, stopped = _ab4(
+        {"screen": "pairResult", "view": v},
+        {"screen": "pairResult", "view": {**v, "result": {**r, "make": False, "winner": None}}},
+        {"screen": "pairResult", "view": {**failed, "result": {**r, "make": False, "owed": "silent"}}},
+        {"screen": "pairResult", "view": {**v, "ended": "left", "result": {**r, "make": False}}},
+        {"screen": "pairResult", "view": failed})
+    adopt = 'data-ab="adopt">Make xtr-mp my filter</button>'
+    assert "Your filter stays as it was unless you make the other one yours." in _text(offer) and adopt in offer
+    assert "Yours stays." in _text(stays) and adopt not in stays
+    assert "HQPlayer is not answering: your filter is put back when it answers again." in _text(owed)
+    assert "Yours stays." not in _text(owed) and adopt not in owed
+    assert "The comparison ended: HQPlayer was changed or taken elsewhere." in _text(left)
+    assert "Yours stays." not in _text(left) and adopt not in left
+    assert "The comparison stopped: HQPlayer refused the filter (busy)" in _text(stopped) and adopt in stopped

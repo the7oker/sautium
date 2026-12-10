@@ -1210,7 +1210,7 @@ def test_a_pause_taking_hold_inside_the_lead_ends_the_sitting_said_by_the_mark(a
     assert once and causes == ["mark"], causes
     assert v["ended"] == "failed" and v["note"] == hqp_ab.HELD_THEN_NOT
     assert v["phase"] == "result" and v["result"]["form"] == "pair"
-    assert v["say"]["line"] == f"The comparison stopped: {hqp_ab.HELD_THEN_NOT}"
+    assert v["say"]["line"] == hqp_ab.HELD_THEN_NOT          # a whole sentence of its own
     assert ab.q("SELECT count(*), max(slipped) FROM hqp_ab_duels, hqp_ab_sittings") == [(1, 1)]
 
 
@@ -3393,6 +3393,8 @@ def test_a_refusal_in_the_warm_up_still_holds_the_others_to_the_pauses_bound(ab,
     monkeypatch.setattr(S, "SILENCE_MAX_S", 2.5)
     ab.fake.params["hires"] = Params(d=2.5)
     ab.fake.refuse = {"ringy"}
+    # hires timed before the refusal: the order the retry skipped it in
+    monkeypatch.setattr(hqp_ab.random, "sample", lambda xs, k: sorted(xs, key=lambda n: n != "hires"))
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     v = ab.begin(go=False, timeout=600)
@@ -3435,7 +3437,7 @@ def test_a_filter_hqplayer_did_not_take_back_is_said_at_the_result_and_no_pick_i
     v = ab.wait_phase("result", "ended")
     assert ab.wait(lambda: ab.mgr.held is None, 20)
     r = hqp_ab.view()["result"]
-    assert v["phase"] == "result" and r["owed"] and not r["make"]
+    assert v["phase"] == "result" and r["owed"] == "silent" and not r["make"]
 
 
 def test_hqplayer_failing_before_any_answer_ends_the_sitting_with_its_line_alone(ab):
@@ -3472,3 +3474,90 @@ def test_a_speed_play_that_stops_once_is_started_again_and_only_a_second_stop_ta
     read = {f for f, in ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")}
     assert "ringy" in read and "hires" not in read
     assert ab.fake.balk == {"ringy": 0, "hires": 0}
+
+
+# -- review round 4 -----------------------------------------------------------------------------
+
+def test_a_speed_play_cut_short_once_it_ran_ends_the_sitting_and_blames_no_candidate(ab, monkeypatch):
+    """Review round 4: Settle's own endings that are "not the DSP falling
+    behind" — stopped, starved, silent once it ran — left the candidate as
+    unread, though they say nothing of the filter (the benchmark measures
+    such a point again). Only HQPlayer's answer at Play is the filter's."""
+    _marks(monkeypatch, {})
+    real = hqp_ab.Sitting._speed
+
+    def speed(self, name, uri, token):
+        v = real(self, name, uri, token)
+        return v if name == self.yours else {"failed": "it stopped at 3.50× — not the DSP falling behind"}
+    monkeypatch.setattr(hqp_ab.Sitting, "_speed", speed)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    s = hqp_ab._sitting
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", timeout=600)
+    assert v["ended"] == "failed"
+    assert v["note"] == "A filter's speed could not be measured: it stopped at 3.50× — not the DSP falling behind"
+    assert v["dropped"] == [] and not s._gone and "unread" not in s.screened.left_out
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+
+
+def test_a_filter_hqplayer_refused_leaves_no_mark_of_a_send(ab, monkeypatch):
+    """Review rounds 3 and 4: the name on the row before the send is taken
+    off at HQPlayer's error answer — the slot is as it was, and that filter
+    set in HQPlayer's window later is the person's, not the sitting's to
+    write over."""
+    ab.fake.refuse = {"ringy"}
+    # ringy last: no later set of the warm-up clears the mark for it
+    monkeypatch.setattr(hqp_ab.random, "sample", lambda xs, k: sorted(xs, key=lambda n: n == "ringy"))
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(go=False, timeout=600)
+    s = hqp_ab._sitting
+    assert v["phase"] == "dropped" and ab.fake.refused == ["ringy"]
+    assert s.sending is None and s.set_now != "ringy"
+    assert ab.q("SELECT sending, last_set FROM hqp_ab_sittings")[0] == (None, s.set_now)
+
+
+@pytest.mark.parametrize("mark, said", [
+    ({"class": "ok", "speed": 2.0}, "That is under half your filter's speed here."),
+    ({"class": "tight", "speed": 1.2}, "That is close to what this computer keeps up with."),
+])
+def test_the_end_says_what_the_winner_costs_by_the_costly_rule(ab, mark, said):
+    """C5 (the owner, 2026-12-10): "Today's costly rule still decides what
+    the end says about cost" — the sentence itself was asserted nowhere."""
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 5.0} if n == "xla" else dict(mark)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin(timeout=600)
+    ab.answer("better")
+    _answerable(ab)
+    hqp_ab.command("stop")
+    v = ab.wait_phase("result")
+    r = v["result"]
+    assert r["picked"] not in (None, "xla") and r["make"]
+    assert r["sub"] == f"It runs at {mark['speed']:.1f}× here; yours, xla, at 5.0×. {said}"
+
+
+def test_a_pick_hqplayer_refuses_is_not_said_as_made(ab):
+    """Review round 4: the DSP change reports a refused knob and raises
+    nothing; the sheet then said "X is your filter now" beside HQPlayer's
+    refusal. Not made: offered still."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin(timeout=600)
+    ab.answer("better")
+    _answerable(ab)
+    hqp_ab.command("stop")
+    v = ab.wait_phase("result")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    champ = v["result"]["picked"]
+    ab.fake.refuse = {champ}
+    out = hqp_ab.adopt()
+    assert out["failed"] and ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+    r = hqp_ab.view()["result"]
+    assert r["make"] and not r.get("made")
+    ab.fake.refuse = set()
+    hqp_ab.adopt()
+    assert hqp_ab.view()["result"]["made"] and ab.fake.FILTERS[ab.fake.slots["x1"]] == champ

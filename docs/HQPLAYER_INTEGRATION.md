@@ -1504,7 +1504,8 @@ the owner's design.
   the step was played again), the timings of the filters it played grown
   for the later steps, and each duel keeps the silence it was played at
   (none in the chain) and each side's own (`gap_first_s`, `gap_second_s`:
-  by role since AB-5, the one to beat's and the candidate's);
+  in the chain by role since AB-5, the one to beat's and the candidate's;
+  in the pair by the order heard);
   the pair's round with a
   miss is answered and kept uncounted, its order heard again first. A pause
   that took hold inside the lead (`mark`) or let the music through
@@ -1555,11 +1556,15 @@ the owner's design.
   any other failure there (a speed play's Status gone quiet among them) is
   no filter's own and ends the sitting. A speed play that stops without
   having moved is started again, once, as the benchmark's point is; only
-  one that stops again leaves its filter as unread ("Its speed could not be
-  read here just now", with "Try it"). HQPlayer failing inside the test,
+  one that stops again, or a Play HQPlayer refuses, leaves its filter as
+  unread ("Its speed could not be read here just now", with "Try it"); a
+  speed play cut short once it ran (stopped, starved, silent: "not the DSP
+  falling behind") is no filter's own and ends the sitting. HQPlayer failing inside the test,
   after an answer, ends it with what was answered shown as a Stop's is (in
   the chain "Keep mine" first) and why it ended; where HQPlayer did not
-  take their filter back the result says that and offers no pick. A word
+  take their filter back the result or the break says so — not answering, or
+  refusing it — and offers no pick; a pick HQPlayer refuses at "Make it my
+  filter" is not said as made. A word
   under the form says first how long getting ready takes, as a range, and
   how many filters are measured first — the 10th to 90th percentile of
   this HQPlayer build's own measured plays in the mode

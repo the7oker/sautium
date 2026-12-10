@@ -936,7 +936,9 @@ class Sitting:
                             # HQPlayer failed inside the test: what was answered
                             # shows as a Stop's does, with why it ended
                             self._stopped_result()
-                            self.say = {"line": f"The comparison stopped: {note}"}
+                            # a whole sentence of its own, or HQPlayer's word after ours
+                            self.say = {"line": note if note in (HELD_THEN_NOT, NEVER_HOLDS)
+                                        else f"The comparison stopped: {note}"}
                 except Exception as e:      # the thread's boundary: recorded, never lost
                     logger.exception("Comparison failed")
                     ended, note = "failed", f"{type(e).__name__}: {e}"
@@ -961,10 +963,16 @@ class Sitting:
                 if ended == "left" and self.result is not None:
                     # another controller holds HQPlayer: no pick is offered to write
                     self.result = {**self.result, "make": False}
-                elif not put and self.result is not None:
-                    # HQPlayer did not take their filter back (recover's, at its
-                    # next answer): the result says so, and offers no pick
-                    self.result = {**self.result, "make": False, "owed": True}
+                elif not put and self.result is not None and (self.refused is None or self.refused[0] is not None):
+                    # HQPlayer did not take their filter back — silent (recover's,
+                    # at its next answer) or refusing it: the result says which,
+                    # and offers no pick. A volume or a rate alone refused is
+                    # the report's: their filter is back
+                    owed = {**self.result, "make": False,
+                            "owed": "silent" if self.refused is None else "refused"}
+                    if owed["form"] == "chain" and owed["picked"] is None:
+                        owed["head"] = f"Nothing was preferred to your filter, {self.yours}."
+                    self.result = owed
                 self._finish(ended, note)
         except Exception as e:              # the output could not be lent
             logger.warning("Comparison did not start: %s", e)
@@ -1152,8 +1160,10 @@ class Sitting:
                 self.dropped = []       # of the rate it does not play at
         if self.form == "pair":
             return self.second is not None      # left: said by its reason (_leave)
-        if not self.screened.candidates:
-            self.say = {"line": self._empty(self.screened)[0]}
+        if not self.screened.candidates or not self.pool:
+            # nothing left to hear: none at all, or only ones that read as theirs
+            self.say = {"line": self._empty(self.screened)[0] if not self.screened.candidates
+                        else EMPTY["identical"]}
             self.__dict__.pop("pool", None)
             self.__dict__.pop("search", None)
             return False
@@ -1389,7 +1399,7 @@ class Sitting:
             # fragment pays (the warm-up's first play follows whatever HQPlayer
             # held): over the cap, it is measured again after another filter —
             # at this warm-up's end, or after the next one's first play
-            if self._own_again and others:
+            if self._own_again and others and self.yours not in names:
                 names.append(self.yours)
             others_now = bool(others)
             self.warmed = (0, len(names))
@@ -1549,7 +1559,8 @@ class Sitting:
         benchmark's own standard: a play that stops without having moved is
         started again, once, and only one that stops again is HQPlayer's
         answer for that filter (the design session, 2026-12-10: a transient
-        stop takes no candidate out)."""
+        stop takes no candidate out). `at_play` marks those answers, as the
+        benchmark's point does: any other failure is no filter's own."""
         from hqplayer_client import PlaybackState
         from playback.hqp_benchmark import STOP_TICKS, TICK_S, Settle
         link = self.link
@@ -1557,7 +1568,7 @@ class Sitting:
         link("playlist_add", uri, clear=True)
         settle = Settle(time.monotonic(), line=self.line)
         if not link("play"):
-            return {"failed": f"HQPlayer did not play it ({link.refusal()})"}
+            return {"failed": f"HQPlayer did not play it ({link.refusal()})", "at_play": True}
         stopped = misses = 0
         replayed = False
         while True:
@@ -1576,11 +1587,11 @@ class Sitting:
             if stopped and not replayed and (settle.playing is not None or stopped >= STOP_TICKS):
                 replayed, stopped = True, 0
                 if not link("play"):
-                    verdict = {"failed": f"HQPlayer did not play it ({link.refusal()})"}
+                    verdict = {"failed": f"HQPlayer did not play it ({link.refusal()})", "at_play": True}
                     break
                 continue
             if stopped >= STOP_TICKS:
-                verdict = {"failed": "HQPlayer stopped it again without playing"}
+                verdict = {"failed": "HQPlayer stopped it again without playing", "at_play": True}
                 break
             verdict = settle.feed(time.monotonic(), status)
             if verdict is not None:
@@ -1594,6 +1605,11 @@ class Sitting:
         leaves (warm_slow); unread, it leaves (unread). Their own stays
         either way: it defines the sitting."""
         from playback import hqp_load
+        if "failed" in v and not v.get("at_play"):
+            # Stopped, starved or silent once it ran (Settle: "not the DSP
+            # falling behind"): the benchmark measures such a point again,
+            # and here it is HQPlayer's failure, no filter's
+            raise Refused(f"A filter's speed could not be measured: {v['failed']}")
         self._speed_read.add(name)
         if "speed" not in v or v.get("status") is None:
             # as the benchmark's: a speed with no status that named its source
@@ -3111,6 +3127,9 @@ def adopt() -> Dict[str, Any]:
     except Exception:
         s.result = offered                          # not made: offered still
         raise
+    if out["failed"]:
+        s.result = offered                          # HQPlayer refused it: its word is in `out`
+        return out
     if s.pair is None:
         # the chain's lighter one, his by this tap alone, is his pick now
         s._note_row(picked=name)
