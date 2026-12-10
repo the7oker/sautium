@@ -538,18 +538,19 @@ def _stored(node) -> dict:
     return row[0] if row else {}
 
 
-def _restart(node, monkeypatch) -> dict:
+def _restart(node, monkeypatch, *, output: str = "browser", attaches: bool = True) -> dict:
     """The process gone with no stop of its own, and another started over the
     same database: the tracker's and the sessions' memory as a process starts
     with it, a new manager whose start (init_from_settings) restores the
     stored queue and attaches its output — which says where it rests, as
-    every output's attach does."""
+    every output's attach does; or, `attaches` False, attaches nothing (the
+    output not answering)."""
     from playback import manager as manager_mod, sessions
     from playback.manager import PlaybackManager
     tracker, player = node["tracker"], node["player"]
     _written(node)
     for name, value in (("_play_session", None), ("_carried", False), ("_last_heard", None),
-                        ("_sounding", False)):
+                        ("_sounding", False), ("_heard_open", False), ("_heard_owed", False)):
         monkeypatch.setattr(tracker, name, value, raising=False)
     monkeypatch.setattr(sessions, "_current", sessions._AS_STORED)
     fresh = PlaybackManager()
@@ -557,10 +558,12 @@ def _restart(node, monkeypatch) -> dict:
     fresh.lane.attach(node["proxy"])
     out = _Output(fresh._on_backend_status)
     out._queue = fresh.queue
+    out.id = output
 
     def attach(kind, **cfg):
-        fresh._active = out
-        fresh._on_backend_status(out, PlaybackStatus(state="stopped", queue_index=0))
+        if attaches:
+            fresh._active = out
+            fresh._on_backend_status(out, PlaybackStatus(state="stopped", queue_index=0))
     monkeypatch.setattr(fresh, "activate", attach)
     monkeypatch.setattr(fresh, "ensure_active", lambda: out)
     monkeypatch.setattr(player, "manager", fresh)
@@ -653,7 +656,7 @@ def test_a_queue_heard_out_keeps_no_stop_across_a_restart(kept, monkeypatch):
     _album(kept)
     _heard(kept, 4, 199.0)
     kept["mgr"]._on_backend_status(kept["out"], PlaybackStatus(state="stopped", queue_index=4))
-    assert _stored(kept)["heard"] == {"slot": 3, "second": 199.0, "length": 200.0}
+    assert _stored(kept)["heard"] == {"slot": 3, "second": 199.0, "length": 200.0, "open": False}
     node = _restart(kept, monkeypatch)
     assert "heard" not in node["mgr"].latest_status
     _another(node)
@@ -680,17 +683,63 @@ def test_a_play_cut_by_a_restart_keeps_the_start_of_the_track_it_played(kept, mo
     assert _stops(node) == [(1, 1.0)]                 # the streamed album's session: no stop
 
 
-def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, monkeypatch):
+def test_a_stop_on_an_output_that_plays_nothing_with_no_node_stands(kept, monkeypatch):
+    """The node's stop mid-play lets the output go untouched. Only HQPlayer
+    plays on with no node (tests/test_hqp_reach.py): any other output — the
+    browser's here — played nothing past the stop, which is never open, and
+    its first word after the start, stopped, leaves it where it was."""
+    _album(kept)
+    _heard(kept, 2, 1.0)
+    _heard(kept, 2, 64.0)
+    kept["mgr"].activate(None, stop_old=False)
+    assert _stored(kept)["heard"] == {"slot": 1, "second": 64.0, "length": 200.0, "open": False}
+    node = _restart(kept, monkeypatch)
+    assert node["mgr"].latest_status["heard"] == {"index": 2, "track_id": node["tracks"][1],
+                                                  "position": 64.0}
+    _another(node)
+    assert _stops(node) == [(1, 64.0)]
+
+
+@pytest.mark.parametrize("start", ["HQPlayer attached", "nothing attached"])
+def test_an_open_stop_is_judged_by_the_output_the_start_attached_alone(kept, monkeypatch, start):
+    """HQPlayer let go untouched mid-play at the node's stop: the stop is
+    open. The HQPlayer the start attaches judges it by its first word —
+    stopped, it went past the stop: gone. Where the start attached nothing
+    (HQPlayer not answering), an output attached later says nothing of where
+    that one went: its first word, stopped, leaves the stop."""
+    _album(kept)
+    monkeypatch.setattr(kept["out"], "id", "hqplayer")
+    _heard(kept, 2, 1.0)
+    _heard(kept, 2, 64.0)
+    kept["mgr"].activate(None, stop_old=False)
+    assert _stored(kept)["heard"] == {"slot": 1, "second": 64.0, "length": 200.0, "open": True}
+    node = _restart(kept, monkeypatch, output="hqplayer", attaches=start == "HQPlayer attached")
+    mgr, out = node["mgr"], node["out"]
+    if start == "HQPlayer attached":
+        assert "heard" not in mgr.latest_status and "heard" not in _stored(node)
+        return
+    mgr._active = out                                          # attached later
+    mgr._on_backend_status(out, PlaybackStatus(state="stopped", queue_index=0))
+    assert mgr.latest_status["heard"] == {"index": 2, "track_id": node["tracks"][1], "position": 64.0}
+
+
+@pytest.mark.parametrize("output", ["browser", "hqplayer"])
+def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, monkeypatch, output):
     """What writes the queue with its stop: another slot sounding (a listen's
     start, a listen's end), a pause, a Stop, another controller taking the
     output, the output gone (said again while it stays gone) and the output
-    let go — a switch, the node's stop. A tick that only moves the second,
-    and a resume of the same listen, write nothing."""
+    let go — a switch, a job's hold, the node's stop. A tick that only moves
+    the second, and a resume of the same listen, write nothing. On HQPlayer,
+    which plays on with no node, the stop is open where it may sound on
+    past it — while it sounds (a queue edit's write mid-play among it),
+    gone, let go untouched; on any other output never."""
     mgr, out = kept["mgr"], kept["out"]
     writes = []
     persist = mgr._persist_queue
     monkeypatch.setattr(mgr, "_schedule_persist", lambda: writes.append(1) or persist())
     _album(kept)
+    monkeypatch.setattr(out, "id", output)
+    on = output == "hqplayer"
 
     def said(status=None):
         """Writes since the last look, and the stop stored."""
@@ -704,22 +753,35 @@ def test_the_stop_is_kept_where_a_stretch_of_sound_ends_never_per_tick(kept, mon
         return said(PlaybackStatus(state=state, position=second, length=200.0, queue_index=slot,
                                    item=mgr.queue.item_at(slot), extra=extra))
 
+    def stop(slot, second, open_):
+        return {"slot": slot, "second": second, "length": 200.0, "open": open_}
+
     said()
-    assert tick("playing", 1, 0.5) == (1, {"slot": 0, "second": 0.5, "length": 200.0})
+    assert tick("playing", 1, 0.5) == (1, stop(0, 0.5, on))   # kept as it sounds
     assert [tick("playing", 1, s)[0] for s in (10.0, 20.0, 30.0)] == [0, 0, 0]
-    assert tick("paused", 1, 30.2) == (1, {"slot": 0, "second": 30.0, "length": 200.0})
+    assert tick("paused", 1, 30.2) == (1, stop(0, 30.0, False))
     assert tick("playing", 1, 31.0)[0] == 0                   # the same listen resumed
-    assert tick("playing", 2, 0.4) == (1, {"slot": 1, "second": 0.4, "length": 200.0})
+    mgr._schedule_persist()                                   # a queue edit's write as it plays
+    assert said() == (1, stop(0, 31.0, on))
+    assert tick("playing", 2, 0.4) == (1, stop(1, 0.4, on))
     assert tick("playing", 2, 50.0)[0] == 0
-    assert tick("playing", 2, 51.0, taken=True) == (1, {"slot": 1, "second": 50.0, "length": 200.0})
+    assert tick("playing", 2, 51.0, taken=True) == (1, stop(1, 50.0, False))
     assert tick("playing", 2, 52.0)[0] == 0                   # taken back at its spot
-    assert said(PlaybackStatus(state="disconnected")) == (1, {"slot": 1, "second": 52.0, "length": 200.0})
+    assert said(PlaybackStatus(state="disconnected")) == (1, stop(1, 52.0, on))
     assert said(PlaybackStatus(state="disconnected"))[0] == 0
     assert tick("playing", 2, 53.0)[0] == 0
-    assert tick("stopped", 2, 0.0) == (1, {"slot": 1, "second": 53.0, "length": 200.0})
+    assert tick("stopped", 2, 0.0) == (1, stop(1, 53.0, False))
     assert tick("playing", 2, 54.0)[0] == 0
     mgr.activate(None, stop_old=False)                        # the node's stop lets it go
-    assert said() == (1, {"slot": 1, "second": 54.0, "length": 200.0})
+    assert said() == (1, stop(1, 54.0, on))
+    mgr._active = out                                         # attached again
+    tick("playing", 2, 55.0)
+    mgr.activate(None)                                        # a switch away stops it
+    assert said() == (1, stop(1, 55.0, False))
+    mgr._active = out
+    tick("playing", 2, 56.0)
+    mgr.activate(None, by_hold=True, stop_old=False)          # a job's hold: the job stops it
+    assert said() == (1, stop(1, 56.0, False))
 
 
 def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypatch):
@@ -735,10 +797,10 @@ def test_the_nodes_stop_writes_the_stop_the_debounce_still_holds(node, monkeypat
     _album(node)
     _heard(node, 2, 10.0)                                      # a listen's start: owed
     mgr.persist_owed()
-    assert _stored(node)["heard"] == {"slot": 1, "second": 10.0, "length": 200.0}
+    assert _stored(node)["heard"] == {"slot": 1, "second": 10.0, "length": 200.0, "open": False}
     _heard(node, 2, 61.0)                                      # it plays on: nothing owed
     mgr.persist_owed()
     assert _stored(node)["heard"]["second"] == 10.0
     mgr.activate(None, stop_old=False)                         # let go mid-play: owed
     mgr.persist_owed()
-    assert _stored(node)["heard"] == {"slot": 1, "second": 61.0, "length": 200.0}
+    assert _stored(node)["heard"] == {"slot": 1, "second": 61.0, "length": 200.0, "open": False}

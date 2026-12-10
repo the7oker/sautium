@@ -601,8 +601,9 @@ class PlaybackManager:
 
         `stop_old=False` detaches without touching playback — app shutdown
         and clearing the HQPlayer host must leave an externally-running
-        player alone (a backend restart mid-listening adopts the still-
-        playing queue on the next start); the play gate attaching the same
+        player alone (a backend restart mid-listening finds it playing the
+        queue the start restores, or adopts its playlist where none was
+        stored); the play gate attaching the same
         output again and a benchmark's hold use it too. Only a person's
         switch away supersedes what was made for the old attachment — a
         benchmark's owed put-back among it: a release (PlayerBackend.release),
@@ -639,10 +640,13 @@ class PlaybackManager:
                         logger.debug("stop on deactivate failed: %s", e)
                 old.shutdown()
                 logger.info("playback backend deactivated: %s", old.id)
-                if tracker.silenced():
-                    # Let go mid-play — a switch, a hold, the node's stop:
-                    # its ticks are heard no more, the stop is kept here
+                # Let go mid-play — a switch, a hold, the node's stop: its
+                # ticks are heard no more, the stop is kept here; HQPlayer
+                # sounds on unheard unless the switch or the hold's job stops it
+                if tracker.silenced(plays_on=old.id == "hqplayer" and not (stop_old or by_hold)):
                     self._schedule_persist()
+                # The start's open stop is the output it attached to judge
+                tracker.stop_stands()
             if output_type is None:
                 # No output ⇒ no status source at all (§2.6).
                 self._push_status({"state": "disconnected"})
@@ -928,8 +932,8 @@ class PlaybackManager:
             if _hqp_configured():
                 # Restore BEFORE activate: with a non-empty canonical queue
                 # the attach mirrors it into an idle HQPlayer, while a
-                # still-playing HQPlayer keeps its playlist (adopt/mirror
-                # both step aside — see HqpBackend.start).
+                # still-playing HQPlayer keeps its playlist, judged against
+                # the queue (adoption steps aside — see HqpBackend.start).
                 self._restore_persisted_queue()
                 try:
                     self.activate("hqplayer")
@@ -940,6 +944,8 @@ class PlaybackManager:
         else:
             logger.info("No playback output configured — idle")
         if self._active is None:
+            # No output of the start's to judge the restored stop: it stands
+            tracker.stop_stands()
             # Nothing attached (unconfigured endpoint, absent renderer, failed
             # start): publish the selection anyway so the UI can name the
             # output it is waiting on instead of seeing no output at all.
@@ -1157,7 +1163,7 @@ class PlaybackManager:
         if s.state == "disconnected":
             self._push_status({"state": "disconnected"})
             self._reach_follows(None, s.state)
-            if tracker.silenced():
+            if tracker.silenced(plays_on=sender.id == "hqplayer"):
                 # Gone mid-play (HQPlayer unreachable, a renderer away): the
                 # stop is what it sounded last, kept with the queue
                 self._schedule_persist()
@@ -1308,7 +1314,10 @@ class PlaybackManager:
             corrected=bool(s.extra.get("corrected")),
             taken=bool(s.extra.get("taken")),
             # HQPlayer restarted under the listen (B-286)
-            restart=bool(s.extra.get("restarted")))
+            restart=bool(s.extra.get("restarted")),
+            # ...and plays on with no node: a stop kept as it sounded may be
+            # behind it at the start
+            plays_on=sender.id == "hqplayer")
         if settled:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)
@@ -2095,26 +2104,31 @@ class PlaybackManager:
 
     # -- queue persistence -------------------------------------------------------
     #
-    # The HQPlayer output survives backend restarts through adopt-on-attach
-    # (the external player still holds the playlist). Engine-rendered outputs
-    # have no external keeper, so the canonical queue is snapshotted into
-    # user_settings (debounced) and restored on boot — stopped, never
-    # auto-playing. Proxy-backed items are skipped: their in-memory stream
-    # sessions die with the process and would restore as dead tokens. A slot
-    # that is the track itself (`track`: a streamed one, one whose file left
-    # the library) is kept as its identity, its way in left behind — the
-    # attach resolves it again, and the lane brings its stream anew. The
-    # files named may leave the library while the queue sits in storage, so
-    # the restore re-binds it.
+    # The canonical queue is snapshotted into user_settings (debounced) and
+    # restored on boot — stopped, never auto-playing — under every output:
+    # HQPlayer's attach then gives an idle HQPlayer the queue and judges the
+    # playlist of one that plays on (HqpBackend._mirror_on_attach); it adopts
+    # HQPlayer's playlist only when nothing was restored. Proxy-backed items
+    # are skipped: their in-memory stream sessions die with the process and
+    # would restore as dead tokens. A slot held at an HQPlayer (`hqp`) names a
+    # file there, nothing of this process's: kept as it is. A slot that is
+    # the track itself (`track`: a streamed one, one whose file left the
+    # library) is kept as its identity, its way in left behind — the attach
+    # resolves it again, and the lane brings its stream anew. The files named
+    # may leave the library while the queue sits in storage, so the restore
+    # re-binds it.
     #
     # Where the queue's listen stopped goes with it (`heard`: the slot of the
-    # stored list that sounded last, its second and length —
-    # tracker.last_heard), in the same write: stored where the stop settles
-    # (a pause, a Stop, a listen's end, the output taken, gone or let go —
-    # tracker.track_play_event, tracker.silenced) and at the node's stop
-    # (persist_owed), never per tick. The restore sets it on that slot
-    # (tracker.heard_before): a restart between a stop and the next Play
+    # stored list that sounded last, its second and length, and whether the
+    # stop is open — tracker.heard_to_keep), in the same write: stored where
+    # the stop settles (a pause, a Stop, a listen's end, the output taken,
+    # gone or let go — tracker.track_play_event, tracker.silenced) and at the
+    # node's stop (persist_owed), never per tick. The restore sets it on that
+    # slot (tracker.heard_before): a restart between a stop and the next Play
     # keeps the stop the archive and the resting queue's status read (B-353).
+    # An open one — kept while the output still sounded — HQPlayer may have
+    # played past with no node: the start keeps it only if HQPlayer's first
+    # word is a slot of ours playing.
 
     def _schedule_persist(self) -> None:
         with self._persist_timer_lock:
@@ -2141,16 +2155,17 @@ class PlaybackManager:
             try:
                 from routers.settings import _write
                 kept = [it for it in self.queue.snapshot()
-                        if it.source.get("kind") in ("file", "track")]
+                        if it.source.get("kind") in ("file", "track", "hqp")]
                 items = [{**asdict(it), "play": None,
                           **({"provider": None, "excerpt": False}
                              if it.source.get("kind") == "track" else {})}
                          for it in kept]
                 stored = {"items": items}
-                heard = tracker.last_heard()
+                heard = tracker.heard_to_keep()
                 slot = next((i for i, it in enumerate(kept) if it is heard[0]), None) if heard else None
                 if slot is not None:
-                    stored["heard"] = {"slot": slot, "second": heard[1], "length": heard[2]}
+                    stored["heard"] = {"slot": slot, "second": heard[1], "length": heard[2],
+                                       "open": heard[3]}
                 _write("player.queue", stored)
             except Exception as e:
                 logger.warning("queue persist failed: %s", e)
@@ -2162,7 +2177,8 @@ class PlaybackManager:
             items = [QueueItem(**d) for d in (data.get("items") or [])]
             heard = data.get("heard")
             # The slot is the stored list's own, written with it
-            stop = (items[heard["slot"]], heard["second"], heard["length"]) if heard else None
+            stop = ((items[heard["slot"]], heard["second"], heard["length"], heard["open"])
+                    if heard else None)
         except Exception as e:
             logger.warning("queue restore failed: %s", e)
             return

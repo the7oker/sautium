@@ -513,8 +513,10 @@ min and 7 h 2 min.
     `backend/playback/` — `PlayerBackend` (transport + capabilities() +
     status emit), `PlaybackManager` (activation lifecycle, SSE payload +
     `output` field, tracker feed above the abstraction), Sautium-canonical
-    `CanonicalQueue` with a one-way HQP mirror (adopt-on-attach restores
-    the queue after a backend restart; a 30-tick drift canary logs external
+    `CanonicalQueue` with a one-way HQP mirror (the stored queue — HQPlayer's
+    own files among it since 2026-12-10 — is restored after a backend
+    restart, HQPlayer's playlist adopted only where none was stored; a
+    30-tick drift canary logs external
     HQPlayer edits, never reconciles — what plays is identified on every
     tick from the entry HQPlayer's status names, since 2026-10-04). HQPlayer
     = 1 s poll (documented boundary exception), gated on a configured

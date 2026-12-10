@@ -305,15 +305,15 @@ def _active_session_unread(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _nothing_heard(monkeypatch):
-    """What the play tracker last heard, and whether it sounds now, as a
-    process holds them (playback.tracker): a test starts in a process that
-    has heard nothing — what one test's ticks sounded settles no stop of the
-    next one's, whose settling writes the queue (B-353). Read off the modules
-    loaded."""
+    """What the play tracker last heard, whether it sounds now and whether
+    its stop is open, as a process holds them (playback.tracker): a test
+    starts in a process that has heard nothing — what one test's ticks
+    sounded settles no stop of the next one's, whose settling writes the
+    queue (B-353). Read off the modules loaded."""
     tracker = sys.modules.get("playback.tracker")
     if tracker is not None:
-        monkeypatch.setattr(tracker, "_last_heard", None)
-        monkeypatch.setattr(tracker, "_sounding", False)
+        for name in ("_last_heard", "_sounding", "_heard_open", "_heard_owed"):
+            monkeypatch.setattr(tracker, name, None if name == "_last_heard" else False)
 
 
 @pytest.fixture(autouse=True)
