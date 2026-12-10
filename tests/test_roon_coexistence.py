@@ -2855,8 +2855,11 @@ def test_p1_an_empty_playlist_read_at_a_return_inside_roons_cycle(fake, listens,
     others meanwhile — when a silence ends, and the return reads an EMPTY
     playlist. On HQPlayer 6 its take counts on from the one read before the
     silence: no restart, drift, nothing sent — Roon's Play plays Roon's
-    stream. HQPlayer 5, which names no take, reads it as a restart still:
-    the queue goes in before Roon's add (today's reading, kept)."""
+    stream. HQPlayer 5, which names no take, drifts the same since
+    2026-12-10 (SUITE-FLAKES-2, B-338): the silence was answers late on the
+    connections it kept, and a kept connection is evidence of no restart.
+    Its old reading — a restart, the queue in before Roon's add — is
+    replaced."""
     fake.raw_streams = "uri"
     if hq5:
         fake.track_serial = None
@@ -2887,11 +2890,8 @@ def test_p1_an_empty_playlist_read_at_a_return_inside_roons_cycle(fake, listens,
         sent = _node_commands(fake, n, roon)
         _observed("P1-empty-return", hq5=hq5, node_commands=sent, playlist=[u[-24:] for u in fake.playlist],
                   hqplayer=(fake.state, fake.track), mirror=b._mirror)
-        if hq5:
-            assert "PlaylistAdd" in sent, "HQPlayer 5's return no longer read as a restart"
-        else:
-            assert sent == [] and b._mirror == "drift", "the node wrote into Roon's cycle"
-            assert fake.playlist == [uri] and fake.state == PLAYING and fake.track == 1
+        assert sent == [] and b._mirror == "drift", "the node wrote into Roon's cycle"
+        assert fake.playlist == [uri] and fake.state == PLAYING and fake.track == 1
     finally:
         b.shutdown()
         roon.close()
@@ -3137,7 +3137,7 @@ def _gated_serve(n, monkeypatch):
     stage = playback_clocks.stage(monkeypatch)
 
     async def slow(item, url, *, front):
-        with stage.held():
+        with stage.held(gate):
             await asyncio.get_running_loop().run_in_executor(None, gate.wait, 10)
         return await ready(item, url, front=front)
     monkeypatch.setattr(n.backend, "_serve_ready", slow)

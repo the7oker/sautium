@@ -1880,16 +1880,16 @@ class PlaybackManager:
                 logger.info("%d queued slot(s) re-bound: their file left the library, or moved "
                             "with its disk", len(moved))
                 self._schedule_persist()
-            if (moved or reread) and not raced and not stale:
+            if moved or reread:
+                # heard in the mutation that wrote it: never a way in the
+                # output has not heard of while the lock is let go (B-334)
                 self._rebound(backend)
         if raced or stale:
-            # the output hears the whole change once, when the slots the lane
-            # settled meanwhile have been read again — every slot, where the
-            # read was for the output before the one attached (B-285 O4)
-            self.reach_changed(bool(moved or reread), among=None if stale else raced)
+            # the read wrote nothing: made again, whole — for the output
+            # attached, where it was for the one before (B-285 O4)
+            self.reach_changed()
 
-    def reach_changed(self, ahead: bool = False, *, among: Optional[list] = None,
-                      read: Optional[tuple] = None) -> None:
+    def reach_changed(self, ahead: bool = False, *, read: Optional[tuple] = None) -> None:
         """What opens here changed: the music folder stopped or started
         answering (scanner's recorded answer — the mount table, the folder
         watcher's loss, a library file served or found missing, a scan's
@@ -1906,16 +1906,25 @@ class PlaybackManager:
 
         The ways in are read before the mutation and outside every lock
         (_read_reach: the copies' query, a CUE image's stat — B-150), and
-        applied under it; a slot that changed meanwhile (a landing, a
-        rebind) is read again the same way, those slots alone (`among`), and
-        the output hears the whole change once, after the last of them.
-        `read`: one its caller made already; `ahead`: the output is owed the
-        word whatever this read finds."""
-        changes, waited, first = 0, None, True
+        applied under it, all of them or none: a read a slot of which
+        changed meanwhile (a landing, a rebind) writes nothing and is made
+        again, whole, so the queue never holds a way in the output has not
+        heard of while the lock is let go between two reads (B-334), and
+        the output hears the whole change once. `read`: one its caller made
+        already; `ahead`: the output is owed the word whatever this read
+        finds."""
+        waited, first = None, True
         while True:
             if read is None:
-                read = self._read_reach(among)
-            settled, raced = None, []
+                read = self._read_reach()
+            if self.queue.raced(read[1]):
+                # Stale before any mutation is taken for it: read again. A
+                # mutation's end looks at the lane's window, and a resolve it
+                # starts that fails at once (a provider's bug) sets its slot
+                # back meanwhile — every read made after would race it
+                read = None
+                continue
+            settled = None
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:
                     return
@@ -1933,11 +1942,13 @@ class PlaybackManager:
                     if waited is not None and waited.opener().get("kind") != "pending":
                         waited = None
                     first = False
-                changed, raced = self._reread_ways_in(backend, read, whole=among is None)
-                changes += len(changed)
-                if (changes or ahead) and not raced:
+                changed, raced = self._reread_ways_in(backend, read)
+                if raced:
+                    read = None
+                    continue
+                if changed or ahead:
                     logger.info("%d queued slot(s) open another way: what is reachable here changed",
-                                changes + ahead)
+                                len(changed) + ahead)
                     self._rebound(backend)
                     if waited is not None and waited.opener().get("kind") != "pending":
                         settled = waited
@@ -1945,9 +1956,7 @@ class PlaybackManager:
                 # the start that waited for this slot's stream goes on what the
                 # slot opens now — told as a landing is, once the mutation is over
                 self._slot_ready(settled)
-            if not raced:
-                return
-            read, among = None, raced
+            return
 
     def _sounding(self) -> Optional[QueueItem]:
         """The slot the output plays, is paused on or is loading — but one
@@ -1961,36 +1970,36 @@ class PlaybackManager:
             return None
         return item
 
-    def _read_reach(self, among: Optional[list] = None) -> tuple:
+    def _read_reach(self) -> tuple:
         """Outside every lock: the way in, for the active output, of every
         slot that is read against its track's copies (one query for the
         queue; on HQPlayer a CUE slice's cut looked for on disk — a stat of
-        its image's source, B-150) — of `among` alone where given — kept with
-        the output it was read for (CanonicalQueue.read_ways_in)."""
+        its image's source, B-150), kept with the output it was read for
+        (CanonicalQueue.read_ways_in)."""
         backend = self._active
         if backend is None:
             return None, (0, [])
         endpoint_id = getattr(backend, "endpoint_id", None)
         return backend, self.queue.read_ways_in(
-            substitute.by_copies, lambda items: substitute.native_plays(items, backend.id, endpoint_id), among)
+            substitute.by_copies, lambda items: substitute.native_plays(items, backend.id, endpoint_id))
 
-    def _reread_ways_in(self, backend: PlayerBackend, read: tuple, *, whole: bool = True) -> tuple[list, list]:
+    def _reread_ways_in(self, backend: PlayerBackend, read: tuple) -> tuple[list, list]:
         """Apply, for `backend`, the ways in read outside the locks
         (_read_reach) — but to the slot the output sounds: its end of the
         file, or of the stream, is the output's own, and a way in swapped
         under it would be a slot started over. It is owed its reading until
-        the output leaves it (_reach_follows); `whole` — the read was of
-        every slot — says whether it still is. A read made for another
+        the output leaves it (_reach_follows). A read made for another
         output is no one's: the caller reads again for this one (its attach,
-        _reresolve, may have read before what changed). Returns the slots whose way in changed, and those that
-        changed since their read (to be read again). Caller holds the
-        mutation (_output_mutation)."""
+        _reresolve, may have read before what changed). Returns the slots
+        whose way in changed, and those that changed since their read — a
+        read that met any wrote nothing (CanonicalQueue.reread), and is to
+        be made again. Caller holds the mutation (_output_mutation)."""
         reader, items = read
         if reader is not backend:
             return [], []
         sounding = self._sounding()
         changed, owed, raced = self.queue.reread(items, hold=sounding)
-        if owed is not None and (whole or owed):
+        if owed is not None:
             self._reach_owed = sounding if owed else None
         return changed, raced
 

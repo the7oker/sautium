@@ -2,6 +2,7 @@
 stands still while anyone works, moves only to what is due, and a
 participant that never comes to rest is a failure that names it."""
 
+import asyncio
 import random
 import socket
 import threading
@@ -407,3 +408,37 @@ def test_a_fake_is_told_of_a_jump_before_what_was_set_for_later_runs(world):
     world.clock.later(2.0, lambda: order.append("later"))
     world.passes(3.0)
     assert order[:2] == ["told", "later"]
+
+
+def test_a_task_the_test_lets_go_is_at_work_before_its_loop_runs_it_on():
+    """Stage.held (B-337): a task held at the test's gate rests until the
+    test lets it go, and is at work from that moment — though its loop,
+    busy or not yet scheduled, has not run it on: a rest judged there
+    stepped the clock past the load the test had just let go."""
+    stage = playback_clocks.Stage()
+    loop = asyncio.new_event_loop()
+    runs = threading.Thread(target=loop.run_forever, daemon=True, name="a stage's loop")
+    runs.start()
+    gate, busy, free = threading.Event(), threading.Event(), threading.Event()
+
+    async def load():
+        with stage.held(gate):
+            await asyncio.get_running_loop().run_in_executor(None, gate.wait, 10)
+
+    try:
+        stage.run_coroutine_threadsafe(load(), loop)
+        stage.rest(5.0)
+        assert stage.busy() == [], "held at the gate: at rest"
+        loop.call_soon_threadsafe(lambda: (busy.set(), free.wait(10)))
+        assert busy.wait(5)
+        gate.set()
+        assert [w.rsplit(".", 1)[-1] for w in stage.busy()] == ["load"], (
+            "let go, the load is at work before its loop runs it on")
+        free.set()
+        stage.rest(5.0)
+    finally:
+        free.set()
+        gate.set()
+        loop.call_soon_threadsafe(loop.stop)
+        runs.join(10)
+        loop.close()

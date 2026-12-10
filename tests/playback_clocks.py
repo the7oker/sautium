@@ -1227,11 +1227,12 @@ class _Job:
     def __init__(self, what: str, key=None):
         self.what, self.key = what, key     # key: (port, action) of the request a renderer answers
         self.nap = None                     # the sleep on the clock it is in
-        self.held = False                   # at a gate the test holds
+        self.gate = None                    # the gate the test holds it at (Stage.held)
         self.asking = None                  # (port, action) of the request it waits on the answer to
 
     def rests(self) -> bool:
-        return self.held or (self.nap is not None and not self.nap.struck)
+        gate, nap = self.gate, self.nap     # each read once: the task's thread clears them
+        return (gate is not None and not gate.is_set()) or (nap is not None and not nap.struck)
 
 
 class _Nap:
@@ -1405,16 +1406,21 @@ class Stage:
             self._ends(job)
 
     @contextlib.contextmanager
-    def held(self):
-        """The calling task waits at a gate the test holds, for the block."""
+    def held(self, gate):
+        """The calling task waits at `gate` (a threading.Event the test
+        sets), for the block: at rest until the test lets it go, and at
+        work from that moment — read off the gate on the test's own thread,
+        never off the task, which runs on only once its loop and the thread
+        that woke it are scheduled. A rest judged in between stepped the
+        clock past a load the test had just let go (B-337)."""
         with self._lock:
             job = self._at[_asyncio.current_task()]
-            job.held = True
+            job.gate = gate
         pulse.beat()
         try:
             yield
         finally:
-            job.held = False
+            job.gate = None
 
     # the test's side
     def busy(self) -> list:
