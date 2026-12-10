@@ -9,6 +9,7 @@ and the exchange are one call each, the persistence one upsert per key."""
 
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -26,6 +27,7 @@ import lastfm_history
 import lastfm_scrobbles
 
 ORIGIN = "http://127.0.0.1:18000"
+_JAN_9 = datetime(2027, 1, 9, tzinfo=timezone.utc)
 PHONE = "http://192.168.1.5:18000"
 
 
@@ -59,7 +61,8 @@ class FakeService:
     during = None                    # runs inside the exchange
     unborn = False                   # no birth certificate: nothing can ask
     unreachable = False
-    spent = None                     # the connect lane's share spent, until this time
+    spent = None                     # the Worker's refusal of the exchange (BudgetSpent)
+    held_back = None                 # the refusal its last word holds the connections by
     exchanged: list = []
     pages: list = []
     lanes: list = []
@@ -80,8 +83,7 @@ class FakeService:
         if FakeService.during:
             FakeService.during()
         if FakeService.spent:
-            raise lastfm.BudgetSpent("Last.fm: this node's share of the connect lane is spent",
-                                     FakeService.spent)
+            raise FakeService.spent
         if FakeService.silent:
             FakeService.silent -= 1
             raise lastfm.SourceUnavailable("Last.fm is offline")
@@ -98,9 +100,10 @@ def flow(monkeypatch):
     FakeTimer.armed = []
     FakeService.refused, FakeService.silent, FakeService.during = set(), 0, None
     FakeService.unborn = FakeService.unreachable = False
-    FakeService.spent = None
+    FakeService.spent = FakeService.held_back = None
     FakeService.exchanged, FakeService.pages, FakeService.lanes = [], [], []
     monkeypatch.setattr(lastfm, "LastFmService", FakeService)
+    monkeypatch.setattr(lastfm, "held_back", lambda lane: FakeService.held_back if lane is lastfm.CONNECT else None)
     monkeypatch.setattr(lastfm_auth, "threading", SimpleNamespace(Timer=FakeTimer))
     monkeypatch.setattr(lastfm_auth, "_upsert", lambda key, value: persisted.append((key, value)))
     monkeypatch.setattr(lastfm_auth, "_notify", lambda: wakes.append(1))
@@ -331,15 +334,40 @@ def test_last_fm_not_answering_keeps_the_flow_for_a_reload(flow):
 def test_a_spent_share_of_connections_ends_the_flow_and_names_when_it_frees(flow):
     """The connect lane's share, the Worker's word: nothing asked of
     Last.fm, and the token's hour ends long before the share frees."""
-    from datetime import datetime, timezone
     persisted, wakes, walks = flow
     lastfm_auth.start(ORIGIN)
-    FakeService.spent = datetime(2027, 1, 9, tzinfo=timezone.utc)
+    FakeService.spent = lastfm.BudgetSpent("spent", _JAN_9, own=True)
     with pytest.raises(lastfm_auth.FlowError, match="connect it again after 9 January"):
         lastfm_auth.callback(_nonce(), "granted")
     assert persisted == [] and walks == [] and wakes == [1]
     assert lastfm_auth.status()["pending"] is False
     assert "too often for now" in lastfm_auth.status()["error"]
+
+
+def test_the_networks_connect_lane_full_is_said_as_the_networks_not_this_nodes(flow):
+    lastfm_auth.start(ORIGIN)
+    FakeService.spent = lastfm.BudgetSpent("spent", _JAN_9, own=False)
+    with pytest.raises(lastfm_auth.FlowError) as raised:
+        lastfm_auth.callback(_nonce(), "granted")
+    assert str(raised.value) == ("Sautium's connections to Last.fm are used up across the network for now — "
+                                 "connect it again after 9 January. Return to Sautium.")
+    assert "too often" not in lastfm_auth.status()["error"]
+
+
+@pytest.mark.parametrize("own, said", [(True, "This node has connected Last.fm too often for now"),
+                                       (False, "Sautium's connections to Last.fm are used up across the network")])
+def test_connections_the_last_word_holds_back_are_said_before_last_fms_page(flow, own, said):
+    """The Worker's last word holds the connect lane: the button says so and
+    when, instead of sending the person through Last.fm's page for a
+    refusal at its end — and once it frees, the page opens."""
+    persisted, wakes, walks = flow
+    FakeService.held_back = lastfm.BudgetSpent("spent", _JAN_9, own=own)
+    with pytest.raises(lastfm_auth.FlowError, match="connect it again after 9 January") as raised:
+        lastfm_auth.start(ORIGIN)
+    assert str(raised.value).startswith(said)
+    assert FakeService.pages == [] and lastfm_auth.status()["pending"] is False and wakes == []
+    FakeService.held_back = None
+    assert lastfm_auth.start(ORIGIN).startswith("https://www.last.fm/api/auth/")
 
 
 def test_a_refused_callback_token_ends_the_flow_and_says_why(flow):

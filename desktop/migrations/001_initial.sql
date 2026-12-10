@@ -2316,9 +2316,12 @@ CREATE TABLE IF NOT EXISTS lastfm_calls (
 -- spent of it in its 32 days and what it may (NULL where the word named none:
 -- the network's lane full), when the word renews (the node's 32 days end and
 -- its count starts over — or the next day, while it has spent nothing: the
--- level its share is read from moves with the others' spends), when the word
--- was said (the scrobbles' even pace counts from it), and after a refusal
--- the time it frees — nothing asks in that lane before it
+-- level its share is read from moves with the others' spends), for a word at
+-- the share the first instant before then the others' 32 days ending would
+-- carry it further (the word renews then too), when the Worker last called
+-- Last.fm for it in the lane — the scrobbles' even pace counts from it; a
+-- refusal, or a turn given back unasked, makes no call — and after a refusal
+-- the time it frees: nothing asks in that lane before it
 -- (lastfm.budget_left). This machine › Background work says the lookups'
 -- (lastfm.share). Node-local.
 DO $$ BEGIN
@@ -2326,12 +2329,13 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_shares (
-    lane      lastfm_share_lane PRIMARY KEY,
-    spent     INTEGER     NOT NULL CHECK (spent >= 0),
-    share     INTEGER     CHECK (share >= 0),
-    renews_at TIMESTAMPTZ,
-    frees_at  TIMESTAMPTZ,
-    said_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    lane        lastfm_share_lane PRIMARY KEY,
+    spent       INTEGER     NOT NULL CHECK (spent >= 0),
+    share       INTEGER     CHECK (share >= 0),
+    renews_at   TIMESTAMPTZ,
+    moves_at    TIMESTAMPTZ,
+    frees_at    TIMESTAMPTZ,
+    called_at   TIMESTAMPTZ
 );
 
 -- Sautium's listens on their way to the person's Last.fm profile
@@ -2339,8 +2343,10 @@ CREATE TABLE IF NOT EXISTS lastfm_shares (
 -- rule's point for the account connected then, deleted once Last.fm answered
 -- for it, sent through the Worker in batches of up to 50 by one consumer
 -- woken by events (the listening paused or stopped, 50 waiting, a start, a
--- connection). A row past two weeks — what Last.fm takes a scrobble for — or
--- of an account no longer the one connected is dropped. LOCAL-ONLY.
+-- connection, the switch turned on) and at the times the Worker's words name
+-- (the lane's turn, a hold's end). A row past two weeks — what Last.fm takes
+-- a scrobble for — or of an account no longer the one connected is dropped.
+-- LOCAL-ONLY.
 CREATE TABLE IF NOT EXISTS lastfm_outbox (
     listened_at TIMESTAMPTZ PRIMARY KEY,
     username    TEXT NOT NULL,

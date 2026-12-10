@@ -12,8 +12,9 @@ switch is on. It waits otherwise only by the road's word: the Worker's
 seconds, a share spent until the time it named, a backoff for a stop or a
 refusal of the request, the first window for an outage. A refusal of the
 road's never drops a listen: only Last.fm's word on a play as it was sent
-does, that play alone, and Last.fm's two weeks, and another account's
-connection. The now-playing is the person's own choice.
+does, that play alone and once another part of its batch went, and Last.fm's
+two weeks, and another account's connection. The now-playing is the
+person's own choice.
 
 On a real PostgreSQL: the module's scratch database (conftest.scratch_dsn).
 The Worker is faked at the node's door to it (tests/lastfm_fakes.py); the
@@ -145,10 +146,10 @@ def _held_for() -> float:
     return lastfm_scrobbles._held_until - time.time()
 
 
-def _last_word_ago(conn, hours: float) -> None:
-    """The scrobble lane's last word, said `hours` ago."""
+def _last_call_ago(conn, hours: float) -> None:
+    """The scrobble lane's last call, made `hours` ago."""
     with conn.cursor() as cur:
-        cur.execute("UPDATE lastfm_shares SET said_at = now() - make_interval(secs => %s) "
+        cur.execute("UPDATE lastfm_shares SET called_at = now() - make_interval(secs => %s) "
                     "WHERE lane = 'scrobble'", (hours * 3600,))
 
 
@@ -301,7 +302,7 @@ def test_a_batch_is_what_the_workers_body_holds(node, worker):
     left = 50 - sum(sent)
     assert len(set(sent)) == 1 and 0 < left < sent[0] and len(_outbox(node)) == left
 
-    _last_word_ago(node, lastfm_scrobbles.pace() / 3600 + 0.01)
+    _last_call_ago(node, lastfm_scrobbles.pace() / 3600 + 0.01)
     lastfm_scrobbles.drain()
     assert [len(batch) for batch in worker.scrobbled] == sent + [left]
     assert max(worker.sizes) <= 64 * 1024 - 4096          # room for a birth certificate
@@ -320,7 +321,7 @@ def test_the_backend_start_lets_what_a_last_run_left_go(node, worker, monkeypatc
 
 def test_a_partial_batch_goes_at_the_lanes_turn_and_a_full_one_at_once(node, worker):
     """A share of 100 calls in 32 days: a partial batch every 7.68 hours at
-    most, counted from the lane's last word — a full batch's too."""
+    most, counted from the lane's last call — a full batch's too."""
     pace = 32 * 86_400 / 100
     _queue(2)
     _send_now()                                       # no word yet: the first call learns the share
@@ -339,8 +340,8 @@ def test_a_partial_batch_goes_at_the_lanes_turn_and_a_full_one_at_once(node, wor
 
     _queue(1, start=later - timedelta(minutes=10))
     lastfm_scrobbles.flush()
-    assert lastfm_scrobbles.drain() == pytest.approx(time.time() + pace, abs=5)   # from the full batch's word
-    _last_word_ago(node, pace / 3600)
+    assert lastfm_scrobbles.drain() == pytest.approx(time.time() + pace, abs=5)   # from the full batch's call
+    _last_call_ago(node, pace / 3600)
     assert lastfm_scrobbles.drain() is None
     assert [len(batch) for batch in worker.scrobbled] == [2, 50, 1]
 
@@ -348,7 +349,7 @@ def test_a_partial_batch_goes_at_the_lanes_turn_and_a_full_one_at_once(node, wor
 def test_a_partial_batch_waits_for_a_pause_however_long_ago_its_turn_came(node, worker):
     _queue(2)
     _send_now()
-    _last_word_ago(node, 48)
+    _last_call_ago(node, 48)
     _queue(1, start=datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5))
     assert lastfm_scrobbles.drain() is None and len(worker.scrobbled) == 1
     lastfm_scrobbles.flush()
@@ -404,6 +405,28 @@ def test_a_spent_share_holds_the_outbox_until_the_time_the_worker_named(node, wo
     assert len(_outbox(node)) == 2 and worker.scrobbled == []
 
 
+def test_a_spent_share_waits_for_the_instant_the_level_would_carry_it_and_goes_then(node, worker):
+    """The Worker refuses the batch for the node's spent share and names the
+    first instant the others' 32 days ending would carry it — two days, not
+    the node's own month: the outbox waits until then, and goes then."""
+    worker.frees_at = datetime.now(timezone.utc) + timedelta(days=25)
+    worker.moves_at = datetime.now(timezone.utc) + timedelta(days=2)
+    worker.shares["scrobble"] = {"spent": 60, "share": 60}
+    _queue(3)
+    _send_now()
+    assert abs(lastfm_scrobbles._held_until - worker.moves_at.timestamp()) < 2 and worker.scrobbled == []
+
+    # the instant comes: the word renews with it, and the outbox goes
+    with node.cursor() as cur:
+        cur.execute("UPDATE lastfm_shares SET frees_at = now() - interval '1 second', "
+                    "moves_at = now() - interval '1 second' WHERE lane = 'scrobble'")
+    lastfm_scrobbles._held_until = 0.0
+    worker.moves_at = None
+    worker.shares["scrobble"] = {"spent": 60, "share": 120}
+    assert lastfm_scrobbles.drain() is None
+    assert _sent(worker) == [["Song 0", "Song 1", "Song 2"]] and _outbox(node) == []
+
+
 @pytest.mark.parametrize("answer", [
     (503, {"error": "stopped", "since": "2026-12-10T10:00:00Z"}),
     (200, {"ok": False, "lastfm": {"error": 13, "message": "Invalid method signature supplied"},
@@ -449,14 +472,20 @@ def test_a_failed_call_is_never_asked_again_at_once(node, worker):
     assert len(_outbox(node)) == 2
 
 
-def test_lastfms_word_on_one_play_of_fifty_costs_a_halving_not_fifty_calls(node, worker, monkeypatch):
+def _refusing(worker, monkeypatch, *titles: str) -> None:
+    """Last.fm's error 6 on every batch that carries one of `titles` — on
+    every batch, with none named."""
     answer = worker._answer
 
     def refusing(path, req):
-        if any(play["track"] == "Song 37" for play in req["scrobbles"]):
+        if not titles or any(play["track"] in titles for play in req["scrobbles"]):
             return 200, {"ok": False, "lastfm": {"error": 6, "message": "Invalid parameters"}, "charged": True}
         return answer(path, req)
     monkeypatch.setattr(worker, "_answer", refusing)
+
+
+def test_lastfms_word_on_one_play_of_fifty_costs_a_halving_not_fifty_calls(node, worker, monkeypatch):
+    _refusing(worker, monkeypatch, "Song 37")
     _queue(50)
     lastfm_scrobbles.drain()
     assert sum(len(batch) for batch in worker.scrobbled) == 49 and _outbox(node) == []
@@ -464,19 +493,51 @@ def test_lastfms_word_on_one_play_of_fifty_costs_a_halving_not_fifty_calls(node,
 
 
 def test_lastfms_word_on_a_play_drops_that_play_alone(node, worker, monkeypatch, caplog):
-    answer = worker._answer
-
-    def refusing(path, req):
-        if any(play["track"] == "Song 1" for play in req["scrobbles"]):
-            return 200, {"ok": False, "lastfm": {"error": 6, "message": "Invalid parameters"}, "charged": True}
-        return answer(path, req)
-    monkeypatch.setattr(worker, "_answer", refusing)
+    _refusing(worker, monkeypatch, "Song 1")
     _queue(3)
     with caplog.at_level("ERROR", logger=lastfm_scrobbles.logger.name):
         _send_now()
     assert _sent(worker) == [["Song 0"], ["Song 2"]] and _outbox(node) == []
     said = [r.getMessage() for r in caplog.records if r.name == lastfm_scrobbles.logger.name]
     assert said == ["Last.fm refused a scrobble for good (Invalid parameters) — it is dropped"]
+
+
+def test_lastfms_word_on_every_part_is_the_requests_fault_and_every_play_waits(node, worker, monkeypatch, caplog):
+    """Error 6 on the batch and on every part of it: nothing carried shows
+    the request good, so no play is held at fault and none is dropped. The
+    halving stops at the level the calls left cannot hold whole, and the
+    outbox waits out the road's backoff."""
+    _refusing(worker, monkeypatch)
+    _queue(50)
+    with caplog.at_level("ERROR", logger=lastfm_scrobbles.logger.name):
+        lastfm_scrobbles.drain()
+    assert len(worker.requests) == 1 + 2 + 4 and worker.scrobbled == []
+    assert len(_outbox(node)) == 50 and 29 * 60 < _held_for() <= 30 * 60
+    said = [r.getMessage() for r in caplog.records if r.name == lastfm_scrobbles.logger.name]
+    assert said == ["Last.fm refused every part of a batch it was sent (Invalid parameters) — the plays wait"]
+
+
+def test_plays_refused_in_both_halves_are_found_turn_by_turn_and_only_they_are_dropped(node, worker, monkeypatch):
+    """Two plays Last.fm refuses, one in each half: a part carried beside
+    them shows the request good, and the halving goes on while the calls
+    left hold a whole level — 2·⌈log₂ n⌉ + 1 at most a batch. What the calls
+    did not reach waits for the lane's next turns; only the two plays are
+    dropped."""
+    _refusing(worker, monkeypatch, "Song 3", "Song 40")
+    _queue(50)
+    lastfm_scrobbles.drain()
+    assert len(worker.requests) == 1 + 2 + 4 + 4 and sum(map(len, worker.scrobbled)) == 38
+    assert [r[2] for r in _outbox(node)] == [f"Song {i}" for i in (*range(6), *range(37, 43))]
+    lastfm_scrobbles.flush()
+    assert lastfm_scrobbles.drain() == pytest.approx(time.time() + lastfm_scrobbles.pace(), abs=5)
+
+    for calls, waiting in ((1 + 2 + 4, 6), (1 + 2 + 4, 0)):
+        _last_call_ago(node, lastfm_scrobbles.pace() / 3600 + 0.01)
+        asked = len(worker.requests)
+        lastfm_scrobbles.drain()
+        assert len(worker.requests) - asked == calls and len(_outbox(node)) == waiting
+    carried = sorted(int(title.split()[1]) for batch in _sent(worker) for title in batch)
+    assert carried == [i for i in range(50) if i not in (3, 40)]
 
 
 def test_a_refused_session_keeps_the_plays_for_the_account_connected_again(node, worker):

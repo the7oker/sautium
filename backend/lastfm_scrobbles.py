@@ -41,8 +41,9 @@ goes when the road next lets it — and one Last.fm took whose answer was lost
 on the way back reaches it twice (LASTFM-WORKER-1-PROPOSAL § 8).
 Last.fm takes a scrobble up to two weeks after it was played: one still
 waiting then is dropped, said — the one loss a durable outbox cannot spare
-(the switch off, the account to connect again, or the road closed, for two
-weeks).
+(the switch off, the account to connect again, the road closed, or this
+node's share spent, for two weeks). Beside it, only Last.fm's word on one
+play drops that play (_carry).
 
 The now-playing is the person's own choice (`lastfm.now_playing`, off until
 they turn it on): sent once at a listen's start, off the poller's thread,
@@ -51,6 +52,7 @@ never queued or retried — it is stale a moment later.
 
 import json
 import logging
+import math
 import threading
 import time
 from datetime import datetime, timezone
@@ -154,10 +156,11 @@ def pace() -> float:
 
 def _turn() -> Optional[float]:
     """When a partial batch may go (time.time()): a pace after the lane's
-    last word; None before any — the first call learns the share."""
-    row = db_query_one("""SELECT extract(epoch FROM said_at)::float8 AS said, share FROM lastfm_shares
-                           WHERE lane = 'scrobble' AND share > 0""")
-    return row["said"] + _PERIOD_S / row["share"] if row else None
+    last call — a refusal made none; None before any, the first call learns
+    the share."""
+    row = db_query_one("""SELECT extract(epoch FROM called_at)::float8 AS called, share FROM lastfm_shares
+                           WHERE lane = 'scrobble' AND share > 0 AND called_at IS NOT NULL""")
+    return row["called"] + _PERIOD_S / row["share"] if row else None
 
 
 def connected() -> None:
@@ -352,32 +355,53 @@ def drain() -> Optional[float]:
 
 
 def _carry(session: Dict[str, str], rows: List[Dict[str, Any]]) -> bool:
-    """`rows` to Last.fm in one call — halved while Last.fm refuses a play
-    in it (its error 6), down to the play refused, dropped. False when a call
-    did not go: the road said to wait, or the session was refused — what is
-    left waits."""
+    """`rows` to Last.fm: in one call or, Last.fm refusing a play in it (its
+    error 6), within 2·⌈log₂ n⌉ + 1. The parts it refused are halved a level
+    at a time, while the calls left hold the whole level; a play it refuses
+    alone is dropped once another part was carried, which shows the request
+    as Sautium builds it good. With nothing carried the fault is the
+    request's: every play waits for the road's next word. A part the calls
+    did not reach waits in the outbox as any play does. False when the
+    outbox waits: for the road's word, or for the account connected again."""
     import lastfm
-    try:
-        done = lastfm.scrobble(session, [_play(r) for r in rows])
-    except Exception as e:
-        if _held_by(e):
-            return False
-        if not isinstance(e, lastfm.LastFmError):
-            raise
-        if len(rows) == 1:
+    calls = 2 * math.ceil(math.log2(len(rows))) + 1
+    level, alone, carried, held, why = [rows], [], False, False, None
+    while level and len(level) <= calls and not held:
+        calls -= len(level)
+        refused = []
+        for part in level:
+            try:
+                done = lastfm.scrobble(session, [_play(r) for r in part])
+            except Exception as e:
+                if _held_by(e):
+                    held = True
+                    break
+                if not isinstance(e, lastfm.LastFmError):
+                    raise
+                why = e
+                if len(part) == 1:
+                    alone.append((part[0], e))
+                else:
+                    refused.append(part)
+                continue
+            carried = True
+            _answered()
+            if done["ignored"]:
+                logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
+                            done["accepted"], done["ignored"], sorted({c for c in done["ignored_codes"] if c}))
+            else:
+                logger.info("Last.fm scrobbles: %d sent", done["accepted"])
+            _sent(part)
+        level = [half for part in refused for half in (part[:len(part) // 2], part[len(part) // 2:])]
+    if carried:
+        for row, e in alone:
             logger.error("Last.fm refused a scrobble for good (%s) — it is dropped", e)
-            _sent(rows)
-            return True
-        half = len(rows) // 2
-        return _carry(session, rows[:half]) and _carry(session, rows[half:])
-    _answered()
-    if done["ignored"]:
-        logger.info("Last.fm scrobbles: %d sent, %d ignored by Last.fm (codes %s)",
-                    done["accepted"], done["ignored"], sorted({c for c in done["ignored_codes"] if c}))
-    else:
-        logger.info("Last.fm scrobbles: %d sent", done["accepted"])
-    _sent(rows)
-    return True
+            _sent([row])
+    elif not held:
+        logger.error("Last.fm refused every part of a batch it was sent (%s) — the plays wait", why)
+        _hold(0, f"Last.fm's error {_INVALID_PARAMETERS} on every part of a batch", escalate=True)
+        return False
+    return not held
 
 
 _NOW_PLAYING_ON_SQL = f"""COALESCE((SELECT value FROM user_settings WHERE key = '{_NOW_PLAYING_KEY}'),

@@ -71,7 +71,8 @@ def road(monkeypatch):
 
     def spent(lane, body):
         state.spent.append((lane.worker, body.get("error")))
-        return lastfm.BudgetSpent("spent", lastfm._when(body.get("frees_at")))
+        return lastfm.BudgetSpent("spent", lastfm._when(body.get("frees_at")),
+                                  own=body.get("error") == "share_spent")
     monkeypatch.setattr(lastfm, "_identity", lambda: (state.cert, key.sign))
     monkeypatch.setattr(lastfm, "_send", send)
     monkeypatch.setattr(lastfm, "_heard", lambda lane, body: state.heard.append((lane.ledger, body.get("charged"))))
@@ -80,6 +81,7 @@ def road(monkeypatch):
                         lambda source, reason="", escalate=True: state.armed.append((source, reason, escalate)))
     monkeypatch.setattr(lastfm.api_cooldown, "clear", lambda source: state.cleared.append(source))
     monkeypatch.setattr(lastfm, "time", state.clock)
+    monkeypatch.setattr(lastfm, "_skew", 0.0)
     monkeypatch.setattr(lastfm, "_busy_until", {})
     monkeypatch.setattr(lastfm, "_last_call", 0.0)
     monkeypatch.setattr(lastfm, "_waiting", [0, 0, 0])
@@ -198,6 +200,37 @@ def test_a_stop_or_a_refusal_of_the_node_arms_the_cooldown(road, status, error):
         _ask()
     assert road.armed == [("lastfm", f"the Last.fm proxy refused: {error}", True)]
     assert len(road.sent) == 1
+
+
+def test_a_stale_request_is_signed_again_once_by_the_time_the_worker_named(road):
+    """This machine's clock a day behind: the Worker's refusal names its
+    time, and the request goes again signed by it — once; the next request
+    is signed by it from the start."""
+    mine = road.clock.time()
+    road.answers = [(401, {"error": "stale", "now": mine + 86_400}), _ok(), _ok()]
+    _ask()
+    _ask()
+    stamps = [envelope["ts"] for _, envelope in road.sent]
+    assert stamps[0] == int(mine) and lastfm._skew == pytest.approx(86_400)
+    # the pace's sleeps move this clock between the three: the day ahead stays
+    assert [s - stamps[0] - 86_400 for s in stamps[1:]] in ([0, 1], [0, 2], [1, 1], [1, 2])
+    assert road.armed == []
+
+
+@pytest.mark.parametrize("now", [float("inf"), float("nan"), 10 ** 400, True, "1800000000", -5, 5_000_000_000],
+                         ids=["inf", "nan", "past-floats", "bool", "text", "before-1970", "after-2100"])
+def test_a_stale_answers_time_is_taken_only_as_a_clock_reads_one(road, now):
+    """A time no clock reads is no time to sign by — an infinity, or a number
+    no float holds, would end every signing after it: the refusal stands as
+    a stale one without a time, and this machine's clock signs on."""
+    mine = road.clock.time()
+    road.answers = [(401, {"error": "stale", "now": now}), _ok()]
+    with pytest.raises(lastfm.SourceRefused):
+        _ask()
+    assert lastfm._skew == 0.0
+    _ask()
+    first, second = (envelope["ts"] for _, envelope in road.sent)
+    assert first == int(mine) and 0 <= second - first <= 1      # this clock, moved by a pace
 
 
 def test_a_refused_ticket_is_the_sessions_end_not_the_roads(road):

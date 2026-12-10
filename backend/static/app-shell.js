@@ -16811,10 +16811,12 @@
   }
 
   async function openLastfmAuthFlow(scrobbling) {
-    // When a play reaches the profile: a partial batch waits for the node's
-    // turn in the Worker's scrobble lane (backend lastfm_scrobbles.pace)
+    // When a play reaches the profile: a partial batch waits for a pause or
+    // stop and the node's turn in the Worker's scrobble lane (backend
+    // lastfm_scrobbles.pace)
     const paceH = scrobbling && scrobbling.pace_s ? Math.max(1, Math.round(scrobbling.pace_s / 3600)) : null;
-    const within = paceH === null ? '' : ` within about ${paceH === 1 ? 'an hour' : `${paceH} hours`}`;
+    const after = paceH === null ? 'after a pause or stop'
+      : `within about ${paceH === 1 ? 'an hour' : `${paceH} hours`} of a pause or stop`;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -16829,7 +16831,7 @@
             Connecting gives Sautium's Last.fm application permission to scrobble what you play to your profile, and reads your most recent listens into this node's history — kept on this node only — so Home knows your taste.
           </p>
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
-            Your plays reach your Last.fm profile in batches${within} — at once when 50 wait. With Scrobbling off in Profile, nothing is sent from that moment; what waits goes once you turn it on again. A play still unsent after 14 days, the longest Last.fm takes one, is dropped.
+            Your plays reach your Last.fm profile in batches — at once when 50 wait, otherwise ${after}. Once this node has spent its share of the network's scrobbles for the month, they wait until it frees. With Scrobbling off in Profile, nothing is sent from that moment; what waits goes once you turn it on again. A play still unsent after 14 days, the longest Last.fm takes one, is dropped.
           </p>
           <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.45;">
             Sautium reaches Last.fm through its maintainer's server on Cloudflare: each play you scrobble, the now-playing if you turn it on, your listens as Last.fm reads them back, and your account's session key pass through it on their way, and it stores and logs none of them. Last.fm's own privacy policy governs what Last.fm keeps. <a href="https://www.last.fm/settings/applications" target="_blank" rel="noopener" style="color:var(--color-amber);">last.fm/settings/applications</a> takes the access back. <a href="${siteLink(SITE_PATHS.privacy)}" target="_blank" rel="noopener" style="color:var(--color-amber);">What leaves your machine</a>

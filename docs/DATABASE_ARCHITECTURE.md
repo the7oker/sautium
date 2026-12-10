@@ -882,16 +882,23 @@ makes, exactly, in one Durable Object — 49 000 in any 32 days, in lanes
 (lookups 33 000, the history 5 000, scrobbles 5 500, the session exchange
 500, now-playing 5 000) — makes them a pace apart (0.6 s), stops on
 Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
-call still waiting for its turn when one of them comes is given back unasked
-and uncounted. Each node's key has a share of each lane: a water level over
+call still waiting for its turn when one of them comes is given back unasked,
+uncounted and uncharged, and the answer to a call already on its way when a
+29 came is that backoff's own — it neither ends nor doubles it. Each node's key has a share of each lane: a water level over
 the keys' counts — one per key and lane over its own 32 days from its first
 call in them, never a day of it — between a floor and a ceiling, the keys
 born in the last seven days sharing half of the lookups. Each answer carries
 the word — spent, share and `renews_at`, when the key's 32 days end and its
-count starts over (the next day for a key that has spent nothing) — which
-the node keeps (`lastfm_shares`, node-local): at its share a lane asks
-nothing until `renews_at`, after a refusal nothing until the refusal's
-`frees_at` (`lastfm.budget_left`, `lastfm.BudgetSpent`). The Worker keeps a
+count starts over (the next day for a key that has spent nothing), and for
+a key at its share `moves_at`, the first instant before then that the
+others' 32 days ending would raise its share past what it spent (none where
+the floor or the ceiling holds it) — which the node keeps (`lastfm_shares`,
+node-local): at its share a lane asks nothing until the earlier of the two,
+after a refusal nothing until the refusal's `frees_at`, which is that
+earlier time for a spent share (`lastfm.budget_left`, `lastfm.held_back`,
+`lastfm.BudgetSpent`); a share that falls below what the key already spent
+is the same refusal. It costs a key at its share one refusal at each
+boundary it asks at. The Worker keeps a
 lookup's answer under exactly the name it asked Last.fm — composed and
 trimmed, its case its own — so no spelling a node sends stands in for
 another's. A request is the node's birth
@@ -927,12 +934,15 @@ scrobble rule's point by the one statement that reads the Scrobbling
 switch, and sent while it is on — a full batch (50) at once, a partial one
 after an event (the listening paused or stopped, the backend's start, a
 connection, the switch turned on) at the lane's turn: the node's scrobble
-share spread over the Worker's 32 days from the lane's last word
+share spread over the Worker's 32 days from the lane's last call
 (`lastfm_scrobbles.pace`, 12.8 hours at the floor's 60). Held otherwise by
-the road's word alone, never asked again at once (a lost answer would
-reach Last.fm twice), it is dropped only by Last.fm's word on that play (a
-batch halved down to it) or once it is two weeks old (Last.fm takes no
-older scrobble). The now-playing
+the road's word alone — a spent share's too, until it frees — never asked
+again at once (a lost answer would reach Last.fm twice), it is dropped only
+by Last.fm's word on that play (a batch halved down to it, within
+2·⌈log₂ n⌉ + 1 calls, and only once another part of it was carried: an
+error on every part is the request's fault, and every play waits) or once
+it is two weeks old (Last.fm takes no older scrobble): the one loss a held
+outbox can come to. The now-playing
 is the person's choice (`lastfm.now_playing`, off until turned on), sent
 once and never queued. The history import reads the newest 5 000 listens
 (the Worker's `bound`) and says how many it left on Last.fm

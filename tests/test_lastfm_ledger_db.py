@@ -283,6 +283,64 @@ def test_a_word_its_own_asks_left_at_the_share_renews_when_the_worker_said(cur, 
     assert lastfm.budget_left(lastfm.BACKGROUND) == 70 - 41
 
 
+def test_a_word_at_the_share_renews_the_instant_the_others_ending_would_carry_it(cur, worker):
+    """The Worker names, beside the word's own renewal, the first instant
+    the others' 32 days ending would raise the share past what the node
+    spent (`moves_at`): the word holds until then, not a month — whether
+    the node's own asks brought it to the share or a refusal said it — and
+    then the next ask learns the new one."""
+    moves = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+    worker.moves_at = moves
+    worker.shares["lookup"] = {"spent": 99, "share": 100}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (100, 100, False)} and lastfm.budget_left(lastfm.PERSON) == 0
+    held = lastfm.held_back(lastfm.PERSON)
+    assert held.frees_at == moves and held.own is True
+
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert raised.value.frees_at == moves and raised.value.own is True
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and datetime.fromisoformat(lastfm.share()["frees_at"]) == moves
+
+    # the crowd's 32 days end: the word renews, long before its own count ends
+    cur.execute("UPDATE lastfm_shares SET frees_at = now() - interval '1 second', "
+                "moves_at = now() - interval '1 second'")
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.held_back(lastfm.PERSON) is None
+    worker.moves_at = None
+    worker.shares["lookup"] = {"spent": 100, "share": 160}
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (101, 160, False)} and lastfm.budget_left(lastfm.PERSON) == 59
+
+
+def test_a_refusal_or_a_turn_given_back_leaves_when_the_lane_last_called(cur, worker):
+    """The scrobbles' pace counts from the lane's last call: an answer for a
+    call the Worker made moves it; a refusal, or a turn the Worker gave
+    back unasked (its 429, uncharged), keeps the word it carries and no
+    call."""
+    def called():
+        cur.execute("SELECT called_at FROM lastfm_shares WHERE lane = 'scrobble'")
+        return cur.fetchone()[0]
+    play = [{"artist": "A", "track": "B", "timestamp": 1_700_000_000}]
+    lastfm.scrobble(dict(SESSION), play)
+    first = called()
+    cur.execute("UPDATE lastfm_shares SET called_at = called_at - interval '1 hour'")
+    first -= timedelta(hours=1)
+    worker.next = [(429, {"error": "busy", "retry_after": 30, "charged": False,
+                          "share": {"lane": "scrobble", "spent": 1, "share": 90}})]
+    with pytest.raises(lastfm.WorkerBusy):
+        lastfm.scrobble(dict(SESSION), play)
+    assert called() == first and _shares(cur)["scrobble"] == (1, 90, False)
+    lastfm._busy_until.clear()                        # its 30 s passed
+    worker.shares["scrobble"] = {"spent": 90, "share": 90}
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.scrobble(dict(SESSION), play)
+    assert called() == first and _ledger(cur) == {"scrobble": 1}
+    worker.shares["scrobble"] = {"spent": 1, "share": 90}
+    lastfm.scrobble(dict(SESSION), play)
+    assert called() > first and _ledger(cur) == {"scrobble": 2}
+
+
 def test_the_networks_full_lane_holds_the_node_until_its_window_frees(cur, worker):
     frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
     worker.next = [(503, {"error": "spent", "lane": "history",

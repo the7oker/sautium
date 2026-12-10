@@ -324,17 +324,6 @@ def _share_spent(frees_at: Optional[datetime]) -> str:
             "it goes on where it stopped.")
 
 
-def _shares_frees_at() -> Optional[datetime]:
-    """When the history lane is the import's again: the time the Worker's
-    refusal named or, for a word that left the share spent before any
-    refusal, when that word renews."""
-    row = db_query_one("""
-        SELECT COALESCE(CASE WHEN frees_at > now() THEN frees_at END,
-                        CASE WHEN renews_at > now() THEN renews_at END) AS at
-          FROM lastfm_shares WHERE lane = 'history'""")
-    return row["at"] if row else None
-
-
 # Draft words (WORDS-SITTING): the older years' road, after the bound
 _HIDDEN_PROFILE = ("Your Last.fm profile hides its recent listening — allow it in Last.fm's "
                    "privacy settings, then Sync again. Or bring your history in through "
@@ -346,7 +335,7 @@ def _run(user: str, reason: str) -> None:
     from api_cooldown import cooling_down
     from canon import scrobbles
     import lastfm_auth
-    from lastfm import HISTORY, BudgetSpent, LastFmError, LastFmService, SourceUnavailable, budget_left
+    from lastfm import HISTORY, BudgetSpent, LastFmError, LastFmService, SourceUnavailable, held_back
     pages = 0
     try:
         # A pass of the scrobble canon under way ends before this session reads
@@ -358,9 +347,9 @@ def _run(user: str, reason: str) -> None:
             # words name neither. Draft words (WORDS-SITTING Group 4).
             _set(paused="Last.fm is paused for this node — Sync again later.")
             return
-        left = budget_left(HISTORY)
-        if left is not None and left < 1:
-            _set(paused=_share_spent(_shares_frees_at()))
+        spent = held_back(HISTORY)
+        if spent is not None:
+            _set(paused=_share_spent(spent.frees_at))
             return
         session = lastfm_auth.held()
         if session is None:

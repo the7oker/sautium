@@ -103,8 +103,11 @@ _busy_until: Dict[str, float] = {}
 _said_spent: set = set()
 # The Worker's clock less this machine's, in seconds: learned from its answer
 # to a request signed outside its minute either side (stale), which names its
-# time — every request after is signed by it
+# time — every request after is signed by it. A time is taken only as a clock
+# reads one, before 2100 (the Worker's own bound on a play's): an infinity,
+# or a number no float holds, would end every signing after it
 _skew = 0.0
+_CLOCK_END = 4_102_444_800
 
 
 def _stamp() -> None:
@@ -211,14 +214,15 @@ class Unborn(SourceUnavailable):
 
 
 class BudgetSpent(SourceUnavailable):
-    """The Worker's word: this node's share of the lane is spent (its own
-    share, or a young key's half of the lookups), or the network's — until
-    `frees_at`. No call was made. Every caller's "unavailable" path holds —
-    the batch ends, nothing is marked, no cooldown."""
+    """The Worker's word: this node's share of the lane is spent (`own`: its
+    own share, or a young key's half of the lookups), or the network's —
+    until `frees_at`. No call was made. Every caller's "unavailable" path
+    holds — the batch ends, nothing is marked, no cooldown."""
 
-    def __init__(self, message: str, frees_at: Optional[datetime]):
+    def __init__(self, message: str, frees_at: Optional[datetime], *, own: bool):
         super().__init__(message)
         self.frees_at = frees_at
+        self.own = own
 
 
 class SourceRefused(SourceUnavailable):
@@ -314,19 +318,26 @@ def _when(value: Any) -> Optional[datetime]:
 def _heard(lane: Lane, body: Dict[str, Any]) -> None:
     """The Worker's word on this node's share, as each answer carries it,
     kept for the next ask and the settings' row (lastfm_shares) until it
-    renews; a counted call into the node's statistics (lastfm_calls)."""
+    renews — its count's end, or for a word at the share the first instant
+    the others' 32 days ending would carry it further (`moves_at`) — and,
+    for a call the Worker made and counted (`charged`), when it was made;
+    that call into the node's statistics (lastfm_calls)."""
     from db_pool import db_execute
     share = body.get("share")
+    charged = body.get("charged") is True
     if isinstance(share, dict) and isinstance(share.get("spent"), int) and isinstance(share.get("share"), int):
         db_execute("""
-            INSERT INTO lastfm_shares (lane, spent, share, renews_at, frees_at, said_at)
-            VALUES (%(lane)s::lastfm_share_lane, %(spent)s, %(share)s, %(renews)s, NULL, now())
+            INSERT INTO lastfm_shares (lane, spent, share, renews_at, moves_at, frees_at, called_at)
+            VALUES (%(lane)s::lastfm_share_lane, %(spent)s, %(share)s, %(renews)s, %(moves)s, NULL,
+                    CASE WHEN %(charged)s THEN now() END)
             ON CONFLICT (lane) DO UPDATE SET spent = EXCLUDED.spent, share = EXCLUDED.share,
-                                             renews_at = EXCLUDED.renews_at, frees_at = NULL,
-                                             said_at = now()""",
+                                             renews_at = EXCLUDED.renews_at, moves_at = EXCLUDED.moves_at,
+                                             frees_at = NULL,
+                                             called_at = COALESCE(EXCLUDED.called_at, lastfm_shares.called_at)""",
                    {"lane": lane.worker, "spent": share["spent"], "share": share["share"],
-                    "renews": _when(share.get("renews_at"))})
-    if body.get("charged") is True:
+                    "renews": _when(share.get("renews_at")), "moves": _when(share.get("moves_at")),
+                    "charged": charged})
+    if charged:
         db_execute("""
             INSERT INTO lastfm_calls (month, lane, calls)
             VALUES (date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1)
@@ -336,27 +347,33 @@ def _heard(lane: Lane, body: Dict[str, Any]) -> None:
 
 def _spent(lane: Lane, body: Dict[str, Any]) -> BudgetSpent:
     """A refusal for a spent share (403) or a full lane or network (503):
-    kept until the time the Worker named, so nothing asks before it."""
+    kept until the time the Worker named, so nothing asks before it. No call
+    was made: when the Worker last called Last.fm in the lane stays as it
+    was."""
     from db_pool import db_execute
     frees_at = _when(body.get("frees_at"))
     share = body.get("share") if isinstance(body.get("share"), dict) else {}
     db_execute("""
-        INSERT INTO lastfm_shares (lane, spent, share, renews_at, frees_at, said_at)
-        VALUES (%(lane)s::lastfm_share_lane, COALESCE(%(spent)s, 0), %(share)s, %(renews)s, %(frees)s, now())
+        INSERT INTO lastfm_shares (lane, spent, share, renews_at, moves_at, frees_at)
+        VALUES (%(lane)s::lastfm_share_lane, COALESCE(%(spent)s, 0), %(share)s, %(renews)s, %(moves)s, %(frees)s)
         ON CONFLICT (lane) DO UPDATE SET spent = COALESCE(%(spent)s, lastfm_shares.spent),
                                          share = COALESCE(%(share)s, lastfm_shares.share),
                                          renews_at = CASE WHEN %(said)s THEN %(renews)s
                                                           ELSE lastfm_shares.renews_at END,
-                                         frees_at = EXCLUDED.frees_at, said_at = now()""",
+                                         moves_at = CASE WHEN %(said)s THEN %(moves)s
+                                                         ELSE lastfm_shares.moves_at END,
+                                         frees_at = EXCLUDED.frees_at""",
                {"lane": lane.worker, "spent": share.get("spent"), "share": share.get("share"),
-                "said": "spent" in share, "renews": _when(share.get("renews_at")), "frees": frees_at})
-    whose = ("this node's share" if body.get("error") == "share_spent" else "the network's")
+                "said": "spent" in share, "renews": _when(share.get("renews_at")),
+                "moves": _when(share.get("moves_at")), "frees": frees_at})
+    own = body.get("error") == "share_spent"
+    whose = "this node's share" if own else "the network's"
     said = (lane.worker, whose, frees_at)
     if said not in _said_spent:
         _said_spent.add(said)
         logger.info("Last.fm: %s of the %s lane is spent until %s", whose, lane.worker,
                     frees_at.strftime("%Y-%m-%d %H:%M UTC") if frees_at else "the Worker's next word")
-    return BudgetSpent(f"Last.fm: {whose} of the {lane.worker} lane is spent", frees_at)
+    return BudgetSpent(f"Last.fm: {whose} of the {lane.worker} lane is spent", frees_at, own=own)
 
 
 def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) -> Dict[str, Any]:
@@ -404,7 +421,7 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
                 if body.get("error") == "ticket":
                     raise TicketRefused("the Last.fm proxy did not take this session's ticket")
                 if (status == 401 and body.get("error") == "stale" and not resigned
-                        and isinstance(body.get("now"), (int, float))):
+                        and type(body.get("now")) in (int, float) and 0 < body["now"] < _CLOCK_END):
                     _skew, resigned = float(body["now"]) - time.time(), True
                     logger.warning("Last.fm: this machine's clock is %+.0f s off the proxy's — "
                                    "its requests are signed by the proxy's time", -_skew)
@@ -448,12 +465,13 @@ def budget_left(lane: Lane) -> Optional[int]:
     this node's share: 0 until the time it named after a refusal; None
     before any word, or once the word has renewed — the node's 32 days ended
     and its count starts over, or a day passed while it had spent nothing
-    and the others' spends moved its share, by what only the next ask
-    learns: a word left at the share would otherwise hold the lane shut for
-    good."""
+    and the others' spends moved its share, or for a word at the share the
+    others' 32 days ending carried it further (`moves_at`) — by what only
+    the next ask learns: a word left at the share would otherwise hold the
+    lane shut for good."""
     from db_pool import db_query_one
     row = db_query_one("""
-        SELECT spent, share, frees_at > now() AS refused, renews_at <= now() AS renewed
+        SELECT spent, share, frees_at > now() AS refused, LEAST(renews_at, moves_at) <= now() AS renewed
           FROM lastfm_shares WHERE lane = %(lane)s::lastfm_share_lane""", {"lane": lane.worker})
     if row is None:
         return None
@@ -462,6 +480,24 @@ def budget_left(lane: Lane) -> Optional[int]:
     if row["share"] is None or row["renewed"]:
         return None
     return max(0, int(row["share"] * lane.part) - row["spent"])
+
+
+def held_back(lane: Lane) -> Optional[BudgetSpent]:
+    """The refusal the Worker's last word holds `lane` by now, as it would
+    say it — until the time a refusal named or, for a word that left the
+    share spent, until that word renews (budget_left) — or None while the
+    lane may ask. Its `own`: the node's share holds it (a word at the share,
+    or a refusal whose word was), not the network's lane — the young keys'
+    half of the lookups, which no word names, reads as the network's."""
+    if budget_left(lane) != 0:
+        return None
+    from db_pool import db_query_one
+    row = db_query_one("""
+        SELECT (frees_at > now()) IS NOT TRUE OR spent >= share AS own,
+               COALESCE(CASE WHEN frees_at > now() THEN frees_at END, LEAST(renews_at, moves_at)) AS until
+          FROM lastfm_shares WHERE lane = %(lane)s::lastfm_share_lane""", {"lane": lane.worker})
+    whose = "this node's share" if row["own"] else "the network's"
+    return BudgetSpent(f"Last.fm: {whose} of the {lane.worker} lane is spent", row["until"], own=bool(row["own"]))
 
 
 def share() -> Optional[Dict[str, Any]]:

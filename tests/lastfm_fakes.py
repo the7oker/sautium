@@ -20,7 +20,9 @@ end, in tests/test_lastfm_worker_client_db.py.
 - `shares`: this node's share in each lane, {"spent", "share"}: a lane
   spent is refused until `frees_at`, which is also when a word with
   anything spent renews (the Worker's `renews_at`: its count's end — the
-  next day for a word with nothing spent).
+  next day for a word with nothing spent) — or until `moves_at`, when a
+  test sets it: the instant the others' 32 days ending would carry a word
+  at the share further, which the Worker says in it and frees a refusal at.
 - `next`: (status, body) answered before anything else, in order.
 - `down`: the Worker cannot be reached.
 - `scrobbled`: the plays Last.fm took, one list per batch.
@@ -90,6 +92,7 @@ class FakeWorker:
         self.shares = {lane: {"spent": 0, "share": share}
                        for lane in ("lookup", "history", "scrobble", "connect", "nowplaying")}
         self.frees_at = datetime.now(timezone.utc) + timedelta(days=3)
+        self.moves_at: Optional[datetime] = None
         self.next: list = []
         self.down = False
         self.scrobbled: list = []
@@ -132,7 +135,9 @@ class FakeWorker:
         share = self.shares[lane]
         tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=0, minute=0, second=0,
                                                                              microsecond=0)
-        return {"lane": lane, **share, "renews_at": _iso(self.frees_at if share["spent"] else tomorrow)}
+        moves = self.moves_at if share["spent"] and share["spent"] >= share["share"] else None
+        return {"lane": lane, **share, "renews_at": _iso(self.frees_at if share["spent"] else tomorrow),
+                "moves_at": _iso(moves) if moves else None}
 
     def _answer(self, path: str, req: dict):
         if path == "/v1/auth/url":
@@ -141,7 +146,7 @@ class FakeWorker:
         share = self.shares[lane]
         if share["spent"] >= share["share"]:
             return 403, {"error": "share_spent", "share": self._word(lane), "young": False,
-                         "frees_at": _iso(self.frees_at)}
+                         "frees_at": _iso(self.moves_at or self.frees_at)}
         share["spent"] += 1
         self.log.append((METHODS[path], req.get("artist") or req.get("tag")))
         said = {"charged": True, "share": self._word(lane)}

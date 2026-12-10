@@ -309,6 +309,23 @@ def test_a_word_that_left_the_share_spent_names_when_it_renews(walk, worker):
     assert lastfm_history.status()["paused"] == lastfm_history._share_spent(renews)
 
 
+def test_a_word_at_the_share_names_the_instant_the_others_ending_carries_it(walk, worker):
+    """The word at the share, its own renewal three weeks off, and the
+    first instant the others' 32 days ending would carry it two days off:
+    the walk says that instant."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    moves = now + timedelta(days=2)
+    with walk.cursor() as cur:
+        cur.execute("""INSERT INTO lastfm_shares (lane, spent, share, renews_at, moves_at, frees_at)
+                       VALUES ('history', 40, 40, %(r)s, %(m)s, NULL)""", {"r": now + timedelta(days=21), "m": moves})
+    _history(worker, 0, 10, 20)
+
+    lastfm_history._run("vale", "sync")
+
+    assert worker.requests == []
+    assert lastfm_history.status()["paused"] == lastfm_history._share_spent(moves)
+
+
 def test_a_walk_its_share_stops_mid_way_pauses_and_goes_on_where_it_stopped(walk, worker):
     worker.shares["history"] = {"spent": 0, "share": 1}
     _history(worker, 0, 10, 20, 30, 40, 50, 60)

@@ -21,12 +21,13 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_shares (
-    lane      lastfm_share_lane PRIMARY KEY,
-    spent     INTEGER     NOT NULL CHECK (spent >= 0),
-    share     INTEGER     CHECK (share >= 0),
-    renews_at TIMESTAMPTZ,
-    frees_at  TIMESTAMPTZ,
-    said_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+    lane        lastfm_share_lane PRIMARY KEY,
+    spent       INTEGER     NOT NULL CHECK (spent >= 0),
+    share       INTEGER     CHECK (share >= 0),
+    renews_at   TIMESTAMPTZ,
+    moves_at    TIMESTAMPTZ,
+    frees_at    TIMESTAMPTZ,
+    called_at   TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS lastfm_outbox (
