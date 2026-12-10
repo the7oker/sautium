@@ -238,7 +238,7 @@ class DumpBusy(Exception):
 # v4 (2026-12-10, VOICE-BUILD) = a matched group's voice subtree rides in the
 # blob (mb_link, mb_link_attribute, mb_l_artist_artist,
 # mb_l_artist_recording), for the same reason: a v3 blob is a signed
-# statement that a group has no singers. Migration 103 empties every node's
+# statement that a group has no singers. Migration 104 empties every node's
 # blob cache and provenance log.
 RECEIPT_CONTEXT = b"sautium-mb-slice-v4:"
 # Protocol v4 (2026-11-07), apart from the receipt's context: any dump holder
