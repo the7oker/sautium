@@ -275,7 +275,9 @@ def _run(user: str, reason: str) -> None:
         # none starts after it while the session runs (reading()).
         scrobbles.wait_for_pass()
         if cooling_down('lastfm'):
-            _set(paused="Last.fm is rate-limiting this node — Sync again later.")
+            # A refusal and an outage both arm it (LASTFM-LEDGER-1), so the
+            # words name neither. Draft words (WORDS-SITTING Group 4).
+            _set(paused="Last.fm is paused for this node — Sync again later.")
             return
         if budget_left(HISTORY) < 1:
             _set(paused=_MONTH_SPENT)

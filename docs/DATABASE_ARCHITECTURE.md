@@ -827,6 +827,44 @@ every gate, and the link's own connect refuses an address that is neither
 chosen, registered nor being probed by the person's own look
 (`HqpLink._may_dial`).
 
+### An owned artist is one rule in two forms
+
+**An owned artist is one rule in two forms** (since 2026-12-10,
+PHANTOM-STATS-1, B-348). An artist is owned when an owned file credits him in
+any role or names him its composer, or when MusicBrainz credits him on the
+current group of an owned album. Everyone else is a phantom.
+`sql_queries.ARTIST_OWNED` asks this of one `artists` row, and
+`ARTIST_OWNED_SET` gives the owned artists' ids, driven from `owned_files`.
+`tests/test_artist_kin_db.py` holds the two forms to the same set.
+
+**How the per-row form costs.** It stops at an owned artist's first owned
+file, but it walks every track of a phantom (the MusicBrainz tracklists: ~8
+on average on the master's data, ~57 for the phantoms Last.fm has a bio
+of). The planner hashes it only where it expects many rows.
+
+**What happened on the master (0.3.8).** The Streaming library's count of
+phantoms with a Last.fm bio started from the bios. The planner expected
+5 341 rows and met 39 078 phantoms, so it ran the predicate per row: 2.24 M
+probes into `owned_files`, 3.5 s warm and 11.5 s cold. The count of all
+phantoms beside it was hashed and took 0.6 s. Read as the set, both counts
+take 0.3 s (measured on a copy, 2026-12-10).
+
+**So.** A count of phantoms, or any pass that judges every artist, takes the
+set, whose cost is the owned files' whatever the estimates. artist_kin's
+round uses it too. The per-row form is for one artist and a page's rows.
+
+**One measured exception.** Discovery's artist sorts and corpus filters, and
+the assistant's name match, keep the per-row form over their candidates.
+Behind a broad gate those candidates can be most artists. On the master's
+statistics the planner hashes the predicate there in every browse tried.
+The set gained little on a filter browse (up to 15 %) and lost on a name
+search (up to 2.3×). Their cost still rests on that estimate, which is an
+open item of B-348.
+
+**Reading the set.** Use `NOT EXISTS`, an anti-join. `NOT IN` reads no row
+once the set holds a NULL. `album_credits.artist_id` is nullable and is
+filtered in the set, and the anti-join stays exact without that filter.
+
 ---
 
 ## External services and their pace
@@ -850,7 +888,29 @@ a budget of its own under it: `lastfm.MONTHLY_BUDGET` (500) requests a
 calendar month (UTC), counted by the pace itself as it lets each request
 through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
 node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
-lane's ceiling is reached. Every request names its lane (`lastfm.Lane`): a
+lane's ceiling is reached. Since 2026-12-10 (LASTFM-LEDGER-1, B-341) a
+request counts when it reaches Last.fm: the unit is still reserved at the
+slot, with the ceiling in the same statement — requests in flight at once
+(their starts a pace apart, each up to 25 s) cannot pass it together — and
+an attempt whose connection never opened (no name, no route, refused, a
+failed TLS handshake or proxy tunnel: pylast's `NetworkError` over httpx2's
+`ConnectError`, `ConnectTimeout`, `ProxyError`) gives it back to the month
+it was taken from (`lastfm._give_back`). Every HTTP answer counts, an error
+or a 5xx included, and so does a read timeout or a reset after the request
+went out. When the last retry of such an attempt finds the route still down,
+the 'lastfm' cooldown is armed for its first window, 30 minutes, never
+escalated (`api_cooldown.arm(escalate=False)`: an attempt that never left
+costs Last.fm nothing, so there is nothing to back off from; the strikes
+stay as the refusals left them; a row no success has cleared keeps its
+onset, so an outage is one notice, whose toast still up and rows say the
+re-armed end — `notices.apply` amends a same-onset item's words), and both lanes wait it out — before, one
+failing artist spent 4 of the background's share at each pass, so an
+outage emptied it in ~9 h. The person's scrobbles and now-playing heed a
+refusal alone: its deadline has a column of its own
+(`external_api_cooldown.refused_until`, delta 101; `api_cooldown.refusing`),
+which an outage's window, outlasting the outage, never moves; a report a
+refusal holds back is lost to Last.fm and logged at warning by its track's
+id. Every request names its lane (`lastfm.Lane`): a
 person looking (a page, Now Playing, the queue's next item) up to the whole
 budget; the person connecting their account counted, never
 refused; the history import and the background loop up to 70 % of the month

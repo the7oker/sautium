@@ -1508,6 +1508,9 @@ class HqpBackend(PlayerBackend):
         # until that read succeeds, so one failed PlaylistGet right after a
         # restart cannot let an empty playlist pass as an external edit.
         self._verify_mirror = False
+        # Whether what made that read due may have been a restart (_verify_return)
+        self._return_may_be_restart = False
+        self._verify_lock = threading.Lock()
         self._gone = False
         # The proxy address HQPlayer reaches, fixed per attach: a DNS + route
         # lookup once, not per queued item.
@@ -1777,7 +1780,7 @@ class HqpBackend(PlayerBackend):
             self._recover_due = True
             self._info_due = building
         if building:
-            self._verify_mirror = True
+            self._verify_return()
         else:
             self._stopped_at_attach = self._mirror_on_attach()
         self._library_check(answered=bool(self._info))
@@ -1824,7 +1827,7 @@ class HqpBackend(PlayerBackend):
             logger.info("HQPlayer's Status at attach: %s", e)
             st = None
         if st is None or not st.state.known:
-            self._verify_mirror = True
+            self._verify_return()
             return False
         if st.state in (PlaybackState.PLAYING, PlaybackState.PAUSED):
             self._register_serving()
@@ -1834,7 +1837,7 @@ class HqpBackend(PlayerBackend):
         try:
             return self._remirror()
         except Building:
-            self._verify_mirror = True
+            self._verify_return()
         except Owed:
             # Found stopped: its slot is the spot, the queue goes to it once it
             # answers the add it owes
@@ -1842,6 +1845,36 @@ class HqpBackend(PlayerBackend):
         except (BrokenPipeError, ConnectionError, OSError) as e:
             logger.warning("canonical mirror on attach failed: %s", e)
         return False
+
+    def _verify_return(self, *, may_be_restart: bool = True) -> None:
+        """HQPlayer's playlist is read at its next answer and judged
+        (_judge_mirror), the flag up until a verdict stands. `may_be_restart`:
+        whether what made the read due may have been a restart — a return
+        with a restart's evidence, an attach, a build's broken answer — the
+        only reading that loses the mirror on a playlist of the node's own
+        and hands HQPlayer the queue. Only ever raised here, both lowered
+        together by the verdict, under one lock: a read due that may be a
+        restart's stays so till judged, whatever answers late meanwhile, and
+        the pair is never half of a raise another thread made (a build's
+        broken answer). A raise that lands between the poller's read and its
+        verdict is lowered with it, as before this pair: what broke the
+        build ended the connection, and the next answer raises it again."""
+        with self._verify_lock:
+            if may_be_restart:
+                self._return_may_be_restart = True
+            self._verify_mirror = True
+
+    @staticmethod
+    def _counted_afresh(status, before: Optional[int]) -> Optional[bool]:
+        """HQPlayer 6's own word on a restart: its take (`track_serial`)
+        counts on within one run and afresh in the next, so one lower than
+        `before` (a take read earlier) is a restart's — True — and one
+        counting on from it is none — False. None where it says nothing:
+        HQPlayer 5 names no take, and nothing taken yet has nothing to count
+        on from."""
+        if status.track_serial is None or not before:
+            return None
+        return status.track_serial < before
 
     def _judge_at_attach(self, status) -> None:
         """HQPlayer plays or pauses at the attach — on through a backend
@@ -1860,7 +1893,7 @@ class HqpBackend(PlayerBackend):
             logger.info("HQPlayer's playlist at attach: %s", e)
             read = False
         if not read or not self._judge_mirror(playlist, status, expect=self._mirror_moves):
-            self._verify_mirror = True
+            self._verify_return()
 
     def _note_info(self) -> None:
         """What HQPlayer said of itself goes on its endpoint row: the build
@@ -3148,7 +3181,7 @@ class HqpBackend(PlayerBackend):
         """A build's held answer broke — HQPlayer went away or restarted
         mid-build (BuildWatch): its playlist is read on its first answer,
         and the poller, woken, asks again."""
-        self._verify_mirror = True
+        self._verify_return()
 
     # -- restart resilience -------------------------------------------------------
 
@@ -3275,13 +3308,26 @@ class HqpBackend(PlayerBackend):
                         # refused it: a restart drops the connection), or
                         # this is the first answer after failed ticks — it
                         # was gone for longer than one poll (a power cycle, a
-                        # trial restart taking its time). Never a reconnect of
+                        # trial restart taking its time; another controller's
+                        # cycle may have run meanwhile). Never a reconnect of
                         # our own after a silence. Its playlist is read NOW,
                         # not at the next canary tick: a restart drops the
                         # mirror, and the play press must know before it
                         # lands on an empty list (live, 2026-09-27). A tick it
-                        # did not answer is no return.
+                        # did not answer is no return. A restart only where
+                        # its evidence is: a connection it ended, a burst of
+                        # ticks it did not answer — the one the node says it
+                        # is not answering after (a hang the person ended by
+                        # a restart) — or, on HQPlayer 6, its take counted
+                        # afresh (a restart between two ticks, the node's
+                        # own connection dropped at its wait: nothing
+                        # refused, nothing ended). Answers late on the
+                        # connections it kept, fewer than that, are
+                        # HQPlayer slow (B-338).
                         came_back = hqp.losses != self._losses or self._failures > 0
+                        may_be_restart = (hqp.losses != self._losses
+                                          or self._failures >= STATUS_FAILURE_THRESHOLD
+                                          or self._counted_afresh(status, self._serial_seen) is True)
                         if hqp.losses != self._losses:
                             # A restart counts its track_serial afresh — and
                             # ended any listen of ours itself, and the take
@@ -3290,7 +3336,7 @@ class HqpBackend(PlayerBackend):
                         self._losses = hqp.losses
                         self._asked_now(status, read_at, att)
                         if came_back:
-                            self._verify_mirror = True
+                            self._verify_return(may_be_restart=may_be_restart)
                             self._serial_before_return = self._serial_seen
                             self._library_check(answered=True)
                             self._rate_event("state", "lists")
@@ -3343,7 +3389,8 @@ class HqpBackend(PlayerBackend):
                                 and self._queue.view()[1:] == (version, False)):
                             self._foreign_judged = foreign or self._foreign_judged
                             if self._judge_mirror(hqp_playlist, status, expect=mirror):
-                                self._verify_mirror = self._take_unread = False
+                                with self._verify_lock:
+                                    self._verify_mirror = self._take_unread = self._return_may_be_restart = False
                                 edited, judged = self._edited, listed
                     # Stopped while a benchmark run's measured mode is
                     # unchecked: judged at this rest (hqp_benchmark.check_measured)
@@ -5967,7 +6014,9 @@ class HqpBackend(PlayerBackend):
         """The canary: HQPlayer's playlist against the queue without its gaps,
         read together while the mirror's state had changed `expect` times. The
         same, it is in step. Otherwise, back from a silence (_verify_mirror)
-        the mirror is lost and HQPlayer gets the queue back — a restart:
+        that may have been a restart (_verify_return: never answers late on
+        the connections it kept alone, B-338 — those are judged as at any
+        tick) the mirror is lost and HQPlayer gets the queue back — a restart:
         HQPlayer empty (on HQPlayer 6 only where its take counts afresh;
         counting on, an empty playlist is another controller's Clear read
         before its add, and drifts), or holding the node's own entries — unless its
@@ -6002,20 +6051,23 @@ class HqpBackend(PlayerBackend):
             # reconverge given up; a person's Play takes HQPlayer back
             # (ROON-COEX §6.1 P1). A tail that holds — HQPlayer's own entries
             # before the one it reads — is the node's still: lost and
-            # reconverged as at any return
+            # reconverged at a return that may be a restart, kept at one that
+            # is not
             self._drifted("HQPlayer came back holding another controller's playlist", expect=expect,
                           only_from=("step", "tail", "lost"))
-        elif (self._verify_mirror and not playlist and status.track_serial is not None
-              and self._serial_before_return and status.track_serial >= self._serial_before_return):
+        elif (self._verify_mirror and not playlist
+              and self._counted_afresh(status, self._serial_before_return) is False):
             # Back to an empty playlist whose take counts on from the one read
             # before the silence (HQPlayer 6): no restart — a restart counts it
             # afresh — but a silence inside another controller's cycle, its
             # Clear read before its add (ROON-COEX §6.1, the evening's note 1):
             # drift, nothing sent. HQPlayer 5, which names no take, and one that
             # had taken nothing yet to count on, read it as a restart still
+            # where the return carries a restart's evidence (_verify_return),
+            # as drift where it does not
             self._drifted("HQPlayer came back with its playlist emptied, its take counting on", expect=expect,
                           only_from=("step", "tail", "lost"))
-        elif self._verify_mirror:
+        elif self._verify_mirror and self._return_may_be_restart:
             return self.lose_mirror("HQPlayer came back with a different playlist (restarted?)",
                                     expect=expect)
         elif self._mirror == "tail" and self._tail_holds(playlist, layout, status):

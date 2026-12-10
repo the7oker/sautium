@@ -212,6 +212,66 @@ def test_a_tab_toasts_an_onset_once_through_a_gap_and_a_reload():
         "array": {"first": once, "reloaded": ["hqplayer.rate_check", "x", "x"], "late": once}}, proc.stdout
 
 
+_REARMED = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
+const literal = src.slice(src.indexOf('  const notices = {'), src.indexOf('  window.notices = notices;'));
+function tab() {
+  const kept = new Map();
+  const context = { sessionStorage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) },
+                    window: { dispatchEvent() {} }, CustomEvent: class {},
+                    noticeCopy: (n) => ({ title: 'Last.fm paused', text: `resume ${n.until}` }) };
+  vm.runInNewContext(`'use strict';\n${literal}\nthis.notices = notices;`, context);
+  const notices = context.notices;
+  notices._pump = () => {};               // no page: a toast waits in the queue, words and all
+  return { apply: (items, initial) => notices.apply({ items, initial }),
+           toasts: () => notices._queue.map((t) => t.text),
+           until: () => notices.get('cooldown.lastfm')?.until ?? null };
+}
+const since = '2026-12-10T01:00:00+00:00';
+const at = (until) => [{ key: 'cooldown.lastfm', kind: 'warning', domain: 'enrichment', since, until }];
+const out = {};
+// the window lapses with the stream up (the server's timer at its end), then an outage re-arms
+const lapsed = tab();
+lapsed.apply([], true);
+lapsed.apply(at('01:30'));
+out.toasted = lapsed.toasts();
+lapsed.apply([]);
+out.atTheLapse = lapsed.toasts();
+lapsed.apply(at('05:30'));
+out.lapsed = { toasts: lapsed.toasts(), until: lapsed.until() };
+// the stream was down at the lapse: the re-armed window comes with the next connection
+const away = tab();
+away.apply([], true);
+away.apply(at('01:30'));
+away.apply(at('05:30'), true);
+out.away = { toasts: away.toasts(), until: away.until() };
+// a later end while the window stands (another lane's last retry)
+const moved = tab();
+moved.apply([], true);
+moved.apply(at('01:30'));
+moved.apply(at('01:31'));
+out.moved = { toasts: moved.toasts(), until: moved.until() };
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_cooldown_rearmed_at_its_onset_says_its_new_end_and_toasts_no_more():
+    """LASTFM-LEDGER-1: an outage's re-arm keeps the row's onset (one
+    condition, "Last.fm paused", until a success). No second toast — and the
+    end the notice says is the re-armed window's, never the lapsed one's: on
+    the screens that draw the standing state, and in a toast still up (the
+    stream was down at the lapse, or another lane's arm moved the end)."""
+    proc = subprocess.run([shutil.which("node"), "-e", _REARMED, "--",
+                           str(BACKEND / "static" / "app-shell.js")], capture_output=True, check=True)
+    assert json.loads(proc.stdout) == {
+        "toasted": ["resume 01:30"], "atTheLapse": [],
+        "lapsed": {"toasts": [], "until": "05:30"},
+        "away": {"toasts": ["resume 05:30"], "until": "05:30"},
+        "moved": {"toasts": ["resume 01:31"], "until": "01:31"}}, proc.stdout
+
+
 _ROWS = r"""
 const notices = { list: () => [{ key: 'hqplayer.rate_check', kind: 'warning', domain: 'network' },
                                { key: 'x"<y', kind: 'info', domain: 'network' },
