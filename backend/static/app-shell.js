@@ -15294,9 +15294,12 @@
     return k > 1 ? ` (${k}× in a row)` : '';
   }
   const NOTICE_COPY = {
+    // Armed by a refusal and by an outage alike (LASTFM-LEDGER-1): the
+    // words name neither, and carry no strikes — those count refusals
+    // alone. Draft words (WORDS-SITTING Group 4).
     'cooldown.lastfm': n => ({
       title: 'Last.fm paused',
-      text: `Rate-limited${noticeStrikes(n)} — bios, tags and similar artists resume ${fmtUntil(n.until)}.`,
+      text: `Bios, tags and similar artists resume ${fmtUntil(n.until)}.`,
     }),
     // NOTICES-HOME-1 C1: the source is
     // shared by the artist photos and the catalog's 30-second excerpts
@@ -18586,10 +18589,13 @@
   // stands in place of "Idle" — while the pass works on (lyrics, the
   // embeddings: steps Last.fm does not gate), its own line under it; Deezer's
   // — artist photos and the 30-second excerpts, fetched as they are needed —
-  // whatever the switch says (NOTICES-HOME-1 C1).
+  // whatever the switch says (NOTICES-HOME-1 C1). Last.fm's is armed by a
+  // refusal and by an outage alike (LASTFM-LEDGER-1): its line names
+  // neither. Draft words (WORDS-SITTING Group 4).
   function _cooldownLine(n, what) {
-    return `${what} · ${escapeHtml(n.data.source === 'lastfm' ? 'Last.fm' : n.data.source === 'deezer' ? 'Deezer'
-      : n.data.source)} asked to slow down${noticeStrikes(n)} — ${what.includes(' and ') ? 'resume' : 'resumes'} ${fmtUntil(n.until)}`;
+    if (n.data.source === 'lastfm') return `${what} · Last.fm is asked again ${fmtUntil(n.until)}`;
+    const name = escapeHtml(n.data.source === 'deezer' ? 'Deezer' : n.data.source);
+    return `${what} · ${name} asked to slow down${noticeStrikes(n)} — ${what.includes(' and ') ? 'resume' : 'resumes'} ${fmtUntil(n.until)}`;
   }
   function _bgPauseLines(enabled, working) {
     return notices.list().filter(n => n.domain === 'enrichment'
@@ -18607,7 +18613,7 @@
     // Status under the Background enrichment toggle. Four states:
     //   - toggle off → nothing (the row above already says "off")
     //   - on + idle → "Idle · last run X min ago · 17 stats, 4 lyrics"
-    //   - on + Last.fm cooled down → "Paused · Last.fm asked to slow down — resumes at …"
+    //   - on + Last.fm cooled down → "Paused · Last.fm is asked again at …"
     //   - on + busy → "Working on track stats · 17 stats, 4 lyrics so far"
     //   - on + draining a backlog → "Catching up · fetching lyrics"
     //   - on + held while HQPlayer plays here or in the quiet hours → the node's line

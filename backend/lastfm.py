@@ -8,7 +8,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 from xml.dom.minidom import Document
 
@@ -99,11 +99,20 @@ def _month_sql(alias: str = "") -> str:
     return f"{alias}month = date_trunc('month', now() AT TIME ZONE 'UTC')::date"
 
 
-def _count(lane: Lane) -> None:
-    """One request of `lane` into this month's ledger, or BudgetSpent when
-    the month's total has reached the lane's ceiling. Read and written in
-    one statement, under the pace lock: the backend process is the only one
-    that asks Last.fm (LASTFM-PACE-1), so nothing else counts between."""
+def _count(lane: Lane) -> date:
+    """Reserve one request of `lane` in this month's ledger and return the
+    month, or BudgetSpent when the month's total has reached the lane's
+    ceiling. Read and written in one statement, under the pace lock: the
+    backend process is the only one that asks Last.fm (LASTFM-PACE-1), so
+    nothing else counts between.
+
+    Taken before the request, not at its answer: the pace spaces only the
+    starts, and a request may wait up to 25 s for its answer (pylast's
+    timeouts), so dozens can be in flight at once — counted at their
+    answers, they would all pass a ceiling they were checked against
+    together. A request that never reached Last.fm gives its unit back
+    (_give_back); one that did, answered or not, keeps it: what Last.fm
+    received is what its terms (4.4) count."""
     from db_pool import db_execute
     row = db_execute(f"""
         WITH spent AS (SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls WHERE {_month_sql()})
@@ -111,9 +120,9 @@ def _count(lane: Lane) -> None:
         SELECT date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1
           FROM spent WHERE %(ceiling)s::int IS NULL OR spent.n < %(ceiling)s::int
         ON CONFLICT (month, lane) DO UPDATE SET calls = lastfm_calls.calls + 1
-        RETURNING calls""", {"lane": lane.ledger, "ceiling": lane.ceiling})
+        RETURNING month""", {"lane": lane.ledger, "ceiling": lane.ceiling})
     if row is not None:
-        return
+        return row["month"]
     said = (datetime.now(timezone.utc).strftime("%Y-%m"), lane.ledger)
     if said not in _said_spent:
         _said_spent.add(said)
@@ -137,17 +146,40 @@ def budget_left(lane: Lane) -> int:
     return max(0, lane.ceiling - month_spent())
 
 
+class _Held(threading.local):
+    """The unit (month, ledger) the last slot of this thread reserved: the
+    request pylast sends right after the slot, on the same thread, is the
+    one it is for. None for a slot outside the budget or one it refused."""
+    unit: Optional[Tuple[date, str]] = None
+
+
+_held = _Held()
+
+
+def _give_back() -> None:
+    """The request this thread's last slot reserved never reached Last.fm
+    (no connection opened): its unit goes back to the month it was taken
+    from, not the month it failed in — a request begun before midnight of
+    the 1st was counted in the month that ended."""
+    from db_pool import db_execute
+    (month, ledger), _held.unit = _held.unit, None
+    db_execute("UPDATE lastfm_calls SET calls = calls - 1 "
+               "WHERE month = %(month)s AND lane = %(lane)s::lastfm_lane",
+               {"month": month, "lane": ledger})
+
+
 def _stamp(lane: Lane) -> None:
     """The slot itself, under the pace lock, held through the sleep: that is
-    what queues the callers onto the pace. A counted request is counted
+    what queues the callers onto the pace. A counted request is reserved
     after its wait, before its stamp — one the budget refuses takes no
     slot."""
     global _last_call
     wait = _last_call + _PACE_S - time.monotonic()
     if wait > 0:
         time.sleep(wait)
+    _held.unit = None
     if lane.ledger is not None:
-        _count(lane)
+        _held.unit = (_count(lane), lane.ledger)
     _last_call = time.monotonic()
 
 
@@ -211,6 +243,12 @@ def lastfm_network(lane: Lane, session_key: str = "", username: str = "") -> pyl
 #      these into SourceUnavailable (SourceRefused for the refusals, which
 #      also arm the persistent cooldown). Says nothing about the entity:
 #      the batch ends, the entity stays unmarked, the next pass retries.
+#      An attempt whose connection never opened — no route, no name, a
+#      refused or failed handshake — never reached Last.fm: it costs the
+#      budget nothing (_give_back), and when the last retry finds the route
+#      still down the cooldown is armed for its first window (never
+#      escalated), so an outage spends nothing and the passes wait it out
+#      instead of asking at each one (B-341).
 #   3. OUR OWN FAILURE: anything else — a UniqueViolation, a value too
 #      long, a TypeError. Nothing here is a statement about the artist, and
 #      recording it as a verdict turned a transient bug into permanent
@@ -225,7 +263,8 @@ def lastfm_network(lane: Lane, session_key: str = "", username: str = "") -> pyl
 class SourceUnavailable(Exception):
     """Last.fm gave no answer about the entity asked for, and every retry
     in _with_retry failed. Callers end the batch and leave the entity
-    unmarked; the loop's interval is the backoff."""
+    unmarked; the loop's interval is the backoff — the cooldown's window
+    when the last attempt never reached Last.fm."""
 
 
 class BudgetSpent(SourceUnavailable):
@@ -245,12 +284,25 @@ _REFUSED_STATUSES = {"29", "10", "26"}
 # 8 "operation failed, try again", 11 "service offline", 16 "temporary
 # error"; pylast reports an HTTP 5xx as a WSError carrying the HTTP code.
 _TRANSIENT_STATUSES = {"8", "11", "16", "500", "502", "503", "504"}
+# The connection never opened, so the request never left: the name did not
+# resolve, there was no route, the connection was refused, the TLS
+# handshake failed or timed out, a proxy would not open the tunnel (pylast
+# opens a fresh connection for every request, so none of these follows a
+# request already sent). A read timeout or a reset comes after the request
+# went out and may have been served: it counts. The classes are those of
+# the HTTP library pylast's one request path raises from (httpx2 under
+# pylast 7), wrapped in its NetworkError; tests/test_lastfm_ledger_db.py
+# fails if a refused connection stops reading as one.
+_UNSENT = (pylast.httpx.ConnectError, pylast.httpx.ConnectTimeout, pylast.httpx.ProxyError)
 
 
 def _failure_class(exc: BaseException) -> Optional[str]:
-    """'refused' or 'transient' for a failure of the source; None for its
-    verdict about the entity (any other WSError) and for our own errors —
-    neither is retried."""
+    """'refused', 'transient' or 'unreachable' (_UNSENT: the request never
+    left) for a failure of the source; None for its verdict about the
+    entity (any other WSError) and for our own errors — neither is
+    retried."""
+    if isinstance(exc, pylast.NetworkError) and isinstance(exc.underlying_error, _UNSENT):
+        return "unreachable"
     if isinstance(exc, pylast.WSError):
         status = str(exc.status)
         if status in _REFUSED_STATUSES:
@@ -420,10 +472,14 @@ class LastFmService:
         with exponential backoff. One that survives every retry becomes
         SourceUnavailable — SourceRefused, with the persistent 'lastfm'
         cooldown armed, when the source is refusing us rather than merely
-        failing. A verdict about the entity and our own errors are raised
-        untouched, at once. A successful call clears the cooldown's strikes:
-        this is the one place that arms it, so it is the one place that
-        resets it."""
+        failing. An attempt that never reached Last.fm gives back the unit
+        its slot reserved (_give_back): only what Last.fm received is
+        counted; when the last one is such, the cooldown is armed for its
+        first window, never escalated (api_cooldown.arm(escalate=False)).
+        A verdict about the entity and our own errors are raised untouched,
+        at once. A successful call clears the cooldown's strikes: this is
+        the one place that arms it, so it is the one place that resets
+        it."""
         for attempt in range(max_retries + 1):
             try:
                 result = fn()
@@ -433,6 +489,8 @@ class LastFmService:
                 kind = _failure_class(e)
                 if kind is None:
                     raise
+                if kind == "unreachable":
+                    _give_back()
                 if attempt < max_retries:
                     delay = base_delay * (2 ** attempt)
                     logger.warning(f"Last.fm {kind} ({type(e).__name__}: {e}), "
@@ -442,6 +500,10 @@ class LastFmService:
                 if kind == "refused":
                     api_cooldown.arm('lastfm', str(e))
                     raise SourceRefused(str(e)) from e
+                if kind == "unreachable":
+                    cause = e.underlying_error
+                    api_cooldown.arm('lastfm', f"Last.fm unreachable: {type(cause).__name__}: {cause}",
+                                     escalate=False)
                 raise SourceUnavailable(str(e)) from e
 
     @staticmethod

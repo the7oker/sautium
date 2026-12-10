@@ -2289,10 +2289,12 @@ CREATE TABLE IF NOT EXISTS lastfm_import (
 );
 
 -- The node's own Last.fm budget (LASTFM-LAZY-1, 2026-12-09): its requests
--- under the shipped key, per calendar month (UTC) and lane, written by the one
+-- under the shipped key, per calendar month (UTC) and lane, reserved by the one
 -- pace at each request it lets through (backend/lastfm._count) and read by it
--- against lastfm.MONTHLY_BUDGET. The person's own listening reported to
--- Last.fm (scrobbles, now-playing) is not counted. Node-local, never synced.
+-- against lastfm.MONTHLY_BUDGET; a request that never reached Last.fm (no
+-- connection opened) gives its unit back (lastfm._give_back, LASTFM-LEDGER-1).
+-- The person's own listening reported to Last.fm (scrobbles, now-playing) is
+-- not counted. Node-local, never synced.
 DO $$ BEGIN
     CREATE TYPE lastfm_lane AS ENUM ('person', 'background');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -4591,7 +4593,9 @@ CREATE INDEX IF NOT EXISTS idx_p2p_gate_pool_recipients ON p2p_gate_pool USING G
 -- Deezer 429/quota). One row per source; the backend arms a row with
 -- exponential backoff (30m→24h) on a rate-limit and honors cooldown_until
 -- before every call, so a restart mid-cooldown doesn't resume hammering a
--- still-banning source. See backend/api_cooldown.py.
+-- still-banning source. A source the node cannot reach at all (Last.fm,
+-- MusicBrainz) arms it too; Last.fm's outage holds 30m alone and leaves the
+-- strikes, which count refusals. See backend/api_cooldown.py.
 CREATE TABLE IF NOT EXISTS external_api_cooldown (
     source          TEXT PRIMARY KEY,
     cooldown_until  TIMESTAMP WITH TIME ZONE NOT NULL,

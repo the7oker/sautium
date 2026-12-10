@@ -10,7 +10,9 @@ Design:
     (30 min → doubling → 24 h ceiling). Consecutive strikes without an
     intervening success escalate; `clear()` on a later success resets
     them, so an isolated hiccup stays short while a source that keeps
-    banning us backs off harder.
+    banning us backs off harder. A source the node could not reach at all
+    (`escalate=False`) holds the first window alone and leaves the
+    strikes as the refusals left them.
   - `cooling_down(source)` is the hot-path guard — a pure in-memory dict
     read (no DB round-trip per request/poll). The cache is warmed from
     the table at startup via `load_from_db()`.
@@ -101,36 +103,66 @@ def status(source: str) -> Optional[CooldownState]:
     )
 
 
-def arm(source: str, reason: str = "") -> datetime:
-    """Record a rate-limit hit and return the new cooldown deadline.
+def arm(source: str, reason: str = "", escalate: bool = True) -> datetime:
+    """Record a hit and return the cooldown's deadline.
 
-    Backoff is exponential in consecutive strikes: 30m, 1h, 2h, … capped
-    at 24h. The strike count persists in the row; `clear()` resets it, so
-    repeated bans without an intervening success back off progressively."""
-    prev = db_query_one(
-        "SELECT strikes FROM external_api_cooldown WHERE source = %(s)s",
-        {"s": source},
-    )
-    strikes = (prev["strikes"] + 1) if prev else 1
-    dur = min(_BASE_SEC * (2 ** (strikes - 1)), _CAP_SEC)
-    deadline = _now() + timedelta(seconds=dur)
-    db_execute(
-        """
-        INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes, updated_at)
-        VALUES (%(s)s, %(until)s, %(r)s, %(k)s, now())
-        ON CONFLICT (source) DO UPDATE SET
-            cooldown_until = EXCLUDED.cooldown_until,
-            reason         = EXCLUDED.reason,
-            strikes        = EXCLUDED.strikes,
-            updated_at     = now()
-        """,
-        {"s": source, "until": deadline, "r": (reason or "")[:300], "k": strikes},
-    )
+    A refusal (`escalate`) backs off exponentially in consecutive strikes:
+    30m, 1h, 2h, … capped at 24h. The strike count persists in the row;
+    `clear()` resets it, so repeated bans without an intervening success
+    back off progressively.
+
+    A source this node could not reach (escalate=False: no connection
+    opened) holds the first window alone, however often: the backoff is
+    from a party that refuses us, and an attempt that never reached it cost
+    it nothing — a week offline ends with 30 minutes to wait, not a day.
+    The strikes stay as the refusals left them (a fresh row holds none), so
+    the next refusal escalates from where the last one did, and a longer
+    window already armed is kept."""
+    if escalate:
+        prev = db_query_one(
+            "SELECT strikes FROM external_api_cooldown WHERE source = %(s)s",
+            {"s": source},
+        )
+        strikes = (prev["strikes"] + 1) if prev else 1
+        dur = min(_BASE_SEC * (2 ** (strikes - 1)), _CAP_SEC)
+        deadline = _now() + timedelta(seconds=dur)
+        db_execute(
+            """
+            INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes, updated_at)
+            VALUES (%(s)s, %(until)s, %(r)s, %(k)s, now())
+            ON CONFLICT (source) DO UPDATE SET
+                cooldown_until = EXCLUDED.cooldown_until,
+                reason         = EXCLUDED.reason,
+                strikes        = EXCLUDED.strikes,
+                updated_at     = now()
+            """,
+            {"s": source, "until": deadline, "r": (reason or "")[:300], "k": strikes},
+        )
+        logger.warning(
+            "%s refused (strike %d) — cooling down %s, until %s UTC: %s",
+            source, strikes, _fmt_dur(dur), deadline.strftime("%Y-%m-%d %H:%M"), reason,
+        )
+    else:
+        deadline = _now() + timedelta(seconds=_BASE_SEC)
+        if db_execute(
+            """
+            INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes, updated_at)
+            VALUES (%(s)s, %(until)s, %(r)s, 0, now())
+            ON CONFLICT (source) DO UPDATE SET
+                cooldown_until = EXCLUDED.cooldown_until,
+                reason         = EXCLUDED.reason,
+                updated_at     = now()
+              WHERE external_api_cooldown.cooldown_until < EXCLUDED.cooldown_until
+            RETURNING cooldown_until
+            """,
+            {"s": source, "until": deadline, "r": (reason or "")[:300]},
+        ) is None:
+            return _cache[source]
+        logger.warning(
+            "%s unreachable — cooling down %s, until %s UTC: %s",
+            source, _fmt_dur(_BASE_SEC), deadline.strftime("%Y-%m-%d %H:%M"), reason,
+        )
     _cache[source] = deadline
-    logger.warning(
-        "%s rate-limited (strike %d) — cooling down %s, until %s UTC: %s",
-        source, strikes, _fmt_dur(dur), deadline.strftime("%Y-%m-%d %H:%M"), reason,
-    )
     # A cooldown is a user-visible condition (bios, photos, similars stop
     # arriving): the notices channel repaints from the table on this wake.
     db_execute("NOTIFY sautium_notices")
