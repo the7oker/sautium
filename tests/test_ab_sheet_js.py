@@ -1,8 +1,8 @@
-"""Compare by ear's lines under a step (AB-2): their own filter's slow start
-said (B-131, C3), and the long-pause warning (W20) read off the step's own
-silence. backend/static/app-shell.js's `abNum` and its block from `abOwnSlow`
-to `abAnswers` are cut from the file and run under Node. Skipped where Node
-is not."""
+"""Compare by ear's sheet, its lines and screens drawn under Node — from
+AB-2's lines under a step (their own filter's slow start, B-131, C3; the
+long-pause warning, W20, read off the step's own silence) to AB-5's blind
+steps, warm-up after the choice and end. The sheet's block is cut from
+backend/static/app-shell.js and run under Node. Skipped where Node is not."""
 
 import json
 import re
@@ -86,31 +86,32 @@ def _step(kind, labels, **kw):
             "step": {"kind": kind, "labels": labels, "answerable": True, "replay": True, **kw}}
 
 
-def test_each_side_or_both_is_played_again_by_its_name_and_a_replay_shows_as_it_plays():
-    """AB-3 A3-1/2/3/5/6: the replay buttons name the step's fragments; they
-    wait while a replay plays (the answer stays open); between steps the
-    progress line says what is made ready, the speed play's first (A3-10)."""
-    first, later, check, pair, during, tapped, ahead, measuring = _ab3(
-        {"view": _step("first", ["yours", "next"])},
-        {"view": _step("step", ["before", "next"])},
-        {"view": _step("check", ["before", "yours"])},
-        {"view": {**_step("round", ["1", "2"]), "form": "pair"}},
-        {"view": _step("step", ["before", "next"], replay=False),
-         "sound": {"which": "before", "start": 0, "end": 1e12}},
-        {"view": _step("step", ["before", "next"]), "local": {"replay": 3}},
-        {"view": {**_step("step", ["before", "next"], answerable=False, replay=False), "ahead": True,
+def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_it_plays():
+    """AB-3 A3-1/2/3/6, blind since AB-5: the replay buttons say A and B in
+    either form — never what a fragment is; they wait while a replay plays
+    (the answer stays open); between steps the progress line says what is
+    made ready, the speed play's first (A3-10)."""
+    chain, check, pair, during, tapped, learning, ahead, measuring = _ab3(
+        {"view": _step("next", ["A", "B"])},
+        {"view": _step("check", ["A", "B"])},
+        {"view": {**_step("round", ["A", "B"]), "form": "pair"}},
+        {"view": _step("next", ["A", "B"], replay=False),
+         "sound": {"which": "B", "start": 0, "end": 1e12}},
+        {"view": _step("next", ["A", "B"]), "local": {"replay": 3}},
+        {"view": {"phase": "learning", "form": "chain", "step": None, "gaps": [], "passage": {"length_s": 8}},
+         "sound": {"which": "yours", "start": 0, "end": 1e12}},
+        {"view": {**_step("next", ["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 1, "of": 3}, "measuring": None}},
-        {"view": {**_step("step", ["before", "next"], answerable=False, replay=False), "ahead": True,
+        {"view": {**_step("next", ["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2, "each_s": 40}}})
     def words(html):
         return re.findall(r">([^<>]+)</button>", html)
-    assert words(first["replays"]) == ["▶ Yours", "▶ The next one", "▶ Both again"]
-    assert words(later["replays"]) == ["▶ The one before", "▶ The next one", "▶ Both again"]
-    assert words(check["replays"]) == ["▶ The one before", "▶ Yours", "▶ Both again"]
-    assert words(pair["replays"]) == ["▶ 1", "▶ 2", "▶ Both again"]
-    assert " disabled" not in first["replays"] and first["state"] == "<strong>Your answer</strong>"
-    assert during["replays"].count(" disabled") == 3 and during["state"] == "<strong>The one before</strong>"
+    for case in (chain, check, pair):
+        assert words(case["replays"]) == ["▶ A", "▶ B", "▶ Both again"]
+        assert " disabled" not in case["replays"] and case["state"] == "your answer"
+    assert during["replays"].count(" disabled") == 3 and during["state"] == "<strong>B</strong>"
     assert tapped["replays"].count(" disabled") == 3
+    assert learning["state"] == "<strong>Yours</strong>"
     assert ahead["state"] == ('Getting <span class="ab-num">3</span> filters ready · '
                               '<span class="ab-num">1</span> of <span class="ab-num">3</span>')
     assert measuring["state"] == ('Measuring how fast each runs here · <span class="ab-num">2</span> of '
@@ -122,13 +123,13 @@ def test_the_chains_silences_are_said_as_each_was_heard():
     each fragment is said as it was heard, none before the first is over,
     and the silence under way names no length."""
     none, heard, silent = _ab3(
-        {"view": _step("step", ["before", "next"], answerable=False, replay=False)},
-        {"view": {**_step("step", ["before", "next"]), "gaps": [2.1, 3.4]}},
-        {"view": {**_step("step", ["before", "next"], answerable=False, replay=False), "gaps": [2.1]}})
+        {"view": _step("next", ["A", "B"], answerable=False, replay=False)},
+        {"view": {**_step("next", ["A", "B"]), "gaps": [2.1, 3.4]}},
+        {"view": {**_step("next", ["A", "B"], answerable=False, replay=False), "gaps": [2.1]}})
     assert none["gaps"] == ""
     assert heard["gaps"] == ('<p class="ab-warn">Silence before each: <span class="ab-num">2.1 s</span> and '
                              '<span class="ab-num">3.4 s</span> · fragment <span class="ab-num">8 s</span></p>')
-    assert silent["state"] == "Silence"
+    assert silent["state"] == "silence"
 
 
 # -- AB-4: the screens' new lines, drawn whole -----------------------------------------------
@@ -170,7 +171,10 @@ def _ready(**kw):
 
 
 def _text(html):
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).replace(" .", ".").replace(" ,", ",").strip()
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+    for a, b in ((" .", "."), (" ,", ","), (" :", ":"), ("( ", "("), (" )", ")")):
+        text = text.replace(a, b)
+    return text.strip()
 
 
 def test_find_my_filter_refused_says_why_from_the_view_and_opens_once_a_try_takes_one_in():
@@ -199,7 +203,7 @@ def test_find_my_filter_refused_says_why_from_the_view_and_opens_once_a_try_take
 def test_play_on_the_first_screen_plays_his_filter_in_either_form_and_start_waits_for_a_second():
     """AB-4 items 7 and 8 (the owner's screen and word, 12-09): with Find my
     filter refused the page sat on "Two filters, blind" with no second, Play
-    and Start off and nothing said; and Play played the pair's 1 and 2. Now
+    and Start off and nothing said; and Play played the pair's two. Now
     Play is never off for want of a second — one bar, "Plays it with your
     filter" in either form — the pair's option says to choose the second
     first, and Start says why it waits."""
@@ -260,23 +264,159 @@ def test_stopped_at_auto_gives_both_ways_on_one_page():
     assert "Waiting for HQPlayer to play…" in waiting and "HQPlayer lists no rate for this track." in waiting
 
 
-def test_the_chains_end_asks_keep_yours_by_default_and_offers_to_keep_listening():
-    """AB-4 item 4 and the end's words (the design session, 2026-12-09)."""
+def test_the_chains_end_offers_only_to_keep_listening():
+    """AB-4's end words (the design session, 2026-12-09); what he keeps is
+    asked at the result since AB-5, never here."""
     view = lambda end: {"phase": "end", "seq": 9, "end": end, "say": None}
-    both, lighter, more = _ab4(
-        {"screen": "end", "view": view({"more": True, "unheard": 4, "lighter": {
-            "name": "xtr-mp", "speed": 9.1, "yours": "sinc-MG", "yours_speed": 5.1}})},
-        {"screen": "end", "view": view({"more": False, "unheard": 0, "lighter": {
-            "name": "xtr-mp", "speed": 9.1, "yours": "sinc-MG", "yours_speed": 5.1}})},
-        {"screen": "end", "view": view({"more": True, "unheard": 1, "lighter": None})})
-    assert _text(both) == ("Find my filter Keep yours, or take the lighter one? You heard no difference between "
-                           "yours, sinc-MG, and xtr-mp. xtr-mp is lighter here: it runs at 9.1×, yours at 5.1×. "
-                           "Each kind of difference was answered in this sitting, and 4 filters are not "
-                           "heard yet. Keep listening to hear them. Keep mine: sinc-MG Take xtr-mp Keep listening")
-    assert re.search(r'class="btn-primary"[^>]*data-lighter="0"', both)
-    assert "Keep listening" not in lighter
-    assert _text(more).endswith("1 filter is not heard yet. Keep listening to hear them. Keep listening See the result")
-    assert re.search(r'class="btn-primary"[^>]*data-more="1"', more)
+    more, one = _ab4({"screen": "end", "view": view({"more": True, "unheard": 4})},
+                     {"screen": "end", "view": view({"more": True, "unheard": 1})})
+    assert _text(more) == ("Find my filter Every kind of difference has had its answer. Each kind of difference "
+                           "was answered in this sitting, and 4 filters are not heard yet. Keep listening to hear "
+                           "them. Keep listening See the result")
+    assert _text(one).endswith("1 filter is not heard yet. Keep listening to hear them. Keep listening See the result")
+    assert re.search(r'class="btn-primary"[^>]*data-more="1"', more) and "data-lighter" not in more
+
+
+# -- AB-5: blind steps, the warm-up after the choice, the end's choice ---------------------------
+
+def _testing(form, **kw):
+    v = {"phase": "testing", "seq": 12, "form": form, "silence_s": None, "gaps": [0.6, 1.7], "long_silence": False,
+         "passage": {"length_s": 10}, "own_slow": 12.3, "own_long": None, "sdm": False, "ahead": False, "say": None,
+         "yours": {"name": "sinc-MG", "speed": 5.1}, "second": "xtr-mp",
+         "step": {"kind": "next", "n": 2, "of": 6, "answerable": True, "replay": True, "labels": ["A", "B"]}}
+    v.update(kw)
+    return v
+
+
+def test_a_step_of_find_my_filter_is_a_and_b_and_says_nothing_of_which_is_his():
+    """The owner, 2026-12-10: "the chain is not blind". A step shows A and
+    B, asks which he preferred, and answers A / No difference / B — no
+    filter's name, no "yours", "the next one" or "the one before", and not
+    his own filter's slow start, which would say which side it is."""
+    chain, check, pair = _ab4({"screen": "chain", "view": _testing("chain")},
+                              {"screen": "chain", "view": _testing("chain", step={
+                                  "kind": "check", "n": 2, "of": 6, "answerable": True, "replay": True,
+                                  "labels": ["A", "B"]})},
+                              {"screen": "pair", "view": _testing("pair", gaps=[], step={
+                                  "kind": "round", "n": 3, "of": 10, "answerable": True, "replay": True,
+                                  "labels": ["A", "B"]})})
+    for html in (chain, check):
+        assert re.findall(r'data-ab="answer"\s+data-answer="(\w+)">([^<]+)<', html) == [
+            ("a", "A"), ("same", "No difference"), ("b", "B")]
+        assert re.findall(r'data-ab-frag="(\w*)"', html) == ["A", "B"]
+        text = _text(html)
+        assert "Which did you prefer?" in text and "▶ A ▶ B ▶ Both again" in text
+        for word in ("sinc-MG", "xtr-mp", "ours", "next one", "one before", "Better", "Worse", "12.3"):
+            assert word not in text, word
+    # the same two again are drawn as any step is
+    assert _text(check) == _text(chain)
+    assert re.findall(r'data-answer="(\w+)">([^<]+)<', pair) == [("a", "A"), ("same", "No difference"), ("b", "B")]
+    assert "Round 3 · A then B" in _text(pair) and re.findall(r'data-ab-frag="(\w*)"', pair) == ["A", "B"]
+    # the pair plays his own in every round: its slow start is said there
+    assert "Your filter takes 12.3 s to start here" in _text(pair)
+
+
+def test_the_time_getting_ready_takes_is_said_under_the_form_chosen_before_start():
+    """The owner, 2026-12-10: a word before the warm-up says it takes time
+    and how long — a range, rounded outward, from what the sitting reads."""
+    prep = lambda **kw: {"measured": 0, "plays": 7, "lo_s": 14, "hi_s": 42, **kw}
+    first, marked, ready, pending, alone, short = _ab4(
+        {"screen": "open", "view": _ready(form="chain", prep=prep(measured=7, lo_s=91, hi_s=189))},
+        {"screen": "open", "view": _ready(form="chain", prep=prep())},
+        {"screen": "open", "view": _ready(form="chain", prep=prep(plays=0, lo_s=0, hi_s=0))},
+        {"screen": "open", "view": _ready(form="chain", prep=prep(measured=7, lo_s=91, hi_s=189)),
+         "local": {"form": "pair", "second": "xtr-mp"}},
+        {"screen": "open", "view": _ready(prep=prep(measured=1, plays=1, lo_s=13, hi_s=27))},
+        {"screen": "open", "view": _ready(second="xtr-mp", prep=prep(measured=1, plays=2, lo_s=15, hi_s=75),
+                                          rate_note="HQPlayer plays this track at 352.8 kHz, not 705.6 kHz: "
+                                                    "the comparison is at 352.8 kHz.")})
+    assert ("6 to hear Getting ready takes about 1 to 4 minutes: 7 filters are measured here for the first time."
+            in _text(first))
+    chain_opt = lambda html: html[html.index('data-form="chain"'):html.index('data-form="pair"')]
+    assert "Getting ready" in chain_opt(first) and "Getting ready takes under a minute." in _text(marked)
+    assert "Getting ready" not in ready
+    # a form or a second just tapped: the range is not the old choice's
+    assert "Getting ready" not in pending and "Getting ready" not in alone
+    assert "Getting ready takes up to 2 minutes: 1 filter is measured here for the first time." in _text(short)
+    assert "Getting ready" not in chain_opt(short)
+    assert "HQPlayer plays this track at 352.8 kHz, not 705.6 kHz: the comparison is at 352.8 kHz." in _text(short)
+
+
+def test_the_warm_up_says_its_level_and_what_it_left_out_is_said_once_with_each_speed():
+    """B-351 (the owner heard the warm-up on a quiet chain): the level it
+    plays at is said. And what the warm-up left out of Find my filter is
+    listed before the first step, each with its own measured speed and the
+    line it missed, one button to begin."""
+    warm = {"phase": "warming", "seq": 5, "form": "chain", "warm": {"done": 1, "of": 7}, "measuring": None,
+            "fixed": False, "mute": True, "mute_db": -60.0, "say": None}
+    quiet, fixed, dropped = _ab4(
+        {"screen": "warming", "view": warm},
+        {"screen": "warming", "view": {**warm, "fixed": True, "mute": False, "mute_db": None}},
+        {"screen": "dropped", "view": {"phase": "dropped", "seq": 9, "form": "chain", "say": None,
+                                       "chain": {"to_hear": 4},
+                                       "dropped": [
+                                           {"name": "sinc-L", "why": "Too slow here, measured just now: 0.8×",
+                                            "speed": 0.8, "line": 1.0},
+                                           {"name": "ringy", "why": "Left out: it plays at 768 kHz here, and your "
+                                                                    "DAC's display would show it.",
+                                            "speed": None, "line": None}]}})
+    assert ("HQPlayer plays a test signal at the bottom of its volume range (−60 dB) while it measures. On a quiet "
+            "system you may hear a faint hiss.") in _text(quiet)
+    assert "choose the passage" not in quiet and 'data-ab="cancel"' in quiet
+    assert "HQPlayer's volume is fixed" in _text(fixed).replace("&#39;", "'") and "test signal" not in fixed
+    text = _text(dropped).replace("&#39;", "'")
+    assert text == ("Find my filter Stop 2 filters are left out, measured just now: sinc-L Runs at 0.8× here; it "
+                    "needs 1.0×. ringy Left out: it plays at 768 kHz here, and your DAC's display would show it. "
+                    "4 to hear. Start listening")
+    assert re.search(r'class="btn-primary"[^>]*data-ab="go"', dropped)
+
+
+def _result(**kw):
+    r = {"form": "chain", "picked": "xtr-mp", "yours": "sinc-MG", "lighter": False, "make": True, "costly": False,
+         "head": "You preferred xtr-mp.", "sub": "It runs at 9.1× here; yours, sinc-MG, at 5.1×.",
+         "context": "PCM 1x · 44.1 kHz → 705.6 kHz", "dropped": [],
+         "heard": [{"name": "sinc-MG", "tag": "yours", "speed": 5.1},
+                   {"name": "xtr-mp", "tag": "picked", "speed": 9.1, "differed": "phase"},
+                   {"name": "ext2", "tag": "worse", "speed": 3.0, "differed": "cutoff"}]}
+    r.update(kw)
+    return {"phase": "result", "seq": 30, "form": "chain", "say": None, "result": r}
+
+
+def test_the_winner_is_named_at_the_end_with_its_cost_and_is_his_only_by_his_tap():
+    """The owner, 2026-12-10: nothing is said mid-sitting; at the end the
+    winner is named with its cost beside his, and he chooses "Make it my
+    filter" or "Keep mine". One that stands in his place on "No difference"
+    alone leads with "Keep mine" (AB-4 item 4)."""
+    lighter_r = _result(lighter=True, head="You heard no difference between yours, sinc-MG, and xtr-mp.",
+                        sub="xtr-mp is lighter here: it runs at 9.1×, yours at 5.1×.")
+    brk_r = _result()
+    brk_r["phase"], brk_r["result"]["break"] = "break", True
+    picked, lighter, none, made, brk, later = _ab4(
+        {"screen": "chainResult", "view": _result()},
+        {"screen": "chainResult", "view": lighter_r},
+        {"screen": "chainResult", "view": _result(picked=None, make=False, head="Your filter stays: sinc-MG.",
+                                                  sub="Nothing changed in HQPlayer · PCM 1x")},
+        {"screen": "chainResult", "view": _result(make=False, made=True)},
+        {"screen": "brk", "view": brk_r},
+        {"screen": "chainResult", "view": _result(dropped=[{"name": "long-lp", "speed": 0.7, "line": 1.0,
+                                                            "why": "Too slow here, measured just now: 0.7×"}])})
+    foot = lambda html: re.findall(r'<button class="([\w -]+)" type="button" data-ab="(\w+)">([^<]+)</button>',
+                                   html[html.index('class="ab-foot"'):])
+    assert foot(picked) == [("btn-primary", "adopt", "Make xtr-mp my filter"),
+                            ("hqp-chip-btn ab-foot-chip", "close", "Keep mine")]
+    text = _text(picked)
+    assert text.startswith("Done You preferred xtr-mp. It runs at 9.1× here; yours, sinc-MG, at 5.1×. What you heard")
+    assert "sinc-MG yours 5.1×" in text and "xtr-mp differed in phase your pick 9.1×" in text
+    assert "ext2 differed in where it cuts not preferred 3.0×" in text
+    assert "Nothing changed in HQPlayer: your filter stays unless you take the other one." in text
+    assert foot(lighter) == [("btn-primary", "close", "Keep mine: sinc-MG"),
+                             ("hqp-chip-btn ab-foot-chip", "adopt", "Take xtr-mp")]
+    assert foot(none) == [("btn-primary", "close", "Done")] and "unless you take" not in none
+    assert foot(made) == [("btn-primary", "close", "Done")] and "xtr-mp is your filter now." in _text(made)
+    assert _text(brk).startswith("Find my filter Time for a break. The last answers are set aside. Your filter has "
+                                 "not changed. You preferred xtr-mp. It runs at 9.1× here; yours, sinc-MG, at 5.1×.")
+    assert foot(brk) == foot(picked)
+    assert "Left out along the way: long-lp — Too slow here, measured just now: 0.7×" in _text(later)
 
 
 def test_a_key_that_dropped_out_is_marked_as_that_in_the_picker():
