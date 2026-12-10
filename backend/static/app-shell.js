@@ -12872,7 +12872,7 @@
   // now) and for how long; what this step (or this play of the passage) has
   // sounded so far fills its bar
   function abSound(ab, v) {
-    const key = `${v.phase}|${v.step ? v.step.kind + v.step.n : ''}|${v.learned}`;
+    const key = `${v.phase}|${v.step ? v.step.n : ''}|${v.learned}`;
     if (key !== ab.stepKey) { ab.stepKey = key; ab.heard = []; ab.sound = null; }
     const snd = v.sounding;
     if (snd && snd.which) {
@@ -12910,15 +12910,12 @@
   // reach next made ready, their speed first where it is read (A3-10)
   function abReadying(v) {
     const m = v.measuring, w = v.warm || {};
-    if (m && m.of) {
-      return `Measuring how fast each runs here · ${abNum(Math.min(m.done + 1, m.of))} of ${abNum(m.of)} — ${
-        escapeHtml(fmtAbout((m.of - m.done) * (m.each_s || 0)))}`;
-    }
+    if (m && m.of) return `Measuring how fast each runs here · ${abNum(Math.min(m.done + 1, m.of))} of ${abNum(m.of)}`;
     return w.of ? `Getting ${abNum(w.of)} filters ready · ${abNum(w.done)} of ${abNum(w.of)}` : 'Getting filters ready';
   }
 
-  // silence → A → B → your answer, in either form (the chain's silences are
-  // said as heard, abGaps); while the passage is learned, silence → Yours.
+  // silence → A → B → your answer, in either form; while the passage is
+  // learned, silence → Yours.
   // A side played again shows as it plays; between steps, what is made ready
   function abStateLine(ab, started) {
     const v = ab.view, s = ab.sound;
@@ -12931,13 +12928,20 @@
 
   // What Start's warm-up takes, as the sitting reads it (`prep`): a range in
   // minutes rounded outward, and how many filters are measured first
+  function abSpan(prep) {
+    const lo = Math.floor(prep.lo_s / 60), hi = Math.ceil(prep.hi_s / 60);
+    return prep.hi_s <= 60 ? 'under a minute'
+      : lo < 1 ? `up to ${abNum(hi)} ${hi === 1 ? 'minute' : 'minutes'}` : `about ${abNum(lo)} to ${abNum(hi)} minutes`;
+  }
+
+  // `may_measure` over `measured`: before his filter's first play the rate
+  // HQPlayer plays at is not known, and at another one every filter is
+  // measured first — said as "up to"
   function abTakes(prep) {
     if (!prep || !prep.plays) return '';
-    const lo = Math.floor(prep.lo_s / 60), hi = Math.ceil(prep.hi_s / 60);
-    const span = prep.hi_s <= 60 ? 'under a minute'
-      : lo < 1 ? `up to ${abNum(hi)} minutes` : `about ${abNum(lo)} to ${abNum(hi)} minutes`;
-    const n = prep.measured;
-    return `Getting ready takes ${span}${n ? `: ${abNum(n)} ${n === 1 ? 'filter is' : 'filters are'} measured here for the first time` : ''}.`;
+    const n = prep.measured, may = prep.may_measure || 0;
+    const are = (k) => `${abNum(k)} ${k === 1 ? 'filter is' : 'filters are'} measured first`;
+    return `Getting ready takes ${abSpan(prep)}${may > n ? `: up to ${are(may)}` : n ? `: ${are(n)}` : ''}.`;
   }
 
   function abLoop(ab) {
@@ -13015,15 +13019,6 @@
       + (v.sdm ? '<p class="ab-warn">Your DAC may click between fragments in DSD — the same for every filter.</p>' : '');
   }
 
-  // The silence before the step's fragments: the chain plays each as soon
-  // as HQPlayer can (the owner, 2026-12-08), so each is said as it was heard
-  function abGaps(v) {
-    const gaps = v.gaps || [];
-    if (!gaps.length) return '';
-    return `<p class="ab-warn">Silence before each: ${gaps.map(g => abNum(`${g} s`)).join(' and ')
-      } · fragment ${abNum(`${v.passage.length_s} s`)}</p>`;
-  }
-
   // Either side, or both, played again while the answer waits (A3-1/2/3/6)
   function abReplays(ab, side) {
     const st = ab.view.step || {};
@@ -13081,14 +13076,16 @@
   // The chain's end (AB-5): the winner is his only by this tap. One he
   // preferred leads with "Make it my filter"; one that stands in his filter's
   // place on "No difference" alone leads with "Keep mine"
+  // His own is the default wherever the sitting did not run to its end —
+  // stopped, a break — and where only "no difference" was heard (`keep_first`)
   function abChainFoot(ab, r) {
     if (!r.make) return '<button class="btn-primary" type="button" data-ab="close">Done</button>';
     const name = escapeHtml(r.picked);
     const keep = (cls, label) => `<button class="${cls}" type="button" data-ab="close">${label}</button>`;
     const take = (cls, label) => `<button class="${cls}" type="button" data-ab="adopt">${label}</button>`;
     const chip = 'hqp-chip-btn ab-foot-chip';
-    return r.lighter
-      ? keep('btn-primary', `Keep mine: ${escapeHtml(r.yours)}`) + take(chip, `Take ${name}`)
+    return r.lighter ? keep('btn-primary', `Keep mine: ${escapeHtml(r.yours)}`) + take(chip, `Take ${name}`)
+      : r.keep_first ? keep('btn-primary', 'Keep mine') + take(chip, `Make ${name} my filter`)
       : take('btn-primary', `Make ${name} my filter`) + keep(chip, 'Keep mine');
   }
 
@@ -13138,15 +13135,18 @@
     warming: (ab) => {
       const v = ab.view, w = v.measuring || v.warm || {};
       const count = abReadying(v);
+      // what is left of it, as the range said before Start (never one figure)
+      const left = v.preparing && v.prep && v.prep.plays ? `${abSpan(v.prep)} left.`.replace(/^./, c => c.toUpperCase()) : '';
       const level = v.mute_db == null ? '' : ` (${abNum(`${String(Math.round(v.mute_db)).replace('-', '−')} dB`)})`;
       return `${abBar('Compare by ear')}
         <div class="ab-body"><div class="ab-pad is-top">
           <div class="ab-state">${count}</div>
           <div class="ab-progress"><i data-ab-width="${w.of ? w.done / w.of : 0}"></i></div>
+          ${left ? `<p class="ab-warn">${left}</p>` : ''}
           <p class="ab-warn">${v.fixed ? escapeHtml(AB_W5)
-            : `HQPlayer plays a test signal at the bottom of its volume range${level} while it measures. On a quiet system you may hear a faint hiss.`}</p>
-          <p class="ab-warn">${v.form === 'pair' ? 'Then the test begins.'
-            : 'Then the test begins — or, if a filter cannot keep up here, you see which first.'}</p>
+            : `HQPlayer plays a test signal and the passage at the bottom of its volume range${level} while it measures. On a quiet system you may hear them faintly.`}</p>
+          ${v.preparing ? `<p class="ab-warn">${v.form === 'pair' ? 'Then the test begins, if both keep up here.'
+            : 'Then the test begins — or, if a filter cannot keep up here, you see which first.'}</p>` : ''}
           ${abSay(ab)}
           <div><button class="hqp-chip-btn" type="button" data-ab="cancel">Cancel</button></div>
         </div></div>`;
@@ -13270,11 +13270,13 @@
     // drawn per step — nothing here says which is his
     chain: (ab) => {
       const v = ab.view, st = v.step || {};
-      const dots = Array.from({ length: st.of || 0 }, (_, k) =>
-        `<i class="${k < st.n - 1 ? 'is-on' : k === st.n - 1 ? 'is-now' : ''}"></i>`).join('');
+      // One dot a step played, a check like any other, and no total: a dot
+      // that stood still would say the last answer was for the one to beat
+      const dots = Array.from({ length: st.n || 0 }, (_, k) =>
+        `<i class="${k < st.n - 1 ? 'is-on' : 'is-now'}"></i>`).join('');
       return `${abBar('Find my filter', AB_STOP)}
         <div class="ab-body is-test">
-          <div class="ab-pad ab-dots-pad"><div class="ab-dots" aria-label="Step ${st.n || 0} of ${st.of || 0}">${dots}</div></div>
+          <div class="ab-pad ab-dots-pad"><div class="ab-dots" aria-label="Step ${st.n || 0}">${dots}</div></div>
           <div class="ab-stage">
             <div class="ab-state">A then B · <span data-ab-state></span></div>
             <div class="ab-pairbars"><span>A</span><div class="ab-frag" data-ab-frag="A"><i></i></div>
@@ -13285,8 +13287,7 @@
           </div>
           <div class="ab-pad ab-after">
             ${abSay(ab)}
-            <p class="ab-warn">One of the two is the one to beat so far, the other a filter not heard yet. Which plays first is drawn at every step.</p>
-            ${abGaps(v)}
+            <p class="ab-warn">One of the two is the one to beat so far. Which of them plays first changes from step to step.</p>
             ${abWarnings(v)}
           </div>
         </div>`;

@@ -775,7 +775,7 @@ def test_the_chain_plays_each_fragment_as_soon_as_hqplayer_can_its_silence_its_o
     before = fake.volume
     hqp_ab.open_sitting("chain")
     v = ab.wait_phase("ready")
-    assert v["silence_s"] is None and v["gaps"] == []
+    assert v["silence_s"] is None
     ab.begin()
     # the warm-up, after the choice: lowered once for all of it, and back
     vols = [a["value"] for c, a in fake.commands if c == "Volume"]
@@ -1370,26 +1370,31 @@ def test_the_chains_step_names_no_filter_and_nothing_is_said_or_written_on_a_pic
     """AB-5 (the owner, 2026-12-10): Find my filter is blind. A step's view
     carries A and B — no filter's name, nothing of which side is his — in an
     order drawn per step; "Play both" plays them in that order again; a pick
-    says nothing and writes nothing to HQPlayer's slot."""
+    says nothing, and what a crash would put back stays his own (the row's
+    `champion`). The step's number counts every step played, the focus check
+    like any other (review round 1: a number that stood still on a check
+    said the last answer was for the one to beat)."""
     fake = ab.fake
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
     ab.begin()
     s = hqp_ab._sitting
     names = set(TimedHqp.FILTERS)
-    firsts, kinds = [], []
+    firsts, kinds, ns = [], [], []
     for a in ("better", "same", "worse", "worse", "better", "same"):
         if ab.phase() != "testing":
             break
         _answerable(ab)
         v = hqp_ab.view()
         st = v["step"]
-        assert set(st) == {"kind", "n", "of", "answerable", "replay", "labels"} and st["labels"] == ["A", "B"]
+        assert set(st) == {"n", "answerable", "replay", "labels"} and st["labels"] == ["A", "B"]
         assert v["say"] is None and v["result"] is None
+        assert ab.q("SELECT champion FROM hqp_ab_sittings") == [("xla",)]
+        ns.append(st["n"])
         assert not names & {str(x) for x in (v["sounding"] or {}).values()}
         step = s.chain.pending
         assert set(step.plays) == {step.ref, step.name} and step.ref == s.chain.champion
-        kinds.append(st["kind"])
+        kinds.append(step.kind)
         firsts.append(step.plays[0] == step.ref)
         if len(kinds) == 1:
             n, sets = len(s.fragments), len(fake.sets)
@@ -1403,6 +1408,7 @@ def test_the_chains_step_names_no_filter_and_nothing_is_said_or_written_on_a_pic
     ab.wait_phase("result", "ended")
     # after "worse" the same two again (the focus check); every other step a new candidate
     assert kinds[:5] == ["next", "next", "next", "check", "next"], kinds
+    assert ns == list(range(1, len(ns) + 1)), ns
     duels = ab.q("SELECT first_name, second_name, second_first, check_step FROM hqp_ab_duels ORDER BY n")
     # by role, whatever the order heard: the one to beat, then the candidate
     assert [d[2] for d in duels] == [not f for f in firsts[:len(duels)]]
@@ -1593,6 +1599,7 @@ def test_a_candidate_preferred_reaches_his_slot_only_by_his_tap_at_the_end(ab):
     assert (r["picked"], r["make"], r["lighter"]) == (champ, True, False)
     assert r["head"] == f"So far you preferred {champ}."
     assert r["sub"] == "It runs at 2.0× here; yours, xla, at 2.0×."
+    assert r["keep_first"]              # C4: cut short, "Keep mine" is the default
     assert ab.q("SELECT ended::text, owed, champion, picked FROM hqp_ab_sittings") == [
         ("stopped", False, "xla", champ)]
     hqp_ab.adopt()
@@ -1625,9 +1632,10 @@ def test_a_sitting_the_process_died_in_is_put_back_at_the_next_answer(ab):
     with ab.conn.cursor() as cur:
         cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
                                                     from_s, length_s, tolerance_s, before_filter_nx,
-                                                    before_filter_1x, before_volume, muted_to, champion)
+                                                    before_filter_1x, before_volume, muted_to, champion,
+                                                    last_set)
                        VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
-                               -10, -60, 'hires')""", (ab.endpoint_id,))
+                               -10, -60, 'hires', 'ringy')""", (ab.endpoint_id,))
     fake.slots["x1"] = TimedHqp.FILTERS.index("ringy")       # a candidate, at the warm-up's level
     fake.volume = -60.0
     hqp_ab.recover(ab.endpoint_id, hl.selected())
@@ -1659,9 +1667,10 @@ def test_a_sitting_that_died_in_a_speed_play_stops_its_signal_before_the_volume_
     with ab.conn.cursor() as cur:
         cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
                                                     from_s, length_s, tolerance_s, before_filter_nx,
-                                                    before_filter_1x, before_volume, muted_to, champion)
+                                                    before_filter_1x, before_volume, muted_to, champion,
+                                                    last_set)
                        VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
-                               -10, -60, 'hires')""", (ab.endpoint_id,))
+                               -10, -60, 'hires', 'ringy')""", (ab.endpoint_id,))
     uri = hqp_benchmark._signal_uri(hqp_benchmark.ensure_signal(48000))
     with fake._lock:
         fake.playlist = [uri]
@@ -1685,9 +1694,10 @@ def test_a_put_back_hqplayer_refuses_twice_is_left_to_the_person_and_said_once(a
     with ab.conn.cursor() as cur:
         cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
                                                     from_s, length_s, tolerance_s, before_filter_nx,
-                                                    before_filter_1x, before_volume, muted_to, champion)
+                                                    before_filter_1x, before_volume, muted_to, champion,
+                                                    last_set)
                        VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
-                               -10, -60, 'hires')""", (ab.endpoint_id,))
+                               -10, -60, 'hires', 'ringy')""", (ab.endpoint_id,))
     fake.slots["x1"] = TimedHqp.FILTERS.index("ringy")
     fake.volume = -60.0
     fake.refuse, fake.refuse_volume = {"hires"}, True
@@ -1883,9 +1893,10 @@ def test_a_sitting_still_owed_is_put_back_before_another_reads_yours(ab):
     with ab.conn.cursor() as cur:
         cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
                                                     from_s, length_s, tolerance_s, before_filter_nx,
-                                                    before_filter_1x, before_volume, muted_to, champion)
+                                                    before_filter_1x, before_volume, muted_to, champion,
+                                                    last_set)
                        VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
-                               -10, -60, 'hires')""", (ab.endpoint_id,))
+                               -10, -60, 'hires', 'ringy')""", (ab.endpoint_id,))
     fake.slots["x1"] = TimedHqp.FILTERS.index("ringy")       # the last sitting's candidate, lowered
     fake.volume = -60.0
     with pytest.raises(hqp_ab.Refused, match="still putting HQPlayer back"):
@@ -2126,7 +2137,7 @@ def test_with_no_filter_speed_tested_here_the_sitting_opens_and_each_speed_is_re
     read = ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")
     assert {f for f, in read} == {s.yours, *s.pool}
     # read now: nothing left to measure, and the next range is this HQPlayer's own
-    assert hqp_ab.view()["prep"] == {"measured": 0, "plays": 0, "lo_s": 0, "hi_s": 0}
+    assert hqp_ab.view()["prep"] == {"measured": 0, "may_measure": 0, "plays": 0, "lo_s": 0, "hi_s": 0}
 
 
 def test_every_other_filter_too_slow_here_is_said_as_that(ab, monkeypatch):
@@ -2258,6 +2269,7 @@ def test_a_break_never_leaves_him_on_a_filter_no_difference_alone_put_in_his_pla
     assert ab.q("SELECT champion FROM hqp_ab_sittings") == [("xla",)]
     r = v["result"]
     assert r["break"] and r["lighter"] and r["make"] and r["picked"] == hqp_ab._sitting.chain.champion != "xla"
+    assert r["keep_first"]
     assert ab.q("SELECT check_step, counted FROM hqp_ab_duels ORDER BY n") == [
         (False, True), (False, True), (True, True), (False, False), (True, False)]
 
@@ -2620,6 +2632,7 @@ def _twin_room(ab, monkeypatch, tmp_path, *, out_rate):
     fake.out_rate = out_rate
     for n in TimedHqp.FILTERS:
         fake.params[n].rate = out_rate
+    monkeypatch.setattr(hqp_ab, "_rate_fixed", lambda: True)    # its adaptive output rate off
     monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
     monkeypatch.setattr(hqp_ab, "_track", lambda mgr: {
         "track_id": None, "title": "Song 48", "artist": "Artist", "path": str(tmp_path / "song.flac"),
@@ -2832,7 +2845,12 @@ def test_under_an_adaptive_output_rate_the_comparison_is_at_the_rate_his_filter_
     for name in TimedHqp.FILTERS:                       # the benchmark's marks: at the listed rate
         _mark(ab, name, 3.0, rate_out=705600, src_rate=44100)
     v = hqp_ab.open_sitting("chain")
-    assert v["context"]["rate_out"] == 705600 and v["rate_note"] is None and v["prep"]["measured"] == 0
+    assert v["context"]["rate_out"] == 705600 and v["rate_note"] is None
+    # by the marks at the listed rate nothing is owed; at the rate it plays
+    # every filter may be, so the time says "up to" (review round 1)
+    prep = v["prep"]
+    assert prep["measured"] == 0 and prep["may_measure"] == prep["plays"] > 1
+    assert prep["hi_s"] == round(prep["plays"] * (21 + 6)) and prep["lo_s"] == round(prep["plays"] * 2)
     v = ab.begin(timeout=600)
     s = hqp_ab._sitting
     assert v["phase"] == "testing" and v["dropped"] == []
@@ -2865,7 +2883,12 @@ def test_play_on_the_first_screen_says_the_rate_and_opens_what_the_listed_one_cl
     for n in TimedHqp.FILTERS:
         fake.params[n].rate = 768000
     v = hqp_ab.open_sitting("pair")
-    assert v["context"]["fractional"] and v["chain"]["refused"] is not None and v["seconds"]["list"] == []
+    assert v["context"]["fractional"] and v["seconds"]["list"] == []
+    # said as what it is before any play: the rate slot's rate, and the way on
+    unseen = ("HQPlayer's rate slot lists 768 kHz, across rate families from this track (44.1 kHz), where no "
+              "filter's speed can be measured during a comparison. Play the passage once: if HQPlayer picks "
+              "another rate as it plays, the comparison follows it.")
+    assert v["chain"]["refused"]["message"] == unseen and v["seconds"]["empty"] == {"words": unseen, "way": None}
     ab.wait_phase("ready")
     assert ab.q("SELECT fractional FROM hqp_ab_sittings") == [(True,)]
     hqp_ab.command("learn")
@@ -2877,6 +2900,7 @@ def test_play_on_the_first_screen_says_the_rate_and_opens_what_the_listed_one_cl
     assert v["chain"]["refused"] is None and v["chain"]["left_out"] == []
     assert len(v["seconds"]["list"]) == len(TimedHqp.FILTERS) - 1
     assert ab.q("SELECT fractional FROM hqp_ab_sittings") == [(False,)]
+    # the other form's time is of the rate that plays: its filters counted again
     hqp_ab.command("form", form="chain")
     assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and ab.phase() == "ready", 60)
     assert ab.begin(timeout=600)["phase"] == "testing"
@@ -2926,7 +2950,10 @@ def test_a_multichannel_track_has_its_filters_measured_on_the_track_itself(ab, m
     v = ab.begin(timeout=600)
     s = hqp_ab._sitting
     assert v["phase"] == "testing" and signals == []
-    assert (0.0, hqp_ab.SPEED_CUT_S) in fake.cuts.values()
+    assert (0.0, hqp_ab.SPEED_CUT_MAX_S) in fake.cuts.values()
+    # at the warm-up's level: lowered before the first play
+    sent = [(c, a) for c, a in fake.commands if c in ("Volume", "Play")]
+    assert sent[0][0] == "Volume" and float(sent[0][1]["value"]) == -60.0, sent[:3]
     read = ab.q("SELECT filter, src_channels, rate_out FROM hqp_dsp_samples WHERE source = 'sitting'")
     assert {f for f, _, _ in read} == {s.yours, *s.pool} and {(c, r) for _, c, r in read} == {(6, 705600)}
 
@@ -2940,6 +2967,8 @@ def test_a_candidate_measured_too_slow_is_listed_once_with_its_speed_before_the_
     ab.fake.params["ringy"].speed = 0.8
     hqp_ab.open_sitting("chain")
     ab.wait_phase("ready")
+    with pytest.raises(hqp_ab.Refused):
+        hqp_ab.command("go")            # only while the list waits for it
     v = ab.begin(go=False, timeout=600)
     s = hqp_ab._sitting
     assert v["phase"] == "dropped" and v["step"] is None
@@ -3004,3 +3033,157 @@ def test_the_time_getting_ready_takes_is_this_hqplayers_own_measured_plays(ab, m
     prep = v["prep"]
     assert prep["measured"] == prep["plays"] > 1
     assert (prep["lo_s"], prep["hi_s"]) == (round(prep["measured"] * (5.4 + 2)), round(prep["measured"] * (8.6 + 6)))
+
+
+# -- review round 1 ----------------------------------------------------------------------------
+
+def test_the_default_at_the_end_is_the_winner_only_when_the_sitting_ran_to_its_end(ab):
+    """C4 (the owner, 2026-12-10): "Stop with a winner so far opens the same
+    end, default Keep mine". Run to its end, the end's first button is the
+    winner's; cut short (its own tests: a Stop, a break) it is his own."""
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    for a in ("better",) + ("same",) * 12:
+        assert ab.wait(lambda: ab.phase() != "testing"
+                       or (hqp_ab.view().get("step") or {}).get("replay"), 120)
+        if ab.phase() != "testing":
+            break
+        ab.answer(a)
+    v = ab.finish()
+    r = v["result"]
+    assert v["phase"] == "result" and r["make"] and not r["lighter"]
+    assert r["head"] == f"You preferred {r['picked']}." and r["keep_first"] is False
+
+
+def test_the_end_says_which_one_he_preferred_when_a_lighter_one_took_its_place(ab):
+    """Review round 1: X preferred, then "no difference" between X and a
+    faster Y — Y is the one to beat and the one offered, and the end said
+    "You preferred Y". It says what he answered."""
+    for n in TimedHqp.FILTERS:
+        ab.speeds[n] = {"class": "ok", "speed": 2.0 if n == "xla" else 5.0}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.begin()
+    s = hqp_ab._sitting
+    _answerable(ab)
+    x = s.chain.pending.name
+    for f in [*s.all_filters, s.search.by_name[x]]:
+        if f.name == x:
+            object.__setattr__(f, "speed", 3.0)     # the next one, at 5.0×, is over 10 % faster
+    ab.answer("better")
+    _answerable(ab)
+    y = s.chain.pending.name
+    assert s.chain.pending.ref == x
+    ab.answer("same")
+    hqp_ab.command("stop")
+    v = ab.wait_phase("result")
+    r = v["result"]
+    assert r["picked"] == y and r["make"] and not r["lighter"]
+    assert r["head"] == f"So far you preferred {x}, and heard no difference between it and {y}."
+    assert r["sub"] == f"{y} is the lighter of the two here: it runs at 5.0×; yours, xla, at 2.0×."
+    assert {h["name"]: h["tag"] for h in r["heard"]} == {"xla": "yours", x: "better", y: "lighter"}
+
+
+def test_a_second_chosen_under_two_filters_says_nothing_in_find_my_filter(ab, monkeypatch):
+    """Review round 1: a second chosen for the pair, then Find my filter —
+    when the chain's warm-up left that filter out, the pair's refusal
+    ("… Choose another.") showed over the chain's steps."""
+    _marks(monkeypatch, {})
+    ab.fake.params["ringy"].speed = 0.8
+    hqp_ab.open_sitting("pair", "ringy")
+    ab.wait_phase("ready")
+    hqp_ab.command("form", form="chain")
+    assert ab.wait(lambda: hqp_ab.view()["form"] == "chain" and ab.phase() == "ready", 60)
+    v = ab.begin(go=False, timeout=600)
+    assert v["phase"] == "dropped" and [d["name"] for d in v["dropped"]] == ["ringy"]
+    assert v["say"] is None and v["second"] is None
+
+
+def test_a_filter_hqplayer_will_not_play_at_start_leaves_by_name_and_the_rest_goes_on(ab):
+    """Review round 1: a refusal in Start's warm-up — HQPlayer would not set
+    a candidate — ended the whole sitting as failed. The candidate leaves,
+    with HQPlayer's own word, and the rest is compared."""
+    ab.fake.refuse = {"ringy"}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(go=False, timeout=600)
+    assert v["phase"] == "dropped" and [d["name"] for d in v["dropped"]] == ["ringy"]
+    assert v["dropped"][0]["why"].startswith("HQPlayer did not play it just now: HQPlayer refused the filter")
+    assert v["dropped"][0]["speed"] is None
+    hqp_ab.command("go")
+    ab.wait_phase("testing")
+    ab.answer("same")
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+    why = {r["name"]: r["why"] for r in hqp_ab.view()["chain"]["left_out"]}
+    assert why["ringy"].startswith("HQPlayer did not play it just now: HQPlayer refused the filter")
+
+
+def test_the_pairs_second_hqplayer_will_not_play_is_refused_by_name_and_the_sheet_stays(ab):
+    """Review round 1 (the brief: "one that cannot keep up gets a refusal
+    naming it and why"): the same refusal in the pair's warm-up names the
+    second and leaves the first screen open for another."""
+    ab.fake.refuse = {"ringy"}
+    hqp_ab.open_sitting("pair", "ringy")
+    ab.wait_phase("ready")
+    v = ab.begin(timeout=600)
+    assert v["phase"] == "ready" and v["second"] is None
+    line = v["say"]["line"]
+    assert line.startswith("ringy cannot be compared here: HQPlayer did not play it just now: HQPlayer "
+                           "refused the filter") and line.endswith(". Choose another."), line
+    assert "ringy" not in [f["name"] for f in v["seconds"]["list"]]
+    hqp_ab.command("stop")
+    ab.wait_phase("ended", "result")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+
+
+def test_his_first_play_that_paid_a_build_is_measured_again_at_the_rate_that_plays(ab, monkeypatch):
+    """Review round 1: his filter's first play says the rate and may pay a
+    cold build. The re-key at that play skipped the second measure of his
+    start, so the build stayed his start: said as slow, and in every
+    silence beside him."""
+    monkeypatch.setattr(S, "START_MAX_S", 0.8)
+    fake = ab.fake
+    fake.adaptive = 352800
+    real, cold = fake._play, []
+
+    def first_cold(now):
+        _, kind, _, _, _ = fake._now_seg(now)
+        if kind in ("off", "tail") and not cold and fake.slots["x1"] == 0:
+            cold.append(now)
+            f = fake.params["xla"]
+            fake.params["xla"] = Params(**{**f.__dict__, "b": 1.5})
+            real(now)
+            fake.params["xla"] = f
+            return
+        real(now)
+    fake._play = first_cold
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    v = ab.begin(timeout=600)
+    s = hqp_ab._sitting
+    assert cold and v["phase"] in ("testing", "dropped") and v["context"]["rate_out"] == 352800
+    assert v["own_slow"] is None and s.timings[s.yours].start < 0.8, s.timings[s.yours]
+
+
+def test_a_sitting_that_died_on_its_first_screen_writes_no_filter_over_a_change_in_hqplayers_window(ab):
+    """Review round 1: the sheet now waits on its first screen with the row
+    open and nothing set. A row with no `last_set` never wrote the slot, so
+    its recovery puts no filter back — a change made in HQPlayer's window
+    meanwhile is the person's."""
+    fake = ab.fake
+    with ab.conn.cursor() as cur:
+        cur.execute("""INSERT INTO hqp_ab_sittings (hqp_endpoint_id, engine, mode, slot, fractional, form,
+                                                    from_s, length_s, tolerance_s, before_filter_nx,
+                                                    before_filter_1x, before_volume, muted_to, champion)
+                       VALUES (%s, '6.3.3', 'pcm', '1x', FALSE, 'chain', 0, 10, 0.15, 'xla', 'xla',
+                               -10, -60, 'xla')""", (ab.endpoint_id,))
+    fake.slots["x1"] = TimedHqp.FILTERS.index("mp")          # his change, in HQPlayer's window
+    hqp_ab.recover(ab.endpoint_id, hl.selected())
+    assert _wait(lambda: ab.q("SELECT ended::text, owed FROM hqp_ab_sittings")[0] == ("failed", False), 10)
+    assert fake.FILTERS[fake.slots["x1"]] == "mp" and fake.sets == []
+

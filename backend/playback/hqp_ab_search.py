@@ -156,7 +156,7 @@ class Filter:
 # (dominant)
 REASONS = ("not_measured_here", "slow_before", "too_slow", "drops_out", "warm_slow", "rate", "not_in_atlas",
            "heavy_before",
-           "too_heavy", "slow_start", "long_start", "refused", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
+           "too_heavy", "slow_start", "long_start", "refused", "failed_now", "long_pause", "unstarted", "unread", "identical", "other_rate", "late",
            "listed")
 # The reasons a speed play may take back ("Try it", AB-4): a speed moves with
 # the host's state; a refusal, the rate arithmetic, the atlas and a start
