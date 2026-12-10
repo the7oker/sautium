@@ -206,21 +206,25 @@ def _nothing_plays_here(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _lastfm_asks_nothing(request, monkeypatch):
-    """An opened artist or genre page, Now Playing and the queue's next item
-    ask Last.fm for what they show (LASTFM-LAZY-1) — off the caller's
-    thread, with the key that ships in source: a test that opens a page or
-    plays a queue would send real requests from a thread that outlives it,
-    spend the network's monthly quota, and write into a scratch database
-    already dropped. A test runs with nothing asked; the tests of the asks
-    (`pytest.mark.lastfm_asks`) fake Last.fm and let them through."""
-    if request.node.get_closest_marker("lastfm_asks") is not None:
-        return
+    """Last.fm is the network's Worker (backend/lastfm.WORKER_URL), its calls
+    the network's monthly quota under its key: no test reaches it. Its
+    address is a name that never resolves (RFC 6761's .invalid), so a
+    request a test did not fake fails as a node's with no route out does,
+    and none leaves. An opened artist or genre page, Now Playing and the
+    queue's next item ask Last.fm for what they show (LASTFM-LAZY-1) — off
+    the caller's thread, which would outlive the test and write into a
+    scratch database already dropped: a test runs with nothing asked; the
+    tests of the asks (`pytest.mark.lastfm_asks`) fake the Worker and let
+    them through."""
     lastfm = sys.modules.get("lastfm")
     if lastfm is None:
         try:
             import lastfm
         except ImportError:
             return                  # a test with no backend on its path asks nothing
+    monkeypatch.setattr(lastfm, "WORKER_URL", "https://lastfm-worker.invalid")
+    if request.node.get_closest_marker("lastfm_asks") is not None:
+        return
     monkeypatch.setattr(lastfm, "_ask", lambda *a, **kw: None)
     monkeypatch.setattr(lastfm, "ask_for_tracks", lambda track_ids: None)
 

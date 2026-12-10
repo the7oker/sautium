@@ -2267,8 +2267,12 @@ CREATE TABLE IF NOT EXISTS session_tracks (
 -- ============================================================
 
 -- The walk over one Last.fm account's scrobbles (user.getRecentTracks,
--- newest → oldest). username is lowercased: a different account is a fresh
--- row, and the walk resumes from walk_cursor_at after a restart.
+-- newest → oldest, through the network's Worker). username is lowercased: a
+-- different account is a fresh row, and the walk resumes from walk_cursor_at
+-- after a restart. A walk reads at most the Worker's bound of listens (the
+-- newest 5 000 at LASTFM-WORKER-1); older_left: how many it left on Last.fm,
+-- summed over the walks, NULL for none — the import screen points to
+-- ListenBrainz's own Last.fm importer for them.
 -- watermark_at: every scrobble at or before it has been fetched.
 -- walk_top_at: the fixed upper bound of the walk in progress (NULL when
 -- idle); walk_cursor_at: how far down it has committed. reading_since: a
@@ -2285,18 +2289,19 @@ CREATE TABLE IF NOT EXISTS lastfm_import (
     walk_fetched   INTEGER NOT NULL DEFAULT 0,
     last_sync_at   TIMESTAMPTZ,
     last_error     TEXT,
-    reading_since  TIMESTAMPTZ
+    reading_since  TIMESTAMPTZ,
+    older_left     INTEGER CHECK (older_left > 0)
 );
 
--- The node's own Last.fm budget (LASTFM-LAZY-1, 2026-12-09): its requests
--- under the shipped key, per calendar month (UTC) and lane, reserved by the one
--- pace at each request it lets through (backend/lastfm._count) and read by it
--- against lastfm.MONTHLY_BUDGET; a request that never reached Last.fm (no
--- connection opened) gives its unit back (lastfm._give_back, LASTFM-LEDGER-1).
--- The person's own listening reported to Last.fm (scrobbles, now-playing) is
--- not counted. Node-local, never synced.
+-- The Last.fm calls the network's Worker made for this node (LASTFM-LAZY-1,
+-- 2026-12-09; statistics since LASTFM-WORKER-1, 2026-12-10 — the budget is
+-- the Worker's, lastfm_shares): per calendar month (UTC) and lane, one for
+-- each answer the Worker said it charged (backend/lastfm._heard). The lanes:
+-- a person looking, the background's fill, the history import, the
+-- scrobbles (and the connection's auth.getSession), the now-playing.
+-- Node-local, never synced.
 DO $$ BEGIN
-    CREATE TYPE lastfm_lane AS ENUM ('person', 'background');
+    CREATE TYPE lastfm_lane AS ENUM ('person', 'background', 'history', 'scrobble', 'nowplaying');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS lastfm_calls (
@@ -2304,6 +2309,45 @@ CREATE TABLE IF NOT EXISTS lastfm_calls (
     lane   lastfm_lane NOT NULL,
     calls  INTEGER     NOT NULL DEFAULT 0 CHECK (calls >= 0),
     PRIMARY KEY (month, lane)
+);
+
+-- The Worker's last word on this node's share of each of its lanes
+-- (LASTFM-WORKER-1, 2026-12-10; backend/lastfm._heard, _spent): what the node
+-- spent of it in the Worker's 32 days and what it may (NULL where the word
+-- named none: the network's lane full), when the word renews (the node's
+-- oldest counted day leaves the window: its spent falls, and the next ask
+-- learns by how much; NULL while it has spent nothing), and after a refusal
+-- the time it frees — nothing asks in that lane before it
+-- (lastfm.budget_left). This machine › Background work says the lookups'
+-- (lastfm.share). Node-local.
+DO $$ BEGIN
+    CREATE TYPE lastfm_share_lane AS ENUM ('lookup', 'history', 'scrobble', 'nowplaying');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS lastfm_shares (
+    lane      lastfm_share_lane PRIMARY KEY,
+    spent     INTEGER     NOT NULL CHECK (spent >= 0),
+    share     INTEGER     CHECK (share >= 0),
+    renews_at TIMESTAMPTZ,
+    frees_at  TIMESTAMPTZ,
+    said_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Sautium's listens on their way to the person's Last.fm profile
+-- (backend/lastfm_scrobbles.py, LASTFM-WORKER-1): written at the scrobble
+-- rule's point for the account connected then, deleted once Last.fm answered
+-- for it, sent through the Worker in batches of up to 50 by one consumer
+-- woken by events (the listening paused or stopped, 50 waiting, a start, a
+-- connection). A row past two weeks — what Last.fm takes a scrobble for — or
+-- of an account no longer the one connected is dropped. LOCAL-ONLY.
+CREATE TABLE IF NOT EXISTS lastfm_outbox (
+    listened_at TIMESTAMPTZ PRIMARY KEY,
+    username    TEXT NOT NULL,
+    artist      TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    album       TEXT,
+    duration_s  INTEGER CHECK (duration_s BETWEEN 1 AND 86400),
+    queued_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Our own similar artists (ARTIST-KIN-1, 2026-12-09): for a seed artist, the
@@ -4603,11 +4647,6 @@ CREATE TABLE IF NOT EXISTS external_api_cooldown (
     strikes         INTEGER NOT NULL DEFAULT 1,
     updated_at      TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
--- The last refusal's own deadline (LASTFM-LEDGER-1, 2026-12-10): an outage's
--- window may outlast it or end before it, and what heeds only the source's
--- word — Last.fm's scrobbles and now-playing (api_cooldown.refusing) — waits
--- for this one alone. Null until a refusal since the last success.
-ALTER TABLE external_api_cooldown ADD COLUMN IF NOT EXISTS refused_until TIMESTAMP WITH TIME ZONE;
 
 -- ============================================================
 -- Views

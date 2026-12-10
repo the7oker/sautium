@@ -327,8 +327,8 @@ def get_artist(
         "SELECT 1 AS x FROM lb_slice_requests WHERE artist_id = %(id)s::uuid",
         {"id": artist_id}) is not None
     # Last.fm's answer for what this page shows, asked now if it is due
-    # (lastfm.ask_page); while the month's budget is spent the page says
-    # when it comes instead
+    # (lastfm.ask_page); while the node's share of the network's lookups is
+    # spent the page says it comes later instead
     import lastfm
     asked = lastfm.ask_page(artist_id, artist["name"])
     artist["bio_pending"] = asked == "pending"
@@ -426,9 +426,10 @@ def get_artist(
     """, {"id": artist_id})
     artist["bio"] = bio_row["content"] if bio_row else None
     artist["bio_summary"] = bio_row["summary"] if bio_row else None
-    # The month's budget is spent and there is no text to show yet
-    artist["bio_next_month"] = (asked == "next_month"
-                                and not (artist["bio"] or artist["bio_summary"]))
+    # The node's share of the network's Last.fm lookups is spent (the
+    # Worker's word) and there is no text to show yet
+    artist["bio_later"] = (asked == "later"
+                           and not (artist["bio"] or artist["bio_summary"]))
     # The Last.fm page this artist's bio, tags, stats and similars came from —
     # the credit link clause 2.7 of the API terms requires. Name-keyed, so it
     # survives the namesake nulling below: every namesake of the name shares it.

@@ -321,7 +321,7 @@ def test_the_session_snapshot_keeps_a_slot_whose_track_the_canon_rewrote(conn, d
 def test_a_listen_keeps_what_its_keys_allow(conn, monkeypatch):
     from playback import tracker
     scrobbles = []
-    monkeypatch.setattr(tracker, "_scrobble_async", lambda method, **kw: scrobbles.append(method))
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, **kw: scrobbles.append(method))
     with conn.cursor() as cur:
         lib = Library(cur)
         t = lib.track()

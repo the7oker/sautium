@@ -74,7 +74,7 @@ SETTINGS_ALLOWLIST = frozenset({
     "sync.p2p_enabled", "sync.auto_interval_min", "sync.announce_limit", "sync.carry_limit",
     "p2p.gate_mode",
     "enrichment.background_enabled",
-    "lastfm.scrobbling_enabled", "listenbrainz.submit", "albums.sort", "ui.language",
+    "lastfm.scrobbling_enabled", "lastfm.now_playing", "listenbrainz.submit", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
     "quiet.window_start", "quiet.window_hours", "quiet.window_zone",

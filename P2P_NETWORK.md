@@ -801,6 +801,14 @@ catalogue (§ "Carry", the carry filters).
   2026-08-18 and run in shadow (`p2p.gate_mode`) — the would-be price is
   computed and logged, nothing is charged. Format + vectors:
   P2P-SYNC-INTEGRITY.md § "Wire format v1", `tests/p2p/vectors/`.
+- Since 2026-12-10 (LASTFM-WORKER-1) the network's Last.fm proxy
+  (`worker/lastfm.js`) reads the birth certificate as the notary does
+  (`worker/birth.js`): a node reaches Last.fm only by its certificate and
+  its key's signature on each request, so a node with no account has no
+  Last.fm; each key has a share of the network's calls, the keys born in
+  the last seven days sharing half of the lookups; a session the person
+  connects is bound to the key that earned it (its ticket), so a node asks
+  only for its own account. DATABASE_ARCHITECTURE § External services.
 
 ### Witness records — SHIPPED 2026-11-02 (BIRTH-SYNC slice 1)
 - Every node keeps a local record of the identities it meets: for each

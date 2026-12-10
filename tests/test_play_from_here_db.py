@@ -101,7 +101,7 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(scanner, "_looks", {})
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_last_heard", None, raising=False)
-    monkeypatch.setattr(tracker, "_scrobble_async", lambda *a, **k: True)
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda *a, **k: True)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 6, dsn=scratch_dsn, options="-c timezone=UTC")
     monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)

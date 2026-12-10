@@ -1349,8 +1349,8 @@ def listens(monkeypatch):
     """The play tracker's writes and Last.fm calls, recorded instead of made."""
     writes, lastfm = [], []
     monkeypatch.setattr(tracker, "_write_listen", lambda p: writes.append(("INSERT INTO listening_history", p)))
-    # The report goes: the Scrobbling switch, read inside _scrobble_async, is on.
-    monkeypatch.setattr(tracker, "_scrobble_async", lambda method, **kw: lastfm.append(method) or True)
+    # The report goes: queued, the Scrobbling switch on (lastfm_scrobbles.queue reads it).
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, **kw: lastfm.append(method) or True)
     monkeypatch.setattr(tracker, "_play_session", None)
     return writes, lastfm
 

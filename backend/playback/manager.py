@@ -1322,6 +1322,13 @@ class PlaybackManager:
             # A pause, a Stop, the output taken, a listen's end: the stop is
             # kept with the queue, which the next start restores (B-353)
             self._schedule_persist()
+        if new_data["state"] in ("paused", "stopped") and self._latest_status.get("state") == "playing":
+            # The listening paused or stopped (a track change loads, it never
+            # stops): the Last.fm scrobbles waiting go — the batch's event
+            # (lastfm_scrobbles) — behind the write of the listen this tick
+            # ended, in the one writer's line, so that listen goes with them
+            import lastfm_scrobbles
+            tracker.hand_over(lastfm_scrobbles.flush)
         if new_data["state"] == "stopped":
             # Where the queue's listen stopped, while the queue rests: the
             # history page draws it as the stop of the session this queue

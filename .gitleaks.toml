@@ -21,7 +21,7 @@ regexTarget = "line"
 regexes = ['''MASTER_TOKEN_ID = "[0-9a-f-]{36}"''']
 
 [[allowlists]]
-description = "Last.fm desktop-app credentials ship in source by design (backend/app_keys.py)"
+description = "The Last.fm key and secret the releases shipped in backend/app_keys.py until LASTFM-WORKER-1 (the file is gone; the key is the Worker's secret since): history only"
 condition = "AND"
 regexTarget = "line"
 paths = ['''^backend/app_keys\.py$''']

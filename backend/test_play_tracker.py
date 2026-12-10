@@ -25,9 +25,9 @@ def _item(track_id, *, excerpt=False):
 def recorder(monkeypatch):
     writes, lastfm = [], []
     monkeypatch.setattr(tracker, "_write_listen", lambda p: writes.append("INSERT INTO listening_history"))
-    # The report goes: the Scrobbling switch, read inside _scrobble_async, is on
-    # (tests/test_scrobble_switch.py holds the switch itself).
-    monkeypatch.setattr(tracker, "_scrobble_async",
+    # The report goes: queued, the Scrobbling switch on (lastfm_scrobbles.queue reads it;
+    # tests/test_lastfm_scrobbles_db.py holds the switch and the outbox).
+    monkeypatch.setattr(tracker, "_lastfm_report",
                         lambda method, **kw: lastfm.append(method) or True)
     monkeypatch.setattr(tracker, "_play_session", None)
     yield writes, lastfm

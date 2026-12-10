@@ -2,21 +2,20 @@
 the whole network at 50 000 requests a month, so a node fetches ahead only
 its top set (sql_queries.LASTFM_TOP_SET) and asks the rest when a person is
 shown them — an opened page the full three calls, Now Playing and the
-queue's next item the bio alone — within a monthly budget of its own
-(lastfm.MONTHLY_BUDGET, counted in `lastfm_calls` by the one pace). An
-artist's gender and type come from MusicBrainz where it states them.
+queue's next item the bio alone — within the node's share of the network's
+lookups, the Worker's word on each answer (LASTFM-WORKER-1, kept in
+`lastfm_shares`). An artist's gender and type come from MusicBrainz where it
+states them.
 
-Last.fm is a fake at pylast's one door to the network
-(`_Request._download_response`), which still goes through the network's
-`_delay_call` — the lane, the pace and the ledger are the product's; the
-database is real (conftest.scratch_dsn)."""
+Last.fm's road is a fake Worker at the node's one door to it
+(tests/lastfm_fakes.py) — the lane, the pace and the statistics are the
+product's; the database is real (conftest.scratch_dsn)."""
 
 import sys
 import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from xml.sax.saxutils import escape
 
 import pytest
 
@@ -24,36 +23,12 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-pylast = pytest.importorskip("pylast")
-
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
 import lastfm  # noqa: E402
+from tests.lastfm_fakes import FakeWorker, artist_info, tag_info  # noqa: E402
 
 pytestmark = pytest.mark.lastfm_asks
-
-_EMPTY = {"artist.getTopTags": '<lfm status="ok"><toptags artist="x">'
-                               '<tag><name>shoegaze</name><count>100</count></tag></toptags></lfm>',
-          "artist.getSimilar": '<lfm status="ok"><similarartists artist="x"></similarartists></lfm>'}
-_NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
-              '<error code="6">The artist you supplied could not be found</error></lfm>')
-
-
-def _info(name: str) -> str:
-    content = f"{name} is a band from Oulu. They play long songs."
-    return ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="ok"><artist>'
-            f"<name>{escape(name)}</name><mbid></mbid>"
-            f"<url>https://www.last.fm/music/{escape(name)}</url>"
-            "<stats><listeners>12</listeners><playcount>40</playcount></stats>"
-            "<tags><tag><name>weightless</name></tag></tags>"
-            f"<bio><summary>{escape(name)} is a band.</summary><content>{escape(content)}</content></bio>"
-            "</artist></lfm>")
-
-
-def _tag_info(name: str) -> str:
-    return (f'<lfm status="ok"><tag><name>{escape(name)}</name><wiki>'
-            f"<summary>{escape(name)} is a genre.</summary>"
-            f"<content>{escape(name)} is a genre of loud guitars.</content></wiki></tag></lfm>")
 
 
 @pytest.fixture
@@ -67,16 +42,13 @@ def cur(scratch_dsn, monkeypatch):
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
     monkeypatch.setattr(lastfm, "_asked", set())
     monkeypatch.setattr(lastfm, "_asking", set())
-    monkeypatch.setattr(lastfm, "_said_spent", set())
-    monkeypatch.setattr(lastfm.settings, "lastfm_api_key", "k")
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
         c.execute("TRUNCATE artists, tracks, albums, genres, tags, external_metadata, lastfm_calls, "
-                  "listening_history, mb_artist CASCADE")
+                  "lastfm_shares, listening_history, mb_artist CASCADE")
         yield c
     conn.close()
     pool.closeall()
@@ -85,23 +57,10 @@ def cur(scratch_dsn, monkeypatch):
 
 @pytest.fixture
 def sent(monkeypatch):
-    """Every request that reached Last.fm, (method, artist or tag), after
-    its lane's slot; answers by name in `sent.answers` (artist.getInfo's
-    or tag.getInfo's XML), "not found" for the rest."""
-    log = []
-    log_answers = {}
-
-    def download(request):
-        request.network._delay_call()
-        method = request.params.get("method")
-        name = request.params.get("artist") or request.params.get("tag")
-        log.append((method, name))
-        body = _EMPTY.get(method) or log_answers.get(name) or _NOT_FOUND
-        request._check_response_for_errors(body)
-        return body
-    monkeypatch.setattr(pylast._Request, "_download_response", download)
-    out = SimpleNamespace(log=log, answers=log_answers)
-    return out
+    """The Worker: every request that reached Last.fm in `sent.log`,
+    (method, artist or tag); answers by name in `sent.artists` and
+    `sent.tags`, "not found" for the rest; one tag, no similar artists."""
+    return FakeWorker().install(monkeypatch)
 
 
 @pytest.fixture
@@ -149,10 +108,13 @@ def _ledger(cur) -> dict:
     return dict(cur.fetchall())
 
 
-def _spend(cur, lane: str, calls: int) -> None:
-    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
-                "(date_trunc('month', now() AT TIME ZONE 'UTC')::date, %s, %s) "
-                "ON CONFLICT (month, lane) DO UPDATE SET calls = EXCLUDED.calls", (lane, calls))
+def _share(cur, worker, spent: int, share: int = 100) -> None:
+    """The node's share of the network's lookups, `spent` of `share`: the
+    Worker's own count, and its last word as the node kept it."""
+    worker.shares["lookup"] = {"spent": spent, "share": share}
+    cur.execute("INSERT INTO lastfm_shares (lane, spent, share) VALUES ('lookup', %s, %s) "
+                "ON CONFLICT (lane) DO UPDATE SET spent = EXCLUDED.spent, share = EXCLUDED.share, "
+                "frees_at = NULL", (spent, share))
 
 
 def _info_marker(cur, artist: str) -> bool:
@@ -172,48 +134,6 @@ def _top(cur, sql=None) -> list:
     cur.execute(f"SELECT a.name FROM ({sql or LASTFM_TOP_SET}) top JOIN artists a "
                 f"ON a.id = top.artist_id ORDER BY top.rank")
     return [r[0] for r in cur.fetchall()]
-
-
-# -- the budget -----------------------------------------------------------------
-
-def test_each_request_is_counted_in_its_lanes_row_and_refused_at_its_ceiling(cur):
-    _spend(cur, "background", 2)
-    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
-                "((date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')::date, "
-                "'person', 9999)")      # last month's: spent nothing of this one's
-    small = lastfm.Lane("background", 2, 4)
-
-    for _ in range(2):
-        lastfm._count(small)
-    with pytest.raises(lastfm.BudgetSpent):
-        lastfm._count(small)
-    lastfm._count(lastfm.Lane("person", 0, 5))
-    with pytest.raises(lastfm.BudgetSpent):
-        lastfm._count(lastfm.Lane("person", 0, 5))
-    lastfm._count(lastfm.CONNECT)           # counted, never refused
-
-    assert _ledger(cur) == {"background": 4, "person": 2}
-    assert lastfm.month_spent() == 6
-    assert lastfm.budget_left(lastfm.PERSON) == lastfm.MONTHLY_BUDGET - 6
-    assert lastfm.budget_left(small) == 0
-
-
-def test_the_scrobble_takes_its_slot_and_is_never_counted(cur):
-    _spend(cur, "person", lastfm.MONTHLY_BUDGET)
-    lastfm._PacedNetwork(lastfm.SCROBBLE, api_key="k", api_secret="s")._delay_call()
-    assert _ledger(cur) == {"person": lastfm.MONTHLY_BUDGET}
-
-
-def test_the_spent_month_is_said_once_at_info(cur, caplog):
-    import logging
-    _spend(cur, "person", lastfm.MONTHLY_BUDGET)
-    with caplog.at_level(logging.DEBUG, logger=lastfm.logger.name):
-        for lane in (lastfm.PERSON, lastfm.PERSON, lastfm.BACKGROUND, lastfm.BACKGROUND):
-            with pytest.raises(lastfm.BudgetSpent):
-                lastfm._count(lane)
-    infos = [r for r in caplog.records if r.levelname == "INFO"]
-    assert len(infos) == 1 and "500" in infos[0].getMessage()
-    assert all(r.levelname in ("INFO", "DEBUG") for r in caplog.records)
 
 
 # -- the top set ----------------------------------------------------------------
@@ -247,7 +167,7 @@ def test_the_top_set_takes_the_artists_holding_its_share_of_listening(cur):
 
 def test_the_background_asks_the_top_set_alone_the_full_set_in_its_lane(cur, sent):
     top = _artist(cur, "Heard Most", listened_secs=3000)
-    sent.answers["Heard Most"] = _info("Heard Most")
+    sent.artists["Heard Most"] = artist_info("Heard Most")
     _stub(cur, "A Similar Artist")
     _artist(cur, "Phantom Tracklist")
 
@@ -261,16 +181,17 @@ def test_the_background_asks_the_top_set_alone_the_full_set_in_its_lane(cur, sen
 
 
 def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, sent, woken):
-    """The share is the month's total (every lane's) up to
-    BACKGROUND_CEILING: what pages spent leaves the background less, and
-    the pages keep the rest. An artist's full set is begun only whole."""
+    """The background spends up to BACKGROUND_SHARE of the node's share of
+    the lookups (the Worker's word): what pages spent leaves it less, and the
+    pages keep the rest. An artist's full set is begun only whole."""
     shown = _artist(cur, "Shown Once", listened_secs=3000)
     _artist(cur, "Heard Some", listened_secs=600)
-    sent.answers.update({"Shown Once": _info("Shown Once"), "Heard Some": _info("Heard Some")})
+    sent.artists.update({"Shown Once": artist_info("Shown Once"), "Heard Some": artist_info("Heard Some")})
+    _share(cur, sent, 0, 10)                       # the background's part: 7
     lastfm.ask_shown(shown, "Shown Once")
     assert woken()
     assert _info_marker(cur, shown) and _tags(cur, shown) == []
-    _spend(cur, "background", lastfm.BACKGROUND_CEILING - 3)
+    _share(cur, sent, 5, 10)
 
     out = background_enrichment._step_missing_artists(30)
 
@@ -279,7 +200,8 @@ def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, s
     assert sorted(sent.log[1:]) == [("artist.getSimilar", "Shown Once"),
                                     ("artist.getTopTags", "Shown Once")]
     assert _tags(cur, shown) == ["shoegaze"] and not _info_marker(cur, shown)
-    assert _ledger(cur) == {"person": 1, "background": lastfm.BACKGROUND_CEILING - 1}
+    assert _ledger(cur) == {"person": 1, "background": 2}
+    assert lastfm.budget_left(lastfm.BACKGROUND) == 0
     assert background_enrichment._background_spent() is True
 
 
@@ -287,7 +209,7 @@ def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, s
 
 def test_an_opened_page_asks_the_full_set_once_and_wakes_the_page(cur, sent, woken):
     artist = _stub(cur, "Never Heard")           # in no top set: asked because he is looked at
-    sent.answers["Never Heard"] = _info("Never Heard")
+    sent.artists["Never Heard"] = artist_info("Never Heard")
 
     assert lastfm.ask_page(artist, "Never Heard") == "pending"
     assert woken()
@@ -303,7 +225,7 @@ def test_an_opened_page_asks_the_full_set_once_and_wakes_the_page(cur, sent, wok
 
 def test_playback_asks_the_bio_alone_and_a_page_completes_it(cur, sent, woken):
     artist = _artist(cur, "On Now", owned_secs=300)
-    sent.answers["On Now"] = _info("On Now")
+    sent.artists["On Now"] = artist_info("On Now")
 
     assert lastfm.ask_shown(artist, "On Now") == "pending"
     assert woken()
@@ -333,23 +255,22 @@ def test_a_name_last_fm_does_not_know_is_not_asked_again_by_a_page(cur, sent, wo
     assert sent.log == [("artist.getInfo", "Nobody Knows")]
 
 
-def test_a_spent_month_asks_nothing_and_the_page_says_next_month(cur, sent):
+def test_a_spent_share_asks_nothing_and_the_page_says_later(cur, sent):
     from routers.artists import get_artist
     artist = _artist(cur, "Late Arrival", owned_secs=300)
-    _spend(cur, "person", 300)
-    _spend(cur, "background", lastfm.MONTHLY_BUDGET - 300)
+    _share(cur, sent, 100, 100)
 
-    assert lastfm.ask_shown(artist, "Late Arrival") == "next_month"
+    assert lastfm.ask_shown(artist, "Late Arrival") == "later"
     page = get_artist(artist, sort="release_year", mbid=None)
 
-    assert page["bio_pending"] is False and page["bio_next_month"] is True
-    assert sent.log == [] and lastfm._asked == set()
+    assert page["bio_pending"] is False and page["bio_later"] is True
+    assert sent.requests == [] and lastfm._asked == set()
 
 
 def test_a_page_with_two_requests_left_takes_what_fits_and_the_rest_waits(cur, sent, woken):
     artist = _stub(cur, "Almost Spent")
-    sent.answers["Almost Spent"] = _info("Almost Spent")
-    _spend(cur, "person", lastfm.MONTHLY_BUDGET - 2)
+    sent.artists["Almost Spent"] = artist_info("Almost Spent")
+    _share(cur, sent, 98, 100)
 
     assert lastfm.ask_page(artist, "Almost Spent") == "pending"
     assert woken()
@@ -358,7 +279,7 @@ def test_a_page_with_two_requests_left_takes_what_fits_and_the_rest_waits(cur, s
     cur.execute("SELECT last_similar_sync FROM artists WHERE id = %s", (artist,))
     assert cur.fetchone() == (None,)               # still lacking: the 1st's page asks it
     assert ("page", artist) not in lastfm._asked   # cut short is not done
-    assert lastfm.ask_page(artist, "Almost Spent") == "next_month"
+    assert lastfm.ask_page(artist, "Almost Spent") == "later"
 
 
 def test_a_page_asks_only_the_call_he_lacks(cur, sent, woken):
@@ -388,7 +309,7 @@ def test_one_fetch_of_an_artist_at_a_time_whoever_asks(cur, sent, woken):
     in flight waits for its end, then asks for what it still lacks; the
     background passes over an artist a page is fetching."""
     artist = _artist(cur, "In Flight", listened_secs=3000)
-    sent.answers["In Flight"] = _info("In Flight")
+    sent.artists["In Flight"] = artist_info("In Flight")
     entity = ("artist", artist)
 
     assert lastfm.claim(entity)
@@ -403,27 +324,29 @@ def test_one_fetch_of_an_artist_at_a_time_whoever_asks(cur, sent, woken):
     assert len(sent.log) == 3 and not _info_marker(cur, artist)
 
 
-def test_a_fetch_the_budget_cut_short_is_asked_again_within_what_is_left(cur, sent, woken, monkeypatch):
-    """Three left when the page asked; a request elsewhere took one before
-    its getTopTags: nothing of it is stored, and the page's re-read finds
-    the month spent rather than a fetch marked done."""
+def test_a_fetch_the_share_cut_short_is_asked_again_within_what_is_left(cur, sent, woken, monkeypatch):
+    """Three left when the page asked; requests elsewhere spent the rest
+    before its getTopTags, and the Worker refused it: the page's re-read
+    finds the share spent until the time the Worker named, rather than a
+    fetch marked done."""
     artist = _stub(cur, "Cut Short")
-    sent.answers["Cut Short"] = _info("Cut Short")
-    _spend(cur, "person", lastfm.MONTHLY_BUDGET - 3)
-    download = pylast._Request._download_response
+    sent.artists["Cut Short"] = artist_info("Cut Short")
+    _share(cur, sent, 97, 100)
+    answer = sent._answer
 
-    def elsewhere_too(request):
-        body = download(request)
-        if request.params.get("method") == "artist.getInfo":
-            _spend(cur, "person", lastfm.MONTHLY_BUDGET)
-        return body
-    monkeypatch.setattr(pylast._Request, "_download_response", elsewhere_too)
+    def elsewhere_too(path, req):
+        said = answer(path, req)
+        if path == "/v1/artist/info":
+            sent.shares["lookup"]["spent"] = 100
+        return said
+    monkeypatch.setattr(sent, "_answer", elsewhere_too)
 
     assert lastfm.ask_page(artist, "Cut Short") == "pending"
     assert woken()
 
     assert ("page", artist) not in lastfm._asked
-    assert lastfm.ask_page(artist, "Cut Short") == "next_month"
+    assert [m for m, _ in sent.log] == ["artist.getInfo"] and len(sent.requests) == 2
+    assert lastfm.ask_page(artist, "Cut Short") == "later"
 
 
 def test_an_error_verdict_holds_a_bio_only_artist_for_its_window(cur, sent):
@@ -445,14 +368,14 @@ def test_an_error_verdict_holds_a_bio_only_artist_for_its_window(cur, sent):
     cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
                 "data, fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', '{}', "
                 "'error', now() - interval '8 days')", (artist,))
-    sent.answers["Erring"] = _info("Erring")
+    sent.artists["Erring"] = artist_info("Erring")
     assert background_enrichment._step_missing_artists(30)["success"] == 1
 
 
 def test_an_opened_genre_page_asks_its_text_once(cur, sent, woken):
     genre = str(uuid.uuid4())
     cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'shoegaze')", (genre,))
-    sent.answers["shoegaze"] = _tag_info("shoegaze")
+    sent.tags["shoegaze"] = tag_info("shoegaze")
 
     assert lastfm.ask_genre(genre, "shoegaze") == "pending"
     assert woken()
@@ -488,7 +411,7 @@ def test_the_pages_show_last_fms_notices_under_its_text(cur, sent):
                 "VALUES (%s, 'lastfm', %s, %s)",
                 (genre, "Loud and dreamy. " + _LINK.format(kind="tag", name="shoegaze"),
                  "Loud and dreamy guitars. " + _LINK.format(kind="tag", name="shoegaze") + _LICENCE))
-    _spend(cur, "person", lastfm.MONTHLY_BUDGET)          # nothing asked: the stored rows alone
+    _share(cur, sent, 100, 100)                          # nothing asked: the stored rows alone
 
     page = get_artist(artist, sort="release_year", mbid=None)
     assert page["bio_notice"] == _NOTICE

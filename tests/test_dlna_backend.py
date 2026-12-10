@@ -1691,8 +1691,8 @@ def heard(monkeypatch):
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_carried", False)
     monkeypatch.setattr(tracker, "_write_listen", lambda p: listened.append((p["tid"], round(p["pct"]))))
-    # The report goes: the Scrobbling switch, read inside _scrobble_async, is on.
-    monkeypatch.setattr(tracker, "_scrobble_async",
+    # The report goes: queued, the Scrobbling switch on (lastfm_scrobbles.queue reads it).
+    monkeypatch.setattr(tracker, "_lastfm_report",
                         lambda method, **kw: lastfm.append((method, kw.get("title"))) or True)
     return listened, lastfm
 

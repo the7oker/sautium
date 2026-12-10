@@ -1,19 +1,32 @@
-"""The Scrobbling switch (Profile) holds back every play report to Last.fm —
-the live now-playing as well as the scrobble — and a switch that cannot be
-read sends nothing (playback/tracker._scrobble_async, the one gate). Of the
-'lastfm' cooldown only Last.fm's own refusal holds a report back, never the
-window an outage armed (LASTFM-LEDGER-1, api_cooldown.refusing).
+"""Sautium's listens on their way to the person's Last.fm profile
+(backend/lastfm_scrobbles.py, LASTFM-WORKER-1).
 
-On a real PostgreSQL: the module's scratch database (conftest.scratch_dsn)
-holds the switch and takes the listens. Last.fm itself is a recorder in place
-of the network object the tracker would build for the owner's session.
+The tracker reports a listen at the scrobble rule's point: it is queued in
+the outbox by the one statement that reads the Scrobbling switch and the
+connected account, and nothing waits on Last.fm. A batch leaves on an event
+— the 50th waiting, the listening paused or stopped, the backend's start, a
+connection — in the shape the Worker takes and the size its body holds. It
+waits only by the road's word: the Worker's seconds, a share spent until the
+time it named, a backoff for a stop or a refusal of the request, the first
+window for an outage. A refusal of the road's never drops a listen: only
+Last.fm's word on a play as it was sent does, that play alone, and Last.fm's
+two weeks, and another account's connection. The now-playing is the
+person's own choice.
+
+On a real PostgreSQL: the module's scratch database (conftest.scratch_dsn).
+The Worker is faked at the node's door to it (tests/lastfm_fakes.py); the
+outbox's consumer thread is not started — each test drains as its event
+would.
 """
 
 import json
 import sys
 import threading
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,60 +36,60 @@ if str(BACKEND) not in sys.path:
 
 psycopg2 = pytest.importorskip("psycopg2")
 
+import api_cooldown  # noqa: E402
+import lastfm  # noqa: E402
+import lastfm_auth  # noqa: E402
+import lastfm_scrobbles  # noqa: E402
 from conftest import PG  # noqa: E402
 from playback import tracker  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
+from tests.lastfm_fakes import FakeWorker  # noqa: E402
 
-
-class _LastFm:
-    """Records each call the tracker makes of the Last.fm network."""
-
-    def __init__(self):
-        self.calls: list[str] = []
-        self.called = threading.Event()
-        self.each = threading.Semaphore(0)
-
-    def __getattr__(self, method):
-        def call(**kwargs):
-            self.calls.append(method)
-            self.called.set()
-            self.each.release()
-        return call
+ACCOUNT = {"username": "Vale", "sk": "a-session-key", "ticket": "v1.a-ticket"}
 
 
 def _pool(minconn=1, **connect):
     import psycopg2.pool
-    return psycopg2.pool.ThreadedConnectionPool(minconn, 2, **connect)
-
-
-def _heard_nothing(lastfm) -> bool:
-    """The reports go out on a thread of their own: give one half a second
-    to say anything at all."""
-    return not lastfm.called.wait(0.5) and lastfm.calls == []
+    return psycopg2.pool.ThreadedConnectionPool(minconn, 4, **connect)
 
 
 @pytest.fixture
 def node(scratch_dsn, monkeypatch):
+    """A node with the account connected and the Scrobbling switch as a
+    fresh install has it (on), the now-playing as it has it (off); the
+    outbox's own state fresh."""
     import db_pool
     pool = _pool(dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    lastfm = _LastFm()
-    monkeypatch.setattr(tracker, "_get_scrobbler", lambda: lastfm)
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_carried", False)
+    monkeypatch.setattr(lastfm_auth, "_account", {"username": None, "sk": None, "ticket": None})
+    monkeypatch.setattr(lastfm_auth, "_last_error", None)
+    monkeypatch.setattr(lastfm_auth, "_notify", lambda: None)
+    monkeypatch.setattr(lastfm_scrobbles, "_held_until", 0.0)
+    monkeypatch.setattr(lastfm_scrobbles, "_backoff", 0.0)
+    monkeypatch.setattr(lastfm_scrobbles, "_flush", threading.Event())
+    monkeypatch.setattr(lastfm_scrobbles, "_wake", threading.Event())
+    monkeypatch.setattr(api_cooldown, "_cache", {})
+    # the retry's two seconds, never waited
+    monkeypatch.setattr(lastfm, "time", SimpleNamespace(monotonic=time.monotonic, time=time.time,
+                                                        sleep=lambda seconds: None))
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
-    yield conn, lastfm
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE lastfm_outbox, user_settings, lastfm_shares, lastfm_calls, "
+                    "external_api_cooldown, listening_history CASCADE")
+    lastfm_auth.persist(ACCOUNT["username"], ACCOUNT["sk"], ACCOUNT["ticket"])
+    yield conn
+    # the writer is process state: what a test ended is written before the next
+    assert tracker.written(10)
     conn.close()
     pool.closeall()
 
 
-def _switch(conn, on: bool) -> None:
-    with conn.cursor() as cur:
-        cur.execute("""
-            INSERT INTO user_settings (key, value) VALUES ('lastfm.scrobbling_enabled', %s::jsonb)
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-        """, (json.dumps(on),))
+@pytest.fixture
+def worker(monkeypatch):
+    return FakeWorker(share=100).install(monkeypatch)
 
 
 def _item(track_id: str) -> QueueItem:
@@ -91,16 +104,126 @@ def _listen(track_id: str, positions) -> None:
         tracker.track_play_event("playing", pos, 200.0, _item(track_id))
 
 
-def test_with_scrobbling_off_last_fm_hears_nothing_not_even_now_playing(node):
-    conn, lastfm = node
-    _switch(conn, False)
+def _setting(conn, key: str, on: bool) -> None:
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""", (key, json.dumps(on)))
+
+
+def _outbox(conn) -> list:
+    with conn.cursor() as cur:
+        cur.execute("SELECT username, artist, title, album, duration_s FROM lastfm_outbox ORDER BY listened_at")
+        return cur.fetchall()
+
+
+def _queue(n: int, *, start=None, artist="An Artist", title=None, album=None) -> list:
+    """`n` listens a minute apart from `start` (two hours ago), queued as the
+    tracker queues them: "Song 0", "Song 1"… unless `title` names them all."""
+    start = start or datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+    times = [start + timedelta(minutes=i) for i in range(n)]
+    for i, at in enumerate(times):
+        assert lastfm_scrobbles.queue(started_at=at, artist=artist, title=title or f"Song {i}",
+                                      album=album, duration=200.0)
+    return times
+
+
+def _sent(worker) -> list:
+    """The titles of each batch Last.fm took."""
+    return [[play["track"] for play in batch] for batch in worker.scrobbled]
+
+
+def _send_now() -> None:
+    """The listening paused or stopped: what waits goes."""
+    lastfm_scrobbles.flush()
+    lastfm_scrobbles.drain()
+
+
+def _held_for() -> float:
+    return lastfm_scrobbles._held_until - time.time()
+
+
+# -- the gate: the switch and the account, at the scrobble rule's point --------------
+
+def test_a_listen_waits_in_the_outbox_until_the_listening_stops(node, worker):
+    _listen(str(uuid.uuid4()), (0.0, 1.0, 150.0))
+    started = tracker._play_session.started_at
+    assert _outbox(node) == [("Vale", "An Artist", "A Title", None, 200)]
+    lastfm_scrobbles.drain()
+    assert worker.requests == []                      # one listen waits for its batch's event
+
+    _send_now()
+
+    assert worker.scrobbled == [[{"artist": "An Artist", "track": "A Title",
+                                  "timestamp": int(started.timestamp()), "duration": 200}]]
+    assert worker.requests[0][1]["session"] == ACCOUNT and _outbox(node) == []
+
+
+def test_with_scrobbling_off_nothing_is_queued_and_nothing_asked(node, worker):
+    _setting(node, "lastfm.scrobbling_enabled", False)
+    _setting(node, "lastfm.now_playing", True)
     _listen(str(uuid.uuid4()), (0.0, 1.0, 150.0, 199.0))
     tracker.track_play_event("stopped", 0.0, 0.0, None)
-    assert tracker.written(10) and _heard_nothing(lastfm)
+    assert tracker.written(10)
+    _send_now()
+    assert _outbox(node) == [] and worker.requests == []
 
 
-def test_a_switch_that_cannot_be_read_sends_nothing_and_says_so(node, monkeypatch, caplog):
-    _, lastfm = node
+def test_a_listen_the_switch_held_back_is_queued_once_it_is_on_before_the_threshold(node, worker):
+    _setting(node, "lastfm.scrobbling_enabled", False)
+    track = str(uuid.uuid4())
+    _listen(track, (0.0, 20.0))
+    assert _outbox(node) == []
+    _setting(node, "lastfm.scrobbling_enabled", True)
+    _listen(track, (120.0,))                          # past half of it: queued
+    assert _outbox(node) == [("Vale", "An Artist", "A Title", None, 200)]
+
+
+def test_a_listen_queued_while_the_switch_was_on_goes_whatever_it_says_by_then(node, worker):
+    """The switch decides at the listen's threshold, as it did while a
+    scrobble went at once."""
+    _queue(2)
+    _setting(node, "lastfm.scrobbling_enabled", False)
+    _send_now()
+    assert _sent(worker) == [["Song 0", "Song 1"]]
+
+
+def test_a_listen_queued_again_is_one_row(node, worker):
+    at = _queue(1)[0]
+    assert lastfm_scrobbles.queue(started_at=at, artist="An Artist", title="Song 0", album=None, duration=200.0)
+    assert len(_outbox(node)) == 1
+
+
+def test_a_name_is_bound_as_the_worker_reads_one(node, worker):
+    """What the Worker would refuse as malformed never reaches it: a name
+    is what is left without the whitespace round it — JavaScript's trim
+    counts the byte-order mark — at most 500 characters."""
+    at = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    assert lastfm_scrobbles.queue(started_at=at, artist="﻿ ", title="A Title", album=None, duration=200.0)
+    assert lastfm_scrobbles.queue(started_at=at, artist=" An Artist\n", title="﻿A Title " + "x" * 600,
+                                  album="﻿", duration=0.4)
+    (row,) = _outbox(node)
+    assert row[1] == "An Artist" and row[2] == ("A Title " + "x" * 600)[:500] and row[3:] == (None, None)
+
+
+def test_a_node_no_account_was_connected_on_queues_nothing_and_reads_no_switch(node, monkeypatch, caplog):
+    """Nothing to send, nothing to ask: with no account the switch is not
+    read — one that cannot be read says nothing."""
+    import db_pool
+    monkeypatch.setattr(lastfm_auth, "_account", {"username": None, "sk": None, "ticket": None})
+    pool = _pool(minconn=0, dbname="sautium_test_no_such_database", **PG)
+    monkeypatch.setattr(db_pool, "_pool", pool)
+    try:
+        with caplog.at_level("ERROR"):
+            assert tracker._lastfm_report("scrobble", track_id=None, artist="An Artist", title="A Title",
+                                          started_at=datetime.now(timezone.utc), album=None, duration=200.0)
+            assert tracker._lastfm_report("update_now_playing", track_id=None, artist="An Artist",
+                                          title="A Title")
+    finally:
+        pool.closeall()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+def test_a_switch_that_cannot_be_read_queues_nothing_and_says_so(node, worker, monkeypatch, caplog):
     import db_pool
     # A database that is not there: every read of the switch fails.
     pool = _pool(minconn=0, dbname="sautium_test_no_such_database", **PG)
@@ -110,75 +233,173 @@ def test_a_switch_that_cannot_be_read_sends_nothing_and_says_so(node, monkeypatc
             _listen(str(uuid.uuid4()), (0.0, 150.0))
     finally:
         pool.closeall()
-    assert _heard_nothing(lastfm)
-    assert any("Scrobbling" in r.getMessage() for r in caplog.records
-               if r.name == tracker.logger.name and r.levelname == "ERROR")
+    assert worker.requests == []
+    said = [r.getMessage() for r in caplog.records if r.name == tracker.logger.name and r.levelname == "ERROR"]
+    assert any(m.startswith("Last.fm: the listen was not queued") for m in said)
 
 
-def test_a_node_with_no_last_fm_session_reads_no_switch(node, monkeypatch, caplog):
-    """Nothing to send, nothing to ask: with no session the switch is not
-    read — one that cannot be read says nothing."""
-    import db_pool
-    monkeypatch.setattr(tracker, "_get_scrobbler", lambda: None)
-    pool = _pool(minconn=0, dbname="sautium_test_no_such_database", **PG)
-    monkeypatch.setattr(db_pool, "_pool", pool)
-    try:
-        with caplog.at_level("ERROR", logger=tracker.logger.name):
-            assert tracker._scrobble_async("update_now_playing", track_id=None,
-                                           artist="An Artist", title="A Title")
-    finally:
-        pool.closeall()
-    assert not [r for r in caplog.records
-                if r.name == tracker.logger.name and r.levelname == "ERROR"]
+# -- batches: on events, in the Worker's shape and size ----------------------------------
+
+def test_the_fiftieth_waiting_sends_a_full_batch_and_the_rest_waits(node, worker):
+    _queue(51)
+    lastfm_scrobbles.drain()
+    assert [len(batch) for batch in worker.scrobbled] == [50]
+    assert _sent(worker)[0][0] == "Song 0" and [r[2] for r in _outbox(node)] == ["Song 50"]
 
 
-def test_a_listen_the_switch_held_back_scrobbles_once_it_is_on_before_the_threshold(node):
-    conn, lastfm = node
-    _switch(conn, False)
-    track = str(uuid.uuid4())
-    _listen(track, (0.0, 20.0))           # its start: now-playing held back
-    _switch(conn, True)
-    _listen(track, (120.0,))              # past half of it: the scrobble goes
-    assert lastfm.called.wait(5)
-    assert lastfm.calls == ["scrobble"]
+def test_a_batch_is_what_the_workers_body_holds(node, worker):
+    """Fifty plays of the longest names, in a script of three bytes a
+    letter, come to more than the Worker's 64 KB: a batch takes the oldest
+    that fit, measured as the node encodes the body, and the rest go in the
+    next."""
+    name = "音" * lastfm_scrobbles._TEXT_MAX
+    _queue(50, artist=name, title=name, album=name)
+    _send_now()
+    assert sum(len(batch) for batch in worker.scrobbled) == 50 and len(worker.scrobbled) > 1
+    assert max(worker.sizes) <= 64 * 1024 - 4096          # room for a birth certificate
+    assert _outbox(node) == []
 
 
-@pytest.fixture
-def cooldowns(node, monkeypatch):
-    import api_cooldown
-    conn, _ = node
-    monkeypatch.setattr(api_cooldown, "_cache", {})
-    monkeypatch.setattr(api_cooldown, "_refused", {})
-    _switch(conn, True)
-    yield api_cooldown
-    with conn.cursor() as cur:
-        cur.execute("TRUNCATE external_api_cooldown")
+def test_the_backend_start_lets_what_a_last_run_left_go(node, worker, monkeypatch):
+    monkeypatch.setattr(lastfm_scrobbles, "_started", False)
+    monkeypatch.setattr(lastfm_scrobbles, "_consume", lambda: None)
+    _queue(3)
+    lastfm_scrobbles.start()
+    assert lastfm_scrobbles._flush.is_set()
+    lastfm_scrobbles.drain()
+    assert _sent(worker) == [["Song 0", "Song 1", "Song 2"]]
 
 
-def test_an_outages_window_holds_no_report(node, cooldowns):
-    """The window an outage armed outlasts it: the route back, the person's
-    listen goes to Last.fm as it would with no window at all."""
-    _, lastfm = node
-    cooldowns.arm("lastfm", "Last.fm unreachable: ConnectError", escalate=False)
-    assert cooldowns.cooling_down("lastfm") is not None
-    _listen(str(uuid.uuid4()), (0.0, 150.0))
-    assert lastfm.each.acquire(timeout=5) and lastfm.each.acquire(timeout=5)
-    assert sorted(lastfm.calls) == ["scrobble", "update_now_playing"]   # each on a thread of its own
+# -- waits, by the road's word ----------------------------------------------------------
+
+def test_the_workers_word_to_come_back_holds_the_outbox_for_its_seconds(node, worker):
+    _queue(2)
+    worker.next = [(429, {"error": "busy", "retry_after": 30})]
+    _send_now()
+    assert 25 < _held_for() <= 30 and len(_outbox(node)) == 2
+    lastfm_scrobbles.drain()
+    assert len(worker.requests) == 1                  # nothing asked before its time
 
 
-def test_a_refusal_holds_every_report_back_and_says_so(node, cooldowns, caplog):
-    """Last.fm asked us to stop: nothing goes, and what does not go is lost
-    to Last.fm — said at warning, the track by its id, never its title."""
-    _, lastfm = node
-    until = cooldowns.arm("lastfm", "Last.fm rate limit (29)")
-    track = str(uuid.uuid4())
-    with caplog.at_level("WARNING", logger=tracker.logger.name):
-        _listen(track, (0.0, 150.0, 199.0))
-        tracker.track_play_event("stopped", 0.0, 0.0, None)
-    assert tracker.written(10) and _heard_nothing(lastfm)
-    said = [r.getMessage() for r in caplog.records
-            if r.name == tracker.logger.name and r.levelname == "WARNING"]
-    stop = f"Last.fm asked us to stop until {until:%H:%M} UTC"
-    assert said == [f"Last.fm update_now_playing of track {track} not sent: {stop}",
-                    f"Last.fm scrobble of track {track} not sent: {stop}"]
-    assert not [r for r in caplog.records if "A Title" in r.getMessage() or "An Artist" in r.getMessage()]
+def test_a_spent_share_holds_the_outbox_until_the_time_the_worker_named(node, worker):
+    _queue(2)
+    worker.shares["scrobble"] = {"spent": 100, "share": 100}
+    _send_now()
+    assert abs(lastfm_scrobbles._held_until - worker.frees_at.timestamp()) < 2
+    assert len(_outbox(node)) == 2 and worker.scrobbled == []
+
+
+@pytest.mark.parametrize("answer", [
+    (503, {"error": "stopped", "since": "2026-12-10T10:00:00Z"}),
+    (200, {"ok": False, "lastfm": {"error": 13, "message": "Invalid method signature supplied"},
+           "charged": True}),
+    (400, {"error": "invalid"}),
+], ids=["stopped", "lastfm-error-13", "malformed"])
+def test_a_refusal_of_the_road_holds_every_play_for_a_backoff_that_doubles_to_a_day(node, worker, answer):
+    """Last.fm's word on the key, its verdict on the request as the Worker
+    built it, or the Worker's on a request it holds malformed (a node and a
+    Worker that disagree): never on a play — the plays wait, within
+    Last.fm's two weeks, and none is dropped."""
+    _queue(3)
+    backoffs = []
+    for _ in range(8):
+        worker.next = [answer]
+        _send_now()
+        backoffs.append(round(_held_for() / 60))
+        lastfm_scrobbles._held_until = 0.0            # its time passed
+    assert backoffs == [30, 60, 120, 240, 480, 960, 1440, 1440]
+    assert len(_outbox(node)) == 3 and worker.scrobbled == []
+
+    _send_now()                                       # the road open again
+    assert _sent(worker) == [["Song 0", "Song 1", "Song 2"]] and lastfm_scrobbles._backoff == 0.0
+
+
+def test_an_outage_holds_the_outbox_for_its_first_window_never_escalated(node, worker):
+    _queue(2)
+    worker.down = True
+    for _ in range(3):
+        _send_now()
+        assert 29 * 60 < _held_for() <= 30 * 60
+        lastfm_scrobbles._held_until = 0.0
+    assert len(_outbox(node)) == 2
+
+
+def test_lastfms_word_on_a_play_drops_that_play_alone(node, worker, monkeypatch, caplog):
+    answer = worker._answer
+
+    def refusing(path, req):
+        if any(play["track"] == "Song 1" for play in req["scrobbles"]):
+            return 200, {"ok": False, "lastfm": {"error": 6, "message": "Invalid parameters"}, "charged": True}
+        return answer(path, req)
+    monkeypatch.setattr(worker, "_answer", refusing)
+    _queue(3)
+    with caplog.at_level("ERROR", logger=lastfm_scrobbles.logger.name):
+        _send_now()
+    assert _sent(worker) == [["Song 0"], ["Song 2"]] and _outbox(node) == []
+    said = [r.getMessage() for r in caplog.records if r.name == lastfm_scrobbles.logger.name]
+    assert said == ["Last.fm refused a scrobble for good (Invalid parameters) — it is dropped"]
+
+
+def test_a_refused_session_keeps_the_plays_for_the_account_connected_again(node, worker):
+    _queue(2)
+    worker.next = [(403, {"error": "ticket"})]
+    _send_now()
+    assert lastfm_auth.held() is None and lastfm_auth.username() == "Vale"
+    assert len(_outbox(node)) == 2
+    # the listens heard meanwhile wait with them
+    _queue(1, start=datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=30))
+    assert len(_outbox(node)) == 3
+
+    lastfm_auth.persist("Vale", "a-new-session-key", "v1.a-new-ticket")
+    lastfm_scrobbles.connected()
+    lastfm_scrobbles.drain()
+
+    assert [len(batch) for batch in worker.scrobbled] == [3]
+    assert worker.requests[-1][1]["session"]["ticket"] == "v1.a-new-ticket"
+
+
+# -- what is dropped --------------------------------------------------------------------
+
+def test_a_listen_lastfm_would_no_longer_take_is_dropped_and_counted(node, worker, caplog):
+    _queue(2, start=datetime.now(timezone.utc) - timedelta(days=15))
+    _queue(1)
+    with caplog.at_level("WARNING", logger=lastfm_scrobbles.logger.name):
+        _send_now()
+    assert [len(batch) for batch in worker.scrobbled] == [1]
+    assert any("2 listen(s) waited past the two weeks" in r.getMessage() for r in caplog.records)
+
+
+def test_listens_queued_for_another_account_go_to_no_one(node, worker, caplog):
+    _queue(2)
+    lastfm_auth.persist("Someone-Else", "their-session-key", "v1.their-ticket")
+    with caplog.at_level("WARNING", logger=lastfm_scrobbles.logger.name):
+        _send_now()
+    assert worker.requests == [] and _outbox(node) == []
+    assert any("2 listen(s) queued for another Last.fm account" in r.getMessage() for r in caplog.records)
+
+
+# -- the now-playing, the person's own choice -------------------------------------------
+
+def test_the_now_playing_goes_only_where_the_person_turned_it_on(node, worker):
+    from routers import profile
+    assert profile.get_scrobbling() == {"enabled": True, "now_playing": False}
+    _listen(str(uuid.uuid4()), (0.0,))
+    assert worker.requests == []                      # off until turned on
+
+    profile.set_now_playing(profile.ScrobblingUpdate(enabled=True))
+    assert profile.get_scrobbling()["now_playing"] is True
+    _listen(str(uuid.uuid4()), (0.0,))
+
+    assert worker.sent.acquire(timeout=5)
+    # its thread keeps the Worker's word before this test's database goes
+    for sender in [t for t in threading.enumerate() if t.name == "lastfm-now"]:
+        sender.join(5)
+    assert worker.requests == [("/v1/nowplaying", {"session": ACCOUNT, "artist": "An Artist",
+                                                   "track": "A Title", "duration": 200})]
+
+
+def test_no_now_playing_while_the_scrobbles_wait_out_the_roads_word(node, worker):
+    _setting(node, "lastfm.now_playing", True)
+    lastfm_scrobbles._held_until = time.time() + 600
+    lastfm_scrobbles.playing_now(artist="An Artist", title="A Title", album=None, duration=200.0)
+    assert worker.requests == []

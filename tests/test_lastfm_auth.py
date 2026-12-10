@@ -1,17 +1,18 @@
 """The Last.fm authorization flow (backend/lastfm_auth.py): Last.fm's web
 flow — the page names this node as the callback, the redirect is the
 completion event, the nonce is the admission, the page's deadline an event
-of its own. Last.fm, the database, the history walk and the deadline's
-timer are stubbed — the exchange is one call, the persistence one upsert
-per key."""
+of its own. The page and the session are the network's Worker's
+(LASTFM-WORKER-1): the node holds no key, and what it earns is the session
+with the Worker's ticket for it. The Worker's two routes, the database, the
+history walk, the scrobbles and the deadline's timer are stubbed — the page
+and the exchange are one call each, the persistence one upsert per key."""
 
 import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-import pylast
 import pytest
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -22,6 +23,7 @@ import auth_hmac
 import lastfm
 import lastfm_auth
 import lastfm_history
+import lastfm_scrobbles
 
 ORIGIN = "http://127.0.0.1:18000"
 PHONE = "http://192.168.1.5:18000"
@@ -48,16 +50,29 @@ class FakeTimer:
 
 
 class FakeService:
-    """auth.getSession: a session for every token, unless the token is
-    refused (Last.fm's verdict) or the source stays silent."""
+    """The Worker's connection routes as lastfm.LastFmService asks them: the
+    authorisation page for a callback (its key in it, not ours), and
+    auth.getSession — a session and its ticket for every token, unless the
+    token is refused (Last.fm's verdict) or the source stays silent."""
     refused: set = set()
     silent = 0                       # exchanges that get no answer
     during = None                    # runs inside the exchange
+    unborn = False                   # no birth certificate: nothing can ask
+    unreachable = False
     exchanged: list = []
+    pages: list = []
     lanes: list = []
 
     def __init__(self, lane):
         FakeService.lanes.append(lane)
+
+    def auth_url(self, callback):
+        if FakeService.unborn:
+            raise lastfm.Unborn("this node has no birth certificate yet")
+        if FakeService.unreachable:
+            raise lastfm.Unreachable("the Last.fm proxy cannot be reached (ConnectError)")
+        FakeService.pages.append(callback)
+        return "https://www.last.fm/api/auth/?" + urlencode({"api_key": "the-workers-key", "cb": callback})
 
     def auth_session(self, token):
         FakeService.exchanged.append(token)
@@ -67,30 +82,30 @@ class FakeService:
             FakeService.silent -= 1
             raise lastfm.SourceUnavailable("Last.fm is offline")
         if token in FakeService.refused:
-            raise pylast.WSError(None, "14", "Unauthorized Token - This token has not been authorized")
-        return "sk-" + token, "listener"
+            raise lastfm.LastFmError(14, "Unauthorized Token - This token has not been authorized")
+        return {"username": "listener", "sk": "sk-" + token, "ticket": "v1.ticket-" + token}
 
 
 @pytest.fixture(autouse=True)
 def flow(monkeypatch):
-    """A fresh module: no flow, no session, Last.fm, the database, the
-    history walk and the timer replaced, every wake counted."""
+    """A fresh module: no flow, no session, the Worker, the database, the
+    history walk, the scrobbles and the timer replaced, every wake counted."""
     persisted, wakes, walks = [], [], []
     FakeTimer.armed = []
     FakeService.refused, FakeService.silent, FakeService.during = set(), 0, None
-    FakeService.exchanged, FakeService.lanes = [], []
+    FakeService.unborn = FakeService.unreachable = False
+    FakeService.exchanged, FakeService.pages, FakeService.lanes = [], [], []
     monkeypatch.setattr(lastfm, "LastFmService", FakeService)
     monkeypatch.setattr(lastfm_auth, "threading", SimpleNamespace(Timer=FakeTimer))
     monkeypatch.setattr(lastfm_auth, "_upsert", lambda key, value: persisted.append((key, value)))
     monkeypatch.setattr(lastfm_auth, "_notify", lambda: wakes.append(1))
     monkeypatch.setattr(lastfm_history, "start", walks.append)
+    monkeypatch.setattr(lastfm_scrobbles, "connected", lambda: walks.append("scrobbles"))
     monkeypatch.setattr(auth_hmac, "host_allowed",
                         lambda host: host in ("127.0.0.1:18000", "192.168.1.5:18000"))
     monkeypatch.setattr(lastfm_auth, "_flow", None)
     monkeypatch.setattr(lastfm_auth, "_last_error", None)
-    monkeypatch.setattr(lastfm_auth.settings, "lastfm_api_key", "k")
-    monkeypatch.setattr(lastfm_auth.settings, "lastfm_session_key", None)
-    monkeypatch.setattr(lastfm_auth.settings, "lastfm_username", None)
+    monkeypatch.setattr(lastfm_auth, "_account", {"username": None, "sk": None, "ticket": None})
     return persisted, wakes, walks
 
 
@@ -103,12 +118,15 @@ def test_start_opens_the_web_flow_with_this_node_as_the_callback():
     nonce = _nonce()
     parts = urlsplit(url)
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == "https://www.last.fm/api/auth/"
-    # Exactly the key and the callback: a `token` would make the page the
-    # desktop flow, which ends on Last.fm's own page and never redirects.
+    # Exactly the Worker's key and the callback: a `token` would make the
+    # page the desktop flow, which ends on Last.fm's own page and never
+    # redirects.
     assert parse_qs(parts.query) == {
-        "api_key": ["k"],
+        "api_key": ["the-workers-key"],
         "cb": ["http://127.0.0.1:18000/lastfm/auth/callback/" + nonce],
     }
+    assert FakeService.pages == ["http://127.0.0.1:18000/lastfm/auth/callback/" + nonce]
+    assert FakeService.lanes == [lastfm.CONNECT]
     assert len(nonce) >= 21          # 16 random bytes, urlsafe
     assert [t.interval for t in FakeTimer.armed] == [lastfm_auth.FLOW_TTL_SECONDS]
     assert FakeService.exchanged == []
@@ -126,6 +144,23 @@ def test_a_live_flow_is_handed_back_to_the_address_that_started_it():
     nonce = _nonce()
     assert lastfm_auth.start(ORIGIN) == first
     assert _nonce() == nonce and len(FakeTimer.armed) == 1
+    assert len(FakeService.pages) == 1               # the Worker asked once
+
+
+def test_a_node_with_no_account_is_told_to_create_it_first():
+    """Every request to the Worker is signed by the node's born key: a node
+    with no birth certificate cannot ask for the page."""
+    FakeService.unborn = True
+    with pytest.raises(lastfm_auth.FlowError, match="create it first"):
+        lastfm_auth.start(ORIGIN)
+    assert lastfm_auth._flow is None and FakeTimer.armed == []
+
+
+def test_a_worker_out_of_reach_opens_no_flow():
+    FakeService.unreachable = True
+    with pytest.raises(lastfm_auth.FlowError, match="cannot be reached now"):
+        lastfm_auth.start(ORIGIN)
+    assert lastfm_auth._flow is None and FakeTimer.armed == []
 
 
 def test_another_address_gets_a_flow_of_its_own():
@@ -182,12 +217,16 @@ def test_the_callback_finishes_the_flow(flow):
     assert lastfm_auth.callback(nonce, "granted") == "listener"
 
     assert FakeService.exchanged == ["granted"]
-    # Counted in the node's Last.fm budget, never refused by it (LASTFM-LAZY-1 Q2)
-    assert FakeService.lanes == [lastfm.CONNECT] and lastfm.CONNECT.ceiling is None
-    assert persisted == [("lastfm.session_key", "sk-granted"), ("lastfm.username", "listener")]
+    # In the scrobbles' lane at the Worker, a person's patience here
+    assert FakeService.lanes == [lastfm.CONNECT, lastfm.CONNECT]
+    assert lastfm.CONNECT.worker == "scrobble" and lastfm.CONNECT.rank == 0
+    assert persisted == [("lastfm.username", "listener"), ("lastfm.session_key", "sk-granted"),
+                         ("lastfm.ticket", "v1.ticket-granted")]
+    assert lastfm_auth.held() == {"username": "listener", "sk": "sk-granted", "ticket": "v1.ticket-granted"}
     assert lastfm_auth.status() == {
         "authorized": True, "username": "listener", "pending": False, "auth_url": None, "error": None}
-    assert wakes == [1] and walks == ["connected"]
+    # the history's walk begins, and the scrobbles that waited go
+    assert wakes == [1] and walks == ["connected", "scrobbles"]
     assert FakeTimer.armed[0].cancelled
     # One connection per flow: the same link a second time earns nothing.
     with pytest.raises(lastfm_auth.FlowError, match="expired"):
@@ -318,7 +357,7 @@ def test_the_deadline_does_not_undo_a_grant_mid_exchange(flow):
 
     status = lastfm_auth.status()
     assert status["authorized"] is True and status["error"] is None
-    assert walks == ["connected"]
+    assert walks == ["connected", "scrobbles"]
     assert wakes == [1]                  # the outcome alone, no "expired" before it
 
 
@@ -336,3 +375,40 @@ def test_last_fm_silent_past_the_deadline_ends_the_flow_as_expired(flow):
     status = lastfm_auth.status()
     assert status["pending"] is False and status["error"] == "The Last.fm page expired."
     assert wakes == [1] and persisted == []
+
+
+# -- the account the node holds -------------------------------------------------------
+
+@pytest.mark.parametrize("rows, held, error", [
+    ({"lastfm.username": "listener", "lastfm.session_key": "sk", "lastfm.ticket": "v1.t"}, True, None),
+    # made with the key the releases shipped, before the Worker: its session
+    # is no use to the Worker's key, and the node says so
+    ({"lastfm.username": "listener", "lastfm.session_key": "sk"}, False, lastfm_auth._BEFORE_THE_WORKER),
+    ({}, False, None),
+], ids=["held", "before-the-worker", "never-connected"])
+def test_the_account_is_held_with_the_workers_ticket_alone(monkeypatch, rows, held, error):
+    import db_pool
+    monkeypatch.setattr(db_pool, "db_query", lambda sql, params: [{"key": k, "value": v} for k, v in rows.items()])
+    lastfm_auth.load_from_db()
+    assert (lastfm_auth.held() is not None) is held
+    assert lastfm_auth.username() == rows.get("lastfm.username")
+    assert lastfm_auth.status()["error"] == error
+
+
+def test_a_rejected_session_is_forgotten_and_its_account_kept(flow, monkeypatch):
+    """Last.fm's error 9, or the Worker's refusal of the ticket: the session
+    and its ticket go, here and in the rows; the account's name stays — its
+    history and its waiting scrobbles are its own — and Profile offers to
+    connect again."""
+    import db_pool
+    persisted, wakes, walks = flow
+    deleted = []
+    monkeypatch.setattr(db_pool, "db_execute", lambda sql, params: deleted.append(params))
+    lastfm_auth.persist("listener", "sk", "v1.t")
+    lastfm_auth.session_rejected()
+    assert deleted == [(["lastfm.session_key", "lastfm.ticket"],)]
+    assert lastfm_auth.held() is None and lastfm_auth.username() == "listener"
+    assert "connect it again" in lastfm_auth.status()["error"] and wakes == [1]
+    assert lastfm_auth.rejects_session(lastfm.LastFmError(9, "Invalid session key"))
+    assert lastfm_auth.rejects_session(lastfm.TicketRefused("not this node's ticket"))
+    assert not lastfm_auth.rejects_session(lastfm.LastFmError(14, "Unauthorized Token"))

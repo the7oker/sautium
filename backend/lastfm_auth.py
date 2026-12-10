@@ -4,6 +4,12 @@ Web UI and the launcher's first-run dialog.
 Last.fm's web flow ends in a redirect. The authorization page is opened with
 the API key and a callback (`cb`) naming this node, and when the user grants
 access Last.fm mints a token and sends the browser to the callback with it.
+The key is the network's Worker's (worker/lastfm.js, LASTFM-WORKER-1), and so
+is the page: the Worker hands it to a born node for its callback, and turns
+the token into the session (auth.getSession, which the secret signs) and a
+ticket that binds the session to this node's key — every later request of
+the account carries both, and the Worker signs only for the session its
+ticket names.
 That redirect IS the completion event: /lastfm/auth/callback/<nonce>
 exchanges the token for the session key, persists it and wakes every client
 on /lastfm/auth/stream — nobody has to guess when the browser step is over.
@@ -35,22 +41,19 @@ import secrets
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
-import pylast
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 import auth_hmac
-from config import settings
 from serving import EventStream
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/lastfm/auth", tags=["lastfm"])
 
-AUTH_PAGE = "https://www.last.fm/api/auth/"
 CALLBACK_PREFIX = "/lastfm/auth/callback/"
 
 # How long an open authorization page stays good: a slow login on the
@@ -63,6 +66,7 @@ _EXPIRED = "The Last.fm page expired."
 
 _SESSION_KEY_KEY = "lastfm.session_key"
 _USERNAME_KEY = "lastfm.username"
+_TICKET_KEY = "lastfm.ticket"
 
 
 class FlowError(Exception):
@@ -82,16 +86,21 @@ class Flow:
 _flow: Optional[Flow] = None
 _last_error: Optional[str] = None               # how the last flow failed, until the next start
 _lock = threading.Lock()
+# One start at a time: the page is the Worker's answer, asked outside _lock,
+# and a double tap must still produce one page
+_starting = threading.Lock()
+# The account as user_settings holds it (load_from_db, persist): the
+# session is held when its key and the Worker's ticket for it both are
+_account: Dict[str, Optional[str]] = {"username": None, "sk": None, "ticket": None}
 _sse_clients: list = []
 _sse_lock = threading.Lock()
 
 
 # -- Persistence --------------------------------------------------------------
 #
-# Pydantic Settings reads .env once at startup, so what the flow earns goes to
-# user_settings and onto `settings` at runtime; the lifespan hook overlays the
-# rows again on the next start. Nothing is written to .env — the launcher keeps
-# it read-only after generating it.
+# What the flow earns goes to user_settings and into this module at runtime;
+# the lifespan hook reads the rows again on the next start (load_from_db).
+# The flow is the one road: no environment variable names a session.
 
 def _upsert(key: str, value: str) -> None:
     from db_pool import db_execute
@@ -105,52 +114,81 @@ def _upsert(key: str, value: str) -> None:
     )
 
 
-def persist(session_key: str, username: Optional[str]) -> None:
+def persist(username: str, session_key: str, ticket: str) -> None:
+    _upsert(_USERNAME_KEY, username)
     _upsert(_SESSION_KEY_KEY, session_key)
-    if username:
-        _upsert(_USERNAME_KEY, username)
-    settings.lastfm_session_key = session_key
-    if username:
-        settings.lastfm_username = username
+    _upsert(_TICKET_KEY, ticket)
+    _account.update(username=username, sk=session_key, ticket=ticket)
+
+
+def username() -> Optional[str]:
+    """The Last.fm account this node connected, held or not: one Last.fm or
+    the Worker stopped taking, or one made before the Worker, waits for the
+    person to connect it again — its listens are queued meanwhile
+    (lastfm_scrobbles), and go once it is."""
+    return _account["username"]
+
+
+def held() -> Optional[Dict[str, str]]:
+    """The session as the Worker takes it ({username, sk, ticket}), or None
+    while there is none to send — never connected, Last.fm or the Worker no
+    longer taking it, or one made before the Worker (no ticket)."""
+    if _account["username"] and _account["sk"] and _account["ticket"]:
+        return {"username": _account["username"], "sk": _account["sk"],
+                "ticket": _account["ticket"]}
+    return None
 
 
 # Last.fm's error 9, "Invalid session key - Please re-authenticate": the owner
-# revoked the access, or the session was issued to an app this node no longer
-# uses — the API key changed on 2026-10-05.
-_INVALID_SESSION = "9"
+# revoked the access, or the session was issued to a key the Worker no longer
+# holds. The Worker's refusal of the ticket: the node's key is not the one the
+# session was bound to (an identity rotation since).
+_INVALID_SESSION = 9
 
 
 def rejects_session(exc: BaseException) -> bool:
-    return isinstance(exc, pylast.WSError) and str(exc.status) == _INVALID_SESSION
+    from lastfm import LastFmError, TicketRefused
+    return isinstance(exc, TicketRefused) or (isinstance(exc, LastFmError)
+                                              and exc.code == _INVALID_SESSION)
+
+
+_RECONNECT = "Last.fm no longer accepts this node's connection — connect it again."
+# A session made before the Worker (LASTFM-WORKER-1) belongs to the API key
+# the releases shipped; the Worker's key cannot use it. Draft words
+# (WORDS-SITTING).
+_BEFORE_THE_WORKER = ("Sautium now reaches Last.fm through its own server, "
+                      "and your connection was made before it — connect Last.fm again.")
 
 
 def session_rejected() -> None:
-    """Last.fm no longer honours the session: forget it — the row and the copy
-    in `settings` — so Profile › Last.fm offers to connect again instead of
-    reading "connected" over scrobbles that go nowhere. A session that came
-    from .env (LASTFM_SESSION_KEY) returns at the next start; it belongs
-    there only on a node without the in-app flow."""
+    """Last.fm or the Worker no longer honours the session: forget it — its
+    key and ticket, here and in the rows — so Profile › Last.fm offers to
+    connect again instead of reading "connected" over scrobbles that go
+    nowhere. The account's name stays: its history and its waiting
+    scrobbles are its own, and connecting it again takes them up."""
     global _last_error
     from db_pool import db_execute
-    db_execute("DELETE FROM user_settings WHERE key = %s", (_SESSION_KEY_KEY,))
-    settings.lastfm_session_key = None
+    db_execute("DELETE FROM user_settings WHERE key = ANY(%s)", ([_SESSION_KEY_KEY, _TICKET_KEY],))
+    _account.update(sk=None, ticket=None)
     with _lock:
-        _last_error = "Last.fm no longer accepts this node's connection — connect it again."
-    logger.warning("Last.fm rejected the session key — the connection is dropped")
+        _last_error = _RECONNECT
+    logger.warning("Last.fm rejected the session — the connection is dropped")
     _notify()
 
 
 def load_from_db() -> None:
-    """Overlay the user_settings credentials onto `settings`. DB wins over env."""
-    try:
-        from db_pool import db_query_one
-        for key, attr in ((_SESSION_KEY_KEY, "lastfm_session_key"),
-                          (_USERNAME_KEY, "lastfm_username")):
-            row = db_query_one("SELECT value FROM user_settings WHERE key = %(k)s", {"k": key})
-            if row and row.get("value"):
-                setattr(settings, attr, row["value"])
-    except Exception as e:
-        logger.warning(f"Failed to load Last.fm credentials from DB: {e}")
+    """The account from user_settings, at startup. A session without the
+    Worker's ticket is one made before the Worker: not held, and said."""
+    global _last_error
+    from db_pool import db_query
+    rows = {r["key"]: r["value"] for r in db_query(
+        "SELECT key, value FROM user_settings WHERE key = ANY(%s)",
+        ([_USERNAME_KEY, _SESSION_KEY_KEY, _TICKET_KEY],))}
+    _account.update(username=rows.get(_USERNAME_KEY) or None, sk=rows.get(_SESSION_KEY_KEY) or None,
+                    ticket=rows.get(_TICKET_KEY) or None)
+    if _account["sk"] and not _account["ticket"]:
+        with _lock:
+            _last_error = _BEFORE_THE_WORKER
 
 
 # -- The flow -----------------------------------------------------------------
@@ -178,23 +216,34 @@ def start(origin: str) -> str:
     would be sent back to 127.0.0.1. The newest flow wins; a page still open
     on the other address lands on "expired". Both hold mid-exchange too: the
     exchange still reports its outcome, which leaves a newer flow's status
-    alone (`_end`)."""
+    alone (`_end`). The page is the Worker's answer for this callback; the
+    starts take turns, so the second of a double tap finds the first's
+    flow."""
     global _flow, _last_error
+    from lastfm import CONNECT, LastFmService, SourceUnavailable, Unborn
     callback_base = _callback_base(origin)
-    with _lock:
-        if _flow is not None and _flow.callback_base == callback_base:
-            return _flow.auth_url
-        if _flow is not None:
-            _flow.deadline.cancel()
+    with _starting:
+        with _lock:
+            if _flow is not None and _flow.callback_base == callback_base:
+                return _flow.auth_url
         nonce = secrets.token_urlsafe(16)
-        auth_url = AUTH_PAGE + "?" + urlencode({"api_key": settings.lastfm_api_key,
-                                                "cb": callback_base + nonce})
-        _flow = Flow(nonce, callback_base, auth_url)
-        _flow.deadline = threading.Timer(FLOW_TTL_SECONDS, _expire, (_flow,))
-        _flow.deadline.daemon = True
-        _flow.deadline.start()
-        _last_error = None
-        return auth_url
+        try:
+            auth_url = LastFmService(CONNECT).auth_url(callback_base + nonce)
+        except Unborn as e:
+            # Draft words (WORDS-SITTING)
+            raise FlowError("Connecting Last.fm needs this node's Sautium account — "
+                            "create it first.") from e
+        except SourceUnavailable as e:
+            raise FlowError(f"Last.fm cannot be reached now ({e}) — try again later.") from e
+        with _lock:
+            if _flow is not None:
+                _flow.deadline.cancel()
+            _flow = Flow(nonce, callback_base, auth_url)
+            _flow.deadline = threading.Timer(FLOW_TTL_SECONDS, _expire, (_flow,))
+            _flow.deadline.daemon = True
+            _flow.deadline.start()
+            _last_error = None
+            return auth_url
 
 
 def _expire(flow: Flow) -> None:
@@ -233,7 +282,7 @@ def callback(nonce: str, token: str) -> str:
     page when nothing was earned. A stale or foreign nonce changes nothing
     and wakes nobody, and neither does a second callback while the first is
     still exchanging."""
-    from lastfm import CONNECT, LastFmService, SourceUnavailable
+    from lastfm import CONNECT, LastFmError, LastFmService, SourceUnavailable
     with _lock:
         flow = _flow
         if flow is None or not secrets.compare_digest(flow.nonce.encode(), nonce.encode()):
@@ -247,8 +296,8 @@ def callback(nonce: str, token: str) -> str:
                             "Return to Sautium.")
         flow.exchanging = True
     try:
-        session_key, username = LastFmService(CONNECT).auth_session(token)
-        persist(session_key, username)
+        session = LastFmService(CONNECT).auth_session(token)
+        persist(session["username"], session["sk"], session["ticket"])
     except SourceUnavailable as e:
         # No answer about the token, which Last.fm keeps good for an hour:
         # the flow stays, and reloading this page asks again — while it is
@@ -263,7 +312,7 @@ def callback(nonce: str, token: str) -> str:
                             "Return to Sautium and start again.") from e
         raise FlowError(f"Last.fm did not answer ({e}). "
                         "Reload this page to finish connecting.") from e
-    except pylast.WSError as e:
+    except LastFmError as e:
         # Last.fm's verdict about the token it sent itself: not worth a
         # second try — the next start mints a fresh flow.
         logger.warning("Last.fm refused the authorisation token: %s", e)
@@ -278,10 +327,13 @@ def callback(nonce: str, token: str) -> str:
     _end(flow, None)
     logger.info("Last.fm authorized")
     # The connection is the import's first trigger: the owner's history is
-    # what makes a new node's Home theirs (backend/lastfm_history.py).
+    # what makes a new node's Home theirs (backend/lastfm_history.py); and
+    # the scrobbles that waited for it go (lastfm_scrobbles).
     import lastfm_history
+    import lastfm_scrobbles
     lastfm_history.start("connected")
-    return username
+    lastfm_scrobbles.connected()
+    return session["username"]
 
 
 def status() -> Dict[str, Any]:
@@ -289,8 +341,8 @@ def status() -> Dict[str, Any]:
         flow = _flow
         error = _last_error
     return {
-        "authorized": bool(settings.lastfm_session_key),
-        "username": settings.lastfm_username or "",
+        "authorized": held() is not None,
+        "username": _account["username"] or "",
         "pending": flow is not None,
         "auth_url": flow.auth_url if flow else None,
         "error": error,

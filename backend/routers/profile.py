@@ -260,10 +260,12 @@ def delete_avatar() -> Dict[str, Any]:
 # Scrobbling toggle (preference, persisted in user_settings)
 # ============================================================
 
-# Persisted independently of `lastfm_session_key` so the user can keep
-# their Last.fm OAuth connected for enrichment / bio fetches but pause
-# scrobbling without re-authorising later. Defaults to True so existing
-# connected users keep their previous behaviour.
+# Kept apart from the session (lastfm_auth) so the person can keep Last.fm
+# connected — the history import — and pause scrobbling without connecting
+# again. On unless turned off. The now-playing beside it is off unless turned
+# on (lastfm_scrobbles.now_playing_on): a scrobble is the person's listen
+# once it counts, the now-playing tells the profile's visitors what plays
+# at this moment.
 _SCROBBLING_KEY = "lastfm.scrobbling_enabled"
 
 
@@ -283,7 +285,8 @@ class ScrobblingUpdate(BaseModel):
 
 @router.get("/scrobbling")
 def get_scrobbling() -> Dict[str, Any]:
-    return {"enabled": _read_scrobbling()}
+    import lastfm_scrobbles
+    return {"enabled": _read_scrobbling(), "now_playing": lastfm_scrobbles.now_playing_on()}
 
 
 @router.put("/scrobbling")
@@ -298,6 +301,13 @@ def set_scrobbling(req: ScrobblingUpdate) -> Dict[str, Any]:
         (_SCROBBLING_KEY, json.dumps(req.enabled)),
     )
     return {"enabled": req.enabled}
+
+
+@router.put("/scrobbling/now-playing")
+def set_now_playing(req: ScrobblingUpdate) -> Dict[str, Any]:
+    import lastfm_scrobbles
+    lastfm_scrobbles.set_now_playing(req.enabled)
+    return {"now_playing": req.enabled}
 
 
 # ============================================================

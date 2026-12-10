@@ -368,7 +368,7 @@ def lastfm(node, monkeypatch):
     said: list = []
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_carried", False)
-    monkeypatch.setattr(tracker, "_scrobble_async",
+    monkeypatch.setattr(tracker, "_lastfm_report",
                         lambda method, **kw: (said.append((method, kw)), True)[1])
     return said
 
@@ -429,7 +429,7 @@ def test_a_listen_is_one_listen_across_a_rewrite_of_its_tracks_uuid(
     assert tracker._play_session is None
     assert _listens(node) == [(new, started, 150.0, True, False, node["files"][0])]
     assert [m for m, _kw in lastfm] == ["update_now_playing", "scrobble"]
-    assert lastfm[-1][1]["timestamp"] == int(started.timestamp())
+    assert lastfm[-1][1]["started_at"] == started
     cur.execute("SELECT track_id::text, play_count, skip_count FROM local_play_stats")
     assert cur.fetchall() == [(new, 1, 0)]
 

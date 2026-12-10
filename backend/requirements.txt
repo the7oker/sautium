@@ -51,9 +51,6 @@ openai>=1.17.0   # DefaultHttpxClient: the client carries the node's TLS policy 
 mcp>=1.2,<2
 
 # External APIs
-# The process-wide Last.fm pace hooks pylast internals (_delay_call,
-# limit_rate, _Request) — tests/test_lastfm_pace.py fails if they move.
-pylast>=7,<8
 lyricsgenius>=3.0.0
 
 # P2P Identity + the node backup envelope (desktop/node_backup.py). An Intel
