@@ -259,11 +259,13 @@ class CanonicalQueue:
         HQPlayer the file system — a CUE slice's cut is looked for beside its
         image's source (B-243) — so the queue's readers (the status, the
         pages, HQPlayer's poller) never wait on a disk for it. What it read
-        lands under the lock as a read_ways_in does (reread's rules): a slot
-        a later read landed on keeps that one (a rebind's for the active
-        output among them), a slot that changed since its read (the lane
-        settled it, a rebind with no output attached moved it) is read
-        again, and so is one that joined the queue meanwhile — until every
+        lands under the lock pass by pass, each pass what did not race —
+        not whole or not at all, as a read_ways_in lands (reread): the
+        output it is read for is being attached, and hears of the queue only
+        once this returns. A slot a later read landed on keeps that one (a rebind's
+        for the active output among them), a slot that changed since its
+        read (the lane settled it, a rebind with no output attached moved
+        it) is read again, and so is one that joined the queue meanwhile — until every
         slot holds a read made for this output. `live` — whether that output
         is still the one attached, asked under the lock at every landing: a
         read made for an output detached meanwhile is no one's and lands
@@ -424,8 +426,7 @@ class CanonicalQueue:
             queued = {id(it) for it in self._items}
             self._read_by = {k: v for k, v in self._read_by.items() if k in queued}
             rows = [(it, seen, play) for it, seen, play in rows if id(it) in queued]
-            raced = [it for it, seen, _ in rows
-                     if self._read_by.get(id(it), 0) <= ticket and not _still(it, seen)]
+            raced = self._changed_since(ticket, rows)
             if raced:
                 return [], None, raced
             changed, owed = [], False
@@ -446,6 +447,20 @@ class CanonicalQueue:
                 _file_lengths(changed)
                 self._version += 1
             return changed, owed, []
+
+    def raced(self, read: tuple) -> list:
+        """The slots of `read` (read_ways_in) still queued that changed since
+        it was made, no later read landed on them: a read that names any
+        writes nothing (reread)."""
+        ticket, rows = read
+        with self._lock:
+            queued = {id(it) for it in self._items}
+            return self._changed_since(ticket, [r for r in rows if id(r[0]) in queued])
+
+    def _changed_since(self, ticket: int, rows: list) -> list:
+        """Caller holds the queue's lock."""
+        return [it for it, seen, _ in rows
+                if self._read_by.get(id(it), 0) <= ticket and not _still(it, seen)]
 
     def swap_play(self, item: "QueueItem", expected: Optional[dict], play: Optional[dict], *,
                   bump: bool = True, before=None) -> bool:

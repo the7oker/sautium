@@ -303,16 +303,14 @@ class FakeRenderer:
     def hold(self, action: str) -> Callable[[], None]:
         """`action` takes no effect and gets no answer until the release
         returned here is called."""
-        let_go = threading.Event()
-
         async def _held():
-            self._holds[action] = (asyncio.Event(), let_go)
+            self._holds[action] = (asyncio.Event(), threading.Event())
         self._run(_held())
 
         def release() -> None:         # again is harmless
             held = self._holds.pop(action, None)
             if held is not None:
-                let_go.set()            # at work from here, before its loop runs (Stage.held)
+                held[1].set()           # at work from here, before its loop runs (Stage.held)
                 self._loop.call_soon_threadsafe(held[0].set)
         return release
 

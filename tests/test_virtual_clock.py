@@ -417,7 +417,8 @@ def test_a_task_the_test_lets_go_is_at_work_before_its_loop_runs_it_on():
     stepped the clock past the load the test had just let go."""
     stage = playback_clocks.Stage()
     loop = asyncio.new_event_loop()
-    threading.Thread(target=loop.run_forever, daemon=True, name="a stage's loop").start()
+    runs = threading.Thread(target=loop.run_forever, daemon=True, name="a stage's loop")
+    runs.start()
     gate, busy, free = threading.Event(), threading.Event(), threading.Event()
 
     async def load():
@@ -439,3 +440,5 @@ def test_a_task_the_test_lets_go_is_at_work_before_its_loop_runs_it_on():
         free.set()
         gate.set()
         loop.call_soon_threadsafe(loop.stop)
+        runs.join(10)
+        loop.close()

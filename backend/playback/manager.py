@@ -1893,6 +1893,13 @@ class PlaybackManager:
         while True:
             if read is None:
                 read = self._read_reach()
+            if self.queue.raced(read[1]):
+                # Stale before any mutation is taken for it: read again. A
+                # mutation's end looks at the lane's window, and a resolve it
+                # starts that fails at once (a provider's bug) sets its slot
+                # back meanwhile — every read made after would race it
+                read = None
+                continue
             settled = None
             with self._output_mutation(lambda: self._active) as backend:
                 if backend is None:

@@ -452,9 +452,9 @@ def test_a_read_the_lane_raced_writes_nothing_until_it_is_read_again_whole(node,
 
     real, reads = mgr._read_reach, []
 
-    def read_reach(*among):
-        got = real(*among)
-        reads.append(among)
+    def read_reach(*args):
+        got = real(*args)
+        reads.append(got[1][0])         # the read's number
         if len(reads) == 1:
             read.set()                  # slot 4 named under this read
             assert named.wait(10)

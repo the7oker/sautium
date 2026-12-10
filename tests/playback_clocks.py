@@ -1231,8 +1231,8 @@ class _Job:
         self.asking = None                  # (port, action) of the request it waits on the answer to
 
     def rests(self) -> bool:
-        return ((self.gate is not None and not self.gate.is_set())
-                or (self.nap is not None and not self.nap.struck))
+        gate, nap = self.gate, self.nap     # each read once: the task's thread clears them
+        return (gate is not None and not gate.is_set()) or (nap is not None and not nap.struck)
 
 
 class _Nap:
