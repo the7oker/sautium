@@ -176,6 +176,78 @@ def test_the_chosen_hqplayer_is_asked_as_before(default_hqp, cur):
     assert hqp_library.driven() == ("127.0.0.1", fake.port)
 
 
+# -- B-362: the HQPlayer on this machine is saved under the machine's name -------------------
+#
+# The scan finds the HQPlayer on this machine at one of its LAN addresses, and the
+# pick saved that address: the master Pi, moved from Wi-Fi to the wire, kept a pick
+# of an address it no longer had. "192.0.2.7" stands in for this machine's Wi-Fi
+# address: one of its own while it is in the Host guard's set, gone once it is not.
+
+WIFI = "192.0.2.7"
+
+
+@pytest.fixture
+def wifi(monkeypatch):
+    """This machine's Wi-Fi address, while the test holds it — `gone()` is the
+    network change; a launcher or a host-networked node, whose own name is the
+    loopback the fake listens on."""
+    import auth_hmac
+    import claude_code_runner
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", False)
+    monkeypatch.setattr(auth_hmac, "_allowed_hosts", auth_hmac._allowed_host_set() | {WIFI})
+    monkeypatch.setattr(auth_hmac, "_host_misses", {})
+
+    def gone():
+        auth_hmac._allowed_hosts = auth_hmac._allowed_hosts - {WIFI}
+        auth_hmac._last_scan = float("-inf")
+    return gone
+
+
+def test_a_pick_of_this_machine_at_its_lan_address_outlives_the_address(default_hqp, cur, wifi):
+    fake = default_hqp
+    settings_router._apply_hqplayer_address(WIFI, fake.port)
+    assert _saved(cur)["hqplayer.host"] == "127.0.0.1"
+    wifi()
+    settings.hqplayer_host = None
+    settings_router.load_hqplayer_from_db()
+    assert hqp_library.driven() == ("127.0.0.1", fake.port)
+    assert hqp_router.get_state()["connected"] is True
+
+
+@pytest.mark.parametrize("host", ["192.0.2.10", "127.0.0.1", "localhost", "host.docker.internal"])
+def test_another_machine_and_this_machines_names_are_saved_as_picked(default_hqp, cur, wifi, host):
+    settings_router._apply_hqplayer_address(host, 4321)
+    assert _saved(cur)["hqplayer.host"] == host
+
+
+@pytest.mark.parametrize("docker,host_network,name", [(False, False, "127.0.0.1"), (True, True, "127.0.0.1"),
+                                                      (True, False, "host.docker.internal")])
+def test_this_machines_name_is_the_one_its_node_reaches_it_by(monkeypatch, docker, host_network, name):
+    """A launcher and a host-networked Docker node share the host's loopback;
+    a bridged Docker node (Docker Desktop) reaches the host by Docker's name."""
+    import claude_code_runner
+    monkeypatch.setattr(claude_code_runner, "IN_DOCKER", docker)
+    monkeypatch.setattr(settings, "sautium_host_network", host_network)
+    assert hqp_library.here_name() == name
+
+
+@pytest.mark.parametrize("still_here", [True, False])
+def test_a_saved_pick_of_this_machines_lan_address_is_saved_under_its_name_once(
+        default_hqp, cur, scratch_dsn, wifi, still_here):
+    """hqp_pick_here_v1: a pick saved before the rule, while the address is
+    still the machine's, takes the machine's name; one the machine no longer
+    has is another machine's address to the rule, and stays."""
+    _set(cur, output_type="hqplayer", hqplayer_host=WIFI, hqplayer_port=4321)
+    if not still_here:
+        wifi()
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        written = db_migrate._save_hqp_pick_here(conn)
+    finally:
+        conn.close()
+    assert (written, _saved(cur)["hqplayer.host"]) == (("127.0.0.1", "127.0.0.1") if still_here else (None, WIFI))
+
+
 def _scan_finding(monkeypatch, host):
     """One picker scan whose sweep heard an HQPlayer at `host` that no row
     knows; returns the addresses the scan registered."""

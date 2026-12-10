@@ -189,6 +189,10 @@ out.rows = {
   unknownBefore: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: null })),
   unknownFailed: (_outputScan = null, outputs([], [hqp(null)], { boot: 'b', seq: 1, running: null, last: ended(5, 0, 0, true) })),
   selectedAsleep: outputs([phone(true)], [{ ...hqp(false), configured: true }], last),
+  selectedHere: outputs([], [{ ...hqp(false), configured: true, here: true }], last),
+  selectedSeen: outputs([], [{ ...hqp(true, true), configured: true }], last),
+  selectedUnscanned: (_outputScan = null, outputs([], [{ ...hqp(null), configured: true }],
+                                                  { boot: 'b', seq: 1, running: null, last: null })),
   none: outputs([], [], { boot: 'b', seq: 31, running: null, last: ended(7, 0, 0) }),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
 };
@@ -282,3 +286,44 @@ def test_a_device_the_last_scan_did_not_reach_is_listed_dimmed(out):
     assert 'data-quiet="1"' in rows["none"]
     assert "None answered this scan." in rows["none"]
     assert "None so far — the scan is still looking." in rows["running"]
+
+
+def test_the_saved_address_nothing_answers_at_is_said_plainly(out):
+    """B-362: the HQPlayer driven, saved at an address the last scan did not
+    reach — one that went with the network it was on, or a box that is off —
+    says so on its row, with what to do. Not before a scan has ended, not
+    for a box the scan reached, not for this computer's row (its line is
+    the host's word), never for a row not chosen."""
+    rows = out["rows"]
+    said = ("Nothing answers at 192.0.2.7: HQPlayer is off there, or this is no longer its address. "
+            "If it moved, choose it where the scan finds it, or add it by address.")
+    assert rows["selectedAsleep"].count("data-hqp-gone") == 1 and said in rows["selectedAsleep"]
+    for case in ("asleep", "selectedHere", "selectedSeen", "selectedUnscanned"):
+        assert "data-hqp-gone" not in rows[case], case
+
+
+_LIVE_CHECK = r"""
+'use strict';
+const SETTINGS_ICONS = {};
+const el = { dataset: { seen: '0', asleep: '1' }, innerHTML: '', closest: () => ({ classList: { toggle() {} } }) };
+const gone = { hidden: false };
+const root = { querySelector: sel => ({ '[data-hqp-dot]': el, '[data-hqp-gone]': gone }[sel] || null) };
+%(code)s
+(async () => {
+  const seen = [];
+  for (const connected of [true, false]) {
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ connected }) });
+    await _refreshOutputHqpDot(root);
+    seen.push(gone.hidden);
+  }
+  process.stdout.write(JSON.stringify(seen));
+})();
+"""
+
+
+def test_the_live_check_takes_the_line_away_where_the_link_answers():
+    start = SHELL.index("\n  async function _refreshOutputHqpDot(root) {\n") + 1
+    code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+    proc = subprocess.run([NODE, "-e", _LIVE_CHECK % {"code": code}], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    assert json.loads(proc.stdout) == [True, False]
