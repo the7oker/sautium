@@ -561,6 +561,27 @@ def test_a_link_follows_its_address_out_of_this_machine_and_back_at_its_own_even
     assert hqp_link.link_for("127.0.0.1", fake.port) is link and hqp_link.selected() is link
 
 
+def test_the_driven_link_dials_the_pick_whichever_alias_made_it(default_hqp, wifi, monkeypatch):
+    """The pick is this machine's loopback, but a library row left at its
+    Wi-Fi address made the link first (one HQPlayer, one link). Taken as
+    the chosen one, it dials the pick: the address leaving the machine moves
+    nothing — the driven link is the one `selected()` gives, never a second
+    one beside it, which the address's return would retire under a
+    backend still attached."""
+    fake = default_hqp
+    monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
+    monkeypatch.setattr(settings, "hqplayer_port", fake.port)
+    made = hqp_link.link_for(WIFI, fake.port)
+    link = hqp_link.selected()
+    assert link is made and (link.host, link.client.host) == ("127.0.0.1", "127.0.0.1")
+    wifi.gone()
+    link._reached((link.host, link.port))
+    assert hqp_link.selected() is link and (link.key, link.here) == (("here", fake.port), True)
+    wifi.up()
+    link._reached((link.host, link.port))
+    assert hqp_link.selected() is link and _registry() == {("here", fake.port): link}
+
+
 def test_the_picker_keeps_this_machines_row_beside_a_boxs_row_at_its_address(default_hqp, cur, wifi, machine):
     """A row left at an address this machine has now, not proven its own (a
     box that held it), is that box in the picker — never "this computer",
