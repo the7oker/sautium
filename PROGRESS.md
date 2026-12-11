@@ -2961,9 +2961,10 @@ LYRICS-2, the owner's decisions on LYRICS-1's R1–R4 ("Погоджую про�
   CLI's sleeps went; `Retry-After` honoured for every request of the
   process, with jitter; a User-Agent naming Sautium and its repository.
   Registering Sautium as an LRCLIB application is the owner's step.
-- **Not in it:** lyric vectors over P2P (LYRICS-1's D1, after INVERT-1),
-  LRCLIB's dump, a short-text line, carry. Lyrics and their vectors still
-  never travel.
+- **Not in it:** lyric vectors over P2P, LRCLIB's dump, a short-text line,
+  carry. A lyric's text never travels. Lyric vectors stay local today; the
+  owner decided on 2026-12-11 that they will travel without their text
+  (B-401), a slice of its own.
 
 ## Known Gotchas
 

@@ -653,8 +653,9 @@ class PreviewLyricsEnricher(_StreamWorker):
     gated on a known duration (LRCLIB's search fallback covers MB-length-less
     tracks; an absent duration is just a weaker match hint). Populates track_lyrics
     AND its BGE-M3 lyrics embedding, so a streamed phantom becomes findable by the
-    lyrics-similarity search and the AI assistant's get_lyrics. Neither travels: a
-    lyric's text and its vector stay on this node.
+    lyrics-similarity search and the AI assistant's get_lyrics. The text never
+    travels; the vector stays on this node today (the owner decided on
+    2026-12-11 that lyric vectors will travel without their text, B-401).
     Idempotent: skips a track that already has lyrics (or a recorded miss), and the
     embedding step no-ops on an already-embedded track — so replays don't re-hit
     LRCLIB or the GPU. A job is a track and its query, nothing of the stream,
