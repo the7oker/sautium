@@ -1057,6 +1057,17 @@ share one traversal lane in `dht_service` — one initiation per ≥3 s,
 alternating. Without a gate every hop multiplies by ~50 Last.fm entries
 and the pipeline walks all recorded music.
 
+**A read gated on engagement starts from the engaged set** (since 2026-12-11,
+CANON-READS-1). The planner reads `ARTIST_ENGAGED_SET`'s UNION at about 40
+times its size (189 k for 4 734 artists on the master's copy), so as a filter
+it joins last: the credit heads (`canon.phantom.canonize_engaged_credit_heads`)
+scanned every artist and probed `track_artists` for each, 1.2 s a pass with
+nothing to decide. Its ids as an array (`a.id = ANY(ARRAY(...))`) make every
+other gate an index probe per engaged artist: 157 ms, the set itself ~130 of
+it. The phantom name probe reads `idx_mb_artist_name_key`
+(`lower(btrim(name))`, delta 106), which the dump loader rebuilds with the
+table's other indexes.
+
 **Last.fm is asked ahead for the top set alone** (since 2026-12-09,
 LASTFM-LAZY-1, the owner's word under Last.fm's rewritten terms). It
 replaces the rule of 2026-08-28 that the bio step was one hop wider than

@@ -482,10 +482,10 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                                         ORDER BY r.recording_mbid LIMIT {_HEAD_RECORDINGS}))"""
                if checked else "")
     lim = "LIMIT %(lim)s" if limit else ""
-    # Driven from the engaged set (4 734 artists on the master's copy), never
-    # from `artists`: the planner reads the set's UNION as 40 times its size
-    # and so scanned every artist and probed track_artists for each — 308 k
-    # heads with credits, ~1.2 s a pass (QUERY-AUDIT-1 § 3.3). The set as an
+    # Driven by the engaged set's ids (4 734 artists on the master's copy),
+    # never a scan of `artists`: the planner reads the set's UNION as 40 times
+    # its size, joined it last and probed track_artists for every artist —
+    # 308 k heads with credits, ~1.2 s a pass (CANON-READS-1). The set as an
     # array makes each gate an index probe per engaged artist. MATERIALIZED:
     # the digest is computed for the heads the gates leave, not pushed down as
     # a filter into the scan of every engaged artist. A head that waits for

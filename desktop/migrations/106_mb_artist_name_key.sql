@@ -1,4 +1,4 @@
--- 106 — CANON-READS-1 (2026-12-11; QUERY-AUDIT-1 § 3.4): the same DDL as
+-- 106 — CANON-READS-1 (2026-12-11): the same DDL as
 -- 001_initial.sql's mb_artist index block, for nodes that ran the earlier
 -- files. Idempotent: a no-op on the schema 001 just created.
 --

@@ -205,15 +205,20 @@ def test_the_queue_takes_the_never_tried_first_by_name(node):
     from canon.phantom import canonize_engaged_credit_heads
     conn = node
     with conn.cursor() as cur:
-        heads = {name: _head(cur, name, mbid()) for name in ("Cello", "Alto", "Bass")}
+        heads = {name: _head(cur, name, mbid()) for name in ("Cello", "Alto", "Drum", "Bass")}
         cur.execute("UPDATE artists SET last_mb_sync = now() - interval '1 day', "
                     "credit_head_asked = 'stale' WHERE id = %s", (heads["Alto"],))
 
+    def taken():
+        with conn.cursor() as cur:
+            cur.execute("SELECT name FROM artists WHERE id = ANY(%s::uuid[]) "
+                        "AND last_mb_sync > now() - interval '1 hour' ORDER BY name", (list(heads.values()),))
+            return [r[0] for r in cur.fetchall()]
+
     assert canonize_engaged_credit_heads(limit=2)["candidates"] == 2
-    with conn.cursor() as cur:
-        cur.execute("SELECT name FROM artists WHERE id = ANY(%s::uuid[]) "
-                    "AND last_mb_sync > now() - interval '1 hour' ORDER BY name", (list(heads.values()),))
-        assert [r[0] for r in cur.fetchall()] == ["Bass", "Cello"]
+    assert taken() == ["Bass", "Cello"]
+    assert canonize_engaged_credit_heads(limit=1)["candidates"] == 1
+    assert taken() == ["Bass", "Cello", "Drum"]
 
 
 def test_without_the_dump_a_head_is_read_through_its_recordings_in_order(slice_node, monkeypatch):
@@ -236,6 +241,7 @@ def test_without_the_dump_a_head_is_read_through_its_recordings_in_order(slice_n
     assert sorted(seen) == sorted([(head, "Mike", [a, b, c]), (bare, "Bare", [])])
     with conn.cursor() as cur:
         state = _state(cur, [head, bare])
+        assert state[head][0] == _digest(cur, "Mike", (a, b, c))
         assert state[bare][0] == _digest(cur, "Bare", ())
 
 
@@ -248,6 +254,8 @@ def test_without_the_dump_the_answers_decide_and_a_new_one_asks_again(slice_node
         head = _head(cur, "Mike", rec)
 
     assert canonize_engaged_credit_heads().get("waiting") == 1
+    with conn.cursor() as cur:
+        assert _state(cur, [head])[head] == (None, False, None)
     drain()
     assert canonize_engaged_credit_heads()["canonized"] == 1
     with conn.cursor() as cur:
@@ -277,7 +285,7 @@ def test_the_name_probe_reads_the_index(node):
 def test_the_dump_loader_keeps_the_name_index(node, tmp_path):
     import dump_common
     ddl = dump_common.collect_index_ddl(node, ["mb_artist"], str(tmp_path / "ddl.json"))
-    assert ddl["mb_artist"]["idx_mb_artist_name_key"].endswith("(lower(btrim((name)::text)))")
+    assert ddl["mb_artist"]["idx_mb_artist_name_key"].endswith("USING btree (lower(btrim(name)))")
 
 
 def test_delta_106_is_a_no_op_on_001_and_builds_on_a_table_that_holds_rows(node):
@@ -291,6 +299,9 @@ def test_delta_106_is_a_no_op_on_001_and_builds_on_a_table_that_holds_rows(node)
         assert cur.fetchone()[0] == made
         Slice(cur).artist(mbid(), "Luna")
         cur.execute("DROP INDEX idx_mb_artist_name_key")
-        cur.execute(delta)
-        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-        assert cur.fetchone()[0] == made
+        try:
+            cur.execute(delta)
+            cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
+            assert cur.fetchone()[0] == made
+        finally:
+            cur.execute(made.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1))
