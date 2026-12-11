@@ -52,7 +52,7 @@ import mb_answers
 import mb_backend as mb  # module-attr access only — refresh() re-reads LOCAL_DUMP
 from psycopg2.extras import execute_values
 
-from db_pool import db_execute, db_query, db_query_one, get_conn
+from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from desktop.p2p import master_node
 from mb_dump_load import MB_LOAD_LOCK_KEY
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
@@ -1099,9 +1099,12 @@ def move_slots(db, moves: list) -> Dict[str, int]:
                            {"new": key["track_id"], "al": album, "d": disc, "p": position})
                 st["repointed"] += 1
     settle_slots(db.connection().connection.driver_connection, sorted(albums))
-    st["tracks_removed"] = db.execute(text(
-        f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
-        {"t": sorted(swept)}).rowcount
+    # a track goes by its own references: a part at a time lands as one
+    # statement over all
+    for part in id_batches(sorted(swept)):
+        st["tracks_removed"] += db.execute(text(
+            f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
+            {"t": part}).rowcount
     logger.debug("phantom slots on their keys: %s", st)
     return st
 

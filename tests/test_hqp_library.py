@@ -592,3 +592,327 @@ def test_a_hash_request_answered_with_none_is_no_hash_and_a_value_not_a_token_an
     answers["<LibraryGetHash/>"] = b'<LibraryGetHash value="\xc3\xa9t\xc3\xa9"/>'
     with pytest.raises(ConnectionError):
         hqp_library.library_hash(*PI)
+
+
+# ─── A forget and a derive bounded by set (MEM-BOUND-1, B-373) ───────────
+#
+# PostgreSQL parses and plans an array literal element by element: a 35 000
+# track library forgotten in one statement took 70 MB above a backend's own.
+# Each statement names db_pool.ID_BATCH of the step's ids at most, and the
+# step lands where one statement over the whole set lands.
+
+def _shelf(albums, composers):
+    """A LibraryGet of `albums` albums of two files each, file t of album i
+    by `composers(i, t)`."""
+    out = ['<?xml version="1.0" encoding="utf-8"?><LibraryGet>']
+    for i in range(albums):
+        out.append(f'<LibraryDirectory album="Shelf {i}" artist="Shelver {i % 2}" bits="16" channels="2" '
+                   f'date="1990" genre="Rock" hash="s{i}" path="/shelf/Shelver {i % 2}/Shelf {i}" rate="44100">')
+        for t in range(2):
+            out.append(f'<LibraryFile hash="s{i}_{t}" length="200" name="0{t + 1}. Piece {t}.flac" number="{t + 1}" '
+                       f'song="Piece {i}-{t}" composer="{composers(i, t)}"/>')
+        out.append("</LibraryDirectory>")
+    return "".join(out) + "</LibraryGet>\n"
+
+
+class _Arrays:
+    """Every statement the sessions send while entered, with its
+    parameters: [(statement, {name: value})]."""
+
+    def __enter__(self):
+        from sqlalchemy import event
+        from sqlalchemy.engine import Engine
+        self.sent = []
+
+        def seen(conn, cursor, statement, params, context, executemany):
+            if isinstance(params, dict):
+                self.sent.append((statement, dict(params)))
+        self._off = lambda: event.remove(Engine, "before_cursor_execute", seen)
+        event.listen(Engine, "before_cursor_execute", seen)
+        return self
+
+    def __exit__(self, *exc):
+        self._off()
+
+    def most(self, ids, where=""):
+        """The most of `ids` one statement (whose text holds `where`) named."""
+        ids = {str(i) for i in ids}
+        return max((len({str(x) for x in v} & ids) for s, ps in self.sent if where in s for v in ps.values()
+                    if isinstance(v, (list, tuple))), default=0)
+
+
+def _state(s):
+    """What a forget or a derive leaves: the catalogue's rows, and of each
+    artist whether it stood before the transaction (a removed and re-minted
+    artist loses its own facts)."""
+    from sqlalchemy import text
+    q = {
+        "files": "SELECT id FROM hqp_library_files ORDER BY 1",
+        "variants": "SELECT id, album_id::text FROM album_variants ORDER BY 1",
+        "albums": "SELECT id::text FROM albums ORDER BY 1",
+        "tracks": "SELECT id::text, title FROM tracks ORDER BY 1",
+        "track_artists": "SELECT track_id::text, artist_id::text, role::text FROM track_artists ORDER BY 1, 2, 3",
+        "credits": "SELECT track_id::text, artist_id::text, role::text, source::text, position "
+                   "FROM track_credits ORDER BY 1, 3, 4, 5",
+        "artists": "SELECT id::text, name, created_at < now() FROM artists ORDER BY 1",
+        "credits_due": "SELECT track_id::text FROM credits_due ORDER BY 1",
+    }
+    return {k: [tuple(r) for r in s.execute(text(v))] for k, v in q.items()}
+
+
+def _twice(monkeypatch, step):
+    """`step(session)` from one state twice — every id in one statement, then
+    one id a statement — each rolled back: [(its result, the state it left)]."""
+    import database
+    import db_pool
+    out = []
+    for batch in (10 ** 9, 1):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        with database.SessionLocal() as s:
+            got = step(s)
+            out.append((got, _state(s)))
+            s.rollback()
+    return out
+
+
+def _shelf_with_rips(db, monkeypatch):
+    """Six albums at the HQPlayer, the first two ripped here too under other
+    composers, a third's first piece played here (it outlives its files)."""
+    from scanner import LOCAL_FILES, import_metadata
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library",
+                        lambda h, p: _shelf(6, lambda i, t: f"Composer {(i + t) % 4}"))
+    assert hqp_library.sync(*PI)["added"] == 12
+    rips = []
+    for i in range(2):
+        for t in range(2):
+            d = f"E:/Music/Shelver {i % 2}/Shelf {i}"
+            rips.append((d, {"file_path": f"{d}/0{t + 1}. Piece {t}.flac", "title": f"Piece {i}-{t}",
+                             "artist": f"Shelver {i % 2}", "album_artist": f"Shelver {i % 2}",
+                             "album": f"Shelf {i}", "date": "1990", "release_year": 1990, "genre": "Rock",
+                             "track_number": t + 1, "disc_number": 1, "duration_seconds": 200.0,
+                             "composers": [f"Writer {t}", f"Composer {(i + t + 1) % 4}"],
+                             "file_format": "FLAC", "is_lossless": True, "sample_rate": 96000,
+                             "bit_depth": 24}))
+    import_metadata(rips, sink=LOCAL_FILES, stats={})
+    with db.cursor() as c:
+        c.execute("""INSERT INTO local_play_stats (track_id, play_count)
+                     SELECT track_id, 1 FROM hqp_library_files WHERE raw_track_name = 'Piece 2-0'""")
+
+
+@pytest.mark.parametrize("since", [False, True])
+def test_a_forget_names_a_part_of_its_set_a_statement_and_lands_as_one_statement_would(db, monkeypatch, since):
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+    import db_pool
+    _shelf_with_rips(db, monkeypatch)
+    with db.cursor() as c:
+        c.execute("SELECT id FROM hqp_library_files WHERE raw_album <> 'Shelf 5'")
+        gone = [r[0] for r in c.fetchall()]
+    at = datetime(2000, 1, 1, tzinfo=timezone.utc) if since else None
+    (whole, whole_state), (parted, parted_state) = _twice(monkeypatch, lambda s: hqp_library._forget(s, gone, at))
+    assert parted == whole and parted_state == whole_state
+    assert whole["forgotten"] == 10 and whole["orphan_tracks"] == 5      # the ripped four and the played one stay
+    # the ripped tracks take their rips' composers; one nothing names any more is gone
+    names = dict((a, n) for a, n, _old in whole_state["artists"])
+    credited = {(t, names[a]) for t, a, _r, _s, _p in whole_state["credits"]}
+    assert {n for _t, n in credited} >= {"Writer 0", "Writer 1"}
+    assert "Composer 0" not in names.values()          # the forgotten copies named it alone
+
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
+    with database.SessionLocal() as s:
+        ids = {"files": gone,
+               "tracks": [r[0] for r in s.execute(text(
+                   "SELECT DISTINCT track_id FROM hqp_library_files WHERE id = ANY(:g)"), {"g": gone})],
+               "variants": [r[0] for r in s.execute(text(
+                   "SELECT DISTINCT album_variant_id FROM hqp_library_files WHERE id = ANY(:g)"), {"g": gone})],
+               "albums": [r[0] for r in s.execute(text("SELECT id FROM albums"))]}
+        artists = [r[0] for r in s.execute(text("SELECT id FROM artists"))]
+        with _Arrays() as sent:
+            hqp_library._forget(s, gone, at)
+        s.rollback()
+    # a part's credits name its tracks' artists, however many: the removals
+    # of artists name ID_BATCH at most
+    most = {**{k: sent.most(v) for k, v in ids.items()}, "artists": sent.most(artists, "DELETE FROM artists")}
+    assert max(most.values()) == 3, most
+
+
+def test_a_derive_judges_an_artist_once_every_part_is_written(db, monkeypatch):
+    """Two tracks trade their composers and a third's leaves for one of
+    them: whichever part writes first, the artist it drops is the other's
+    now, and stays, the row as it was; one nothing names any more goes."""
+    import credits
+    import db_pool
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library",
+                        lambda h, p: _shelf(2, lambda i, t: [["Ann Archer", "Bo Brook"], ["Cy Cole", "Di Dale"]][i][t]))
+    hqp_library.sync(*PI)
+    with db.cursor() as c:
+        c.execute("""UPDATE hqp_library_files SET raw_composers = CASE raw_track_name
+                         WHEN 'Piece 0-0' THEN ARRAY['Bo Brook'] WHEN 'Piece 0-1' THEN ARRAY['Ann Archer']
+                         WHEN 'Piece 1-0' THEN ARRAY['Ann Archer'] ELSE raw_composers END""")
+        c.execute("SELECT track_id::text FROM hqp_library_files")
+        tids = [r[0] for r in c.fetchall()]
+    (whole, whole_state), (parted, parted_state) = _twice(
+        monkeypatch, lambda s: credits.derive_composers(s, tids))
+    assert parted == whole and parted_state == whole_state
+    names = {n: old for _a, n, old in whole_state["artists"]}
+    assert names["Ann Archer"] and names["Bo Brook"]           # the rows that stood before, kept
+    assert "Cy Cole" not in names and names["Di Dale"]         # Piece 1-0's old composer, swept
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    with database.SessionLocal() as s:
+        with _Arrays() as sent:
+            credits.derive_composers(s, tids)
+        s.rollback()
+    assert sent.most(tids) == 1
+
+
+def test_an_import_settles_its_copies_a_part_of_its_set_a_statement(db, monkeypatch):
+    """The settle at an import's end reads its copies, their tracks' slots
+    and their albums db_pool.ID_BATCH at a time (a 35 000-file import's
+    settle took 45 MB above a backend's own in one statement)."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(6, lambda i, t: f"Composer {t}"))
+    with _Arrays() as sent:
+        assert hqp_library.sync(*PI)["added"] == 12
+    with db.cursor() as c:
+        c.execute("SELECT id::text FROM tracks UNION ALL SELECT id::text FROM albums "
+                  "UNION ALL SELECT id::text FROM album_variants")
+        ids = [r[0] for r in c.fetchall()]
+    assert sent.most(ids) == 3
+
+
+def test_a_resync_touches_its_known_files_a_part_at_a_time(db, monkeypatch):
+    """A resync's writes over the files it knows — seen, their album tags,
+    their composers as read now — name db_pool.ID_BATCH files a statement
+    (one statement over a 35 000-file library's took 40 MB above a backend's
+    own)."""
+    import json
+    import db_pool
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(6, lambda i, t: f"Composer {t}"))
+    hqp_library.sync(*PI)
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
+    from contextlib import contextmanager
+    named = []
+    real = hqp_library.transaction
+
+    class Seen:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def execute(self, sql, params=None):
+            named.extend(len(v) for v in (params or {}).values() if isinstance(v, list))
+            return self.cur.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self.cur, name)
+
+    @contextmanager
+    def transaction(*a, **k):
+        with real(*a, **k) as cur:
+            yield Seen(cur)
+    monkeypatch.setattr(hqp_library, "transaction", transaction)
+    with _Arrays() as sent:
+        assert hqp_library.sync(*PI, force=True)["known"] == 12
+    named += [len(json.loads(v)) for _s, ps in sent.sent for v in ps.values()
+              if isinstance(v, str) and v.startswith("[")]
+    assert named and max(named) == 3
+
+
+def test_a_rederive_of_comma_names_reads_a_part_at_a_time_and_derives_as_one_read_would(db, monkeypatch):
+    """When what the node knows of names changes, every comma track's
+    composers are read again: db_pool.ID_BATCH tracks a statement, every
+    part before any derive, and the tracks the rule now names otherwise
+    derive as after one read of them all."""
+    import credits
+    import db_pool
+    from tests.mb_fakes import Slice, mbid
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(
+        3, lambda i, t: ["Bach, Johann Sebastian", "Lerner, Loewe", "Gould, Glenn"][i] if t else "Writer"))
+    hqp_library.sync(*PI)
+    with db.cursor() as c:      # the MB rows that arrive say Bach's sort form is one name
+        c.execute("TRUNCATE mb_artist CASCADE")
+        Slice(c).artist(mbid(), "Johann Sebastian Bach", sort_name="Bach, Johann Sebastian")
+        c.execute("SELECT DISTINCT track_id::text FROM hqp_library_files")
+        tids = [r[0] for r in c.fetchall()]
+    (whole, whole_state), (parted, parted_state) = _twice(monkeypatch, credits.rederive_commas)
+    assert whole == 1 and (parted, parted_state) == (whole, whole_state)
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    with database.SessionLocal() as s:
+        with _Arrays() as sent:
+            credits.rederive_commas(s)
+        s.rollback()
+    assert sent.most(tids) == 1
+
+
+
+def test_a_rederive_judges_an_artist_once_across_a_set_spanning_parts(db, monkeypatch):
+    """The comma tracks the rule now names otherwise derive as one set: the
+    first stores a composer its tags no longer name, the second's tags name
+    it and its row lost it. One id a part, the composer is still judged once
+    every part is written — it stays the row it was, as one statement over
+    both leaves it (a derive a part, it went with the first and was minted
+    again by the second)."""
+    import credits
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(
+        2, lambda i, t: ["Lerner, Loewe", "Gould, Glenn"][i] if t == 0 else "Writer"))
+    hqp_library.sync(*PI)
+    with db.cursor() as c:
+        c.execute("SELECT DISTINCT track_id::text FROM hqp_library_files WHERE raw_composers[1] LIKE '%,%' "
+                  "ORDER BY 1")
+        first, second = [r[0] for r in c.fetchall()]
+        c.execute("SELECT artist_id::text FROM track_credits WHERE track_id = %s AND position = 0", (second,))
+        (named,) = c.fetchone()
+        c.execute("DELETE FROM track_credits WHERE track_id = %s AND artist_id = %s", (second, named))
+        c.execute("""INSERT INTO track_credits (track_id, role, artist_id, source, position)
+                     SELECT %s, 'composer', %s, 'tag', max(position) + 1 FROM track_credits
+                      WHERE track_id = %s""", (first, named, first))
+        c.execute("UPDATE artists SET created_at = created_at - interval '1 day'")
+    (whole, whole_state), (parted, parted_state) = _twice(monkeypatch, credits.rederive_commas)
+    assert whole == 2
+    assert (named, True) in {(a, before) for a, _n, before in whole_state["artists"]}
+    assert (parted, parted_state) == (whole, whole_state)
+
+def test_a_settle_reads_an_album_whose_discs_fall_in_two_parts_once(db, monkeypatch):
+    """Two disc folders of one album at the HQPlayer are two variants: a part
+    a variant reads its whole album, and a later part's read of it is not
+    taken again — the copy's files are four, each once, and the settle lands
+    where a read of both variants at once lands."""
+    import db_pool
+    from canon import occurrence
+    two_discs = ('<?xml version="1.0" encoding="utf-8"?><LibraryGet>' + "".join(
+        f'<LibraryDirectory album="Twice" artist="Doubler" bits="16" channels="2" date="1990" genre="Rock" '
+        f'hash="t{d}" path="/shelf/Doubler/Twice/CD{d}" rate="44100">'
+        f'<LibraryFile hash="t{d}1" length="200" name="01. Intro.flac" number="1" song="Intro"/>'
+        f'<LibraryFile hash="t{d}2" length="210" name="02. Theme.flac" number="2" song="Theme"/>'
+        "</LibraryDirectory>" for d in (1, 2)) + "</LibraryGet>\n")
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: two_discs)
+    assert hqp_library.sync(*PI)["added"] == 4
+    with db.cursor() as c:
+        c.execute("SELECT id FROM album_variants ORDER BY id")
+        variants = [r[0] for r in c.fetchall()]
+    assert len(variants) == 2
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    with database.SessionLocal() as s:
+        files = [(f["tbl"], f["id"]) for fs in occurrence._copies(s, variants).values() for f in fs]
+    assert len(files) == len(set(files)) == 4
+    (whole, whole_state), (parted, parted_state) = _twice(
+        monkeypatch, lambda s: occurrence.settle_copies(s, variants))
+    assert (parted, parted_state) == (whole, whole_state)
