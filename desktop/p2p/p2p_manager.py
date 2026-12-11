@@ -17,7 +17,6 @@ from functools import partial
 from typing import Callable, Optional
 
 import psycopg2
-import psycopg2.extensions
 
 from desktop.api_client import BackendAPIClient
 from desktop.p2p import load_meter, master_node, sync_walk
@@ -529,6 +528,8 @@ class P2PManager:
                 self._db_listen_task = asyncio.create_task(
                     self._listen_for_db_notifications()
                 )
+                self._db_listen_task.add_done_callback(
+                    _said_if_failed("the LISTEN for chat, support and identity"))
                 self._pending_accepts_task = asyncio.create_task(
                     self._poll_pending_accepts()
                 )
@@ -547,6 +548,8 @@ class P2PManager:
             self._sync_request_listen_task = asyncio.create_task(
                 self._sync_notification_listener()
             )
+            self._sync_request_listen_task.add_done_callback(
+                _said_if_failed("the LISTEN for the sync triggers"))
             self._sync_request_task = asyncio.create_task(
                 self._walk.dispatch_loop()
             )
@@ -563,6 +566,9 @@ class P2PManager:
                 asyncio.create_task(self._lb_cycle.dispatch_loop()),
                 asyncio.create_task(self._lb_cycle.interval_loop()),
             ]
+            for task in (self._sync_request_task, self._auto_sync_task,
+                         *self._mb_cycle_tasks, *self._lb_cycle_tasks):
+                task.add_done_callback(_said_if_failed(task.get_coro().__qualname__))
 
             self._running = True
 
@@ -1363,8 +1369,9 @@ class P2PManager:
                 # not to give up the batch.
 
     async def _listen_for_db_notifications(self):
-        """Listen for PostgreSQL NOTIFY on the 'sautium_chat' and
-        'sautium_diag' channels.
+        """LISTEN for what the backend says to the launcher's own services
+        (sync_walk.listen: a channel's bug drops that channel, the loop's own
+        ends it, said by its task's owner; either reported for support).
 
         sautium_chat wakes the chat client's pass instantly when the
         backend inserts a new outgoing message (ChatClient.chat_notes); sautium_diag (the
@@ -1372,64 +1379,45 @@ class P2PManager:
         sautium_diag_consent (diag_events.decide) the collection of a
         support request the person decided on.
         """
-        while self._running:
-            conn = None
-            try:
-                conn = psycopg2.connect(self.db_dsn)
-                conn.set_isolation_level(
-                    psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT
-                )
-                with conn.cursor() as cur:
-                    cur.execute("LISTEN sautium_chat")
-                    cur.execute("LISTEN sautium_diag")
-                    cur.execute("LISTEN sautium_diag_consent")
-                    cur.execute("LISTEN sautium_identity_rotated")
-                    cur.execute("LISTEN sautium_identity_cert")
-                    cur.execute("LISTEN sautium_relay_off")
-                if self._diag:
-                    self._diag.listening()
-                if self._cert_state in ("waiting", "asking"):
-                    # A certificate stored while nothing listened (before
-                    # this connect, or between two) said no word here
-                    self._cert_wake.set()
+        await sync_walk.listen(self.db_dsn, (
+            "sautium_chat", "sautium_diag", "sautium_diag_consent", "sautium_identity_rotated",
+            "sautium_identity_cert", "sautium_relay_off",
+        ), self._db_notes, lambda: self._running, on_listening=self._db_listening,
+            diag_record=self._diag_record)
 
-                while self._running:
-                    # Notices a query on this connection collected wait in
-                    # conn.notifies with nothing more to read on the socket.
-                    if not conn.notifies:
-                        await sync_walk.wait_readable(conn)
-                        conn.poll()
-                    notes = []
-                    while conn.notifies:
-                        notes.append(conn.notifies.pop(0))
-                    channels = {note.channel for note in notes}
-                    if self._chat_client:
-                        self._chat_client.chat_notes(notes)
-                    replies = replied_friends(notes)
-                    if replies:
-                        await self._ping_wake_for(conn, replies)
-                    if self._diag:
-                        self._diag.notes(channels)
-                    if "sautium_relay_off" in channels and self._sync_server:
-                        # The owner switched relaying off: the slots held end
-                        # now, and the capability goes with them.
-                        self._sync_server.close_relay_clients()
-                        if self._dht_service:
-                            self._dht_service.withdraw_capability("relay")
-                    if ("sautium_identity_rotated" in channels
-                            and self._on_identity_rotated_cb):
-                        self._on_identity_rotated_cb()
-                    if "sautium_identity_cert" in channels:
-                        self._certificate_stored()
-            except Exception as e:
-                logger.debug(f"DB LISTEN error: {e}")
-                await asyncio.sleep(5)
-            finally:
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+    def _db_listening(self) -> None:
+        if self._diag:
+            self._diag.listening()
+        if self._cert_state in ("waiting", "asking"):
+            # A certificate stored while nothing listened (before
+            # this connect, or between two) said no word here
+            self._cert_wake.set()
+
+    async def _db_notes(self, conn, notes: list) -> None:
+        """One channel's notifies, each channel's work its own: a bug here
+        drops the channel it serves, never another (sync_walk.listen)."""
+        channel = notes[0].channel
+        if channel == "sautium_chat":
+            if self._chat_client:
+                self._chat_client.chat_notes(notes)
+            replies = replied_friends(notes)
+            if replies:
+                await self._ping_wake_for(conn, replies)
+        elif channel in ("sautium_diag", "sautium_diag_consent"):
+            if self._diag:
+                self._diag.notes({channel})
+        elif channel == "sautium_relay_off":
+            if self._sync_server:
+                # The owner switched relaying off: the slots held end
+                # now, and the capability goes with them.
+                self._sync_server.close_relay_clients()
+                if self._dht_service:
+                    self._dht_service.withdraw_capability("relay")
+        elif channel == "sautium_identity_rotated":
+            if self._on_identity_rotated_cb:
+                self._on_identity_rotated_cb()
+        elif channel == "sautium_identity_cert":
+            self._certificate_stored()
 
     async def _ping_wake_for(self, conn, friend_ids: set) -> None:
         """Signal the wake streams of friends a reply was just stored for —
@@ -1486,7 +1474,8 @@ class P2PManager:
             load_meter.LISTENING_CHANNEL: self._lock_follower.check,
             # The backend's quiet hours moved, or it started
             load_meter.QUIET_CHANNEL: self._quiet_hours.changed,
-        }, lambda: self._running, on_listening=self._listening_again)
+        }, lambda: self._running, on_listening=self._listening_again,
+            diag_record=self._diag_record)
 
     def _listening_again(self) -> None:
         """The LISTENs are up — the first time, or after a reconnect: what was

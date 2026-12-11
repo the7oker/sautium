@@ -1,12 +1,15 @@
-"""db_pool.Listener, the one way a backend module hears NOTIFY.
+"""db_pool.Listener, the one way a backend module hears NOTIFY, and
+sync_walk.listen, the asyncio loop's.
 
 Seven modules each ran a LISTEN loop of their own that looked at a stop
 flag between 1-5 s selects, and four of them were joined one after another
 when the backend stopped: five seconds of a Mac's stop on 2026-10-25. The
 listener blocks on its connection and a wake socket instead, so a stop ends
-it at once. Real PostgreSQL (the test cluster) and real threads.
+it at once. Both retry only their connection's loss, on a backoff; a bug
+ends them, said (B-376). Real PostgreSQL (the test cluster) and real threads.
 """
 
+import asyncio
 import logging
 import os
 import secrets
@@ -15,10 +18,12 @@ import threading
 import time
 
 import psycopg2
+import psycopg2.pool
 import pytest
 
 from conftest import PG
 from db_pool import Listener
+from desktop.p2p import sync_walk
 
 
 @pytest.fixture
@@ -145,7 +150,24 @@ def test_a_dropped_connection_is_said_once_and_listened_again(channel, notify, c
     assert _messages(caplog, logging.ERROR) == []
 
 
-def test_a_connection_that_keeps_failing_is_said_once(channel, monkeypatch, caplog):
+@pytest.fixture
+def waits(monkeypatch):
+    """The waits of the test listener's thread on its selector, in order —
+    its waits between connections (a look at the stop, a 0, left out)."""
+    import selectors
+    seen = []
+
+    class Recording(selectors.DefaultSelector):
+        def select(self, timeout=None):
+            if timeout and threading.current_thread().name == "test-listener":
+                seen.append(timeout)
+            return super().select(timeout)
+    monkeypatch.setattr(selectors, "DefaultSelector", Recording)
+    return seen
+
+
+def test_a_connection_that_keeps_failing_is_said_once_and_tried_again_ever_later(channel, monkeypatch,
+                                                                                caplog, waits):
     from config import settings
     monkeypatch.setattr(settings, "postgres_port", 1)          # refused at once
     heard = Heard()
@@ -156,22 +178,48 @@ def test_a_connection_that_keeps_failing_is_said_once(channel, monkeypatch, capl
     with caplog.at_level(logging.DEBUG, logger="db_pool"):
         listener.start()
         try:
-            _until(lambda: len(attempts) >= 3)
+            _until(lambda: len(attempts) >= 4)
             monkeypatch.setattr(settings, "postgres_port", PG["port"])
             _until(lambda: heard.connects == 1)
         finally:
             listener.stop()
+    assert waits[:3] == [0.1, 0.2, 0.4]
     assert len(_messages(caplog, logging.WARNING)) == 1
     assert _messages(caplog, logging.INFO) == ["test-listener: listening again"]
 
 
-@pytest.mark.parametrize("raised", [RuntimeError("a handler's own bug"),
-                                    psycopg2.OperationalError("its own query's database error")],
-                         ids=["a-bug", "a-database-error"])
-def test_a_handler_that_fails_is_said_and_its_connection_listens_on(channel, notify, caplog, raised):
+def test_the_wait_doubles_to_its_ceiling_and_starts_again_once_a_connection_held(
+        channel, monkeypatch, waits):
+    monkeypatch.setattr(Listener, "RETRY_MAX_S", 0.4)
+    real_connect, attempts = psycopg2.connect, []
+
+    def connect(*a, **kw):
+        attempts.append(1)
+        if len(attempts) <= 5:
+            raise psycopg2.OperationalError("the database system is starting up")
+        return real_connect(*a, **kw)
+    monkeypatch.setattr(psycopg2, "connect", connect)
+    heard = Heard()
+    listener = Listener("test-listener", (channel,), heard.on_notify, heard.on_connect)
+    listener.start()
+    try:
+        _until(lambda: heard.connects == 1)
+        with real_connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_terminate_backend(%s)", (_listening(channel)[0],))
+        _until(lambda: heard.connects == 2)
+    finally:
+        listener.stop()
+    assert waits == [0.1, 0.2, 0.4, 0.4, 0.4, 0.1]
+
+
+@pytest.mark.parametrize("raised", [psycopg2.OperationalError("its own query's database error"),
+                                    psycopg2.pool.PoolError("connection pool exhausted")],
+                         ids=["a-database-error", "the-pool-all-in-use"])
+def test_a_handler_s_database_error_is_said_and_its_connection_listens_on(channel, notify, caplog, raised):
     """A database error in a handler is the handler's, not the listening
     connection's: dropped and made again, the connection would lose what was
-    sent meanwhile on a channel with no sweep."""
+    sent meanwhile on a channel with no sweep. The pool all in use is a busy
+    moment, not a bug."""
     heard = Heard()
 
     def on_notify(notifies):
@@ -190,25 +238,110 @@ def test_a_handler_that_fails_is_said_and_its_connection_listens_on(channel, not
         finally:
             listener.stop()
     assert heard.connects == 1
-    if isinstance(raised, psycopg2.Error):       # the database's trouble: a warning, no traceback
-        assert _messages(caplog, logging.WARNING) == [
-            "test-listener: its handler failed: its own query's database error"]
-        assert _messages(caplog, logging.ERROR) == []
-    else:
-        failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno == logging.ERROR]
-        assert [r.getMessage() for r in failed] == ["test-listener: its handler failed"]
-        assert failed[0].exc_info[1] is raised
-        assert _messages(caplog, logging.WARNING) == []
+    assert _messages(caplog, logging.WARNING) == [f"test-listener: its handler failed: {raised}"]
+    assert _messages(caplog, logging.ERROR) == []
 
 
-def test_a_failure_beside_the_connection_and_its_handlers_is_said_and_retried(channel, monkeypatch,
-                                                                            caplog):
+@pytest.fixture
+def incidents(monkeypatch):
+    """The incidents a listener reported (db_pool.diag_record), in order."""
+    import db_pool
+    said = []
+    monkeypatch.setattr(db_pool, "diag_record", lambda kind, detail: said.append((kind, detail)))
+    return said
+
+
+def _ended(caplog, listener, channel, message) -> logging.LogRecord:
+    """The one error a listener's end was said with, once its thread ended
+    by itself and its connection closed."""
+    thread = listener._thread
+    thread.join(10)
+    assert not thread.is_alive()
+    _until(lambda: not _listening(channel))
+    failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in failed] == [message]
+    assert failed[0].levelno == logging.ERROR
+    return failed[0]
+
+
+def _ran(statement: str) -> list:
+    """The backend pids whose last statement was `statement`."""
+    with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+        cur.execute("SELECT pid FROM pg_stat_activity WHERE query = %s", (statement,))
+        return [pid for (pid,) in cur.fetchall()]
+
+
+@pytest.mark.parametrize("raised", [RuntimeError("a handler's own bug"),
+                                    psycopg2.ProgrammingError("a query's own bug")],
+                         ids=["a-bug", "a-database-bug"])
+def test_a_handler_s_bug_on_the_last_channel_ends_the_listener_said_and_reported(channel, notify, caplog,
+                                                                                incidents, raised):
+    """B-376: a bug is no reason to listen on — said at each NOTIFY, it
+    would be said again for ever; its channel is dropped, said once and
+    reported for support, and with the last channel the listener ends."""
+    heard = Heard()
+
+    def on_notify(notifies):
+        heard.on_notify(notifies)
+        raise raised
+    listener = Listener("test-listener", (channel,), on_notify, heard.on_connect)
+    with caplog.at_level(logging.INFO, logger="db_pool"):
+        listener.start()
+        try:
+            _until(lambda: heard.connects == 1)
+            notify("first")
+            said = _ended(caplog, listener, channel, f"test-listener: its handler failed on {channel} — "
+                                                     f"the last channel dropped, the listener ends")
+            assert said.exc_info[1] is raised
+        finally:
+            listener.stop()
+    assert heard.payloads == ["first"] and heard.connects == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": type(raised).__name__})]
+
+
+def test_a_handler_s_bug_drops_its_channel_alone(channel, notify, caplog, incidents):
+    """One channel's bug does not silence the others on its connection: that
+    channel is UNLISTENed, the rest heard as before (the coordinator's word
+    on O2, 2026-12-11)."""
+    other = f"{channel}_other"
+    heard = Heard()
+    bug = RuntimeError("the first channel's own bug")
+
+    def on_notify(notifies):
+        heard.on_notify(notifies)
+        if notifies[0].channel == channel:
+            raise bug
+    listener = Listener("test-listener", (channel, other), on_notify, heard.on_connect)
+    with caplog.at_level(logging.INFO, logger="db_pool"):
+        listener.start()
+        try:
+            _until(lambda: heard.connects == 1)
+            notify("dropped")
+            _until(lambda: incidents)
+            _until(lambda: _ran(f"UNLISTEN {channel}"))
+            with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                conn.autocommit = True
+                cur.execute("SELECT pg_notify(%s, 'unheard'), pg_notify(%s, 'heard')", (channel, other))
+            _until(lambda: heard.payloads == ["dropped", "heard"])
+            assert listener._thread.is_alive()
+        finally:
+            listener.stop()
+    assert heard.connects == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": "RuntimeError"})]
+    failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno >= logging.WARNING]
+    assert len(failed) == 1 and failed[0].exc_info[1] is bug
+
+
+def test_a_bug_beside_the_connection_and_its_handlers_ends_the_listener_said(channel, monkeypatch,
+                                                                            caplog, incidents):
     heard = Heard()
     real_connect, calls = psycopg2.connect, []
 
     def connect(*a, **kw):
-        calls.append(1)
-        if len(calls) == 1:
+        if threading.current_thread().name == "test-listener":
+            calls.append(1)
             raise ValueError("not psycopg2's")
         return real_connect(*a, **kw)
     monkeypatch.setattr(psycopg2, "connect", connect)
@@ -216,12 +349,14 @@ def test_a_failure_beside_the_connection_and_its_handlers_is_said_and_retried(ch
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
         try:
-            _until(lambda: heard.connects == 1)
+            said = _ended(caplog, listener, channel, f"test-listener failed — the LISTEN on {channel} ended: "
+                                                     f"nothing said there is heard until a restart")
+            assert said.exc_info[0] is ValueError
         finally:
             listener.stop()
-    failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno == logging.ERROR]
-    assert [r.getMessage() for r in failed] == ["test-listener failed — listening again in 0.1 s"]
-    assert failed[0].exc_info[0] is ValueError
+    assert heard.connects == 0 and len(calls) == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": "ValueError"})]
 
 
 def test_a_stop_during_a_connect_runs_no_on_connect(channel, monkeypatch, caplog):
@@ -306,29 +441,36 @@ def test_a_stop_waits_for_a_busy_handler_only_so_long(channel, notify, monkeypat
     assert not thread.is_alive()                 # it ends by itself once the handler returns
 
 
-def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog):
+def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog, waits, monkeypatch):
     """The sweep is the connect's last step: one that failed — the pool's
     connections stale after a PostgreSQL restart — and was left so, would
-    leave what came meanwhile waiting for the next NOTIFY of its kind."""
+    leave what came meanwhile waiting for the next NOTIFY of its kind. The
+    database answered the connect: a restart leaves one stale connection per
+    failed sweep, so as many as the pool keeps idle come after the first
+    wait, the rest doubled; said once until one holds."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "IDLE_CONNECTIONS", 2)
     heard = Heard()
 
     def on_connect():
         heard.on_connect()
-        if heard.connects == 1:
+        if heard.connects <= 4:
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
     listener = Listener("test-listener", (channel,), heard.on_notify, on_connect)
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
         try:
-            _until(lambda: heard.connects == 2)
+            _until(lambda: heard.connects == 5)
             _until(lambda: len(_listening(channel)) == 1)
             notify("after")
             _until(lambda: heard.payloads == ["after"])
         finally:
             listener.stop()
+    assert waits == [0.1, 0.1, 0.2, 0.4]
     assert _messages(caplog, logging.WARNING) == [
         "test-listener: its sweep failed — swept again on a connection made in 0.1 s: "
         "server closed the connection unexpectedly"]
+    assert _messages(caplog, logging.INFO) == ["test-listener: listening again"]
     assert _messages(caplog, logging.ERROR) == []
 
 
@@ -384,3 +526,293 @@ def test_a_stop_during_a_connect_that_fails_says_nothing_after_it(channel, monke
     assert not thread.is_alive()
     said = [r.getMessage() for r in caplog.records if r.name == "db_pool" and r.levelno >= logging.WARNING]
     assert said == ["test-listener: still busy 0.3 s after the stop"]
+
+
+# ---------------------------------------------------------------------------
+# sync_walk.listen: the asyncio loops' LISTEN (the launcher's two, the
+# Docker node's walk and slice cycles)
+# ---------------------------------------------------------------------------
+
+def _dsn() -> str:
+    return psycopg2.extensions.make_dsn(dbname="postgres", **PG)
+
+
+def _walk_messages(caplog, level):
+    return [r.getMessage() for r in caplog.records
+            if r.name == "desktop.p2p.sync_walk" and r.levelno == level]
+
+
+def test_a_bug_in_a_listen_loop_s_own_step_ends_it_naming_its_channels(channel, caplog):
+    """B-376: a bug in the launcher's LISTEN loop (its connect's step read a
+    field a bare manager lacked) was said at debug and retried every 5 s,
+    for ever — every channel it served deaf, nothing in the log for 45
+    minutes. It ends the loop now, reported for support and raised to the
+    task's owner, who says it (P2PManager's _said_if_failed, main's
+    _host_task)."""
+    bug = AttributeError("'P2PManager' object has no attribute '_cert_state'")
+    reported = []
+
+    def listening():
+        raise bug
+
+    async def scene():
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: lambda: None}, lambda: True, on_listening=listening,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
+        with pytest.raises(AttributeError) as raised:
+            await asyncio.wait_for(task, 10)
+        return raised.value
+
+    with caplog.at_level(logging.DEBUG, logger="desktop.p2p.sync_walk"):
+        raised = asyncio.run(scene())
+    assert raised is bug
+    assert raised.__notes__ == [f"the LISTEN on {channel} ended: nothing said there is heard until a restart"]
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "AttributeError"})]
+    assert [r.getMessage() for r in caplog.records if r.name == "desktop.p2p.sync_walk"] == []
+    _until(lambda: not _listening(channel))
+
+
+def test_a_bug_in_a_listen_loop_s_handler_drops_its_channel_alone(channel, caplog):
+    """The launcher's loops carry channels of different owners (chat,
+    support, identity, relay; the walk, the slice cycles, sharing, the load
+    meter): one channel's bug is said, reported and that channel dropped —
+    the rest heard as before; the loop ends with its last channel."""
+    other = f"{channel}_other"
+    heard, reported = [], []
+    bug = RuntimeError("the first channel's own bug")
+
+    def first():
+        heard.append(channel)
+        raise bug
+
+    async def scene():
+        listening, got = asyncio.Event(), asyncio.Event()
+
+        def second():
+            heard.append(other)
+            got.set()
+            if heard.count(other) == 2:
+                raise ValueError("the second channel's own bug, later")
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: first, other: second}, lambda: True, on_listening=listening.set,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
+        await asyncio.wait_for(listening.wait(), 10)
+
+        def send(*pairs):
+            with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                conn.autocommit = True
+                for name, payload in pairs:
+                    cur.execute("SELECT pg_notify(%s, %s)", (name, payload))
+        await asyncio.to_thread(send, (channel, "1"))
+        await asyncio.wait_for(asyncio.to_thread(_until, lambda: reported), 15)
+        await asyncio.wait_for(asyncio.to_thread(_until, lambda: _ran(f"UNLISTEN {channel}")), 15)
+        await asyncio.to_thread(send, (channel, "2"), (other, "1"))
+        await asyncio.wait_for(got.wait(), 10)
+        assert not task.done()
+        await asyncio.to_thread(send, (other, "2"))
+        assert await asyncio.wait_for(task, 10) is None      # its last channel gone: ended, said
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert heard == [channel, other, other]
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "RuntimeError"}),
+                        ("listen.stopped", {"channels": [other], "error": "ValueError"})]
+    failed = [r for r in caplog.records if r.name == "desktop.p2p.sync_walk" and r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in failed] == [
+        f"LISTEN {channel}: its handler failed — that channel dropped, the rest listen on",
+        f"LISTEN {other}: its handler failed — the last channel dropped, the loop ends"]
+
+
+def test_a_listen_loop_s_lost_connection_is_said_once_and_listened_again(channel, notify, caplog):
+    heard = []
+
+    async def scene():
+        up, got = asyncio.Queue(), asyncio.Event()
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: lambda: (heard.append(1), got.set())}, lambda: True,
+            on_listening=lambda: up.put_nowait(True)))
+        await asyncio.wait_for(up.get(), 10)
+        pid = (await asyncio.to_thread(_listening, channel))[0]
+
+        def terminate():
+            with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        await asyncio.to_thread(terminate)
+        await asyncio.wait_for(up.get(), 10)          # listening again, after its first wait
+        await asyncio.to_thread(notify, "after")
+        await asyncio.wait_for(got.wait(), 10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert heard == [1]
+    warned = _walk_messages(caplog, logging.WARNING)
+    assert len(warned) == 1 and warned[0].startswith(f"LISTEN {channel}: ")
+    assert warned[0].endswith(" — connecting again in 1 s, doubling to 30 s")
+    assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
+    assert _walk_messages(caplog, logging.ERROR) == []
+
+
+def test_a_listen_loop_s_wait_doubles_to_its_ceiling_and_starts_again_once_it_held(
+        channel, monkeypatch, caplog):
+    """The waits between connections: 1 s doubling to 30 s while the
+    database refuses, the first again after a connection that held."""
+    real_connect, real_sleep = psycopg2.connect, asyncio.sleep
+    refusals, waits = [7], []
+
+    def connect(*a, **kw):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise psycopg2.OperationalError("the database system is starting up")
+        return real_connect(*a, **kw)
+
+    async def sleep(delay, *args):
+        waits.append(delay)
+        await real_sleep(0)
+    monkeypatch.setattr(psycopg2, "connect", connect)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    async def scene():
+        up = asyncio.Queue()
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: lambda: None}, lambda: True, on_listening=lambda: up.put_nowait(True)))
+        await asyncio.wait_for(up.get(), 10)
+        pid = (await asyncio.to_thread(_listening, channel))[0]
+        refusals[0] = 1
+
+        def terminate():
+            with real_connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        await asyncio.to_thread(terminate)
+        await asyncio.wait_for(up.get(), 10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert waits == [1, 2, 4, 8, 16, 30, 30, 1, 2]
+    assert len(_walk_messages(caplog, logging.WARNING)) == 2       # once for each loss
+    # the return said at the first wait that worked: the first loss's, ended
+    # by the server's word; the second's never waited
+    assert len(_walk_messages(caplog, logging.INFO)) == 1
+
+
+def test_a_listen_loop_s_handler_meeting_the_database_on_another_connection_listens_on(
+        channel, notify, caplog):
+    """Its own connection healthy: dropped and made again, it would lose
+    what comes meanwhile, as db_pool.Listener would."""
+    heard, ups = [], []
+
+    async def scene():
+        up, got = asyncio.Event(), asyncio.Event()
+
+        async def on_notes(conn, notes):
+            heard.extend(n.payload for n in notes)
+            got.set()
+            if len(heard) == 1:
+                raise psycopg2.OperationalError("canceling statement due to statement timeout")
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True,
+            on_listening=lambda: (ups.append(1), up.set())))
+        await asyncio.wait_for(up.wait(), 10)
+        for payload in ("first", "second"):
+            got.clear()
+            await asyncio.to_thread(notify, payload)
+            await asyncio.wait_for(got.wait(), 10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert heard == ["first", "second"] and ups == [1]
+    assert _walk_messages(caplog, logging.WARNING) == [
+        f"LISTEN {channel}: a handler failed: canceling statement due to statement timeout"]
+
+
+def test_a_listen_loop_s_handler_that_ends_its_own_connection_connects_again(channel, notify, caplog):
+    """The handler's query on the loop's own connection (P2PManager's wake
+    ping) met its end: that is the connection's loss."""
+    ups = []
+
+    async def scene():
+        up = asyncio.Queue()
+
+        async def on_notes(conn, notes):
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True,
+            on_listening=lambda: (ups.append(1), up.put_nowait(True))))
+        await asyncio.wait_for(up.get(), 10)
+        await asyncio.to_thread(notify)
+        await asyncio.wait_for(up.get(), 10)          # its connection made again
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert ups == [1, 1]
+    assert len(_walk_messages(caplog, logging.WARNING)) == 1
+
+
+def test_a_listen_loop_s_wait_refused_its_socket_connects_again_ever_later(channel, notify, monkeypatch,
+                                                                          caplog):
+    """Out of descriptors, the wait's own socket refused while the connect
+    holds: the environment's, not a bug — the loop connects again, its waits
+    doubling round after round (a connect that held is not a wait that
+    worked), said once, its return at the first wait that worked."""
+    import errno
+    real_wait, real_sleep, refusals, waits = sync_walk.wait_readable, asyncio.sleep, [3], []
+
+    async def wait_readable(conn):
+        if refusals[0]:
+            refusals[0] -= 1
+            raise OSError(errno.EMFILE, "Too many open files")
+        await real_wait(conn)
+
+    async def sleep(delay, *args):
+        waits.append(delay)
+        await real_sleep(0)
+    monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    async def scene():
+        got, sent = asyncio.Event(), []
+        # a NOTIFY at every round's LISTEN: the round whose wait works hears it
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: got.set}, lambda: True,
+            on_listening=lambda: sent.append(asyncio.create_task(asyncio.to_thread(notify)))))
+        await asyncio.wait_for(got.wait(), 10)
+        await asyncio.gather(*sent)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert waits == [1, 2, 4]
+    warned = _walk_messages(caplog, logging.WARNING)
+    assert len(warned) == 1 and "Too many open files" in warned[0]
+    assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
+
+
+def test_a_listen_loop_s_handler_raising_an_os_error_drops_its_channel(channel, notify):
+    """A handler's own OSError (a transport's reset) is its bug to say, not
+    the connection's loss: only the wait's socket is the environment's."""
+    reset = ConnectionResetError("a peer's stream reset")
+    reported = []
+
+    async def scene():
+        up = asyncio.Event()
+
+        async def on_notes(conn, notes):
+            raise reset
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True, on_listening=up.set,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
+        await asyncio.wait_for(up.wait(), 10)
+        await asyncio.to_thread(notify)
+        assert await asyncio.wait_for(task, 10) is None
+
+    asyncio.run(scene())
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "ConnectionResetError"})]

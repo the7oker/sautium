@@ -554,7 +554,13 @@ def test_a_version_is_its_content_and_the_known_part_waits_its_hour(carrier, mon
         assert again == {"known": {"version": versions[0], "unchanged": True},
                          "held": {"version": versions[1], "unchanged": True}}
         monkeypatch.setattr(sync_queries, "_KNOWN_REBUILD_MIN_S", 3600)
+        # A pair the filter answers for already — 1 % of them, its rate (B-377)
+        # — would say nothing of the hour: drawn until it is absent, so its
+        # absence after the insert is the build that did not run.
+        known = sync_queries.read_carry_filters(first, None)["known"]["filter"]
         track, recording = str(uuid.uuid4()), str(uuid.uuid4())
+        while sync_queries.carry_pair(track, recording) in known:
+            track, recording = str(uuid.uuid4()), str(uuid.uuid4())
         with carrier.cursor() as cur:
             cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'new')", (track,))
             cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "

@@ -3074,18 +3074,38 @@ a resync 40 (its jsonb list of the known files' composers).
   benchmark's 6 s. Not bounded is the process's exit after it, which
   waits for work still on its threads (a model a restart caught loading;
   on a Docker node, the walk's and the slice cycles' LISTEN selects, up to
-  5 s): there the kill stays the bound. After the backend has ended, the
-  launcher stops what it left running — a decode, an agent's call, which
-  held the old wait for the whole tree — and waits for each process it
-  kills, the macOS sleep hold's caffeinate included. A client that knows a
+  5 s, until B-155 made the cancel end them): there the kill stays the
+  bound. After the backend has ended, the launcher stops what it left
+  running — a decode, an agent's call, which held the old wait for the
+  whole tree — and waits for each process it kills, the macOS sleep
+  hold's caffeinate included. A client that knows a
   stream's end by its own words takes a close before them for a drop: the
   chat's reply ends at its `done`, and a reply a stop cut short goes to
-  the reattach (the run gone, the messages say whether it was kept). The
-  listener's handlers fail on their own — a database error in one is said
-  with its traceback, its connection kept; the reconnect's sweep, which
-  makes the connect whole, is made again on a new connection — and it
-  waits through the selectors module, as every wait on HQPlayer does:
-  `select.select` refuses a descriptor past 1023.
+  the reattach (the run gone, the messages say whether it was kept). A
+  handler's database error is said as a warning, its connection kept; the
+  reconnect's sweep, which makes the connect whole, is made again on a new
+  connection — and the listener waits through the selectors module, as
+  every wait on HQPlayer does: `select.select` refuses a descriptor past
+  1023. Since 2026-12-11 (LISTEN-LOUD-1, B-376) every LISTEN loop — this
+  listener and `sync_walk.listen`, the asyncio loops' (the launcher's two,
+  a Docker node's walk and slice cycles) — outlives only the database:
+  a lost connection (an `OperationalError` or `InterfaceError`) is said
+  once as a warning and made again after 1 s, doubling to 30 s; a sweep
+  that failed on a connection that held comes again after 1 s as many
+  times as the pool keeps idle connections (a restart's stale ones fail
+  one sweep each — the main pool's count, 8), then doubling; a handler's
+  database error that left the listening connection open — on the
+  listener, the pool all in use too — is a warning, the connection kept;
+  anything else is a bug, said with its traceback and reported once as a
+  `listen.stopped` incident (support diagnostics). A handler's bug drops
+  its channel alone — UNLISTENed, the other channels of that loop listen
+  on: the launcher's own loop carries chat, support, identity and relay
+  for different owners — and the loop's own bug (its connect, its sweep)
+  ends the loop. Until then the asyncio loops (the launcher's own and
+  `sync_walk.listen_notifications`) said every failure at debug and
+  retried it every 5 s: a bug in the launcher's hung a test
+  file 45 minutes, and on a launcher would have left its six channels deaf
+  with nothing in the log.
 
 - **A range past the end is 416, never the whole file.** HQPlayer resumes
   a stream cut short with `Range: bytes=<offset>-` and appends what comes
