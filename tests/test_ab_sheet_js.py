@@ -104,7 +104,7 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
         {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}}},
         {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
-                  "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2, "long": True}}})
+                  "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}, "building": "long"}})
     def words(html):
         return re.findall(r">([^<>]+)</button>", html)
     for case in (chain, check, pair):
@@ -356,11 +356,13 @@ def test_the_warm_up_says_its_level_and_what_it_left_out_is_said_once_with_each_
             "fixed": False, "mute": True, "mute_db": -60.0, "say": None, "preparing": True,
             "prep": {"measured": 5, "may_measure": 5, "plays": 6, "lo_s": 67, "hi_s": 141}}
     measuring = {**warm, "warm": {"done": 0, "of": 7}}
-    quiet, long, left, own, tried, fixed, dropped = _ab4(
+    quiet, long, left, own, timing, tried, fixed, dropped = _ab4(
         {"screen": "warming", "view": warm},
-        {"screen": "warming", "view": {**measuring, "measuring": {"done": 2, "of": 5, "long": True}}},
-        {"screen": "warming", "view": {**measuring, "measuring": {"done": 2, "of": 5, "long": True, "left": True}}},
-        {"screen": "warming", "view": {**measuring, "measuring": {"done": 0, "of": 5, "long": True, "own": True}}},
+        {"screen": "warming", "view": {**measuring, "measuring": {"done": 2, "of": 5}, "building": "long"}},
+        {"screen": "warming", "view": {**measuring, "measuring": {"done": 2, "of": 5}, "building": "left"}},
+        {"screen": "warming", "view": {**measuring, "measuring": {"done": 0, "of": 5}, "building": "own"}},
+        # a timing play's: no speed play goes, the warm-up's count stays
+        {"screen": "warming", "view": {**warm, "building": "left"}},
         {"screen": "warming", "view": {**warm, "preparing": False}},
         {"screen": "warming", "view": {**warm, "fixed": True, "mute": False, "mute_db": None}},
         {"screen": "dropped", "view": {"phase": "dropped", "seq": 9, "form": "chain", "say": None,
@@ -386,6 +388,7 @@ def test_the_warm_up_says_its_level_and_what_it_left_out_is_said_once_with_each_
             "HQPlayer answers.") in _text(left) and "still preparing" not in left
     assert ("Your filter took over a minute to start at this setting, so nothing can be compared with it "
             "here. The comparison ends as soon as HQPlayer answers.") in _text(own)
+    assert "Getting 7 filters ready · 1 of 7" in _text(timing) and "so it is left out" in _text(timing)
     # a "Try it" measures one filter: no test follows it
     assert "Then the test begins" not in tried and "minutes left" not in tried
     assert "choose the passage" not in quiet and 'data-ab="cancel"' in quiet

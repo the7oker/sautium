@@ -67,6 +67,9 @@ RETENTION_DAYS = 90
 # faster with time, and a refusal is the engine's own rule. A measured speed
 # moves with the host's state (B-142) and keeps the retention.
 ENGINE_ANSWERS = ("refused", "unstarted", "slow_start")
+# Those of them that are of a start, as readers are shown them (_shown): a
+# speed measured at the key since does not take them back
+START_ANSWERS = ("slow_start", "too_heavy")
 # Listens that make a benchmark point needless — as one benchmark point does.
 PASSIVE_COVER = 3
 # A dropout above this speed is not the DSP falling behind (a setting that
@@ -623,8 +626,11 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
             out["refused"]["shapers"].setdefault(r["shaper"], r["result"])
     for knob in ("filters", "shapers"):
         for name in list(out["refused"][knob]):
-            if name in out[knob]:
-                del out["refused"][knob][name]      # measured: its mark says it
+            # measured: its mark says it — but for an answer of the start,
+            # which holds beside it (a speed read at a listen says nothing of
+            # how long the build before it took: AB-5b)
+            if name in out[knob] and out["refused"][knob][name] not in START_ANSWERS:
+                del out["refused"][knob][name]
     earlier = db_query(f"""
         SELECT DISTINCT ON (filter, shaper) filter, shaper, hqp_engine AS engine,
                round(speed_p10::numeric, 2)::float AS speed

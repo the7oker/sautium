@@ -354,6 +354,17 @@ def test_a_comparisons_slow_start_is_read_beside_the_points_at_its_own_key(db):
     ended = hqp_load.slow_start(db.endpoint_id, filter="sinc-L", **key)
     hqp_load.slow_start_ended(ended, "ended", 71.0)
     assert refused()["filters"] == {"poly-sinc-long-mp": "slow_start", "sinc-L": "too_heavy"}
+    # of the start, so a speed read at a listen since does not take it back …
+    hqp_load.write(_sample(db, 2.4, filter="poly-sinc-long-mp"))
+    hr = hqp_load.headroom(ctx, rate_out=11289600, filter="poly-sinc-gauss-xla", shaper="ASDM7ECv3",
+                           src_rate=44100, src_channels=2)
+    assert "poly-sinc-long-mp" in hr["filters"]
+    assert hr["refused"]["filters"] == {"poly-sinc-long-mp": "slow_start", "sinc-L": "too_heavy"}
+    # … where it does a refusal's or a start that never came
+    _asked(db, _run_row(db), "unstarted", filter="poly-sinc-xtr")
+    assert "poly-sinc-xtr" in refused()["filters"]
+    hqp_load.write(_sample(db, 2.4, filter="poly-sinc-xtr"))
+    assert "poly-sinc-xtr" not in refused()["filters"]
     # the newest answer at the key decides: a benchmark that measured it since
     run = _run_row(db)
     _asked(db, run, "measured", filter="poly-sinc-long-mp", at="now() + interval '1 second'")

@@ -258,6 +258,10 @@ def seconds(filters: Sequence[Filter], champion: Filter, *, atlas: bool) -> Scre
 
 
 def _refusal(f: Filter, atlas: bool) -> Optional[str]:
+    if f.asked is not None and f.klass is not None:
+        # an answer kept beside a measured speed: its start's (a start over
+        # the build limit, one that ended HQPlayer), which no speed answers
+        return f.asked
     if f.klass is None and not f.runs:
         return f.asked or "not_measured_here"
     if not f.runs:

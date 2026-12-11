@@ -1657,7 +1657,20 @@ the owner's design.
   HQPlayer's log) — ends the sitting at once with that reason, where it
   used to go on to a timing play and end 90 s later on a meter that showed
   nothing; their own silent past the limit ends it too, once HQPlayer
-  answers, so that the put-back reaches an HQPlayer that takes it. *A phase
+  answers, so that the put-back reaches an HQPlayer that takes it. *The
+  timing play's side of the same silence*: a candidate whose speed is
+  known at the key has no speed play, so its first play in a sitting is
+  the warm-up's timing play, where a build past the 90 s bound
+  (`FIRST_FRAME_S`) ended the sitting on a meter that showed no frame,
+  no mark left. No frame within the bound with HQPlayer silent (the pair's
+  Pause unanswered, or the Status asked at the bound), or a frame that
+  comes only once it answers again, is that start's own answer: the same
+  mark, the same leave, the same wait; HQPlayer answering stopped, or
+  playing with nothing on its meter, ends the sitting as before. So a
+  start's answer (`slow_start`, and `too_heavy`) holds beside a measured
+  speed, in `hqp_load.headroom` and in the sitting's screen: a speed read
+  at a listen says nothing of how long the build before it took; a
+  benchmark's newer point at the key still decides. *A phase
   left is not gone back to*: a warm-up that failed set the first screen
   again before the sitting was ended, and the sheet showed it, Start and
   all, for as long as the put-back waited.

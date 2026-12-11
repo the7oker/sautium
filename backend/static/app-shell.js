@@ -12914,10 +12914,10 @@
   // while that lasts, and once more when the wait passed a minute and the
   // filter is left out — unnamed, a step's filter is never named mid-test
   function abBuilding(v) {
-    const m = v.measuring || {};
-    if (m.own) return 'Your filter took over a minute to start at this setting, so nothing can be compared with it here. The comparison ends as soon as HQPlayer answers.';
-    if (m.left) return 'A filter took over a minute to start here, so it is left out. The comparison goes on as soon as HQPlayer answers.';
-    return m.long ? 'HQPlayer is still preparing a filter. Some take a minute or more to start.' : '';
+    const b = v.building;
+    if (b === 'own') return 'Your filter took over a minute to start at this setting, so nothing can be compared with it here. The comparison ends as soon as HQPlayer answers.';
+    if (b === 'left') return 'A filter took over a minute to start here, so it is left out. The comparison goes on as soon as HQPlayer answers.';
+    return b === 'long' ? 'HQPlayer is still preparing a filter. Some take a minute or more to start.' : '';
   }
 
   function abReadying(v) {
