@@ -17,6 +17,7 @@ Skipped where Node is not.
 """
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -63,7 +64,6 @@ let lastRoot = null;
 let _outputScan = null, _outputListScan = null, _outputListListed = null;
 let _outputRowWords = null;
 const _outputForgets = new Map();
-const _FORGET_ARM_MS = 500;
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
 // and bar made when markup names them), the Rescan button, the empty rows
@@ -437,7 +437,6 @@ def test_the_live_check_shows_the_line_only_where_nothing_answers():
 _FORGET = r"""
 'use strict';
 const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const _FORGET_ARM_MS = 500;
 const _outputForgets = new Map();
 let _outputRenderers = new Map([['uuid:phone', { udn: 'uuid:phone', name: 'Phone <1>' }]]);
 // the drawn read: taken before the Forget, listing it
@@ -451,32 +450,13 @@ globalThis.fetch = async (url, init) => {
   const [ok, body] = answers.shift();
   return { ok, json: async () => body };
 };
-%(gate)s
 %(code)s
 %(again)s
 const row = { dataset: { udn: 'uuid:phone' }, innerHTML: '<i>as drawn</i>' };
 const root = { querySelectorAll: () => [{}, row] };
-// a tap: its press (none by keyboard), then its click; whether the screen got it
-const tap = (down, at) => {
-  if (down !== null) _outputPress({ type: 'pointerdown', timeStamp: down });
-  let stopped = false;
-  _outputEarly({ timeStamp: at, stopPropagation() { stopped = true; }, preventDefault() {} });
-  return !stopped;
-};
 const tick = () => new Promise(r => setImmediate(r));
 (async () => {
   const out = {};
-  // the gate: a tap at 1000 opened the question (or answered one)
-  _outputArmFrom = 1000;
-  // the double-tap's second, by its press, wherever it lands; a held press
-  // too; by keyboard, by its click; a tap once the interval is over; and a
-  // keyboard click after a press that was stopped is measured by itself
-  out.taps = [tap(1050, 1100), tap(1450, 1520), tap(null, 1400), tap(1600, 1650), tap(null, 1600),
-              tap(1100, 1150), tap(null, 1700)];
-  // a press that ends in no click (a scroll): a later keyboard click is its own
-  _outputPress({ type: 'pointerdown', timeStamp: 1100 });
-  _outputPress({ type: 'pointercancel', timeStamp: 1180 });
-  out.taps.push(tap(null, 1700));
   let flow = _forgetRenderer(root, row);
   const held = _outputForgets.get('uuid:phone');
   out.asked = { state: held.state, at: held.at, name: held.name, drawn: held.drawn, calls: calls.length };
@@ -526,12 +506,9 @@ const tick = () => new Promise(r => setImmediate(r));
 """
 
 
-def test_forget_asks_and_the_double_taps_second_answers_nothing():
+def test_forget_asks_and_sends_only_at_its_answer():
     """The × asks, in its row's place: nothing is sent until a tap answers
-    Forget. The picker's gate stops a click whose press went down within the
-    double-tap interval of the tap that opened or answered the question — a
-    held press too; by keyboard, by its click — before it reaches anything
-    on the screen; one after it is a tap. A refusal is said in words and
+    Forget. A refusal is said in words and
     asks again. Forgotten, the row is held with the change the node answered
     (its place stays until a read at or past it lists the renderer again);
     Cancel, or the screen left, sends nothing and holds nothing. A read
@@ -539,13 +516,11 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
     the row back at its answer."""
     start = SHELL.index("\n  async function _forgetRenderer(root, row) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
-    gate = SHELL[SHELL.index("\n  let _outputArmFrom = -Infinity;\n"):SHELL.index("\n  let _outputScanSubs = null;\n")]
     again = _function("_listedAgain(held)")
-    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "gate": gate, "again": again}],
+    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "again": again}],
                           capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     said = json.loads(proc.stdout)
-    assert said["taps"] == [False, False, False, True, True, False, True, True]
     assert said["asked"] == {"state": "asking", "at": 1, "name": "Phone <1>", "drawn": "<i>as drawn</i>",
                              "calls": 0}
     refused = said["refused"]
@@ -567,9 +542,9 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
 
 def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
     """Asked, sent or forgotten, the row is drawn where it was at its × —
-    the node's own row of it not drawn, a read without it no gap: the
-    question on the row's first line, its two buttons apart under it;
-    disabled while the Forget is out; forgotten, still, with no button and
+    the node's own row of it not drawn, a read without it no gap: the chat
+    row's confirm bar over it (the same classes, Cancel last, where the ×
+    was), a question that names no device; disabled while the Forget is out; forgotten, still, with no button and
     nothing to pick. Never the empty list's words in its place."""
     held = out["held"]
     asked = held["asked"]
@@ -577,10 +552,17 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
     assert asked.index('data-udn="uuid:phone"') < asked.index('data-held-udn="uuid:speaker"') \
         < asked.index('data-udn="uuid:kitchen"')
     assert 'data-udn="uuid:speaker"' not in asked
-    assert "Forget&nbsp;<span class=\"output-held-name\">Speaker &lt;2></span>?" in asked and '<div class="output-held-under" inert><i>as drawn</i></div>' in asked
-    acts = asked[asked.index('class="output-held-acts"'):]
-    assert acts.index('data-forget-answer="yes"') < acts.index('data-forget-answer="no"')
-    assert " disabled" not in acts[:acts.index("</div>")]
+    assert '<div class="output-held-under" inert><i>as drawn</i></div>' in asked
+    bar = asked[asked.index('<div class="ai-confirm-bar">'):]
+    bar = bar[:bar.index("</div>")]
+    chat = SHELL[SHELL.index('<div class="ai-confirm-bar">', SHELL.index("confirmDeleteRow(row, session) {")):]
+    chat = chat[:chat.index("</div>")]
+    shape = lambda markup: re.findall(r'<(span|button)[^>]*class="([^"]+)"', markup)
+    assert shape(bar) == shape(chat) == [("span", "ai-confirm-ask"), ("button", "ai-confirm-btn is-danger"),
+                                         ("button", "ai-confirm-btn")]
+    assert '<span class="ai-confirm-ask">Forget this device?</span>' in bar and "Speaker" not in bar
+    assert bar.index('data-forget-answer="yes"') < bar.index('data-forget-answer="no"')
+    assert " disabled" not in bar
     sending = held["sending"]
     assert sending.index('data-udn="uuid:phone"') < sending.index('data-held-udn="uuid:speaker"') \
         < sending.index('data-udn="uuid:kitchen"')
@@ -590,6 +572,6 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
         < forgotten.index('data-udn="uuid:kitchen"')
     still = forgotten[forgotten.index('data-held-udn="uuid:speaker"'):forgotten.index('data-udn="uuid:kitchen"')]
     assert "data-forget-answer" not in still and "select-renderer" not in still.split("inert>")[0]
-    assert "Forgotten — a scan or its address brings it back" in still
-    assert "Forgotten — it was the audio output: choose another" in held["wasOutput"]
+    assert "Forgotten — Rescan or add it by address" in still
+    assert "Forgotten — choose another output" in held["wasOutput"]
     assert 'data-held-udn="uuid:speaker"' in held["alone"] and 'data-scan-empty="dlna"' not in held["alone"]

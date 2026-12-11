@@ -7743,9 +7743,8 @@ html { -webkit-tap-highlight-color: transparent; }
 .form-row.is-quiet .row-stack-label { color: var(--color-text-dim); }
 /* A renderer's Forget in its row's place (B-370, app-shell.js _forgetRenderer):
    the row as drawn at its × holds the place, hidden, so nothing below moves;
-   over it the question on the line the × was on, its buttons at the row's
-   other end, coming in as they arm (--arm-left: what is left of the
-   double-tap interval). Forgotten, the row stays, still, for the visit. */
+   over it the chat row's confirm bar (.ai-confirm-bar, its sizes), Cancel
+   where the × was. Forgotten, the row stays, still, for the visit. */
 /* a desktop double-click on the × selects no word of the question */
 .form-row.output-held { position: relative; user-select: none; -webkit-user-select: none; }
 .output-held-under { visibility: hidden; }
@@ -7754,52 +7753,19 @@ html { -webkit-tap-highlight-color: transparent; }
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: calc(9 * var(--px)) calc(14 * var(--px)) calc(8 * var(--px));
+  align-items: center;
+  padding: 0 calc(14 * var(--px));
   background: var(--color-surface-lo);
 }
 .output-held-over:focus-visible { outline: 1px solid var(--color-blue); outline-offset: calc(-1 * var(--px)); }
-.output-held-name,
+.output-held-over .ai-confirm-btn:disabled { opacity: 0.45; cursor: default; }
 .output-held-said {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: calc(13 * var(--px));
+  line-height: 1.35;
+  color: var(--color-text-dim);
 }
 .output-held-said.is-output { color: var(--color-text-muted); }
 [data-output-content].is-asking [data-action="remove-renderer"] { opacity: 0.35; }
-/* a long name gives way, never the question's mark */
-.output-held-ask {
-  display: flex;
-  white-space: nowrap;
-  font-size: calc(13 * var(--px));
-  font-weight: 500;
-  color: var(--color-negative);
-}
-.output-held-said {
-  font-size: calc(11 * var(--px));
-  color: var(--color-text-dim);
-}
-.output-held.is-forgotten .output-held-over {
-  justify-content: flex-start;
-  gap: calc(6 * var(--px));
-  padding-top: calc(12 * var(--px));
-}
-.output-held.is-forgotten .output-held-ask { color: var(--color-text-dim); }
-.output-held-acts {
-  display: flex;
-  gap: calc(10 * var(--px));
-}
-.output-held-acts .ai-confirm-btn {
-  height: calc(28 * var(--px));
-  animation: output-held-arm var(--dur-base) var(--ease-standard) var(--arm-left, 0ms) both;
-}
-.output-held-acts.is-armed .ai-confirm-btn { animation: none; }
-.output-held-acts .ai-confirm-btn:disabled { opacity: 0.45; cursor: default; animation: none; }
-@keyframes output-held-arm {
-  from { opacity: 0; }
-}
 
 /* In-flight scan / enrichment progress strip — replaces the primary
    action button while the worker is running. */

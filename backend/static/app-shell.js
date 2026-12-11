@@ -19601,26 +19601,6 @@
   // asked, sent or forgotten, its row drawn in the place it had at its ×
   // until the screen is left
   const _outputForgets = new Map();
-  // The double-tap interval: Windows' double-click time, the longest of the
-  // platforms' (Android's double-tap 300 ms, iOS's about 350)
-  const _FORGET_ARM_MS = 500;
-  // The picker's one gate for a Forget's taps, on the page while the picker
-  // is: a click whose press went down within the double-tap interval of the
-  // tap that opened or answered a question (_outputArmFrom) is that
-  // gesture's second — stopped before it reaches anything on the screen,
-  // whichever answer it follows (a Cancel's second tap would otherwise land
-  // on the row it gave back). A click by keyboard has no press of its own.
-  let _outputArmFrom = -Infinity;
-  let _outputPressed = -Infinity;
-  // a press that ends in no click (a scroll, a cancel) measures no later click
-  const _outputPress = e => { _outputPressed = e.type === 'pointerdown' ? e.timeStamp : -Infinity; };
-  const _outputEarly = e => {
-    const at = _outputPressed > _outputArmFrom ? _outputPressed : e.timeStamp;
-    _outputPressed = -Infinity;
-    if (at - _outputArmFrom >= _FORGET_ARM_MS) return;
-    e.stopPropagation();
-    e.preventDefault();
-  };
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19651,19 +19631,12 @@
     };
     _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected),
                        hqpHere.watch(hqpHereSaid)];
-    document.addEventListener('pointerdown', _outputPress, true);
-    document.addEventListener('pointercancel', _outputPress, true);
-    document.addEventListener('click', _outputEarly, true);
     const left = () => {
       if (parseHash().startsWith('more/output')) return;
       window.removeEventListener('sautium:route', left);
       _outputScanSubs.forEach(sub => sub.abort());
       _outputScanSubs = null;
       _outputHqpHere = null;
-      document.removeEventListener('pointerdown', _outputPress, true);
-      document.removeEventListener('pointercancel', _outputPress, true);
-      document.removeEventListener('click', _outputEarly, true);
-      _outputPressed = -Infinity;
       // a question left unanswered is no Forget; what was forgotten is
       // simply gone at the next visit
       for (const held of _outputForgets.values()) if (held.answer) held.answer(false);
@@ -19809,15 +19782,9 @@
   }
 
   /* A renderer's Forget (B-370, DLNA-FORGET-1). Its × asks in the row's own
-     place, and no tap that follows the × lands on what it did not aim at:
-     - the question sits on the line the × was on, its two buttons at the
-       row's other end, out of reach of the finger that tapped the ×;
-     - a tap that goes down within the double-tap interval of the × or of
-       an answer is that gesture's second: it answers nothing and picks
-       nothing, wherever on the screen it lands (the picker's gate,
-       _outputEarly), and the buttons come in as that interval ends. An
-       input interval — the platforms' own double-tap window — never a
-       wait for a state;
+     place, as a chat's trash does (`confirmDeleteRow`, the same bar): the
+     question on the left, Forget and Cancel on the right, Cancel where the
+     × was — the second tap of a double-tap on the × cancels, harmless;
      - the question stays until a tap answers it, its buttons disabled while
        the Forget is out;
      - forgotten, the row stays, still, in its place for the visit, so the
@@ -19914,30 +19881,26 @@
   }
 
   // A Forget's row: the row as drawn at its ×, hidden, holds the place, and
-  // over it the question or, forgotten, what became of it
+  // over it the chat row's confirm bar or, forgotten, what became of it.
+  // The words name no device: they fit the row whatever its name.
   function _heldRendererRow(held) {
-    const name = escapeProfileHtml(held.name);
     const off = held.state === 'sending' ? ' disabled' : '';
     const over = held.state === 'forgotten'
-      ? `<div class="output-held-ask"><span class="output-held-name">${name}</span></div>
-            <div class="output-held-said${held.output ? ' is-output' : ''}">${held.output
-              ? 'Forgotten — it was the audio output: choose another'
-              : 'Forgotten — a scan or its address brings it back'}</div>`
-      : `<div class="output-held-ask" id="output-held-ask">Forget&nbsp;<span class="output-held-name">${name}</span>?</div>
-            <div class="output-held-acts">
-              <button type="button" class="ai-confirm-btn is-danger" data-forget-answer="yes"${off}>Forget</button>
-              <button type="button" class="ai-confirm-btn" data-forget-answer="no"${off}>Cancel</button>
-            </div>`;
+      ? `<span class="output-held-said${held.output ? ' is-output' : ''}">${held.output
+              ? 'Forgotten — choose another output'
+              : 'Forgotten — Rescan or add it by address'}</span>`
+      : `<span class="ai-confirm-ask">Forget this device?</span>
+            <button type="button" class="ai-confirm-btn is-danger" data-forget-answer="yes"${off}>Forget</button>
+            <button type="button" class="ai-confirm-btn" data-forget-answer="no"${off}>Cancel</button>`;
     return `
         <div class="form-row stacked output-held${held.state === 'forgotten' ? ' is-forgotten' : ''}" data-dlna-row data-held-udn="${escapeProfileHtml(held.udn)}">
           <div class="output-held-under" inert>${held.drawn}</div>
           <div class="output-held-over" tabindex="-1"${held.state === 'forgotten' ? ''
-            : ' role="group" aria-labelledby="output-held-ask"'}>${over}</div>
+            : ` role="group" aria-label="Forget ${escapeProfileHtml(held.name)}?"`}><div class="ai-confirm-bar">${over}</div></div>
         </div>`;
   }
 
-  // One renderer's row drawn again in place — a Forget's step — and the
-  // question's buttons set to come in as they arm
+  // One renderer's row drawn again in place — a Forget's step
   function _redrawRendererRow(root, udn) {
     const row = [...root.querySelectorAll('[data-dlna-row]')]
       .find(el => (el.dataset.heldUdn || el.dataset.udn) === udn);
@@ -19948,7 +19911,7 @@
       else if (r) row.outerHTML = _rendererRow(r);
       else row.remove();
     }
-    _armHeldRows(root);
+    _markHeldRows(root);
     // Focus the outerHTML took goes back where the person's eyes are: the
     // question, what became of the row, or the row's × given back
     if (document.activeElement && document.activeElement !== document.body) return;
@@ -19957,7 +19920,7 @@
     if (back) back.focus({ preventScroll: true });
   }
 
-  function _armHeldRows(root) {
+  function _markHeldRows(root) {
     // while a question is up the other ×s are dimmed: one Forget at a time
     const list = root.querySelector('[data-output-content]');
     const asking = [..._outputForgets.values()].some(held => held.state !== 'forgotten');
@@ -19967,15 +19930,6 @@
     if (asked && (!document.activeElement || document.activeElement === document.body)) {
       asked.focus({ preventScroll: true });
     }
-    root.querySelectorAll('[data-held-udn]').forEach(el => {
-      const held = _outputForgets.get(el.dataset.heldUdn);
-      const acts = el.querySelector('.output-held-acts');
-      if (!held || !acts) return;
-      const left = Math.max(0, Math.round(_outputArmFrom + _FORGET_ARM_MS - performance.now()));
-      acts.style.setProperty('--arm-left', `${left}ms`);
-      // armed already: drawn again, they stay (no second entrance)
-      acts.classList.toggle('is-armed', !left);
-    });
   }
 
   function _renderOutputs(data) {
@@ -20366,14 +20320,11 @@
     // A pick is the row as the list was last read, into the output's write
     // chain at the tap: taps land in tap order and the last one stands.
     const list = root.querySelector('[data-output-content]');
-    // A question's answer, from the tap (or Escape) that gave it: the
-    // picker's gate counts the double-tap interval from it
-    const answerHeld = (el, yes, at) => {
+    const answerHeld = (el, yes) => {
       const held = _outputForgets.get(el.closest('[data-held-udn]').dataset.heldUdn);
       if (!held || !held.answer) return false;
       const said = held.answer;
       held.answer = null;
-      _outputArmFrom = at;
       said(yes);
       return true;
     };
@@ -20382,13 +20333,12 @@
       if (forget) {
         // one Forget at a time on the screen, from its question to its answer
         if (e.detail > 1 || root.dataset.busy) return;
-        _outputArmFrom = e.timeStamp;
         onceInFlight(root, () => _forgetRenderer(root, forget.closest('[data-dlna-row]')));
         return;
       }
       const answer = e.target.closest('[data-forget-answer]');
       if (answer) {
-        answerHeld(answer, answer.dataset.forgetAnswer === 'yes', e.timeStamp);
+        answerHeld(answer, answer.dataset.forgetAnswer === 'yes');
         return;
       }
       const pick = e.target.closest('[data-action="select-renderer"]');
@@ -20399,9 +20349,9 @@
     list.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !e.target.closest('[data-held-udn]')) return;
       // a question's Cancel, and nothing more: the tablet's window stays
-      if (answerHeld(e.target, false, e.timeStamp)) e.stopPropagation();
+      if (answerHeld(e.target, false)) e.stopPropagation();
     });
-    _armHeldRows(root);
+    _markHeldRows(root);
     const gear = root.querySelector('[data-action="hqp-settings"]');
     if (gear) {
       gear.addEventListener('click', e => {
