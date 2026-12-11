@@ -49,6 +49,14 @@ _ALBUM_TRACKS_SQL = """
 # TOP_K neighbours are cached per album.
 PER_TRACK_K = 30
 TOP_N_CANDIDATES = 50
+# A phantom album is a candidate only when its analysed tracks cover its own
+# tracklist but for at most this many positions, and are at least two unless
+# the record is analysed whole (the owner's rule, B-395): the assignment pairs
+# min(m, n) tracks, so a phantom whose analysis is one stray track (often one
+# it shares with another album) would score as that track alone. An absolute
+# count, not a share of the tracklist: on the master's data the two differ only
+# on tracklists of 21+ tracks.
+MAX_UNANALYSED_PHANTOM_TRACKS = 2
 # Cache more than we display so the same-artist toggle and similarity floor
 # stay free query-layer knobs (no recompute) even for prolific artists whose
 # own albums fill the top of the list.
@@ -81,7 +89,8 @@ def _load_album_vectors(cur, album_ids) -> dict[str, np.ndarray]:
 
 
 def _candidate_albums(cur, album_id) -> list[str]:
-    """Per-track CLAP KNN → candidate albums ranked by hit count (self excluded).
+    """Per-track CLAP KNN → candidate albums ranked by hit count (self excluded),
+    a phantom one only when its analysis covers its tracklist.
 
     The LATERAL k-NN is a parameterized `ORDER BY vector <=> :v LIMIT k` per
     source track, which pgvector serves from the HNSW index on `embeddings`.
@@ -93,36 +102,58 @@ def _candidate_albums(cur, album_id) -> list[str]:
             FROM embeddings e
             JOIN ({_ALBUM_TRACKS_SQL}) m ON m.track_id = e.track_id
             WHERE m.album_id = %(id)s::uuid
+        ),
+        hits AS (
+            SELECT cm.album_id, COUNT(*) AS hits
+            FROM src
+            CROSS JOIN LATERAL (
+                SELECT e2.track_id
+                FROM embeddings e2
+                WHERE e2.track_id <> src.track_id
+                ORDER BY e2.vector <=> src.vector
+                LIMIT %(k)s
+            ) nn
+            CROSS JOIN LATERAL (
+                -- Per-hit album lookup, both bridges index-probed per row. The old
+                -- `JOIN (owned UNION phantom)` forced the planner to materialize
+                -- and dedup-sort the whole 3.5M-row union (143MB on disk, ~1.7s)
+                -- before merging with a few hundred hits.
+                SELECT DISTINCT x.album_id FROM (
+                    SELECT av.album_id FROM owned_files mf
+                    JOIN album_variants av ON av.id = mf.album_variant_id
+                    WHERE mf.track_id = nn.track_id
+                    UNION ALL
+                    SELECT atr.album_id FROM album_tracks atr
+                    WHERE atr.track_id = nn.track_id
+                ) x
+            ) cm
+            WHERE cm.album_id <> %(id)s::uuid
+            GROUP BY cm.album_id
         )
-        SELECT cm.album_id::text AS album_id, COUNT(*) AS hits
-        FROM src
-        CROSS JOIN LATERAL (
-            SELECT e2.track_id
-            FROM embeddings e2
-            WHERE e2.track_id <> src.track_id
-            ORDER BY e2.vector <=> src.vector
-            LIMIT %(k)s
-        ) nn
-        CROSS JOIN LATERAL (
-            -- Per-hit album lookup, both bridges index-probed per row. The old
-            -- `JOIN (owned UNION phantom)` forced the planner to materialize
-            -- and dedup-sort the whole 3.5M-row union (143MB on disk, ~1.7s)
-            -- before merging with a few hundred hits.
-            SELECT DISTINCT x.album_id FROM (
-                SELECT av.album_id FROM owned_files mf
-                JOIN album_variants av ON av.id = mf.album_variant_id
-                WHERE mf.track_id = nn.track_id
-                UNION ALL
-                SELECT atr.album_id FROM album_tracks atr
-                WHERE atr.track_id = nn.track_id
-            ) x
-        ) cm
-        WHERE cm.album_id <> %(id)s::uuid
-        GROUP BY cm.album_id
-        ORDER BY hits DESC
+        -- The coverage gate (B-395) runs once per candidate album and before
+        -- the top-N cut, so a phantom it refuses frees its slot. An owned album
+        -- passes as it is; a phantom's tracklist is its album_tracks, the one
+        -- bridge that reaches it. A single analysed track never stands for a
+        -- longer record (the stray track), while a record analysed whole
+        -- passes at any length — a one-track album included.
+        SELECT h.album_id::text AS album_id
+        FROM hits h
+        WHERE EXISTS (SELECT 1 FROM album_variants av
+                      JOIN owned_files f ON f.album_variant_id = av.id
+                      WHERE av.album_id = h.album_id)
+           OR (SELECT cov.listed - cov.analysed <= %(max_missing)s
+                      AND (cov.analysed >= 2 OR cov.analysed = cov.listed)
+               FROM (SELECT COUNT(*) AS listed,
+                            COUNT(*) FILTER (WHERE EXISTS (
+                                SELECT 1 FROM embeddings e
+                                WHERE e.track_id = atr.track_id)) AS analysed
+                     FROM album_tracks atr
+                     WHERE atr.album_id = h.album_id) cov)
+        ORDER BY h.hits DESC
         LIMIT %(n)s
         """,
-        {"id": str(album_id), "k": PER_TRACK_K, "n": TOP_N_CANDIDATES},
+        {"id": str(album_id), "k": PER_TRACK_K, "n": TOP_N_CANDIDATES,
+         "max_missing": MAX_UNANALYSED_PHANTOM_TRACKS},
     )
     return [r["album_id"] for r in cur.fetchall()]
 
