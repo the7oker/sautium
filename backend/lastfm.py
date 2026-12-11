@@ -485,7 +485,10 @@ def now_playing(session: Dict[str, str], play: Dict[str, Any]) -> None:
 # key: a word about another — the key it held before a rotation — is none
 _WORD_SQL = """
     SELECT spent, share, frees_at > now() AS refused, frees_at, refused_own,
-           LEAST(renews_at, moves_at) AS renews, LEAST(renews_at, moves_at) <= now() AS renewed
+           LEAST(renews_at, moves_at) AS renews, LEAST(renews_at, moves_at) <= now() AS renewed,
+           renews_at <= now() AS started_over,
+           CASE WHEN renews_at > now() THEN renews_at END AS starts_over_at,
+           CASE WHEN moves_at > now() THEN moves_at END AS moves_at
       FROM lastfm_shares WHERE lane = %(lane)s::lastfm_share_lane AND node_pubkey = %(key)s"""
 
 
@@ -534,20 +537,28 @@ def held_back(lane: Lane) -> Optional[BudgetSpent]:
 
 
 def share() -> Optional[Dict[str, Any]]:
-    """The Worker's last word on this node's share of the lookups, for the
+    """The Worker's last word on this key's share of the lookups, for the
     settings' row — a page's and the background's asks; the history, the
     scrobbles, the now-playing and the connection are lanes of their own —
-    None before any. When room comes back: a refusal's `frees_at`, else
-    `renews_at`, when the word renews (budget_left) — its count's end, or
-    for a word at the share the first instant the others' 32 days ending
-    would carry it further — while that is ahead."""
+    None before any. Its count is 0 once its 32 days ended (`renews_at`), as
+    the Worker counts it from then. When room comes back, each while it is
+    ahead: a refusal's `frees_at`; `renews_at`, when the count starts over;
+    for a word at the share, `moves_at`, when the others' 32 days ending
+    would carry it further and a page's ask learns by how much
+    (budget_left). `background_spent`: the background's part is used, and
+    `spent`: the whole of it, so a page asks no more either."""
     word = _word(BACKGROUND)
     if word is None or word["share"] is None:
         return None
+    if word["started_over"]:
+        return {"spent": 0, "share": word["share"], "frees_at": None, "renews_at": None,
+                "moves_at": None, "background_spent": False, "spent_all": False}
     return {"spent": word["spent"], "share": word["share"],
             "frees_at": word["frees_at"].isoformat() if word["refused"] else None,
-            "renews_at": word["renews"].isoformat() if word["renews"] and not word["renewed"] else None,
-            "background_spent": _left(BACKGROUND, word) == 0}
+            "renews_at": word["starts_over_at"] and word["starts_over_at"].isoformat(),
+            "moves_at": word["moves_at"] and word["moves_at"].isoformat(),
+            "background_spent": _left(BACKGROUND, word) == 0,
+            "spent_all": _left(PERSON, word) == 0}
 
 
 def month_spent() -> int:

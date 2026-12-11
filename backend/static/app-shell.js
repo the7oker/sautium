@@ -21176,51 +21176,57 @@
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
-  // what its step would take next, as the loop counted them at its last
-  // pass (background_enrichment._count_coverage) — or, where the text model
+  // what its step would take next, as last counted where vectors are made
+  // (background_enrichment.recount) — or, where the text model
   // does not run here, why none is made. Draft words (BG-ROWS-1).
-  const TEXT_COVERAGE_KINDS = [['tracks', 'Tracks'], ['lyrics', 'Lyrics'],
+  const TEXT_COVERAGE_KINDS = [['tracks', 'Track details'], ['lyrics', 'Lyrics'],
                                ['bios', 'Artist bios'], ['genres', 'Genre descriptions']];
   function _textCoverageValue(c) {
     if (c.waiting) return `${fmtNum(c.embedded)} embedded · ${fmtNum(c.waiting)} waiting`;
-    return c.embedded ? `All ${fmtNum(c.embedded)} embedded` : 'None yet';
+    return c.embedded ? `All ${fmtNum(c.embedded)} embedded` : 'Nothing to embed';
   }
   function _textCoverageRows(s, enabled) {
     if (!enabled || !s) return '';
     if (s.text_model !== 'on') {
       const why = s.text_model === 'off' ? 'AI models are off on this machine (AI models, above)'
         : 'this machine has no AI models';
-      return `<div class="form-row stacked"><div class="row-stack-sub" data-text-coverage>Text embeddings are not made here: ${why}.</div></div>`;
+      return `<div class="form-row stacked"><div class="row-stack-sub">Text embeddings are not made here: ${why}.</div></div>`;
     }
     if (!s.coverage) return '';
-    return `<div class="form-row stacked" data-text-coverage><div class="row-stack">
+    return `<div class="form-row stacked"><div class="row-stack">
           <span class="row-stack-label">Text embeddings</span><span></span></div>
-        <div class="row-stack-sub">What search by words reads, made on this machine; counted at the end of each batch.</div></div>
+        <div class="row-stack-sub">What search by words reads, made on this machine; counted again whenever some are made.</div></div>
       ${TEXT_COVERAGE_KINDS.map(([kind, label]) => `<div class="form-row">
         <span class="form-label">${label}</span>
         <span class="form-value">${_textCoverageValue(s.coverage[kind])}</span>
       </div>`).join('')}`;
   }
 
-  // This node's share of what the network's Last.fm key may ask in 32 days
+  // This key's share of what the network's Last.fm key may ask in 32 days
   // — a page's and the background's asks, never the scrobbles', the
   // now-playing's, the history import's or the connection's, each a share
   // of its own — as the Worker last said it (backend lastfm.share): said
   // here only, never on an everyday screen; and when room comes back: a
-  // refusal's time, once the background's part is spent the word's renewal,
-  // else the count's start over. Draft words (BG-ROWS-1, after
-  // LASTFM-WORKER-1's).
+  // refusal's time; the whole share used, the others' requests ageing out
+  // (moves_at) and the count's start over; the background's part used, the
+  // start over for the background; else the start over. Draft words
+  // (BG-ROWS-1, after LASTFM-WORKER-1's).
   function _lastfmShareRows(m, on) {
     if (!m) return '';
+    // A word that has not started over always names its start over (renews_at)
+    const over = m.spent ? fmtUntil(m.renews_at) : '';
     const when = m.frees_at ? `Descriptions come again ${fmtUntil(m.frees_at)}.`
-      : on && m.background_spent ? 'The background\'s part of it is used: descriptions now come when you open an artist'
-          + (m.renews_at ? `, and from the background again ${fmtUntil(m.renews_at)}.` : '.')
-      : m.spent && m.renews_at ? `It starts over ${fmtUntil(m.renews_at)}.` : '';
+      : m.spent_all ? (m.moves_at
+          ? `It is all used: some comes back ${fmtUntil(m.moves_at)}, as other keys' requests age out, and all of it ${over}.`
+          : `It is all used: descriptions come again ${over}.`)
+      : on && m.background_spent ? 'The background\'s part of it is used: descriptions now come when you '
+          + `open a page that shows them, and from the background again ${over}.`
+      : m.spent ? `It starts over ${over}.` : '';
     return `<div class="form-row">
         <span class="form-label">Last.fm allowance</span>
         <span class="form-value">${escapeProfileHtml(`${fmtNum(m.spent)} of ${fmtNum(m.share)} used`)}</span>
       </div>
-      <div class="form-row stacked"><div class="row-stack-sub">This node's share of the requests Sautium's Last.fm key may make in 32 days: artist bios, tags, similar artists and genre texts, fetched in the background or when you open a page that shows them. Scrobbles, now playing and the history import have shares of their own.${when ? ` ${when}` : ''}</div></div>`;
+      <div class="form-row stacked"><div class="row-stack-sub">Your nodes' share of the requests Sautium's Last.fm key may make in 32 days: artist bios, tags, similar artists and genre texts, fetched in the background or when you open a page that shows them. Scrobbles, now playing, the history import and connecting your account have shares of their own.${when ? ` ${when}` : ''}</div></div>`;
   }
 
   function machineDiskGroup(hw) {

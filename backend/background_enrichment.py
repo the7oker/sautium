@@ -655,15 +655,31 @@ _drain_hold = None
 def _count_coverage() -> Dict[str, Dict[str, int]]:
     """The text half's coverage, by kind: what is embedded and what its step
     would take next — counted by each step's own pick (`pending_sql`), so
-    "waiting" is the step's queue and never a second guess of it. About 0.2 s
-    on a library of 38k tracks (BG-ROWS-1): counted once a pass, never at a
-    page's read, which a scan asks for several times a second."""
+    "waiting" is the step's queue and never a second guess of it."""
     import enrichment_embeddings
     import lyrics_embeddings
     import text_embeddings
     with get_db_context() as db:
         return {"tracks": text_embeddings.coverage(db), "lyrics": lyrics_embeddings.coverage(db),
                 **enrichment_embeddings.coverage(db)}
+
+
+def recount() -> None:
+    """Count the text half's coverage again for This machine's rows, where
+    the text model runs here; the caller's Library wake says it. About 0.2 s
+    on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
+    are made — the loop's first pass, every pass's end, the analysis run's
+    end — never at a page's read, which a scan asks for several times a
+    second. A read for the page, as the page's own: it does not wait for the
+    music. A count that fails leaves the figures it would have replaced and
+    the work of its caller, the loop's DB steps above all, as they were."""
+    import hardware_profile
+    if not hardware_profile.resolve().ml_available:
+        return
+    try:
+        _set(coverage=_count_coverage())
+    except Exception as e:
+        logger.error(f"Counting the text embeddings failed: {e}", exc_info=True)
 
 
 def _hold_text_for_the_drain() -> None:
@@ -791,6 +807,12 @@ def _loop() -> None:
         # Inside the try: a loop that cannot begin ends as one that stopped
         import hardware_profile
         hardware_profile.into_the_share()
+        # A loop's first figures before its first pass, which a listen may
+        # hold for hours; a stopped loop's are not this one's
+        _set(coverage=None)
+        recount()
+        from routers.settings import notify_library_subscribers
+        notify_library_subscribers()
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
         while not _cancel_flag():
@@ -813,11 +835,6 @@ def _loop() -> None:
                     local, local_backlog = _run_local_model_steps()
                     batch.update(local)
                     backlog = backlog or local_backlog
-                # Where the text half ends, whether it ran or the hours
-                # deferred it: what it embedded, and what the steps above
-                # fetched for it meanwhile. The pass's end says it to the pages
-                if hardware_profile.resolve().ml_available and not _seam():
-                    _set(coverage=_count_coverage())
                 if not _cancel_flag() and not quiet and (time.time() >= db_due_at
                                                          or _db_wake.is_set()):
                     _db_wake.clear()
@@ -826,6 +843,10 @@ def _loop() -> None:
                         _DB_RETRY_S if batch.get("retry_soon")
                         else _BATCH_INTERVAL_MIN * 60)
                     db_ran = True
+                # What the text half embedded and what the steps fetched for
+                # it, said at the pass's end below
+                if not _cancel_flag():
+                    recount()
             except Exception as e:
                 logger.error(f"Background batch failed: {e}", exc_info=True)
                 batch = {"error": str(e)}

@@ -6,9 +6,11 @@ artist bios, genre descriptions — what is embedded and what still waits.
 pick (`pending_sql`), so a pass that takes N leaves the count N lower, and a
 pass with no limit leaves none — the scope is the step's (owned tracks for
 the metadata; every lyric, bio and description the step embeds), an older
-rule's bio chunks are waiting again. The loop counts once a pass, where its
-text half ends, never at a page's read; a node whose text model does not run
-(the owner's switch off, or no models installed) counts nothing and says why.
+rule's bio chunks are waiting again. Counted where vectors are made, never
+at a page's read: the loop's start, before a first pass a listen may hold
+for hours; every pass's end; an analysis run's end. A count that fails costs
+the pass nothing else. A node whose text model does not run (the owner's
+switch off, or no models installed) counts nothing and says why.
 
 The encoder is tests/test_text_embedding_passes.py's fake; the database is
 real (conftest.scratch_dsn)."""
@@ -163,7 +165,8 @@ def bg(db, monkeypatch):
     monkeypatch.setattr(bg, "_pass_wake", threading.Event())
     monkeypatch.setattr(bg, "_db_wake", threading.Event())
     monkeypatch.setattr(bg, "_state", {**bg._state, "running": True, "cancel": False, "waiting": None,
-                                       "total": dict(bg._state["total"]), "coverage": None})
+                                       "total": dict(bg._state["total"]), "last_batch": None,
+                                       "coverage": {"tracks": "a stopped loop's"}})
     told = []
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: told.append(bg.status()))
     monkeypatch.setattr(host_router, "check_if_due", lambda: None)
@@ -183,23 +186,83 @@ def _profile(monkeypatch, models):
 
 
 def _one_pass(bg):
+    """What the loop's start said, and its first pass's end."""
     t = threading.Thread(target=bg._loop, daemon=True)
     t.start()
     deadline = time.monotonic() + WAIT
-    while time.monotonic() < deadline and not bg.told:
+    while time.monotonic() < deadline and len(bg.told) < 2:
         time.sleep(0.01)
     bg.stop()
     t.join(WAIT)
-    assert not t.is_alive() and bg.told, "the pass never ended"
-    return bg.told[0]
+    assert not t.is_alive() and len(bg.told) >= 2, "the pass never ended"
+    return bg.told[0], bg.told[1]
 
 
-def test_the_loop_counts_where_its_text_half_ends_and_the_pass_end_says_it(bg, db, monkeypatch):
+def _counts(embedded=None):
+    return {kind: {"embedded": (embedded or {}).get(kind, 0),
+                   "waiting": n - (embedded or {}).get(kind, 0)} for kind, n in WHOLE.items()}
+
+
+def test_the_loop_counts_before_its_first_pass_and_again_at_every_passs_end(bg, db, monkeypatch):
     _seed(db)
     _profile(monkeypatch, "on")
-    said = _one_pass(bg)
-    assert said["text_model"] == "on"
-    assert said["coverage"] == {kind: {"embedded": 0, "waiting": n} for kind, n in WHOLE.items()}
+    seen = []
+
+    def network_steps():
+        seen.append(bg._state["coverage"])
+        return {}, False
+
+    def text_half():
+        _run(db, "tracks", monkeypatch, limit=2)
+        return {}, False
+    monkeypatch.setattr(bg, "_run_network_steps", network_steps)
+    monkeypatch.setattr(bg, "_run_local_model_steps", text_half)
+    started, ended = _one_pass(bg)
+    # said at the loop's start, before the pass's steps — not a stopped loop's
+    assert started["text_model"] == "on" and started["coverage"] == _counts()
+    assert seen == [_counts()]
+    assert ended["coverage"] == _counts({"tracks": 2})
+
+
+def test_a_count_that_fails_keeps_the_figures_and_costs_the_pass_nothing_else(bg, db, monkeypatch,
+                                                                              caplog):
+    _seed(db)
+    _profile(monkeypatch, "on")
+    count = bg._count_coverage
+    calls = []
+
+    def failing():
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("canceling statement due to statement timeout")
+        return count()
+    db_steps = []
+    monkeypatch.setattr(bg, "_count_coverage", failing)
+    monkeypatch.setattr(bg, "_run_db_steps", lambda: db_steps.append(1) or {"canon": {"artists": 0}})
+    with caplog.at_level("ERROR", logger=bg.logger.name):
+        _, ended = _one_pass(bg)
+    assert db_steps == [1] and ended["last_batch"] == {"canon": {"artists": 0}}
+    assert ended["coverage"] == _counts()
+    assert any("Counting the text embeddings failed" in r.getMessage() for r in caplog.records)
+
+
+def test_an_analysis_runs_end_counts_what_it_embedded(bg, db, monkeypatch):
+    _seed(db)
+    _profile(monkeypatch, "on")
+    monkeypatch.chdir(BACKEND)        # main mounts static/ relative to its directory
+    import main
+    import track_enrichment
+    bg.recount()
+    assert bg._state["coverage"] == _counts()
+
+    def analysis_run(**kw):
+        return {"lyrics_embeddings": _run(db, "lyrics", monkeypatch)}
+    monkeypatch.setattr(track_enrichment, "run_parallel_enrichment", analysis_run)
+    told = []
+    monkeypatch.setattr(main, "_notify_library_subs_safe", lambda: told.append(bg.status()["coverage"]))
+    monkeypatch.setattr(main, "_enrich_state", {**main._enrich_state, "running": True})
+    main._enrich_worker(None, True)
+    assert told[-1] == _counts({"lyrics": WHOLE["lyrics"]})
 
 
 @pytest.mark.parametrize("models", ["off", "absent"])
@@ -208,5 +271,7 @@ def test_a_node_whose_text_model_does_not_run_counts_nothing_and_says_why(bg, db
     _profile(monkeypatch, models)
     counted = []
     monkeypatch.setattr(bg, "_count_coverage", lambda: counted.append(1) or {})
-    said = _one_pass(bg)
-    assert said["text_model"] == models and said["coverage"] is None and counted == []
+    started, ended = _one_pass(bg)
+    assert counted == []
+    for said in (started, ended):
+        assert said["text_model"] == models and said["coverage"] is None
