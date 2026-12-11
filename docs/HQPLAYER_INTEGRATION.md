@@ -1667,13 +1667,18 @@ the owner's design.
   known at the key has no speed play, so its first play in a sitting is
   the warm-up's timing play, where a build past the 90 s bound
   (`FIRST_FRAME_S`) ended the sitting on a meter that showed no frame, no
-  mark left. No frame within the bound is read by what HQPlayer says
-  then, never by the meter's silence alone. It answers nothing (the pair's
-  Pause, or the Status asked at the bound — a Desktop builds so): that
-  start's own answer, the same mark, leave and wait (the chain's Status
-  waits the link's 45 s for its answer: a build of 90 to 135 s answers it
-  held, and is the late frame below — a mark there needs 135 s of silence,
-  the pair's 90). It answers that it is
+  mark left. HQPlayer silent through the bound is that start's own
+  answer — the same mark, leave and wait — by one rule in both forms: an
+  ask whose answer wait ends at the bound goes unanswered. The pair's is
+  its Pause, sent at Play's answer; the chain's a Status, asked 45 s from
+  Play with no frame yet and waiting what is left of the bound, as the
+  build wait bounds its asks (the design session, 2026-12-11: asked at
+  the bound it waited the link's 45 s, and a build of 90 to 135 s answered
+  it, unmarked). With no frame at the bound (the pair's: 90 s from its
+  Pause's answer, as before) from an HQPlayer that answered within it,
+  what it says then decides, never the meter's silence alone. Silent
+  then, for the link's whole wait, it did not start either: the same
+  mark. It answers that it is
   still building (an Embedded: `hqp_benchmark._building`): the benchmark's
   `unstarted`, which an output that stopped starting anything answers too
   and which a sitting asks again — the filter leaves this sitting ("Takes
