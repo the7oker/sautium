@@ -236,13 +236,14 @@ def test_a_truncate_leaves_no_counts(conn):
 
 def test_a_drifted_count_is_loud(conn):
     """A delete of segments the table never counted can only be drift: the
-    CHECK refuses it, and the writer's statement with it."""
+    writer's statement is refused, naming the recount that repairs it."""
     with conn.cursor() as cur:
         t = _track(cur)
         emb = _bundle(cur, t, _source(cur, t), "uu")
         cur.execute("DELETE FROM embedding_seals WHERE embedding_id = %s", (emb,))
-        with pytest.raises(psycopg2.errors.CheckViolation):
+        with pytest.raises(psycopg2.errors.CheckViolation) as refused:
             cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s", (emb,))
+    assert "embedding_seals_recount()" in refused.value.diag.message_hint
 
 
 def test_the_recount_repairs_a_write_made_with_the_triggers_off(conn):
@@ -392,6 +393,61 @@ def test_two_writers_over_the_same_bundles_wait_and_never_deadlock(conn, scratch
         first.close()
         second.close()
     assert _counts(conn, ea) == _counts(conn, eb) == (2, 0, 0)
+    _exact(conn)
+
+
+def test_a_row_taken_between_the_insert_and_the_lock_is_made_again(conn, scratch_dsn):
+    """A statement adding a segment to a bundle sees its row at the insert;
+    another's delete of the bundle's last segment takes the row and commits
+    before the first locks it. The first makes it again, and its count is
+    kept, never lost to a row no longer there."""
+    with conn.cursor() as cur:
+        t = _track(cur)
+        emb = _bundle(cur, t, _source(cur, t), "u")
+        # the window, held open by an advisory lock the test owns
+        cur.execute("""CREATE FUNCTION seals_test_pause() RETURNS trigger AS $$
+                       BEGIN
+                           IF current_setting('as1.pause', true) = 'on' THEN
+                               PERFORM pg_advisory_lock_shared(4389);
+                               PERFORM pg_advisory_unlock_shared(4389);
+                           END IF;
+                           RETURN NULL;
+                       END $$ LANGUAGE plpgsql""")
+        cur.execute("CREATE TRIGGER pause AFTER INSERT ON embedding_seals "
+                    "FOR EACH STATEMENT EXECUTE FUNCTION seals_test_pause()")
+    adder = psycopg2.connect(scratch_dsn)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(4389)")
+        failed = []
+
+        def go():
+            try:
+                with adder.cursor() as c:
+                    c.execute("SET as1.pause = 'on'")
+                    c.execute("INSERT INTO embedding_segments (embedding_id, segment_index, vector) "
+                              "VALUES (%s, 1, %s::vector)", (emb, _vec(5)))
+                    c.execute("SET as1.pause = 'off'")
+                adder.commit()
+            except psycopg2.Error as e:          # what the test reports, never swallowed
+                failed.append(e)
+        worker = threading.Thread(target=go)
+        worker.start()
+        _waiting_for_a_lock(conn, adder)
+        with conn.cursor() as cur:               # the last segment goes, and its row
+            cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s AND segment_index = 0",
+                        (emb,))
+        assert _counts(conn, emb) is None
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_unlock(4389)")
+        worker.join(30)
+        assert not worker.is_alive() and failed == []
+    finally:
+        adder.close()
+        with conn.cursor() as cur:
+            cur.execute("DROP TRIGGER pause ON embedding_seals")
+            cur.execute("DROP FUNCTION seals_test_pause()")
+    assert _counts(conn, emb) == (1, 1, 0)
     _exact(conn)
 
 

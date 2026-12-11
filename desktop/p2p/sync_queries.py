@@ -280,7 +280,7 @@ def holdings_version(conn) -> str:
     row = db_query(conn, f"""
         SELECT (SELECT count(*) FROM embeddings) AS e,
                (SELECT count(*) FROM audio_features WHERE {_SIGNED}) AS af,
-               (SELECT coalesce(sum(unsigned), 0) FROM embedding_seals) AS unsealed,
+               (SELECT coalesce(sum(unsigned), 0) FROM embedding_seals WHERE unsigned > 0) AS unsealed,
                (SELECT count(*) FROM track_instruments WHERE {_SIGNED}) AS ti,
                GREATEST((SELECT max(updated_at) FROM embeddings),
                         (SELECT max(updated_at) FROM audio_features),

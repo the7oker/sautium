@@ -1755,8 +1755,8 @@ FOR EACH ROW EXECUTE FUNCTION seal_guard_audio_features();
 -- either surface, a seed or share file, the notary, the seal guard, a merge
 -- or a cascade from embeddings — moves its bundle's counts here, by the
 -- trigger below and no code of its own. A row exists exactly while its
--- bundle has segments: counts only ever move by deltas, which commute, so
--- two writers never lose each other's.
+-- bundle has segments; counts move only by deltas, which commute, each
+-- applied to a row its statement holds.
 CREATE TABLE IF NOT EXISTS embedding_seals (
     -- no foreign key, on purpose: a row lives exactly while its bundle holds
     -- segments, and those name their embedding. A cascade from embeddings of
@@ -1785,6 +1785,7 @@ CREATE TABLE IF NOT EXISTS embedding_seals (
 CREATE OR REPLACE FUNCTION embedding_seals_shift() RETURNS trigger AS $$
 DECLARE
     delta embedding_seals[];
+    locked integer;
 BEGIN
     IF TG_OP = 'TRUNCATE' THEN
         DELETE FROM embedding_seals;
@@ -1820,14 +1821,30 @@ BEGIN
     IF cardinality(delta) = 0 THEN
         RETURN NULL;
     END IF;
-    INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
-    SELECT d.embedding_id, 0, 0, 0 FROM unnest(delta) d
-     ORDER BY d.embedding_id
-    ON CONFLICT (embedding_id) DO NOTHING;
-    PERFORM 1 FROM embedding_seals z
-     WHERE z.embedding_id IN (SELECT d.embedding_id FROM unnest(delta) d)
-     ORDER BY z.embedding_id
-       FOR NO KEY UPDATE;
+    -- Again until every row is held: one seen at the insert can be gone at
+    -- the lock, its last segment's delete committed in between, and a
+    -- delta with no row to move is a count lost
+    LOOP
+        INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
+        SELECT d.embedding_id, 0, 0, 0 FROM unnest(delta) d
+         ORDER BY d.embedding_id
+        ON CONFLICT (embedding_id) DO NOTHING;
+        PERFORM 1 FROM embedding_seals z
+         WHERE z.embedding_id IN (SELECT d.embedding_id FROM unnest(delta) d)
+         ORDER BY z.embedding_id
+           FOR NO KEY UPDATE;
+        GET DIAGNOSTICS locked = ROW_COUNT;
+        EXIT WHEN locked = cardinality(delta);
+    END LOOP;
+    SELECT min(z.embedding_id) INTO locked
+      FROM embedding_seals z JOIN unnest(delta) d ON d.embedding_id = z.embedding_id
+     WHERE z.unsigned + d.unsigned < 0 OR z.stamped + d.stamped < 0
+        OR z.unsigned + d.unsigned + z.stamped + d.stamped > z.segments + d.segments;
+    IF locked IS NOT NULL THEN
+        RAISE EXCEPTION 'embedding_seals: the counts of bundle % would leave its segments', locked
+            USING ERRCODE = 'check_violation',
+                  HINT = 'they drifted (a write with the triggers off?): SELECT embedding_seals_recount()';
+    END IF;
     UPDATE embedding_seals z
        SET segments = z.segments + d.segments,
            unsigned = z.unsigned + d.unsigned,
@@ -1866,10 +1883,10 @@ FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
 -- The one recount: the delta's backfill, and the repair after anything
 -- that wrote segments with the triggers off (session_replication_role =
 -- replica, ALTER TABLE … DISABLE TRIGGER — a hand backfill's speed-up):
--- such a write moves no count, and only this puts them right. Writers wait
--- for it (SHARE), readers do not.
+-- such a write moves no count, and only this puts them right. Writers and
+-- another recount wait for it (SHARE ROW EXCLUSIVE), readers do not.
 CREATE OR REPLACE FUNCTION embedding_seals_recount() RETURNS void AS $$
-    LOCK TABLE embedding_segments IN SHARE MODE;
+    LOCK TABLE embedding_segments IN SHARE ROW EXCLUSIVE MODE;
     DELETE FROM embedding_seals;
     INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
     SELECT embedding_id, count(*),
