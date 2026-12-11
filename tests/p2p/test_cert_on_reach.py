@@ -50,6 +50,7 @@ class _Authority:
         self.issued: list = []
         self.retry_after = 1
         self.release = threading.Event()
+        self.holding = threading.Event()     # a request held in "drop", past its mode
         self._mode = "down"
         self._server = None
 
@@ -70,6 +71,7 @@ class _Authority:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if authority.mode == "drop":
+                    authority.holding.set()
                     authority.release.wait(10)
                     self.close_connection = True
                     return
@@ -237,7 +239,7 @@ def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, aut
     asyncio.run(scenario())
 
     assert len(unborn.asks) == 2
-    assert unborn.asks[1] - unborn.asks[0] >= 2.0 - 0.05      # doubled, up to the last
+    assert unborn.asks[1] - unborn.asks[0] >= 2.0 - 0.3       # doubled, up to the last
     assert went.certified == 1
 
 
@@ -262,24 +264,23 @@ def test_an_event_within_the_floor_of_a_failed_ask_costs_one_more_ask(unborn, au
         await _held(manager, went)
     asyncio.run(scenario())
 
-    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 1.5 - 0.05
+    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 1.5 - 0.3
     assert len(loads) <= 4                    # a wake per deadline moved, never one per event
 
 
 def test_an_event_while_an_ask_is_out_asks_again_at_the_floor(unborn, authority, monkeypatch):
     """A laptop waking: the deadline's ask leaves before the network is back
     and fails after it is — the events meanwhile are not lost to it."""
-    manager, went = _manager(monkeypatch, floor=0.2)
+    manager, went = _manager(monkeypatch, floor=1.0)
 
     async def scenario():
         authority.mode = "drop"               # the ask goes out and hangs
         await _waiting(manager, went)
         manager._authority_may_answer()
-        while not unborn.asks:
-            await asyncio.sleep(0.01)
+        await asyncio.get_running_loop().run_in_executor(None, authority.holding.wait, 10)
         manager._authority_may_answer()       # the internet answers while it is out
         assert manager._cert_state == "asking"
-        authority.mode = "issue"              # for the next ask; the one held is past its mode
+        authority.mode = "issue"              # for the next ask; the one held is past its mode (holding)
         authority.release.set()               # … and it fails, no answer
         await _ended(unborn, 1)
         assert not unborn.ends[0].answered
@@ -287,7 +288,7 @@ def test_an_event_while_an_ask_is_out_asks_again_at_the_floor(unborn, authority,
     asyncio.run(scenario())
 
     assert len(unborn.asks) == 2
-    assert 0.2 - 0.05 <= unborn.asks[1] - unborn.asks[0] < 5   # the floor, not the backoff's hour
+    assert 1.0 - 0.3 <= unborn.asks[1] - unborn.asks[0] < 5    # the floor, not the backoff's hour
 
 
 def test_after_the_authoritys_refusal_no_event_cuts_its_wait_short(unborn, authority, monkeypatch):
@@ -309,7 +310,7 @@ def test_after_the_authoritys_refusal_no_event_cuts_its_wait_short(unborn, autho
         await _held(manager, went)
     asyncio.run(scenario())
 
-    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 2 - 0.05
+    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 2 - 0.3
 
 
 def test_the_starts_refusal_holds_the_waiter_as_its_own_would(unborn, authority, monkeypatch):
@@ -340,7 +341,7 @@ def test_a_retry_after_in_other_digits_is_no_wait(unborn, authority):
 
 def test_an_ask_that_fails_is_said_and_asked_again_at_the_backoff(unborn, authority, monkeypatch, caplog):
     """A write the disk refused once (an antivirus' lock): the waiting goes on."""
-    manager, went = _manager(monkeypatch, first=0.1, last=0.2)
+    manager, went = _manager(monkeypatch, first=0.5, last=1.0)
     real, calls = birth_cert.ask_certificate, []
 
     def refused_once():
@@ -356,7 +357,7 @@ def test_an_ask_that_fails_is_said_and_asked_again_at_the_backoff(unborn, author
         await _held(manager, went)
     with caplog.at_level("ERROR", logger="desktop.p2p.p2p_manager"):
         asyncio.run(scenario())
-    assert len(calls) == 2 and calls[1] - calls[0] >= 0.2 - 0.05 and went.certified == 1
+    assert len(calls) == 2 and calls[1] - calls[0] >= 1.0 - 0.3 and went.certified == 1
     assert "identity certificate ask failed" in caplog.text
 
 

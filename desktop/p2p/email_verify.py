@@ -17,6 +17,7 @@ The Worker verifies the signature, so a modified client can't impersonate
 others.
 """
 
+import http.client
 import json
 import logging
 import time
@@ -62,12 +63,13 @@ def post_worker(path: str, payload: dict) -> WorkerAnswer:
     except urllib.error.HTTPError as e:
         try:
             body = e.read().decode("utf-8", errors="replace")
-        except OSError as lost:
+        except (OSError, http.client.HTTPException) as lost:
             body = f"(its body lost: {lost})"
         # A busy Worker is an anomaly the next try recovers from, not a failure.
         (logger.warning if e.code == 429 else logger.error)(f"Worker {path} failed ({e.code}): {body}")
         retry = (e.headers or {}).get("Retry-After", "")
-        return WorkerAnswer(None, True, int(retry) if retry.isascii() and retry.isdigit() else None)
+        seconds = int(retry) if retry.isascii() and retry.isdigit() and len(retry) <= 6 else None
+        return WorkerAnswer(None, True, seconds)
     except Exception as e:
         logger.error(f"Worker {path} failed: {e}")
         return WorkerAnswer(None, False)

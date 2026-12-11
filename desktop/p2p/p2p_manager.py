@@ -54,8 +54,12 @@ async def _off_the_loop(fn):
         try:
             result = fn()
         except BaseException as e:
+            # Raised in the awaiting task as an Exception, whatever it was: an
+            # exit or a StopIteration from this thread is no word to the loop
+            error = e if isinstance(e, Exception) and not isinstance(e, StopIteration) \
+                else RuntimeError(f"{fn.__name__} ended with {e!r}")
             with contextlib.suppress(RuntimeError):      # the loop closed meanwhile
-                loop.call_soon_threadsafe(settle, partial(done.set_exception, e))
+                loop.call_soon_threadsafe(settle, partial(done.set_exception, error))
             return
         with contextlib.suppress(RuntimeError):
             loop.call_soon_threadsafe(settle, partial(done.set_result, result))
@@ -223,7 +227,13 @@ class P2PManager:
         self._cert_unborn = None
         if account_info:
             from desktop.p2p import birth_cert
-            asked = birth_cert.ensure()
+            try:
+                asked = birth_cert.ensure()
+            except Exception:
+                # The waiter asks again: a write the disk refused once must
+                # not keep P2P from starting
+                logger.error("identity certificate ask failed at the start", exc_info=True)
+                asked = birth_cert.Asked(None, True)
             if asked.cert is not None:
                 self._start_identity_proof_worker(asked.cert)
                 if self._on_certified_cb:
@@ -829,11 +839,12 @@ class P2PManager:
                 try:
                     asked = await _off_the_loop(birth_cert.ask_certificate)
                 except Exception:
-                    # Said whole, and asked again at the backoff: a write the
-                    # disk refused once (an antivirus' lock) must not end
-                    # the waiting for the session
+                    # Said whole, and asked again at the backoff — never at an
+                    # event's floor: the authority may have answered before a
+                    # write the disk refused (an antivirus' lock), which must
+                    # not end the waiting for the session either
                     logger.error("identity certificate ask failed", exc_info=True)
-                    asked = birth_cert.Asked(None, False)
+                    asked = birth_cert.Asked(None, True)
                 self._cert_state = "waiting"
                 cert = asked.cert
                 if cert is None:
@@ -852,7 +863,7 @@ class P2PManager:
         was out, goes again at the floor."""
         from desktop.p2p import birth_cert
         self._cert_refused = asked.answered
-        wait = max(backoff, min(asked.retry_after or 0, birth_cert.RETRY_LAST_S))
+        wait = max(backoff, asked.retry_after or 0)
         if self._cert_reach_seen and not asked.answered:
             wait = birth_cert.REACH_FLOOR_S
         self._cert_next_ask = self._cert_asked + wait
@@ -905,12 +916,14 @@ class P2PManager:
             return
         logger.info("identity certificate held — what waited on it goes now")
         loop = asyncio.get_running_loop()
-        while True:
-            self._cert_changed = False
-            await loop.run_in_executor(None, self._restart_identity_proof_worker)
-            if not self._cert_changed:
-                break
-        self._cert_state = None
+        try:
+            while True:
+                self._cert_changed = False
+                await loop.run_in_executor(None, self._restart_identity_proof_worker)
+                if not self._cert_changed:
+                    break
+        finally:
+            self._cert_state = None             # a later word restarts the worker itself
         if self._proof_stopping:
             return
         if self._on_certified_cb:
