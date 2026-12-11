@@ -57,6 +57,16 @@ _STUB_DUE_SQL = """(a.last_mb_sync IS NULL
                                           WHERE key = 'musicbrainz.db_version'))"""
 
 
+# A phantom's whole name against MusicBrainz's artists; the names asked are
+# trimmed and lowered here. MusicBrainz's schema holds every artist name to
+# controlled_for_whitespace (no space at either end), so lower(name) is the
+# canon's key on its side and idx_mb_artist_name_lower serves the probe —
+# lower(btrim(name)) read no index and scanned the whole dump. A slice is cut
+# from a dump: a padded row one carried is not found, as no MB name is padded.
+NAME_PROBE_SQL = ("SELECT lower(name) AS ln, gid::text AS gid "
+                  "FROM mb_artist WHERE lower(name) = ANY(%(n)s)")
+
+
 def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False,
                               artist_ids: Optional[list] = None) -> dict:
     """`artist_ids` narrows the pass to those stubs, due or not — the ones
@@ -110,9 +120,7 @@ def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False
     # form as their NAME, so name-match is both the safe and the sufficient signal.
     gid_acc = defaultdict(set)              # phantom_lower_name -> {gid}
     if variant_orig:
-        for r in db_query("SELECT lower(btrim(name)) AS ln, gid::text AS gid "
-                          "FROM mb_artist WHERE lower(btrim(name)) = ANY(%(n)s)",
-                          {"n": list(variant_orig)}):
+        for r in db_query(NAME_PROBE_SQL, {"n": list(variant_orig)}):
             for orig in variant_orig.get(r["ln"], ()):
                 gid_acc[orig].add(r["gid"])
     name_gids = {k: list(v) for k, v in gid_acc.items()}
@@ -434,7 +442,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     (discography._persist_phantom_tracklist). The mint promised the anchor
     "the day the user engages": this is that day. Candidates are file-less,
     uncanonized artists with track credits and a completed, unskipped listen
-    (ARTIST_ENGAGED — the similars backfill's gate, linear in listening).
+    (ARTIST_ENGAGED_SET — the similars backfill's gate, linear in listening).
 
     The MBID is not a name guess: the slot's recording_mbid names the MB
     recording, its artist credit names the head by MB artist id, and the
@@ -463,7 +471,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     import mb_answers
     import mb_backend
     from canon import confirm
-    from sql_queries import ARTIST_ENGAGED
+    from sql_queries import ARTIST_ENGAGED_SET
     checked = confirm.required()
     stats = {"candidates": 0, "canonized": 0, "ambiguous": 0, "unresolved": 0}
     mb_data = db_query(mb_backend.MB_DATA_MARK_SQL)[0]["v"]
@@ -482,12 +490,17 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                                         ORDER BY r.recording_mbid LIMIT {_HEAD_RECORDINGS}))"""
                if checked else "")
     lim = "LIMIT %(lim)s" if limit else ""
-    # A head that waits for MusicBrainz's answers is taken again when they wake it.
-    # MATERIALIZED: the digest is computed for the heads the gates leave, not
-    # pushed down as a filter into the scan of every engaged artist (5 332 on
-    # the master's copy, 3 M buffer reads a pass).
+    # Driven by the engaged set's ids (4 734 artists on the master's copy),
+    # never a scan of `artists`: the planner reads the set's UNION as 40 times
+    # its size, joined it last and probed track_artists for every artist —
+    # 308 k heads with credits, ~1.2 s a pass (CANON-READS-1). The set as an
+    # array makes each gate an index probe per engaged artist. MATERIALIZED:
+    # the digest is computed once per head the gates leave, in the CTE's own
+    # projection, not pushed down as a filter into the scan of every engaged
+    # artist. A head that waits for MusicBrainz's answers is taken again when
+    # they wake it.
     cand_sql = f"""
-        WITH engaged AS MATERIALIZED (
+        WITH heads AS MATERIALIZED (
             SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked,
                    md5(concat_ws('|', %(rule)s, %(mb)s, (SELECT last_value || ':' || is_called FROM mbid_releases),
                                  lower(btrim(a.name)),
@@ -495,44 +508,51 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                                                     ORDER BY r.recording_mbid::text)
                                     FROM ({slots}) r){answers})) AS asked
             FROM artists a
-            WHERE NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-              AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
+            WHERE a.id = ANY(ARRAY({ARTIST_ENGAGED_SET}))
+              AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
               AND NOT EXISTS (SELECT 1 FROM track_artists ta
                               JOIN media_files mf ON mf.track_id = ta.track_id
                               WHERE ta.artist_id = a.id)
-              AND {ARTIST_ENGAGED}
               AND NOT {mb_answers.WAITING_SQL.format(subject='credit_head', key='a.id::text')}
         ), cand AS (
-            SELECT id, name, asked FROM engaged
+            SELECT id, name, last_mb_sync, asked FROM heads
             WHERE credit_head_asked IS DISTINCT FROM asked
-            ORDER BY last_mb_sync NULLS FIRST, name
+            ORDER BY last_mb_sync NULLS FIRST, name, id
             {lim}
         )"""
     params = {"rule": str(CREDIT_HEAD_RULE), "mb": mb_data, **({"lim": limit} if limit else {})}
+    # Each candidate's slots read by its own index probes: as one join, a
+    # misestimated candidate count hashed all of track_artists, album_tracks,
+    # mb_recording and mb_artist (11–14 s for 37 heads on the master's copy).
+    # In the queue's order, id last: MusicBrainz is asked in it, and the
+    # anchors' ON CONFLICT keeps the first of a batch.
+    order = "ORDER BY c.last_mb_sync NULLS FIRST, c.name, c.id"
     if checked:
-        rows = db_query(cand_sql + """
+        rows = db_query(cand_sql + f"""
             SELECT c.id::text AS artist_id, c.name, c.asked,
-                   array_remove(array_agg(DISTINCT at2.recording_mbid::text), NULL) AS recs
+                   ARRAY(SELECT DISTINCT at2.recording_mbid::text
+                           FROM track_artists ta
+                           JOIN album_tracks at2 ON at2.track_id = ta.track_id
+                          WHERE ta.artist_id = c.id AND at2.recording_mbid IS NOT NULL
+                          ORDER BY 1) AS recs
             FROM cand c
-            LEFT JOIN track_artists ta ON ta.artist_id = c.id
-            LEFT JOIN album_tracks at2 ON at2.track_id = ta.track_id
-                                      AND at2.recording_mbid IS NOT NULL
-            GROUP BY c.id, c.name, c.asked
+            {order}
         """, params)
     else:
-        rows = db_query(cand_sql + """
+        rows = db_query(cand_sql + f"""
             SELECT c.id::text AS artist_id, c.asked,
-                   array_remove(array_agg(DISTINCT ma.gid::text), NULL) AS gids
+                   ARRAY(SELECT DISTINCT ma.gid::text
+                           FROM track_artists ta
+                           JOIN album_tracks at2 ON at2.track_id = ta.track_id
+                           JOIN mb_recording rec ON rec.gid = at2.recording_mbid
+                           JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+                           JOIN mb_artist ma ON ma.id = acn.artist
+                                            AND (lower(btrim(acn.name)) = lower(btrim(c.name))
+                                                 OR lower(btrim(ma.name)) = lower(btrim(c.name)))
+                          WHERE ta.artist_id = c.id AND ma.gid IS NOT NULL
+                          ORDER BY 1) AS gids
             FROM cand c
-            LEFT JOIN track_artists ta ON ta.artist_id = c.id
-            LEFT JOIN album_tracks at2 ON at2.track_id = ta.track_id
-                                      AND at2.recording_mbid IS NOT NULL
-            LEFT JOIN mb_recording rec ON rec.gid = at2.recording_mbid
-            LEFT JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
-            LEFT JOIN mb_artist ma ON ma.id = acn.artist
-                                  AND (lower(btrim(acn.name)) = lower(btrim(c.name))
-                                       OR lower(btrim(ma.name)) = lower(btrim(c.name)))
-            GROUP BY c.id, c.asked
+            {order}
         """, params)
     stats["candidates"] = len(rows)
     anchors = []
