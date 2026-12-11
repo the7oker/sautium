@@ -152,7 +152,10 @@ added files, new phantom albums, imported scrobbles placed on tracks — since
 LAN peer appearing, the interval timer (sync.auto_interval_min). No buttons.
 The gap set is read once a peer that may hold something new is reached, once
 a run, and again only after a peer imported (since 2026-11-29,
-BACKGROUND-COST-1).
+BACKGROUND-COST-1); since 2026-12-11 (WALK-GAPS-1) as one statement that
+partitions core and bulk in SQL (no artist set sent back as a literal),
+which the server holds for the run (a cursor WITH HOLD) and each peer reads
+a batch at a time (`sync_queries.gap_tracks_sql`, `sync_walk.open_gaps`).
      │
      ├── the node-key DHT lookup and the Worker directory fetch start NOW,
      │   in the background — their windows overlap the LAN work

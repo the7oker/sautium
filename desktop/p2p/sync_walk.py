@@ -21,13 +21,15 @@ What a run does, in order (`SyncWalk.run`):
 4. a reachable peer that speaks `carry` is offered our first-hand canon
    analysis (push-seeding — nobody can pull from a node behind CGNAT).
 
-Each peer reached is asked about the gap set — artists with a track missing
-analysis, split into the CORE (tracks of engaged artists) and the phantom
-BULK, both priced against the peer's holdings filter
-(sync_queries.split_engaged). The set is read only once a peer needs it, once
-a run, and again only after a peer imported something (`_Plan`): it costs
-~10 s and ~0.3 GB of temp files on a node with the phantom layer, and a run
-whose peers have nothing new reads it not at all. A peer that had nothing new
+Each peer reached is asked about the gap set — the tracks of artists with a
+track missing analysis, split into the CORE (tracks of engaged artists) and
+the phantom BULK, both priced against the peer's holdings filter
+(sync_queries.gap_tracks_sql). The set is read only once a peer needs it,
+once a run, and again only after a peer imported something (`_Plan`); one
+statement the server keeps for the run and each peer reads a batch at a time
+(HeldGaps): on the master's copy 3.35 M tracks, ~2.5 s to read and ~1 s a pass, never all in this
+process (WALK-GAPS-1). A run whose peers have nothing new reads it not at
+all. A peer that had nothing new
 keeps a note of the holdings filter its ask was tested against (`_EmptyNote`):
 while it answers that it holds the same (`_holds_the_same`) it is asked only
 about the tracks written here since (minted, or re-keyed by the canon), and
@@ -66,8 +68,8 @@ import psycopg2.extensions
 from desktop.api_client import PEER_SESSION_S, BackendAPIClient
 from desktop.p2p import load_meter, master_hint, network_size, node_hints, sync_queries
 from desktop.p2p.addrs import canon_host, fmt_addr
-from desktop.sync_client import (HOLDINGS_MAX_AGE_S, SEGMENT_PULL_BATCH, SyncClient, batch_roots,
-                                 holdings_filters, holdings_key, seal_authors)
+from desktop.sync_client import (HOLDINGS_MAX_AGE_S, SEGMENT_PULL_BATCH, Gaps, SyncClient,
+                                 batch_roots, holdings_filters, holdings_key, seal_authors)
 
 logger = logging.getLogger(__name__)
 
@@ -257,19 +259,70 @@ def gaps_at(dsn: str):
         conn.close()
 
 
-def gaps_since(dsn: str, since) -> tuple[list[str], list[str]]:
-    """(core, bulk) among the tracks written here at or after `since` that
-    miss analysis (sync_queries.get_incomplete_since); no bulk while the
-    owner keeps the phantom layer off, as core_and_bulk."""
+def gaps_since(dsn: str, since) -> Gaps:
+    """The core and the bulk among the tracks written here at or after
+    `since` that miss analysis (sync_queries.get_incomplete_since); no bulk
+    while the owner keeps the phantom layer off, as open_gaps."""
     conn = _connect(dsn)
     try:
         phantoms = sync_queries.phantom_layer_on(conn)
         rows = sync_queries.get_incomplete_since(conn, since, phantoms)
     finally:
         conn.close()
-    core = sorted(r["track"] for r in rows if r["core"])
-    bulk = sorted(r["track"] for r in rows if not r["core"]) if phantoms else []
-    return core, bulk
+    return Gaps([r["track"] for r in rows if r["core"]],
+                [r["track"] for r in rows if not r["core"]] if phantoms else [])
+
+
+# Rows of the gap set a fetch brings into this process: a run holds one batch,
+# never the set (millions of ids on a node with the phantom layer).
+GAP_BATCH = 10_000
+
+
+class HeldGaps(Gaps):
+    """The run's gap set (sync_queries.gap_tracks_sql) as PostgreSQL holds it
+    for the run: a server-side cursor WITH HOLD — the statement runs once,
+    its rows kept by the server past the statement's own transaction, so no
+    transaction stays open while peers are asked — and SCROLL, so each peer
+    reads it from its start, GAP_BATCH rows at a time. Its connection is the
+    run's, given back by close(). Counts its core on its first full read."""
+
+    def __init__(self, conn, cursor, total: int):
+        self._conn, self._cursor = conn, cursor
+        self.total = total
+        self.core_n: Optional[int] = None
+
+    def batches(self):
+        self._cursor.scroll(0, mode="absolute")
+        core = 0
+        while rows := self._cursor.fetchmany(GAP_BATCH):
+            core += sum(1 for _, c in rows if c)
+            yield rows
+        self.core_n = core
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def open_gaps(dsn: str) -> Gaps:
+    """The full gap set, read now: every track of an artist with a track
+    missing analysis, core and bulk (sync_queries.gap_tracks_sql) — the
+    engaged tracks alone, all core, while the owner keeps the phantom layer
+    off, as the carry offer does."""
+    conn = _connect(dsn)
+    try:
+        phantoms = sync_queries.phantom_layer_on(conn)
+        with conn.cursor() as cur:
+            cur.execute(sync_queries.GAP_SET_SESSION)
+        cursor = conn.cursor("walk_gaps", scrollable=True, withhold=True)
+        cursor.itersize = GAP_BATCH
+        cursor.execute(sync_queries.gap_tracks_sql(phantoms))
+        with conn.cursor() as cur:
+            cur.execute('MOVE FORWARD ALL IN "walk_gaps"')
+            total = cur.rowcount
+    except BaseException:
+        conn.close()
+        raise
+    return HeldGaps(conn, cursor, total)
 
 
 def enriched_artist_uuids(dsn: str) -> list[str]:
@@ -295,18 +348,6 @@ def announce_tail_uuids(dsn: str) -> list[str]:
         conn.close()
 
 
-def incomplete_artist_uuids(dsn: str) -> list[str]:
-    """Artists with a track missing analysis in ANY category — the run's
-    trigger set, and what every tier but the DHT's exact keys asks about:
-    partial states too (segments landed but the features didn't, an
-    author's instruments came after its sonic records)."""
-    conn = _connect(dsn)
-    try:
-        return sync_queries.get_incomplete_artist_uuids(conn)
-    finally:
-        conn.close()
-
-
 def rare_search_uuids(dsn: str) -> list[str]:
     """Engaged artists with an audio gap, rarest first — the ones worth an
     exact DHT key (sync_queries.get_rare_search_uuids)."""
@@ -315,46 +356,6 @@ def rare_search_uuids(dsn: str) -> list[str]:
         return sync_queries.get_rare_search_uuids(conn)
     finally:
         conn.close()
-
-
-def tracks_for_artists(dsn: str, artist_uuids: list[str], engaged_only: bool = False) -> list[str]:
-    """The artists' tracks — with `engaged_only`, the ones an owned file or
-    a completed listen engages (split_engaged's rule, per track)."""
-    if not artist_uuids:
-        return []
-    conn = _connect(dsn)
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                """SELECT DISTINCT ta.track_id::text FROM track_artists ta
-                    WHERE ta.artist_id = ANY(%s::uuid[])
-                      AND (NOT %s
-                           OR EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = ta.track_id)
-                           OR EXISTS (SELECT 1 FROM listening_history lh
-                                       WHERE lh.track_id = ta.track_id
-                                         AND lh.completed AND NOT lh.skipped))""",
-                [artist_uuids, engaged_only],
-            )
-            return [r[0] for r in cur.fetchall()]
-    finally:
-        conn.close()
-
-
-def core_and_bulk(dsn: str, artist_uuids: list[str]) -> tuple[list[str], list[str]]:
-    """(core tracks, bulk tracks): the engaged artists' tracks are the
-    core, the rest the phantom bulk (sync_queries.split_engaged). While the
-    owner keeps the phantom layer off, as the carry offer does, the core is
-    the engaged tracks alone and there is no bulk. Both are priced against a
-    peer's holdings filter the same way; the split keeps the logs honest
-    about what a run is made of."""
-    conn = _connect(dsn)
-    try:
-        engaged, rest = sync_queries.split_engaged(conn, artist_uuids)
-        phantoms = sync_queries.phantom_layer_on(conn)
-    finally:
-        conn.close()
-    return (tracks_for_artists(dsn, engaged, engaged_only=not phantoms),
-            tracks_for_artists(dsn, rest) if phantoms else [])
 
 
 def _readable_or_woken(conn, heard) -> None:
@@ -585,33 +586,35 @@ def _capabilities(health: Optional[dict]) -> set:
 class _Plan:
     """A run's gap set, read when the first peer that needs it is reached and
     again only after a peer imported something — a peer that imported
-    nothing left every gap as it was."""
+    nothing left every gap as it was. Held by PostgreSQL for the run
+    (HeldGaps), given back when it is read again and at the run's end."""
 
     def __init__(self, walk: "SyncWalk", progress) -> None:
         self._walk = walk
         self._progress = progress
-        self._gaps: Optional[tuple[list[str], list[str]]] = None
+        self._gaps: Optional[Gaps] = None
         self.at: Optional[datetime] = None
 
-    async def full(self) -> tuple[list[str], list[str]]:
+    async def full(self) -> Gaps:
         if self._gaps is None:
             # The walk's heaviest read, after the sources were looked for:
             # held while HQPlayer plays here
             if not await self._walk.hold_for_reads():
-                return [], []                    # let go by the process's stop
+                return Gaps()                    # let go by the process's stop
             self.at = await self._walk.db(gaps_at)
-            self._progress("Finding artists needing sync...")
-            incomplete = await self._walk.db(incomplete_artist_uuids)
-            self._progress(f"Found {len(incomplete)} artists with missing data")
-            self._gaps = (await self._walk.db(core_and_bulk, incomplete)
-                          if incomplete else ([], []))
-            core, bulk = self._gaps
-            self._progress(f"Need analysis for {len(core)} core tracks"
-                           + (f" + {len(bulk)} phantom-bulk tracks" if bulk else ""))
+            self._progress("Finding tracks needing sync...")
+            self._gaps = await self._walk.db(open_gaps)
+            self._progress(f"Need analysis for {self._gaps.total} tracks")
         return self._gaps
 
-    def spent(self) -> None:
-        self._gaps = None
+    def close(self) -> None:
+        """Give the set back: read again when a peer next needs it. On the
+        loop: closing a connection sends its Terminate, after the one FETCH a
+        cancelled run's thread may still be in (milliseconds); that thread
+        then ends on the closed connection, its result read by nobody."""
+        gaps, self._gaps = self._gaps, None
+        if gaps is not None:
+            gaps.close()
 
 
 class SyncWalk:
@@ -852,8 +855,17 @@ class SyncWalk:
             return {"status": "sharing_off"}
 
         # The gap set is read when a peer first needs it (_Plan), never for a
-        # run whose peers all have nothing new for us.
+        # run whose peers all have nothing new for us, and given back at the
+        # run's end.
         plan = _Plan(self, _progress)
+        try:
+            return await self._tiers(plan, _progress, progress_cb)
+        finally:
+            plan.close()
+
+    async def _tiers(self, plan: "_Plan", _progress, progress_cb) -> dict:
+        """The run's tiers, in order (the module's docstring), each peer asked
+        about `plan`'s gaps."""
         total_stats: dict = {}
 
         def _add_stats(synced: dict) -> int:
@@ -1184,9 +1196,8 @@ class SyncWalk:
         peer_api: Optional[BackendAPIClient] = None,
     ) -> dict:
         """Sync enrichment data from a single peer. Returns stats dict.
-        `plan`: the run's gap set (core tracks, bulk tracks — see
-        core_and_bulk and SyncClient.run_sync), read when this peer is the
-        first to need it. `peer_api`: a client the caller already probed —
+        `plan`: the run's gap set (core and bulk — see open_gaps and
+        SyncClient.run_sync), read when this peer is the first to need it. `peer_api`: a client the caller already probed —
         skips the probe."""
         if time.monotonic() >= self._run_deadline:
             _progress(f"  the run is past its deadline — {peer_addr} waits for the next one")
@@ -1235,9 +1246,9 @@ class SyncWalk:
                 # next run — not the whole gap set on a busy peer's account
                 return {"error": "holdings_unanswered"}
         if same:
-            core_tracks, bulk_tracks = await self.db(gaps_since, note.since)
+            gaps = await self.db(gaps_since, note.since)
         else:
-            core_tracks, bulk_tracks = await plan.full()
+            gaps = await plan.full()
             if load_meter.listening.closed:
                 return {"error": "stopping"}          # let go by the process's stop
             if not self._sharing_enabled():
@@ -1246,15 +1257,14 @@ class SyncWalk:
 
         sync_client = None
         stats: dict = {}
-        if note is not None and not core_tracks and not bulk_tracks:
+        if note is not None and not gaps.total:
             note.since = asked_since
             _progress(f"  {peer_addr} had nothing new for us and holds what it held then; "
                       f"nothing changed here since — not asked")
         else:
             peer_api.session_deadline = min(time.monotonic() + PEER_SESSION_S,
                                             self._run_deadline)
-            _progress(f"Syncing from {peer_addr} ({len(core_tracks)} core + "
-                      f"{len(bulk_tracks)} bulk tracks)...")
+            _progress(f"Syncing from {peer_addr} ({gaps.said()})...")
 
             sync_client = SyncClient(
                 api_client=peer_api,
@@ -1270,14 +1280,14 @@ class SyncWalk:
             try:
                 stats = await asyncio.get_event_loop().run_in_executor(
                     None,
-                    partial(sync_client.run_sync, core_tracks, bulk_tracks),
+                    partial(sync_client.run_sync, gaps),
                 )
             except Exception as e:
                 logger.error(f"Sync from {peer_addr} failed: {e}")
                 _progress(f"  Sync from {peer_addr} failed: {e}")
                 return {"error": str(e)}
             if any(isinstance(v, int) and v for v in stats.values()):
-                plan.spent()
+                plan.close()
                 self._empty_peers.pop(peer_addr, None)
             elif "error" not in stats:
                 # Reachable, answered, had nothing for us — asked again only

@@ -82,19 +82,20 @@ class _Peer:
 
 def test_a_peer_without_segments_is_asked_for_no_embeddings(conn, scratch_dsn):
     peer = _Peer(capabilities=[], features=True)
-    sync_client.SyncClient(peer, scratch_dsn).run_sync([TRACK])
+    sync_client.SyncClient(peer, scratch_dsn).run_sync(sync_client.Gaps([TRACK]))
     assert peer.pulls == ["audio-features"]                 # sealed rows of their own
 
 
 def test_a_mean_without_segments_is_a_gap_in_the_plan_and_the_gap_sets(conn, scratch_dsn):
     _mean_without_segments(conn)
     peer = _Peer(capabilities=["segments"])
-    sync_client.SyncClient(peer, scratch_dsn).run_sync([TRACK])
+    sync_client.SyncClient(peer, scratch_dsn).run_sync(sync_client.Gaps([TRACK]))
     assert peer.pulls == ["segments"]
     assert peer.asked == [TRACK]                              # the inventory's word on OTHER: no answer
-    assert sync_queries.get_incomplete_artist_uuids(conn) == [ARTIST]
+    gaps = sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True))
+    assert [r["track"] for r in gaps] == [TRACK]
     unsealed = _Peer(capabilities=["segments"], segments=0)       # nothing sealed to give
-    sync_client.SyncClient(unsealed, scratch_dsn).run_sync([TRACK])
+    sync_client.SyncClient(unsealed, scratch_dsn).run_sync(sync_client.Gaps([TRACK]))
     assert unsealed.pulls == []
 
 

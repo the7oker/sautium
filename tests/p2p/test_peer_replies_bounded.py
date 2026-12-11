@@ -463,7 +463,7 @@ def test_each_peer_session_ends_by_its_deadline_and_by_the_runs(monkeypatch):
         def __init__(self, api_client, **kwargs):
             self.api, self.peer_capabilities = api_client, set()
 
-        def run_sync(self, core, bulk):
+        def run_sync(self, gaps):
             seen.append(self.api.session_deadline)
             return {}
 
