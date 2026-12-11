@@ -1027,6 +1027,8 @@ class Genre(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     name = Column(String(100), nullable=False, unique=True)
+    # The key a tag names a genre by (001_initial.sql; 109_tag_name_key.sql)
+    name_key = Column(Text, Computed("regexp_replace(lower(name), '[^a-z0-9]', '', 'g')", persisted=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -1106,6 +1108,8 @@ class Tag(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     name = Column(String(100), nullable=False, unique=True)
+    # The key a tag names a genre by (001_initial.sql; 109_tag_name_key.sql)
+    name_key = Column(Text, Computed("regexp_replace(lower(name), '[^a-z0-9]', '', 'g')", persisted=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())

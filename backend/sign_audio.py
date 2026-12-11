@@ -201,14 +201,15 @@ _OFF_GRID = sync_queries.off_grid_sql("e", "src")
 
 def _pending_tracks(cur) -> list:
     """Tracks with an unsigned analysis row under a first-hand signable
-    source. Driven from the unsigned rows (partial indexes), not from the
-    tens of thousands of signable tracks — this runs on every wake."""
+    source. Driven from the unsigned rows — a bundle's by its count of them
+    (embedding_seals), a record's by its partial index — not from the tens
+    of thousands of signable tracks: this runs on every wake."""
     cur.execute(f"""
         SELECT DISTINCT e.track_id::text AS tid
-          FROM embedding_segments s
-          JOIN embeddings e         ON e.id = s.embedding_id
+          FROM embedding_seals z
+          JOIN embeddings e         ON e.id = z.embedding_id
           JOIN analysis_sources src ON src.id = e.analysis_source_id
-         WHERE s.signature IS NULL AND {_SIGNABLE_SRC} AND NOT {_OFF_GRID}
+         WHERE z.unsigned > 0 AND {_SIGNABLE_SRC} AND NOT {_OFF_GRID}
         UNION
         SELECT a.track_id::text
           FROM audio_features a

@@ -2931,6 +2931,16 @@ a resync 40 (its jsonb list of the known files' composers).
 
 ## Known Gotchas
 
+- **A write of segments with the triggers off leaves the seal counts
+  behind.** Since 2026-12-11 (ANALYSED-SET-1, migration 108) the readers
+  of "held", "first-hand sealed" and "owed a seal" read `embedding_seals`,
+  which statement triggers on `embedding_segments` keep. A hand backfill
+  that turns triggers off for speed (`session_replication_role = replica`,
+  `DISABLE TRIGGER`) and re-nulls seals itself moves no count: the notary
+  never wakes for those bundles, the carry still offers them, and no CHECK
+  fires. End such work with `SELECT embedding_seals_recount();` (in
+  autocommit) before `sign_audio.run()`.
+
 - **The Docker image took the node's secrets.** `./backend` is the build
   context of both backend Dockerfiles and, bind-mounted, the running
   container's `/app`, and both copied the whole context (`COPY . .`); the

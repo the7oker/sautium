@@ -698,7 +698,9 @@ def test_the_baseline_and_its_deltas_hold_the_same_objects_once(conn):
                                                            "zero_shot_scores_refresh"]
     assert [name for name, _def in alone["triggers"]] == [
         "trg_embedding_segments_scores_del", "trg_embedding_segments_scores_ins",
-        "trg_embedding_segments_seal_guard"]
+        "trg_embedding_segments_seal_guard", "trg_embedding_segments_seals_del",   # 108's counts
+        "trg_embedding_segments_seals_ins", "trg_embedding_segments_seals_trunc",
+        "trg_embedding_segments_seals_upd"]
     assert [s for (s,) in alone["sets"]] == list(DOC["sets"])
     assert alone["label storage"] == [("p",)]
 

@@ -8,7 +8,7 @@ pass with no limit leaves none — the scope is the step's (owned tracks for
 the metadata; every lyric, bio and description the step embeds), an older
 rule's bio chunks are waiting again. Counted when what it counts changed,
 never at a page's read: the library's own word that its sets changed (files
-removed, a scan's end) and its listener's connect — the loop's first figures,
+removed, a scan's end; library_counts' listener) and the loop's start — the loop's first figures,
 before a first pass a listen may hold for hours; every pass's end; an
 analysis run's end. A count that fails costs the pass nothing else. A node
 whose text model does not run (the owner's switch off, or no models
@@ -162,10 +162,11 @@ def test_a_bio_whose_chunks_are_of_an_older_rule_waits_until_the_step_makes_it_a
 
 @pytest.fixture
 def bg(db, scratch_dsn, monkeypatch):
-    """The loop on this module's database — its sessions, and its listener's
-    DSN (config.settings) — every step a stub, each Library wake's status
-    kept in `told`."""
+    """The loop on this module's database — its sessions, and the library's
+    listener (library_counts) on its DSN (config.settings) — every step a
+    stub, each Library wake's status kept in `told`."""
     import background_enrichment as bg
+    import library_counts
     from config import settings
     from db_pool import Listener
     from routers import host as host_router
@@ -188,7 +189,13 @@ def bg(db, scratch_dsn, monkeypatch):
     monkeypatch.setattr(bg, "_run_local_model_steps", lambda: ({}, False))
     monkeypatch.setattr(bg, "_run_db_steps", lambda: {})
     bg.told = told
-    return bg
+    library_counts.start()
+    # the listener's connect sweeps, its word a wake of the pages: what the
+    # tests read is the loop's
+    _said(bg, lambda s: True)
+    told.clear()
+    yield bg
+    library_counts.stop()
 
 
 def _profile(monkeypatch, models):
@@ -252,8 +259,12 @@ def test_the_loop_counts_before_its_first_pass_and_again_at_every_passs_end(bg, 
     monkeypatch.setattr(bg, "_run_local_model_steps", text_half)
     with _loop_running(bg):
         ended = _said(bg, _pass_ended)
-    # said before the pass's steps went on — never a stopped loop's figures
-    assert bg.told[0]["text_model"] == "on" and bg.told[0]["coverage"] == _counts()
+    # the loop's first figures said before the pass's steps went on, the
+    # stopped loop's never after them (a wake before them — the seed's
+    # writes are the library's word too — says the state as it stands)
+    first = next(i for i, s in enumerate(bg.told) if s["coverage"] not in (None, {"tracks": "a stopped loop's"}))
+    assert bg.told[first]["text_model"] == "on" and bg.told[first]["coverage"] == _counts()
+    assert all(s["coverage"] != {"tracks": "a stopped loop's"} for s in bg.told[first:])
     assert ended["coverage"] == _counts({"tracks": 2})
 
 
@@ -334,7 +345,8 @@ def test_a_node_whose_text_model_does_not_run_counts_nothing_and_says_why(bg, db
     monkeypatch.setattr(bg, "_count_coverage", lambda: counted.append(1) or {})
     with _loop_running(bg):
         ended = _said(bg, _pass_ended)
-        # nothing listens for the library's word: there is nothing to count
-        assert bg._library_listener is None or bg._library_listener._thread is None
+        # nothing counts at the library's word: there is nothing to count
+        import library_counts
+        assert not library_counts._subscribers
     assert counted == []
     assert ended["text_model"] == models and ended["coverage"] is None

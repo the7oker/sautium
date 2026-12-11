@@ -30,7 +30,7 @@ from tests.conftest import PG  # noqa: E402
 PRIVATE = {
     "_schema_migrations", "ai_artist_abstentions", "ai_artist_verdicts", "ai_slice_asks", "analysis_pace", "artist_kin_seeds", "artist_loose_candidates", "analysis_sources", "chat_messages", "chat_sessions", "covers",
     "credits_due",
-    "diag_events", "diag_warrants", "external_api_cooldown",
+    "diag_events", "diag_warrants", "embedding_seals", "external_api_cooldown",
     "friend_grant_rights", "friend_grants", "friend_requests", "friend_rights", "friends",
     "host_requests", "hqp_ab_duels", "hqp_ab_sittings", "hqp_ab_slips", "library_folders", "library_roots",
     "invite_token_rights", "invite_tokens", "lastfm_calls", "lastfm_import", "lastfm_outbox", "lastfm_shares", "lb_slice_blobs", "listenbrainz_import", "listenbrainz_outbox",

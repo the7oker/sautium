@@ -34,6 +34,7 @@ import diag_node
 import agent_install
 import gear_research_worker
 import host_channel
+import library_counts
 import library_watch
 import model_cache
 from config import settings as app_settings
@@ -404,6 +405,7 @@ def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool
                         if ev["event"] == "start":
                             _aicanon.update(running=True, total=ev["total"], model=ev.get("model"))
                         elif ev["event"] == "batch":
+                            library_counts.moved()
                             _aicanon.update(processed=ev["processed"], canonized=ev["canonized"],
                                             skipped=ev["skipped"], unsure=ev["unsure"],
                                             guard_rejected=ev["guard_rejected"], errors=ev["errors"])
@@ -647,14 +649,9 @@ codex_cli.auth.on_version_refused(_version_refused("codex"))
 # launcher's P2PManager, a CLI) or another thread of this one, and the
 # pages. Each channel wakes the readers of what changed, and no others:
 #
-#   sautium_sync_done — a P2P sync ended (sync_walk): a Library wake, so
-#     the Settings screen re-fetches last_sync_at / items_received.
-#   sautium_library — the Library's state moved where no thread of this
-#     backend's could call notify_library_subscribers(): records an import
-#     landed (sync_client.SyncClient._import_items — a pull's batch, a peer's
-#     push, a share file, in the launcher's process, this one's or a CLI's),
-#     a file's structural rows (seed_import.insert_structural): a Library
-#     wake.
+#   (a sync's end, sautium_sync_done, and an import's records,
+#   sautium_library, are library_counts' words: its listener marks the
+#   Library's figures moved, then wakes the Library)
 #   sautium_identity — the node's network state for its pages (identity
 #     proof progress, the reachability verdict, what Support knows, the
 #     Support row's moments, the account's email verified): the identity
@@ -688,8 +685,6 @@ def _load_now() -> Dict[str, Any]:
 def _on_sync_notify(notifies: list) -> None:
     global _load_said
     channels = {note.channel for note in notifies}
-    if channels & {"sautium_sync_done", "sautium_library"}:
-        notify_library_subscribers()
     if "sautium_notices" in channels:
         notify_notice_subscribers()
         _guidance.moved()
@@ -706,9 +701,11 @@ def _on_sync_notify(notifies: list) -> None:
         _tell_library_streams("load")
 
 
+# A sync's end and an import's records wake the pages through library_counts'
+# listener, which marks the Library's figures moved first
 _sync_listener = Listener("sync-sse-listener",
-                          ("sautium_sync_done", "sautium_library", "sautium_identity",
-                           "sautium_notices", load_meter.CHANNEL, load_meter.HOURS_CHANNEL),
+                          ("sautium_identity", "sautium_notices", load_meter.CHANNEL,
+                           load_meter.HOURS_CHANNEL),
                           _on_sync_notify)
 
 
@@ -726,11 +723,13 @@ on_listen_stopped(_listen_stopped_said)
 
 def start_sync_listener() -> None:
     _sync_listener.start()
+    library_counts.start()
     _guidance.start()
 
 
 def stop_sync_listener() -> None:
     _guidance.stop()
+    library_counts.stop()
     _sync_listener.stop()
 
 
@@ -1023,6 +1022,7 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
             canon["album_residue_bound"] = (distill_album_residue().get("bound", 0)
                                             + distill_album_coverage().get("bound", 0))
     logger.info(f"Post-load MB canon: {canon}")
+    library_counts.moved()
     # A new dump is new MB data for every imported Last.fm name still waiting.
     from canon import scrobbles
     scrobbles.wake(names=())
@@ -1111,6 +1111,7 @@ def _phantom_worker() -> None:
         def progress(done: int, total: int) -> None:
             _phantom_state["pct"] = int(done * 100 / total) if total else 100
             _phantom_state["progress"] = f"Removing… {done:,} / {total:,} artists"
+            library_counts.moved()
             notify_library_subscribers()
 
         stats = prune_phantom_layer(
@@ -1125,12 +1126,14 @@ def _phantom_worker() -> None:
         logger.error(f"Phantom layer removal failed: {e}", exc_info=True)
     finally:
         _phantom_state["running"] = False
+        library_counts.moved()
         notify_library_subscribers()
 
 
-def _phantom_section() -> Dict[str, Any]:
-    """Footprint + switch + live job state for the Streaming library screen
-    ("phantom" is the internal term for the same thing, and stays).
+def _count_phantoms() -> Dict[str, Any]:
+    """The Streaming library screen's footprint ("phantom" is the internal
+    term for the same thing, and stays), counted at the library's word
+    (library_counts), never at the screen's wake.
 
     Every count is exact. The track figure is total-minus-owned rather than
     a correlated NOT EXISTS over 3M rows: the two agree exactly (owned_files
@@ -1185,6 +1188,16 @@ def _phantom_section() -> Dict[str, Any]:
                WHERE NOT EXISTS (SELECT 1 FROM ({ARTIST_OWNED_SET}) ow
                                   WHERE ow.artist_id = a.id)) pa
     """)
+    return dict(row)
+
+
+_phantom_counts = library_counts.counted("Streaming library", _count_phantoms)
+
+
+def _phantom_section() -> Dict[str, Any]:
+    """Footprint (as counted last) + switch + live job state for the
+    Streaming library screen."""
+    row = _phantom_counts.read()
     from streaming import service as streaming_service
     return {
         "enabled":    bool(_read("discovery.phantom_layer")),
@@ -1261,20 +1274,31 @@ def _folders_state() -> Dict[str, Any]:
                           if elsewhere["albums"] else None)}
 
 
+def _count_library() -> Dict[str, Any]:
+    from main import library_figures
+    return library_figures()
+
+
+_library_counts = library_counts.counted("Library", _count_library)
+
+
 async def _library_state() -> Dict[str, Any]:
     """Stats + ongoing scan progress for the Library section.
 
     The Library screen is where these numbers live — Tracks / Artists /
     Albums / Genres on the Library side, Embeddings / Features /
     Last.fm / Lyrics on the Enrichment side."""
-    from main import get_stats, _scan_state, _enrich_state, _prune_plan_counts
+    from main import analysis_flags, _scan_state, _enrich_state, _prune_plan_counts
     from scanner import check_folder
 
+    # The figures as counted last (library_counts): a wake reads them, the
+    # library's word counts them again
     try:
-        stats = await get_stats()
+        stats = await asyncio.to_thread(_library_counts.read)
     except Exception as e:
         logger.warning(f"Library stats query failed: {e}")
         stats = {}
+    stats = {**stats, **analysis_flags()}
 
     scan = {
         "running":           bool(_scan_state.get("running")),
@@ -3963,7 +3987,9 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
         _write("sync.carry_limit",
                int(req.carry_limit) if req.carry_limit > 0 else None)
     if req.reanalyze_imported is not None:
-        _write("enrichment.reanalyze_imported", bool(req.reanalyze_imported))
+        # What the analysis rows count as done follows it (provenance.pending_sql)
+        if _write("enrichment.reanalyze_imported", bool(req.reanalyze_imported)):
+            library_counts.moved()
     if req.relay_enabled is not None:
         _write("p2p.relay_enabled", bool(req.relay_enabled))
         if not req.relay_enabled:
@@ -4282,10 +4308,9 @@ class PhantomPrefs(BaseModel):
 @router.get("/phantoms")
 def get_phantom_state() -> Dict[str, Any]:
     """Read for the Streaming library screen. Its own endpoint rather than a
-    field on /library: the counts cost ~0.6 s on a copy of the master's data
-    (warm, 2026-12-10) and the library screen wakes on every scan/enrich
-    progress tick, which would pay for them a hundred times over for blocks
-    that no longer live there."""
+    field on /library: its counts are counted only when a read wants them
+    after the library's word (library_counts), and the Library screen's
+    reads would otherwise want them at every word."""
     return _phantom_section()
 
 

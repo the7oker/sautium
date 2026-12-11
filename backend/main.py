@@ -1800,6 +1800,28 @@ async def get_config() -> Dict[str, Any]:
 @app.get("/stats")
 async def get_stats() -> Dict[str, Any]:
     """Get library statistics including enrichment coverage."""
+    try:
+        row = library_figures()
+    except Exception as e:
+        logger.error(f"Failed to get stats: {e}")
+        raise HTTPException(status_code=500, detail="Failed to retrieve library stats")
+    return {**row, **analysis_flags()}
+
+
+def analysis_flags() -> Dict[str, bool]:
+    """Not DB figures, but the Library screen owns the "Analyse library"
+    button: with no ML runtime the run is a no-op, so the button must not
+    exist. Every profile with it runs the sonic pass (lite included since
+    2026-11-11); the instrument pass is the owner's switch."""
+    import hardware_profile
+    profile = hardware_profile.resolve()
+    return {"analysis_available": profile.ml_available, "local_analysis": profile.local_analysis}
+
+
+def library_figures() -> Dict[str, Any]:
+    """The library's counts and its enrichment coverage, from the database.
+    Settings › Library reads them as counted at the library's word
+    (routers.settings, library_counts), never per wake."""
     from sqlalchemy import text
     from database import get_db_context
     from sql_queries import LASTFM_TOP_SET
@@ -1816,134 +1838,119 @@ async def get_stats() -> Dict[str, Any]:
         "library_artists": 0, "artists_with_lastfm": 0,
         "library_albums": 0,
     }
-    try:
-        with get_db_context() as db:
-            result = db.execute(text("SELECT * FROM library_stats")).fetchone()
+    with get_db_context() as db:
+        result = db.execute(text("SELECT * FROM library_stats")).fetchone()
 
-            if result:
-                row = dict(result._mapping)
-                dur = row.get("total_duration_seconds")
-                row["total_duration_seconds"] = float(dur) if dur else 0
-            else:
-                row = {}
+        if result:
+            row = dict(result._mapping)
+            dur = row.get("total_duration_seconds")
+            row["total_duration_seconds"] = float(dur) if dur else 0
+        else:
+            row = {}
 
-            # Enrichment coverage stats
-            import provenance
-            embedding = provenance.pending_sql("embeddings", "e", "easrc")
-            features = provenance.pending_sql("audio_features", "af", "fasrc")
-            instruments = provenance.pending_sql("track_instruments", "ti", "iasrc")
-            enrichment_sql = f"""
-            -- The audio coverage population: owned tracks the audio passes
-            -- will ever analyse, one row each — its analysis-source file
-            -- (uq_media_files_analysis_source), driven from media_files: the
-            -- phantom layer makes tracks millions of rows. Material under one
-            -- grid window is not analysed at all (provenance.
-            -- MIN_MATERIAL_SECONDS, the queues' own floor), so against
-            -- total_tracks a 2.7 s jingle read as "1 track left" forever, with
-            -- the guidance trail lit for it. Numerators come from the SAME set
-            -- (this overrides the view's tracks_with_embeddings): twenty
-            -- sub-floor files analysed before the floor existed would
-            -- otherwise push the ratio past 100 %. A copy that is away is not
-            -- read either, nor a file whose decode was refused (the queues
-            -- skip both: provenance.analysable_file_sql, their own fragment),
-            -- so its track leaves both sides until it is back or decodes.
-            WITH analysable AS (
-                SELECT mf.id, mf.track_id, mf.duration_seconds
-                  FROM media_files mf
-                  JOIN album_variants av ON av.id = mf.album_variant_id
-                 WHERE {provenance.analysable_file_sql()}
-            ),
-            -- Analysed is not pending by the passes' own rule (provenance.
-            -- pending_sql, the queues' predicate): a record of other material
-            -- than the file's — the library moved and the file did not
-            -- relink, an imported record the owner's policy re-derives — is
-            -- the pass's work, not done (B-281: the rows said 100 % while the
-            -- sonic pass worked on 884 tracks). `again`, the line under the
-            -- rows ("… their analysis is of another copy"): a sonic record of
-            -- another copy the pass will make anew — not a legacy record linked to no source, nor a first-hand
-            -- portrait without its segments (pending, but of this copy).
-            -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
-            -- `again` would evaluate two of them a second time.
-            pending AS MATERIALIZED (
-                SELECT mf.id,
-                       e.analysis_source_id IS NOT NULL
-                           AND (easrc.imported
-                                OR EXISTS (SELECT 1 FROM embedding_segments g
-                                            WHERE g.embedding_id = e.id)) AS of_a_copy_e,
-                       af.analysis_source_id IS NOT NULL AS of_a_copy_f,
-                       {embedding} AS embedding, {features} AS features,
-                       {instruments} AS instruments
-                  FROM analysable mf
-                  LEFT JOIN embeddings e ON e.track_id = mf.track_id
-                  LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
-                  LEFT JOIN audio_features af ON af.track_id = mf.track_id
-                  LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
-                  LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
-                  LEFT JOIN analysis_sources iasrc ON iasrc.id = ti.analysis_source_id
-            ),
-            coverage AS (
-                SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
-                       bool_or(instruments) AS instruments,
-                       bool_or((of_a_copy_e AND embedding) OR (of_a_copy_f AND features)) AS again
-                  FROM pending
-                 GROUP BY id
-            ),
-            -- The Lyrics row's population: owned tracks with a copy that is
-            -- here — on this disk or at the HQPlayer, the lookup needs no
-            -- bytes. Against total_tracks an album that was away stayed in
-            -- the denominator ("7 / 2 186" beside analysis rows of 93); the
-            -- numerator comes from the same set (this overrides the view's
-            -- tracks_with_lyrics).
-            present AS (
-                SELECT t.id FROM tracks t
-                 WHERE EXISTS (SELECT 1 FROM owned_files f
-                                JOIN album_variants av ON av.id = f.album_variant_id
-                                WHERE f.track_id = t.id AND av.absent_since IS NULL)
-            ),
-            -- The artists the background asks Last.fm about ahead
-            -- (LASTFM-LAZY-1): every other artist is asked when shown, so a
-            -- figure over them would never fill. Numerator and denominator
-            -- must name the SAME population or the ratio is meaningless.
-            top AS ({LASTFM_TOP_SET})
-            SELECT
-                (SELECT COUNT(*) FROM present) as present_tracks,
-                (SELECT COUNT(*) FROM present p
-                  WHERE EXISTS (SELECT 1 FROM track_lyrics tl WHERE tl.track_id = p.id)
-                ) as tracks_with_lyrics,
-                (SELECT COUNT(*) FROM coverage) as analysable_tracks,
-                (SELECT COUNT(*) FILTER (WHERE NOT embedding) FROM coverage) as tracks_with_embeddings,
-                (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
-                (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
-                (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
-                (SELECT COUNT(*) FROM top) as library_artists,
-                (SELECT COUNT(*) FROM top
-                  WHERE EXISTS (SELECT 1 FROM artist_bios ab
-                                 WHERE ab.artist_id = top.artist_id AND ab.source = 'lastfm')
-                ) as artists_with_lastfm,
-                (SELECT COUNT(DISTINCT av.album_id) FROM album_variants av
-                 JOIN owned_files mf ON mf.album_variant_id = av.id
-                ) as library_albums
-            """
-            enr = db.execute(text(enrichment_sql),
-                             {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
-                              "reanalyze": provenance.reanalyze_imported()}).fetchone()
-            if enr:
-                row.update(dict(enr._mapping))
-
-            # Not DB figures, but this payload feeds the Library screen,
-            # which owns the "Analyse library" button: with no ML runtime
-            # the run is a no-op, so the button must not exist. Every
-            # profile with it runs the sonic pass (lite included since
-            # 2026-11-11); the instrument pass is the owner's switch.
-            import hardware_profile
-            _profile = hardware_profile.resolve()
-            row["analysis_available"] = _profile.ml_available
-            row["local_analysis"] = _profile.local_analysis
-
-            return {**defaults, **row}
-    except Exception as e:
-        logger.error(f"Failed to get stats: {e}")
-        raise HTTPException(status_code=500, detail="Failed to retrieve library stats")
+        # Enrichment coverage stats
+        import provenance
+        embedding = provenance.pending_sql("embeddings", "e", "easrc")
+        features = provenance.pending_sql("audio_features", "af", "fasrc")
+        instruments = provenance.pending_sql("track_instruments", "ti", "iasrc")
+        enrichment_sql = f"""
+        -- The audio coverage population: owned tracks the audio passes
+        -- will ever analyse, one row each — its analysis-source file
+        -- (uq_media_files_analysis_source), driven from media_files: the
+        -- phantom layer makes tracks millions of rows. Material under one
+        -- grid window is not analysed at all (provenance.
+        -- MIN_MATERIAL_SECONDS, the queues' own floor), so against
+        -- total_tracks a 2.7 s jingle read as "1 track left" forever, with
+        -- the guidance trail lit for it. Numerators come from the SAME set
+        -- (this overrides the view's tracks_with_embeddings): twenty
+        -- sub-floor files analysed before the floor existed would
+        -- otherwise push the ratio past 100 %. A copy that is away is not
+        -- read either, nor a file whose decode was refused (the queues
+        -- skip both: provenance.analysable_file_sql, their own fragment),
+        -- so its track leaves both sides until it is back or decodes.
+        WITH analysable AS (
+            SELECT mf.id, mf.track_id, mf.duration_seconds
+              FROM media_files mf
+              JOIN album_variants av ON av.id = mf.album_variant_id
+             WHERE {provenance.analysable_file_sql()}
+        ),
+        -- Analysed is not pending by the passes' own rule (provenance.
+        -- pending_sql, the queues' predicate): a record of other material
+        -- than the file's — the library moved and the file did not
+        -- relink, an imported record the owner's policy re-derives — is
+        -- the pass's work, not done (B-281: the rows said 100 % while the
+        -- sonic pass worked on 884 tracks). `again`, the line under the
+        -- rows ("… their analysis is of another copy"): a sonic record of
+        -- another copy the pass will make anew — not a legacy record linked to no source, nor a first-hand
+        -- portrait without its segments (pending, but of this copy).
+        -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
+        -- `again` would evaluate two of them a second time.
+        pending AS MATERIALIZED (
+            SELECT mf.id,
+                   e.analysis_source_id IS NOT NULL
+                       AND (easrc.imported
+                            OR EXISTS (SELECT 1 FROM embedding_segments g
+                                        WHERE g.embedding_id = e.id)) AS of_a_copy_e,
+                   af.analysis_source_id IS NOT NULL AS of_a_copy_f,
+                   {embedding} AS embedding, {features} AS features,
+                   {instruments} AS instruments
+              FROM analysable mf
+              LEFT JOIN embeddings e ON e.track_id = mf.track_id
+              LEFT JOIN analysis_sources easrc ON easrc.id = e.analysis_source_id
+              LEFT JOIN audio_features af ON af.track_id = mf.track_id
+              LEFT JOIN analysis_sources fasrc ON fasrc.id = af.analysis_source_id
+              LEFT JOIN track_instruments ti ON ti.track_id = mf.track_id
+              LEFT JOIN analysis_sources iasrc ON iasrc.id = ti.analysis_source_id
+        ),
+        coverage AS (
+            SELECT bool_or(embedding) AS embedding, bool_or(features) AS features,
+                   bool_or(instruments) AS instruments,
+                   bool_or((of_a_copy_e AND embedding) OR (of_a_copy_f AND features)) AS again
+              FROM pending
+             GROUP BY id
+        ),
+        -- The Lyrics row's population: owned tracks with a copy that is
+        -- here — on this disk or at the HQPlayer, the lookup needs no
+        -- bytes. Against total_tracks an album that was away stayed in
+        -- the denominator ("7 / 2 186" beside analysis rows of 93); the
+        -- numerator comes from the same set (this overrides the view's
+        -- tracks_with_lyrics).
+        present AS (
+            SELECT t.id FROM tracks t
+             WHERE EXISTS (SELECT 1 FROM owned_files f
+                            JOIN album_variants av ON av.id = f.album_variant_id
+                            WHERE f.track_id = t.id AND av.absent_since IS NULL)
+        ),
+        -- The artists the background asks Last.fm about ahead
+        -- (LASTFM-LAZY-1): every other artist is asked when shown, so a
+        -- figure over them would never fill. Numerator and denominator
+        -- must name the SAME population or the ratio is meaningless.
+        top AS ({LASTFM_TOP_SET})
+        SELECT
+            (SELECT COUNT(*) FROM present) as present_tracks,
+            (SELECT COUNT(*) FROM present p
+              WHERE EXISTS (SELECT 1 FROM track_lyrics tl WHERE tl.track_id = p.id)
+            ) as tracks_with_lyrics,
+            (SELECT COUNT(*) FROM coverage) as analysable_tracks,
+            (SELECT COUNT(*) FILTER (WHERE NOT embedding) FROM coverage) as tracks_with_embeddings,
+            (SELECT COUNT(*) FILTER (WHERE NOT features) FROM coverage) as tracks_with_features,
+            (SELECT COUNT(*) FILTER (WHERE NOT instruments) FROM coverage) as tracks_with_instruments,
+            (SELECT COUNT(*) FILTER (WHERE again) FROM coverage) as tracks_to_analyse_again,
+            (SELECT COUNT(*) FROM top) as library_artists,
+            (SELECT COUNT(*) FROM top
+              WHERE EXISTS (SELECT 1 FROM artist_bios ab
+                             WHERE ab.artist_id = top.artist_id AND ab.source = 'lastfm')
+            ) as artists_with_lastfm,
+            (SELECT COUNT(DISTINCT av.album_id) FROM album_variants av
+             JOIN owned_files mf ON mf.album_variant_id = av.id
+            ) as library_albums
+        """
+        enr = db.execute(text(enrichment_sql),
+                         {"min_seconds": provenance.MIN_MATERIAL_SECONDS,
+                          "reanalyze": provenance.reanalyze_imported()}).fetchone()
+        if enr:
+            row.update(dict(enr._mapping))
+        return {**defaults, **row}
 
 
 # -- Scan background task -------------------------------------------------------
@@ -2211,6 +2218,8 @@ def _scan_loop() -> None:
             state["running"] = False
         resume_scans()          # what came in during the failed round
     finally:
+        import library_counts
+        library_counts.moved()      # the import's last files: the wake reads them
         notify_library_subscribers()
         _announce_done()
 
@@ -2693,6 +2702,9 @@ def _register_mb_wakers() -> None:
     from canon import on_algo_released
     from routers.settings import resume_deferred_aicanon
     on_algo_released("ai_canon", resume_deferred_aicanon)
+    # What the algorithmic canon merged and renamed moves the screens' figures
+    import library_counts
+    on_algo_released("library_counts", library_counts.moved)
     mb_answers.on_ready("slice_check", _evaluate_slice_checks)
     mb_answers.on_unknown(_uncheck_slices)
 
@@ -3125,7 +3137,9 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # What the run embedded, a failed one's too: on This machine's rows
         # at the wake below
         import background_enrichment
+        import library_counts
         background_enrichment.recount()
+        library_counts.moved()
         _notify_library_subs_safe()
 
 

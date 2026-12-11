@@ -26,6 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from tqdm import tqdm
 
+import library_counts
 from config import settings
 from desktop.machine_tier import usable_cores
 from models import (
@@ -932,6 +933,7 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                     derive_composers(db, derive_due)
                     derive_due.clear()
                     db.commit()
+                    library_counts.moved()
                     lock_credits(db)
                     _report(f"Importing: {stats['added']}/{len(entries)}")
                     logger.info(f"Progress: {stats['added']} files added")

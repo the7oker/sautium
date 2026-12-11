@@ -70,7 +70,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI][AI] Offline databases: MusicBrainz dump (7.5 GB archive, 21 GB of tables) and ListenBrainz statistics (22 GB archive, 2 GB of tables); download, update, delete, automatic update — `POST /api/settings/{musicbrainz|listenbrainz}/update`, `/delete`; `mb_dump_load.py: TABLES_GB`; `lb_dump_load.py`
 - [UI] Artist page: albums with five sorts (release year, time listened, popularity, recently added, A–Z), Missing albums, top 5 popular tracks, similar artists — `discography.py: ALBUM_SORT_EXPR`; `PUT /api/settings/albums-sort`
 - [UI] Missing albums: MusicBrainz albums and EPs the owner lacks, without compilations, live, remix, DJ-mix, demo — `discography.py: _ALLOWED_PRIMARY`, `_DISQUALIFYING_SECONDARY`
-- [UI] Genre page: description, popular tracks, artists — `GET /api/genres/{genre_id}`
+- [UI] Genre page: description, popular tracks, the first 60 artists with the count of all; See all brings the rest — `GET /api/genres/{genre_id}`, `/{genre_id}/artists`
 
 ## 3. Search and discovery
 

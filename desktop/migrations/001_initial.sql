@@ -259,9 +259,14 @@ CREATE TABLE IF NOT EXISTS tracks (
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+-- name_key: the name with case and everything but a-z0-9 dropped, the key a
+-- Last.fm tag names a genre by ("nu-jazz" is "Nu Jazz"; tags.name_key) —
+-- stored so the genre page and the artist's chips find a genre's tags by an
+-- index, not by a regexp over every tag (109_tag_name_key.sql, UI-READS-1).
 CREATE TABLE IF NOT EXISTS genres (
     id UUID PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
+    name_key TEXT GENERATED ALWAYS AS (regexp_replace(lower(name), '[^a-z0-9]', '', 'g')) STORED,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -269,6 +274,7 @@ CREATE TABLE IF NOT EXISTS genres (
 CREATE TABLE IF NOT EXISTS tags (
     id UUID PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
+    name_key TEXT GENERATED ALWAYS AS (regexp_replace(lower(name), '[^a-z0-9]', '', 'g')) STORED,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_tag_name_not_empty CHECK (LENGTH(TRIM(name)) > 0)
@@ -1695,6 +1701,11 @@ CREATE INDEX IF NOT EXISTS idx_emb_segments_unstamped
 CREATE INDEX IF NOT EXISTS idx_audio_features_unstamped
     ON audio_features (id) INCLUDE (signature)
     WHERE signature IS NOT NULL AND batch_root IS NULL;
+-- "Owed a seal" is the notary's every wake (sign_audio._pending_tracks):
+-- partial on that state, as idx_emb_segments_unsigned is for the segments,
+-- so a node whose records are all sealed reads none of them (2026-12-11).
+CREATE INDEX IF NOT EXISTS idx_audio_features_unsigned
+    ON audio_features (track_id) WHERE signature IS NULL;
 
 -- Seal invalidation at the data layer: any UPDATE that changes what a seal
 -- binds without presenting a new signature loses the seal. This is the
@@ -1761,6 +1772,190 @@ CREATE TRIGGER trg_audio_features_seal_guard
 BEFORE UPDATE ON audio_features
 FOR EACH ROW EXECUTE FUNCTION seal_guard_audio_features();
 
+-- Each bundle's seal state (ANALYSED-SET-1, 2026-12-11): how many segments
+-- an embedding holds, how many of them are unsigned, how many sealed and
+-- stamped. Facts, never a rule: what a node HOLDS, what it may carry, what
+-- its notary owes are read off them by the rules in
+-- desktop/p2p/sync_queries.py (HELD_EMBEDDING, _FIRST_HAND_SEALED) and
+-- backend/sign_audio.py, which until then counted the segments themselves —
+-- an index probe and a heap visit per segment, the vectors' 1.1 GB on the
+-- master, on every call. Keyed by the bundle, never by its track: a merge
+-- or a rename re-points embeddings.track_id and these rows ride along
+-- untouched; a per-track row would lock the writers of segments, features
+-- and instruments together, where this one couples only the writers of one
+-- bundle's segments. Whatever writes, seals, stamps, sheds or
+-- removes segments — the analysis pass, a stream's enrichment, an import on
+-- either surface, a seed or share file, the notary, the seal guard, a merge
+-- or a cascade from embeddings — moves its bundle's counts here, by the
+-- trigger below and no code of its own. A row lives from its bundle's
+-- first segment until its embedding goes; counts move only by deltas,
+-- which commute, each applied to a row its statement holds.
+CREATE TABLE IF NOT EXISTS embedding_seals (
+    -- no foreign key, on purpose: a cascade of its own would race the one
+    -- through embedding_segments, in whichever order a restore re-created
+    -- them, and could deadlock a notary's statement against an embedding's
+    -- delete. The row goes by the statement trigger on embeddings below,
+    -- which runs after every row's cascade: the delete waits at the
+    -- notary's segment rows and holds none of these.
+    embedding_id INTEGER PRIMARY KEY,
+    segments INTEGER NOT NULL,
+    unsigned INTEGER NOT NULL,
+    stamped  INTEGER NOT NULL,
+    -- a count that would go negative or past its bundle is drift: loud
+    CONSTRAINT chk_embedding_seals_counts CHECK (
+        unsigned >= 0 AND stamped >= 0 AND unsigned + stamped <= segments)
+);
+
+-- One recount per statement from its transition tables, never per row: a
+-- seed import or a peer pull writes segments by the hundred thousand. The
+-- rows are made first (a bundle's first segments; a row a delete would miss
+-- is drift, and the CHECK says so) — and making one waits at a row another
+-- open statement moved while holding none of this table — then locked in
+-- embedding_id order, so two statements over overlapping bundles wait for
+-- each other rather than deadlock (a statement firing one of these
+-- triggers: an upsert, a MERGE or a writing CTE fires two, each ordered on
+-- its own — no writer of segments has that shape); then moved by their deltas. A row whose
+-- segments all went stays at zero until its embedding goes: taken from
+-- under a statement that saw it, its delta would be lost. The row couples what never waited before:
+-- two transactions writing disjoint segments of one bundle (the notary's
+-- unsigned, a shed's signed) now hold it until commit, and two that meet
+-- in opposite orders across bundles or tables deadlock — rare, and the
+-- detector ends one.
+CREATE OR REPLACE FUNCTION embedding_seals_shift() RETURNS trigger AS $$
+DECLARE
+    delta embedding_seals[];
+    drifted integer;
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        DELETE FROM embedding_seals;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        delta := ARRAY(
+            SELECT ROW(n.embedding_id, count(*),
+                       count(*) FILTER (WHERE n.signature IS NULL),
+                       count(*) FILTER (WHERE n.signature IS NOT NULL
+                                          AND n.batch_root IS NOT NULL))::embedding_seals
+              FROM new_rows n GROUP BY n.embedding_id);
+    ELSIF TG_OP = 'DELETE' THEN
+        delta := ARRAY(
+            SELECT ROW(o.embedding_id, -count(*),
+                       -count(*) FILTER (WHERE o.signature IS NULL),
+                       -count(*) FILTER (WHERE o.signature IS NOT NULL
+                                           AND o.batch_root IS NOT NULL))::embedding_seals
+              FROM old_rows o GROUP BY o.embedding_id);
+    ELSE
+        delta := ARRAY(
+            SELECT ROW(x.embedding_id, sum(x.n), sum(x.u), sum(x.s))::embedding_seals
+              FROM (SELECT n.embedding_id, 1 AS n, (n.signature IS NULL)::int AS u,
+                           (n.signature IS NOT NULL AND n.batch_root IS NOT NULL)::int AS s
+                      FROM new_rows n
+                    UNION ALL
+                    SELECT o.embedding_id, -1, -(o.signature IS NULL)::int,
+                           -(o.signature IS NOT NULL AND o.batch_root IS NOT NULL)::int
+                      FROM old_rows o) x
+             GROUP BY x.embedding_id
+            HAVING sum(x.n) <> 0 OR sum(x.u) <> 0 OR sum(x.s) <> 0);
+    END IF;
+    IF cardinality(delta) = 0 THEN
+        RETURN NULL;
+    END IF;
+    -- a bundle whose embedding this transaction deleted has no row to move:
+    -- in a cascade this trigger fires after the one on embeddings
+    INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
+    SELECT d.embedding_id, 0, 0, 0 FROM unnest(delta) d
+     WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.id = d.embedding_id)
+     ORDER BY d.embedding_id
+    ON CONFLICT (embedding_id) DO NOTHING;
+    PERFORM 1 FROM embedding_seals z
+     WHERE z.embedding_id IN (SELECT d.embedding_id FROM unnest(delta) d)
+     ORDER BY z.embedding_id
+       FOR NO KEY UPDATE;
+    SELECT min(z.embedding_id) INTO drifted
+      FROM embedding_seals z JOIN unnest(delta) d ON d.embedding_id = z.embedding_id
+     WHERE z.unsigned + d.unsigned < 0 OR z.stamped + d.stamped < 0
+        OR z.unsigned + d.unsigned + z.stamped + d.stamped > z.segments + d.segments;
+    IF drifted IS NOT NULL THEN
+        RAISE EXCEPTION 'embedding_seals: the counts of bundle % would leave its segments', drifted
+            USING ERRCODE = 'check_violation',
+                  HINT = 'they drifted (a write with the triggers off?): SELECT embedding_seals_recount()';
+    END IF;
+    UPDATE embedding_seals z
+       SET segments = z.segments + d.segments,
+           unsigned = z.unsigned + d.unsigned,
+           stamped  = z.stamped + d.stamped
+      FROM unnest(delta) d
+     WHERE z.embedding_id = d.embedding_id;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+-- An embedding's delete takes its row. It fires after every row's
+-- foreign-key action — so after the cascade has waited at, and taken, the
+-- segment rows any notary held — and before the segments' own statement
+-- trigger, which then finds the embedding gone and moves nothing. No
+-- writer can add a segment to an embedding under delete (the key's lock).
+CREATE OR REPLACE FUNCTION embedding_seals_drop() RETURNS trigger AS $$
+BEGIN
+    DELETE FROM embedding_seals z USING old_rows o WHERE z.embedding_id = o.id;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_embeddings_seals_del ON embeddings;
+CREATE TRIGGER trg_embeddings_seals_del
+AFTER DELETE ON embeddings
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_drop();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_ins ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_ins
+AFTER INSERT ON embedding_segments
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_upd ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_upd
+AFTER UPDATE ON embedding_segments
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_del ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_del
+AFTER DELETE ON embedding_segments
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_trunc ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_trunc
+AFTER TRUNCATE ON embedding_segments
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+-- The one recount: the delta's backfill, and the repair after anything
+-- that wrote segments with the triggers off (session_replication_role =
+-- replica, ALTER TABLE … DISABLE TRIGGER — a hand backfill's speed-up):
+-- such a write moves no count, and only this puts them right. Writers and
+-- another recount wait for it (SHARE ROW EXCLUSIVE), readers do not.
+CREATE OR REPLACE FUNCTION embedding_seals_recount() RETURNS void AS $$
+BEGIN
+    -- a snapshot older than the lock would miss what committed while it waited
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'embedding_seals_recount() counts under READ COMMITTED only, not %',
+            current_setting('transaction_isolation');
+    END IF;
+    LOCK TABLE embedding_segments IN SHARE ROW EXCLUSIVE MODE;
+    DELETE FROM embedding_seals;
+    INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
+    SELECT es.embedding_id, count(*),
+           count(*) FILTER (WHERE es.signature IS NULL),
+           count(*) FILTER (WHERE es.signature IS NOT NULL AND es.batch_root IS NOT NULL)
+      FROM embedding_segments es
+      JOIN embeddings e ON e.id = es.embedding_id   -- orphans a replica-mode delete left get no row
+     GROUP BY es.embedding_id;
+END $$ LANGUAGE plpgsql;
+
+-- The notary's wake reads the bundles owing a seal, and none of the rest.
+CREATE INDEX IF NOT EXISTS idx_embedding_seals_unsigned
+    ON embedding_seals (embedding_id) WHERE unsigned > 0;
+
 -- The instruments record (2026-11-10): the instrument tagger's raw score per
 -- label (backend/ensemble_instruments.py), one row per track, signed as a
 -- record of its own (record_sig.instruments_payload) under the same
@@ -1793,6 +1988,8 @@ CREATE INDEX IF NOT EXISTS idx_track_instruments_analysis_source
 CREATE INDEX IF NOT EXISTS idx_track_instruments_unstamped
     ON track_instruments (id) INCLUDE (signature)
     WHERE signature IS NOT NULL AND batch_root IS NULL;
+CREATE INDEX IF NOT EXISTS idx_track_instruments_unsigned
+    ON track_instruments (track_id) WHERE signature IS NULL;
 
 CREATE OR REPLACE FUNCTION seal_guard_track_instruments() RETURNS trigger AS $$
 BEGIN
@@ -2691,6 +2888,8 @@ CREATE TABLE IF NOT EXISTS artist_name_aliases (
 );
 CREATE INDEX IF NOT EXISTS idx_artist_name_aliases_trgm ON artist_name_aliases USING gin (alias_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_tags_name_lower ON tags(name text_pattern_ops);
+CREATE INDEX IF NOT EXISTS idx_tags_name_key ON tags(name_key);
+CREATE INDEX IF NOT EXISTS idx_genres_name_key ON genres(name_key);
 
 -- Association indexes
 CREATE INDEX IF NOT EXISTS idx_track_artists_artist_id ON track_artists(artist_id);

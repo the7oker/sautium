@@ -612,8 +612,10 @@ class PreviewEnricher(_StreamWorker):
             db.commit()
 
         if saved:
+            import library_counts
             import notary
             notary.wake("preview analysis")
+            library_counts.moved()
         preview_events.ping()   # features committed → open album page re-fetches key·bpm
         logger.info("preview enriched %s (%s)", track_id, ", ".join(saved) or "nothing saved")
 
