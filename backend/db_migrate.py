@@ -1242,7 +1242,6 @@ def apply_pending() -> dict:
         out["maintenance_ended"] = _end_maintenance_sessions(conn)
         out["sql_applied"] = db_init.apply_migrations(conn, logger.info)
 
-
         if not _marked(conn, "birth_preset_v1"):
             out["birth_preset"] = _apply_birth_preset(conn)
             _mark(conn, "birth_preset_v1")
@@ -1682,11 +1681,36 @@ _REINDEX_LEFTOVERS_SQL = """
       JOIN pg_class c ON c.oid = i.indexrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE NOT i.indisvalid AND n.nspname = 'public'
-       AND (c.relname LIKE '%\\_ccnew%' OR c.relname LIKE '%\\_ccold%')"""
+       AND c.relname ~ '_cc(new|old)[0-9]*$'"""
 
 # A REINDEX CONCURRENTLY waits for every session that holds its table: one
 # left idle in a transaction would hold the pass at that index for good
 _LOCK_TIMEOUT = "30s"
+
+
+def _drop_leftovers(cur, stop, left: list) -> bool:
+    """Drops what a failed REINDEX CONCURRENTLY left, after a wait like any
+    item's; True when one could not be dropped."""
+    cur.execute(_REINDEX_LEFTOVERS_SQL)
+    leftovers = cur.fetchall()
+    if not leftovers or _held(stop):
+        return False
+    kept = False
+    for schema, index in leftovers:
+        if stop():
+            break
+        logger.info("database maintenance: dropping %s, a failed rebuild's leftover", index)
+        try:
+            cur.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {}").format(sql.Identifier(schema, index)))
+        except psycopg2.ProgrammingError:
+            raise
+        except psycopg2.Error as e:
+            if cur.connection.closed or stop():
+                raise
+            logger.warning("database maintenance: DROP of %s failed: %s", index, str(e).strip())
+            left.append(index)
+            kept = True
+    return kept
 
 
 def _held(stop) -> bool:
@@ -1754,19 +1778,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
             rebuild = not _marked(conn, built)
             lost = stats_lost(cur)
             churned = list(CHURNED_TABLES) if lost else []
-            if rebuild:
-                cur.execute(_REINDEX_LEFTOVERS_SQL)
-                for schema, index in cur.fetchall():
-                    logger.info("database maintenance: dropping %s, a failed rebuild's leftover", index)
-                    try:
-                        cur.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {}").format(
-                            sql.Identifier(schema, index)))
-                    except psycopg2.Error as e:
-                        if conn.closed or stop():
-                            raise
-                        logger.warning("database maintenance: DROP of %s failed: %s", index, str(e).strip())
-                        left.append(index)
-                        failed.add("rebuilt")
+            if rebuild and _drop_leftovers(cur, stop, left):
+                failed.add("rebuilt")
             # Each next item is one not tried yet: a rebuilt index by its
             # name, since its rebuild gives it a new oid
             stages = (("rebuilt", "REINDEX INDEX CONCURRENTLY {}", _BPCHAR_BTREES_SQL + """
@@ -1774,7 +1787,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                       ("analyzed", "ANALYZE (SKIP_LOCKED) {}", """
                           SELECT relid, schemaname, relname FROM pg_stat_user_tables
                           WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
-                            AND NOT (schemaname = 'public' AND relname = ANY(%(churned)s))
+                            AND NOT (schemaname = 'public' AND relname = ANY(%(churned)s)
+                                     AND last_vacuum IS NULL AND last_autovacuum IS NULL)
                             AND relid <> ALL(%(tried)s::oid[])
                           LIMIT 1""", "last_analyze"),
                       # PARALLEL 0: one process, as autovacuum — no index workers
@@ -1785,6 +1799,12 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                             AND relid <> ALL(%(tried)s::oid[])
                           ORDER BY pg_total_relation_size(relid) LIMIT 1""", "last_vacuum"))
             for done, statement, ask, record in filter(None, stages):
+                if done == "analyzed" and "rebuilt" in failed:
+                    # A rebuild that failed after its build (a transaction
+                    # older than the lock_timeout) left its copy, kept up by
+                    # every write until it goes: it goes now, not at the
+                    # next pass
+                    _drop_leftovers(cur, stop, left)
                 tried: list = []
                 while True:
                     cur.execute(ask, {"churned": churned, "tried": tried})
@@ -1804,6 +1824,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                         # Dropped since it was asked for: a dump load's swap, a
                         # merge's scratch schema.
                         continue
+                    except psycopg2.ProgrammingError:
+                        raise
                     except psycopg2.Error as e:
                         if conn.closed or stop():
                             raise
@@ -1817,7 +1839,10 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                         continue
                     cur.execute(f"SELECT {record} IS NOT NULL FROM pg_stat_user_tables WHERE relid = %s",
                                 (key,))
-                    if cur.fetchone()[0]:
+                    row = cur.fetchone()
+                    if row is None:
+                        continue                     # dropped since: a dump load's swap
+                    if row[0]:
                         out[done] += 1
                     else:
                         left.append(name)
@@ -1829,7 +1854,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
         return out
     finally:
         with _pass_lock:
-            _pass_conn = None
+            if _pass_conn is conn:
+                _pass_conn = None
         conn.close()
     if any(out.values()) or left:
         logger.info("database maintenance: %d btree indexes rebuilt under this server, %d tables analyzed "
@@ -1868,5 +1894,11 @@ def stop_maintenance() -> None:
     load_meter.listening.interrupt()
     with _pass_lock:
         if _pass_conn is not None:
-            _pass_conn.cancel()
+            try:
+                _pass_conn.cancel()
+            except psycopg2.Error as e:
+                # The server away or stopping: nothing runs there to cancel,
+                # and the next start ends what a killed one left
+                logger.warning("database maintenance: the statement under way was not cancelled: %s",
+                               str(e).strip())
     _maintenance.stop()

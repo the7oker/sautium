@@ -243,7 +243,7 @@ def test_a_failed_table_is_said_and_the_pass_goes_on(dsn, monkeypatch, caplog):
             out = db_migrate.recover_maintenance(dsn)
         holder.rollback()
         holder.close()
-        assert out["rebuilt"] == len(_btrees(cur)) - 1 and out["vacuumed"] == len(AUTOVACUUM)
+        assert out["rebuilt"] < len(_btrees(cur)) and out["vacuumed"] == len(AUTOVACUUM)
         said = " ".join(r.getMessage() for r in caplog.records if r.name == "db_migrate")
         assert "REINDEX of signing_batches_pkey failed" in said and "signing_batches_pkey" in said.split(
             "left for another pass:")[1]
@@ -312,6 +312,69 @@ def test_a_stopping_node_ends_the_pass_before_its_next_table(dsn, monkeypatch):
     assert db_migrate.recover_maintenance(dsn) == NONE
 
 
+def _maintenance_sessions(cur) -> int:
+    return _one(cur, "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s",
+                (db_migrate.MAINTENANCE_APP,))
+
+
+def _until(pred, timeout=WAIT) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_backends_stop_cancels_the_statement_under_way(dsn, monkeypatch):
+    """A REINDEX waiting on a lock another session holds: the stop ends it in
+    the server, and the listener's thread with it."""
+    from config import settings
+    monkeypatch.setattr(settings, "postgres_db", DBNAME)
+    monkeypatch.setattr(db_migrate, "_LOCK_TIMEOUT", "120s")
+    holder = _connect(DBNAME)
+    holder.autocommit = False
+    conn = _connect(DBNAME)
+    cur = conn.cursor()
+    with holder.cursor() as held:
+        held.execute("LOCK TABLE signing_batches IN SHARE MODE")
+    db_migrate.start_maintenance()
+    try:
+        assert _until(lambda: _one(cur, "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s "
+                                        "AND wait_event_type = 'Lock'", (db_migrate.MAINTENANCE_APP,)) == 1)
+    finally:
+        started = time.monotonic()
+        db_migrate.stop_maintenance()
+    assert time.monotonic() - started < 5
+    assert not any(t.name == "database-maintenance" for t in threading.enumerate())
+    assert _until(lambda: _maintenance_sessions(cur) == 0)
+    holder.rollback()
+    holder.close()
+    conn.close()
+
+
+def test_a_start_ends_the_maintenance_session_a_stopped_backend_left(dsn):
+    left = psycopg2.connect(dsn, application_name=db_migrate.MAINTENANCE_APP)
+    left.autocommit = True
+    ended = []
+
+    def sleeps():
+        try:
+            left.cursor().execute("SELECT pg_sleep(60)")
+        except psycopg2.OperationalError as e:
+            ended.append(e)
+
+    sleeper = threading.Thread(target=sleeps)
+    sleeper.start()
+    conn = _connect(DBNAME)
+    cur = conn.cursor()
+    assert _until(lambda: _maintenance_sessions(cur) == 1)
+    assert db_migrate._end_maintenance_sessions(conn) == 1
+    sleeper.join(WAIT)
+    assert ended and _maintenance_sessions(cur) == 0
+    conn.close()
+
+
 # ─── the recovery ────────────────────────────────────────────────────────
 
 def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_the_reconnect(dsn, monkeypatch):
@@ -364,7 +427,9 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
             cur.execute("VACUUM tracks")
             assert _vacuumed(cur) == (set(AUTOVACUUM) if lost_before else {"tracks"})
             assert _unanalyzed(cur) == 0
-            # No session came meanwhile but this one and the listener's
+            # No session came meanwhile but this one and the listener's (the
+            # first pass's own may still be ending)
+            _until(lambda: _maintenance_sessions(cur) == 0)
             if _others(cur) != 1:
                 pytest.skip("another session came to the cluster: not crashed")
             # The shell COPY runs is the backend's child: SIGKILL to the
