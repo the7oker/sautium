@@ -39,7 +39,7 @@ from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
 from desktop import tls_trust
-from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
+from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
                          NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
                          rebuild_indexes, unlock_all, verify_sha256)
@@ -56,8 +56,11 @@ VERSION_PATH = os.path.join(_DATA, "VERSION")
 # coexist at stream-load peak. Nominal constants, not a mirror HEAD: the
 # budget must answer in milliseconds on the mb_resolve no-dump path.
 ARCHIVE_GB = 7.5
-TABLES_GB = 21.0
+TABLES_GB = 21.5
 MARGIN_GB = 2.0
+# The raw link members parked while the archive streams (stream_load's
+# spool): l_artist_recording alone is 1.3 GB of text (2026-12).
+SPOOL_GB = 1.5
 
 _MIRROR = "https://data.metabrainz.org/pub/musicbrainz/data/fullexport"
 
@@ -89,6 +92,15 @@ TABLES = [
     ("mb_url", "url"),
     ("mb_l_artist_url", "l_artist_url"),
     ("mb_l_release_url", "l_release_url"),
+    # The voice facts (VOICE-BUILD): vocal credits on recordings and band
+    # membership — filtered at COPY time to the rows mb_artist_voice reads
+    # (_ROW_FILTERS). The two relation members precede link in the archive,
+    # so they are spooled until the surviving link ids are known. The vocal
+    # attribute tree is not loaded: 001 ships it (mb_link_attribute_type).
+    ("mb_link", "link"),
+    ("mb_link_attribute", "link_attribute"),
+    ("mb_l_artist_artist", "l_artist_artist"),
+    ("mb_l_artist_recording", "l_artist_recording"),
     # Folksonomy tags ship in the smaller mbdump-derived archive, not core
     # mbdump (see _ARCHIVE). The curated genre vocabulary (mb_genre) is NOT in
     # the streamed archives — it lives in the 7 GB core, not worth re-fetching
@@ -144,6 +156,8 @@ _LOAD_WEIGHT = {
     # The url members are read whole and filtered line by line — the weight
     # is the walk, not the few rows that survive it.
     "mb_url": 0.04, "mb_l_artist_url": 0.02, "mb_l_release_url": 0.02,
+    "mb_l_artist_recording": 0.03, "mb_link": 0.01, "mb_link_attribute": 0.0,
+    "mb_l_artist_artist": 0.0,
     "mb_artist_alias": 0.02, "mb_area": 0.01,
     "mb_release_country": 0.01, "mb_release_unknown_country": 0.0,
     "mb_release_group_secondary_type_join": 0.0,
@@ -168,31 +182,52 @@ _LOAD_WEIGHT = {
 # the surviving ids first: _FILTER_AFTER names that dependency, and
 # stream_load spools such a member to disk when the archive delivers it
 # before its dependency (in the core archive l_artist_url and l_release_url
-# both precede url).
+# both precede url). The voice tables (mb_artist_voice) keep the links of
+# type 149 (artist–recording "vocal") and 103 ("member of band") — ~196k of
+# MB's ~1.2M — the relations and attributes on them, and the vocal attribute
+# tree (root 3); l_artist_artist and l_artist_recording precede link.
 
 # daily.bandcamp.com is editorial; every other subdomain is an artist's or a
 # label's shop. Bare bandcamp.com is the site itself, never a page to buy from.
 # One rule for every mb_url row a node keeps, a slice's included.
 _BANDCAMP_URL = re.compile(BANDCAMP_PAGE.encode(), re.IGNORECASE)
 
-_FILTER_AFTER = {"mb_l_artist_url": "mb_url", "mb_l_release_url": "mb_url"}
+_VOICE_LINK_TYPES = {str(t).encode() for t in VOICE_LINK_TYPES}
+
+_FILTER_AFTER = {"mb_l_artist_url": "mb_url", "mb_l_release_url": "mb_url",
+                 "mb_link_attribute": "mb_link", "mb_l_artist_artist": "mb_link",
+                 "mb_l_artist_recording": "mb_link"}
 
 
-def _row_filters(url_ids: set) -> Dict[str, Callable[[list], bool]]:
-    """Per-table predicates over the split COPY line. `url_ids` is filled by
-    the mb_url predicate and read by the link predicates — the loader
-    guarantees that order."""
+def _row_filters(kept: Dict[str, set]) -> Dict[str, Callable[[list], bool]]:
+    """Per-table predicates over the split COPY line. `kept[dep]` is filled
+    by the predicate of each _FILTER_AFTER dependency with the ids it admits
+    and read by its dependants' — the loader guarantees that order."""
+    url_ids, link_ids = kept["mb_url"], kept["mb_link"]
+
     def keep_url(fields: list) -> bool:
         if _BANDCAMP_URL.match(fields[2]):
             url_ids.add(int(fields[0]))
             return True
         return False
 
-    def keep_link(fields: list) -> bool:
+    def keep_url_rel(fields: list) -> bool:
         return int(fields[3]) in url_ids
 
+    def keep_link(fields: list) -> bool:
+        if fields[1] in _VOICE_LINK_TYPES:
+            link_ids.add(int(fields[0]))
+            return True
+        return False
+
+    def keep_on_link(column: int) -> Callable[[list], bool]:
+        return lambda fields: int(fields[column]) in link_ids
+
     return {"mb_url": keep_url,
-            "mb_l_artist_url": keep_link, "mb_l_release_url": keep_link}
+            "mb_l_artist_url": keep_url_rel, "mb_l_release_url": keep_url_rel,
+            "mb_link": keep_link,
+            "mb_link_attribute": keep_on_link(0),
+            "mb_l_artist_artist": keep_on_link(1), "mb_l_artist_recording": keep_on_link(1)}
 
 
 class _FilteredReader:
@@ -387,8 +422,8 @@ def stream_load(archive: str, version: str,
     member_table = {f"mbdump/{m}": t for t, m in tables}
     expected = len(tables)
     in_pass = {t for t, _ in tables}
-    url_ids: set = set()
-    filters = _row_filters(url_ids)
+    kept: Dict[str, set] = {dep: set() for dep in set(_FILTER_AFTER.values())}
+    filters = _row_filters(kept)
     # Weights are per pass: a subset load must still walk the bar to 100.
     total_w = sum(_LOAD_WEIGHT.get(t, 0.01) for t, _ in tables) or 1.0
 
@@ -476,12 +511,12 @@ def stream_load(archive: str, version: str,
                         logger.info("spooled %s (%d MB) until %s is loaded",
                                     table, (member.size or 0) >> 20, dep)
                     else:
-                        if dep and dep not in in_pass and not url_ids:
+                        if dep and dep not in in_pass and not kept[dep]:
                             # The dependency was loaded in an earlier pass —
                             # its surviving ids come from the table itself.
                             with conn.cursor() as cur:
                                 cur.execute(f"SELECT id FROM {dep}")
-                                url_ids.update(r[0] for r in cur.fetchall())
+                                kept[dep].update(r[0] for r in cur.fetchall())
                         _load_table(table, fh, member.size or 0)
                     if len(counts) + len(spooled) == expected:
                         break  # everything in this archive is in — skip the tail
@@ -610,6 +645,12 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             # the one added table the canon reads: the owned artists whose
             # files are stamped with a merged recording's MBID read them again
             db_execute(REDIRECTED_WAKE_SQL)
+        if "mb_l_artist_recording" in missing:
+            # the voice tables (VOICE-BUILD): every group takes its singers'
+            # voice now, once, and its bio's word goes (mb_artist_voice)
+            hold()
+            logger.info("MB dump %s: type or gender of %d artist(s) set from the voice tables",
+                        version, _apply_mb_artist_facts())
         # The node holds every wire table again → it is a dump source again:
         # the peer surfaces serve it and the DHT announces it from this event
         db_execute("NOTIFY sautium_mb_sources")
@@ -856,7 +897,7 @@ def disk_budget() -> Dict:
         # 7.5 nominal) must read as "nothing left", not "0.1 GB left".
         download_gb = 0.0
     tables_gb = 0.0 if stats().get("loaded") else TABLES_GB
-    required_gb = download_gb + tables_gb + MARGIN_GB
+    required_gb = download_gb + tables_gb + SPOOL_GB + MARGIN_GB
     return {
         "download_gb": round(download_gb, 1),
         "required_gb": round(required_gb, 1),

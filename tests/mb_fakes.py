@@ -75,9 +75,15 @@ class FakeMusicBrainz:
             self.credited.setdefault(c["artist"]["id"], []).append(mbid_)
         return mbid_
 
-    def recording(self, mbid_: str, title: str, length: Optional[int], artist_credit: list) -> str:
-        self.entities["recording"][mbid_] = {"id": mbid_, "title": title, "length": length,
-                                             "artist-credit": copy.deepcopy(artist_credit)}
+    def recording(self, mbid_: str, title: str, length: Optional[int], artist_credit: list,
+                  vocals: Sequence[tuple] = ()) -> str:
+        """vocals: (singer MBID, attribute names) — its "vocal" artist-rels."""
+        self.entities["recording"][mbid_] = {
+            "id": mbid_, "title": title, "length": length,
+            "artist-credit": copy.deepcopy(artist_credit),
+            "relations": [{"type": "vocal", "direction": "backward", "target-type": "artist",
+                           "attributes": list(attributes), "artist": {"id": singer}}
+                          for singer, attributes in vocals]}
         return mbid_
 
     def release(self, mbid_: str, title: str, group: str, artist_credit: list,
@@ -129,8 +135,9 @@ class FakeMusicBrainz:
         import musicbrainz
         self.asked.append((kind, mbid_))
         self._failing((kind, mbid_))
-        target = self.merged.get((kind, mbid_), mbid_)
-        entity = self.entities[kind].get(target)
+        held = "recording" if kind == "recording_vocals" else kind      # one entity, two lookups
+        target = self.merged.get((held, mbid_), mbid_)
+        entity = self.entities[held].get(target)
         if entity is None:
             raise musicbrainz.NotFound(f"{kind}/{mbid_}")
         return copy.deepcopy(entity)

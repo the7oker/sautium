@@ -211,6 +211,20 @@ def pool_at(monkeypatch):
         pool.closeall()
 
 
+def test_a_restored_node_reads_the_vocal_tree_back(admin, tmp_path):
+    """001 alone writes the vocal attribute tree, and a restore runs no
+    migration again: the backup carries its rows (VOICE-BUILD)."""
+    _dump_node(admin)
+    _exec(SOURCE, [("INSERT INTO mb_link (id, link_type) VALUES (1, 149)", None)])
+    path = _backup(tmp_path, MACHINE_A)
+    nb._drop_database(admin, TARGET)
+    _restore(path, machine=MACHINE_A)
+    assert _one(TARGET, "SELECT count(*), count(*) FILTER (WHERE parent = 4) FROM mb_link_attribute_type "
+                        "WHERE root = 3") == [(18, 11)]
+    assert _one(TARGET, "SELECT name FROM mb_link_attribute_type WHERE id = 12") == [("background vocals",)]
+    assert _one(TARGET, "SELECT count(*) FROM mb_link") == [(0,)]          # a dump's rows do not ride
+
+
 def test_a_dump_nodes_backup_on_an_empty_node_says_the_dumps_are_not_here(admin, tmp_path, pool_at,
                                                                           monkeypatch):
     _dump_node(admin)

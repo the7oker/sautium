@@ -4083,7 +4083,9 @@
       chips: [['any','Any'], ['major','Major'], ['minor','Minor']] },
     { key: 'vocalist',  label: 'Vocalist',
       chips: [['any','Any'], ['vocal','Vocal'], ['instrumental','Instrumental']] },
-    { key: 'gender',    label: 'Gender',
+    // A person's gender, a group's singers' voice (VOICE-BUILD, the owner's
+    // word of 2026-12-10): the key stays, the label says what it is.
+    { key: 'gender',    label: 'Voice',
       chips: [['any','Any'], ['female','Female'], ['male','Male'], ['mixed','Mixed']] },
     { key: 'danceable', label: 'Danceable',
       chips: [['any','Any'], ['yes','Yes'], ['no','No']] },
@@ -20544,8 +20546,8 @@
       },
       // The price, shown in both states: a benefit with the cost hidden is a
       // sales pitch. Real figures, not the ~11 GB / ~4 GB this line used to
-      // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21 + MARGIN_GB
-      // 2, and the loaded tables measure 20.9 GB. Under-promising it invites
+      // claim — mb_dump_load ships ARCHIVE_GB 7.5 + TABLES_GB 21.5 + SPOOL_GB
+      // 1.5 + MARGIN_GB 2, and the loaded tables measure 21.3 GB. Under-promising it invites
       // a 7.5 GB download onto a volume that cannot finish.
       cost: 'Optional · ~21 GB in the database once loaded, plus ~7.5 GB of free space for the download while it installs — the archive is deleted afterwards.',
       deleteLabel: 'Delete catalogue',
@@ -20661,7 +20663,7 @@
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-${family}-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
-      ${incomplete ? `<div class="action-progress">New reference tables since this download — Update fetches just those.</div>` : ''}
+      ${incomplete ? `<div class="action-progress">New reference tables since this download — ${d.auto_update ? 'tonight’s update fetches them' : 'Update fetches them'}, downloading the archive again.</div>` : ''}
       <div class="btn-row${d.loaded ? '' : ' single'}">
         <button class="btn ${d.loaded && !incomplete ? 'btn-secondary' : 'btn-primary'}" data-action="${family}-update">${d.loaded ? 'Update' : 'Download'}</button>
         ${d.loaded ? `<button class="btn btn-secondary" data-action="${family}-delete">${copy.deleteLabel}</button>` : ''}

@@ -18,6 +18,9 @@ PostgreSQL built from the migrations — skipped without a cluster
   and a node passing slices on at three events of at least two authors over
   at least 1% of at least a hundred facts, while none of those authors
   reaches its own;
+- a group's voice rows MusicBrainz states otherwise — a member it does not
+  name, a vocal credit it does not hold — hold the slice back with no
+  evidence against anyone; the rows it states pass;
 - a slice from a dump MetaBrainz has not published, kept six hours before
   its listing was read, proves its author and the node that passed it on
   false; one that arrived minutes before the listing proves nothing; the
@@ -59,8 +62,8 @@ _STATE = ("mb_slice_blobs", "mb_slice_fetches", "lb_slice_blobs", "lb_slice_fetc
           "slice_evidence", "slice_tally", "slice_penalties", "slice_check_plans", "slice_clashes",
           "slice_clash_wins", "slice_burned_mailboxes", "p2p_identities", "p2p_node_bans", "mbws_queue",
           "mbws_answers", "mbws_artists", "mbws_release_groups", "mbws_artist_release_groups", "mbws_releases",
-          "mbws_recordings", "mbws_credits", "lb_recording", "lb_artist", "artists"
-          ) + tuple(mb_slice_queries.SLICE_TABLES)
+          "mbws_recordings", "mbws_credits", "mbws_artist_members", "mbws_recording_vocals",
+          "lb_recording", "lb_artist", "artists") + tuple(mb_slice_queries.SLICE_TABLES)
 _SETTINGS = ["musicbrainz.db_version", "listenbrainz.db_version", "mb_slice.published", "lb_slice.published"]
 
 
@@ -1282,3 +1285,94 @@ def test_a_kept_blob_failing_the_row_check_is_held_back_in_a_log_that_names_noth
     assert "fails the import's row check" in caplog.text
     assert "secret" not in caplog.text.lower()
 
+
+
+# -- the voice rows (VOICE-BUILD, rule 3a) ---------------------------------------------
+
+def _band(s, singers, attributes=("lead vocals",)):
+    """`s` made a group whose members `singers` (MBIDs, women) sing on one
+    recording of it with the vocal `attributes`: the voice subtree its build
+    carries. Returns the recording's MBID."""
+    from tests.slice_certs import _ids
+    cols = mb_slice_queries.SLICE_TABLES["mb_artist"]
+    s.tables["mb_artist"][0][cols.index("type")] = 2
+    tree = {"vocal": (3, None), "lead vocals": (4, 3), "background vocals": (12, 3)}   # as 001 ships it
+    member_link, vocal_link = next(_ids), next(_ids)
+    s._add("mb_link", id=member_link, link_type=103, attribute_count=0)
+    s._add("mb_link", id=vocal_link, link_type=149, attribute_count=len(attributes))
+    for name in attributes:
+        s._add("mb_link_attribute", link=vocal_link, attribute_type=tree[name][0])
+    rec = s.recording()
+    rec_id = s.tables["mb_recording"][-1][0]
+    for gid in singers:
+        sid = next(_ids)
+        s._add("mb_artist", id=sid, gid=gid, name=f"Singer {sid}", sort_name=f"Singer {sid}", type=1, gender=2)
+        s._add("mb_l_artist_artist", id=next(_ids), link=member_link, entity0=sid, entity1=s.artist_id)
+        s._add("mb_l_artist_recording", id=next(_ids), link=vocal_link, entity0=sid, entity1=rec_id)
+    return rec
+
+
+def _voice_verdict(conn, dsn, musicbrainz, *, members_said, vocals_said, unsung_said=None, merged=False):
+    """A group's blob checked: `unsung_said`, the attributes of the member's
+    credits MusicBrainz states on a second recording of the group the blob
+    gives no singer; `merged`, MusicBrainz answering the sung recording under
+    another MBID."""
+    author, relay = _key(), _key()
+    s = Subtree("Voiced Band")
+    she = str(uuid.uuid4())
+    rec = _band(s, [she])
+    unsung = s.recording() if unsung_said is not None else None
+    _offer(dsn, author, s, relay=relay)
+    musicbrainz.artist(s.gid, s.name, members=[she] if members_said else [])
+    said = [(she, vocals_said)] + [(str(uuid.uuid4()), ["lead vocals"])]               # a guest
+    if merged:
+        target = str(uuid.uuid4())
+        musicbrainz.merged[("recording", rec)] = target
+        musicbrainz.recording(target, "Song", None, credit((s.name, s.gid)), vocals=said)
+    else:
+        musicbrainz.recording(rec, "Song", None, credit((s.name, s.gid)), vocals=said)
+    if unsung is not None:
+        musicbrainz.recording(unsung, "Other Song", None, credit((s.name, s.gid)),
+                              vocals=[(she, attributes) for attributes in unsung_said])
+    assert mb_slice_queries.serve_slices(conn, [s.name], own_pubkey=OWN)["missing"] == [s.name]
+    waiting = _waiting(conn, "mb", "voiced band")
+    assert ("recording_vocals", rec) in waiting
+    assert ("recording", rec) not in waiting              # one question settles both
+    verdict = None
+    while verdict is None:
+        assert drain() > 0
+        verdict = slice_checks.evaluate(conn, "mb", "voiced band")
+    return verdict
+
+
+def test_a_groups_voice_rows_musicbrainz_states_pass(conn, scratch_dsn, musicbrainz):
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
+                          vocals_said=["lead vocals"]) is True
+    assert _rows(conn, "SELECT suspect FROM mb_slice_blobs") == [(False,)]
+
+
+@pytest.mark.parametrize("members_said, vocals_said", [(False, ["lead vocals"]),
+                                                        (True, ["background vocals"])])
+def test_a_groups_voice_rows_musicbrainz_states_otherwise_hold_the_slice_back(
+        conn, scratch_dsn, musicbrainz, members_said, vocals_said):
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=members_said,
+                          vocals_said=vocals_said) is False
+    assert _rows(conn, "SELECT suspect FROM mb_slice_blobs") == [(True,)]
+    assert _count(conn, "slice_evidence") == 0 and _penalties(conn) == {}
+
+
+@pytest.mark.parametrize("unsung_said, verdict", [([], True), ([["lead vocals"]], False)])
+def test_a_recording_of_the_group_the_blob_gives_no_singer_is_checked_too(
+        conn, scratch_dsn, musicbrainz, unsung_said, verdict):
+    """A blob that drops the credits where a woman sings leaves only the
+    men's to draw: a recording the group is credited on is a fact whether or
+    not the blob gives it a singer."""
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
+                          vocals_said=["lead vocals"], unsung_said=unsung_said) is verdict
+
+
+def test_a_merged_recording_is_not_compared(conn, scratch_dsn, musicbrainz):
+    """MusicBrainz answers a merged MBID with its target, whose relations are
+    the union of both: an honest older dump has only its own."""
+    assert _voice_verdict(conn, scratch_dsn, musicbrainz, members_said=True,
+                          vocals_said=["background vocals"], merged=True) is True

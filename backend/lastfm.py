@@ -870,29 +870,15 @@ class LastFmService:
 
     @staticmethod
     def _update_artist_gender(db: Session, artist_id, bio_content: str) -> None:
-        """Classify artist gender from bio pronouns and update the artists row."""
-        if not bio_content or len(bio_content) < 200:
-            return
-        text_lower = bio_content.lower()
-        female_score = len(re.findall(r'\bshe\b', text_lower)) + len(re.findall(r'\bher\b', text_lower))
-        male_score = len(re.findall(r'\bhe\b', text_lower)) + len(re.findall(r'\bhis\b', text_lower))
-        group_score = len(re.findall(r'\bthey\b', text_lower))
-
-        if female_score >= 2 and female_score > male_score * 2 and (male_score == 0 or (female_score - male_score) >= 4):
-            gender = 'female'
-        elif male_score >= 2 and male_score > female_score * 2 and (female_score == 0 or (male_score - female_score) >= 4):
-            gender = 'male'
-        elif group_score > max(female_score, male_score) and group_score >= 3:
-            gender = 'mixed'
-        else:
-            gender = 'unknown'
-
-        # The bio's reading is kept apart (bio_gender); the gender shown is
-        # MusicBrainz's word for a Person where it gives one, else this one
-        # (apply_mb_artist_facts, LASTFM-LAZY-1)
+        """The bio's reading of the artist's gender (bio_gender_reading, the
+        one rule), kept apart in bio_gender; the gender shown is
+        MusicBrainz's word where it gives one, else the one a bundle carried
+        (carried_gender), else this one (apply_mb_artist_facts). A Group's or a Choir's story is never read:
+        its gender is its singers' voice (VOICE-BUILD)."""
         db.execute(
-            text("UPDATE artists SET bio_gender = CAST(:gender AS artist_gender) WHERE id = :id"),
-            {"gender": gender, "id": artist_id},
+            text("UPDATE artists SET bio_gender = bio_gender_reading(:content) "
+                 "WHERE id = :id AND coalesce(mb_artist_type_id(id), 0) NOT IN (2, 6)"),
+            {"content": bio_content, "id": artist_id},
         )
         db.execute(text("SELECT apply_mb_artist_facts(ARRAY[CAST(:id AS uuid)])"),
                    {"id": str(artist_id)})

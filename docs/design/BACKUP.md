@@ -48,7 +48,7 @@ own data ≈ 11 GB live, ≈ 3 GB as a compressed dump.
 
 | Class | Tables / files | Backup | Share | Merge own |
 |---|---|---|---|---|
-| **MusicBrainz layer** | `mb_*` (the slice ledgers and blobs included), but for `mb_refuted_bindings` (below) | no (re-load / slices) | no | no |
+| **MusicBrainz layer** | `mb_*` (the slice ledgers and blobs included), but for `mb_refuted_bindings` and `mb_link_attribute_type` (they ride: "`mb_*` and `lb_*` data are excluded", below) | no (re-load / slices) | no | no |
 | **ListenBrainz statistics layer** | `lb_*` (counts + the slice ledgers) | no (re-load / slices) | no | no |
 | **Catalog** (identity graph, owned + phantom) | `artists`, `albums`, `tracks`, `album_tracks`, `track_artists`, `album_artists`, `artist_mbids`, `genres`, `embedding_models` | yes | yes — the structural rows the records hang off, in FK order (`seed_export.structural_sections`; `embedding_models` is minted by the import gate, not carried) | — |
 | **Catalog, node-local** | `media_files` (this node's files and their cue bounds), `album_variants` (local ones and, since 2026-09-27, the copies held at an HQPlayer — migration 026), `hqp_library_files`, `hqp_endpoints` (migration 030, 2026-09-28), `artist_name_aliases`, `artist_members`, `seed_picks`, `stream_providers` (the snapshot of every provider manifest this backend has loaded) | yes | no — nothing here means anything on another node | — |
@@ -101,7 +101,7 @@ plaintext inside the stream = a tar:
                   (its id, platform, runtime),
                   sha256 of every member
   db.dump         pg_dump -Fc --exclude-table-data=public.<each mb_/lb_ table
-                  but mb_refuted_bindings> music_ai
+                  but mb_refuted_bindings, mb_link_attribute_type> music_ai
   identity/       the identity folder's files, no key (see "Identity" below)
 ```
 
@@ -232,7 +232,8 @@ not invent a format.
   knows who packed it — the records inside carry their own seals anyway.
   Not encrypted: it is the data the node serves openly.
 - **Import** = per category through `import_pushed` (as built, no
-  classifier runs: the artists' `gender` and `is_vocalist` ride in their
+  classifier runs: the artists' `gender` — MusicBrainz's word alone since
+  2026-12-10, the bio's never — and `is_vocalist` ride in their
   structural rows — see "Import = the gate" below). First-hand rows on the
   receiving node are never overwritten; the source label is
   `p2p:<sender pubkey>`. Size guard: refuse a file above the carry budget
@@ -318,8 +319,9 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   `_take_places`), envelopes through `SyncClient._import_items` (seal
   verification, first-hand precedence — a receiving node's own records
   are never overwritten). Provenance is what the seals say: `imported`
-  rows under the author's pubkey. The artists' `gender` and `is_vocalist`
-  arrive as columns of their structural rows (`seed_export`), so the import
+  rows under the author's pubkey. The artists' `gender` (MusicBrainz's
+  word, kept as the receiver's fallback until its own rows give one) and
+  `is_vocalist` arrive as columns of their structural rows (`seed_export`), so the import
   runs no classifier — the sketch's post-import classifiers were never
   built. Above the carry budget
   (`sync.carry_limit`) only with `--yes` / the launcher's confirm.
@@ -466,9 +468,11 @@ from the sketch above, each for a reason found while building:
   table by name), the slice ledgers and caches included: MusicBrainz facts
   and ListenBrainz counts are network-replicated, the loaders / slice cycles
   refill them, and a ledger over tables that came back empty would keep
-  every name closed against rows that are gone. One table of the prefix
-  rides (`node_backup.RIDING_TABLES`): `mb_refuted_bindings`, the node's
-  own verdict from MusicBrainz's answers. The manifest records which tables were
+  every name closed against rows that are gone. Two tables of the prefix
+  ride (`node_backup.RIDING_TABLES`): `mb_refuted_bindings`, the node's
+  own verdict from MusicBrainz's answers, and `mb_link_attribute_type`, the
+  vocal attribute tree only the migrations write (since 2026-12-10, VOICE-BUILD: no
+  dump load nor slice brings it, and a restore runs no migration again). The manifest records which tables were
   excluded, the server version, the extensions and the database's locale
   settings, and the restore recreates the database with them (falling back
   to the cluster default when the OS lacks the locale — a Docker

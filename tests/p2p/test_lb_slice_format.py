@@ -93,7 +93,7 @@ def test_a_flipped_byte_is_rejected():
 
 
 def test_a_foreign_context_does_not_verify():
-    entry = _entry(ARTIST, _slice(), context=b"sautium-mb-slice-v3:")
+    entry = _entry(ARTIST, _slice(), context=b"sautium-mb-slice-v4:")
     assert q.verify_slice_entry(ARTIST, entry) is None
 
 

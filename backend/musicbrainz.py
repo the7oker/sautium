@@ -58,9 +58,12 @@ INC = {
     "release_group": "artist-credits",
     "release": "recordings+artist-credits+release-groups+url-rels",
     "recording": "artist-credits",
+    # its credits and who sings on it: a slice check's question about a
+    # group's voice (mb_answers.store settles `recording` with it)
+    "recording_vocals": "artist-credits+artist-rels",
 }
 _PATH = {"artist": "artist", "release_group": "release-group",
-         "release": "release", "recording": "recording"}
+         "release": "release", "recording": "recording", "recording_vocals": "recording"}
 
 # Not MusicBrainz's doing for one entity: the network, a proxy, a portal.
 _UNREACHABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError,

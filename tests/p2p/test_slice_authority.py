@@ -226,7 +226,7 @@ def test_a_slice_keeps_only_shop_pages():
                         url(3, "https://daily.bandcamp.com/feature")]
     tables["mb_l_release_url"] = [link(11, 1), link(12, 2), link(13, 3)]
     tables["mb_l_artist_url"] = [link(21, 2)]
-    kept = mb_slice_client._shop_pages_only(tables)
+    kept = mb_slice_client._as_the_loader_keeps(tables)
     assert [r[0] for r in kept["mb_url"]] == [1]
     assert [r[0] for r in kept["mb_l_release_url"]] == [11] and kept["mb_l_artist_url"] == []
 
