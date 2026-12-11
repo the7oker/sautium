@@ -4562,6 +4562,10 @@ CREATE INDEX IF NOT EXISTS idx_mb_artist_sortname_trgm  ON mb_artist     USING g
 CREATE INDEX IF NOT EXISTS idx_mb_artist_alias_artist   ON mb_artist_alias(artist);
 CREATE INDEX IF NOT EXISTS idx_mb_artist_alias_name_trgm ON mb_artist_alias USING gin (lower(name) gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_mb_artist_name_lower      ON mb_artist(lower(name));
+-- A phantom's name probe (canon.phantom.distill_uncanonized) compares names
+-- as the canon keys them, trimmed: a seq scan of every artist without it
+-- (CANON-READS-1, QUERY-AUDIT-1 § 3.4). Rebuilt by the dump loader with the rest.
+CREATE INDEX IF NOT EXISTS idx_mb_artist_name_key        ON mb_artist(lower(btrim(name)));
 CREATE INDEX IF NOT EXISTS idx_mb_artist_alias_name_lower ON mb_artist_alias(lower(name));
 -- P2P search prefix arm: trigram GIN cannot serve LIKE 'xy%' (no complete
 -- trigram in a 2-char pattern -> seqscan, measured ~1.4s), and the plain

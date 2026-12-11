@@ -1,0 +1,11 @@
+-- 106 — CANON-READS-1 (2026-12-11; QUERY-AUDIT-1 § 3.4): the same DDL as
+-- 001_initial.sql's mb_artist index block, for nodes that ran the earlier
+-- files. Idempotent: a no-op on the schema 001 just created.
+--
+-- A phantom's name probe (canon.phantom.distill_uncanonized) compares names as
+-- the canon keys them, trimmed: without this index it scans every artist of
+-- the dump (3.05 M rows, 0.34–0.44 s a canon pass on the master). 001 creates
+-- mb_artist on every node, so the index is built here whether the table holds
+-- the dump, a node's slices or nothing; the dump loader drops and rebuilds it
+-- with the table's other indexes (dump_common.collect_index_ddl).
+CREATE INDEX IF NOT EXISTS idx_mb_artist_name_key ON mb_artist(lower(btrim(name)));
