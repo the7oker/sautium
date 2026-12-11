@@ -647,14 +647,9 @@ codex_cli.auth.on_version_refused(_version_refused("codex"))
 # launcher's P2PManager, a CLI) or another thread of this one, and the
 # pages. Each channel wakes the readers of what changed, and no others:
 #
-#   sautium_sync_done — a P2P sync ended (sync_walk): a Library wake, so
-#     the Settings screen re-fetches last_sync_at / items_received.
-#   sautium_library — the Library's state moved where no thread of this
-#     backend's could call notify_library_subscribers(): records an import
-#     landed (sync_client.SyncClient._import_items — a pull's batch, a peer's
-#     push, a share file, in the launcher's process, this one's or a CLI's),
-#     a file's structural rows (seed_import.insert_structural): a Library
-#     wake.
+#   (a sync's end, sautium_sync_done, and an import's records,
+#   sautium_library, are library_counts' words: its listener marks the
+#   Library's figures moved, then wakes the Library)
 #   sautium_identity — the node's network state for its pages (identity
 #     proof progress, the reachability verdict, what Support knows, the
 #     Support row's moments, the account's email verified): the identity

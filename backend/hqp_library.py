@@ -1315,6 +1315,9 @@ def _job(host: str, port: int, force: bool, rescan: bool) -> None:
         state["result"] = {"error": str(e)}
     finally:
         state["running"] = False
+        # what the job imported, a cancelled or failed one's too
+        import library_counts
+        library_counts.moved()
         try:
             notify_library_subscribers()
         except Exception:

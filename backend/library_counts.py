@@ -15,17 +15,18 @@ is the only thing that counts them again:
   track's id the canon rewrote), records an import landed (a pull, a push, a
   share file, the seed's files), a sync's end, a pass that minted artists,
   album credits set or changed (an owned artist's rule reads them), a listen
-  written (the Last.fm row's population is the listened and owned artists);
-  and each (re)connect of the listener, which sweeps what was said while
+  written (the Last.fm row's population is the listened and owned artists),
+  a CLI command's end (FIGURES_MOVED: its passes and lyrics); and each (re)connect of the listener, which sweeps what was said while
   nobody listened;
 - moved(), called in this process where the moving write commits: the
   scan's import every 100 files and the scan queue's end, each batch of the
   analysis run's sonic and instrument passes and its end, the background
   pass's end, an artist's discography sync, the algorithmic canon letting
-  go, each batch of an AI canon run, the canon after an MB dump's load, an
-  artist page's Last.fm ask, lyrics fetched for a track, each batch of the
-  Streaming library's removal, a preview's analysis, the owner's switch for
-  re-analysing synced audio.
+  go, each batch of an AI canon run, the canon after an MB dump's load, the
+  albums' MusicBrainz genres derived again, album credits derived again, an
+  HQPlayer library job's end, an artist page's Last.fm ask, lyrics fetched
+  for a track, each batch of the Streaming library's removal, a preview's
+  analysis, the owner's switch for re-analysing synced audio.
 
 A word marks the screens' figures (`Counted`) moved and wakes the pages; a
 page's read serves the figures counted last at once and starts the count
@@ -45,8 +46,11 @@ from typing import Any, Callable, Iterable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+# What another process wrote that the figures count, said where no NOTIFY of
+# its tables says it: the CLI's passes and lyrics (cli.py, at a command's end)
+FIGURES_MOVED = "sautium_figures_moved"
 CHANNELS = ("sautium_scan_done", "sautium_files_removed", "sautium_library", "sautium_sync_done",
-            "sautium_enrich_done", "sautium_album_credits", "sautium_listens")
+            "sautium_enrich_done", "sautium_album_credits", "sautium_listens", FIGURES_MOVED)
 
 
 class Counted:
@@ -119,8 +123,9 @@ def counted(name: str, count: Callable[[], Any]) -> Counted:
 def moved() -> None:
     """The word: the screens' figures are counted again at their next read,
     and the pages are woken to make it — moved first, so no page reads the
-    word's figures as unmoved. A process with no figures (the CLI) has no
-    pages to wake."""
+    word's figures as unmoved. A process with no figures has no pages to
+    wake: the CLI says its word to the node's at its command's end
+    (FIGURES_MOVED)."""
     with _lock:
         counts = list(_counted)
     if not counts:

@@ -140,7 +140,7 @@ def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
     assert sorted(lib.counts) == ["Library", "Streaming library"]
 
 
-@pytest.mark.parametrize("word", ["sautium_scan_done", "the delete trigger"])
+@pytest.mark.parametrize("word", ["sautium_scan_done", "the delete trigger", "a CLI command's end"])
 def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
     import library_counts
     from main import library_figures
@@ -157,6 +157,10 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
     lib.phantom_artist(2)
     if word == "sautium_scan_done":
         _said_in_one(lib.cur, word)
+        expected = (2, 2, 2)
+    elif word == "a CLI command's end":
+        import cli
+        cli._say_the_figures_moved()
         expected = (2, 2, 2)
     else:
         lib.cur.execute("DELETE FROM media_files WHERE track_id = %s", (first,))

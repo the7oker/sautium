@@ -826,6 +826,8 @@ class AlbumCredits:
                 # A credit names who is owned and who recorded together
                 import artist_kin
                 artist_kin.kin.wake()
+                import library_counts
+                library_counts.moved()      # who is owned: the Streaming library's artists
 
 
 album_credits = AlbumCredits()

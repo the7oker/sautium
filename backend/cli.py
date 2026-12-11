@@ -20,9 +20,19 @@ logger = logging.getLogger(__name__)
 
 
 @click.group()
-def cli():
+@click.pass_context
+def cli(ctx):
     """Sautium — a self-hosted music companion. Library scan, analysis and stats."""
-    pass
+    ctx.call_on_close(_say_the_figures_moved)
+
+
+def _say_the_figures_moved() -> None:
+    """What the command wrote (an analysis pass, lyrics), said to the node:
+    its Library and Streaming library figures are counted again
+    (library_counts)."""
+    from db_pool import db_execute
+    from library_counts import FIGURES_MOVED
+    db_execute(f"NOTIFY {FIGURES_MOVED}")
 
 
 def _resolve_filters(filter_kwargs: dict):
