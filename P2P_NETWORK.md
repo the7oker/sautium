@@ -1585,7 +1585,7 @@ the attributes it came with, whatever a later blob carries for it (an extra
 "background" on the common plain-vocal link would otherwise turn every credit
 on it background, node-wide). A link's attribute rows are not held to its
 `attribute_count`: MusicBrainz's own rows disagree on ten vocal and member
-links (the 2026-12 dump). Delta 104 is
+links (the 2026-12 dump). Delta 105 is
 016's pattern — `mb_slice_blobs` and `mb_slice_fetches` emptied on every
 node, with the checks' plans and clashes; the subject index stays — so the
 pool re-asks every name at its pace; a dump node whose dump predates the

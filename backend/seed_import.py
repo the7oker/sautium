@@ -111,7 +111,7 @@ _STRUCTURAL_INSERTS = [
      # until this node holds its own rows; one made before carries the
      # exporter's bio reading in `gender` alone, kept as a bio's word, which
      # never travels on — but a 'mixed', which only the old rule's "they"
-     # wrote (migration 104 clears the node's own the same way). Applied as
+     # wrote (migration 105 clears the node's own the same way). Applied as
      # artist_mbids binds (apply_mb_artist_facts)
      "(%s::uuid, %s, %s, %s, %s::artist_type, "
      "(CASE WHEN %s::text IS NULL AND %s = 'mixed' THEN 'unknown' ELSE %s END)::artist_gender, "
