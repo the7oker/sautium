@@ -345,11 +345,13 @@ def test_a_comparisons_slow_start_is_read_beside_the_points_at_its_own_key(db):
     hqp_load.slow_start_ended(mark, "answered", 153.04)
     assert _q(db, "SELECT build_end::text, build_s FROM hqp_ab_slow_starts") == [("answered", 153.0)]
     assert refused()["filters"] == {"poly-sinc-long-mp": "slow_start"}
-    # another shaper, output rate, source or matrix: another key, never asked there
+    # another shaper, output rate, source, matrix, offload, mode or build: another key, never asked there
     assert refused(shaper="DSD7") == refused(rate_out=5644800) == refused(src_rate=96000) \
         == refused(src_channels=6) == {"filters": {}, "shapers": {}}
-    assert hqp_load.headroom(_ctx(db, convolution=True), rate_out=11289600, filter="poly-sinc-gauss-xla",
-                             shaper="ASDM7ECv3", src_rate=44100, src_channels=2)["refused"]["filters"] == {}
+    for other in (dict(convolution=True), dict(matrix_profile="room"), dict(cuda=None), dict(mode="PCM"),
+                  dict(engine="6.2.4")):
+        assert hqp_load.headroom(_ctx(db, **other), rate_out=11289600, filter="poly-sinc-gauss-xla",
+                                 shaper="ASDM7ECv3", src_rate=44100, src_channels=2)["refused"]["filters"] == {}, other
     # the shaper picker of the filter it is of reads it at the shaper it was at
     assert refused(filter="poly-sinc-long-mp", shaper="DSD7") == {"filters": {}, "shapers": {"ASDM7ECv3": "slow_start"}}
     # HQPlayer went away or was restarted in that build: too heavy here, as a point's

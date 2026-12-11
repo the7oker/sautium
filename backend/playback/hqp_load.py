@@ -345,8 +345,9 @@ def _prune() -> None:
 
 def slow_start(endpoint_id: int, *, mode: str, matrix_profile: Optional[str], convolution: bool,
                rate_out: int, filter: str, shaper: str, src_rate: int, src_channels: int) -> Optional[int]:
-    """A start a comparison's speed play waited out past the benchmark's
-    build limit, kept as a point's 'slow_start' is — outside any run, a
+    """A start HQPlayer was silent in past a comparison's bound (its speed
+    play's: the benchmark's build limit; its timing play's: the first
+    frame's), kept as a point's 'slow_start' is — outside any run, a
     comparison has none: headroom's `refused` and priors' `heavy` read it
     beside the points. Its id; None when the endpoint is gone or has no
     build on record."""
