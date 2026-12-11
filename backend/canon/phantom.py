@@ -438,7 +438,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     (discography._persist_phantom_tracklist). The mint promised the anchor
     "the day the user engages": this is that day. Candidates are file-less,
     uncanonized artists with track credits and a completed, unskipped listen
-    (ARTIST_ENGAGED — the similars backfill's gate, linear in listening).
+    (ARTIST_ENGAGED_SET — the similars backfill's gate, linear in listening).
 
     The MBID is not a name guess: the slot's recording_mbid names the MB
     recording, its artist credit names the head by MB artist id, and the
@@ -513,7 +513,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
         ), cand AS (
             SELECT id, name, last_mb_sync, asked FROM heads
             WHERE credit_head_asked IS DISTINCT FROM asked
-            ORDER BY last_mb_sync NULLS FIRST, name
+            ORDER BY last_mb_sync NULLS FIRST, name, id
             {lim}
         )"""
     params = {"rule": str(CREDIT_HEAD_RULE), "mb": mb_data, **({"lim": limit} if limit else {})}

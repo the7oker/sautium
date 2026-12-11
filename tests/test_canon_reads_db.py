@@ -290,9 +290,11 @@ def test_the_dump_loader_drops_and_rebuilds_the_name_index(node, tmp_path):
     assert made.endswith("USING btree (lower(btrim(name)))")
     with conn.cursor() as cur:
         dump_common.drop_indexes(cur, "mb_artist", ddl["mb_artist"])
-        cur.execute("SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-        assert cur.fetchone()[0] == 0
-    dump_common.rebuild_indexes(conn, ddl["mb_artist"], lambda _frac: None)
+        try:
+            cur.execute("SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
+            assert cur.fetchone()[0] == 0
+        finally:
+            dump_common.rebuild_indexes(conn, ddl["mb_artist"], lambda _frac: None)
     with conn.cursor() as cur:
         cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
         assert cur.fetchone()[0] == made
