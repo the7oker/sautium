@@ -880,12 +880,12 @@ def _loop() -> None:
                 # it, said at the pass's end below
                 if not _cancel_flag():
                     recount()
-                # What the pass fetched, embedded, canonized and minted moves
-                # the screens' figures, a cancelled pass's too
-                library_counts.moved()
             except Exception as e:
                 logger.error(f"Background batch failed: {e}", exc_info=True)
                 batch = {"error": str(e)}
+            # What the pass fetched, embedded, canonized and minted moves the
+            # screens' figures, a cancelled or failed pass's too
+            library_counts.moved()
 
             next_at = None if backlog else datetime.fromtimestamp(
                 time.time() + _BATCH_INTERVAL_MIN * 60, tz=timezone.utc,

@@ -159,8 +159,9 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
         _said_in_one(lib.cur, word)
         expected = (2, 2, 2)
     elif word == "a CLI command's end":
+        from click.testing import CliRunner
         import cli
-        cli._say_the_figures_moved()
+        assert CliRunner().invoke(cli.cli, ["normalize-genres", "--dry-run"]).exit_code == 0
         expected = (2, 2, 2)
     else:
         lib.cur.execute("DELETE FROM media_files WHERE track_id = %s", (first,))
@@ -178,3 +179,19 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
         (direct["total_tracks"], direct["present_tracks"], direct["tracks_with_embeddings"])
     assert {k: lib.streaming()[k] for k in ("tracks", "artists", "albums")} == \
         {k: int(_count_phantoms()[k]) for k in ("tracks", "artists", "albums")}
+
+
+def test_a_cli_command_that_writes_nothing_says_nothing(lib, monkeypatch):
+    """Help, a usage error and a command that reads alone send no word: a
+    page open on the node counts nothing for them."""
+    from click.testing import CliRunner
+    import cli
+    said = []
+    monkeypatch.setattr(cli, "_say_the_figures_moved", lambda: said.append(1))
+    runner = CliRunner()
+    assert runner.invoke(cli.cli, ["sonic-pass", "--help"]).exit_code == 0
+    assert runner.invoke(cli.cli, ["sonic-pass", "--no-such-flag"]).exit_code == 2
+    assert runner.invoke(cli.cli, ["stats"]).exit_code == 0
+    assert said == []
+    assert runner.invoke(cli.cli, ["normalize-genres", "--dry-run"]).exit_code == 0
+    assert said == [1]

@@ -2,6 +2,7 @@
 Command-line interface for Sautium.
 """
 
+import functools
 import logging
 import logging.config
 import sys
@@ -20,19 +21,36 @@ logger = logging.getLogger(__name__)
 
 
 @click.group()
-@click.pass_context
-def cli(ctx):
+def cli():
     """Sautium — a self-hosted music companion. Library scan, analysis and stats."""
-    ctx.call_on_close(_say_the_figures_moved)
+    pass
 
 
 def _say_the_figures_moved() -> None:
-    """What the command wrote (an analysis pass, lyrics), said to the node:
-    its Library and Streaming library figures are counted again
-    (library_counts)."""
+    """What a command wrote (an analysis pass, lyrics, genres), said to the
+    node: its Library and Streaming library figures are counted again
+    (library_counts). The database gone by then is the command's to report,
+    not this word's."""
+    import psycopg2
     from db_pool import db_execute
     from library_counts import FIGURES_MOVED
-    db_execute(f"NOTIFY {FIGURES_MOVED}")
+    try:
+        db_execute(f"NOTIFY {FIGURES_MOVED}")
+    except psycopg2.OperationalError as e:
+        logger.warning(f"The node was not told its library's figures moved: {e}")
+
+
+def _writes_the_figures(command):
+    """A command whose writes the node's Library figures count: the word at
+    its end, a failed run's too (what it wrote before failing). Innermost of
+    a command's decorators, so --help and a usage error never reach it."""
+    @functools.wraps(command)
+    def run(*args, **kwargs):
+        try:
+            return command(*args, **kwargs)
+        finally:
+            _say_the_figures_moved()
+    return run
 
 
 def _resolve_filters(filter_kwargs: dict):
@@ -210,6 +228,7 @@ def _into_the_analysis_share() -> None:
 @click.option("--worker-count", type=int, default=None, help="Total number of workers for parallel processing")
 @click.option("--force", is_flag=True, help="Re-analyse every analysis-source track regardless of state")
 @track_filter_options
+@_writes_the_figures
 def sonic_pass(limit, batch_size, newest_first, max_duration,
                worker_id, worker_count, force,
                filters):
@@ -579,6 +598,7 @@ def search_text(query, limit, min_similarity, artist, genre, lossless):
 
 @cli.command("normalize-genres")
 @click.option("--dry-run", is_flag=True, help="Show what would be done without making changes")
+@_writes_the_figures
 def normalize_genres_cmd(dry_run):
     """Normalize compound genre names (split 'A/B/C' into separate genres)."""
     from normalize_genres import normalize_genres, show_genre_statistics
@@ -601,7 +621,7 @@ def normalize_genres_cmd(dry_run):
             click.echo(f"   • Compound genres found: {stats['compound_genres_found']}")
             click.echo(f"   • Compound genres processed: {stats['compound_genres_processed']}")
             click.echo(f"   • New genres created: {stats['new_genres_created']}")
-            click.echo(f"   • Track relationships updated: {stats['track_relationships_updated']}")
+            click.echo(f"   • Album relationships updated: {stats['album_relationships_updated']}")
             click.echo(f"   • Compound genres deleted: {stats['compound_genres_deleted']}")
 
             if not dry_run and stats['compound_genres_processed'] > 0:
@@ -628,6 +648,7 @@ def normalize_genres_cmd(dry_run):
 @click.option("--worker-id", type=int, default=None, help="Worker index (0-based) for parallel processing")
 @click.option("--worker-count", type=int, default=None, help="Total number of workers for parallel processing")
 @track_filter_options
+@_writes_the_figures
 def instrument_pass(limit, force, newest_first, max_duration,
                     worker_id, worker_count,
                     filters):
@@ -727,6 +748,7 @@ def instrument_pass(limit, force, newest_first, max_duration,
 @click.option("--worker-id", type=int, default=None, help="Worker ID for parallel processing (0-indexed, use with --worker-count)")
 @click.option("--worker-count", type=int, default=None, help="Total number of workers for parallel processing (use with --worker-id)")
 @track_filter_options
+@_writes_the_figures
 def enrich_tracks(limit, newest_first, max_duration, skip_sonic,
                   skip_lyrics, skip_instruments, force_sonic,
                   force_instruments,
@@ -1032,6 +1054,7 @@ def update_file_dates(limit):
               help="Delay between requests (seconds). Default: 0.1 for lrclib, 1.0 for genius")
 @click.option("--source", type=click.Choice(["lrclib", "genius", "all"]),
               default="all", help="Source: lrclib, genius, or all (per-track cascade)")
+@_writes_the_figures
 def fetch_lyrics(limit, no_skip, delay, source):
     """Fetch lyrics from LRCLIB and/or Genius.
 
@@ -1438,6 +1461,7 @@ def generate_enrichment_embeddings_cmd(limit, batch_size, force, emb_type):
 
 @cli.command("fix-analysis-source")
 @click.option("--dry-run", is_flag=True, help="Show what would be done without making changes")
+@_writes_the_figures
 def fix_analysis_source(dry_run):
     """Recalculate is_analysis_source for all tracks.
 
