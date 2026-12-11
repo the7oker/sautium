@@ -90,6 +90,15 @@ def _record(title, artist, album, duration, **lyrics):
             "plainLyrics": lyrics.get("plain"), "syncedLyrics": lyrics.get("synced")}
 
 
+@pytest.fixture(autouse=True)
+def pace(monkeypatch):
+    """The process's pace to LRCLIB, fresh for each test and, unless a test
+    measures it, no wait between requests."""
+    monkeypatch.setattr(lrclib, "_next_at", 0.0)
+    monkeypatch.setattr(lrclib, "_paused_until", 0.0)
+    monkeypatch.setattr(lrclib, "PACE_S", 0.0)
+
+
 @pytest.fixture
 def service():
     made = []
@@ -200,3 +209,179 @@ def test_a_search_that_fails_after_a_refused_lookup_is_asked_again_later(
     result = svc.fetch_and_store(db, tid, "A Title", "An Artist", album_name="An Album", duration=200)
     assert result["status"] == "error" and _ledger(db, tid)[0] == "error"
     assert [path for path, _ in fake.requests] == ["/api/get"] + ["/api/search"] * searches
+
+
+# ── LRCLIB's rules: one pace per process, its Retry-After honoured ──────────
+
+class Clock:
+    """time.monotonic and time.sleep as the pace reads them: a sleep moves
+    the clock, and every request is stamped with the clock it began at."""
+
+    def __init__(self):
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    c = Clock()
+    monkeypatch.setattr(lrclib, "time", c)
+    monkeypatch.setattr(lrclib.random, "uniform", lambda a, b: b)   # the jitter's most
+    return c
+
+
+class Answers:
+    """A transport that answers from a list, stamping each request with the
+    clock: (status, headers) pairs, then 404s."""
+
+    def __init__(self, clock, answers=()):
+        self.clock = clock
+        self.answers = list(answers)
+        self.began: list[float] = []
+
+    def __call__(self, request):
+        self.began.append(self.clock.now)
+        if self.answers:
+            status, headers = self.answers.pop(0)
+            if status is None:
+                raise httpx.ConnectError("no route", request=request)
+            return httpx.Response(status, headers=headers, json=[] if status == 200 else {})
+        return httpx.Response(404, json={})
+
+
+def test_the_user_agent_names_sautium_and_its_repository_and_nothing_of_the_person():
+    """LRCLIB's API terms § 2: identify the application."""
+    svc = lrclib.LrclibService()
+    try:
+        assert svc.client.headers["User-Agent"] == "Sautium (+https://github.com/the7oker/sautium)"
+    finally:
+        svc.close()
+
+
+def test_requests_begin_at_most_one_a_pace_within_lrclibs_limits(service, clock, monkeypatch):
+    """~90 a minute for an identified client, 200–500 ms between requests
+    (LRCLIB's docs): a request begins at most every PACE_S, however fast its
+    caller asks — the wait is the client's, never the caller's loop."""
+    monkeypatch.setattr(lrclib, "PACE_S", 0.7)
+    assert 60 / 0.7 <= 90 and 0.7 >= 0.5
+    answers = Answers(clock)
+    svc = service(answers)
+    for _ in range(4):
+        svc.get_lyrics("A Title", "An Artist")
+    assert [round(t - answers.began[0], 6) for t in answers.began] == [0.0, 0.7, 1.4, 2.1]
+
+
+def test_the_pace_is_one_for_the_whole_process(service, clock, monkeypatch):
+    """Two services on two threads — a play's ask and the whole library's
+    fetch — share it: their requests' starts are a pace apart. A start is
+    read where the pace takes it, under its lock."""
+    import threading
+    monkeypatch.setattr(lrclib, "PACE_S", 0.7)
+    monkeypatch.setattr(lrclib, "_pace_lock", threading.RLock())
+    real_turn = lrclib._turn
+    began: list[float] = []
+
+    def turn(not_before=0.0):
+        with lrclib._pace_lock:
+            real_turn(not_before)
+            began.append(lrclib._next_at - lrclib.PACE_S)
+    monkeypatch.setattr(lrclib, "_turn", turn)
+    services = [service(Answers(clock)), service(Answers(clock))]
+    threads = [threading.Thread(target=lambda s=s: [s.get_lyrics("A", "B") for _ in range(3)])
+               for s in services]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert [round(t - began[0], 6) for t in sorted(began)] == [0.0, 0.7, 1.4, 2.1, 2.8, 3.5]
+
+
+def test_a_retry_after_lrclib_names_is_waited_out_before_the_next_request(service, clock, monkeypatch):
+    """"Your client must honor Retry-After" (LRCLIB's docs): the 429's
+    seconds, and a little jitter, pass before anything is asked again — the
+    retry included."""
+    armed = []
+    monkeypatch.setattr(lrclib.api_cooldown, "arm", lambda *a, **k: armed.append(a))
+    answers = Answers(clock, [(429, {"Retry-After": "3"}), (200, {})])
+    svc = service(answers)
+    assert svc.search_lyrics("A Title", "An Artist") is None
+    assert len(answers.began) == 2
+    assert 3.0 <= answers.began[1] - answers.began[0] <= 3.0 + 0.3
+    assert armed == []
+
+
+def test_a_retry_after_a_call_waits_is_waited_out_with_its_jitter(service, clock):
+    """WAIT_MAX_S is LRCLIB's word, not the jittered wait: a Retry-After of
+    10 s is waited inside the call, its jitter on top."""
+    answers = Answers(clock, [(429, {"Retry-After": "10"}), (200, {})])
+    assert service(answers).search_lyrics("A Title", "An Artist") is None
+    assert answers.began[1] - answers.began[0] == pytest.approx(11.0)
+
+
+def test_a_retry_after_as_a_date_is_read_too(clock):
+    from datetime import datetime, timedelta, timezone
+    import email.utils
+    when = datetime.now(timezone.utc) + timedelta(seconds=120)
+    resp = httpx.Response(429, headers={"Retry-After": email.utils.format_datetime(when, usegmt=True)})
+    assert 115 <= lrclib.retry_after(resp) <= 120
+    assert lrclib.retry_after(httpx.Response(429)) is None
+    assert lrclib.retry_after(httpx.Response(429, headers={"Retry-After": "soon"})) is None
+
+
+def test_a_long_retry_after_ends_the_call_and_holds_every_request_until_it_passes(
+        service, clock, monkeypatch):
+    """A wait longer than a call waits: the call raises (its caller records
+    a retryable 'error'), and nothing at all is sent until LRCLIB's time —
+    a person's open included. The persistent cooldown (30 min and up, across
+    a restart) is armed only for a wait that long or one LRCLIB names no
+    end of: a short one would hold plays past LRCLIB's own time."""
+    armed = []
+    monkeypatch.setattr(lrclib.api_cooldown, "arm", lambda *a, **k: armed.append(a))
+    answers = Answers(clock, [(429, {"Retry-After": "120"})])
+    svc = service(answers)
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.get_lyrics("A Title", "An Artist")
+    assert len(answers.began) == 1 and armed == []
+    assert 120 <= lrclib.paused_for() <= 120 + 1.0 and lrclib.waits_long()
+    with pytest.raises(lrclib.Paused):
+        svc.get_lyrics("A Title", "An Artist")
+    assert len(answers.began) == 1
+    clock.now += 121.0
+    svc.get_lyrics("A Title", "An Artist")
+    assert len(answers.began) == 2
+
+    answers.answers = [(429, {"Retry-After": "3600"})]
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.get_lyrics("A Title", "An Artist")
+    clock.now += 3602.0
+    answers.answers = [(429, {})] * 4
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.get_lyrics("A Title", "An Artist")
+    assert armed == [("lrclib", "HTTP 429, Retry-After 3600 s"), ("lrclib", "HTTP 429")]
+
+
+def test_a_5xx_without_retry_after_backs_off_in_the_pace(service, clock, monkeypatch):
+    """1, 2 and 4 s between the tries (and jitter), every wait the pace's."""
+    answers = Answers(clock, [(503, {})] * 4)
+    svc = service(answers)
+    with pytest.raises(httpx.HTTPStatusError):
+        svc.get_lyrics("A Title", "An Artist")
+    gaps = [round(b - a, 3) for a, b in zip(answers.began, answers.began[1:])]
+    assert gaps == [1.1, 2.2, 4.4]
+    assert lrclib.paused_for() == 0     # the last try leaves no pause behind
+
+
+def test_a_transport_failure_waits_its_own_retry_never_another_callers(service, clock):
+    """A read time-out is one query's trouble (a niche one), not LRCLIB's
+    word: its retry waits 1 s, and the process is held by nothing."""
+    answers = Answers(clock, [(None, {})])
+    service(answers).get_lyrics("A Title", "An Artist")
+    assert [round(t - answers.began[0], 6) for t in answers.began] == [0.0, 1.0]
+    assert lrclib._paused_until == 0.0

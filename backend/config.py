@@ -59,9 +59,6 @@ class Settings(BaseSettings):
     # External APIs. Last.fm has no key here: the network's Worker holds it
     # (backend/lastfm.py, LASTFM-WORKER-1).
 
-    # Genius API (lyrics source)
-    genius_access_token: Optional[str] = None
-
     # HQPlayer Integration (Phase 3.2)
     # At a start these are the environment's (HQPLAYER_HOST / _PORT /
     # _ENABLED): the choice of an install older than the Output picker, read
@@ -310,9 +307,10 @@ settings = Settings()
 # The variables the settings read the node's credentials and the owner's
 # accounts from. A process that starts agent CLIs drops them from its
 # environment once the settings hold them (serving.hold_secrets). P2P_*:
-# read by nothing since SEC-S5 §18, and LASTFM_* since LASTFM-WORKER-1 (the
-# key is the network Worker's, the session the authorization flow's), and
-# still dropped — a .env written before holds a password, a key or a
+# read by nothing since SEC-S5 §18, LASTFM_* since LASTFM-WORKER-1 (the
+# key is the network Worker's, the session the authorization flow's) and
+# GENIUS_ACCESS_TOKEN since Genius went (LYRICS-2, 2026-12-11), and still
+# dropped — a .env written before holds a password, a key or a
 # session there.
 SECRET_ENV = frozenset({
     "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
@@ -454,12 +452,10 @@ LOGGING_CONFIG = {
             "propagate": False,
         },
         # httpx names every request's whole URL at INFO: an address being
-        # verified, a search, a lookup's artist and title. So do the clients
-        # under other lookups: lyricsgenius the title and artist it searches
-        # (INFO, WARNING), urllib3 a retried request's URL (WARNING).
+        # verified, a search, a lookup's artist and title. So does urllib3,
+        # under other lookups' clients, a retried request's URL (WARNING).
         "httpx": {"level": "WARNING"},
         "httpcore": {"level": "WARNING"},
-        "lyricsgenius": {"level": "ERROR"},
         "urllib3": {"level": "ERROR"},
     },
 }

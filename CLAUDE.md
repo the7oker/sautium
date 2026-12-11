@@ -129,7 +129,8 @@ design records live in their area's doc:
   network's Worker (`worker/lastfm.js`) once more for every node;
   MusicBrainz's web service by MBID only,
   1.05 s, through the one queue (`mb_answers`), only on a node without the
-  dump (its one other item, the genre list, a node with the dump asks too); ListenBrainz 1.05 s and its own word. ASCII queries bypass MT
+  dump (its one other item, the genre list, a node with the dump asks too); ListenBrainz 1.05 s and its own word;
+  LRCLIB 0.7 s and its `Retry-After`. ASCII queries bypass MT
   entirely. Mechanics: DATABASE_ARCHITECTURE § External services.
 
 ---
@@ -437,8 +438,8 @@ below bind with or without it.
    them the unpinned `/health` probes that trust nothing they read
    (`lan_discovery`, `upnp_service`; `mb_discovery`'s reads of a slice
    source are pinned since 2026-12-05, B-257). What fetches
-   through a TLS stack of its own (huggingface_hub and lyricsgenius by
-   requests and certifi, the yt-dlp build, git, pip, the agent CLIs)
+   through a TLS stack of its own (huggingface_hub by requests and
+   certifi, the yt-dlp build, git, pip, the agent CLIs)
    verifies with its own roots, outside this policy (O2).
 
 **Where a node may be reached** (the owner's C1 of 2026-11-18,

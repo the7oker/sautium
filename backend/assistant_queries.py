@@ -572,7 +572,6 @@ def track_lyrics(q, track_uuid: str):
         JOIN artists a ON a.id = ta.artist_id
         LEFT JOIN track_lyrics tl ON tl.track_id = t.id
         WHERE t.id = %(track_id)s::uuid
-        ORDER BY CASE tl.source WHEN 'lrclib' THEN 1 WHEN 'genius' THEN 2 ELSE 3 END
         LIMIT 1
     """, {"track_id": track_uuid})
     return rows[0] if rows else None

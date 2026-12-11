@@ -406,7 +406,9 @@ implementation details live in the code, DB and git history.
 - **Manual run = analysis only; network enrichment lives in the background
   loop (2026-09-05).** "Analyse library" runs the audio passes, seals them,
   then the text encoders; Last.fm and lyrics are fetched only by
-  `background_enrichment.py`, on every profile. Its network steps drain a
+  `background_enrichment.py`, on every profile (since then a page or a play
+  asks its own: Last.fm's since 2026-12-09, lyrics since 2026-12-11 —
+  "Lyrics are asked as they are played" below). Its network steps drain a
   backlog pass-to-pass (a full batch means more behind it; a short batch,
   or one whose failed rows stay queued, sleeps out the 30-min interval —
   the failure taxonomy of 2026-09-22 below). One job per kind of work: the
@@ -2928,6 +2930,47 @@ a resync 40 (its jsonb list of the known files' composers).
   (the same time). `IN (SELECT unnest(…))` plans flat but still holds the
   1.3 MB literal's copies and its hash, ~8 MB an array at 35 000: still
   linear, while psycopg2 inlines every parameter into the query text.
+
+### Lyrics are asked as they are played; Genius is gone (2026-12-11)
+
+LYRICS-2, the owner's decisions on LYRICS-1's R1–R4 ("Погоджую пропозиції
+по лірики"):
+
+- **Genius left the code** (`genius.py`, `lyricsgenius`, its fallback, the
+  CLI's `--source`, `GENIUS_ACCESS_TOKEN`): its terms forbid the scraping its
+  lyrics came by and any AI use, an embedding included. What it gave a node
+  went with the data step `genius_lyrics_removed_v1` — its rows, every lyric
+  vector of a track holding a Genius text (a vector names no source), its
+  fetch states — the owner's yes for that named step. On the master's copy
+  of 2026-11-30: 2 597 rows (907 texts), the vectors of 907 tracks (907
+  chunks; 47 of those tracks embedded again from LRCLIB's text by the
+  lyrics_emb step), 20 874 fetch states; the 2 499
+  tracks whose lyrics were Genius's alone lost LRCLIB's old verdict too
+  (1 080, mostly misses of March 2026), so each is asked again at its play.
+- **A text is asked when its track plays or is opened** (`lrclib.ask`): the
+  playing track (`PlaybackManager._ask_lyrics`, once per track, off the
+  status thread; never an excerpt, and a stream with no copy here only
+  where `STREAMING_PREVIEW_ANALYZE` lets streams be enriched), a stream's
+  lyrics enricher, `GET /api/player/lyrics`. A person's play never waits
+  for the music. The owned library ahead only under the owner's switch
+  "Lyrics for the whole library" (More → Library, off by default), the
+  background's lyrics step, which waits while HQPlayer plays. Every one of
+  them asks through `lrclib.ask`, one ask per track at a time; the stores
+  are upserts. LRCLIB learns what is
+  played, not the library. The assistant's `get_lyrics` reads the database
+  only: the MCP server's login cannot write, so a track never played has no
+  text for it yet.
+- **LRCLIB's rules** (its API terms § 2, its docs): one pace per process
+  (0.7 s, `lrclib.PACE_S`), every wait the pace's — the batch's and the
+  CLI's sleeps went; `Retry-After` honoured for every request of the
+  process, with jitter, the persistent cooldown armed only past 30 min or
+  for a 429 that names no end; a User-Agent naming Sautium and its
+  repository.
+  Registering Sautium as an LRCLIB application is the owner's step.
+- **Not in it:** lyric vectors over P2P, LRCLIB's dump, a short-text line,
+  carry. A lyric's text never travels. Lyric vectors stay local today; the
+  owner decided on 2026-12-11 that they will travel without their text
+  (B-401), a slice of its own.
 
 ## Known Gotchas
 

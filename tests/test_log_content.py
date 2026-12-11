@@ -36,8 +36,6 @@ logging.getLogger("uvicorn.access").info(
 logging.getLogger("httpx").info(
     'HTTP Request: GET https://example.org/check-email?email=someone%%40example.com "HTTP/1.1 200 OK"')
 logging.getLogger("httpx").warning("httpx warns: kept")
-logging.getLogger("lyricsgenius.genius").info('Searching for "A Private Title" by A Private Artist...')
-logging.getLogger("lyricsgenius.genius").warning("No results found for: 'A Private Title'")
 logging.getLogger("urllib3.connectionpool").warning(
     "Retrying (%%r) after connection broken by '%%r': %%s", 2, "reset", "/search?q=A+Private+Title")
 """
@@ -195,7 +193,7 @@ _LOGGED_LEVELS = {"info", "warning", "error", "exception", "critical"}
 _LOGGING_CALLS = {"background", "lose_mirror"}      # each logs its first argument
 _PLAY_MODULES = sorted([*BACKEND.glob("playback/**/*.py"), *BACKEND.glob("streaming/**/*.py"),
                         BACKEND / "routers" / "player.py", BACKEND / "lastfm_auth.py",
-                        BACKEND / "auth_hmac.py", BACKEND / "genius.py", BACKEND / "lrclib.py"])
+                        BACKEND / "auth_hmac.py", BACKEND / "lrclib.py"])
 
 
 def _names_content(node: ast.AST, fmt: ast.AST = None, built: frozenset = frozenset()) -> bool:

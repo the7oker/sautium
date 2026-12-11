@@ -653,14 +653,16 @@ class PreviewLyricsEnricher(_StreamWorker):
     gated on a known duration (LRCLIB's search fallback covers MB-length-less
     tracks; an absent duration is just a weaker match hint). Populates track_lyrics
     AND its BGE-M3 lyrics embedding, so a streamed phantom becomes findable by the
-    lyrics-similarity search and the AI assistant's get_lyrics, and joins the P2P pool.
+    lyrics-similarity search and the AI assistant's get_lyrics. The text never
+    travels; the vector stays on this node today (the owner decided on
+    2026-12-11 that lyric vectors will travel without their text, B-401).
     Idempotent: skips a track that already has lyrics (or a recorded miss), and the
     embedding step no-ops on an already-embedded track — so replays don't re-hit
     LRCLIB or the GPU. A job is a track and its query, nothing of the stream,
     in two parts on two single workers: the fetch, at once — network and
     metadata, which the assistant's get_lyrics reads while the stream still
-    plays (LISTEN-YIELD-1: the assistant never waits) — on one that keeps the
-    LRCLIB call rate gentle; then the embed, on the other, which waits for the
+    plays (LISTEN-YIELD-1: the assistant never waits) — through lrclib.ask,
+    the play's own ask, in the process's one pace to LRCLIB; then the embed, on the other, which waits for the
     music's stop as a stream's analysis does and serialises the BGE-M3
     passes. It spools nothing."""
 
@@ -722,34 +724,14 @@ class PreviewLyricsEnricher(_StreamWorker):
 
     def _fetch(self, track_id: str, title: str, artist: str,
                album: Optional[str], duration: Optional[float]) -> bool:
-        """The track's lyrics from LRCLIB, stored, unless it holds them or a
-        recorded miss; whether lyrics it holds wait for their embedding."""
-        import uuid as _uuid
-        from database import SessionLocal
-        from lrclib import LrclibService
-        from models import ExternalMetadata, TrackLyrics
-
-        tid = _uuid.UUID(track_id)
-        with SessionLocal() as db:
-            has_lyrics = db.query(TrackLyrics.id).filter(
-                TrackLyrics.track_id == tid).first() is not None
-
-        if not has_lyrics:
-            with SessionLocal() as db:
-                miss = db.query(ExternalMetadata.fetch_status).filter_by(
-                    entity_type="track", entity_id=track_id,
-                    source="lrclib", metadata_type="lyrics").first()
-            if miss and miss[0] == "not_found":
-                return False   # known miss — don't re-hit LRCLIB on every replay
-            dur = int(duration) if duration else None
-            with LrclibService() as svc, SessionLocal() as db:
-                result = svc.fetch_and_store(
-                    db, track_id=tid, track_name=title,
-                    artist_name=artist, album_name=album, duration=dur)
-            logger.info("preview lyrics %s -> %s", track_id, result.get("status"))
-            if result.get("status") not in ("synced", "plain"):
-                return False   # instrumental / not_found / error — nothing to embed
-
+        """The track's lyrics from LRCLIB, as a play asks them (lrclib.ask:
+        stored unless it holds them or a recorded miss, one ask per track
+        at a time with the play's own); whether lyrics it holds wait for
+        their embedding."""
+        import lrclib
+        status = lrclib.ask(track_id, title, artist, album, duration)
+        if status not in ("held", "synced", "plain"):
+            return False   # instrumental / a miss / an error / LRCLIB's wait — nothing to embed
         # A node with no model keeps the text
         from hardware_profile import resolve as _hw
         return _hw().ml_available

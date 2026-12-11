@@ -23,7 +23,6 @@ from sqlalchemy import text
 
 import library_counts
 from api_cooldown import cooling_down
-from config import settings
 from database import get_db_context
 from desktop.p2p import load_meter
 # embeddings / audio_analysis are imported where they are constructed, not
@@ -65,7 +64,7 @@ def run_parallel_enrichment(
       A) GPU: the sonic pass (segments + features), then the instrument
          pass while the owner's switch is on — every track's sonic pass
          before any track's instruments
-      C) Network: Lyrics fetching (lrclib/genius)
+      C) Network: Lyrics fetching (LRCLIB), the whole library's
     Phase 2 (sequential, GPU):
       D) Text embeddings (BGE-M3)
       E) Lyrics embeddings
@@ -485,23 +484,18 @@ def _fetch_lyrics_batch(
     cancel_flag: Optional[Callable] = None,
     progress_cb: Optional[Callable] = None,
 ) -> Dict:
-    """Fetch lyrics for all tracks missing them (lrclib + genius fallback)."""
-    use_lrclib = True
-    use_genius = bool(settings.genius_access_token)
-
-    lrclib_service = None
-    genius_service = None
-
-    if use_lrclib:
-        from lrclib import LrclibService
-        lrclib_service = LrclibService()
-    if use_genius:
-        from genius import GeniusService
-        genius_service = GeniusService(settings.genius_access_token)
+    """Fetch LRCLIB's lyrics for the owned tracks missing them: the whole
+    library's fetch, which runs only where the owner asked for it — the
+    background's step under his switch (routers.settings
+    .lyrics_whole_library_on), the CLI by hand. Everyone else's lyrics are asked at a play or an open
+    (lrclib.ask). Each track goes through that same ask, so a track a play
+    asks at the same moment is asked once; the pace is the client's
+    (lrclib._turn), one per process."""
+    import lrclib
 
     stats = {"processed": 0, "found": 0, "not_found": 0, "errors": 0}
 
-    with get_db_context() as db:
+    with lrclib.LrclibService() as lrclib_service, get_db_context() as db:
         # Driven from owned_files — the OWNED set (~37k; a track held at an
         # HQPlayer included, the lookup needs no bytes), NOT the tracks table,
         # which now holds millions of trackless phantom rows from missing-album
@@ -548,8 +542,10 @@ def _fetch_lyrics_batch(
         for i, row in enumerate(rows):
             if cancel_flag and cancel_flag():
                 break
-
-            stats["processed"] += 1
+            # LRCLIB refused us for longer than a call waits: the batch ends,
+            # and the interval timer is the backoff
+            if cooling_down('lrclib') or lrclib.waits_long():
+                break
 
             if progress_cb and i % 5 == 0:
                 elapsed = time.time() - start
@@ -559,61 +555,30 @@ def _fetch_lyrics_batch(
                     eta_str = f", ETA {int(eta)}s"
                 progress_cb(f"{i+1}/{total}{eta_str}")
 
-            # Skip a lyrics source while it's rate-limited; stop the whole batch
-            # only when BOTH available sources are cooling (nothing left to do).
-            lrclib_ok = use_lrclib and lrclib_service and not cooling_down('lrclib')
-            genius_ok = use_genius and genius_service and not cooling_down('genius')
-            if not lrclib_ok and not genius_ok:
-                break
-
             # An 'error' verdict does not take the track out of the candidate
             # set (only a not_found marker does), so it must count as an
             # error, not a not_found — the background drain reads a full
             # error-free batch as progress and would never back off from a
             # failing source otherwise.
-            found = False
-            failed = False
-            if lrclib_ok:
-                try:
-                    result = lrclib_service.fetch_and_store(
-                        db, row.track_id, row.title, row.artist,
-                        album_name=row.album,
-                        duration=int(row.duration_seconds) if row.duration_seconds else None,
-                    )
-                    status = result.get("status") if result else "not_found"
-                    if status == "error":
-                        failed = True
-                    elif status != "not_found":
-                        found = True
-                    time.sleep(0.1)
-                except Exception as e:
-                    logger.warning("LRCLIB failed: %s", type(e).__name__)
-                    logger.debug(f"LRCLIB failed for {row.artist} - {row.title}: {e}")
-                    failed = True
-
-            if not found and genius_ok:
-                try:
-                    result = genius_service.fetch_and_store(
-                        db, row.track_id, row.title, row.artist,
-                    )
-                    status = result.get("status") if result else "not_found"
-                    if status == "error":
-                        failed = True
-                    elif status != "not_found":
-                        found = True
-                    time.sleep(1.0)
-                except Exception as e:
-                    logger.warning("Genius failed: %s", type(e).__name__)
-                    logger.debug(f"Genius failed for {row.artist} - {row.title}: {e}")
-                    failed = True
-
-            if found:
-                stats["found"] += 1
-            elif failed:
+            try:
+                status = lrclib.ask(row.track_id, row.title, row.artist, row.album,
+                                    row.duration_seconds, svc=lrclib_service)
+            except Exception:
+                # One track's failure never ends the pass
+                logger.warning("Lyrics: the ask for a track failed", exc_info=True)
+                stats["processed"] += 1
                 stats["errors"] += 1
-            else:
+                continue
+            if status in ("held", "missing"):
+                continue    # a play's ask stored it since the candidates' read
+            if status == "waiting":
+                break
+            stats["processed"] += 1
+            if status == "error":
+                stats["errors"] += 1
+            elif status == "not_found":
                 stats["not_found"] += 1
-
-            db.commit()
+            else:
+                stats["found"] += 1
 
     return stats

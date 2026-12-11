@@ -180,7 +180,7 @@ sounddevice (MIT) · async-upnp-client (Apache-2.0) · defusedxml (PSF-2.0) · P
 imagehash (BSD-2-Clause) · torch, torchvision, torchaudio (BSD-3-Clause) ·
 transformers (Apache-2.0) · sentence-transformers (Apache-2.0) · hear21passt
 (Apache-2.0) · librosa (ISC) · threadpoolctl (BSD-3-Clause; librosa's, through scikit-learn) · ctranslate2 (MIT) · anthropic (MIT) · openai
-(Apache-2.0) · mcp (MIT) · lyricsgenius (MIT) ·
+(Apache-2.0) · mcp (MIT) ·
 argon2-cffi (MIT) · PyNaCl (Apache-2.0) · zxcvbn (MIT) · cryptography (Apache-2.0 OR BSD-3-Clause) · python-dotenv
 (BSD-3-Clause) · psutil (BSD-3-Clause) · click (BSD-3-Clause) · tqdm (MPL-2.0
 AND MIT) · numpy (BSD-3-Clause) · pandas (BSD-3-Clause) · tzdata (Apache-2.0) · scipy
@@ -276,8 +276,11 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   tracklist → track), the album art of a matched release (fetched by the node,
   as Cover Art Archive's is) and the 30 s preview clips the catalog publishes,
   all without authentication.
-- **Genius** — optional plain-text lyrics fallback with the user's own API
-  token; **LRCLIB** — synced lyrics.
+- **LRCLIB** — plain and synced lyrics, asked for a track as it is played or
+  opened (for the whole library only at the owner's switch), under LRCLIB's
+  API terms: an identifying User-Agent, its pace and its `Retry-After`.
+  Genius was a fallback until 2026-12-11, when it left the code: its terms
+  forbid the scraping its lyrics came by.
 - **YouTube** — the built-in demo channel through yt-dlp: a track plays in
   full at most once, after which it falls back to the catalog's 30 s excerpt;
   the matched video's thumbnail stands in for a cover Cover Art Archive lacks.

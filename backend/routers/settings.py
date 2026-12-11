@@ -779,6 +779,11 @@ _DEFAULTS: Dict[str, Any] = {
     # poison detector). Read by embeddings.py / audio_analysis.py pending
     # queries.
     "enrichment.reanalyze_imported": False,
+    # "Lyrics for the whole library": the background asks LRCLIB for every
+    # owned track's text. Off, a text is asked only when a track plays or is
+    # opened (lrclib.ask; the owner's decision of 2026-12-11, LYRICS-2):
+    # LRCLIB learns what is played, not the library.
+    "enrichment.lyrics_whole_library": False,
     # "Recognise instruments": the instrument pass (the AST+PaSST tagger,
     # after the sonic pass) and the tagging of streams. None = never set,
     # so the profile answers (HardwareProfile.instruments_by_default: on for
@@ -925,6 +930,12 @@ def instruments_on() -> bool:
     if value is None:
         return profile.instruments_by_default
     return profile.ml_available and bool(value)
+
+
+def lyrics_whole_library_on() -> bool:
+    """Whether the background fetches the whole library's lyrics: the
+    owner's switch, off unless he turns it on."""
+    return bool(_read("enrichment.lyrics_whole_library"))
 
 
 def quiet_on() -> bool:
@@ -1387,6 +1398,8 @@ async def _library_state() -> Dict[str, Any]:
         # analysis in and this machine makes its own (MORE-IA-2 F13)
         "sharing":            bool(_read("sync.p2p_enabled")),
         "reanalyze_imported": bool(_read("enrichment.reanalyze_imported")),
+        # Enrichment's "Lyrics for the whole library" (LYRICS-2)
+        "lyrics_whole_library": lyrics_whole_library_on(),
         # Last scan + runtime workers
         "last_scan_at":       _read("library.last_scan_at"),
         "scan":               scan,
@@ -4438,6 +4451,23 @@ async def set_instruments(req: InstrumentsReq) -> Dict[str, Any]:
     _write("enrichment.instruments", req.enabled)
     notify_library_subscribers()
     return {"success": True, "enabled": instruments_on()}
+
+
+class LyricsReq(BaseModel):
+    whole_library: bool
+
+
+@router.put("/library/lyrics")
+def set_lyrics(req: LyricsReq) -> Dict[str, Any]:
+    """The owner's "Lyrics for the whole library" switch. On, Background
+    enrichment asks LRCLIB for every owned track's text, starting now; off,
+    a text is asked only when its track plays or is opened, and nothing
+    stored is removed."""
+    if _write("enrichment.lyrics_whole_library", req.whole_library) and req.whole_library:
+        import background_enrichment
+        background_enrichment.wake("lyrics for the whole library")
+    notify_library_subscribers()
+    return {"success": True, "whole_library": lyrics_whole_library_on()}
 
 
 @router.post("/library/enrich")
