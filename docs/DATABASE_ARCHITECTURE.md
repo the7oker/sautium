@@ -985,8 +985,11 @@ Last.fm's album images are asked no more: its terms forbid storing them
 of its release group (`covers.resolve_cover_for_folder`: embedded, folder
 image, Cover Art Archive, sentinel), fetched through the phantom covers' own
 cache and breaker (`routers/covers._art_lookup`). A share spent is said once
-in the log (info) and on This machine's Background work group ("Last.fm ·
-N of M in 32 days", with when descriptions come again); a page whose text
+in the log (info) and on This machine's Background work group (since
+2026-12-11, BG-ROWS-1: "Last.fm allowance · N of M used", what counts against
+it and what has a share of its own, and when room comes back — a refusal's
+`frees_at`, else the word's renewal, the earlier of `renews_at` and
+`moves_at`, from `lastfm.share`); a page whose text
 is not there says "Its description comes later.", and the history import's
 status line pauses until the day the Worker named. MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),

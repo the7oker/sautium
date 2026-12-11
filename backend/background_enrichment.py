@@ -133,8 +133,8 @@ _state: Dict[str, Any] = {
         "artists": 0,
         "similar": 0,
         "discography": 0,
-        "embeddings": 0,
     },
+    "coverage": None,            # the text half's, by kind: {embedded, waiting} (_count_coverage)
 }
 _thread: Optional[threading.Thread] = None
 
@@ -637,7 +637,6 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
             _set(current_step=key)
             stats = step(limit)
             summary[key] = stats
-            _bump("embeddings", stats.get("success", 0))
             backlog = backlog or _wants_more(stats, limit, ("failed",))
         if device.heavy_pass_wanted():
             device.call_when_idle(_wake_on_idle)
@@ -651,6 +650,20 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
 # bios it fetched, and a give-back per pass would load BGE-M3 again at each
 # (MODELS-ON-DEMAND-1 Q6). The loop's thread alone touches it.
 _drain_hold = None
+
+
+def _count_coverage() -> Dict[str, Dict[str, int]]:
+    """The text half's coverage, by kind: what is embedded and what its step
+    would take next — counted by each step's own pick (`pending_sql`), so
+    "waiting" is the step's queue and never a second guess of it. About 0.2 s
+    on a library of 38k tracks (BG-ROWS-1): counted once a pass, never at a
+    page's read, which a scan asks for several times a second."""
+    import enrichment_embeddings
+    import lyrics_embeddings
+    import text_embeddings
+    with get_db_context() as db:
+        return {"tracks": text_embeddings.coverage(db), "lyrics": lyrics_embeddings.coverage(db),
+                **enrichment_embeddings.coverage(db)}
 
 
 def _hold_text_for_the_drain() -> None:
@@ -800,6 +813,11 @@ def _loop() -> None:
                     local, local_backlog = _run_local_model_steps()
                     batch.update(local)
                     backlog = backlog or local_backlog
+                # Where the text half ends, whether it ran or the hours
+                # deferred it: what it embedded, and what the steps above
+                # fetched for it meanwhile. The pass's end says it to the pages
+                if hardware_profile.resolve().ml_available and not _seam():
+                    _set(coverage=_count_coverage())
                 if not _cancel_flag() and not quiet and (time.time() >= db_due_at
                                                          or _db_wake.is_set()):
                     _db_wake.clear()
@@ -937,6 +955,8 @@ def is_running() -> bool:
 
 def status() -> Dict[str, Any]:
     """Snapshot of loop state for the UI."""
+    import hardware_profile
+    text_model = hardware_profile.resolve().models
     with _state_lock:
         return {
             "running":      _state["running"],
@@ -948,4 +968,8 @@ def status() -> Dict[str, Any]:
             "last_batch":   _state["last_batch"],
             "totals":       dict(_state["total"]),
             "interval_min": _BATCH_INTERVAL_MIN,
+            # The text half: whether its model runs here (on, or the owner's
+            # switch off, or absent), and its coverage at the last pass
+            "text_model":   text_model,
+            "coverage":     _state["coverage"],
         }

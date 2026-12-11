@@ -535,16 +535,19 @@ def held_back(lane: Lane) -> Optional[BudgetSpent]:
 
 def share() -> Optional[Dict[str, Any]]:
     """The Worker's last word on this node's share of the lookups, for the
-    settings' row: None before any."""
-    from db_pool import db_query_one
-    row = db_query_one("""
-        SELECT spent, share, CASE WHEN frees_at > now() THEN frees_at END AS frees_at
-          FROM lastfm_shares WHERE lane = 'lookup' AND node_pubkey = %(key)s""", {"key": node_pubkey()})
-    if row is None or row["share"] is None:
+    settings' row — a page's and the background's asks; the history, the
+    scrobbles, the now-playing and the connection are lanes of their own —
+    None before any. When room comes back: a refusal's `frees_at`, else
+    `renews_at`, when the word renews (budget_left) — its count's end, or
+    for a word at the share the first instant the others' 32 days ending
+    would carry it further — while that is ahead."""
+    word = _word(BACKGROUND)
+    if word is None or word["share"] is None:
         return None
-    return {"spent": row["spent"], "share": row["share"],
-            "frees_at": row["frees_at"].isoformat() if row["frees_at"] else None,
-            "background_spent": budget_left(BACKGROUND) == 0}
+    return {"spent": word["spent"], "share": word["share"],
+            "frees_at": word["frees_at"].isoformat() if word["refused"] else None,
+            "renews_at": word["renews"].isoformat() if word["renews"] and not word["renewed"] else None,
+            "background_spent": _left(BACKGROUND, word) == 0}
 
 
 def month_spent() -> int:
