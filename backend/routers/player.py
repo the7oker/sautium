@@ -1026,15 +1026,18 @@ def _say_scan(**change) -> None:
     _tell_library_streams("outputs")
 
 
-def _say_listed() -> None:
+def _say_listed() -> int:
     """The renderers the node keeps changed — one kept at a pick or an add,
-    a Forget, its Undo: told as the scan's state is (`listed`)."""
+    a Forget: told as the scan's state is (`listed`). Returns the count it
+    said."""
     global _scan_said, _listed
     from routers.settings import _tell_library_streams
     with _scan_said_lock:
         _listed += 1
-        _scan_said = {**_scan_said, "listed": _listed, "seq": _scan_said["seq"] + 1}
+        said = _listed
+        _scan_said = {**_scan_said, "listed": said, "seq": _scan_said["seq"] + 1}
     _tell_library_streams("outputs")
+    return said
 
 
 def _now_iso() -> str:
@@ -1519,11 +1522,12 @@ class DlnaRemoveRequest(BaseModel):
 
 @router.post("/outputs/dlna/remove")
 async def dlna_remove(req: DlnaRemoveRequest):
-    """Forget a renderer entirely — the owner's Forget on its row, the one
-    way a kept renderer leaves the list: its pin, the scan's row, and the
-    selection. The answer is what was taken — the renderer's record, whether
-    it was kept (`pinned`) and the output (`chosen`) — which its Undo hands
-    back (dlna_restore)."""
+    """Forget a renderer entirely — the owner's Forget on its row, asked
+    first, the one way a kept renderer leaves the list: its pin, the scan's
+    row, and the selection. The answer says whether it was the output played
+    to (`output`, the row's word) and the change of the kept renderers it
+    made (`boot`, `listed`): a read the page makes with a `listed` at or past
+    it was read after the Forget."""
     from routers.settings import _read, _write
     key = udn_key(req.udn)
     # the pin and the selection in one step (choose_renderer's)
@@ -1542,24 +1546,19 @@ async def dlna_remove(req: DlnaRemoveRequest):
         if found is not None:
             _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
     # What its Seeks showed (DlnaBackend._remember_opus_seek) goes with it:
-    # learnt again at its next Seeks, so its Undo does not need it
+    # learnt again at its next Seeks
     facts = _read("output.dlna_opus_seek") or {}
     if key in facts:
         _write("output.dlna_opus_seek", {k: v for k, v in facts.items() if k != key})
-    taken = pin or (active if chosen else None) or found
-    if taken is not None:
-        _say_listed()
-    # `chosen` is what its Undo puts back; `output` whether it was the output
-    # playing to (the record stays the selection after another output is
-    # chosen) — the toast's word
-    return {"ok": True, "removed": taken is not None,
-            "renderer": renderer_record(taken) if taken is not None else None,
-            "pinned": pin is not None, "chosen": chosen,
-            "output": chosen and _read("output.type") == "dlna"}
+    removed = pin is not None or chosen or found is not None
+    said = scan_said()
+    # `output`: the record stays the selection after another output is chosen
+    return {"ok": True, "removed": removed, "output": chosen and _read("output.type") == "dlna",
+            "boot": said["boot"], "listed": _say_listed() if removed else said.get("listed", 0)}
 
 
 class RendererRecord(BaseModel):
-    """A renderer's record as a page sends it back (the pick, an Undo): a UDN
+    """A renderer's record as a page sends it back (the pick): a UDN
     of its form, plain-HTTP addresses — what a scan would have taken."""
     udn: str
     name: Optional[str] = None
@@ -1583,45 +1582,6 @@ class RendererRecord(BaseModel):
             if urlparse(loc).scheme != "http":
                 raise ValueError("a renderer's address is a plain-HTTP URL")
         return value
-
-
-class DlnaRestoreRequest(BaseModel):
-    renderer: RendererRecord
-    pinned: bool = False
-    chosen: bool = False
-
-
-@router.post("/outputs/dlna/restore")
-async def dlna_restore(req: DlnaRestoreRequest):
-    """Put back what a Forget took (dlna_remove's answer) — the Undo of its
-    toast: the pin of a kept renderer, the selection where it is empty (a
-    renderer chosen since holds it: that choice stands), the row of one only
-    a scan had found."""
-    global _dlna_discovered
-    from routers.settings import _read, _write
-    record = renderer_record(req.renderer.model_dump(exclude_none=True))
-    with _pins_lock:
-        pins = _dlna_pins()
-        prior = pins.get(record["udn"])
-        if prior is not None:
-            # kept again since (a pick): what it holds is newer; the
-            # addresses it lacks join behind its own
-            from playback.dlna_backend import known_locations
-            known = list(dict.fromkeys([*known_locations(prior), *known_locations(record)]))[:4]
-            pins[record["udn"]] = {**prior, "locations": known}
-            _dlna_save_pins(pins)
-        elif req.pinned or req.chosen:
-            # the selection is always among the kept (choose_renderer)
-            _keep(pins, record)
-            _dlna_save_pins(pins)
-        if req.chosen and _read("output.dlna_renderer") is None:
-            _write("output.dlna_renderer", record)
-    if not (req.pinned or req.chosen):
-        with _dlna_lock:
-            if record["udn"] not in _dlna_discovered:
-                _dlna_discovered = {**_dlna_discovered, record["udn"]: record}
-    _say_listed()
-    return {"ok": True}
 
 
 # -- Browser output (per-tab renderer channel) -------------------------------------

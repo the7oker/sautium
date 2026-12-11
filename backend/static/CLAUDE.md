@@ -506,8 +506,22 @@ second activation impossible while the first is in flight — never
   just opened.
 - **Confirm bars stay up until the request settles**, buttons disabled;
   closing the bar first brought the play target back under the second
-  tap. Where a confirm replaces the trigger in place (the chat row's
-  trash → Delete/Cancel), the harmless button sits where the trigger was.
+  tap. Where a confirm replaces the trigger in place, the chat row's
+  trash → Delete/Cancel put the harmless button where the trigger was;
+  the owner's rule since 2026-12-11 (next) puts none there.
+- **A confirm takes no tap of the gesture that opened it** (the owner,
+  2026-12-11, DLNA-FORGET-1: a Cancel under the second tap undoes the
+  intent of a person who tapped again because the answer came late). No
+  button of it sits where the trigger was or within a finger's reach of
+  it — that place holds the question's text — and its buttons arm after
+  the double-tap interval from the trigger's tap: a click whose press went
+  down sooner is stopped before it reaches anything on the screen, and the
+  buttons come in as they arm. An input interval, the platforms' own
+  window, never a wait for a state; `click.detail` is no such fact (Chrome
+  counts a touch 450 ms after the first as a new first). The renderer's ×
+  in the Output picker is the pattern (`_forgetRenderer`): the question in
+  the row's place, the row held there until the screen is left, so nothing
+  moves under the finger at any step.
 - `html, body { touch-action: manipulation }`: no double-tap zoom. And a
   press selects no words (`style.css` § "A tap is a tap", since
   2026-11-14): everything that takes a tap — the press feedback's own
