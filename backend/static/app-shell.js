@@ -19865,12 +19865,14 @@
 
   // Whether the list as last read lists a forgotten renderer again: read
   // after its Forget (the read's words are taken before its rows, so a
-  // `listed` at or past the Forget's own says the rows came after it) and
-  // listing it — a scan begun after it found it, a pick kept it
+  // `listed` at or past the Forget's own, in the node's same boot, says the
+  // rows came after it) and listing it — a scan begun after it found it, a
+  // pick kept it. A read of another boot is no word either way: the row
+  // stays as forgotten.
   function _listedAgain(held) {
     const read = _outputListRead;
     return _outputRenderers.has(held.udn) && read !== null
-      && (read.boot !== held.boot || read.listed >= held.listed);
+      && read.boot === held.boot && read.listed >= held.listed;
   }
 
   // A renderer's row as the list draws it, from the words of the last read

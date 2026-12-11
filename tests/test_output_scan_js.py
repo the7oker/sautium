@@ -512,7 +512,7 @@ const tick = () => new Promise(r => setImmediate(r));
   out.leftSending = { held: _outputForgets.size, calls: calls.length };
   // a read after the Forget already lists it again (a pick on another page)
   // while the Forget was out: at its answer the row is its own again; a read
-  // of another boot is after it too
+  // of another boot (the node restarted under the page) is no such word
   for (const read of [{ boot: 'b', listed: 5 }, { boot: 'c', listed: 0 }]) {
     _outputListRead = read;
     flow = _forgetRenderer(root, row);
@@ -562,7 +562,7 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
     assert said["cancelled"] == {"held": 0, "calls": 2}
     assert said["left"] == {"held": 0, "calls": 2}
     assert said["leftSending"] == {"held": 0, "calls": 3}
-    assert said["listedAgain"] == [0, 0]
+    assert said["listedAgain"] == [0, 1]
 
 
 def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):

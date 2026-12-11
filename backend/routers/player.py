@@ -298,8 +298,9 @@ _dlna_added: dict = {}
 _dlna_forgotten: dict = {}
 # How many renderers an earlier scan reached and the last did not stay listed
 _UNREACHED_KEPT = 32
-# Held over each read-and-replace of the four above: the scan's end on its
-# own thread, an add, a remove and an address learnt or forgotten on others —
+# Held over each read-and-replace of the five above: the scan's end on its
+# own thread, an add, a pick, a remove and an address learnt or forgotten on
+# others —
 # one replacing what another wrote meanwhile lost it
 _dlna_lock = threading.Lock()
 # Held over each read-and-replace of the kept renderers (`output.dlna_pinned`)
@@ -566,18 +567,20 @@ def choose_renderer(renderer: Optional[dict]) -> None:
         _write("output.dlna_renderer", record)
         added = False
         if record is not None:
+            # before the pin: a scan's end between the two lists it as kept
+            # and reached, never as kept and left out
+            _kept_again(record["udn"])
             pins = _dlna_pins()
             added = _keep(pins, record)
             _dlna_save_pins(pins)
-    if record is not None:
-        _kept_again(record["udn"])
     if added:
         _say_listed()
 
 
 def _kept_again(key: str) -> None:
     """A renderer forgotten since the scan under way began, kept again (a pick,
-    an add): that scan's end lists it as it reached it."""
+    an add): that scan's end lists it as it reached it. Taken under
+    _pins_lock, before the pin is written."""
     global _dlna_forgotten
     with _dlna_lock:
         if key in _dlna_forgotten:
@@ -1516,6 +1519,7 @@ async def add_device(req: AddDeviceRequest):
         raise HTTPException(status_code=502, detail=f"renderer not reachable: {e}")
     key = udn_key(info["udn"])
     with _pins_lock:
+        _kept_again(key)
         pins = _dlna_pins()
         prior = pins.get(key) or _dlna_discovered.get(key) or {}
         info = {**(remember_location(prior, info) if prior else remember_location(info)), "udn": key}
@@ -1523,7 +1527,6 @@ async def add_device(req: AddDeviceRequest):
         _dlna_save_pins(pins)
     # It answered just now, here: not "not answering" until the next scan, and
     # an earlier scan's record of it (an older address first) not its row's
-    _kept_again(key)
     with _dlna_lock:
         _dlna_added = {**_dlna_added, key: time.monotonic()}
         if _dlna_reached is not None:
