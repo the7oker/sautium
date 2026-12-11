@@ -221,7 +221,26 @@ def test_every_call_the_worker_charged_is_counted_in_its_lane_and_the_share_kept
     assert _shares(cur) == {"lookup": (6, 100, False)}
     assert lastfm.budget_left(lastfm.PERSON) == 94
     assert lastfm.budget_left(lastfm.BACKGROUND) == 70 - 6
-    assert lastfm.share() == {"spent": 6, "share": 100, "frees_at": None, "background_spent": False}
+    assert lastfm.share() == {"spent": 6, "share": 100, "frees_at": None, "renews_at": None,
+                              "background_spent": False}
+
+
+def test_the_settings_row_hears_when_room_comes_back_and_never_a_time_gone(cur, worker):
+    """This machine's row says when the share has room again (BG-ROWS-1):
+    the word's renewal — its count's end, or for a word at the share the
+    earlier instant the others' 32 days ending would carry it — and none
+    once that time has passed: the next ask learns the new word."""
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    said = lastfm.share()
+    assert said["frees_at"] is None and said["spent"] == 1
+    assert abs(datetime.fromisoformat(said["renews_at"]) - worker.frees_at) < timedelta(seconds=1)
+
+    moves = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
+    cur.execute("UPDATE lastfm_shares SET moves_at = %s", (moves,))
+    assert datetime.fromisoformat(lastfm.share()["renews_at"]) == moves
+    cur.execute("UPDATE lastfm_shares SET moves_at = now() - interval '1 second'")
+    assert lastfm.share()["renews_at"] is None
 
 
 def test_a_scrobble_is_counted_in_its_own_lane_and_spends_nothing_of_the_lookups(cur, worker):

@@ -1,0 +1,154 @@
+"""This machine › Background work, as app-shell.js draws it (BG-ROWS-1, the
+owner's word of 2026-12-11: the Last.fm row did not say it is a quota, and
+the text embeddings had no figures there).
+
+- The Last.fm row says it is an allowance: this node's share of what the
+  network's key may ask in 32 days, what counts against it and what has a
+  share of its own, and when room comes back — a refusal's time, the
+  background's part spent and when it asks again, or when the count starts
+  over — from lastfm.share()'s word.
+- The text embeddings: per kind, what is embedded and what waits, as the
+  loop counted them; where the text model does not run here, why — never a
+  count that cannot move.
+- The process's totals say they are the process's.
+
+The functions run as written in Node; skipped where Node is not."""
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SHELL = Path(__file__).resolve().parent.parent / "backend" / "static" / "app-shell.js"
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
+
+
+def _js(*names: str) -> str:
+    src = SHELL.read_text(encoding="utf-8")
+    out = []
+    for name in names:
+        found = re.search(rf"\n  function {name}\(.*?\) \{{\n.*?\n  \}}\n", src, re.S) \
+            or re.search(rf"\n  const {name} = .*?;\n", src, re.S)
+        assert found, name
+        out.append(found.group(0))
+    return "".join(out)
+
+
+_HEAD = r"""
+'use strict';
+const notices = { list: () => [], get: () => null };
+const fmtUntil = iso => iso ? `on ${iso.slice(5, 10)} at <span class="num">12:00</span>` : 'soon';
+const fmtRelative = () => '9 min ago';
+const fmtNum = n => Number(n || 0).toLocaleString('en-US').replace(/,/g, ' ');
+"""
+
+
+def _run(body: str, *names: str):
+    js = _HEAD + _js("escapeHtml", *names) + "const escapeProfileHtml = escapeHtml;\n" + body
+    out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    # the text a person reads: rows apart, and a time's span ending before its full stop
+    return {k: re.sub(r" ([.,])", r"\1", re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", v))).strip()
+            for k, v in json.loads(out.stdout).items()}
+
+
+SHARE = "_lastfmShareRows"
+
+
+def _share(cases):
+    body = "process.stdout.write(JSON.stringify({%s}));" % ", ".join(
+        f"{k}: {SHARE}({json.dumps(m)}, {json.dumps(on)})" for k, (m, on) in cases.items())
+    return _run(body, SHARE)
+
+
+def test_the_lastfm_row_says_it_is_an_allowance_what_counts_and_when_it_starts_over():
+    said = _share({
+        "fresh": ({"spent": 0, "share": 500, "frees_at": None, "renews_at": "2026-12-12T00:00:00+00:00",
+                   "background_spent": False}, True),
+        "used": ({"spent": 12, "share": 500, "frees_at": None, "renews_at": "2027-01-03T08:00:00+00:00",
+                  "background_spent": False}, True),
+        "none": (None, True),
+    })
+    assert said["none"] == ""
+    for state in ("fresh", "used"):
+        line = said[state]
+        assert "Last.fm allowance" in line
+        assert ("This node's share of the requests Sautium's Last.fm key may make in 32 days: artist bios, "
+                "tags, similar artists and genre texts, fetched in the background or when you open a page "
+                "that shows them.") in line
+        assert "Scrobbles, now playing and the history import have shares of their own." in line
+    assert "0 of 500 used" in said["fresh"] and "starts over" not in said["fresh"]
+    assert "12 of 500 used" in said["used"] and said["used"].endswith("It starts over on 01-03 at 12:00.")
+
+
+def test_a_spent_share_says_when_room_comes_back():
+    said = _share({
+        "refused": ({"spent": 500, "share": 500, "frees_at": "2026-12-14T00:00:00+00:00",
+                     "renews_at": "2026-12-14T00:00:00+00:00", "background_spent": True}, True),
+        "background": ({"spent": 350, "share": 500, "frees_at": None, "renews_at": "2026-12-20T00:00:00+00:00",
+                        "background_spent": True}, True),
+        "background_renewed": ({"spent": 350, "share": 500, "frees_at": None, "renews_at": None,
+                                "background_spent": True}, True),
+        "switch_off": ({"spent": 350, "share": 500, "frees_at": None, "renews_at": "2026-12-20T00:00:00+00:00",
+                        "background_spent": True}, False),
+    })
+    assert said["refused"].endswith("Descriptions come again on 12-14 at 12:00.")
+    assert "500 of 500 used" in said["refused"] and "background's part" not in said["refused"]
+    assert said["background"].endswith("The background's part of it is used: descriptions now come when you "
+                                       "open an artist, and from the background again on 12-20 at 12:00.")
+    assert said["background_renewed"].endswith("descriptions now come when you open an artist.")
+    # the switch off: the background asks nothing, and the count's start over is what the row can say
+    assert "background's part" not in said["switch_off"]
+    assert said["switch_off"].endswith("It starts over on 12-20 at 12:00.")
+
+
+COVERAGE = {"tracks": {"embedded": 38300, "waiting": 19}, "lyrics": {"embedded": 26884, "waiting": 0},
+            "bios": {"embedded": 0, "waiting": 32462}, "genres": {"embedded": 0, "waiting": 0}}
+
+
+def _coverage(cases):
+    body = "process.stdout.write(JSON.stringify({%s}));" % ", ".join(
+        f"{k}: _textCoverageRows({json.dumps(s)}, {json.dumps(on)})" for k, (s, on) in cases.items())
+    return _run(body, "TEXT_COVERAGE_KINDS", "_textCoverageValue", "_textCoverageRows")
+
+
+def test_the_text_embeddings_say_per_kind_what_is_embedded_and_what_waits():
+    said = _coverage({
+        "counted": ({"text_model": "on", "coverage": COVERAGE}, True),
+        "not_yet": ({"text_model": "on", "coverage": None}, True),
+        "switch_off": ({"text_model": "on", "coverage": COVERAGE}, False),
+    })
+    line = said["counted"]
+    assert line.startswith("Text embeddings What search by words reads, made on this machine; "
+                           "counted at the end of each batch.")
+    assert "Tracks 38 300 embedded · 19 waiting" in line
+    assert "Lyrics All 26 884 embedded" in line
+    assert "Artist bios 0 embedded · 32 462 waiting" in line
+    assert "Genre descriptions None yet" in line
+    # nothing counted yet (the loop's first pass under way), or the switch off: no rows
+    assert said["not_yet"] == "" and said["switch_off"] == ""
+
+
+def test_where_the_text_model_does_not_run_the_rows_say_so_and_count_nothing():
+    said = _coverage({
+        "off": ({"text_model": "off", "coverage": None}, True),
+        "absent": ({"text_model": "absent", "coverage": None}, True),
+    })
+    assert said["off"] == "Text embeddings are not made here: AI models are off on this machine (AI models, above)."
+    assert said["absent"] == "Text embeddings are not made here: this machine has no AI models."
+
+
+def test_the_totals_say_they_are_the_processes_and_leave_the_embeddings_to_their_rows():
+    body = """process.stdout.write(JSON.stringify({
+      some: _bgEnrichStatusLine({ current_step: 'idle', last_run_at: 'x', totals: { lyrics: 4, discography: 16 } }, true),
+      none: _bgEnrichStatusLine({ current_step: 'idle', last_run_at: 'x', totals: {} }, true),
+    }));"""
+    said = _run(body, "noticeStrikes", "_cooldownLine", "_bgPauseLines", "_bgEnrichStatusLine")
+    assert said["some"] == "Idle · last batch 9 min ago Since Sautium started: 4 lyrics, 16 albums found"
+    assert said["none"] == "Idle · last batch 9 min ago Nothing new since Sautium started"
+    src = SHELL.read_text(encoding="utf-8")
+    assert "totals.embeddings" not in src
