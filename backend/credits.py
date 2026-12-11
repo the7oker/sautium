@@ -433,28 +433,33 @@ def rederive_commas(db: Session) -> int:
             UNION ALL
             SELECT track_id, raw_composers FROM hqp_library_files WHERE raw_composers IS NOT NULL) f
          WHERE EXISTS (SELECT 1 FROM unnest(f.raw_composers) n WHERE n LIKE '%,%')""")).scalars()]
-    plan = _plan(db, sorted(tids)) if tids else None
-    if plan is None:
-        return 0
-    credits, _mint, named = plan
-    stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
-        SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
-               array_agg(a.name ORDER BY tc.position) AS names
-          FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
-         WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
-         GROUP BY tc.track_id"""), {"t": tids})}
-    spelt = sorted(set(named.values()) | {n for row in stored.values() for _i, n in row})
-    folded = {n: normalize(f) for n, f in db.execute(text(
-        "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
-
-    def same(order, row):
-        return len(order) == len(row) and all(
-            a == i or folded[named[a]] == folded[n] for a, (i, n) in zip(order, row))
-
-    changed = sorted(t for t, order in credits.items() if not same(order, stored.get(t, [])))
-    for i in range(0, len(changed), 500):
-        derive_composers(db, changed[i:i + 500])
+    # read part by part, every part before any derive: what each track's
+    # composers would be is read off the node as it stood
+    changed: List[str] = []
+    for part in id_batches(sorted(tids)):
+        plan = _plan(db, part)
+        if plan is None:
+            continue
+        credits, _mint, named = plan
+        stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
+            SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
+                   array_agg(a.name ORDER BY tc.position) AS names
+              FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
+             WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
+             GROUP BY tc.track_id"""), {"t": part})}
+        spelt = sorted(set(named.values()) | {n for row in stored.values() for _i, n in row})
+        folded = {n: normalize(f) for n, f in db.execute(text(
+            "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
+        changed += sorted(t for t, order in credits.items() if not _same(order, stored.get(t, []), named, folded))
+    for part in id_batches(changed):
+        derive_composers(db, part)
     return len(changed)
+
+
+def _same(order: List[str], row: List[tuple], named: Dict[str, str], folded: Dict[str, str]) -> bool:
+    """Position by position the same artist, or a name the same folded."""
+    return len(order) == len(row) and all(
+        a == i or folded[named[a]] == folded[n] for a, (i, n) in zip(order, row))
 
 
 # ─── An album's MusicBrainz credit (ALBUM-CREDITS-1, B-278) ──────────────

@@ -667,7 +667,7 @@ def _twice(monkeypatch, step):
     import db_pool
     out = []
     for batch in (10 ** 9, 1):
-        monkeypatch.setattr(db_pool, "ID_BATCH", batch, raising=False)
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
         with database.SessionLocal() as s:
             got = step(s)
             out.append((got, _state(s)))
@@ -718,9 +718,10 @@ def test_a_forget_names_a_part_of_its_set_a_statement_and_lands_as_one_statement
     names = dict((a, n) for a, n, _old in whole_state["artists"])
     credited = {(t, names[a]) for t, a, _r, _s, _p in whole_state["credits"]}
     assert {n for _t, n in credited} >= {"Writer 0", "Writer 1"}
+    assert "Composer 0" not in names.values()          # the forgotten copies named it alone
 
     import database
-    monkeypatch.setattr(db_pool, "ID_BATCH", 3, raising=False)
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
     with database.SessionLocal() as s:
         ids = {"files": gone,
                "tracks": [r[0] for r in s.execute(text(
@@ -762,7 +763,7 @@ def test_a_derive_judges_an_artist_once_every_part_is_written(db, monkeypatch):
     assert names["Ann Archer"] and names["Bo Brook"]           # the rows that stood before, kept
     assert "Cy Cole" not in names and names["Di Dale"]         # Piece 1-0's old composer, swept
     import database
-    monkeypatch.setattr(db_pool, "ID_BATCH", 1, raising=False)
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
     with database.SessionLocal() as s:
         with _Arrays() as sent:
             credits.derive_composers(s, tids)
@@ -775,7 +776,7 @@ def test_an_import_settles_its_copies_a_part_of_its_set_a_statement(db, monkeypa
     and their albums db_pool.ID_BATCH at a time (a 35 000-file import's
     settle took 45 MB above a backend's own in one statement)."""
     import db_pool
-    monkeypatch.setattr(db_pool, "ID_BATCH", 3, raising=False)
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
     monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
     monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(6, lambda i, t: f"Composer {t}"))
@@ -799,7 +800,7 @@ def test_a_resync_touches_its_known_files_a_part_at_a_time(db, monkeypatch):
     monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
     monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(6, lambda i, t: f"Composer {t}"))
     hqp_library.sync(*PI)
-    monkeypatch.setattr(db_pool, "ID_BATCH", 3, raising=False)
+    monkeypatch.setattr(db_pool, "ID_BATCH", 3)
     named = []
     real = hqp_library.db_execute
 
@@ -812,3 +813,32 @@ def test_a_resync_touches_its_known_files_a_part_at_a_time(db, monkeypatch):
     named += [len(json.loads(v)) for _s, ps in sent.sent for v in ps.values()
               if isinstance(v, str) and v.startswith("[")]
     assert named and max(named) == 3
+
+
+def test_a_rederive_of_comma_names_reads_a_part_at_a_time_and_derives_as_one_read_would(db, monkeypatch):
+    """When what the node knows of names changes, every comma track's
+    composers are read again: db_pool.ID_BATCH tracks a statement, every
+    part before any derive, and the tracks the rule now names otherwise
+    derive as after one read of them all."""
+    import credits
+    import db_pool
+    from tests.mb_fakes import Slice, mbid
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(
+        3, lambda i, t: ["Bach, Johann Sebastian", "Lerner, Loewe", "Gould, Glenn"][i] if t else "Writer"))
+    hqp_library.sync(*PI)
+    with db.cursor() as c:      # the MB rows that arrive say Bach's sort form is one name
+        c.execute("TRUNCATE mb_artist CASCADE")
+        Slice(c).artist(mbid(), "Johann Sebastian Bach", sort_name="Bach, Johann Sebastian")
+        c.execute("SELECT DISTINCT track_id::text FROM hqp_library_files")
+        tids = [r[0] for r in c.fetchall()]
+    (whole, whole_state), (parted, parted_state) = _twice(monkeypatch, credits.rederive_commas)
+    assert whole == 1 and (parted, parted_state) == (whole, whole_state)
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    with database.SessionLocal() as s:
+        with _Arrays() as sent:
+            credits.rederive_commas(s)
+        s.rollback()
+    assert sent.most(tids) == 1

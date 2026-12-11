@@ -783,7 +783,7 @@ def test_the_slots_of_a_settles_tracks_go_a_part_at_a_time_as_one_read_sends_the
         _phantom_slot_on(cur, track, artist, _recording(mb, titles[t], artist))
     runs = []
     for batch in (10 ** 9, 1):
-        monkeypatch.setattr(db_pool, "ID_BATCH", batch, raising=False)
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
         named = []
 
         def seen(conn, cursor, statement, params, context, executemany):

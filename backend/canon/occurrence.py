@@ -64,6 +64,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from album_identity import dir_disc, group_key
+from db_pool import id_batches
 from transliterate import latinize
 from uuid_utils import artist_uuid, normalize, song_key, track_uuid
 
@@ -731,7 +732,6 @@ _FILES_SQL = """
 def _copies(db: Session, variant_ids: Optional[List[int]]) -> Dict[tuple, list]:
     """{copy: its files} — every copy (variant_ids None), or the copies that
     hold one of `variant_ids`, a disc folder's sibling folders with it."""
-    from db_pool import id_batches
     copies: Dict[tuple, list] = defaultdict(list)
     files = text(_FILES_SQL)
     # a part reads every file of its variants' albums: an album an earlier
@@ -819,7 +819,6 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     gids = sorted({f["rec"] for _fs, f in asked})
     if not gids:
         return {}
-    from db_pool import id_batches
     on = defaultdict(set)   # recording gid → {(medium, position, credit)}
     for part in id_batches(gids):
         for r in db.execute(text("""
@@ -842,17 +841,19 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
                 picked[(id(files), disc)] = min(media)
     if not picked:
         return {}
-    rows = db.execute(text("""
-        SELECT md.id AS medium, md.release, md.position AS mpos FROM mb_medium md
-         WHERE md.id = ANY(CAST(:m AS int[]))"""), {"m": sorted(set(picked.values()))}).fetchall()
-    medium_of = {r.medium: (r.release, r.mpos) for r in rows}
+    medium_of = {}
+    for part in id_batches(sorted(set(picked.values()))):
+        for r in db.execute(text("""
+                SELECT md.id AS medium, md.release, md.position AS mpos FROM mb_medium md
+                 WHERE md.id = ANY(CAST(:m AS int[]))"""), {"m": part}):
+            medium_of[r.medium] = (r.release, r.mpos)
     tracklist = defaultdict(list)   # release → [((medium position, position), name, credit)]
-    for r in db.execute(text("""
-            SELECT md.release, md.position AS mpos, mt.position, mt.name, mt.artist_credit
-              FROM mb_medium md JOIN mb_track mt ON mt.medium = md.id
-             WHERE md.release = ANY(CAST(:r AS int[]))"""),
-            {"r": sorted({rel for rel, _p in medium_of.values()})}):
-        tracklist[r.release].append(((r.mpos, r.position), r.name, r.artist_credit))
+    for part in id_batches(sorted({rel for rel, _p in medium_of.values()})):
+        for r in db.execute(text("""
+                SELECT md.release, md.position AS mpos, mt.position, mt.name, mt.artist_credit
+                  FROM mb_medium md JOIN mb_track mt ON mt.medium = md.id
+                 WHERE md.release = ANY(CAST(:r AS int[]))"""), {"r": part}):
+            tracklist[r.release].append(((r.mpos, r.position), r.name, r.artist_credit))
     out: Dict[int, int] = {}
     for files, f in asked:
         medium = picked.get((id(files), f["pos"][0]))
@@ -987,7 +988,6 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     where its release is not held. Idempotent: a slot on its key is not one."""
     from canon import confirm
     from credits import lock_credits
-    from db_pool import id_batches
     from discography import held_slot_keys, move_slots
     if tracks is not None and not tracks:
         return {**move_slots(db, []), "fallback": 0}
@@ -1076,7 +1076,6 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     `slots_off_owned`, and a state as it is: idempotent, a slot on its
     file's track is not one."""
     from credits import lock_credits
-    from db_pool import id_batches
     from discography import move_slots
     if albums is not None and not albums:
         return {**move_slots(db, []), "ambiguous": 0}
@@ -1310,7 +1309,6 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
            if len(ys) == 1 and len(raws) == 1}
     if not one:
         return
-    from db_pool import id_batches
     rows = [r for part in id_batches(sorted(one)) for r in db.execute(text("""
         SELECT aa.album_id::text AS album, aa.artist_id::text AS artist, a.name
           FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
