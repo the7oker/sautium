@@ -1741,7 +1741,9 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
     vacuum on record since is vacuumed and analyzed, smallest first (the
     analysis leaves them to it): the visibility map the heavy reads lean on
     is only a vacuum's. Before both, the btree indexes of _BPCHAR_BTREES_SQL
-    are rebuilt once under each server version. Each next item is asked for
+    are rebuilt once under each server version; the stage's end — the
+    version's marker written, or a failed rebuild's copies dropped — is
+    said at once (_rebuild_over), before any table. Each next item is asked for
     again after the wait before it, so what autovacuum did meanwhile is not
     done again, a backend started again during a pass goes on with what is
     left, and after a clean restart there is nothing to do. Removes no row
@@ -1780,6 +1782,8 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
             churned = list(CHURNED_TABLES) if lost else []
             if rebuild and _drop_leftovers(cur, stop, left):
                 failed.add("rebuilt")
+            if not rebuild:
+                _rebuild_over()
             # Each next item is one not tried yet: a rebuilt index by its
             # name, since its rebuild gives it a new oid
             stages = (("rebuilt", "REINDEX INDEX CONCURRENTLY {}", _BPCHAR_BTREES_SQL + """
@@ -1799,12 +1803,6 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                             AND relid <> ALL(%(tried)s::oid[])
                           ORDER BY pg_total_relation_size(relid) LIMIT 1""", "last_vacuum"))
             for done, statement, ask, record in filter(None, stages):
-                if done == "analyzed" and "rebuilt" in failed:
-                    # A rebuild that failed after its build (a transaction
-                    # older than the lock_timeout) left its copy, kept up by
-                    # every write until it goes: it goes now, not at the
-                    # next pass
-                    _drop_leftovers(cur, stop, left)
                 tried: list = []
                 while True:
                     cur.execute(ask, {"churned": churned, "tried": tried})
@@ -1846,8 +1844,16 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
                         out[done] += 1
                     else:
                         left.append(name)
-            if rebuild and "rebuilt" not in failed:
-                _mark(conn, built)
+                if done == "rebuilt":
+                    if "rebuilt" in failed:
+                        # A rebuild that failed after its build (a transaction
+                        # older than the lock_timeout) left its copy, kept up
+                        # by every write until it goes: it goes now, not at
+                        # the next pass
+                        _drop_leftovers(cur, stop, left)
+                    else:
+                        _mark(conn, built)
+                    _rebuild_over()
     except errors.QueryCanceled:
         if not stop():
             raise
@@ -1867,36 +1873,48 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
 
 _maintenance = None
 _maintenance_stop = None
-# A pass is due from the backend's start, and from each reconnect of its
-# listener, until it ends however it ends. ARTIST-KIN-1's rounds wait for it
-# (artist_kin._settled): a round's snapshot held a REINDEX CONCURRENTLY past
-# the lock_timeout at the first start of 0.3.9 (B-405). Its end is their event
-# (on_pass_end).
+# The pass's rebuild is due from the backend's start, and from each reconnect
+# of its listener, until its stage ends however it ends. ARTIST-KIN-1's rounds
+# wait for it (artist_kin._settled): a round's snapshot held a REINDEX
+# CONCURRENTLY past the lock_timeout at the first start of 0.3.9 (B-405). The
+# stage's end is their event (on_rebuild_over); the analyses and a crash
+# recovery's vacuums after it wait on no snapshot, and hold nobody.
 _due = threading.Event()
-_on_pass_end: dict = {}
+_due_lock = threading.Lock()
+_on_rebuild_over: dict = {}
 
 
-def on_pass_end(name: str, fn) -> None:
-    _on_pass_end[name] = fn
+def on_rebuild_over(name: str, fn) -> None:
+    _on_rebuild_over[name] = fn
 
 
-def maintenance_due() -> bool:
+def rebuild_due() -> bool:
     return _due.is_set()
 
 
+def _rebuild_over() -> None:
+    """The one end of the rebuild's due: its stage ended — done, failed, or
+    nothing to rebuild —, or the pass ended before it, or the listener did
+    (its stop, a death in its connect before any pass). Said once."""
+    with _due_lock:
+        if not _due.is_set():
+            return
+        _due.clear()
+    for name, fn in list(_on_rebuild_over.items()):
+        try:
+            fn()
+        except Exception:
+            logger.exception("database maintenance: on_rebuild_over %s failed", name)
+
+
 def _pass(stop) -> None:
-    """The listener's connect: one pass, and the end said whatever ended it
-    — the database away, a bug, the stop — so no party waits on it for good."""
+    """The listener's connect: one pass; one that ended before its rebuild
+    stage did (the database away, a bug, the stop) lets the due go."""
     _due.set()
     try:
         recover_maintenance(settings.database_url, stop=stop)
     finally:
-        _due.clear()
-        for name, fn in list(_on_pass_end.items()):
-            try:
-                fn()
-            except Exception:
-                logger.exception("database maintenance: on_pass_end %s failed", name)
+        _rebuild_over()
 
 
 def start_maintenance() -> None:
@@ -1906,16 +1924,16 @@ def start_maintenance() -> None:
     killed past its stop timeout) is one: its listener's connection, which
     listens for nothing, goes with every session, and its reconnect is the
     event. The pass runs on the listener's thread, one at a time; one the
-    database left is a failed sweep, run again on the next connection. It is
-    due from this call, before the listener's thread connects: a party that
-    waits for it and starts later in the start (artist_kin) never goes
-    first."""
+    database left is a failed sweep, run again on the next connection. Its
+    rebuild is due from this call, before the listener's thread connects: a
+    party that waits for it and starts later in the start (artist_kin) never
+    goes first; whatever ends the listener lets the due go."""
     global _maintenance, _maintenance_stop
     from db_pool import Listener
     stopping = _maintenance_stop = threading.Event()
     _due.set()
     _maintenance = Listener("database-maintenance", (), lambda notifies: None,
-                            on_connect=lambda: _pass(stopping.is_set))
+                            on_connect=lambda: _pass(stopping.is_set), on_end=_rebuild_over)
     _maintenance.start()
 
 
@@ -1935,5 +1953,3 @@ def stop_maintenance() -> None:
                 logger.warning("database maintenance: the statement under way was not cancelled: %s",
                                str(e).strip())
     _maintenance.stop()
-    # A stop before the listener connected: the pass that was due never runs
-    _due.clear()
