@@ -65,10 +65,10 @@ def sent(monkeypatch):
 
 @pytest.fixture
 def woken(monkeypatch):
-    """The fetch's end: the 'artist' event every open page re-reads on."""
+    """The fetch's end: the 'artist' event its open page re-reads on."""
     from routers import artists as artists_router
     done = threading.Semaphore(0)
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.release)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: done.release())
     return lambda: done.acquire(timeout=30)
 
 

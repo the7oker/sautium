@@ -1748,7 +1748,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
     is bound to the stream the page holds, and a reconnect of the same page
     takes it over (playback.hqp_meter)."""
     import mb_discovery
-    from routers.artists import artist_sse_register, artist_sse_unregister
+    from routers.artists import artist_sse_register, artist_sse_unregister, artist_word
     from routers.discovery import (lb_sse_register, lb_sse_unregister,
                                    mb_sse_register, mb_sse_unregister)
     from routers.gear_models import (research_sse_register,
@@ -1779,7 +1779,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
         research_sse_register(research_evt, loop)
         mb_sse_register(mb_evt, loop)
         lb_sse_register(lb_evt, loop)
-        artist_sse_register(artist_evt, loop)
+        artist_stream = artist_sse_register(artist_evt, loop)
         chat_sse_register(chat_evt, loop)
         notices_sse_register(notice_evt, loop)
         identity_sse_register(identity_evt, loop)
@@ -1906,11 +1906,13 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
                     lb_evt.clear()
                     yield 'data: {"t": "lb"}\n\n'
                 if "artist" in kinds:
-                    # Payload-free: a Last.fm fetch an opened artist or genre
-                    # page asked for ended — the open page re-fetches its own
-                    # snapshot.
+                    # What an opened artist or genre page waits for arrived:
+                    # the ids of the pages it answers, or `all` — a page it
+                    # names re-fetches its own snapshot (routers/artists).
                     artist_evt.clear()
-                    yield 'data: {"t": "artist"}\n\n'
+                    word = artist_word(artist_stream)
+                    if word:
+                        yield "data: " + json.dumps({"t": "artist", "d": word}) + "\n\n"
                 # before the derivations below, which wait on threads
                 if "library" in kinds:
                     for word in library_owed_words(library):
@@ -1941,7 +1943,7 @@ async def events_stream(tab: Optional[str] = Query(None, max_length=64,
             research_sse_unregister(research_evt, loop)
             mb_sse_unregister(mb_evt, loop)
             lb_sse_unregister(lb_evt, loop)
-            artist_sse_unregister(artist_evt, loop)
+            artist_sse_unregister(artist_stream)
             chat_sse_unregister(chat_evt, loop)
             notices_sse_unregister(notice_evt, loop)
             identity_sse_unregister(identity_evt, loop)

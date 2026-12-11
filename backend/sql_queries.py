@@ -427,6 +427,20 @@ ARTIST_ENGAGED_SET = """\
          WHERE lh.completed AND NOT lh.skipped"""
 
 # ---------------------------------------------------------------------------
+# Various Artists (correlates against an `artists` row aliased `a`)
+# ---------------------------------------------------------------------------
+# MusicBrainz's "Various Artists" (the first of canon.positional
+# .SPECIAL_PURPOSE_ARTISTS): the credit of every compilation, no artist. Its
+# page shows the compilations owned here and nothing it would have to fan out
+# for — its discography is every compilation MusicBrainz has (the shelf's
+# sync: 219 s, 40 000 groups), its Last.fm text describes no one — so no
+# phantom shelf is read or synced for it and Last.fm is never asked of it
+# (B-410). Known by its MBID, never its name.
+VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"
+ARTIST_VARIOUS = f"""EXISTS (SELECT 1 FROM artist_mbids vam
+                 WHERE vam.artist_id = a.id AND vam.mbid = '{VARIOUS_ARTISTS_MBID}'::uuid)"""
+
+# ---------------------------------------------------------------------------
 # Owned vs phantom (correlates against an `artists` row aliased `a`)
 # ---------------------------------------------------------------------------
 # The product's definition of a phantom artist, and the `is_owned` of the
@@ -445,13 +459,26 @@ ARTIST_ALBUM_CREDITED = """EXISTS (SELECT 1 FROM album_credits ac
                   JOIN owned_files f ON f.album_variant_id = cav.id
                  WHERE ac.artist_id = a.id)"""
 
-ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
-                     JOIN owned_files f ON f.track_id = ta.track_id
-                    WHERE ta.artist_id = a.id)
-     OR EXISTS (SELECT 1 FROM track_credits tc
+# An owned file names him as its composer
+ARTIST_CREDIT_OWNED = """EXISTS (SELECT 1 FROM track_credits tc
                   JOIN owned_files f ON f.track_id = tc.track_id
-                 WHERE tc.artist_id = a.id)
+                 WHERE tc.artist_id = a.id)"""
+
+
+def artist_owned_given(performs: str) -> str:
+    """ARTIST_OWNED with its first arm — an owned file names him as a
+    performer — given as `performs`: a page's rows read it from a set of
+    their own artists (routers/artists' tiles), where the per-row arm walks
+    every track of an artist not owned. The other two arms are a credit's
+    few rows."""
+    return f"""({performs}
+     OR {ARTIST_CREDIT_OWNED}
      OR {ARTIST_ALBUM_CREDITED})"""
+
+
+ARTIST_OWNED = artist_owned_given("""EXISTS (SELECT 1 FROM track_artists ta
+                     JOIN owned_files f ON f.track_id = ta.track_id
+                    WHERE ta.artist_id = a.id)""")
 
 # The same rule in set form: the ids of the owned artists, driven from the
 # owned files (about 1 % of the tracks), so its cost is theirs whatever the
@@ -459,7 +486,8 @@ ARTIST_OWNED = f"""(EXISTS (SELECT 1 FROM track_artists ta
 # owned file but walks every track of a phantom, and the planner hashes it
 # only where it expects many rows. A count of phantoms, or any pass that
 # judges every artist, therefore takes this set. The per-row form is for one
-# artist and a page's rows. Discovery's filters and sorts and the
+# artist; a page's row of many (the similar tiles) reads the performing arm
+# from a set of its own artists (artist_owned_given). Discovery's filters and sorts and the
 # assistant's name match keep it, as a measured exception. When to use which,
 # and the measurements: DATABASE_ARCHITECTURE § "An owned artist is one rule
 # in two forms". Read the set with NOT EXISTS (an anti-join). NOT IN reads no row
@@ -523,8 +551,11 @@ NEGATIVE_CACHE_WINDOW = """
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
 # B-27) and no verdict of the source within its window — the precondition of
 # the background step's top set and of every on-request ask (lastfm.ask_page,
-# ask_shown).
-ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
+# ask_shown). Never of Various Artists (ARTIST_VARIOUS), nor his full set or
+# similars below, and LASTFM_TOP_SET never names him: where each ask's
+# artists are chosen.
+ARTIST_BIO_DUE = f"""NOT {ARTIST_VARIOUS}
+     AND NOT EXISTS (SELECT 1 FROM artist_bios ab
                     WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
                       AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))
      AND NOT EXISTS (SELECT 1 FROM external_metadata em
@@ -536,7 +567,8 @@ ARTIST_BIO_DUE = """NOT EXISTS (SELECT 1 FROM artist_bios ab
 # `info` row a passive show leaves (lastfm.enrich_artist, LASTFM-LAZY-1) —
 # still owes the full set: unless Last.fm's verdict on the full fetch is an
 # error within its window, which the row would otherwise re-ask every pass.
-ARTIST_FULL_OWED = """EXISTS (SELECT 1 FROM external_metadata em
+ARTIST_FULL_OWED = f"""NOT {ARTIST_VARIOUS}
+     AND EXISTS (SELECT 1 FROM external_metadata em
                  WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
                    AND em.source = 'lastfm' AND em.metadata_type = 'info')
      AND NOT EXISTS (SELECT 1 FROM external_metadata em
@@ -557,7 +589,7 @@ ARTIST_LASTFM_LACKS = f"""
         OR ({ARTIST_BIO_DUE}
             AND NOT EXISTS (SELECT 1 FROM artist_tags at
                              WHERE at.artist_id = a.id AND at.source = 'lastfm'))) AS tags,
-       (a.last_similar_sync IS NULL
+       (a.last_similar_sync IS NULL AND NOT {ARTIST_VARIOUS}
         AND NOT EXISTS (SELECT 1 FROM external_metadata em
                          WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
                            AND em.source = 'lastfm' AND em.metadata_type = 'bio'
@@ -623,6 +655,9 @@ LASTFM_TOP_SET = f"""
                    sum(coalesce(l.secs, 0)) OVER (w ROWS UNBOUNDED PRECEDING) AS covered,
                    sum(coalesce(l.secs, 0)) OVER () AS total
               FROM listened l FULL JOIN owned o USING (artist_id)
+             -- never Various Artists (ARTIST_VARIOUS): nothing asks Last.fm of him
+             WHERE artist_id NOT IN (SELECT artist_id FROM artist_mbids
+                                      WHERE mbid = '{VARIOUS_ARTISTS_MBID}'::uuid)
             WINDOW w AS (ORDER BY coalesce(l.secs, 0) DESC, coalesce(o.secs, 0) DESC, artist_id)
         )
         SELECT artist_id, rank FROM ranked

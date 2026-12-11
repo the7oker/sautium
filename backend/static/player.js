@@ -180,9 +180,12 @@
           // open artist page re-fetches its own snapshot.
           window.dispatchEvent(new CustomEvent('sautium:lb-changed'));
         } else if (msg.t === 'artist') {
-          // Payload-free: a Last.fm fetch an opened artist or genre page
-          // asked for ended — the open page re-fetches its own snapshot.
-          window.dispatchEvent(new CustomEvent('sautium:artist-changed'));
+          // What an opened artist or genre page waits for arrived (a Last.fm
+          // fetch, a list of ours): {ids} of the pages it answers, or {all}
+          // for an end that answers no one page — the page it names re-fetches
+          // its own snapshot (app-shell.js pageSaid).
+          window.dispatchEvent(new CustomEvent('sautium:artist-changed',
+            { detail: msg.d }));
         } else if (msg.t === 'notice') {
           // The active-conditions snapshot (cooldowns, deferred catalog
           // data) — the shell diffs it into toasts and rows.

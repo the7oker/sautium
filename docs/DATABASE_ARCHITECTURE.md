@@ -880,7 +880,17 @@ take 0.3 s (measured on a copy, 2026-12-10).
 
 **So.** A count of phantoms, or any pass that judges every artist, takes the
 set, whose cost is the owned files' whatever the estimates. artist_kin's
-round uses it too. The per-row form is for one artist and a page's rows.
+round uses it too. The per-row form is for one artist.
+
+**A page's row of many artists reads the performing arm from a set of its
+own** (since 2026-12-11, ARTIST-PAGE-SPEED-1, B-410). The artist page's similar
+tiles name up to ~90 neighbours, and for a neighbour not owned the per-row
+arm, and the tile's cover and file beside it, walked every track he has: on a
+composer's page, kin neighbours of ~8 000 tracks each, 5 M buffer hits and
+2–5 s. The tiles now read their artists' owned performances once
+(`track_artists` of those artists hashed against `owned_files`) and give that
+arm as `sql_queries.artist_owned_given(...)`; the cover and the file are asked
+only of an artist in it, since no file here names anyone else.
 
 **One measured exception.** Discovery's artist sorts and corpus filters, and
 the assistant's name match, keep the per-row form over their candidates.
@@ -1185,9 +1195,13 @@ answered), each counted — so does the top set's fill; Now Playing and the queu
 ask `getInfo` alone, of which the bio is kept (its tags and similars carry
 no weights) and an `info` row marks the full set still owed; an opened
 genre page asks its text, which nothing fetches ahead any more. The
-fetch's end fires the payload-free `artist` event, on which the open page
-re-reads; it says the text is on its way (`bio_pending`, `text_pending`)
-without a loading slot. The history import no longer pulls the bio step: a
+fetch's end fires the `artist` event with the entity's id, on which its open
+page alone re-reads (since 2026-12-11, B-410: `{ids}`, or `{all}` for an end
+that answers no one page, as a kin round's); it says the text is on its way
+(`bio_pending`, `text_pending`) without a loading slot. Various Artists
+(MusicBrainz's special-purpose MBID, `sql_queries.ARTIST_VARIOUS`) is never
+asked: his page is his owned compilations, with no phantom shelf, sync or
+neighbours (since 2026-12-11, B-410). The history import no longer pulls the bio step: a
 scrobbled artist enters the top set only by his recent listening. One fetch
 of an entity runs at a time, whoever asks — a page, playback or the
 background's steps (`lastfm.claim`/`release`); one that finds it in flight

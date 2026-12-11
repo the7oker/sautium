@@ -268,7 +268,7 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
                 "tags": [{"name": "baroque", "count": 100}], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: ids == [bach] and done.set())
     monkeypatch.setattr(lastfm, "_asked", set())
     assert lastfm.ask_page(bach, BACH) == "pending"
     assert done.wait(30)
@@ -985,7 +985,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
         raise RuntimeError("our own bug")
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", broken)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: ids == [bach] and done.set())
     assert lastfm.ask_page(bach, BACH) == "pending"
     assert done.wait(30)
     # no marker was written, and the page's re-read of the fetch's end starts nothing
@@ -1021,7 +1021,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
                 "stats": {"listeners": 9}, "lastfm_mbid": None, "tags": [], "similar": []}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.set)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: ids == [bach] and done.set())
 
     page = get_artist(bach, sort="release_year", mbid=None)
 

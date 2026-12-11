@@ -5788,15 +5788,11 @@
     + ' stroke="currentColor" stroke-width="2.4" stroke-linecap="round"'
     + ' stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>';
 
-  async function _fetchAlbumsSort() {
-    try {
-      const r = await fetch('/api/settings/albums-sort');
-      if (r.ok) {
-        const data = await r.json();
-        if (ALBUMS_SORT_BY_ID[data.sort]) return data.sort;
-      }
-    } catch (_) {}
-    return 'release_year';
+  // Whether the word of 'sautium:artist-changed' (player.js) answers the
+  // page of `id`: its ids name it, or it is an end that answers no one page
+  function pageSaid(said, id) {
+    return !!said && (said.all === true
+      || (Array.isArray(said.ids) && said.ids.includes(String(id).toLowerCase())));
   }
 
   /* What opens here changes under an open page: the music folder's disk
@@ -5875,12 +5871,11 @@
     screen.className = 'detail-screen';
     root.replaceChildren(screen);
 
-    const sort = await _fetchAlbumsSort();
+    // the album order is the person's last pick, which the route reads
+    const url = '/api/artists/' + encodeURIComponent(artistId)
+                + (selectedMbid ? '?mbid=' + encodeURIComponent(selectedMbid) : '');
     let d;
     try {
-      const url = '/api/artists/' + encodeURIComponent(artistId)
-                  + '?sort=' + encodeURIComponent(sort)
-                  + (selectedMbid ? '&mbid=' + encodeURIComponent(selectedMbid) : '');
       const resp = await fetch(url);
       if (!resp.ok) throw httpError(resp);
       const text = await resp.text();
@@ -6204,13 +6199,13 @@
         window.removeEventListener('sautium:artist-changed', onBio);
         window.removeEventListener('sautium:route', onBioRoute);
       };
-      const onBio = async () => {
+      // `e` absent: the read the subscription starts with
+      const onBio = async (e) => {
         if (!document.contains(screen)) return detachBio();
+        if (e && !pageSaid(e.detail, artistId)) return;
         let fresh = null;
         try {
-          const r = await fetch('/api/artists/' + encodeURIComponent(artistId)
-                                + '?sort=' + encodeURIComponent(sort)
-                                + (selectedMbid ? '&mbid=' + encodeURIComponent(selectedMbid) : ''));
+          const r = await fetch(url);
           if (r.ok) fresh = await r.json();
         } catch (_) {}
         if (!fresh || !document.contains(screen)) return;
@@ -6266,9 +6261,7 @@
         if (!document.contains(screen)) return detach();
         let fresh = null;
         try {
-          const r = await fetch('/api/artists/' + encodeURIComponent(artistId)
-                                + '?sort=' + encodeURIComponent(sort)
-                                + (selectedMbid ? '&mbid=' + encodeURIComponent(selectedMbid) : ''));
+          const r = await fetch(url);
           if (r.ok) fresh = await r.json();
         } catch (_) {}
         if (!fresh || !document.contains(screen)) return;
@@ -8851,8 +8844,10 @@
         window.removeEventListener('sautium:artist-changed', onText);
         window.removeEventListener('sautium:route', onRoute);
       };
-      const onText = async () => {
+      // `e` absent: the read the subscription starts with
+      const onText = async (e) => {
         if (!document.contains(screen)) return detach();
+        if (e && !pageSaid(e.detail, genreId)) return;
         let fresh = null;
         try {
           const r = await fetch('/api/genres/' + encodeURIComponent(genreId));
