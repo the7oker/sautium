@@ -238,7 +238,9 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named(node, monkeypatch
     assert _rows(node, "SELECT spent, share, renews_at, frees_at FROM lastfm_shares WHERE lane = 'lookup'") == [
         (2, 2, _day(32), _day(32))]
     assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
-    assert lastfm.share() == {"spent": 2, "share": 2, "frees_at": _day(32).isoformat(), "background_spent": True}
+    assert lastfm.share() == {"spent": 2, "share": 2, "background_share": 1, "frees_at": _day(32).isoformat(),
+                              "refusal": "share", "renews_at": _day(32).isoformat(), "moves_at": None,
+                              "background_spent": True, "spent_all": True}
 
 
 def test_a_node_whose_clock_is_off_signs_again_by_the_workers_time(node, harness, monkeypatch):
