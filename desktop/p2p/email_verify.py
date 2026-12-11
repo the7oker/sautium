@@ -60,11 +60,14 @@ def post_worker(path: str, payload: dict) -> WorkerAnswer:
         resp = urllib.request.urlopen(req, timeout=15, context=tls_trust.context())
         raw = resp.read()
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="replace")
+        try:
+            body = e.read().decode("utf-8", errors="replace")
+        except OSError as lost:
+            body = f"(its body lost: {lost})"
         # A busy Worker is an anomaly the next try recovers from, not a failure.
         (logger.warning if e.code == 429 else logger.error)(f"Worker {path} failed ({e.code}): {body}")
         retry = (e.headers or {}).get("Retry-After", "")
-        return WorkerAnswer(None, True, int(retry) if retry.isdigit() else None)
+        return WorkerAnswer(None, True, int(retry) if retry.isascii() and retry.isdigit() else None)
     except Exception as e:
         logger.error(f"Worker {path} failed: {e}")
         return WorkerAnswer(None, False)

@@ -9,6 +9,7 @@ Provides P2P sync: find peers via DHT, sync enrichment data via HTTP.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -36,6 +37,31 @@ from desktop.p2p.upnp_service import UPnPService, leads_here
 logger = logging.getLogger(__name__)
 
 _NO_LISTENER = "the peer surface has no listener"
+
+
+async def _off_the_loop(fn):
+    """fn() on a daemon thread of its own: an ask of the network's authority
+    still out at the launcher's exit (up to its 15 s on a network that drops
+    packets) does not hold the exit, as the default executor's threads do."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(outcome: Callable[[], None]) -> None:
+        if not done.done():
+            outcome()
+
+    def run() -> None:
+        try:
+            result = fn()
+        except BaseException as e:
+            with contextlib.suppress(RuntimeError):      # the loop closed meanwhile
+                loop.call_soon_threadsafe(settle, partial(done.set_exception, e))
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(settle, partial(done.set_result, result))
+
+    threading.Thread(target=run, daemon=True, name="birth-cert-ask").start()
+    return await done
 
 
 def _said_if_failed(what: str) -> Callable:
@@ -99,7 +125,7 @@ class P2PManager:
         # its last ask and the deadline of its next (the loop's clock);
         # whether the last failed ask was the authority's refusal, an event
         # came while an ask was out, a certificate was stored while arriving
-        self._cert_unborn = False
+        self._cert_unborn = None                # the start's Asked, when it got no certificate
         self._cert_task: Optional[asyncio.Task] = None
         self._cert_wake: Optional[asyncio.Event] = None
         self._cert_state: Optional[str] = None
@@ -194,17 +220,18 @@ class P2PManager:
         self._quiet_hours.start()
 
         self._proof_stopping = False
-        self._cert_unborn = False
+        self._cert_unborn = None
         if account_info:
-            from desktop.p2p.birth_cert import ensure_certificate
-            cert = ensure_certificate()
-            if cert is not None:
-                self._start_identity_proof_worker(cert)
+            from desktop.p2p import birth_cert
+            asked = birth_cert.ensure()
+            if asked.cert is not None:
+                self._start_identity_proof_worker(asked.cert)
                 if self._on_certified_cb:
                     self._on_certified_cb()
             else:
-                # Asked again at the authority's return (_await_certificate)
-                self._cert_unborn = True
+                # Asked again at the authority's return (_await_certificate),
+                # from what this ask said
+                self._cert_unborn = asked
 
         backend_port = self.config.get("ports", {}).get("web", 0)
         # The dump capabilities: served only with a completed FULL dump (the
@@ -426,8 +453,8 @@ class P2PManager:
         try:
             # Before anything that can say the internet answers
             # (_authority_may_answer): the DHT's bootstrap, the master's stream
-            if self._cert_unborn:
-                self._cert_task = asyncio.create_task(self._await_certificate())
+            if self._cert_unborn is not None:
+                self._cert_task = asyncio.create_task(self._await_certificate(self._cert_unborn))
                 self._cert_task.add_done_callback(_said_if_failed("the certificate's waiter"))
 
             # Start HTTP sync server
@@ -768,7 +795,7 @@ class P2PManager:
             daemon=True, name="identity-proof")
         self._proof_thread.start()
 
-    async def _await_certificate(self) -> None:
+    async def _await_certificate(self, start) -> None:
         """The certificate the start did not reach (the network's authority
         unreachable then, or not answering): asked again when it may answer
         — at an event that says the internet answers again
@@ -777,12 +804,13 @@ class P2PManager:
         before the wait a 429 named: what covers the authority's return
         while nothing else happens — and taken at once when the backend
         stored it (NOTIFY sautium_identity_cert: a route that asked). Then
-        everything that waited on it goes (_certificate_arrived)."""
+        everything that waited on it goes (_certificate_arrived). `start`:
+        the start's ask (birth_cert.Asked)."""
         from desktop.p2p import birth_cert
         loop = asyncio.get_running_loop()
         backoff = birth_cert.RETRY_FIRST_S
         self._cert_asked = loop.time()           # the start's ask
-        self._cert_next_ask = self._cert_asked + backoff
+        self._failed_ask(start, backoff)
         self._cert_state = "waiting"
         cert = None
         try:
@@ -798,24 +826,38 @@ class P2PManager:
                     continue
                 self._cert_asked = loop.time()
                 self._cert_state, self._cert_reach_seen = "asking", False
-                asked = await loop.run_in_executor(None, birth_cert.ask_certificate)
+                try:
+                    asked = await _off_the_loop(birth_cert.ask_certificate)
+                except Exception:
+                    # Said whole, and asked again at the backoff: a write the
+                    # disk refused once (an antivirus' lock) must not end
+                    # the waiting for the session
+                    logger.error("identity certificate ask failed", exc_info=True)
+                    asked = birth_cert.Asked(None, False)
                 self._cert_state = "waiting"
                 cert = asked.cert
                 if cert is None:
                     backoff = min(backoff * 2, birth_cert.RETRY_LAST_S)
-                    # The authority's refusal is its own word: the internet
-                    # answering says nothing new of it, so no event cuts the
-                    # wait short — only its deadline, or a stored certificate
-                    self._cert_refused = asked.answered
-                    wait = max(backoff, asked.retry_after or 0)
-                    if self._cert_reach_seen and not asked.answered:
-                        wait = birth_cert.REACH_FLOOR_S     # the internet answered while it was out
-                    self._cert_next_ask = self._cert_asked + wait
-                    logger.warning(f"identity certificate unavailable — asked again in {wait:.0f} s"
-                                   + ("" if asked.answered else ", or sooner when the network answers"))
+                    self._failed_ask(asked, backoff)
         finally:
             self._cert_state = "arriving" if cert is not None else None
         await self._certificate_arrived()
+
+    def _failed_ask(self, asked, backoff: float) -> None:
+        """The deadline a failed ask (birth_cert.Asked) sets, on the loop's
+        thread. The authority's refusal is its own word: the internet
+        answering says nothing new of it, so no event cuts that wait short —
+        only its deadline, never before its 429's wait, or a stored
+        certificate. An ask that did not reach it, with an event while it
+        was out, goes again at the floor."""
+        from desktop.p2p import birth_cert
+        self._cert_refused = asked.answered
+        wait = max(backoff, min(asked.retry_after or 0, birth_cert.RETRY_LAST_S))
+        if self._cert_reach_seen and not asked.answered:
+            wait = birth_cert.REACH_FLOOR_S
+        self._cert_next_ask = self._cert_asked + wait
+        logger.warning(f"identity certificate unavailable — asked again in {wait:.0f} s"
+                       + ("" if asked.answered else ", or sooner when the network answers"))
 
     def _authority_may_answer(self) -> None:
         """An event that says the internet answers again (the loop's thread):
@@ -869,6 +911,8 @@ class P2PManager:
             if not self._cert_changed:
                 break
         self._cert_state = None
+        if self._proof_stopping:
+            return
         if self._on_certified_cb:
             self._on_certified_cb()
         try:

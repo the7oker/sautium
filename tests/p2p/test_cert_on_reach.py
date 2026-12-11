@@ -170,10 +170,12 @@ def _manager(monkeypatch, *, first=3600.0, last=3600.0, floor=3600.0):
     return manager, went
 
 
-async def _waiting(manager, went):
+async def _waiting(manager, went, start=birth_cert.Asked(None, False)):
+    """The waiter, after a start whose ask said `start` (by default: no
+    answer)."""
     manager._cert_wake = asyncio.Event()
     went.held = asyncio.Event()
-    manager._cert_task = asyncio.create_task(manager._await_certificate())
+    manager._cert_task = asyncio.create_task(manager._await_certificate(start))
     await asyncio.sleep(0)
     assert manager._cert_state == "waiting"
 
@@ -224,7 +226,7 @@ def test_an_event_past_the_floor_asks_at_once(unborn, authority, monkeypatch):
 def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, authority, monkeypatch):
     """The authority back while nothing else happened: no event says so, the
     failure's own deadline does."""
-    manager, went = _manager(monkeypatch, first=0.2, last=0.4)
+    manager, went = _manager(monkeypatch, first=1.0, last=2.0)
 
     async def scenario():
         await _waiting(manager, went)
@@ -235,12 +237,12 @@ def test_with_no_event_the_failures_deadline_asks_again_twice_as_far(unborn, aut
     asyncio.run(scenario())
 
     assert len(unborn.asks) == 2
-    assert unborn.asks[1] - unborn.asks[0] >= 0.4 - 0.05      # doubled, up to the last
+    assert unborn.asks[1] - unborn.asks[0] >= 2.0 - 0.05      # doubled, up to the last
     assert went.certified == 1
 
 
 def test_an_event_within_the_floor_of_a_failed_ask_costs_one_more_ask(unborn, authority, monkeypatch):
-    manager, went = _manager(monkeypatch, floor=0.3)
+    manager, went = _manager(monkeypatch, floor=1.5)
     loads, load = [], birth_cert.load_certificate
 
     def counted_load():
@@ -260,7 +262,7 @@ def test_an_event_within_the_floor_of_a_failed_ask_costs_one_more_ask(unborn, au
         await _held(manager, went)
     asyncio.run(scenario())
 
-    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 0.3 - 0.05
+    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 1.5 - 0.05
     assert len(loads) <= 4                    # a wake per deadline moved, never one per event
 
 
@@ -277,10 +279,10 @@ def test_an_event_while_an_ask_is_out_asks_again_at_the_floor(unborn, authority,
             await asyncio.sleep(0.01)
         manager._authority_may_answer()       # the internet answers while it is out
         assert manager._cert_state == "asking"
-        authority.release.set()               # … and the ask fails, no answer
+        authority.mode = "issue"              # for the next ask; the one held is past its mode
+        authority.release.set()               # … and it fails, no answer
         await _ended(unborn, 1)
         assert not unborn.ends[0].answered
-        authority.mode = "issue"
         await _held(manager, went)
     asyncio.run(scenario())
 
@@ -291,14 +293,14 @@ def test_an_event_while_an_ask_is_out_asks_again_at_the_floor(unborn, authority,
 def test_after_the_authoritys_refusal_no_event_cuts_its_wait_short(unborn, authority, monkeypatch):
     """A 429 is the authority's own word: the internet answering says
     nothing new of it — its Retry-After stands, however many events come."""
-    manager, went = _manager(monkeypatch, first=0.1, last=0.2, floor=0.0)
-    authority.retry_after = 1
+    manager, went = _manager(monkeypatch, first=0.1, floor=0.0)
+    authority.retry_after = 2
 
     async def scenario():
         authority.mode = "refuse"
         await _waiting(manager, went)
         await _ended(unborn, 1)
-        assert unborn.ends[0].answered and unborn.ends[0].retry_after == 1
+        assert unborn.ends[0].answered and unborn.ends[0].retry_after == 2
         authority.mode = "issue"
         for _ in range(20):
             manager._authority_may_answer()
@@ -307,7 +309,55 @@ def test_after_the_authoritys_refusal_no_event_cuts_its_wait_short(unborn, autho
         await _held(manager, went)
     asyncio.run(scenario())
 
-    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 1 - 0.05
+    assert len(unborn.asks) == 2 and unborn.asks[1] - unborn.asks[0] >= 2 - 0.05
+
+
+def test_the_starts_refusal_holds_the_waiter_as_its_own_would(unborn, authority, monkeypatch):
+    """The start's ask refused with a wait: the waiter keeps it — no event
+    asks before it."""
+    manager, went = _manager(monkeypatch, first=0.1, floor=0.0)
+
+    async def scenario():
+        authority.mode = "issue"
+        await _waiting(manager, went, birth_cert.Asked(None, True, 2))
+        started = time.monotonic()
+        for _ in range(10):
+            manager._authority_may_answer()
+            await asyncio.sleep(0.02)
+        assert unborn.asks == []
+        await _held(manager, went)
+        return started
+    started = asyncio.run(scenario())
+    assert len(unborn.asks) == 1 and unborn.asks[0] - started >= 2 - 0.25
+
+
+def test_a_retry_after_in_other_digits_is_no_wait(unborn, authority):
+    authority.retry_after = "\u00b2"           # a digit to str.isdigit, not to int's reader
+    authority.mode = "refuse"
+    asked = birth_cert.ask_certificate()
+    assert asked == birth_cert.Asked(None, True, None)
+
+
+def test_an_ask_that_fails_is_said_and_asked_again_at_the_backoff(unborn, authority, monkeypatch, caplog):
+    """A write the disk refused once (an antivirus' lock): the waiting goes on."""
+    manager, went = _manager(monkeypatch, first=0.1, last=0.2)
+    real, calls = birth_cert.ask_certificate, []
+
+    def refused_once():
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            raise PermissionError("the identity folder is locked")
+        return real()
+    monkeypatch.setattr(birth_cert, "ask_certificate", refused_once)
+
+    async def scenario():
+        authority.mode = "issue"
+        await _waiting(manager, went)
+        await _held(manager, went)
+    with caplog.at_level("ERROR", logger="desktop.p2p.p2p_manager"):
+        asyncio.run(scenario())
+    assert len(calls) == 2 and calls[1] - calls[0] >= 0.2 - 0.05 and went.certified == 1
+    assert "identity certificate ask failed" in caplog.text
 
 
 def test_an_ask_that_answers_after_the_identity_changed_stores_nothing(unborn, authority, monkeypatch):
@@ -393,6 +443,18 @@ def test_a_certificate_held_once_a_stop_began_moves_nothing(unborn, authority, m
     assert manager._cert_state is None
 
 
+def test_a_stop_begun_while_it_arrives_opens_nothing(monkeypatch):
+    manager, went = _manager(monkeypatch)
+
+    def restart():
+        went.worker += 1
+        manager._proof_stopping = True        # stop() begins meanwhile
+    manager._restart_identity_proof_worker = restart
+    manager._cert_state = "arriving"
+    asyncio.run(manager._certificate_arrived())
+    assert (went.worker, went.certified, went.pickups) == (1, 0, 0)
+
+
 def _listening(manager, scratch_dsn):
     manager.db_dsn = scratch_dsn
     manager._running = True
@@ -410,9 +472,9 @@ def test_a_certificate_a_route_stored_is_taken_with_no_ask(unborn, authority, mo
     listening = _listening(manager, scratch_dsn)
 
     async def scenario():
-        await _waiting(manager, went)
         listen = asyncio.create_task(manager._listen_for_db_notifications())
         await asyncio.get_running_loop().run_in_executor(None, listening.wait, 10)
+        await _waiting(manager, went)         # after the connect: only the NOTIFY can say it
         assert birth_cert.save_certificate(slice_certs.certificate(unborn.pubkey))
         conn = psycopg2.connect(scratch_dsn)
         conn.autocommit = True

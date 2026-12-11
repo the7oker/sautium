@@ -162,7 +162,7 @@ def load_certificate() -> Optional[dict]:
         cert = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not verify_certificate(cert):
+    if not isinstance(cert, dict) or not verify_certificate(cert):
         return None
     own = _own_pubkey_hex()
     if own and cert["pubkey"].lower() != own.lower():
@@ -206,21 +206,8 @@ def save_certificate(cert: dict) -> bool:
     return True
 
 
-def request_certificate(pubkey_hex: Optional[str] = None,
-                        sign_fn=None) -> Optional[dict]:
-    """Request (or idempotently re-fetch) a certificate from the Worker
-    authority. The request is signed by the subject key itself — only the
-    key's owner can trigger first issuance.
-
-    Defaults to this node's saved identity; pass pubkey_hex + sign_fn for a
-    derived-but-not-yet-saved identity (wizard flows). The verified result
-    is persisted next to the identity either way — the derivation is
-    deterministic, so the file stays valid after create_account()."""
-    return ask_certificate(pubkey_hex, sign_fn).cert
-
-
 class Asked(NamedTuple):
-    """An ask's outcome: the certificate stored, else whether the authority
+    """An ask's outcome: the certificate held, else whether the authority
     answered (a refusal: an event that says the internet answers says
     nothing new of it) and the wait its 429 named."""
     cert: Optional[dict]
@@ -228,22 +215,19 @@ class Asked(NamedTuple):
     retry_after: Optional[int] = None
 
 
-def ask_certificate(pubkey_hex: Optional[str] = None, sign_fn=None) -> Asked:
-    """request_certificate, with what the authority's answer said. For this
-    node's saved identity, the certificate is stored only while that identity
-    is still this node's: an ask signed before a rotation that answers after
-    it is the old key's, and its file would push the new key's aside."""
-    own = pubkey_hex is None
-    if own:
-        from desktop.node_identity import get_account_info, sign_message
-        info = get_account_info()
-        if not info:
-            return Asked(None, False)
-        pubkey_hex = info["public_key_hex"]
-        sign_fn = sign_message
-
-    pubkey = pubkey_hex.lower()
-    signature = sign_fn(f"birth:{pubkey}".encode("utf-8")).hex()
+def ask_certificate() -> Asked:
+    """Request (or idempotently re-fetch) this node's certificate from the
+    Worker authority. The request is signed by the subject key itself —
+    only the key's owner can trigger first issuance. The certificate is
+    stored only while the identity it was asked for is still this node's:
+    an ask signed before a rotation that answers after it is the old key's,
+    and its file would push the new key's aside."""
+    from desktop.node_identity import get_account_info, sign_message
+    info = get_account_info()
+    if not info:
+        return Asked(None, False)
+    pubkey = info["public_key_hex"].lower()
+    signature = sign_message(f"birth:{pubkey}".encode("utf-8")).hex()
 
     from desktop.p2p.email_verify import post_worker
     answer = post_worker("/birth-certificate", {
@@ -256,7 +240,7 @@ def ask_certificate(pubkey_hex: Optional[str] = None, sign_fn=None) -> Asked:
         if answer.answered:
             logger.warning("birth cert request refused or returned an invalid cert")
         return Asked(None, answer.answered, answer.retry_after)
-    if own and (_own_pubkey_hex() or "").lower() != pubkey:
+    if (_own_pubkey_hex() or "").lower() != pubkey:
         logger.info("birth cert for %s… not stored: the identity changed while it was asked",
                     pubkey[:8])
         return Asked(None, True)
@@ -267,7 +251,7 @@ def ask_certificate(pubkey_hex: Optional[str] = None, sign_fn=None) -> Asked:
     return Asked(cert, True)
 
 
-def ensure_certificate() -> Optional[dict]:
+def ensure() -> Asked:
     """This node's certificate: stored copy, or a silent fetch from the
     Worker when missing (issuance is idempotent — a re-fetch after moving
     devices returns the original birth date). A stored `method: pow`
@@ -275,8 +259,15 @@ def ensure_certificate() -> Optional[dict]:
     login+password on another device), so the email upgrade may have
     happened elsewhere — one cheap request keeps this device from mining
     and presenting a superseded certificate. Unreachable Worker → the
-    stored copy stands."""
+    stored copy stands. With the certificate, what the ask (if one went)
+    said."""
     cert = load_certificate()
     if cert is not None and cert["method"] != "pow":
-        return cert
-    return request_certificate() or cert
+        return Asked(cert, True)
+    asked = ask_certificate()
+    return asked if asked.cert is not None or cert is None else Asked(cert, asked.answered)
+
+
+def ensure_certificate() -> Optional[dict]:
+    """ensure()'s certificate."""
+    return ensure().cert
