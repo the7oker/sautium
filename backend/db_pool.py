@@ -61,7 +61,8 @@ _lane = threading.local()
 # about 1.5 kB of the backend's memory per id until the statement ends: a
 # 35 000-track library's forget took 70 MB above the backend's own in one
 # statement, rising with the library (MEM-BOUND-1). A step that names a
-# library's set names it this many at a time.
+# library's set names it this many at a time; what a part's rows name in
+# turn (their credits, their names) is that part's, a few per id.
 ID_BATCH = 500
 
 

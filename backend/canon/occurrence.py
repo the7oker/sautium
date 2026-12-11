@@ -810,7 +810,7 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     residue, a copy holding the second disc of two alone). A position
     counts when titled alike (titled_alike) and credited as the file's own
     track is. Only files above a position the
-    node lacks are read, and the recordings' rows by their MBIDs at once."""
+    node lacks are read, and the recordings' rows by their MBIDs, a part at a time."""
     asked = []
     for _copy, files in partial:
         lacking = _lacking(files)

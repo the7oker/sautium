@@ -801,13 +801,26 @@ def test_a_resync_touches_its_known_files_a_part_at_a_time(db, monkeypatch):
     monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(6, lambda i, t: f"Composer {t}"))
     hqp_library.sync(*PI)
     monkeypatch.setattr(db_pool, "ID_BATCH", 3)
+    from contextlib import contextmanager
     named = []
-    real = hqp_library.db_execute
+    real = hqp_library.transaction
 
-    def execute(sql, params=None):
-        named.extend(len(v) for v in (params or {}).values() if isinstance(v, list))
-        return real(sql, params)
-    monkeypatch.setattr(hqp_library, "db_execute", execute)
+    class Seen:
+        def __init__(self, cur):
+            self.cur = cur
+
+        def execute(self, sql, params=None):
+            named.extend(len(v) for v in (params or {}).values() if isinstance(v, list))
+            return self.cur.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self.cur, name)
+
+    @contextmanager
+    def transaction(*a, **k):
+        with real(*a, **k) as cur:
+            yield Seen(cur)
+    monkeypatch.setattr(hqp_library, "transaction", transaction)
     with _Arrays() as sent:
         assert hqp_library.sync(*PI, force=True)["known"] == 12
     named += [len(json.loads(v)) for _s, ps in sent.sent for v in ps.values()
@@ -842,3 +855,34 @@ def test_a_rederive_of_comma_names_reads_a_part_at_a_time_and_derives_as_one_rea
             credits.rederive_commas(s)
         s.rollback()
     assert sent.most(tids) == 1
+
+
+def test_a_settle_reads_an_album_whose_discs_fall_in_two_parts_once(db, monkeypatch):
+    """Two disc folders of one album at the HQPlayer are two variants: a part
+    a variant reads its whole album, and a later part's read of it is not
+    taken again — the copy's files are four, each once, and the settle lands
+    where a read of both variants at once lands."""
+    import db_pool
+    from canon import occurrence
+    two_discs = ('<?xml version="1.0" encoding="utf-8"?><LibraryGet>' + "".join(
+        f'<LibraryDirectory album="Twice" artist="Doubler" bits="16" channels="2" date="1990" genre="Rock" '
+        f'hash="t{d}" path="/shelf/Doubler/Twice/CD{d}" rate="44100">'
+        f'<LibraryFile hash="t{d}1" length="200" name="01. Intro.flac" number="1" song="Intro"/>'
+        f'<LibraryFile hash="t{d}2" length="210" name="02. Theme.flac" number="2" song="Theme"/>'
+        "</LibraryDirectory>" for d in (1, 2)) + "</LibraryGet>\n")
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: two_discs)
+    assert hqp_library.sync(*PI)["added"] == 4
+    with db.cursor() as c:
+        c.execute("SELECT id FROM album_variants ORDER BY id")
+        variants = [r[0] for r in c.fetchall()]
+    assert len(variants) == 2
+    import database
+    monkeypatch.setattr(db_pool, "ID_BATCH", 1)
+    with database.SessionLocal() as s:
+        files = [(f["tbl"], f["id"]) for fs in occurrence._copies(s, variants).values() for f in fs]
+    assert len(files) == len(set(files)) == 4
+    (whole, whole_state), (parted, parted_state) = _twice(
+        monkeypatch, lambda s: occurrence.settle_copies(s, variants))
+    assert (parted, parted_state) == (whole, whole_state)

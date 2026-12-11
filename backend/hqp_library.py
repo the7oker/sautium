@@ -991,21 +991,22 @@ def sync(host: str, port: int, *, force: bool = False,
     new = [e for e in entries if e[1]["file_path"] not in known]
     stats["known"] = len(seen_ids)
     if seen_ids:
-        for part in id_batches(seen_ids):
-            db_execute("UPDATE hqp_library_files SET last_seen_at = CURRENT_TIMESTAMP "
-                       "WHERE id = ANY(%(ids)s)", {"ids": part})
         # A variant imported before the import stamped raw_title (2026-09-27)
         # takes the library's album tag now — the scan-time title the canon's
         # edition rules read.
         tagged = [(known[md["file_path"]], md["album"]) for _, md in entries
                   if md["file_path"] in known and md.get("album")]
-        for part in id_batches(tagged):
-            db_execute("""
-                UPDATE album_variants av SET raw_title = x.title
-                  FROM (SELECT unnest(%(ids)s::int[]) AS id, unnest(%(titles)s::text[]) AS title) x
-                  JOIN hqp_library_files hf ON hf.id = x.id
-                 WHERE av.id = hf.album_variant_id AND av.raw_title IS NULL
-            """, {"ids": [i for i, _ in part], "titles": [t for _, t in part]})
+        with transaction() as cur:
+            for part in id_batches(seen_ids):
+                cur.execute("UPDATE hqp_library_files SET last_seen_at = CURRENT_TIMESTAMP "
+                            "WHERE id = ANY(%(ids)s)", {"ids": part})
+            for part in id_batches(tagged):
+                cur.execute("""
+                    UPDATE album_variants av SET raw_title = x.title
+                      FROM (SELECT unnest(%(ids)s::int[]) AS id, unnest(%(titles)s::text[]) AS title) x
+                      JOIN hqp_library_files hf ON hf.id = x.id
+                     WHERE av.id = hf.album_variant_id AND av.raw_title IS NULL
+                """, {"ids": [i for i, _ in part], "titles": [t for _, t in part]})
         # A known file's composers as the library names them now: a tag
         # changed under HQPlayer, or a file read before the sync kept them.
         # The tracks whose files changed derive their credits again — every
@@ -1083,8 +1084,9 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
     variant_ids = sorted({r[1] for r in rows})
     if not track_ids:
         return stats
+    # the artists an undone import may have minted: read only for one
     credited = set()
-    for part in id_batches(track_ids):
+    for part in id_batches(track_ids if since is not None else []):
         credited.update(str(r[0]) for r in db.execute(text("""
             SELECT artist_id FROM track_artists WHERE track_id = ANY(CAST(:tids AS uuid[]))
             UNION
@@ -1100,7 +1102,7 @@ def _forget(db, gone: List[int], since: Optional[datetime] = None) -> Dict[str, 
             RETURNING album_id
         """), {"vids": part})]
     stats["orphan_variants"] = len(album_ids)
-    for part in id_batches(sorted(set(album_ids))):
+    for part in id_batches(sorted(set(album_ids)) if since is not None else []):
         credited.update(str(r[0]) for r in db.execute(text("""
             SELECT DISTINCT artist_id FROM album_artists WHERE album_id = ANY(CAST(:aids AS uuid[]))
         """), {"aids": part}))
