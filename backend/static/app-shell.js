@@ -12932,7 +12932,9 @@
   function abStateLine(ab, started) {
     const v = ab.view, s = ab.sound;
     const st = v.step;
-    if (v.ahead) return abBuilding(v) || abReadying(v);
+    const building = abBuilding(v);
+    if (v.ahead) return building || abReadying(v);
+    if (v.phase === 'learning' && building) return building;
     if (v.phase === 'testing' && st && st.answerable && st.replay && ab.local.answered == null) return 'your answer';
     if (s && started) return `<strong>${escapeHtml(s.which === 'yours' ? 'Yours' : s.which)}</strong>`;
     return 'silence';

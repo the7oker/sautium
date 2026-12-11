@@ -394,6 +394,12 @@ class _FilterRefused(Refused):
         self.name, self.said = name, said
 
 
+class _OwnRefused(Refused):
+    """HQPlayer's answer for their own filter at the sitting's setting — it
+    does not play it, or not within a minute: nothing can be compared with
+    it here, whatever was tapped (a "Try it" plays theirs first too)."""
+
+
 class _BuiltStopped(Refused):
     """HQPlayer came out of a build's silence stopped: the speed play is
     made again, once, as a benchmark's point is; twice is HQPlayer's own
@@ -1119,15 +1125,19 @@ class Sitting:
                         self._try(args["filter"])
                     else:
                         self._fresh()
+                except _OwnRefused:
+                    raise
                 except Refused as e:
                     # A form this sitting cannot take, a filter it cannot try, a
                     # fresh start with nothing to hear: said on the sheet; the
-                    # sitting goes on as it was
+                    # sitting goes on as it was — at its first screen, which
+                    # is set here, where it goes on, never by what failed
                     self.say = {"line": str(e)}
+                    self.phase = "ready"
                 except _Rekeyed:
                     # "Try it" found HQPlayer playing at another rate: the
                     # lists are that rate's now, said by its line (rate_note)
-                    pass
+                    self.phase = "ready"
             elif name == "learn":
                 self._learn()
             elif self.form == "pair" and self.second is None:
@@ -1504,6 +1514,7 @@ class Sitting:
                 self._publish()
             self._bound_pauses([n for n in names if n != self.yours])
             done = True
+            self.phase = phase
         except _Left:
             left = True             # what plays is another controller's: never stopped
             raise
@@ -1521,8 +1532,10 @@ class Sitting:
                         self.link("stop")
                     self._unmute()
             finally:
+                # the phase it came from is set back by what goes on from
+                # there (above; a refusal the first screen says: _sitting) —
+                # a failure that ends the sitting shows the warm-up until then
                 self.ahead = False
-                self.phase = phase
 
     def _bound_pauses(self, names: List[str]) -> None:
         """A candidate whose silence beside their filter passes
@@ -1766,9 +1779,9 @@ class Sitting:
             elif v.get("at_play"):
                 # HQPlayer's answer for their own filter at this setting: no
                 # timing play of it would start either
-                raise Refused(OWN_NOT_PLAYED.format(name=name, why=v["why"]))
+                raise _OwnRefused(OWN_NOT_PLAYED.format(name=name, why=v["why"]))
             elif "unstarted" in v:
-                raise Refused(OWN_SLOW_START.format(name=name))
+                raise _OwnRefused(OWN_SLOW_START.format(name=name))
             return
         played = v["status"].active_rate
         sample = replace(hqp_load.Sample.of(v["status"], self.state, endpoint_id=self.ep["id"]),
@@ -1827,7 +1840,7 @@ class Sitting:
         self._outwait(mark, silence, own=name == self.yours)
         self.link("stop")
         if name == self.yours:
-            raise Refused(OWN_SLOW_START.format(name=name))
+            raise _OwnRefused(OWN_SLOW_START.format(name=name))
         if self._stopping:
             raise _Stopped()        # tapped as HQPlayer answered: no next play is begun
 
@@ -1881,7 +1894,7 @@ class Sitting:
         logger.info("Comparison: HQPlayer was still building %s %.0f s after Play", name, FIRST_FRAME_S)
         self.link("stop")
         if name == self.yours:
-            raise Refused(OWN_SLOW_START.format(name=name))
+            raise _OwnRefused(OWN_SLOW_START.format(name=name))
         self._leave("long_start", name)
         raise _SlowStarted()
 
@@ -2355,10 +2368,9 @@ class Sitting:
         self.phase = "learning"
         self.gaps, self.silence_s = [], None
         self._publish()
-        try:
-            played = self._fragment(self.yours, time.monotonic(), label="yours", learn=True)
-        finally:
-            self.phase = "ready"
+        # a failure is the sitting's end: its screen stays until it has ended
+        played = self._fragment(self.yours, time.monotonic(), label="yours", learn=True)
+        self.phase = "ready"
         self.learned += 1
         self.learn_total += 1
         self._note_row(learn_plays=self.learn_total)

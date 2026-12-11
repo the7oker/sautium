@@ -3621,8 +3621,12 @@ class _Building:
     out when it is free. `name`: the filter that builds so, or the first
     that is not their own."""
 
-    def __init__(self, ab, name=None, seconds=48.0, restarted=None):
+    def __init__(self, ab, name=None, seconds=48.0, restarted=None, gone=None, runs=0.0):
         self.ab, self.name, self.seconds = ab, name, seconds
+        # `runs`: it plays that long first and then sticks — no build's silence
+        # `gone`: that many seconds from Play it is gone for good, past the
+        # link's reconnect pauses (the kernel ended it and nothing starts it)
+        self.runs, self.gone, self.gone_at, self.since = runs, gone, None, 0.0
         # restarted out of the build that many seconds from Play — or
         # "limit": as the ask after the first silent one ends, the build
         # limit's last on a 45 s link. The connection closes under the ask
@@ -3636,11 +3640,15 @@ class _Building:
     def __call__(self, method, *args, **kw):
         from playback import hqp_benchmark as bench
         fake, clock = self.ab.fake, self.ab.clock
-        if self.until is not None and clock.monotonic() < self.until:
+        if self.gone_at is not None and clock.monotonic() >= self.gone_at:
+            raise bench._Lost(f"{method}: connection refused")
+        if self.until is not None and self.since <= clock.monotonic() < self.until:
             wait = self.real.c.waits.get({"get_status": "Status", "pause": "Pause"}.get(method),
                                          self.real.c.timeout)
-            ends = self.until if self.restart_at is None else self.restart_at
+            ends = min(t for t in (self.until, self.restart_at, self.gone_at) if t is not None)
             clock.sleep(min(wait, ends - clock.monotonic()))
+            if self.gone_at is not None and clock.monotonic() >= self.gone_at:
+                raise bench._Lost(f"{method}: connection refused")
             if (self.restarted == "limit" and self.silent
                     or self.restart_at is not None and clock.monotonic() >= self.restart_at):
                 self.until, self.restart_at, self.restarted, self.late = clock.monotonic(), None, None, []
@@ -3660,12 +3668,16 @@ class _Building:
                   and (playing == self.name or (self.name is None and playing != "xla")))
         if builds:
             self.name = playing
-            fake.params[playing].b = self.seconds
+            if not self.runs:
+                fake.params[playing].b = self.seconds
         out = self.real(method, *args, **kw)
         if builds:
-            self.until = clock.monotonic() + self.seconds
+            self.since = clock.monotonic() + self.runs
+            self.until = self.since + self.seconds
             if isinstance(self.restarted, float):
                 self.restart_at = clock.monotonic() + self.restarted
+            if self.gone is not None:
+                self.gone_at = clock.monotonic() + self.gone
             fake.params[playing].b = 0.05       # built once, it starts at once the next time
         return out
 
@@ -3790,6 +3802,39 @@ def test_hqplayer_restarted_out_of_a_build_ends_the_sitting_and_the_filter_reads
     assert {"name": "ext2", "why": hqp_ab.WORDS["too_heavy"], "try": False} in v["chain"]["left_out"]
 
 
+def test_hqplayer_restarted_under_a_speed_play_that_ran_ends_the_sitting_and_leaves_no_mark(ab, monkeypatch):
+    """Stuck once it played, then restarted: no build, so no start's answer
+    is kept — and the link's own failure, where it read as a speed that
+    could not be measured and a "Try it" went on against the restarted
+    HQPlayer (review round 2)."""
+    _marks(monkeypatch, {})
+    _one_silent_build(ab, monkeypatch, name="ext2", seconds=153.0, runs=3.0, restarted=55.0)
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", "dropped", "testing", timeout=1800)
+    assert (v["phase"], v["ended"]) == ("ended", "failed"), v
+    assert re.fullmatch(r"HQPlayer was restarted after \d+ s of silence building it", v["note"]), v["note"]
+    assert ab.q("SELECT count(*) FROM hqp_ab_slow_starts") == [(0,)]
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+
+
+def test_hqplayer_gone_in_a_build_ends_the_sitting_with_that_and_is_asked_nothing_more_by_the_warm_up(ab, monkeypatch):
+    """Gone past the reconnect pauses out of a long silence: ended in the
+    build (the kernel's end for memory on a box whose unit does not restart
+    it). The warm-up's own Stop and volume are not sent after it — they
+    waited an answer out and their failure took the note's place (review
+    round 2); the put-back is owed."""
+    _marks(monkeypatch, {})
+    _one_silent_build(ab, monkeypatch, name="ext2", seconds=153.0, gone=50.0)
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", "dropped", "testing", timeout=1800)
+    assert (v["phase"], v["ended"]) == ("ended", "failed"), v
+    assert re.fullmatch(r"HQPlayer went away after \d+ s of silence building it \(get_status: connection refused\)",
+                        v["note"]), v["note"]
+    assert ab.q("SELECT filter, build_end::text FROM hqp_ab_slow_starts") == [("ext2", "ended")]
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.q("SELECT ended::text, owed FROM hqp_ab_sittings") == [("failed", True)]
+
+
 def test_a_build_that_ends_stopped_has_its_speed_play_made_again(ab, monkeypatch):
     """HQPlayer out of a build's silence stopped — built, and its Play gone
     with the wait: the speed play is made again from its start, once, as
@@ -3858,6 +3903,31 @@ def test_a_filter_of_known_speed_silent_in_its_build_at_the_bound_leaves_with_it
     ab.wait_phase("ready")
     ab.begin(timeout=900)
     assert all(x1 != TimedHqp.FILTERS.index(slow) for _, _, x1 in ab.fake.sets[sets:])
+
+
+@pytest.mark.parametrize("how, marks", [("silent", [("xla", "answered")]), ("says so", [])])
+def test_their_own_filter_not_started_at_its_timing_plays_bound_ends_the_sitting(ab, monkeypatch, how, marks):
+    """Their own filter's speed known, its build met in the timing play:
+    nothing can be compared with it here, and the sitting ends saying so
+    once HQPlayer answers — with the start's mark where HQPlayer was silent
+    in it, none where it answered that it was still building."""
+    from playback import hqp_benchmark, hqp_load
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+    monkeypatch.setattr(hqp_benchmark, "time", ab.clock)
+    for name in TimedHqp.FILTERS:
+        _mark(ab, name, 2.0, rate_out=705600, src_rate=44100)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    if how == "silent":
+        _Building(ab, "xla", 153.0)
+    else:
+        ab.fake.building_said, ab.fake.params["xla"].b = True, 153.0
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", "dropped", "testing", timeout=1800)
+    assert (v["phase"], v["ended"], v["note"]) == ("ended", "failed", hqp_ab.OWN_SLOW_START.format(name="xla")), v
+    assert ab.q("SELECT filter, build_end::text FROM hqp_ab_slow_starts") == marks
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla" and ab.fake.volume == -10.0
 
 
 def test_an_hqplayer_that_answers_still_building_at_the_bound_leaves_the_filter_this_sitting_alone(ab, monkeypatch):
@@ -3967,4 +4037,30 @@ def test_a_warm_up_that_fails_never_shows_the_first_screen_again(ab, monkeypatch
     hqp_ab.command("begin")
     ab.wait_phase("ended", timeout=600)
     assert seen == ["warming"]
+
+
+@pytest.mark.parametrize("tap, screen", [("try", "warming"), ("learn", "learning")])
+def test_a_try_it_or_a_play_that_ends_the_sitting_never_shows_the_first_screen_again(ab, monkeypatch, tap, screen):
+    """The same from the first screen's other two plays (the verifier): a
+    "Try it" plays their own filter first, and HQPlayer not playing it at
+    this setting is the sitting's end there too — never a line beside a
+    Start that would meet the same; ▶ Play's failure likewise. The first
+    screen is set by what goes on at it, never by what failed."""
+    _marks(monkeypatch, {n: {"class": "ok", "speed": 2.0} for n in TimedHqp.FILTERS if n not in ("xla", "long-lp")}
+           | {"long-lp": {"class": "no", "speed": 0.9}})
+    put_back, seen = hqp_ab.Sitting._put_back, []
+
+    def putting(self):
+        seen.append(hqp_ab.view()["phase"])
+        return put_back(self)
+    monkeypatch.setattr(hqp_ab.Sitting, "_put_back", putting)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    ab.fake.refuse_play["xla"] = "No suitable output rate"
+    hqp_ab.command(tap, **({"filter": "long-lp"} if tap == "try" else {}))
+    v = ab.wait_phase("ended", timeout=600)
+    assert v["ended"] == "failed" and "No suitable output rate" in v["note"], v
+    if tap == "try":
+        assert v["note"] == hqp_ab.OWN_NOT_PLAYED.format(name="xla", why="it refused to play it (No suitable output rate)")
+    assert seen == [screen]
 

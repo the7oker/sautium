@@ -1652,16 +1652,17 @@ the owner's design.
   interrupted for it), and the warm-up asks nothing more of the silent
   HQPlayer; their filter's put-back is then its to take, owed until its
   next answer as any put-back it does not answer. HQPlayer gone or
-  restarted in that build — inside the limit, past it, or under a speed
-  play that had begun to run — ends the sitting, a "Try it" too, and the
-  mark reads "too heavy here" as a point's. *Their own filter HQPlayer
+  restarted in that build, inside the limit or past it, ends the sitting,
+  a "Try it" too, and the mark reads "too heavy here" as a point's; under
+  a speed play that had begun to run it ends the sitting the same and
+  leaves no mark (that was no build). *Their own filter HQPlayer
   does not play* at the sitting's setting — its Play refused, or stopped
   twice without playing (a modulator that takes no 44.1 kHz source: "No
   suitable output rate" in HQPlayer's log) — ends the sitting at once with
   that reason, where it used to go on to a timing play and end 90 s later
   on a meter that showed nothing; their own silent past the limit ends it
   too, once HQPlayer answers, so that the put-back reaches an HQPlayer
-  that takes it.
+  that takes it — under a "Try it" as well, which plays theirs first.
   *The timing play's side of the same silence*: a candidate whose speed is
   known at the key has no speed play, so its first play in a sitting is
   the warm-up's timing play, where a build past the 90 s bound
@@ -1669,7 +1670,10 @@ the owner's design.
   mark left. No frame within the bound is read by what HQPlayer says
   then, never by the meter's silence alone. It answers nothing (the pair's
   Pause, or the Status asked at the bound — a Desktop builds so): that
-  start's own answer, the same mark, leave and wait. It answers that it is
+  start's own answer, the same mark, leave and wait (the chain's Status
+  waits the link's 45 s for its answer: a build of 90 to 135 s answers it
+  held, and is the late frame below — a mark there needs 135 s of silence,
+  the pair's 90). It answers that it is
   still building (an Embedded: `hqp_benchmark._building`): the benchmark's
   `unstarted`, which an output that stopped starting anything answers too
   and which a sitting asks again — the filter leaves this sitting ("Takes
@@ -1696,7 +1700,9 @@ the owner's design.
   slow start there would. *A phase left is not gone
   back to*: a warm-up that failed set the first screen again before the
   sitting was ended, and the sheet showed it, Start and all, for as long
-  as the put-back waited.
+  as the put-back waited. The first screen is set by what goes on at it —
+  a warm-up that ended, a refusal said on the sheet — never by what
+  failed: Start's warm-up, a "Try it" and ▶ Play alike.
 - **What is kept**: `hqp_ab_sittings`, `hqp_ab_duels` and `hqp_ab_slips`, the person's own
   record under the track's context (mode, slot, a conversion across rate
   families) — in the node backup and its life-data merge, never in the

@@ -90,7 +90,7 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
     either form — never what a fragment is; they wait while a replay plays
     (the answer stays open); between steps the progress line says what is
     made ready, the speed play's first (A3-10)."""
-    chain, check, pair, during, tapped, learning, ahead, measuring, building = _ab3(
+    chain, check, pair, during, tapped, learning, ahead, measuring, building, own = _ab3(
         {"view": _step(["A", "B"])},
         {"view": _step(["A", "B"])},
         {"view": {**_step(["A", "B"]), "form": "pair"}},
@@ -104,7 +104,8 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
         {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
                   "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}}},
         {"view": {**_step(["A", "B"], answerable=False, replay=False), "ahead": True,
-                  "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}, "building": "long"}})
+                  "warm": {"done": 0, "of": 3}, "measuring": {"done": 1, "of": 2}, "building": "long"}},
+        {"view": {"phase": "learning", "form": "chain", "step": None, "passage": {"length_s": 8}, "building": "own"}})
     def words(html):
         return re.findall(r">([^<>]+)</button>", html)
     for case in (chain, check, pair):
@@ -120,6 +121,9 @@ def test_each_side_or_both_is_played_again_by_its_letter_and_a_replay_shows_as_i
                                   '<span class="ab-num">2</span>')
     # HQPlayer silent in a build (AB-5b): said, and no filter named mid-test
     assert building["state"] == "HQPlayer is still preparing a filter. Some take a minute or more to start."
+    # ▶ Play met their own filter's build past the bound: said while HQPlayer's answer is waited for
+    assert own["state"] == ("Your filter took over a minute to start at this setting, so nothing can be compared "
+                            "with it here. The comparison ends as soon as HQPlayer answers.")
 
 
 def test_the_silence_under_way_names_no_length():
