@@ -952,7 +952,8 @@ def test_this_machine_reads_the_node_at_its_words_and_draws_only_a_change():
     stream's words read both: `host` (a request asked or answered: an
     update's end), `stream` (a new connection: the node restarted — the
     version and the models' state are that run's), `quiet` (the row's "Quiet
-    now"). A read that failed draws nothing; the next word reads again. Each
+    now"), `listeners` (a listener stopped until a restart: its line; the
+    restart's `stream` reads the empty state). A read that failed draws nothing; the next word reads again. Each
     group is drawn only where its words changed (MORE-IA-2 § 0.4.1)."""
     driver = r"""
 'use strict';
@@ -984,7 +985,7 @@ const window = { addEventListener() {}, removeEventListener() {} };
 const notices = { get: () => null };
 const guide = { paint() {}, seen() {} };
 const settingsGroup = ({ label, rows = '' }) => `${label}:${rows}`;
-const machineSautiumGroup = (h, o) => `sautium:${h.software.version}:${o.run}`;
+const machineSautiumGroup = (h, o) => `sautium:${h.software.version}:${o.run}:${(h.listeners_stopped || []).length}`;
 const machineHardwareGroup = () => 'hardware', machineHqpGroup = () => '', machineDumpWindowRow = () => '';
 const machineBackgroundGroup = () => 'background', machineDiskGroup = () => '';
 const hwModelsRow = h => `models:${h.models}`, hwModelsKeptRow = () => '', hwQuietRow = h => `quiet:${JSON.stringify(h.quiet)}`;
@@ -1015,6 +1016,10 @@ const settle = () => new Promise(r => setTimeout(r, 0));
   await step('nothing moved', () => words.host());
   hw = { ...hw, quiet: { on: true, now: true } };
   await step('the quiet hours began', () => words.quiet());
+  hw = { ...hw, listeners_stopped: [{ name: 'chat-sse-listener' }] };
+  await step('a listener stopped', () => words.listeners());
+  hw = { ...hw, listeners_stopped: [], software: { version: '0.3.2', commit: 'cccc' } };
+  await step('the restart that brings it back', () => words.stream());
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -1037,7 +1042,9 @@ const settle = () => new Promise(r => setTimeout(r, 0));
         ["restarted, its state not read yet", node, 0, False, False],
         ["the node restarted", node, 2, True, True],
         ["nothing moved", node, 0, True, True],
-        ["the quiet hours began", node, 1, True, True]]
+        ["the quiet hours began", node, 1, True, True],
+        ["a listener stopped", node, 1, True, True],
+        ["the restart that brings it back", node, 1, True, True]]
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
@@ -1174,3 +1181,121 @@ def test_an_offer_is_dated_by_its_first_answer_and_a_daily_check_is_no_news(agen
     asyncio.run(host.answer(host.Answer(verb="check", outcome="current"), req))
     assert host.offered_release() is None
     assert answer("v0.3.2")["since"] != newer["since"]
+
+
+# -- what stopped listening, said until a restart (B-379, LISTEN-NOTICE-1) ----------------------
+
+def test_the_hardware_answer_says_what_stopped_listening_in_this_process(db, monkeypatch):
+    """The page's first load reads the state the stream's word says moved:
+    the process's own record (db_pool.listen_stopped), empty while every
+    listener runs."""
+    settings_router = pytest.importorskip("routers.settings")
+    import db_pool
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("off"))
+    monkeypatch.setattr(db_pool, "_stopped_hooks", [])
+    assert settings_router.get_hardware_profile()["listeners_stopped"] == []
+    db_pool.listen_stopped("chat-sse-listener", ["sautium_chat"], RuntimeError("a handler's bug"))
+    [said] = settings_router.get_hardware_profile()["listeners_stopped"]
+    [stop] = said["stops"]
+    assert (said["name"], stop["channels"], stop["error"]) == ("chat-sse-listener", ["sautium_chat"], "RuntimeError")
+
+
+def _listener_names() -> set:
+    """Every name a backend listener goes by: db_pool.Listener's first
+    argument, and the names main gives the walk's and the slice cycles'
+    loops — each a literal, or the page could not word it."""
+    names, calls = set(), 0
+    for path in BACKEND.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        calls += len(re.findall(r"\bListener\(", text)) - len(re.findall(r"\bclass Listener\(", text))
+        loops = len(re.findall(r"partial\(listen_stopped\b", text))
+        assert len(re.findall(r"\blisten_notifications\(", text)) == loops, f"{path}: a loop said nowhere"
+        calls += loops
+        names |= set(re.findall(r'\bListener\(\s*"([^"]+)"', text))
+        names |= set(re.findall(r'partial\(listen_stopped, "([^"]+)"\)', text))
+    assert len(names) == calls, "a listener named by anything but a literal, or two by one name"
+    return names
+
+
+def _stopped_js(cases: dict) -> dict:
+    fns = "\n".join([_block("const LISTENER_WORDS = {", "\n  };\n"), _block("const _wordList = ", ";\n"),
+                     _block("function copyButtonHtml(attr, label) {"), _block("function machineStoppedRows(hw) {"),
+                     _block("function machineSautiumGroup(hw, host) {")])
+    driver = r"""
+'use strict';
+const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const hwSoftwareRow = () => '<row>Version</row>';
+const settingsGroup = ({ label, rows = '', buttons = '', cardAttrs = '' }) =>
+  `<section${cardAttrs ? ' ' + cardAttrs : ''}>${label}${rows}${buttons}</section>`;
+%s
+const out = {};
+for (const [k, hw] of Object.entries(%s)) out[k] = machineSautiumGroup(hw, {});
+out.names = Object.keys(LISTENER_WORDS);
+out.empty = Object.entries(LISTENER_WORDS).filter(([, w]) => !w).map(([n]) => n);
+process.stdout.write(JSON.stringify(out));
+""" % (fns, json.dumps(cases))
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+_CHAT = {"name": "chat-sse-listener",
+         "stops": [{"channels": ["sautium_chat"], "error": "RuntimeError", "at": "2026-12-11T10:00:00+00:00"}]}
+_WALK = {"name": "sync-sse-listener",
+         "stops": [{"channels": ["sautium_notices"], "error": "AttributeError", "at": "2026-12-11T10:05:00+00:00"},
+                   {"channels": ["sautium_library"], "error": "KeyError", "at": "2026-12-11T10:07:00+00:00"}]}
+_SW = {"version": "0.3.8", "commit": "abc1234"}
+
+
+def _text(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+
+
+def _stopped_cases() -> dict:
+    return _stopped_js({
+        "running": {"restartable": True, "software": _SW, "listeners_stopped": []},
+        "image": {"restartable": True, "software": _SW, "listeners_stopped": [_CHAT, _WALK]},
+        "launcher": {"restartable": False, "software": _SW, "listeners_stopped": [_CHAT]},
+        "launcher running": {"restartable": False, "software": _SW, "listeners_stopped": []},
+    })
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_this_machine_says_what_stopped_with_the_restart_and_support_beside_it():
+    """While anything is stopped, the Sautium group says it in plain words —
+    never a channel's id — with its fix beside it: Restart Sautium where the
+    node can be restarted from here, the launcher's quit and start where it
+    cannot; Support either way, and the details to paste there: every stop
+    with its own error and moment. Nothing while every listener runs."""
+    out = _stopped_cases()
+    assert out["running"] == ('<section>Sautium<row>Version</row><div class="btn-row single"><button class="btn '
+                              'btn-secondary" type="button" data-action="restart-node">Restart Sautium</button>'
+                              '</div></section>')
+    assert out["launcher running"] == "<section>Sautium<row>Version</row></section>"
+    image, launcher = out["image"], out["launcher"]
+    assert _text(image) == (
+        "Sautium Version Stopped after an error Until a restart New chat messages on open pages and live updates "
+        "on open pages: these parts of Sautium stopped after an error and stay stopped until Sautium starts "
+        "again. Restart Sautium to bring them back, and tell Support so the error gets fixed: the details say "
+        "what stopped. Copy the details Restart Sautium Support")
+    assert re.search(r'<div class="btn-row"><button class="btn btn-primary" type="button" data-action="restart-node"'
+                     r'[^>]*>Restart Sautium</button><button class="btn btn-secondary" type="button" '
+                     r'data-action="machine-support">Support</button></div>', image)
+    assert "sautium_chat" not in _text(image)
+    details = re.search(r'data-copy-text="([^"]*)"', image).group(1)
+    assert details == ("Sautium 0.3.8 abc1234\n"
+                       "chat-sse-listener: sautium_chat stopped (RuntimeError) at 2026-12-11T10:00:00+00:00\n"
+                       "sync-sse-listener: sautium_notices stopped (AttributeError) at 2026-12-11T10:05:00+00:00\n"
+                       "sync-sse-listener: sautium_library stopped (KeyError) at 2026-12-11T10:07:00+00:00")
+    assert _text(launcher) == (
+        "Sautium Version Stopped after an error Until a restart New chat messages on open pages: this part of "
+        "Sautium stopped after an error and stays stopped until Sautium starts again. Quit Sautium from its "
+        "launcher and start it again to bring it back, and tell Support so the error gets fixed: the details "
+        "say what stopped. Copy the details Support")
+    assert "restart-node" not in launcher and re.search(
+        r'<div class="btn-row single"><button class="btn btn-secondary" type="button" data-action="machine-support"'
+        r'>Support</button></div>', launcher)
+    # Every listener the backend runs has its words, and no word stands for a listener gone
+    assert set(out["names"]) == _listener_names() and out["empty"] == []
+    # Support is the Support screen's own: writing to it, the diagnostics switch
+    assert "'machine-support': () => navigate('more/support')" in SOURCE

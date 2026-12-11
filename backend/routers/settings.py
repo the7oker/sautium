@@ -38,7 +38,8 @@ import library_watch
 import model_cache
 from config import settings as app_settings
 from database import get_db_context
-from db_pool import Listener, db_execute, db_query, db_query_one, get_conn, transaction
+from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
+                     on_listen_stopped, transaction)
 from desktop.p2p import load_meter
 from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED_SET
@@ -708,6 +709,16 @@ _sync_listener = Listener("sync-sse-listener",
                           ("sautium_sync_done", "sautium_library", "sautium_identity",
                            "sautium_notices", load_meter.CHANNEL, load_meter.HOURS_CHANNEL),
                           _on_sync_notify)
+
+
+def _listen_stopped_said() -> None:
+    """A listener of this process stopped (db_pool.listen_stopped): This
+    machine reads its state again. Told in-process — the sync listener's own
+    stop among them."""
+    _tell_library_streams("listeners")
+
+
+on_listen_stopped(_listen_stopped_said)
 
 
 def start_sync_listener() -> None:
@@ -2658,7 +2669,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host", "listeners"):
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:
@@ -3374,6 +3385,9 @@ def _hardware_state() -> Dict[str, Any]:
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
     state["quiet"] = _quiet_state()
+    # What stopped listening in this process, said until the restart that
+    # brings it back (B-379)
+    state["listeners_stopped"] = listeners_stopped()
     # This machine names the databases' night window beside the quiet hours
     # (B-291: the two windows meet), where the databases are offered
     if not state.get("nano") or state["dumps_held"]:
