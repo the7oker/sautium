@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS embedding_seals (
 -- is drift, and the CHECK says so) — and making one waits at a row another
 -- open statement moved while holding none of this table — then locked in
 -- embedding_id order, so two statements over overlapping bundles wait for
--- each other rather than deadlock; then moved by their deltas. A row whose
+-- each other rather than deadlock (a statement firing one of these
+-- triggers: an upsert, a MERGE or a writing CTE fires two, each ordered on
+-- its own — no writer of segments has that shape); then moved by their deltas. A row whose
 -- segments all went stays at zero until its embedding goes: taken from
 -- under a statement that saw it, its delta would be lost. The row couples what never waited before:
 -- two transactions writing disjoint segments of one bundle (the notary's
@@ -174,11 +176,12 @@ BEGIN
     LOCK TABLE embedding_segments IN SHARE ROW EXCLUSIVE MODE;
     DELETE FROM embedding_seals;
     INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
-    SELECT embedding_id, count(*),
-           count(*) FILTER (WHERE signature IS NULL),
-           count(*) FILTER (WHERE signature IS NOT NULL AND batch_root IS NOT NULL)
-      FROM embedding_segments
-     GROUP BY embedding_id;
+    SELECT es.embedding_id, count(*),
+           count(*) FILTER (WHERE es.signature IS NULL),
+           count(*) FILTER (WHERE es.signature IS NOT NULL AND es.batch_root IS NOT NULL)
+      FROM embedding_segments es
+      JOIN embeddings e ON e.id = es.embedding_id   -- orphans a replica-mode delete left get no row
+     GROUP BY es.embedding_id;
 END $$ LANGUAGE plpgsql;
 
 -- The notary's wake reads the bundles owing a seal, and none of the rest.
