@@ -7759,7 +7759,7 @@ html { -webkit-tap-highlight-color: transparent; }
   padding: calc(9 * var(--px)) calc(14 * var(--px)) calc(8 * var(--px));
   background: var(--color-surface-lo);
 }
-.output-held-over:focus-visible { outline: 1px solid var(--color-blue); outline-offset: -1px; }
+.output-held-over:focus-visible { outline: 1px solid var(--color-blue); outline-offset: calc(-1 * var(--px)); }
 .output-held-name,
 .output-held-said {
   min-width: 0;
