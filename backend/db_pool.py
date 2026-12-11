@@ -37,6 +37,9 @@ import psycopg2.pool
 from config import settings
 
 logger = logging.getLogger(__name__)
+# A LISTEN connection's own loss, or a handler's: the database is away
+# (desktop/p2p/sync_walk.LOST_CONNECTION, the asyncio side's)
+LOST_CONNECTION = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
 _pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
 
@@ -240,18 +243,25 @@ class Listener:
     (2026-10-25). Through the selectors module's default, as every wait on
     HQPlayer (hqplayer_client.wait_on): select.select refuses a descriptor
     past 1023. Keepalives on the connection: an idle socket reaped without
-    an RST would swallow every later NOTIFY. A connection that fails is said
-    once, then quietly retried every RETRY_S until it holds; a handler that
-    fails is said (the database's trouble as a warning, a bug with its
-    traceback), and the connection, which did nothing wrong, listens on —
-    but for the sweep, which is retried on a connection made again. With
-    `notify_sweeps` the notify's handler is a sweep too — it reads the whole
-    state its channel announces, never the notifies — and one that fails is
-    made again the same way: the move it missed would otherwise wait for
-    the next NOTIFY of its kind.
+    an RST would swallow every later NOTIFY.
+
+    Only the database's trouble is outlived (B-376), as sync_walk.listen
+    does on the asyncio side. The connection's loss is said once, as a
+    warning, and the connection made again after RETRY_S, doubling to
+    RETRY_MAX_S while it is refused; its return is said. A handler that meets
+    the database away is said as a warning too, and the connection, which did
+    nothing wrong, listens on — but for the sweep, which is made again on a
+    connection made again, on the same waits. With `notify_sweeps` the
+    notify's handler is a sweep too — it reads the whole state its channel
+    announces, never the notifies — and one that fails is made again the
+    same way: the move it missed would otherwise wait for the next NOTIFY of
+    its kind. Anything else — a handler's bug, the listener's own — is said
+    with its traceback and ends the listener: said again at each NOTIFY, or
+    retried for ever, it would be the log's noise and still a bug.
     """
 
-    RETRY_S = 2
+    RETRY_S = 1
+    RETRY_MAX_S = 30
     # Busy when its stop comes — in a handler, or in a connect: the stop waits
     # this long, then leaves it to end (the thread is a daemon) and says so
     STOP_WAIT_S = 2
@@ -285,7 +295,8 @@ class Listener:
             logger.warning("%s: still busy %g s after the stop", self.name, self.STOP_WAIT_S)
 
     def _run(self, wake: socket.socket) -> None:
-        failing = False
+        failing = False             # the connection's loss said, its return not yet
+        lost = 0                    # rounds the database ended, in a row
         with selectors.DefaultSelector() as sel:
             sel.register(wake, selectors.EVENT_READ)
             try:
@@ -307,60 +318,71 @@ class Listener:
                         # The sweep is the connect's last step: one that
                         # failed is made again on a new connection, or what
                         # came while it was down waits for the next NOTIFY
-                        if self._call(f"its sweep failed — swept again on a connection made in "
-                                      f"{self.RETRY_S:g} s", self.on_connect):
-                            # By its number: a connection psycopg2 found broken
-                            # refuses fileno(), and the key would stay behind
-                            fd = conn.fileno()
-                            sel.register(fd, selectors.EVENT_READ)
-                            try:
-                                while not any(key.fileobj is wake for key, _ in sel.select()):
-                                    conn.poll()
-                                    if conn.notifies:
-                                        notifies = list(conn.notifies)
-                                        conn.notifies.clear()
-                                        if not self.notify_sweeps:
-                                            self._call("its handler failed", self.on_notify, notifies)
-                                        elif not self._call(
-                                                f"its sweep failed — swept again on a connection made "
-                                                f"in {self.RETRY_S:g} s", self.on_notify, notifies):
-                                            break
-                                else:
-                                    return
-                            finally:
-                                sel.unregister(fd)
-                    except psycopg2.Error as e:
+                        trouble = self._db_trouble(self.on_connect)
+                        if trouble is None:
+                            lost = 0
+                            trouble = self._heard(conn, sel, wake)
+                            if trouble is None:      # stopped
+                                return
+                        lost += 1
+                        logger.warning("%s: its sweep failed — swept again on a connection made in %g s: %s",
+                                       self.name, self._wait(lost), str(trouble).strip())
+                    except LOST_CONNECTION as e:
                         if sel.select(0):            # stopped meanwhile: nothing to retry or say
                             return
+                        lost += 1
                         if not failing:
-                            logger.warning("%s: %s — retried every %g s", self.name,
-                                           str(e).strip(), self.RETRY_S)
+                            logger.warning("%s: %s — connecting again in %g s, doubling to %g s", self.name,
+                                           str(e).strip(), self._wait(lost), self.RETRY_MAX_S)
                         failing = True
                     except Exception:
                         if sel.select(0):
                             return
-                        logger.exception("%s failed — listening again in %g s", self.name,
-                                         self.RETRY_S)
+                        logger.exception("%s failed — the LISTEN on %s ended: nothing said there is heard "
+                                         "until a restart", self.name, ", ".join(self.channels))
+                        return
                     finally:
                         if conn is not None:
                             conn.close()
-                    if sel.select(self.RETRY_S):
+                    if sel.select(self._wait(lost)):
                         return
             finally:
                 wake.close()
 
-    def _call(self, failed: str, handler, *args) -> bool:
-        """`handler(*args)`; False when it failed, said: the database's
-        trouble as a warning — a connection the pool held went with a
-        PostgreSQL restart — any other with its traceback."""
+    def _heard(self, conn, sel, wake: socket.socket) -> Optional[Exception]:
+        """`conn`'s notifies handled until the stop (None) or a notify's
+        sweep that met the database away (its error)."""
+        # By its number: a connection psycopg2 found broken refuses
+        # fileno(), and the key would stay behind
+        fd = conn.fileno()
+        sel.register(fd, selectors.EVENT_READ)
+        try:
+            while not any(key.fileobj is wake for key, _ in sel.select()):
+                conn.poll()
+                if conn.notifies:
+                    notifies = list(conn.notifies)
+                    conn.notifies.clear()
+                    trouble = self._db_trouble(self.on_notify, notifies)
+                    if trouble is not None and self.notify_sweeps:
+                        return trouble
+                    if trouble is not None:
+                        logger.warning("%s: its handler failed: %s", self.name, str(trouble).strip())
+            return None
+        finally:
+            sel.unregister(fd)
+
+    def _wait(self, lost: int) -> float:
+        return min(self.RETRY_S * 2 ** (lost - 1), self.RETRY_MAX_S)
+
+    @staticmethod
+    def _db_trouble(handler, *args) -> Optional[Exception]:
+        """`handler(*args)`; the database's trouble it met — a connection
+        the pool held went with a PostgreSQL restart — or None. Anything
+        else it raises is a bug, and propagates."""
         if handler is None:
-            return True
+            return None
         try:
             handler(*args)
-            return True
-        except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
-            logger.warning("%s: %s: %s", self.name, failed, str(e).strip())
-            return False
-        except Exception:
-            logger.exception("%s: %s", self.name, failed)
-            return False
+        except LOST_CONNECTION as e:
+            return e
+        return None

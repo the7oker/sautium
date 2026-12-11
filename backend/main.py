@@ -1162,12 +1162,12 @@ async def lifespan(app: FastAPI):
         _sync_walk = _build_sync_walk()
         _sync_walk.bind()
         _sync_walk_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_sync_request": lambda: _sync_walk.request("request")},
                 lambda: _sync_walk.running)),
-            asyncio.create_task(_sync_walk.dispatch_loop()),
-            asyncio.create_task(_sync_walk.interval_loop()),
+            _host_task(_sync_walk.dispatch_loop()),
+            _host_task(_sync_walk.interval_loop()),
         ]
         from routers.sync import sharing_hooks
         sharing_hooks.append(_walk_follows_sharing(asyncio.get_running_loop(), _sync_walk))
@@ -1180,7 +1180,7 @@ async def lifespan(app: FastAPI):
         _lb_cycle = _build_lb_cycle(_sync_walk)
         _lb_cycle.bind()
         _lb_cycle_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_lb_pending": lambda: _lb_cycle.request("pending"),
                  "sautium_lb_request": lambda: _lb_cycle.request("request"),
@@ -1188,8 +1188,8 @@ async def lifespan(app: FastAPI):
                 lambda: _lb_cycle.running,
                 # A page's request made while no LISTEN was up is asked now.
                 on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()))),
-            asyncio.create_task(_lb_cycle.dispatch_loop()),
-            asyncio.create_task(_lb_cycle.interval_loop()),
+            _host_task(_lb_cycle.dispatch_loop()),
+            _host_task(_lb_cycle.interval_loop()),
         ]
 
         # The MusicBrainz slice cycle — until 2026-09-24 launcher-only, so a
@@ -1201,11 +1201,11 @@ async def lifespan(app: FastAPI):
         _mb_cycle = _build_mb_cycle(_sync_walk)
         _mb_cycle.bind()
         _mb_cycle_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url, _mb_cycle_wakes(), lambda: _mb_cycle.running,
                 on_listening=lambda: asyncio.create_task(_dumps_changed()))),
-            asyncio.create_task(_mb_cycle.dispatch_loop()),
-            asyncio.create_task(_mb_cycle.interval_loop()),
+            _host_task(_mb_cycle.dispatch_loop()),
+            _host_task(_mb_cycle.interval_loop()),
         ]
 
         if _lan_discovery is not None:
@@ -1529,7 +1529,7 @@ async def lifespan(app: FastAPI):
     if _sync_walk is not None:
         _sync_walk.stop()
     for _task in (*_mb_cycle_tasks, *_lb_cycle_tasks, *_sync_walk_tasks, *_host_tasks):
-        if _task in _host_tasks and _task.done():
+        if _task.done():
             continue        # ended by itself: a failure was said as it ended (_host_task)
         _task.cancel()
         try:

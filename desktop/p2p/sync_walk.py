@@ -57,7 +57,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Iterable, Optional
 from urllib.parse import urlsplit
 
 import psycopg2
@@ -387,49 +387,96 @@ async def wait_readable(conn) -> None:
         wake.close()
 
 
+# A LISTEN connection's own loss — PostgreSQL restarted, the socket dropped —
+# is the database's, and the one failure a LISTEN loop outlives: anything
+# else is a bug, and ends it (B-376: a bug said at debug and retried every
+# 5 s hung a test file 45 minutes, and on a launcher would have left every
+# channel of its loop deaf, nothing in the log).
+LOST_CONNECTION = (psycopg2.OperationalError, psycopg2.InterfaceError)
+RECONNECT_FIRST_S = 1
+RECONNECT_MAX_S = 30
+
+
+async def listen(db_dsn: str, channels: Iterable[str],
+                 on_notes: Callable[[object, list], Awaitable[None]],
+                 running: Callable[[], bool],
+                 on_listening: Optional[Callable[[], None]] = None) -> None:
+    """LISTEN on `channels` while `running()`, awaiting `on_notes(conn,
+    notes)` with the notifies each read collected — on the event loop, so
+    anything long is a task; `conn` is idle between the waits, free for a
+    query, and the notifies a query collects are taken before the next wait.
+    Waits on the socket until it has something to read (wait_readable), so
+    the task's cancel ends the wait at once. `on_listening` runs each time
+    the LISTENs are in place, the first time and after every reconnect: a
+    state whose change is announced by a notify is read again then, so a
+    change no one was listening for is not lost.
+
+    The connection's loss (or a handler's, meeting the database away) is
+    said once, as a warning, and the connection made again after
+    RECONNECT_FIRST_S, doubling to RECONNECT_MAX_S while it is refused; its
+    return is said. Anything else raised here ends the loop:
+    it propagates, a note naming the channels, for the task's owner to say."""
+    channels = tuple(channels)
+    lost = 0                    # connections lost or refused in a row
+    while running():
+        conn, wait = None, None
+        try:
+            # Keepalives: an idle socket reaped without an RST would hold
+            # the wait for ever, the loss never seen
+            conn = psycopg2.connect(db_dsn, keepalives=1, keepalives_idle=30,
+                                    keepalives_interval=10, keepalives_count=3)
+            conn.set_isolation_level(
+                psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+            with conn.cursor() as cur:
+                for channel in channels:
+                    cur.execute(f"LISTEN {channel}")
+            if lost:
+                logger.info("LISTEN %s: listening again", ", ".join(channels))
+                lost = 0
+            if on_listening:
+                on_listening()
+            while running():
+                if not conn.notifies:
+                    await wait_readable(conn)
+                    conn.poll()
+                notes = list(conn.notifies)
+                conn.notifies.clear()
+                if notes:
+                    await on_notes(conn, notes)
+        except LOST_CONNECTION as e:
+            if not running():
+                return
+            wait = min(RECONNECT_FIRST_S * 2 ** lost, RECONNECT_MAX_S)
+            if not lost:
+                logger.warning("LISTEN %s: the connection was lost (%s) — connecting again in %g s, "
+                               "doubling to %g s", ", ".join(channels), str(e).strip(), wait,
+                               RECONNECT_MAX_S)
+            lost += 1
+        except Exception as e:
+            e.add_note(f"the LISTEN on {', '.join(channels)} ended: nothing said there is heard "
+                       f"until a restart")
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
+        if wait is not None:
+            await asyncio.sleep(wait)
+
+
 async def listen_notifications(db_dsn: str,
                                handlers: dict[str, Callable[[], None]],
                                running: Callable[[], bool],
                                on_listening: Optional[Callable[[], None]] = None) -> None:
-    """LISTEN on every channel in `handlers` and call a channel's handler
-    once per poll in which it fired, however many notifies arrived.
-    Waits on the socket until it has something to read (wait_readable), so
-    the task's cancel ends the wait at once; a dropped connection is
-    reopened after 5 s. Handlers run on the event
-    loop — schedule anything long as a task. `on_listening` runs each time
-    the LISTENs are in place, the first time and after every reconnect: a
-    state whose change is announced by a notify is read again then, so a
-    change no one was listening for is not lost."""
-    while running():
-        conn = None
-        try:
-            conn = psycopg2.connect(db_dsn)
-            conn.set_isolation_level(
-                psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
-            with conn.cursor() as cur:
-                for channel in handlers:
-                    cur.execute(f"LISTEN {channel}")
-            if on_listening:
-                on_listening()
-            while running():
-                await wait_readable(conn)
-                conn.poll()
-                fired = set()
-                while conn.notifies:
-                    fired.add(conn.notifies.pop(0).channel)
-                for channel in fired:
-                    handler = handlers.get(channel)
-                    if handler:
-                        handler()
-        except Exception as e:
-            logger.debug(f"LISTEN {sorted(handlers)} error: {e}")
-            await asyncio.sleep(5)
-        finally:
-            if conn:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+    """listen() on every channel in `handlers`, calling a channel's handler
+    once per read in which it fired, however many notifies arrived."""
+
+    async def on_notes(_conn, notes: list) -> None:
+        for channel in {note.channel for note in notes}:
+            handler = handlers.get(channel)
+            if handler:
+                handler()
+
+    await listen(db_dsn, handlers, on_notes, running, on_listening)
 
 
 class DeadAddresses:
