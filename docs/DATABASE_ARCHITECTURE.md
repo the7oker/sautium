@@ -910,7 +910,11 @@ trimmed, its case its own — so no spelling a node sends stands in for
 another's; a kept answer carries the day it was fetched and the day it
 expires (`fetched_at`, `expires_at`: UTC midnights since 2026-12-11 — a hit
 costs nothing, so an instant would tell any node when one person asked),
-and the cache keeps the day each item was last asked, never its moment. A
+and it lives to that very midnight: whole days from the start of its fetch
+day, as many as its life allows (30 at most, a shorter `Cache-Control` or
+`Expires` winning; under a day, nothing is kept), so a node asking an item
+until its first miss learns the day it was fetched alone. The cache keeps
+the day each item was last asked, never its moment. A
 request is the node's birth certificate and an Ed25519 signature over its
 path, its second, a nonce and its digest, good for a minute either side of
 the Worker's clock, its signature kept a minute past that (since

@@ -447,12 +447,17 @@ const scenarios = {
     out.sweepCalls = upstreamCount() - beforeSweep;
     out.keysAfterSweep = tables().cache.map((r) => r.k);
     out.alarmAgain = desk.alarm() !== null;
-    // A shorter Cache-Control from Last.fm wins; no-store keeps nothing.
+    // A shorter Cache-Control from Last.fm wins, in the whole days it allows
+    // from the fetch day's start; under a day nothing is kept; no-store
+    // keeps nothing.
+    clock.offset += Math.floor(Date.now() / DAY) * DAY + DAY + 21 * 3_600_000 - Date.now();      // 21:00
+    upstream.headers = { "Cache-Control": `public, max-age=${3 * 86_400 + 5 * 3_600}` };
+    await ask(a, "/v1/artist/tags", { artist: "Three Days" });
+    out.threeDaysEnd = tables().cache.find((r) => r.k.includes("Three Days")).expires
+      - Math.floor(Date.now() / DAY) * DAY;
     upstream.headers = { "Cache-Control": "public, max-age=3600" };
     await ask(a, "/v1/artist/tags", { artist: "Short Lived" });
-    out.shortExpiresIn = tables().cache.find((r) => r.k.includes("Short Lived")).expires - Date.now();
-    clock.offset += 2 * 3_600_000;
-    out.shortAfter2h = await cached(a, "/v1/artist/tags", { artist: "Short Lived" });
+    out.shortKept = tables().cache.some((r) => r.k.includes("Short Lived"));
     upstream.headers = { "Cache-Control": "no-store" };
     await ask(a, "/v1/artist/tags", { artist: "Never Kept" });
     out.noStoreKept = tables().cache.some((r) => r.k.includes("Never Kept"));
@@ -476,6 +481,32 @@ const scenarios = {
     return out;
   },
 
+  async probe() {
+    // Two items fetched the same day, at 03:10 and at 21:50, each asked
+    // again every ten days: both answered a second before the midnight 30
+    // days on, both missed at it — a node asking an item until its first
+    // miss learns the day it was fetched, and no more.
+    const node = await newNode();
+    const day = Math.floor(realNow() / DAY) * DAY;
+    const at = async (ms, artist) => {
+      clock.offset = ms - realNow();
+      return (await ask(node, "/v1/artist/info", { artist })).body;
+    };
+    const items = [["Early Probe", 3 * 3_600_000 + 10 * 60_000], ["Late Probe", 21 * 3_600_000 + 50 * 60_000]];
+    const stamps = [];
+    for (const [artist, t] of items) {
+      const body = await at(day + t, artist);
+      stamps.push([body.fetched_at, body.expires_at]);
+    }
+    for (const d of [10, 20]) for (const [artist] of items) await at(day + d * DAY + 12 * 3_600_000, artist);
+    const end = day + 30 * DAY;
+    const before = [];
+    for (const [artist] of items) before.push((await at(end - 1000, artist)).cached === true);
+    const atEnd = [];
+    for (const [artist] of items) atEnd.push((await at(end, artist)).cached === true);
+    return { day, stamps, before, atEnd };
+  },
+
   async eviction() {
     // --patch makes the cache small: the least recently asked goes first, and it never holds more.
     const node = await newNode();
@@ -491,7 +522,7 @@ const scenarios = {
     const firstAgain = (await ask(node, "/v1/tag/info", { tag: names[0] })).body.cached === true;
     const secondAgain = (await ask(node, "/v1/tag/info", { tag: names[1] })).body.cached === true;
     return { cap, total: kept.reduce((s, r) => s + r.bytes, 0), count: kept.length, firstAgain, secondAgain,
-             callsForTheTwo: upstreamCount() - before };
+             callsForTheTwo: upstreamCount() - before, usedAreDays: kept.every((r) => r.used % DAY === 0) };
   },
 
   async counter() {
@@ -516,9 +547,12 @@ const scenarios = {
     const raisedByVariable = (await ask(node, "/v1/artist/info", { artist: "Variable" })).status;
     delete env.NETWORK_CAP;
     // A call counts for the day under way and the 32 after it: still a
-    // minute before the midnight that ends them, gone at it.
+    // minute before the midnight that ends them — the sweep run and the desk
+    // started again from its tables then — and gone at it.
     const frees = Date.parse(refused.body.frees_at);
     clock.offset = frees - 60_000 - realNow();
+    await desk.fire();
+    await restartDesk();
     const lastMinute = (await ask(node, "/v1/artist/info", { artist: "Not Yet" })).status;
     clock.offset = frees - realNow();
     const after = await ask(node, "/v1/artist/info", { artist: "Next Window" });

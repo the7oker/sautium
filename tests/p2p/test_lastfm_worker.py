@@ -219,10 +219,27 @@ def test_the_sweep_drops_what_expired_or_idled_and_asks_lastfm_nothing():
 
 
 def test_a_shorter_cache_control_from_lastfm_wins_and_no_store_keeps_nothing():
+    """In whole days from the start of the fetch day, as many as Last.fm's
+    word allows: three days and five hours, fetched at 21:00, keep three —
+    never a fourth day's midnight its life would cross; an hour keeps
+    nothing."""
     r = _run("cache")
-    assert 3_500_000 < r["shortExpiresIn"] <= 3_600_000
-    assert r["shortAfter2h"] is False
+    assert r["threeDaysEnd"] == 3 * 86_400_000
+    assert r["shortKept"] is False
     assert r["noStoreKept"] is False
+
+
+def test_an_answer_lives_to_the_midnight_its_expiry_names_so_a_probe_learns_the_day_alone():
+    """A hit is free, so a node could ask an item until its first miss: the
+    answer ends exactly at the midnight `expires_at` names, so the miss tells
+    the day it was fetched — which `fetched_at` already says — never the
+    instant."""
+    r = _run("probe")
+    day0 = r["day"] // 86_400_000
+    for fetched, expires in r["stamps"]:                # fetched at 03:10 and at 21:50 the same day
+        assert fetched.endswith("T00:00:00.000Z") and expires.endswith("T00:00:00.000Z")
+        assert (_day(fetched), _day(expires)) == (day0, day0 + 30)
+    assert r["before"] == [True, True] and r["atEnd"] == [False, False]
 
 
 def test_an_answer_carries_its_fetch_day_and_expiry_day_and_the_cache_keeps_no_instant_of_an_ask():
@@ -255,6 +272,7 @@ def test_the_cache_counts_its_bytes_and_never_holds_more_than_its_cap():
     assert r["firstAgain"] is True          # asked again before the others: kept
     assert r["secondAgain"] is False        # the least recently asked went first
     assert r["callsForTheTwo"] == 1
+    assert r["usedAreDays"] is True         # a hit writes its day, never its instant
 
 
 def test_the_cap_is_forty_megabytes():
@@ -285,8 +303,9 @@ def test_no_variable_raises_the_network_cap():
 
 def test_the_window_is_32_days_and_lets_the_old_calls_go():
     """Counted by day, never by hour: a call counts for the day under way and
-    the 32 after it — still a minute before the midnight that ends them, gone
-    at it, which the refusal names."""
+    the 32 after it — still a minute before the midnight that ends them, the
+    sweep run and the desk started again from its tables, and gone at it,
+    which the refusal names."""
     r = _patched("counter", {"const NETWORK_CAP = 49_000;": "const NETWORK_CAP = 12;"})
     assert r["refused"]["frees_at"].endswith("T00:00:00.000Z") and _day(r["refused"]["frees_at"]) == r["day0"] + 33
     assert r["lastMinute"] == 503 and r["afterWindow"] == 200

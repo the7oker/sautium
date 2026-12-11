@@ -11,9 +11,10 @@
  *     tag's info: one item a request, the answer reshaped to the fields the
  *     app uses — every image dropped, Last.fm's `url` fields and the bios'
  *     licence notices kept — and kept in one countable cache: at most 40 MB,
- *     a fetch's life at most 30 days (an upstream Cache-Control or Expires
- *     that is shorter wins), gone 14 days after the day it was last asked,
- *     filled only by a node's request;
+ *     an answer kept whole days from the start of its fetch day, at most 30
+ *     and never longer than an upstream Cache-Control or Expires allows
+ *     (under a day, not at all), gone 14 days after the day it was last
+ *     asked, filled only by a node's request;
  *   - the person's own account, through the ticket their node was handed at
  *     the session exchange: the scrobble (batches of at most 50), the
  *     now-playing, the newest listens of their history. The Worker signs
@@ -719,11 +720,14 @@ export class LastfmDesk {
       body = { ok: true, data };
     }
     const life = Math.min(CACHE_LIFE_MS, answer.lifeMs);
-    // Their days, never their instants: a hit costs nothing, and an instant
-    // would date, for any node that asks, one person's page or play.
-    body = { ...body, fetched_at: new Date(midnight(now)).toISOString(),
-             expires_at: new Date(midnight(now + life)).toISOString() };
-    if (life > 0) this.keep(ask.cacheKey, body, now, now + life);
+    // Kept whole days from the start of its fetch day, as many as its life
+    // allows, none under a day, and said as those days: a hit costs nothing,
+    // so a node could ask until the first miss, and an end or a stamp at any
+    // instant but a midnight would date one person's page or play for it.
+    const fetched = midnight(now);
+    const end = fetched + Math.floor(life / DAY) * DAY;
+    body = { ...body, fetched_at: new Date(fetched).toISOString(), expires_at: new Date(end).toISOString() };
+    if (end > now) this.keep(ask.cacheKey, body, now, end);
     return [200, body];
   }
 

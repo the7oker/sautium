@@ -231,11 +231,11 @@ as a line below says. What leaves, and where:
 - **Metadata services**, by name (artist, album or track title) or by id — Last.fm, through the Worker above
   (biographies, tags, similar artists, seen by Last.fm with the Worker's address, not yours; your plays under
   your account only once you connect it and keep **Scrobbling** on — sent in batches, at once when 50 wait and
-  otherwise within hours of a pause or stop (13 at most while this node's share of the network's scrobbles
-  lasts; a play Last.fm refuses waits longer, set aside so the plays after it go), and a play left unsent for two
-  weeks — Scrobbling off, the account to connect again, the road closed, the share spent — dropped, as Last.fm
-  takes none older; switch it off in **Profile**, which sends nothing from then on and what waits once it is on
-  again, and take the access back at last.fm/settings/applications),
+  otherwise within hours of a pause or stop (13 at most while this node's share of the network's scrobbles lasts;
+  a play Last.fm refuses waits longer, set aside so the plays after it go, and one it refuses on its own is
+  dropped), and a play left unsent for two weeks — Scrobbling off, the account to connect again, the road closed,
+  the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
+  then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
   Archive, the Deezer public API (artist photos, catalogue lookup, 30-second previews), LRCLIB and, with your
   own token, Genius. The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
