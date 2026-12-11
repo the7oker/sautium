@@ -167,8 +167,10 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   carries the HQPlayer rows' dot (Online, Not answering now, checking…); the
   scan asks the kept renderers first and its word (`running.kept`) redraws
   their dots in place mid-scan; any change of the kept renderers (`listed`)
-  reads the list once; a kept renderer goes only by its ×, whose toast
-  offers Undo. The drawer
+  reads the list once; a kept renderer goes only by its ×, which since
+  2026-12-11 (B-370) asks in the row's place — its buttons away from the
+  ×, armed after the double-tap interval — and holds the forgotten row
+  still there until the screen is left. The drawer
   row's hint shows the active output's label from the SSE `output` field.
   Browser-renderer semantics: the tab that taps "This device" becomes
   the renderer (its tap doubles as the autoplay-unlock gesture); a

@@ -378,7 +378,7 @@ def test_the_kept_renderers_reach_is_drawn_in_place_while_the_scan_runs(out):
 
 
 def test_a_change_of_the_kept_renderers_reads_the_list_once(out):
-    """A Forget, its Undo or a renderer kept at a pick — on this page or
+    """A Forget or a renderer kept at a pick — on this page or
     another — is told (`listed`), and the picker reads its list once."""
     assert out["listed"] == {"repaints": 1, "listed": 1}
 
@@ -449,59 +449,55 @@ globalThis.fetch = async (url, init) => {
   const [ok, body] = answers.shift();
   return { ok, json: async () => body };
 };
+%(gate)s
 %(code)s
-const listeners = {};
 const row = { dataset: { udn: 'uuid:phone' }, innerHTML: '<i>as drawn</i>' };
-const root = {
-  addEventListener: (type, fn, capture) => { listeners[type] = { fn, capture }; },
-  removeEventListener: (type, fn) => { if (listeners[type] && listeners[type].fn === fn) delete listeners[type]; },
-  querySelectorAll: () => [{}, row],
-};
+const root = { querySelectorAll: () => [{}, row] };
 // a tap: its press (none by keyboard), then its click; whether the screen got it
 const tap = (down, at) => {
-  if (down !== null) listeners.pointerdown.fn({ timeStamp: down });
+  if (down !== null) _outputPress({ timeStamp: down });
   let stopped = false;
-  listeners.click.fn({ timeStamp: at, stopPropagation() { stopped = true; }, preventDefault() {} });
+  _outputEarly({ timeStamp: at, stopPropagation() { stopped = true; }, preventDefault() {} });
   return !stopped;
 };
 const tick = () => new Promise(r => setImmediate(r));
 (async () => {
   const out = {};
-  let flow = _forgetRenderer(root, row, 1000);
-  const held = _outputForgets.get('uuid:phone');
-  out.asked = { state: held.state, at: held.at, name: held.name, drawn: held.drawn, calls: calls.length,
-                capture: [listeners.pointerdown.capture, listeners.click.capture] };
+  // the gate: a tap at 1000 opened the question (or answered one)
+  _outputArmFrom = 1000;
   // the double-tap's second, by its press, wherever it lands; a held press
-  // too; by keyboard, by its click; and a tap once the interval is over
-  out.taps = [tap(1050, 1100), tap(1450, 1520), tap(null, 1400), tap(1600, 1650), tap(null, 1600)];
-  // Forget, refused: said, asked again — armed from the Forget's tap
-  held.armFrom = 2000;
+  // too; by keyboard, by its click; a tap once the interval is over; and a
+  // keyboard click after a press that was stopped is measured by itself
+  out.taps = [tap(1050, 1100), tap(1450, 1520), tap(null, 1400), tap(1600, 1650), tap(null, 1600),
+              tap(1100, 1150), tap(null, 1700)];
+  let flow = _forgetRenderer(root, row);
+  const held = _outputForgets.get('uuid:phone');
+  out.asked = { state: held.state, at: held.at, name: held.name, drawn: held.drawn, calls: calls.length };
+  // Forget, refused: said, asked again
   answers.push([false, { detail: 'refused here' }]);
   held.answer(true);
   await tick(); await tick();
-  out.refused = { state: held.state, toast: toasts[0], taps: [tap(2100, 2150), tap(2600, 2650)] };
+  out.refused = { state: held.state, toast: toasts[0], asked: typeof held.answer };
   // Forget again: forgotten, its place held with what the node answered
-  held.armFrom = 3000;
   answers.push([true, { ok: true, removed: true, output: true, boot: 'b', listed: 4 }]);
   held.answer(true);
   await flow;
   out.forgotten = { state: held.state, output: held.output, boot: held.boot, listed: held.listed,
-                    kept: _outputForgets.get('uuid:phone') === held, listeners: Object.keys(listeners),
-                    calls: calls.slice(), redraws };
+                    kept: _outputForgets.get('uuid:phone') === held, calls: calls.slice(), redraws };
   // Cancel: no Forget, the row its own again
   _outputForgets.clear();
-  flow = _forgetRenderer(root, row, 4000);
+  flow = _forgetRenderer(root, row);
   _outputForgets.get('uuid:phone').answer(false);
   await flow;
-  out.cancelled = { held: _outputForgets.size, calls: calls.length, listeners: Object.keys(listeners) };
+  out.cancelled = { held: _outputForgets.size, calls: calls.length };
   // the screen left with the question up (its `left`): nothing sent, nothing held
-  flow = _forgetRenderer(root, row, 5000);
+  flow = _forgetRenderer(root, row);
   for (const h of _outputForgets.values()) if (h.answer) h.answer(false);
   _outputForgets.clear();
   await flow;
-  out.left = { held: _outputForgets.size, calls: calls.length, listeners: Object.keys(listeners) };
+  out.left = { held: _outputForgets.size, calls: calls.length };
   // the screen left while the Forget is out: done, and held nowhere
-  flow = _forgetRenderer(root, row, 6000);
+  flow = _forgetRenderer(root, row);
   answers.push([true, { ok: true, removed: false, output: false, boot: 'b', listed: 4 }]);
   _outputForgets.get('uuid:phone').answer(true);
   _outputForgets.clear();
@@ -514,23 +510,24 @@ const tick = () => new Promise(r => setImmediate(r));
 
 def test_forget_asks_and_the_double_taps_second_answers_nothing():
     """The × asks, in its row's place: nothing is sent until a tap answers
-    Forget. A tap that went down within the double-tap interval of the × —
-    by its press, so a held one too; by keyboard, by its click — is stopped
-    before it reaches anything on the screen; one after it is a tap. A
-    refusal is said in words and asks again, armed from the Forget's own
-    tap. Forgotten, the row is held with the change the node answered (its
-    place stays until a read at or past it lists the renderer again); Cancel,
-    or the screen left, sends nothing and holds nothing."""
-    start = SHELL.index("\n  async function _forgetRenderer(root, row, armFrom) {\n") + 1
+    Forget. The picker's gate stops a click whose press went down within the
+    double-tap interval of the tap that opened or answered the question — a
+    held press too; by keyboard, by its click — before it reaches anything
+    on the screen; one after it is a tap. A refusal is said in words and
+    asks again. Forgotten, the row is held with the change the node answered
+    (its place stays until a read at or past it lists the renderer again);
+    Cancel, or the screen left, sends nothing and holds nothing."""
+    start = SHELL.index("\n  async function _forgetRenderer(root, row) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
-    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code}], capture_output=True, timeout=30)
+    gate = SHELL[SHELL.index("\n  let _outputArmFrom = -Infinity;\n"):SHELL.index("\n  let _outputScanSubs = null;\n")]
+    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "gate": gate}], capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     said = json.loads(proc.stdout)
+    assert said["taps"] == [False, False, False, True, True, False, True]
     assert said["asked"] == {"state": "asking", "at": 1, "name": "Phone <1>", "drawn": "<i>as drawn</i>",
-                             "calls": 0, "capture": [True, True]}
-    assert said["taps"] == [False, False, False, True, True]
+                             "calls": 0}
     refused = said["refused"]
-    assert refused["state"] == "asking" and refused["taps"] == [False, True]
+    assert (refused["state"], refused["asked"]) == ("asking", "function")
     toast = refused["toast"]
     assert (toast["kind"], toast["key"], toast["title"]) == ("error", "output.forget.uuid:phone",
                                                              "Renderer not forgotten")
@@ -539,9 +536,9 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
     assert forgotten["calls"] == [{"url": "/api/player/outputs/dlna/remove", "body": {"udn": "uuid:phone"}}] * 2
     assert (forgotten["state"], forgotten["output"], forgotten["boot"], forgotten["listed"],
             forgotten["kept"]) == ("forgotten", True, "b", 4, True)
-    assert forgotten["listeners"] == [] and forgotten["redraws"] >= 4
-    assert said["cancelled"] == {"held": 0, "calls": 2, "listeners": []}
-    assert said["left"] == {"held": 0, "calls": 2, "listeners": []}
+    assert forgotten["redraws"] >= 4
+    assert said["cancelled"] == {"held": 0, "calls": 2}
+    assert said["left"] == {"held": 0, "calls": 2}
     assert said["leftSending"] == {"held": 0, "calls": 3}
 
 
@@ -570,6 +567,6 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
         < forgotten.index('data-udn="uuid:kitchen"')
     still = forgotten[forgotten.index('data-held-udn="uuid:speaker"'):forgotten.index('data-udn="uuid:kitchen"')]
     assert "data-forget-answer" not in still and "select-renderer" not in still.split("inert>")[0]
-    assert "Forgotten — a scan lists it again if it answers" in still
+    assert "Forgotten — a scan finds it again if it answers" in still
     assert "Forgotten — it was the audio output: choose another" in held["wasOutput"]
     assert 'data-held-udn="uuid:speaker"' in held["alone"] and 'data-scan-empty="dlna"' not in held["alone"]

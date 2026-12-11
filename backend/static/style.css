@@ -7746,9 +7746,11 @@ html { -webkit-tap-highlight-color: transparent; }
    over it the question on the line the × was on, its buttons at the row's
    other end, coming in as they arm (--arm-left: what is left of the
    double-tap interval). Forgotten, the row stays, still, for the visit. */
-.form-row.output-held { position: relative; }
+/* a desktop double-click on the × selects no word of the question */
+.form-row.output-held { position: relative; user-select: none; -webkit-user-select: none; }
 .output-held-under { visibility: hidden; }
 .output-held-over {
+  outline: none;
   position: absolute;
   inset: 0;
   display: flex;
@@ -7784,8 +7786,9 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .output-held-acts .ai-confirm-btn {
   height: calc(28 * var(--px));
-  animation: output-held-arm var(--dur-fast) var(--ease-standard) var(--arm-left, 0ms) both;
+  animation: output-held-arm var(--dur-base) var(--ease-standard) var(--arm-left, 0ms) both;
 }
+.output-held-acts.is-armed .ai-confirm-btn { animation: none; }
 .output-held-acts .ai-confirm-btn:disabled { opacity: 0.45; cursor: default; animation: none; }
 @keyframes output-held-arm {
   from { opacity: 0; }

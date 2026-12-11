@@ -518,7 +518,7 @@ second activation impossible while the first is in flight — never
   down sooner is stopped before it reaches anything on the screen, and the
   buttons come in as they arm. An input interval, the platforms' own
   window, never a wait for a state; `click.detail` is no such fact (Chrome
-  counts a touch 450 ms after the first as a new first). The renderer's ×
+  counts a touch that lands 450 ms after the first lifts as a new first). The renderer's ×
   in the Output picker is the pattern (`_forgetRenderer`): the question in
   the row's place, the row held there until the screen is left, so nothing
   moves under the finger at any step.

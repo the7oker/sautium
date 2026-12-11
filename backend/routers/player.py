@@ -292,6 +292,10 @@ _dlna_looked: dict = {}
 # When each renderer added by hand last answered its add (time.monotonic): one
 # added while a scan runs is reached all the same at that scan's end
 _dlna_added: dict = {}
+# When each renderer forgotten since the scan under way began was forgotten
+# (time.monotonic): that scan reached it before the Forget, so its end does
+# not list it again — a later scan does. Emptied at each scan's end
+_dlna_forgotten: dict = {}
 # How many renderers an earlier scan reached and the last did not stay listed
 _UNREACHED_KEPT = 32
 # Held over each read-and-replace of the four above: the scan's end on its
@@ -1299,7 +1303,7 @@ async def _scan_look(course: _ScanCourse, look: asyncio.Future):
             if ep is not None:
                 entry["endpoint_id"] = ep["id"]
         hqps[(host, 4321)] = entry
-    global _hqp_discovered, _hqp_scanned, _dlna_discovered, _dlna_reached, _dlna_looked
+    global _hqp_discovered, _hqp_scanned, _dlna_discovered, _dlna_reached, _dlna_looked, _dlna_forgotten
     _hqp_discovered, _hqp_scanned = hqps, True
 
     fresh: dict[str, dict] = {}
@@ -1393,6 +1397,9 @@ async def _scan_look(course: _ScanCourse, look: asyncio.Future):
         # UDN changes (an app set up again) must not add a row at every scan
         # for the process's life. Reached = this scan's, and an address added
         # by hand that answered since the scan began.
+        for key in [k for k, at in _dlna_forgotten.items() if at >= course.began]:
+            fresh.pop(key, None)
+        _dlna_forgotten = {}
         unreached = [(k, v) for k, v in _dlna_discovered.items() if k not in fresh]
         _dlna_discovered = {**dict(unreached[-_UNREACHED_KEPT:]), **fresh}
         _dlna_reached = frozenset(fresh) | {k for k, at in _dlna_added.items() if at >= course.began}
@@ -1401,7 +1408,7 @@ async def _scan_look(course: _ScanCourse, look: asyncio.Future):
         for key, info in fresh.items():
             if key in pins or key == chosen:
                 note_renderer_location(key, info["location"])
-        if chosen in reached:
+        if chosen in fresh:
             # The active output follows the renderer to where the scan
             # reached it, when its own address no longer answers
             try:
@@ -1540,11 +1547,12 @@ async def dlna_remove(req: DlnaRemoveRequest):
         chosen = bool(active and udn_key(active.get("udn")) == key)
         if chosen:
             _write("output.dlna_renderer", None)
-    global _dlna_discovered
+    global _dlna_discovered, _dlna_forgotten
     with _dlna_lock:
         found = _dlna_discovered.get(key)
         if found is not None:
             _dlna_discovered = {k: v for k, v in _dlna_discovered.items() if k != key}
+        _dlna_forgotten = {**_dlna_forgotten, key: time.monotonic()}
     # What its Seeks showed (DlnaBackend._remember_opus_seek) goes with it:
     # learnt again at its next Seeks
     facts = _read("output.dlna_opus_seek") or {}
