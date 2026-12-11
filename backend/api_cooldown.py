@@ -23,8 +23,8 @@ Design:
     survives restarts. Single-process backend → a module dict is a
     sufficient cache (same assumption as the rest of the app).
 
-Sources are free-form: 'lastfm', 'deezer', 'musicbrainz', 'lrclib',
-'genius', and a streaming provider's own (its manifest's cooldown_source).
+Sources are free-form: 'lastfm', 'deezer', 'musicbrainz', 'lrclib', and a
+streaming provider's own (its manifest's cooldown_source).
 """
 
 import logging

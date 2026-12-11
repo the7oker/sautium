@@ -1103,8 +1103,21 @@ is about our own state, whose mutating party can send us an event; this is
 no precedent for it. One waiter per pending export, persisted
 (`listenbrainz_import.export_*`: a restart resumes it and never asks for a
 second), ended by completed, failed, expired or Disconnect, holding no model
-and no transaction while it waits. Query translation: ASCII queries bypass
-MT entirely.
+and no transaction while it waits. LRCLIB (`lrclib.py`, since 2026-12-11,
+LYRICS-2, within its API terms and docs): one pace per process, a request
+begun at most every 0.7 s (`lrclib.PACE_S`: ~86 a minute, under the ~90 an
+identified client may ask, past its 200–500 ms between requests), the waits
+all the pace's (`lrclib._turn`); a 429 or a 5xx pauses every request until
+its `Retry-After`, with jitter (1, 2 and 4 s where it names none), the call
+waiting it out up to 10 s and otherwise ending as a retryable `error`, a 429
+arming the persistent cooldown; the User-Agent names Sautium and its
+repository. A text is asked when its track plays or is opened (`lrclib.ask`:
+a play, the stream's lyrics enricher, `GET /api/player/lyrics`), the owned
+library's ahead only under the owner's switch "Lyrics for the whole library"
+(`enrichment.lyrics_whole_library`, off by default), the background loop's
+lyrics step, which waits while HQPlayer plays as every self-initiated pass
+does. A CLI `fetch-lyrics` is a process of its own, with its own pace. Query
+translation: ASCII queries bypass MT entirely.
 
 ---
 
@@ -1371,7 +1384,7 @@ external_metadata:
   entity_type metadata_entity_type  -- artist | album | track | genre
   entity_id   TEXT                  -- polymorphic, NOT an FK: the entity's
                                     -- uuid as text (genres included)
-  source      VARCHAR(50)           -- 'lastfm' | 'genius' | 'lrclib' | ...
+  source      VARCHAR(50)           -- 'lastfm' | 'lrclib' | ...
   metadata_type metadata_kind       -- bio | info | stats | lyrics | description
   data        JSONB                 -- the response, or what identifies it
   fetch_status fetch_status         -- success | not_found | error
@@ -1386,7 +1399,9 @@ never heard of. Without the row, every pass of the background loop would ask
 again, and the rate limiter would spend its budget re-learning the same
 absence (§ The enrichment pipeline, "Each step checks its own precondition").
 
-Written by `backend/lastfm.py`, `backend/lrclib.py`, `backend/genius.py`.
+Written by `backend/lastfm.py` and `backend/lrclib.py` (`backend/genius.py`
+too until 2026-12-11, when Genius left the code and its rows went with
+`db_migrate`'s `genius_lyrics_removed_v1`, LYRICS-2).
 
 **Measured 2026-09-18** — 79,118 rows, of which 42,984 are `not_found`:
 
@@ -1415,7 +1430,7 @@ node backup but in no share file and in no sync category
 ✅ The step that asked can read it back as its own precondition
 
 **Examples**: `LastFmService.enrich_artist` marking an artist Last.fm has no bio for;
-`lrclib` / `genius` marking a track neither service carries.
+`lrclib` marking a track LRCLIB does not carry.
 
 ---
 

@@ -237,8 +237,9 @@ as a line below says. What leaves, and where:
   the share spent — dropped, as Last.fm takes none older; switch it off in **Profile**, which sends nothing from
   then on and what waits once it is on again, and take the access back at last.fm/settings/applications),
   ListenBrainz (your plays only once you connect it and switch **Submit listens** on), MusicBrainz, Cover Art
-  Archive, the Deezer public API (artist photos, catalogue lookup, 30-second previews), LRCLIB and, with your
-  own token, Genius. The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
+  Archive, the Deezer public API (artist photos, catalogue lookup, 30-second previews) and LRCLIB (the lyrics of
+  each track you play, by its title, artist, album and length — of every track in your library once you switch
+  **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
 - **The Streaming library** — music you do not own plays through the demo channel (YouTube: one full listen a
   track, then a 30-second excerpt). On by default (off on a Nano node); its switch is the Streaming library's

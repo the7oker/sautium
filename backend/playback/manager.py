@@ -193,6 +193,7 @@ class PlaybackManager:
         self._persist_timer_lock = threading.Lock()
         self._preview_window_key = None   # (slot, queue version) the window last ran for
         self._shown_key = None            # (playing track, next track) Last.fm was last asked for
+        self._lyrics_key = None           # the playing track LRCLIB was last asked for
         # The slot the output plays or stands on — what the fetch lane's
         # window counts from (playback.substitute.Lane): the item, so an edit
         # before it moves the window with it. None: slot 1, where Play starts.
@@ -1097,6 +1098,17 @@ class PlaybackManager:
         import lastfm
         lastfm.ask_for_tracks([t for t in key if t])
 
+    def _ask_lyrics(self, item: QueueItem) -> None:
+        """The track that plays has its lyrics asked of LRCLIB (lrclib.ask,
+        the lazy rule of LYRICS-2): once per track, off this thread. An
+        excerpt's length is the clip's, so none is sent."""
+        if item.track_id == self._lyrics_key:
+            return
+        self._lyrics_key = item.track_id
+        import lrclib
+        lrclib.ask_later(item.track_id, item.title, item.artist, item.album,
+                         None if item.excerpt else item.duration_seconds)
+
     def _maintain_preview_window(self, idx, start=None) -> None:
         """Playback-position-keyed RAM bound for streamed/transcoded buffers —
         the long-standing eviction follow-up (the OOM path: a long phantom
@@ -1365,6 +1377,7 @@ class PlaybackManager:
         self._maintain_preview_window(idx, s.extra.get("start_slot"))
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
+            self._ask_lyrics(item)
         self.lane.maintain()
         if new_data["state"] == "playing" and s.position > 0 and item is not None and idx:
             # A slot of the queue sounds. What plays at no slot of it — another

@@ -1,10 +1,14 @@
 """Background enrichment loop — since 2026-09-05 the ONLY path that fetches
-metadata from public APIs (Last.fm, lrclib/genius). Started/stopped by the
+metadata from public APIs ahead of a person (Last.fm, LRCLIB): what a person
+plays, opens or is shown is asked by its own page or play (lastfm.ask_page,
+lrclib.ask). Started/stopped by the
 `enrichment.background_enabled` user_settings flag (settings.py); the
 toggle in More → This machine › Background work flips the same key.
 
 Each pass, in order:
-  1. Lyrics (lrclib/genius) for tracks missing them
+  1. Lyrics (LRCLIB) for the owned tracks missing them, only while the
+     owner's "Lyrics for the whole library" is on (off by default since
+     2026-12-11, LYRICS-2: a played or opened track's are asked by lrclib.ask)
   2. Last.fm's full set for the top set's artists (sql_queries.LASTFM_TOP_SET)
   3. Last.fm similars for the top set's artists that never had them
   then the text half of the analysis, over what the steps above just wrote:
@@ -94,7 +98,7 @@ logger = logging.getLogger(__name__)
 # data showing the defaults are wrong.
 _BATCH_INTERVAL_MIN = 30          # idle sleep between passes; also the DB-only steps' cadence
 _DB_RETRY_S = 120                 # DB-only steps with work left (full batch, or blocked by a dump/slice load): retry soon, not next cycle
-_LYRICS_PER_BATCH = 50            # lrclib/genius calls per batch
+_LYRICS_PER_BATCH = 50            # tracks asked of LRCLIB per batch (one or two requests each)
 _ARTISTS_PER_BATCH = 30           # top-set artists per batch (3 Last.fm requests each)
 _SIMILAR_PER_BATCH = 25           # Last.fm artist.getSimilar calls per batch (engaged artists) — the cap that drains a radio-night's phantom qualifications at a bounded rate
 
@@ -244,7 +248,14 @@ def _sleep_until(seconds: int) -> None:
 # ============================================================
 
 def _step_lyrics(limit: int) -> Dict[str, int]:
-    """Fetch lyrics for tracks missing them. Delegates to the existing batch."""
+    """LRCLIB's lyrics for the owned tracks missing them — only while the
+    owner's switch asks for the whole library (routers.settings
+    .lyrics_whole_library_on, off unless he turns it on: LYRICS-2). A track
+    played or opened has its own asked then (lrclib.ask), whatever the
+    switch says."""
+    from routers.settings import lyrics_whole_library_on
+    if not lyrics_whole_library_on():
+        return {}
     from track_enrichment import _fetch_lyrics_batch
     return _fetch_lyrics_batch(limit=limit, cancel_flag=_seam)
 

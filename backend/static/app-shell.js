@@ -22716,13 +22716,18 @@
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
+        <div class="form-row">
+          <span class="form-label">Lyrics for the whole library</span>
+          <button class="toggle ${lib.lyrics_whole_library ? 'on' : ''}" data-action="toggle-lyrics-library" aria-pressed="${lib.lyrics_whole_library ? 'true' : 'false'}"><span class="knob"></span></button>
+        </div>
+        <div class="form-row stacked"><div class="row-stack-sub">Off, lyrics come from LRCLIB for the tracks you play. On, Background enrichment also asks LRCLIB for every track in your library, one at a time, so a lyrics search covers all of it; LRCLIB then sees your whole library.</div></div>
         ${lib.sharing && localAnalysis ? `<div class="form-row">
           <span class="form-label">Re-analyze synced audio</span>
           <button class="toggle ${lib.reanalyze_imported ? 'on' : ''}" data-action="toggle-reanalyze" aria-pressed="${lib.reanalyze_imported ? 'true' : 'false'}"><span class="knob"></span></button>
         </div>` : ''}
         <div class="form-row stacked"><div class="row-stack-sub">${localAnalysis
           ? 'Analyse library computes embeddings and features on this machine, and instruments while Recognise instruments is on.'
-          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm, lyrics and the text embeddings are handled on their own by Background enrichment, in <button class="btn-link" type="button" data-action="go-background">This machine › Background work</button>.</div></div>
+          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm and the text embeddings are handled on their own by Background enrichment, in <button class="btn-link" type="button" data-action="go-background">This machine › Background work</button>.</div></div>
       </div>
       ${enrichActions}
       </section>
@@ -22860,6 +22865,21 @@
         const r = await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
                                                       body: JSON.stringify({ reanalyze_imported: want }) })
           .catch(err => { console.warn('Re-analyze synced audio: not written', err); return null; });
+        if (r && r.ok) return;
+        el.classList.toggle('on', !want);
+        el.setAttribute('aria-pressed', String(!want));
+      });
+    });
+    // Lyrics for the whole library: the same shape as Re-analyze synced audio
+    onAction('[data-action="toggle-lyrics-library"]', e => {
+      const el = e.currentTarget;
+      const want = !el.classList.contains('on');
+      el.classList.toggle('on', want);
+      el.setAttribute('aria-pressed', String(want));
+      return serialized('library.lyrics', async () => {
+        const r = await fetch('/api/settings/library/lyrics', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                               body: JSON.stringify({ whole_library: want }) })
+          .catch(err => { console.warn('Lyrics for the whole library: not written', err); return null; });
         if (r && r.ok) return;
         el.classList.toggle('on', !want);
         el.setAttribute('aria-pressed', String(!want));

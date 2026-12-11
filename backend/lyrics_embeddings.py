@@ -28,8 +28,9 @@ from uuid_utils import embedding_model_uuid
 logger = logging.getLogger(__name__)
 
 # Max plain_lyrics length to consider valid. Longer texts are almost certainly
-# junk from Genius (novels, legislation, release lists). Typical song lyrics
-# are 500-3000 chars; the longest legitimate lyrics rarely exceed 5000.
+# junk (a scraped source's novels, legislation, release lists, before Genius
+# went on 2026-12-11). Typical song lyrics are 500-3000 chars; the longest
+# legitimate lyrics rarely exceed 5000.
 MAX_LYRICS_CHARS = 5000
 
 # Max chunks per track. Even if text is at the limit, cap embedding chunks
@@ -73,7 +74,7 @@ def pending_sql(force: bool = False, filtered: bool = False) -> str:
     """The tracks this step embeds, one row each with its richest lyric (the
     caller orders it: `ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC`):
     a lyric that is not instrumental and not past MAX_LYRICS_CHARS — junk
-    (novels, legislation from Genius) filtered here, never transferred —
+    filtered here, never transferred —
     and, unless `force`, no vector yet; `filtered`, those of
     :filter_track_ids alone.
 
@@ -84,9 +85,10 @@ def pending_sql(force: bool = False, filtered: bool = False) -> str:
     background loop drains this queue and pays it every pass.
 
     DISTINCT ON: track_lyrics is unique on (track_id, source), so a track
-    fetched from both lrclib and genius appears twice, and the second copy
-    hit uq_lyrics_embeddings_track_model_chunk — a failure per batch that
-    the background loop reads as "stop draining"."""
+    with texts from two sources (LRCLIB and Genius, until 2026-12-11)
+    appeared twice, and the second copy hit
+    uq_lyrics_embeddings_track_model_chunk — a failure per batch that the
+    background loop reads as "stop draining"."""
     where = [
         "tl.plain_lyrics IS NOT NULL",
         "tl.instrumental = FALSE",
@@ -326,7 +328,7 @@ class LyricsEmbeddingGenerator:
             # Prepare all chunks for this batch
             all_chunks = []  # list of (track_id, chunk_index, chunk_text)
             for row in batch_rows:
-                # Skip junk lyrics (novels, legislation, etc. from Genius API)
+                # Skip junk lyrics (novels, legislation, etc.)
                 if len(row.plain_lyrics) > MAX_LYRICS_CHARS:
                     stats["skipped"] += 1
                     continue
