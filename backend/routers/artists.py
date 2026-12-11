@@ -22,41 +22,79 @@ from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
 from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
-from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, HERE, album_away, best_rip_order,
-                         owned_rank)
+from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
+                         artist_owned_given, best_rip_order, owned_rank)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/artists", tags=["artists"])
 
 
-# --- The open pages' wake: Last.fm's answer arrived ----------------------------
-# An opened artist or genre page asks Last.fm for what it lacks
-# (lastfm.ask_page / ask_genre, LASTFM-LAZY-1) and says it is on its way
-# (`bio_pending`, `text_pending`); the fetch's end reaches every open page
-# over /api/events ('artist', payload-free), which re-reads its own snapshot.
+# --- The open pages' word: what they wait for arrived --------------------------
+# An opened artist or genre page asks for what it lacks — Last.fm's text
+# (lastfm.ask_page / ask_genre, LASTFM-LAZY-1), a not-owned artist's list of
+# ours (artist_kin.ask_page) — and says it is on its way (`bio_pending`,
+# `kin_pending`, `text_pending`). Each end reaches the open pages over
+# /api/events ('artist') with the ids of the pages it answers, an artist's or
+# a genre's, or `all` for an end that answers no one page (a kin round's):
+# only a page it names reads its snapshot again (ARTIST-PAGE-SPEED-1, B-410:
+# a composer's page re-read its seconds-long payload at every other page's
+# answer).
 _sse_lock = threading.Lock()
 _artist_sse_clients: list = []
+# Past this many ids the word says `all`, as the `albums` word does
+# (routers/settings._ALBUMS_WORD_MAX)
+_ARTIST_WORD_MAX = 500
 
 
-def artist_sse_register(evt, loop) -> None:
+class _EveryPage:
+    """wake_artist_clients' word for an end that answers no one page."""
+
+
+EVERY_PAGE = _EveryPage()
+
+
+class ArtistStream:
+    """One /api/events connection's share of the word: its wake, and the
+    page ids owed it since it last said one (`*`: every page)."""
+
+    def __init__(self, evt, loop) -> None:
+        self.evt, self.loop, self.owed = evt, loop, set()
+
+
+def artist_sse_register(evt, loop) -> ArtistStream:
+    stream = ArtistStream(evt, loop)
     with _sse_lock:
-        _artist_sse_clients.append((evt, loop))
+        _artist_sse_clients.append(stream)
+    return stream
 
 
-def artist_sse_unregister(evt, loop) -> None:
+def artist_sse_unregister(stream: ArtistStream) -> None:
     with _sse_lock:
-        try:
-            _artist_sse_clients.remove((evt, loop))
-        except ValueError:
-            pass
+        _artist_sse_clients.remove(stream)
 
 
-def wake_artist_clients() -> None:
+def wake_artist_clients(ids) -> None:
+    """The open pages of `ids` (artist or genre ids) read their snapshot
+    again; EVERY_PAGE, every open page that waits for something."""
+    # lower-case, as the pages name them: a URL's id may be in any case
+    owed = {"*"} if ids is EVERY_PAGE else {str(i).lower() for i in ids}
     with _sse_lock:
+        for stream in _artist_sse_clients:
+            stream.owed |= owed
         clients = list(_artist_sse_clients)
-    for evt, loop in clients:
-        loop.call_soon_threadsafe(evt.set)
+    for stream in clients:
+        stream.loop.call_soon_threadsafe(stream.evt.set)
+
+
+def artist_word(stream: ArtistStream) -> Optional[dict]:
+    """What the connection is owed of the word, taken: `{"ids": [...]}` or
+    `{"all": true}`; None when a wake already said it."""
+    with _sse_lock:
+        owed, stream.owed = stream.owed, set()
+    if not owed:
+        return None
+    return {"all": True} if "*" in owed or len(owed) > _ARTIST_WORD_MAX else {"ids": sorted(owed)}
 
 # Fetch-on-view gate: the artist screen triggers a missing-album reconcile
 # (local MB dump) at most once a day per artist; the monthly background
@@ -172,15 +210,21 @@ def _gone() -> list:
     from scanner import gone_prefixes
     return gone_prefixes()
 
-# A similar-artist tile's picture and its one playable file.
-_SIMILAR_TILE = """               (SELECT mf.cover_id::text
+# A similar-artist tile's picture and its one playable file. A file here
+# names its artists as performers, so only an artist of `performs` has
+# either: asked per tile of an artist not owned, each walked every track he
+# has (a composer's page: kin neighbours of ~8 000 tracks, 5 M buffer hits;
+# ARTIST-PAGE-SPEED-1, B-410).
+_SIMILAR_TILE = """               CASE WHEN p.artist_id IS NOT NULL THEN
+               (SELECT mf.cover_id::text
                 FROM media_files mf
                 JOIN tracks t ON t.id = mf.track_id
                 JOIN track_artists ta ON ta.track_id = t.id
                 WHERE ta.artist_id = a.id AND mf.cover_id IS NOT NULL
-                LIMIT 1) AS cover_id,
+                LIMIT 1) END AS cover_id,
                -- the external cover only where no file here carries one
-               CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mfc
+               CASE WHEN p.artist_id IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM media_files mfc
                                      JOIN track_artists tac ON tac.track_id = mfc.track_id
                                      WHERE tac.artist_id = a.id AND mfc.cover_id IS NOT NULL)
                     THEN (SELECT al.cover_url
@@ -190,12 +234,22 @@ _SIMILAR_TILE = """               (SELECT mf.cover_id::text
                           JOIN track_artists ta ON ta.track_id = f.track_id
                           WHERE ta.artist_id = a.id AND al.cover_url IS NOT NULL
                           LIMIT 1) END AS cover_url,
+               CASE WHEN p.artist_id IS NOT NULL THEN
                (SELECT mf2.id
                 FROM media_files mf2
                 JOIN tracks t2 ON t2.id = mf2.track_id
                 JOIN track_artists ta2 ON ta2.track_id = t2.id AND ta2.role = 'primary'
                 WHERE ta2.artist_id = a.id
-                LIMIT 1) AS media_file_id,"""
+                LIMIT 1) END AS media_file_id,"""
+
+# The tiles' artists an owned file names as a performer, read once for the
+# row: their track rows hashed against the owned files (`tiles`, the
+# query's candidates; artist_owned_given).
+_PERFORMS = """performs AS MATERIALIZED (
+            SELECT DISTINCT ta.artist_id
+              FROM track_artists ta
+              JOIN owned_files f ON f.track_id = ta.track_id
+             WHERE ta.artist_id IN (SELECT kin_artist_id FROM tiles))"""
 
 # What a page shows of the table's rows: the row is one horizontal scroll,
 # the neighbours not owned come after the owned ones, and an artist of fifty
@@ -212,29 +266,35 @@ PAGE_LINK_TILES = 6
 # the ranking. A link to a bare name (a compound credit's part with no track
 # and no MBID) is no tile: its page would be empty, as Last.fm's list has it.
 _KIN_TILES_SQL = f"""
+    WITH tiles AS (
+        SELECT kin_artist_id, l.reason AS link_reason, l.position AS link_position,
+               r.reason AS rank_reason, r.detail, r.position
+          FROM (SELECT DISTINCT ON (kin_artist_id) kin_artist_id, reason, position
+                  FROM artist_kin
+                 WHERE artist_id = %(id)s::uuid AND score IS NULL AND position <= %(links)s
+                 ORDER BY kin_artist_id, reason) l
+          FULL JOIN (SELECT kin_artist_id, reason, detail, position
+                       FROM artist_kin
+                      WHERE artist_id = %(id)s::uuid
+                        AND (side = 'outward' OR (side = 'library' AND position <= %(top)s))) r
+            USING (kin_artist_id)),
+    {_PERFORMS}
     SELECT a.id::text AS id,
            a.name,
 {_SIMILAR_TILE}
            o.owned AS is_owned,
            'ours' AS source,
            CASE WHEN o.owned THEN 'library' ELSE 'outward' END AS "group",
-           coalesce(l.reason, r.reason)::text AS reason,
-           CASE WHEN l.reason IS NULL THEN r.detail ELSE '{{}}'::text[] END AS detail,
-           r.position
-      FROM (SELECT DISTINCT ON (kin_artist_id) kin_artist_id, reason, position
-              FROM artist_kin
-             WHERE artist_id = %(id)s::uuid AND score IS NULL AND position <= %(links)s
-             ORDER BY kin_artist_id, reason) l
-      FULL JOIN (SELECT kin_artist_id, reason, detail, position
-                   FROM artist_kin
-                  WHERE artist_id = %(id)s::uuid
-                    AND (side = 'outward' OR (side = 'library' AND position <= %(top)s))) r
-        USING (kin_artist_id)
-      JOIN artists a ON a.id = kin_artist_id
-     CROSS JOIN LATERAL (SELECT {ARTIST_OWNED} AS owned) o
+           coalesce(t.link_reason, t.rank_reason)::text AS reason,
+           CASE WHEN t.link_reason IS NULL THEN t.detail ELSE '{{}}'::text[] END AS detail,
+           t.position
+      FROM tiles t
+      JOIN artists a ON a.id = t.kin_artist_id
+      LEFT JOIN performs p ON p.artist_id = a.id
+     CROSS JOIN LATERAL (SELECT {artist_owned_given("p.artist_id IS NOT NULL")} AS owned) o
      WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
         OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-     ORDER BY o.owned DESC, l.position NULLS LAST, l.reason, r.position, a.name"""
+     ORDER BY o.owned DESC, t.link_position NULLS LAST, t.link_reason, t.position, a.name"""
 
 # Last.fm's list for a page ours does not answer, whole, by its match score
 # (0..1): the row is a horizontal scroll, so the full set lets a person
@@ -244,7 +304,8 @@ _KIN_TILES_SQL = f"""
 # per-artist top-20, so A→B often exists while B's own list truncates
 # A away — e.g. Submotion Orchestra→Hidden Orchestra at 0.95 with no
 # reverse edge). Similarity is mutual, so both screens must surface
-# the pair; max(score) wins when both directions exist.
+# the pair; max(score) wins when both directions exist. Its `is_owned` is
+# the performing arm alone, as it always was.
 _LASTFM_TILES_SQL = f"""
         WITH edges AS (
             SELECT sa.similar_artist_id AS other_id, sa.match_score
@@ -254,18 +315,21 @@ _LASTFM_TILES_SQL = f"""
             SELECT sa.artist_id, sa.match_score
             FROM similar_artists sa
             WHERE sa.similar_artist_id = %(id)s::uuid
-        )
+        ),
+        tiles AS (
+            SELECT other_id AS kin_artist_id, MAX(match_score) AS match_score
+            FROM edges GROUP BY other_id
+        ),
+        {_PERFORMS}
         SELECT a.id::text AS id,
                a.name,
 {_SIMILAR_TILE}
-               EXISTS (SELECT 1 FROM owned_files mf3
-                       JOIN track_artists ta3 ON ta3.track_id = mf3.track_id
-                       WHERE ta3.artist_id = a.id) AS is_owned,
+               p.artist_id IS NOT NULL AS is_owned,
                'lastfm' AS source, NULL::text AS "group", NULL::text AS reason,
                '{{}}'::text[] AS detail
-        FROM (SELECT other_id, MAX(match_score) AS match_score
-              FROM edges GROUP BY other_id) e
-        JOIN artists a ON a.id = e.other_id
+        FROM tiles e
+        JOIN artists a ON a.id = e.kin_artist_id
+        LEFT JOIN performs p ON p.artist_id = a.id
         -- Show only owned or phantom-CANONIZED similars; hide bare phantom-
         -- uncanonized rows (no tracks, no MBID — just a Last.fm name).
         WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
@@ -274,21 +338,26 @@ _LASTFM_TILES_SQL = f"""
 """
 
 
-
 @router.get("/{artist_id}")
 def get_artist(
     artist_id: str,
-    sort: str = Query(default="release_year"),
+    sort: Optional[str] = Query(default=None),
     mbid: Optional[str] = Query(default=None),
 ) -> dict:
-    if sort not in _ALBUM_SORTS:
+    # The page names no sort: the person's last pick is read here, not asked
+    # by a request of its own before this one (B-410)
+    if sort is None:
+        from routers.settings import saved_albums_sort
+        sort = saved_albums_sort()
+    elif sort not in _ALBUM_SORTS:
         sort = "release_year"
     artist = db_query_one(f"""
         SELECT a.id::text AS id,
                a.name,
                NULL::text AS photo_url,
                a.last_album_sync,
-               {ARTIST_OWNED} AS page_owned
+               {ARTIST_OWNED} AS page_owned,
+               {ARTIST_VARIOUS} AS various
         FROM artists a
         WHERE a.id = %(id)s::uuid
     """, {"id": artist_id})
@@ -296,6 +365,9 @@ def get_artist(
     if not artist:
         raise HTTPException(status_code=404, detail="artist not found")
     page_owned = artist.pop("page_owned")
+    # Various Artists' page is its owned compilations: no shelf of
+    # MusicBrainz's, no neighbours (sql_queries.ARTIST_VARIOUS)
+    various = artist.pop("various")
 
     # last_album_sync drives the fetch-on-view refresh decision; it's not
     # part of the response shape the screen consumes.
@@ -525,22 +597,20 @@ def get_artist(
               JOIN albums cal ON cal.id = ac.album_id AND cal.musicbrainz_id = ac.release_group
              WHERE ac.artist_id = %(id)s::uuid
         ),
-        track_pop AS (
-            -- ListenBrainz listens per track: a track binds to every
-            -- recording of the song, so the recordings' counts sum.
-            SELECT tm.track_id, SUM(lr.listen_count) AS listens
-            FROM track_mbids tm
-            JOIN lb_recording lr ON lr.recording_mbid = tm.recording_mbid
-            GROUP BY tm.track_id
-        ),
         album_pop AS (
-            -- Per album over DISTINCT tracks, apart from the listening
-            -- history join below — joined there it multiplied by listens.
-            SELECT x.album_id, SUM(tp.listens)::bigint AS popularity
+            -- ListenBrainz listens per album of his, over its DISTINCT
+            -- tracks, apart from the listening history join below — joined
+            -- there it multiplied by listens. A track binds to every
+            -- recording of the song, so the recordings' counts sum. His
+            -- albums' tracks alone: summed for the whole library, this was
+            -- most of the page's buffers (B-410).
+            SELECT x.album_id, SUM(lr.listen_count)::bigint AS popularity
             FROM (SELECT DISTINCT av.album_id, mf.track_id
                   FROM album_variants av
-                  JOIN owned_files mf ON mf.album_variant_id = av.id) x
-            JOIN track_pop tp ON tp.track_id = x.track_id
+                  JOIN owned_files mf ON mf.album_variant_id = av.id
+                  WHERE av.album_id IN (SELECT album_id FROM mine)) x
+            JOIN track_mbids tm ON tm.track_id = x.track_id
+            JOIN lb_recording lr ON lr.recording_mbid = tm.recording_mbid
             GROUP BY x.album_id
         ),
         metrics AS (
@@ -718,9 +788,12 @@ def get_artist(
     hqp_id = active_hqp_endpoint()
     artist["popular_tracks"] = db_query(f"""
         WITH track_pop AS (
+            -- his tracks alone (B-410), the only ones the arms below join
             SELECT tm.track_id, SUM(lr.listen_count) AS listens
             FROM track_mbids tm
             JOIN lb_recording lr ON lr.recording_mbid = tm.recording_mbid
+            WHERE tm.track_id IN (SELECT ta.track_id FROM track_artists ta
+                                   WHERE ta.artist_id = %(id)s::uuid)
             GROUP BY tm.track_id
         ),
         owned AS (
@@ -815,7 +888,7 @@ def get_artist(
     # them all: its pages show none of ours, and Last.fm's name-based list
     # only on the namesake it describes (artists.lastfm_mbid) — the others
     # get no similar block rather than a misattributed one.
-    ours = [] if split else db_query(_KIN_TILES_SQL, {"id": artist_id, "top": PAGE_LIBRARY_TILES,
+    ours = [] if split or various else db_query(_KIN_TILES_SQL, {"id": artist_id, "top": PAGE_LIBRARY_TILES,
                                                        "links": PAGE_LINK_TILES})
     ranked = any([t.pop("position") is not None for t in ours])
     if not ranked:
@@ -823,14 +896,15 @@ def get_artist(
         # Last.fm's list after them in its own order, has no such divide
         for t in ours:
             t["group"] = None
-    lastfm_similar = ([] if ranked or (split and not is_external)
+    lastfm_similar = ([] if ranked or various or (split and not is_external)
                       else db_query(_LASTFM_TILES_SQL, {"id": artist_id}))
     named = {t["id"] for t in ours}
     artist["similar_artists"] = ours + [t for t in lastfm_similar if t["id"] not in named]
     # A not-owned artist's first list is computed when its page is first
     # opened (artist_kin.ask_page); the page shows without it meanwhile
     import artist_kin
-    artist["kin_pending"] = (not split and not page_owned and artist_kin.ask_page(artist_id))
+    artist["kin_pending"] = (not split and not various and not page_owned
+                             and artist_kin.ask_page(artist_id))
 
     # New albums the user doesn't own — phantom albums derived from the
     # MB-dump discography (canonized artists only), in the same order the
@@ -844,7 +918,7 @@ def get_artist(
         artist["new_albums"] = fetch_new_albums(artist_id, sort=sort)
     artist["new_albums_sort"] = phantom_sort(sort)
     _format_album_tiles(artist["new_albums"], artist["new_albums_sort"])
-    artist["new_albums_stale"] = _is_discography_stale(last_album_sync)
+    artist["new_albums_stale"] = not various and _is_discography_stale(last_album_sync)
     # A dump-less node shelves an artist only once a peer served its MB
     # slice; until then the discography sync answers no_source and the
     # card stays bare. Say so on the card instead of looking broken — the
@@ -855,7 +929,8 @@ def get_artist(
     from discography import _mb_source_covers
     unperformed = db_query_one(f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a "
                                "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
-    artist["discography_pending"] = not unperformed and not _mb_source_covers(artist["name"])
+    artist["discography_pending"] = (not various and not unperformed
+                                     and not _mb_source_covers(artist["name"]))
 
     # Namesake split metadata for the screen: the selected namesake's caption +
     # flags (dominant landing? owns the external photo/similar block?), plus the

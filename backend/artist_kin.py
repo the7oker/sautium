@@ -1379,8 +1379,8 @@ def ask_page(artist_id: str) -> bool:
     for runs on a thread of the request's own — a person's wait, held by
     neither the music nor the hours — and stores its rows; the artist is a
     seed from then on, which the rounds keep current. True while that first
-    list is on its way: the page shows without it, and its end tells every
-    open page to read again."""
+    list is on its way: the page shows without it, and its end tells that
+    page to read again."""
     import psycopg2.errors
     from db_pool import db_query_one, transaction
     # read without a lock of the row: a round stamping every seed's mark
@@ -1420,7 +1420,7 @@ def ask_page(artist_id: str) -> bool:
             with _ask_lock:
                 _asking.discard(artist_id)
             from routers.artists import wake_artist_clients
-            wake_artist_clients()
+            wake_artist_clients([artist_id])
 
     threading.Thread(target=run, daemon=True, name="artist-kin-ask").start()
     return True
@@ -1557,8 +1557,10 @@ class ArtistKin:
                     logger.info("artist kin: %d seed(s) computed%s%s", done.seeds,
                                 ", the edges read again" if done.edges else "",
                                 "; held, the rest follows" if done.held else "")
-                    from routers.artists import wake_artist_clients
-                    wake_artist_clients()
+                    # a round answers no one page: every open page that
+                    # waits reads again
+                    from routers.artists import EVERY_PAGE, wake_artist_clients
+                    wake_artist_clients(EVERY_PAGE)
             except Exception:
                 # The round failed whole (the database restarts, the web
                 # server's loop is closing): the next event's round takes

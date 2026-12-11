@@ -1420,7 +1420,7 @@ class LastFmService:
 # --- On request: what a person is shown (LASTFM-LAZY-1) ----------------------
 # Outside the top set nothing is fetched ahead: an artist's Last.fm data is
 # asked when a person is shown him, through the PERSON lane, and its arrival
-# reaches an open page over /api/events ('artist', routers/artists
+# reaches his open page over /api/events ('artist' with his id, routers/artists
 # .wake_artist_clients), which re-reads its own snapshot.
 #   - an opened artist page: whichever of the three calls he still lacks
 #     (sql_queries.ARTIST_LASTFM_LACKS) — the person's explicit interest,
@@ -1454,11 +1454,11 @@ def claim(entity: tuple) -> bool:
 
 
 def release(entity: tuple) -> None:
-    """The fetch of `entity` ended: every open page re-reads."""
+    """The fetch of `entity` ended: its open page re-reads."""
     with _ask_lock:
         _asking.discard(entity)
     from routers.artists import wake_artist_clients
-    wake_artist_clients()
+    wake_artist_clients([entity[1]])
 
 
 # Last.fm's artist calls, in the order a short budget takes them

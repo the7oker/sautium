@@ -919,7 +919,7 @@ def test_a_not_owned_artists_first_open_computes_its_list_and_tells_the_page(lib
     lib.credit(["Far Dub", "Bop A"], [" & ", ""])
     _round()
     told = threading.Event()
-    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artists, "wake_artist_clients", lambda ids: ids == [far] and told.set())
 
     page = _page(far)
     assert page["kin_pending"] is True and page["similar_artists"] == []
@@ -949,7 +949,7 @@ def test_a_first_open_that_fails_is_asked_once_and_left_to_the_rounds(lib, monke
     lib.artist("Far Dub Too", "dub", owned=False)
     _round()
     told, woken = threading.Event(), threading.Event()
-    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artists, "wake_artist_clients", lambda ids: ids == [far] and told.set())
     monkeypatch.setattr(artist_kin.kin, "wake", woken.set)
     whole = artist_kin.outward_list
 
@@ -981,7 +981,7 @@ def test_a_seed_whose_files_went_has_its_library_rows_replaced_by_its_first_open
     lib.cur.execute("DELETE FROM media_files WHERE track_id IN "
                     "(SELECT track_id FROM track_artists WHERE artist_id = %s)", (gone,))
     told = threading.Event()
-    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artists, "wake_artist_clients", lambda ids: ids == [gone] and told.set())
     # no round since: its library rows name the very artists its outward list will
     assert _page(gone)["kin_pending"] is True and told.wait(30)
     for t in threading.enumerate():
@@ -1001,7 +1001,7 @@ def test_a_bare_names_first_open_loads_nothing_and_is_answered(lib, monkeypatch)
     bare = lib.artist("Bare Name", "dub", owned=False, bound=False)
     _round()
     told = threading.Event()
-    monkeypatch.setattr(artists, "wake_artist_clients", told.set)
+    monkeypatch.setattr(artists, "wake_artist_clients", lambda ids: ids == [bare] and told.set())
     monkeypatch.setattr(artist_kin, "load_outward", lambda cur: pytest.fail("loaded for a bare name"))
     assert _page(bare)["kin_pending"] is True and told.wait(30)
     for t in threading.enumerate():

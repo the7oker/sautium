@@ -545,7 +545,7 @@ def test_an_answer_lost_after_the_request_left_arms_nothing(cur, worker, monkeyp
 def test_the_pages_wait_out_an_outages_window_and_the_next_answer_clears_it(cur, worker, monkeypatch):
     from routers import artists as artists_router
     done = threading.Semaphore(0)
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.release)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: done.release())
     opened, later, after = (_artist(cur, n) for n in ("Opened", "Opened Later", "Opened After"))
     worker.down = True
 

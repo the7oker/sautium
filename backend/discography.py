@@ -55,6 +55,7 @@ from psycopg2.extras import execute_values
 from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from desktop.p2p import master_node
 from mb_dump_load import MB_LOAD_LOCK_KEY
+from sql_queries import ARTIST_VARIOUS
 from uuid_utils import album_uuid, artist_uuid, normalize, song_key, track_uuid
 
 logger = logging.getLogger(__name__)
@@ -1445,12 +1446,18 @@ def _confirmed_groups(artist_id: str, artist_name: str, mbids: List[str],
     return None if asks.waiting else candidates
 
 
-def _has_tracklist(rg_mbid: str) -> bool:
-    return db_query_one("""
-        SELECT 1 AS x FROM albums al
-        WHERE al.musicbrainz_id = %(rg)s::uuid
-          AND EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = al.id)
-        LIMIT 1""", {"rg": rg_mbid}) is not None
+def _with_tracklist(rg_mbids: List[str]) -> set:
+    """Of `rg_mbids`, the groups an album row with a tracklist already
+    names: read for the artist's whole missing set at once, never per group
+    (Various Artists' 40 000 groups were as many round trips; B-410)."""
+    listed = set()
+    for batch in id_batches(rg_mbids):
+        listed.update(r["rg"] for r in db_query("""
+            SELECT DISTINCT al.musicbrainz_id::text AS rg FROM albums al
+            WHERE al.musicbrainz_id = ANY(%(rgs)s::uuid[])
+              AND EXISTS (SELECT 1 FROM album_tracks t WHERE t.album_id = al.id)""",
+            {"rgs": batch}))
+    return listed
 
 
 def sync_artist_discography(artist_id, artist_name: str,
@@ -1461,8 +1468,9 @@ def sync_artist_discography(artist_id, artist_name: str,
 
     Returns a stats dict: ``{status, found, new, skipped_owned, tracks,
     picks}`` — `picks` the seed picks whose tracklist this run wrote.
-    `status` is success / not_canonized (no `artist_mbids` row — gate, not
-    stamped) / mb_loading (dump reload in flight — skipped, not stamped) /
+    `status` is success / no_shelf (Various Artists, sql_queries
+    .ARTIST_VARIOUS — never shelved, not stamped) / not_canonized (no
+    `artist_mbids` row — gate, not stamped) / mb_loading (dump reload in flight — skipped, not stamped) /
     no_source (no MB facts for this artist here yet: a slice replica before
     its slice, or a node with neither dump nor slices — skipped, not
     stamped; see _mb_source_covers) / waiting (a node without the dump:
@@ -1480,6 +1488,13 @@ def sync_artist_discography(artist_id, artist_name: str,
         # and what exists stays until they remove it — the shelf shows
         # owned albums only.
         stats["status"] = "disabled"
+        return stats
+
+    if db_query_one(f"SELECT 1 AS x FROM artists a WHERE a.id = %(id)s::uuid AND {ARTIST_VARIOUS}",
+                    {"id": artist_id}):
+        # Various Artists' discography is every compilation there is: never
+        # shelved, and what an earlier sync left stays as it is (B-410)
+        stats["status"] = "no_shelf"
         return stats
 
     mbids = _artist_mbids(artist_id)
@@ -1564,12 +1579,12 @@ def sync_artist_discography(artist_id, artist_name: str,
     # member's credit carries the same rg MBID on its owned row.
     held_elsewhere = []
     if missing:
-        rows = db_query("""
+        rows = [r for batch in id_batches(list(missing.keys())) for r in db_query("""
             SELECT musicbrainz_id::text AS rg_mbid
             FROM albums
-            WHERE musicbrainz_id::text = ANY(%(rgs)s)
+            WHERE musicbrainz_id = ANY(%(rgs)s::uuid[])
               AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = albums.id)
-        """, {"rgs": list(missing.keys())})
+        """, {"rgs": batch})]
         for r in rows:
             missing.pop(r["rg_mbid"], None)
             held_elsewhere.append(r["rg_mbid"])
@@ -1589,8 +1604,9 @@ def sync_artist_discography(artist_id, artist_name: str,
          WHERE al.musicbrainz_id = ANY(CAST(%(rgs)s AS uuid[]))""",
         {"rgs": sorted(candidates)})} if candidates and master_node.is_master() else {}
     phantoms: List[tuple] = []  # (album_id, rg_mbid)
+    listed = _with_tracklist(list(missing))
     for rg, mbid in missing.values():
-        if not _has_tracklist(rg["rg_mbid"]):
+        if rg["rg_mbid"] not in listed:
             # Minted only with a tracklist it can be given — MusicBrainz's
             # confirmed one, or the dump's fully timed pick — so the
             # reconcile's "no tracklist" rule never unlinks it in between,
@@ -1737,6 +1753,9 @@ def fetch_new_albums(artist_id, mbid=None, include_unattributed=False,
               AND NOT EXISTS (
                   SELECT 1 FROM album_variants av WHERE av.album_id = al.id
               )
+              -- Various Artists has no shelf (sql_queries.ARTIST_VARIOUS)
+              AND NOT EXISTS (SELECT 1 FROM artists a
+                               WHERE a.id = %(id)s::uuid AND {ARTIST_VARIOUS})
         ),
         listened AS (
             SELECT at.album_id, SUM(lh.duration_listened)::bigint AS seconds
@@ -1829,6 +1848,7 @@ def stale_canonized_artists(limit: Optional[int] = None,
                     ELSE 3 END AS tier
         FROM artists a
         WHERE EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+          AND NOT {ARTIST_VARIOUS}
           AND (a.last_album_sync IS NULL
                OR a.last_album_sync < now() - make_interval(days => %(days)s))
           AND {covered}

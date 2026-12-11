@@ -3361,12 +3361,11 @@ class AlbumsSortUpdate(BaseModel):
     sort: str = Field(..., max_length=40)
 
 
-@router.get("/albums-sort")
-def get_albums_sort() -> Dict[str, Any]:
+def saved_albums_sort() -> str:
+    """The album order the person picked last (`albums.sort`): what the
+    artist page reads when its request names none (routers/artists)."""
     val = _read("albums.sort")
-    if val not in _ALBUMS_SORTS:
-        val = "release_year"
-    return {"sort": val}
+    return val if val in _ALBUMS_SORTS else "release_year"
 
 
 @router.put("/albums-sort")
