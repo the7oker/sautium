@@ -259,9 +259,14 @@ CREATE TABLE IF NOT EXISTS tracks (
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
+-- name_key: the name with case and everything but a-z0-9 dropped, the key a
+-- Last.fm tag names a genre by ("nu-jazz" is "Nu Jazz"; tags.name_key) —
+-- stored so the genre page and the artist's chips find a genre's tags by an
+-- index, not by a regexp over every tag (109_tag_name_key.sql, UI-READS-1).
 CREATE TABLE IF NOT EXISTS genres (
     id UUID PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
+    name_key TEXT GENERATED ALWAYS AS (regexp_replace(lower(name), '[^a-z0-9]', '', 'g')) STORED,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -269,6 +274,7 @@ CREATE TABLE IF NOT EXISTS genres (
 CREATE TABLE IF NOT EXISTS tags (
     id UUID PRIMARY KEY,
     name VARCHAR(100) NOT NULL UNIQUE,
+    name_key TEXT GENERATED ALWAYS AS (regexp_replace(lower(name), '[^a-z0-9]', '', 'g')) STORED,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_tag_name_not_empty CHECK (LENGTH(TRIM(name)) > 0)
@@ -2664,6 +2670,8 @@ CREATE TABLE IF NOT EXISTS artist_name_aliases (
 );
 CREATE INDEX IF NOT EXISTS idx_artist_name_aliases_trgm ON artist_name_aliases USING gin (alias_latin gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_tags_name_lower ON tags(name text_pattern_ops);
+CREATE INDEX IF NOT EXISTS idx_tags_name_key ON tags(name_key);
+CREATE INDEX IF NOT EXISTS idx_genres_name_key ON genres(name_key);
 
 -- Association indexes
 CREATE INDEX IF NOT EXISTS idx_track_artists_artist_id ON track_artists(artist_id);

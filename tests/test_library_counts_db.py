@@ -1,0 +1,167 @@
+"""Settings › Library's figures and the Streaming library's footprint are
+state (UI-READS-1, library_counts): counted again when the library says they
+moved — a scan's end, files removed, and the rest of library_counts.CHANNELS
+— and only at a read that wants them; a page's wake reads them as counted
+last and counts nothing. The database is real (conftest.scratch_dsn)."""
+
+import asyncio
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import mb_fakes  # noqa: E402
+
+WAIT = 10.0
+
+
+@pytest.fixture
+def lib(scratch_dsn, monkeypatch):
+    """The pool, the sessions and the listener's DSN on this module's
+    database; each count of the two screens' figures kept in `counts`, each
+    Library wake an event."""
+    import library_counts
+    from config import settings
+    from conftest import PG
+    from db_pool import Listener
+    from routers import settings as settings_router
+    conn, pool, engine = mb_fakes.slice_fed(scratch_dsn, monkeypatch)
+    monkeypatch.chdir(BACKEND)   # main mounts static/ relative to the server's directory
+    for key, value in dict(postgres_host=PG["host"], postgres_port=PG["port"], postgres_user=PG["user"],
+                           postgres_password=PG["password"],
+                           postgres_db=scratch_dsn.rsplit("/", 1)[1]).items():
+        monkeypatch.setattr(settings, key, value)
+    monkeypatch.setattr(Listener, "RETRY_S", 0.1)
+    with conn.cursor() as cur:
+        cur.execute("TRUNCATE hqp_endpoints, listening_history CASCADE")
+        lib = _Lib(cur, settings_router, monkeypatch)
+        heard = threading.Event()
+        real_moved = library_counts.moved
+
+        def moved():
+            real_moved()
+            heard.set()
+        monkeypatch.setattr(library_counts, "moved", moved)
+        lib.heard = heard
+        yield lib
+    library_counts.stop()
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+class _Lib:
+    def __init__(self, cur, settings_router, monkeypatch):
+        self.cur = cur
+        self.settings = settings_router
+        self.counts = []
+        self.woken = threading.Event()
+        for counted in (settings_router._library_counts, settings_router._phantom_counts):
+            count = counted._count
+
+            def counting(count=count, name=counted.name):
+                self.counts.append(name)
+                return count()
+            monkeypatch.setattr(counted, "_count", counting)
+        monkeypatch.setattr(settings_router, "notify_library_subscribers", self.woken.set)
+
+    def owned_track(self, n: int) -> str:
+        artist, album, track = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+        self.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(artist), f"Owned {n}"))
+        self.cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (str(album), f"Album {n}"))
+        self.cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, %s) RETURNING id",
+                         (str(album), f"/music/{n}"))
+        variant = self.cur.fetchone()[0]
+        self.cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (str(track), f"Track {n}"))
+        self.cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                         (str(track), str(artist)))
+        self.cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path) VALUES (%s, %s, %s)",
+                         (str(track), variant, f"/music/{n}/01.flac"))
+        return str(track)
+
+    def phantom_artist(self, n: int) -> None:
+        self.cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (str(uuid.uuid4()), f"Phantom {n}"))
+
+    def library(self) -> dict:
+        return asyncio.run(self.settings._library_state())
+
+    def streaming(self) -> dict:
+        return self.settings.get_phantom_state()
+
+    def served(self) -> tuple:
+        lib, streaming = self.library(), self.streaming()
+        return lib["total_tracks"], lib["total_artists"], streaming["artists"]
+
+    def counted_after_the_word(self) -> None:
+        """The word heard; the next read starts the count, whose end wakes
+        the pages."""
+        assert self.heard.wait(WAIT), "the library's word was never heard"
+        self.heard.clear()
+        self.woken.clear()
+        self.library()
+        self.streaming()
+        assert self.woken.wait(WAIT), "the count never woke the pages"
+        for counted in (self.settings._library_counts, self.settings._phantom_counts):
+            with counted._cond:
+                assert counted._cond.wait_for(lambda: not counted._counting, WAIT)
+
+
+def _said_in_one(cur, channel):
+    cur.execute(f"NOTIFY {channel}")
+
+
+def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
+    lib.owned_track(1)
+    lib.phantom_artist(1)
+    assert lib.served() == (1, 1, 1)
+    assert sorted(lib.counts) == ["Library", "Streaming library"]
+
+    # the library grew with no word of it: every read, a page's wake among
+    # them, serves what was counted
+    lib.owned_track(2)
+    lib.phantom_artist(2)
+    for _ in range(3):
+        lib.settings.notify_library_subscribers()
+        assert lib.served() == (1, 1, 1)
+    assert sorted(lib.counts) == ["Library", "Streaming library"]
+
+
+@pytest.mark.parametrize("word", ["sautium_scan_done", "the delete trigger"])
+def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
+    import library_counts
+    from main import library_figures
+    from routers.settings import _count_phantoms
+    first = lib.owned_track(1)
+    lib.phantom_artist(1)
+    library_counts.start()
+    assert lib.heard.wait(WAIT)              # the listener's connect: its sweep
+    lib.heard.clear()
+    assert lib.served() == (1, 1, 1)
+    del lib.counts[:]
+
+    lib.owned_track(2)
+    lib.phantom_artist(2)
+    if word == "sautium_scan_done":
+        _said_in_one(lib.cur, word)
+        expected = (2, 2, 2)
+    else:
+        lib.cur.execute("DELETE FROM media_files WHERE track_id = %s", (first,))
+        # the track and its artist leave the library: the artist is a phantom now
+        expected = (1, 1, 3)
+    lib.counted_after_the_word()
+    assert sorted(lib.counts) == ["Library", "Streaming library"]
+    assert lib.served() == expected
+    # the figures served are the counts the screens made per wake before
+    figures = asyncio.run(lib.settings._library_state())
+    direct = library_figures()
+    assert (figures["total_tracks"], figures["present_tracks"], figures["embeddings_done"]) == \
+        (direct["total_tracks"], direct["present_tracks"], direct["tracks_with_embeddings"])
+    assert {k: lib.streaming()[k] for k in ("tracks", "artists", "albums")} == \
+        {k: int(_count_phantoms()[k]) for k in ("tracks", "artists", "albums")}
+    assert sorted(lib.counts) == ["Library", "Streaming library"]

@@ -891,8 +891,16 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     matched-atom COUNT (browse mode: most matching atoms)."""
     gates_a, branches_a, at_terms, up_terms, lex_terms, lat_a = _matched_core(
         atom, tools, active, corpus, up_level=L.key)
-    body, ctes = _matched_sql(atom, tools, gates_a, branches_a, at_terms, up_terms,
-                              lex_terms, lat_a, corpus)
+    if branches_a and not up_terms and not lex_terms:
+        # No atom source of the query declares L (track_title rolls up to album
+        # and artist, never to genre): every matched atom would score s_up =
+        # s_lex = 0, which rolled keeps none of — so the atoms are not
+        # retrieved at all (the genre target re-ran the whole track search).
+        body, ctes = (f"SELECT {atom.pk} AS id, 0.0::float AS s_up, 0.0::float AS s_lex, "
+                      f"NULL::float AS u_up, NULL::float AS u_lex FROM {atom.table} WHERE false"), ""
+    else:
+        body, ctes = _matched_sql(atom, tools, gates_a, branches_a, at_terms, up_terms,
+                                  lex_terms, lat_a, corpus)
     link = _agg_link(atom, L, corpus)
     Lt = L.table.split()[0]
     Lrank = _LEVEL_RANK[L.key]
@@ -968,9 +976,17 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
     # a divergence would scramble the very ties slim ordered and make OFFSET pages
     # overlap. The uncapped channels roll up as the capped ones do, over the same
     # denominator.
+    #
+    # The owned guard and L.default_order (an artist's track COUNT) are
+    # subqueries per row, and an artist search has a thousand candidates: they
+    # are read only for the rows `pre` ranks within the pool by score and
+    # uncapped alone — rank() gives a tie its first place, so the pool's last
+    # tie comes whole, and a row ranked past the pool has that many rows
+    # strictly before it in every order slim could take.
     owned_L = _OWNED_GUARD[L.key]
     tail = f"{L.default_order}, {L.pk}"
-    order_slim = f"2 DESC NULLS LAST, 3 DESC NULLS LAST, ({owned_L}) DESC, r.n DESC NULLS LAST, {tail}"
+    pool = int(limit) + int(offset)
+    order_slim = f"2 DESC NULLS LAST, 3 DESC NULLS LAST, ({owned_L}) DESC, pre.n DESC NULLS LAST, {tail}"
     order_out = (f"slim.score DESC NULLS LAST, slim.uncapped DESC NULLS LAST, is_owned DESC, "
                  f"slim.n DESC NULLS LAST, {tail}")
     sql = (f"WITH {ctes}matched AS MATERIALIZED ({body}), "
@@ -981,13 +997,18 @@ def _build_higher(atom, L, tools, active, corpus, limit, offset, K=RETRIEVE_K):
            f"MAX(m.u_lex) AS ulex, COUNT(*) AS n "
            f"FROM matched m {link} "
            f"WHERE m.s_up > 0 OR m.s_lex > 0 OR m.s_up IS NULL GROUP BY lk.lid), "
-           f"slim AS (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n "
+           f"pre AS (SELECT s0.*, rank() OVER (ORDER BY s0.score DESC NULLS LAST, "
+           f"s0.uncapped DESC NULLS LAST) AS rk "
+           f"FROM (SELECT {L.pk} AS id, ({score}) AS score, ({uncapped}) AS uncapped, r.n AS n "
            f"FROM (SELECT DISTINCT lid FROM ({cand}) c0) cd "
            f"JOIN {L.table} ON {L.pk} = cd.lid "
            f"LEFT JOIN rolled r ON r.lid = {L.pk} "
-           f"{' '.join(own_lat)}{where} "
+           f"{' '.join(own_lat)}{where}) s0), "
+           f"slim AS (SELECT pre.id, pre.score, pre.uncapped, pre.n "
+           f"FROM pre JOIN {L.table} ON {L.pk} = pre.id "
+           f"WHERE pre.rk <= {pool} "
            f"ORDER BY {order_slim} "
-           f"LIMIT {int(limit) + int(offset)}) "
+           f"LIMIT {pool}) "
            f"SELECT {L.pk} AS id, {L.name_col} AS name, slim.score{L.surface} "
            f"FROM slim JOIN {L.table} ON {L.pk} = slim.id "
            f"WHERE slim.score IS NULL "

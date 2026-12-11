@@ -8775,7 +8775,7 @@
       ? `<p class="bio">${escapeHtml(text)}</p>${notice}`
       : (later ? laterNoteHtml() : '');
 
-    const artistsHtml = (d.artists || []).map(a => {
+    const artistTilesHtml = artists => artists.map(a => {
       const ph = avatarPlaceholder(a.name || '?');
       const initials = `<span class="artist-avatar-initials">${
         escapeHtml(ph.initials)}</span>`;
@@ -8789,6 +8789,10 @@
           <div class="artist-name">${escapeHtml(a.name || '')}</div>
         </button>`;
     }).join('');
+    // The page brings the first artists of the genre and the count of them
+    // all (the stat line's); "See all" brings the rest into the same grid.
+    const artistsHtml = artistTilesHtml(d.artists || []);
+    const moreArtists = (d.artist_count || 0) > (d.artists || []).length;
 
     // Popular tracks for this genre — same row layout as the artist
     // page, but the secondary line shows "<artist> · <album>" so the
@@ -8818,8 +8822,9 @@
         <div class="section-sep"></div>
         <div class="section-head">
           <h3>Artists</h3>
+          ${moreArtists ? '<button class="see-all" type="button" data-genre-all-artists>See all ›</button>' : ''}
         </div>
-        <div class="artists-grid">${artistsHtml}</div>
+        <div class="artists-grid" data-genre-artists>${artistsHtml}</div>
       ` : ''}
       <div data-source-credit>${sourceCreditHtml({ lastfm: d.lastfm_url, listenbrainz: d.listenbrainz_used })}</div>
     `;
@@ -8861,10 +8866,28 @@
     }
 
     screen.querySelector('[data-action="back"]')?.addEventListener('click', () => goBack());
-    screen.querySelectorAll('.artist-tile[data-artist-id]').forEach(el => {
-      el.addEventListener('click', () =>
-        navigateToEntity('artist', el.getAttribute('data-artist-id')));
+    // One listener on the grid: the tiles "See all" adds are wired with it
+    screen.querySelector('[data-genre-artists]')?.addEventListener('click', e => {
+      const tile = e.target.closest('.artist-tile[data-artist-id]');
+      if (tile) navigateToEntity('artist', tile.getAttribute('data-artist-id'));
     });
+    const seeAll = screen.querySelector('[data-genre-all-artists]');
+    seeAll?.addEventListener('click', () => onceInFlight(seeAll, async () => {
+      const grid = screen.querySelector('[data-genre-artists]');
+      let rest;
+      try {
+        const r = await fetch(`/api/genres/${encodeURIComponent(genreId)}/artists?offset=${
+          grid.querySelectorAll('.artist-tile').length}`);
+        if (!r.ok) throw httpError(r);
+        rest = await r.json();
+      } catch (err) {
+        notices.toast({ kind: 'error', title: 'Could not load the artists',
+                        text: escapeHtml(unreachableCopy(err, 'Genre not found.')) });
+        return;
+      }
+      grid.insertAdjacentHTML('beforeend', artistTilesHtml(rest.artists || []));
+      seeAll.remove();
+    }));
     // Same play / queue handlers the artist + album screens use, so
     // a click on a Popular-tracks row plays through HQPlayer and the
     // '+' icon queues without leaving the page.
@@ -21803,6 +21826,24 @@
 
      In-place contract, same as the dump blocks: no full render() on a click,
      a toggle or job completion — the delegated listener survives the swap. */
+  // The Streaming library's figures are counted when the library says they
+  // moved, and the count's end wakes the screen (library_counts): a wake
+  // patches these cells and the storage line in place.
+  function _phantomEmpty(ph) {
+    return !((ph.albums || 0) > 0 || (ph.tracks || 0) > 0);
+  }
+  function _phantomSize(ph) {
+    return _phantomEmpty(ph) ? 'Empty' : escapeProfileHtml(fmtBytes(ph.size_bytes));
+  }
+  function _phantomStatCells(ph, group) {
+    const enr = ph.enrichment || {};
+    return group === 'library'
+      ? _statCell('Tracks', fmtNum(ph.tracks)) + _statCell('Artists', fmtNum(ph.artists))
+        + _statCell('Albums', fmtNum(ph.albums)) + _statCell('Genres', fmtNum(ph.genres))
+      : _statCell('Embeddings', fmtNum(enr.embeddings)) + _statCell('Features', fmtNum(enr.features))
+        + _statCell('Last.fm', fmtNum(enr.lastfm)) + _statCell('Lyrics', fmtNum(enr.lyrics));
+  }
+
   function _phantomBlockHTML(ph) {
     ph = ph || {};
     const job = ph.prune || {};
@@ -21811,8 +21852,7 @@
     const progress = String(job.progress || '');
     const pct = typeof job.pct === 'number' ? job.pct : null;
     const err = (!running && job.error) ? job.error : '';
-    const empty = !((ph.albums || 0) > 0 || (ph.tracks || 0) > 0);
-    const enr = ph.enrichment || {};
+    const empty = _phantomEmpty(ph);
     const actions = running ? `
       <div class="btn-row single">
         <button class="btn btn-danger" data-action="phantom-cancel" ${cancelling ? 'disabled' : ''}>${cancelling ? 'Cancelling…' : 'Cancel'}</button>
@@ -21827,24 +21867,14 @@
       <section class="settings-group">
       <div class="profile-group-label">Library</div>
       <div class="form-group">
-        <div class="stats-grid">
-          ${_statCell('Tracks',  fmtNum(ph.tracks))}
-          ${_statCell('Artists', fmtNum(ph.artists))}
-          ${_statCell('Albums',  fmtNum(ph.albums))}
-          ${_statCell('Genres',  fmtNum(ph.genres))}
-        </div>
+        <div class="stats-grid"><div data-phantom-stats="library" style="display:contents">${_phantomStatCells(ph, 'library')}</div></div>
       </div>
       </section>
 
       <section class="settings-group">
       <div class="profile-group-label">Enrichment</div>
       <div class="form-group">
-        <div class="stats-grid">
-          ${_statCell('Embeddings', fmtNum(enr.embeddings))}
-          ${_statCell('Features',   fmtNum(enr.features))}
-          ${_statCell('Last.fm',    fmtNum(enr.lastfm))}
-          ${_statCell('Lyrics',     fmtNum(enr.lyrics))}
-        </div>
+        <div class="stats-grid"><div data-phantom-stats="enrichment" style="display:contents">${_phantomStatCells(ph, 'enrichment')}</div></div>
         <div class="form-row stacked"><div class="row-stack-sub">Counts, not coverage. A track here has no file, so audio analysis can only arrive from peers who own it; bios and lyrics are fetched for what discovery actually reached. There is no total to complete.</div></div>
       </div>
       </section>`;
@@ -21856,7 +21886,7 @@
       <div class="profile-group-label">Footprint</div>
       <div class="form-group">
         <div class="form-row stacked"><div class="row-stack-sub">Albums and tracks you don't have — MusicBrainz discographies and Last.fm neighbours — browsable and streamable next to your library. Grows with what you listen to; never removed on its own.</div></div>
-        <div class="form-row"><span class="form-label">Storage</span><span class="form-value mono">${empty ? 'Empty' : escapeProfileHtml(fmtBytes(ph.size_bytes))}</span></div>
+        <div class="form-row"><span class="form-label">Storage</span><span class="form-value mono" data-phantom-size>${_phantomSize(ph)}</span></div>
         <div class="form-row"><span class="form-label">Discover new</span><button class="toggle ${ph.enabled ? 'on' : ''}" data-action="phantom-toggle" aria-pressed="${ph.enabled ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added and nothing streams; what is here stays until you remove it.</div></div>
         <div class="form-row"><span class="form-label">Radio plays tracks you don't own</span>${_radioStreamedToggleHTML(ph)}</div>
@@ -22010,12 +22040,24 @@
         if (pct == null) { bar.classList.add('indeterminate'); if (fill) fill.style.width = ''; }
         else { bar.classList.remove('indeterminate'); if (fill) fill.style.width = pct + '%'; }
       }
-      // Prune finished → re-render the block IN PLACE, so the counts and the
-      // action row catch up without scrolling the page back to the top.
+      // Prune finished, or the library emptied or filled → re-render the
+      // block IN PLACE, so the counts and the action row catch up without
+      // scrolling the page back to the top.
       const block = root.querySelector('[data-phantom-block]');
-      if (block && !running && root.querySelector('[data-progress-for="phantoms"]')) {
+      const drawnEmpty = !root.querySelector('[data-phantom-stats]');
+      if (block && !running && (root.querySelector('[data-progress-for="phantoms"]')
+                                || drawnEmpty !== _phantomEmpty(ph))) {
         block.innerHTML = _phantomBlockHTML(ph);   // delegated listener survives the swap
+        return;
       }
+      // New figures (a count the library's word started): the cells that changed
+      root.querySelectorAll('[data-phantom-stats]').forEach(el => {
+        const cells = _phantomStatCells(ph, el.dataset.phantomStats);
+        if (el.dataset.drawn !== cells) { el.innerHTML = cells; el.dataset.drawn = cells; }
+      });
+      const size = root.querySelector('[data-phantom-size]');
+      const sizeText = _phantomEmpty(ph) ? 'Empty' : fmtBytes(ph.size_bytes);
+      if (size && size.textContent !== sizeText) size.textContent = sizeText;
     }
 
     _phantomStreamCtrl = libraryWake.on(refresh);

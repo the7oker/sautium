@@ -81,6 +81,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import text
 
+import library_counts
 from api_cooldown import cooling_down
 from database import get_db_context
 from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, ARTIST_LASTFM_LACKS, LASTFM_TOP_SET
@@ -692,26 +693,22 @@ def _count_now() -> None:
         _set(coverage=_count_coverage())
 
 
-# The library's own word that its owned set changed: a scan's end (every exit
-# of the scan queue — an import, a prune, a copy set aside as away — and an
-# HQPlayer library's import that added files) and files removed (the
-# media_files and hqp_library_files delete triggers, a copy set aside, a
-# track's id the canon rewrote); and each (re)connect, which sweeps what was
-# said while nobody listened — the loop's first figures among them, before a
-# first pass a listen may hold for hours.
+# The library's own word that its owned set changed (library_counts'
+# listener): a scan's end (every exit of the scan queue — an import, a prune,
+# a copy set aside as away — and an HQPlayer library's import that added
+# files) and files removed (the media_files and hqp_library_files delete
+# triggers, a copy set aside, a track's id the canon rewrote); and each
+# (re)connect, which sweeps what was said while nobody listened.
 _LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
-def _recount_and_say(_notifies: Optional[list] = None) -> None:
+def _recount_and_say() -> None:
     """The listener's count: the database's trouble is the listener's to
     outlive — said once, and the sweep made again on a new connection — so
     it is not caught here (db_pool.Listener)."""
     from routers.settings import notify_library_subscribers
     _count_now()
     notify_library_subscribers()
-
-
-_library_listener = None
 
 
 def _hold_text_for_the_drain() -> None:
@@ -830,7 +827,6 @@ def _loop() -> None:
     behind is followed by the next one at once (drain); otherwise the loop
     idles until the interval elapses or a wake lands. Exits when cancel is
     set."""
-    global _library_listener
     logger.info("Background enrichment loop started")
     from desktop.p2p import load_meter
     db_due_at = 0.0        # the first pass runs the DB steps too
@@ -843,10 +839,12 @@ def _loop() -> None:
         # A stopped loop's figures are not this one's
         _set(coverage=None)
         if hardware_profile.resolve().ml_available:
-            from db_pool import Listener
-            _library_listener = Listener("coverage-listen", _LIBRARY_CHANGED,
-                                         on_notify=_recount_and_say, on_connect=_recount_and_say)
-            _library_listener.start()
+            # The loop's first figures, before a first pass a listen may hold
+            # for hours, said; then at the library's word
+            recount()
+            from routers.settings import notify_library_subscribers
+            notify_library_subscribers()
+            library_counts.subscribe(_recount_and_say, _LIBRARY_CHANGED)
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
         while not _cancel_flag():
@@ -881,6 +879,9 @@ def _loop() -> None:
                 # it, said at the pass's end below
                 if not _cancel_flag():
                     recount()
+                # What the pass fetched, embedded, canonized and minted moves
+                # the screens' figures, a cancelled pass's too
+                library_counts.moved()
             except Exception as e:
                 logger.error(f"Background batch failed: {e}", exc_info=True)
                 batch = {"error": str(e)}
@@ -942,8 +943,7 @@ def _loop() -> None:
             _set(current_step="idle")
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
-        if _library_listener is not None:
-            _library_listener.stop()
+        library_counts.unsubscribe(_recount_and_say)
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)

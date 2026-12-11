@@ -184,6 +184,23 @@ def _restores_take_the_servers_settings(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _library_figures_uncounted(monkeypatch):
+    """The screens' figures are process state (library_counts.Counted),
+    counted on whichever database the process reads: a test starts with none
+    counted, so its first read counts its own database's — after a count a
+    test before it left running ends."""
+    library_counts = sys.modules.get("library_counts")
+    if library_counts is None:
+        return
+    for counted in library_counts._counted:
+        with counted._cond:
+            while counted._counting:
+                counted._cond.wait()
+        for name, value in (("_value", None), ("_moved", True), ("_failed", None)):
+            monkeypatch.setattr(counted, name, value)
+
+
+@pytest.fixture(autouse=True)
 def _role_decided(monkeypatch):
     """Every process's start decides whether it is the master
     (desktop/p2p/master_node.decide) before anything reads it; a test runs as
