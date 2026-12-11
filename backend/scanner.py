@@ -33,7 +33,7 @@ from models import (
     AlbumVariant, MediaFile, HqpLibraryFile, Genre,
 )
 from database import get_db_context
-from db_pool import db_execute, db_query, db_query_one
+from db_pool import db_execute, db_query, db_query_one, id_batches
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
 import file_stat
@@ -2015,18 +2015,20 @@ class LibraryScanner:
         # ── What the catalogue holds of the walked files ────────────
         # Per path: its rows' cue starts (a plain file's is {None}), whether
         # any row's stat differs from the walk's, and the sheet stat its
-        # slices recorded. One statement; a path it does not return is new.
+        # slices recorded. A path's rows are its own: read a part of the
+        # walk at a time; a path it does not return is new.
         hosts = list(walked)
         held: Dict[str, Any] = {}
         if hosts:
             with get_db_context() as db:
-                for r in db.execute(_HELD_SQL, {
-                        "paths": hosts,
-                        "sizes": [disk_stats[str(walked[h])].size for h in hosts],
-                        "mtimes": [disk_stats[str(walked[h])].mtime_ns for h in hosts],
-                        "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in hosts],
-                        "rev": TAGS_READ_REV}):
-                    held[r.path] = r
+                for part in id_batches(hosts):
+                    for r in db.execute(_HELD_SQL, {
+                            "paths": part,
+                            "sizes": [disk_stats[str(walked[h])].size for h in part],
+                            "mtimes": [disk_stats[str(walked[h])].mtime_ns for h in part],
+                            "ctimes": [disk_stats[str(walked[h])].ctime_ns for h in part],
+                            "rev": TAGS_READ_REV}):
+                        held[r.path] = r
         logger.info(f"Found {len(held)} of the walk's {len(hosts)} files in the database")
 
         files_to_process: List[Path] = []
@@ -2729,8 +2731,8 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
     the refusal is said (`refused`)."""
     import library_root
     with get_db_context() as db:
-        rows = db.query(MediaFile.id, MediaFile.file_path).filter(
-            MediaFile.id.in_(list(file_ids))).all()
+        rows = [r for part in id_batches(list(file_ids)) for r in db.execute(text(
+            "SELECT id, file_path FROM media_files WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})]
     stats["checked"] = len(rows)
     folders = library_root.paths()
     out: Dict[str, bool] = {}
@@ -2839,34 +2841,48 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         # phantom album, an artist with no tracks IS a minted similar. On
         # 2026-09-01 such a sweep deleted 2.97M tracks, 282k albums and 311k
         # artists (with their bios, tags and similars) on a 12-file prune.
-        affected = db.execute(text("""
-            SELECT array_agg(DISTINCT track_id) AS tracks,
-                   array_agg(DISTINCT album_variant_id) AS variants
-            FROM media_files WHERE id = ANY(CAST(:ids AS int[]))
-        """), {"ids": missing_ids}).one()
-        track_ids = list(affected.tracks or [])
-        variant_ids = list(affected.variants or [])
-        files_of = dict(db.execute(text("""
-            SELECT album_variant_id, count(*) FROM media_files
-            WHERE id = ANY(CAST(:ids AS int[])) GROUP BY album_variant_id
-        """), {"ids": missing_ids}).fetchall())
+        # Each statement names the set a part at a time (db_pool.ID_BATCH:
+        # PostgreSQL plans an id array element by element, MEM-BOUND-1) and
+        # runs over every part before the next statement: each row's rule
+        # reads what the whole step before it left, as one statement would.
+        track_ids: set = set()
+        variant_ids: set = set()
+        files_of: Dict[int, int] = {}
+        for part in id_batches(missing_ids):
+            for vid, tracks, n in db.execute(text("""
+                SELECT album_variant_id, array_agg(DISTINCT track_id), count(*) FROM media_files
+                 WHERE id = ANY(CAST(:ids AS int[])) GROUP BY album_variant_id
+            """), {"ids": part}):
+                track_ids.update(t for t in tracks if t is not None)
+                variant_ids.add(vid)
+                files_of[vid] = files_of.get(vid, 0) + n
+        tracks_named = sorted(str(t) for t in track_ids)
+        variants_named = sorted(v for v in variant_ids if v is not None)
 
-        album_ids = [r[0] for r in db.execute(text("""
-            SELECT DISTINCT album_id FROM album_variants
-            WHERE id = ANY(CAST(:ids AS int[])) AND album_id IS NOT NULL
-        """), {"ids": variant_ids})]
+        album_ids: set = set()
+        for part in id_batches(variants_named):
+            album_ids.update(str(r[0]) for r in db.execute(text("""
+                SELECT DISTINCT album_id FROM album_variants
+                WHERE id = ANY(CAST(:ids AS int[])) AND album_id IS NOT NULL
+            """), {"ids": part}))
+        albums_named = sorted(album_ids)
 
         # Artist links and credits cascade with the track/album rows, so the
         # candidates have to be read before the deletes, not after.
-        artist_ids = [r[0] for r in db.execute(text("""
-            SELECT artist_id FROM track_artists WHERE track_id = ANY(CAST(:t AS uuid[]))
-            UNION
-            SELECT artist_id FROM track_credits WHERE track_id = ANY(CAST(:t AS uuid[]))
-            UNION
-            SELECT artist_id FROM album_artists WHERE album_id = ANY(CAST(:a AS uuid[]))
-        """), {"t": [str(t) for t in track_ids], "a": [str(a) for a in album_ids]})]
+        artist_ids: set = set()
+        for part in id_batches(tracks_named):
+            artist_ids.update(str(r[0]) for r in db.execute(text("""
+                SELECT artist_id FROM track_artists WHERE track_id = ANY(CAST(:t AS uuid[]))
+                UNION
+                SELECT artist_id FROM track_credits WHERE track_id = ANY(CAST(:t AS uuid[]))
+            """), {"t": part}))
+        for part in id_batches(albums_named):
+            artist_ids.update(str(r[0]) for r in db.execute(text(
+                "SELECT artist_id FROM album_artists WHERE album_id = ANY(CAST(:a AS uuid[]))"),
+                {"a": part}))
 
-        db.query(MediaFile).filter(MediaFile.id.in_(missing_ids)).delete(synchronize_session=False)
+        for part in id_batches(missing_ids):
+            db.execute(text("DELETE FROM media_files WHERE id = ANY(CAST(:ids AS int[]))"), {"ids": part})
 
         # Only true orphans go (canon.identity.ORPHAN_TRACK_SQL): embeddings +
         # analysis_sources cascade with the track, and neither the node's own
@@ -2874,24 +2890,29 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         # can be re-derived without the audio. The file is gone; the analysis
         # of it is still real. A listen is the same kind of fact, and a track
         # that is also a phantom album's slot stays that album's track.
-        r = db.execute(text(f"""
-            DELETE FROM tracks t WHERE t.id = ANY(CAST(:ids AS uuid[]))
-              AND {ORPHAN_TRACK_SQL.format(t='t')}
-        """), {"ids": [str(t) for t in track_ids]})
-        stats["orphan_tracks"] = r.rowcount
+        stats["orphan_tracks"] = 0
+        for part in id_batches(tracks_named):
+            stats["orphan_tracks"] += db.execute(text(f"""
+                DELETE FROM tracks t WHERE t.id = ANY(CAST(:ids AS uuid[]))
+                  AND {ORPHAN_TRACK_SQL.format(t='t')}
+            """), {"ids": part}).rowcount
 
-        gone_variants = db.execute(text("""
-            DELETE FROM album_variants av WHERE av.id = ANY(CAST(:ids AS int[]))
-              AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.album_variant_id = av.id)
-            RETURNING av.id, av.album_id
-        """), {"ids": variant_ids}).fetchall()
+        gone_variants = []
+        for part in id_batches(variants_named):
+            gone_variants += db.execute(text("""
+                DELETE FROM album_variants av WHERE av.id = ANY(CAST(:ids AS int[]))
+                  AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.album_variant_id = av.id)
+                RETURNING av.id, av.album_id
+            """), {"ids": part}).fetchall()
         stats["orphan_variants"] = len(gone_variants)
 
-        gone_albums = set(db.execute(text(f"""
-            DELETE FROM albums a WHERE a.id = ANY(CAST(:ids AS uuid[]))
-              AND {ALBUM_HELD_BY_NOTHING.format(al='a')}
-            RETURNING a.id
-        """), {"ids": [str(a) for a in album_ids]}).scalars())
+        gone_albums: set = set()
+        for part in id_batches(albums_named):
+            gone_albums.update(db.execute(text(f"""
+                DELETE FROM albums a WHERE a.id = ANY(CAST(:ids AS uuid[]))
+                  AND {ALBUM_HELD_BY_NOTHING.format(al='a')}
+                RETURNING a.id
+            """), {"ids": part}).scalars())
         stats["orphan_albums"] = len(gone_albums)
         # A copy that goes while its album stays is a copy, not music: the
         # question names it apart from the files.
@@ -2902,12 +2923,13 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         # the files left of these tracks name their composers again (a copy
         # gone takes its tags' names with it); the sweep below counts the
         # composers that leaves uncredited
-        derive_composers(db, track_ids, sweep=False)
-        r = db.execute(text(f"""
-            DELETE FROM artists ar WHERE ar.id = ANY(CAST(:ids AS uuid[]))
-              AND {ARTIST_UNCREDITED.format(a='ar')}
-        """), {"ids": [str(a) for a in artist_ids]})
-        stats["orphan_artists"] = r.rowcount
+        derive_composers(db, tracks_named, sweep=False)
+        stats["orphan_artists"] = 0
+        for part in id_batches(sorted(artist_ids)):
+            stats["orphan_artists"] += db.execute(text(f"""
+                DELETE FROM artists ar WHERE ar.id = ANY(CAST(:ids AS uuid[]))
+                  AND {ARTIST_UNCREDITED.format(a='ar')}
+            """), {"ids": part}).rowcount
 
         if dry_run:
             db.rollback()
@@ -2923,9 +2945,9 @@ def _prune_files(missing_ids: List[int], stats: Dict[str, Any], *, dry_run: bool
         # A track whose analysis-source file was among the removed keeps its
         # other files with none of them elected: elect again, or no pending
         # query would ever see the track.
-        still_held = [str(t) for t in db.execute(text("""
+        still_held = [str(t) for part in id_batches(tracks_named) for t in db.execute(text("""
             SELECT DISTINCT track_id FROM media_files WHERE track_id = ANY(CAST(:ids AS uuid[]))
-        """), {"ids": [str(t) for t in track_ids]}).scalars()]
+        """), {"ids": part}).scalars()]
         for tid in still_held:
             elect_analysis_source(db, tid)
         if then is not None:

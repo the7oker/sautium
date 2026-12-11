@@ -652,19 +652,24 @@ def relink_returned_files(track_ids=None, cancel_check=None, progress_cb=None) -
     progress_cb(done, total) after each chunk. Returns how many rows were
     linked."""
     from database import get_db_context
+    from db_pool import id_batches
 
     params = {"min_seconds": MIN_MATERIAL_SECONDS}
-    scope = ""
-    if track_ids is not None:
+    if track_ids is None:
+        scope, parts = "", [None]
+    else:
         if not track_ids:
             return 0
+        # the tracks a part at a time (db_pool.ID_BATCH, MEM-BOUND-1); a
+        # file's row is its track's alone, and the files keep one order
         scope = "AND mf.track_id = ANY(CAST(:tids AS uuid[]))"
-        params["tids"] = [str(t) for t in track_ids]
+        parts = id_batches(sorted({str(t) for t in track_ids}))
     with _relink_lock:
         with get_db_context() as db:
-            files = [f for f in db.execute(sa_text(_RETURNED_SQL.format(scope=scope)),
-                                           params).fetchall()
-                     if _unmatched.get(f.id) != _compared(f)]
+            files = sorted((f for part in parts
+                            for f in db.execute(sa_text(_RETURNED_SQL.format(scope=scope)),
+                                                {**params, "tids": part}).fetchall()
+                            if _unmatched.get(f.id) != _compared(f)), key=lambda f: f.id)
         if not files:
             return 0
         return _relink(files, cancel_check, progress_cb)

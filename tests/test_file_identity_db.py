@@ -808,6 +808,50 @@ def test_the_slots_of_a_settles_tracks_go_a_part_at_a_time_as_one_read_sends_the
     assert most == 1
 
 
+
+def test_a_move_of_slots_settles_and_sweeps_a_part_at_a_time(cur, mb, library, monkeypatch):
+    """The slots a settle moves onto their keys: their albums' tracklists are
+    settled, and the tracks they left swept, db_pool.ID_BATCH a statement
+    (MEM-BOUND-1) — one a part lands where one statement over all lands."""
+    import database
+    import db_pool
+    from sqlalchemy import text
+    from canon import occurrence
+    from tests.test_hqp_library import _Arrays
+    artist = "Nat King Cole"
+    titles = {"Azure‐té": "Azure‐tè", "Mona Lisa": "Mona Lísa", "Nature Boy": "Nature Bóy"}
+    _import(*[_md(library, t, 1, t, artist, 180.0 + i, album=t) for i, t in enumerate(titles)])
+    _settle()
+    tracks, albums = [], []
+    for t in titles:
+        _bind(cur, t, _recording(mb, t, artist))
+        (track,) = _on(cur, t)
+        tracks.append(track)
+        albums.append(_phantom_slot_on(cur, track, artist, _recording(mb, titles[t], artist)))
+    real = occurrence.settle_slots
+    runs = []
+    for batch in (10 ** 9, 1):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        settled = []
+
+        def settle(conn, album_ids=None):
+            settled.append(len(album_ids))
+            return real(conn, album_ids)
+        monkeypatch.setattr(occurrence, "settle_slots", settle)
+        with database.SessionLocal() as s:
+            with _Arrays() as sent:
+                st = occurrence.slots_off_owned(s, tracks)
+            state = [tuple(r) for r in s.execute(text("""
+                SELECT at.album_id::text, at.position, at.track_id::text, t.title
+                  FROM album_tracks at JOIN tracks t ON t.id = at.track_id ORDER BY 1, 2"""))]
+            kept = sorted(r[0] for r in s.execute(text("SELECT id::text FROM tracks")))
+            s.rollback()
+        runs.append((st, state, kept, max(settled), sent.most(tracks, where="DELETE FROM tracks")))
+    (whole, whole_state, whole_kept, _, _), (parted, parted_state, parted_kept, settled, swept) = runs
+    assert whole["slots"] == 3 and runs[0][3] == 3
+    assert (parted, parted_state, parted_kept) == (whole, whole_state, whole_kept)
+    assert (settled, swept) == (1, 1)
+
 def test_a_slot_a_later_stamp_tells_apart_leaves_at_the_next_settle(cur, mb, library):
     """A carried slot of another recording on a track whose file is bound to
     nothing stays (a collapse nulls the stamps it doubts); the canon's next

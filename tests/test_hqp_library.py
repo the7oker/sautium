@@ -857,6 +857,36 @@ def test_a_rederive_of_comma_names_reads_a_part_at_a_time_and_derives_as_one_rea
     assert sent.most(tids) == 1
 
 
+
+def test_a_rederive_judges_an_artist_once_across_a_set_spanning_parts(db, monkeypatch):
+    """The comma tracks the rule now names otherwise derive as one set: the
+    first stores a composer its tags no longer name, the second's tags name
+    it and its row lost it. One id a part, the composer is still judged once
+    every part is written — it stays the row it was, as one statement over
+    both leaves it (a derive a part, it went with the first and was minted
+    again by the second)."""
+    import credits
+    monkeypatch.setattr(hqp_library, "library_hash", lambda h, p: "h1")
+    monkeypatch.setattr(hqp_library, "get_info", lambda h, p: PI_INFO)
+    monkeypatch.setattr(hqp_library, "fetch_library", lambda h, p: _shelf(
+        2, lambda i, t: ["Lerner, Loewe", "Gould, Glenn"][i] if t == 0 else "Writer"))
+    hqp_library.sync(*PI)
+    with db.cursor() as c:
+        c.execute("SELECT DISTINCT track_id::text FROM hqp_library_files WHERE raw_composers[1] LIKE '%,%' "
+                  "ORDER BY 1")
+        first, second = [r[0] for r in c.fetchall()]
+        c.execute("SELECT artist_id::text FROM track_credits WHERE track_id = %s AND position = 0", (second,))
+        (named,) = c.fetchone()
+        c.execute("DELETE FROM track_credits WHERE track_id = %s AND artist_id = %s", (second, named))
+        c.execute("""INSERT INTO track_credits (track_id, role, artist_id, source, position)
+                     SELECT %s, 'composer', %s, 'tag', max(position) + 1 FROM track_credits
+                      WHERE track_id = %s""", (first, named, first))
+        c.execute("UPDATE artists SET created_at = created_at - interval '1 day'")
+    (whole, whole_state), (parted, parted_state) = _twice(monkeypatch, credits.rederive_commas)
+    assert whole == 2
+    assert (named, True) in {(a, before) for a, _n, before in whole_state["artists"]}
+    assert (parted, parted_state) == (whole, whole_state)
+
 def test_a_settle_reads_an_album_whose_discs_fall_in_two_parts_once(db, monkeypatch):
     """Two disc folders of one album at the HQPlayer are two variants: a part
     a variant reads its whole album, and a later part's read of it is not

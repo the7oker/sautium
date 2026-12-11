@@ -2889,15 +2889,20 @@ a resync 40 (its jsonb list of the known files' composers).
 
 - **`db_pool.id_batches`** (`ID_BATCH` = 500) names such a set a part at a
   time in these steps: `hqp_library._forget` and the resync's writes,
-  `derive_composers` and `rederive_commas`, the settle's reads (`_copies`,
-  `_completion`, `_album_credit_follows`, `slots_off_owned`,
-  `slots_onto_copies`). Each peaks at the backend's own now (21–33 MB at
-  35 000, flat with size); the capped server that killed the forget twice
-  ran it through twice.
-- **Not yet bounded, as of 2026-12-11:** the scanner's prune of a local
-  library (`_prune_files`, its dry run the Rescan's and Away's question
-  too) and the Rescan's held-files read (`_HELD_SQL`) name the whole walk;
-  `discography.move_slots` names the slots that move.
+  `derive_composers` and `rederive_commas` (one derive over its set), the
+  settle's reads (`_copies`, `_completion`, `_album_credit_follows`,
+  `slots_off_owned`, `slots_onto_copies`) and `discography.move_slots`, the
+  scanner's prune of a local library (`_prune_files`, its dry run the
+  Rescan's and Away's question too; the yes's `_still_missing`; the relink
+  after it) and the Rescan's held-files read (`_HELD_SQL`). Each peaks at
+  the backend's own now (21–33 MB at 35 000, flat with size); the capped
+  server that killed the forget twice ran it through twice.
+- **Not bounded, as of 2026-12-11:** the Rescan's set-aside
+  (`_GONE_COPIES_SQL`) judges a copy by the whole missing set at once
+  (every file of it missing), so a part is not its unit; the cause-level
+  form for it and for all of these — the set as a bound parameter the
+  server never plans element by element — needs server-side binding
+  (BACKLOG, MEM-BOUND-1 O3).
 - **Each statement over all its parts before the next**, so every row's
   rule reads what the whole step before left, as one statement would; the
   derive's sweep follows every part, judging an artist one part dropped and

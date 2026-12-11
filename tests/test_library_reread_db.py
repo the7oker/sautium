@@ -108,6 +108,30 @@ def test_a_retag_with_its_mtime_kept_is_read_again_and_its_track_follows(cur, li
     assert _scan()["reread"] == 0                   # read once
 
 
+
+def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library, template, monkeypatch):
+    """What the catalogue holds of the walked files is read db_pool.ID_BATCH
+    paths a statement (PostgreSQL plans an array element by element,
+    MEM-BOUND-1): one path a part, the file whose stat moved is read again
+    and the others are skipped, as one read of the whole walk finds them."""
+    import db_pool
+    from tests.test_hqp_library import _Arrays
+    _clean(cur)
+    files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
+             for i in (1, 2, 3)]
+    assert _scan()["added"] == 3
+    held = [r[1] for r in _rows(cur)]
+    found = []
+    for batch, f in ((1, files[0]), (10 ** 9, files[1])):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        _tag(f, keep_mtime=True, title=f"{f.stem} again")
+        with _Arrays() as sent:
+            stats = _scan()
+        found.append((stats["added"], stats["reread"], stats["skipped"],
+                      sent.most(held, where="WITH w(path")))
+    assert found == [(0, 1, 2, 1), (0, 1, 2, 3)]
+    assert sorted(r[2] for r in _rows(cur)) == ["01 again", "02 again", "T3"]
+
 def test_a_file_of_two_copies_retagged_alone_moves_alone(cur, library, template):
     _clean(cur)
     _flac(template, library / "A" / "LP" / "01.flac", "Song", "Aurora", "LP")

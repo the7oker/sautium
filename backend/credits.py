@@ -451,11 +451,10 @@ def rederive_commas(db: Session) -> int:
         folded = {n: normalize(f) for n, f in db.execute(text(
             "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
         changed += sorted(t for t, order in credits.items() if not _same(order, stored.get(t, []), named, folded))
-    # a derive of its own per part: a failure rolls back that part alone
-    # (an artist one part drops and a later one names again is judged per
-    # part here, as before MEM-BOUND-1)
-    for part in id_batches(changed):
-        derive_composers(db, part)
+    # one derive: it names its set a part at a time itself, and judges an
+    # artist one part drops and a later one names again once
+    if changed:
+        derive_composers(db, changed)
     return len(changed)
 
 
