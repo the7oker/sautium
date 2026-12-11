@@ -1855,10 +1855,12 @@ listening.
   those counters; a day after three recoveries 98 of 113 tables on the
   master had no analysis on record (a launcher lost the same at every
   Windows shutdown). The backend ANALYZEs at start every table with none
-  (`db_migrate.recover_maintenance`; since 2026-12-11, DB-MAINT-1, it also
-  VACUUMs the churned tables after a recovery, holding for the music and the
-  quiet hours — DATABASE_ARCHITECTURE § "Autovacuum per table"), and the
-  launcher stops the database inside WM_ENDSESSION.
+  (`db_migrate.recover_maintenance`), and the launcher stops the database
+  inside WM_ENDSESSION. Since 2026-12-11 (DB-MAINT-1) the pass also VACUUMs
+  the churned tables after a recovery, runs again when the database comes
+  back under a running backend, and waits for the music and the quiet hours
+  before each table, its ANALYZE included (DATABASE_ARCHITECTURE §
+  "Autovacuum per table").
 - **The lesson** is in the diagnosis: "stale statistics" read well for the
   10× distinct-artist gap and was wrong — an ANALYZE inside a rolled-back
   transaction left it unchanged, because the gap is the sampling

@@ -849,9 +849,9 @@ async def lifespan(app: FastAPI):
     from routers.settings import start_quiet_hours
     start_quiet_hours()
     # What a crash recovery took from autovacuum, given back in the
-    # background: held from its first table by the music and the hours
-    threading.Thread(target=db_migrate.recover_maintenance, args=(settings.database_url,),
-                     name="recover-maintenance", daemon=True).start()
+    # background — now and whenever the database comes back — held from its
+    # first table by the music and the hours
+    db_migrate.start_maintenance()
     # The models' give-backs on a thread of this one's making: one a
     # background thread made would run in the background's share at nice 19,
     # and a person's next load waits on its give-back (QUIET-PI-1)
@@ -1485,7 +1485,7 @@ async def lifespan(app: FastAPI):
         stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
         album_credits.stop, artist_kin.kin.stop,
-        notary.stop_witness_listener, device_auth.stop_born_listener)]
+        notary.stop_witness_listener, device_auth.stop_born_listener, db_migrate.stop_maintenance)]
     if _mailbox_stop:
         _mailbox_stop.set()
     from routers.p2p import close_identity_worker
