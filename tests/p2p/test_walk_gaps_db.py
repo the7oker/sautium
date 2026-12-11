@@ -220,6 +220,35 @@ def test_the_one_statement_partitions_as_the_reads_it_replaced(conn, phantoms):
         assert all(new.values())
 
 
+def test_the_artist_sets_stay_hashed_where_the_planner_thinks_the_library_large(conn):
+    """The engaged and complete sets are hashed subplans whatever the
+    planner thinks of the library's size (sync_queries.GAP_SET_SESSION):
+    statistics of 4 M track_artists rows, 500 k artists and 1 M owned files,
+    at the launcher's stock work_mem."""
+    _seed(conn)
+    explain = "EXPLAIN (VERBOSE) " + sync_queries.gap_tracks_sql(True)
+    with conn.cursor() as cur:
+        def hashed() -> int:
+            cur.execute(explain)
+            plan = "\n".join(r[0] for r in cur.fetchall())
+            return plan.count("ta.artist_id = (hashed SubPlan")
+        try:
+            for table, rows in (("track_artists", 4_000_000), ("media_files", 1_000_000)):
+                cur.execute("""SELECT pg_restore_relation_stats(
+                                   'schemaname', 'public', 'relname', %s::text,
+                                   'relpages', greatest(pg_relation_size(%s::regclass) / 8192, 1)::integer,
+                                   'reltuples', %s::real)""", (table, table, rows))
+            cur.execute("""SELECT pg_restore_attribute_stats(
+                               'schemaname', 'public', 'relname', 'track_artists', 'attname', 'artist_id',
+                               'inherited', false, 'n_distinct', 500000::real)""")
+            cur.execute("SET work_mem = '4MB'")
+            assert hashed() < 2                              # the planner's own answer: rescan per row
+            cur.execute(sync_queries.GAP_SET_SESSION)
+            assert hashed() == 2
+        finally:
+            cur.execute("RESET work_mem; RESET hash_mem_multiplier; ANALYZE track_artists, media_files")
+
+
 def test_the_rare_search_names_the_artists_the_search_from_track_artists_named(conn):
     _seed(conn)
     with conn.cursor() as cur:

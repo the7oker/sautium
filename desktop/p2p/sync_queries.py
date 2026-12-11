@@ -1559,6 +1559,18 @@ def gap_tracks_sql(phantoms: bool) -> str:
                      LIMIT 1) IS NULL){rows}"""
 
 
+# The session gap_tracks_sql runs in. Its two artist sets (engaged, complete)
+# are probed once per track_artists row as hashed subplans, which never spill:
+# the planner hashes one only while its ESTIMATED size fits hash_mem, else
+# every row rescans the set — hours over millions of rows. Their real sizes
+# are artist counts, megabytes; the estimates follow track_artists' n_distinct
+# and the owned-file and listen rows, and the launcher's stock 4 MB work_mem
+# gives up at ~200 k (WALK-GAPS-1 review). 16 × work_mem bounds this
+# statement's hash nodes; sorts and the cursor's hold store still spill at
+# work_mem.
+GAP_SET_SESSION = "SET hash_mem_multiplier = 16"
+
+
 # The instant a gap set is read at, as the changed-since test reads it: a
 # track's updated_at is the start of the transaction that wrote it last (its
 # insert, or the canon's re-key of its id, a rename), so a row a transaction

@@ -311,6 +311,8 @@ def open_gaps(dsn: str) -> Gaps:
     conn = _connect(dsn)
     try:
         phantoms = sync_queries.phantom_layer_on(conn)
+        with conn.cursor() as cur:
+            cur.execute(sync_queries.GAP_SET_SESSION)
         cursor = conn.cursor("walk_gaps", scrollable=True, withhold=True)
         cursor.itersize = GAP_BATCH
         cursor.execute(sync_queries.gap_tracks_sql(phantoms))
@@ -607,7 +609,9 @@ class _Plan:
 
     def close(self) -> None:
         """Give the set back: read again when a peer next needs it. On the
-        loop: closing a connection sends its Terminate and waits for nothing."""
+        loop: closing a connection sends its Terminate, after the one FETCH a
+        cancelled run's thread may still be in (milliseconds); that thread
+        then ends on the closed connection, its result read by nobody."""
         gaps, self._gaps = self._gaps, None
         if gaps is not None:
             gaps.close()
