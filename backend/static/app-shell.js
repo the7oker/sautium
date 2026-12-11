@@ -21252,7 +21252,7 @@
     'sharing-listener': 'following a change of the sharing switch',
     'witness-listener': 'recording the nodes this one sees',
     'artist-kin-listen': 'finding related artists',
-    'coverage-listen': 'Background work\'s text embedding figures',
+    'library-counts': 'the library\'s counts and coverage',
     'diag-listen': 'the diagnostics Support asks for',
     'database-maintenance': 'tidying the database after a crash',
     'gear-state-sse': 'gear research updates on open pages',
