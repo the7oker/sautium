@@ -21257,7 +21257,9 @@
   // What stopped listening in the node after an error (B-379: a handler's
   // bug drops its channel, a listener's own bug ends it, each until a
   // restart), in plain words by the listener's name — db_pool.Listener's,
-  // and main's for the walk and the slice cycles. Draft words (LISTEN-NOTICE-1).
+  // main's for the walk and the slice cycles, and on a launcher its own
+  // loops' (desktop/backend_serve.LAUNCHER_LOOPS, B-390), stopped in its
+  // process and told to the node. Draft words (LISTEN-NOTICE-1, -2).
   const LISTENER_WORDS = {
     'chat-sse-listener': 'new chat messages on open pages',
     'sync-sse-listener': 'live updates on open pages',
@@ -21279,6 +21281,9 @@
     'sync-walk-listen': 'syncing with other nodes when asked',
     'lb-cycle-listen': 'ListenBrainz statistics from other nodes',
     'mb-cycle-listen': 'MusicBrainz data from other nodes',
+    'launcher-listen': 'hearing what stopped in the launcher',
+    'launcher-p2p-listen': 'sending chat messages and Support reports at once',
+    'launcher-sync-listen': 'syncing when asked and pausing background work while you listen',
   };
   const _wordList = words => words.length < 2 ? words.join('')
     : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;

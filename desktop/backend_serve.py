@@ -8,11 +8,29 @@ uvicorn directly and needs none of it.
 Both ends of the signal live here, so the channel is written once. Light at
 import: the launcher's interpreter imports this module and has no uvicorn.
 
+And the other way, what the launcher tells its backend (B-390): which of the
+launcher's own LISTEN loops stopped after an error, for More › This machine
+to say beside the backend's own (db_pool.listen_stopped) — the loops run in
+the launcher's process, which no page reads. Sending needs no listener on
+the launcher's side: STOPPED_CHANNEL carries the whole set every time, and
+each side says its word whenever its own LISTEN is made — the backend asks
+on ASK_CHANNEL, the launcher tells — so whichever connects second is heard
+by the first. A backend's start is told too (service_manager._backend_up),
+which the backend announces only once it listens.
+
     python -m desktop.backend_serve <port>     (cwd: backend/)
 """
 
+import json
+import logging
 import os
+import re
 import sys
+import threading
+from datetime import datetime, timezone
+from typing import Callable, Optional, Sequence
+
+logger = logging.getLogger(__name__)
 
 READY_CHANNEL = "sautium_backend"
 
@@ -39,6 +57,120 @@ def announce_ready(dsn: str, token: str) -> None:
             cur.execute("SELECT pg_notify(%s, %s)", (READY_CHANNEL, token))
     finally:
         conn.close()
+
+
+STOPPED_CHANNEL = "sautium_launcher_stopped"
+ASK_CHANNEL = "sautium_launcher_ask"
+# The launcher's LISTEN loops (desktop/p2p/p2p_manager.py): chat, support,
+# identity and relay; the sync triggers. A closed set: the backend says
+# nothing else on the launcher's behalf
+P2P_LOOP = "launcher-p2p-listen"
+SYNC_LOOP = "launcher-sync-listen"
+LAUNCHER_LOOPS = (P2P_LOOP, SYNC_LOOP)
+# The bounds the backend holds a word to. A loop stops once per channel at
+# most and once more for its own bug, so a true set stays far under them,
+# and under PostgreSQL's 8000-byte NOTIFY payload
+_MAX_PAYLOAD = 8000
+_MAX_STOPS = 32
+_MAX_CHANNELS = 32
+_CHANNEL = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_ERROR = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+
+
+class LoopsStopped:
+    """The launcher's end: what stopped listening in the launcher's process,
+    by its loop's name — the shape of the backend's own record — and its
+    word to the backend. One per launcher process (the ServiceManager's),
+    handed to each P2PManager it runs, so a manager that went cannot say
+    an older set after its successor's: every word, whoever asks for it,
+    is the set as it is when it is sent, one at a time."""
+
+    def __init__(self, dsn: Callable[[], str]):
+        self._dsn = dsn
+        self._lock = threading.Lock()
+        self._stopped: dict = {}
+
+    def stopped(self, name: str, channels: Sequence[str], e: BaseException) -> None:
+        """`name`'s `channels` heard no more, after `e` (sync_walk.listen's
+        on_stopped, on the loop): kept, and the backend told."""
+        with self._lock:
+            entry = self._stopped.setdefault(name, {"name": name, "stops": []})
+            entry["stops"].append({"channels": list(channels), "error": type(e).__name__,
+                                   "at": datetime.now(timezone.utc).isoformat()})
+        self.tell()
+
+    def reset(self) -> None:
+        """A P2PManager starts its loops anew: none of them stopped. Its
+        loops tell the backend once they listen."""
+        with self._lock:
+            self._stopped.clear()
+
+    def tell(self) -> None:
+        """The set to the backend, on a thread of its own: callers are an
+        event loop, the backend's start and the loops' handlers."""
+        threading.Thread(target=self._send, daemon=True, name="tell-backend-stopped").start()
+
+    def _send(self) -> None:
+        import psycopg2
+        with self._lock:
+            payload = json.dumps(sorted(self._stopped.values(), key=lambda e: e["name"]),
+                                 separators=(",", ":"))
+            try:
+                conn = psycopg2.connect(self._dsn(), connect_timeout=5)
+                try:
+                    conn.autocommit = True
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT pg_notify(%s, %s)", (STOPPED_CHANNEL, payload))
+                finally:
+                    conn.close()
+            except psycopg2.Error as e:
+                # The backend asks again when its LISTEN is made again, and
+                # each loop of this process tells it once its own is
+                logger.warning("The backend was not told what stopped listening here: %s",
+                               str(e).strip())
+
+
+def read_stopped(payload: str) -> Optional[list]:
+    """The backend's end: the launcher's set as its record holds one (by
+    name, each stop's channels, error and moment), or None for a word that
+    is not one — the boundary, so every name is the closed set's and every
+    field bounded."""
+    if len(payload) > _MAX_PAYLOAD:
+        return None
+    try:
+        entries = json.loads(payload)
+    except ValueError:
+        return None
+    if not isinstance(entries, list) or len(entries) > len(LAUNCHER_LOOPS):
+        return None
+    said, names = [], set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"name", "stops"}:
+            return None
+        name, stops = entry["name"], entry["stops"]
+        if name not in LAUNCHER_LOOPS or name in names or not isinstance(stops, list) \
+                or not 0 < len(stops) <= _MAX_STOPS:
+            return None
+        names.add(name)
+        kept = []
+        for stop in stops:
+            if not isinstance(stop, dict) or set(stop) != {"channels", "error", "at"}:
+                return None
+            channels, error, at = stop["channels"], stop["error"], stop["at"]
+            if not isinstance(channels, list) or len(channels) > _MAX_CHANNELS \
+                    or not all(isinstance(c, str) and _CHANNEL.fullmatch(c) for c in channels) \
+                    or not isinstance(error, str) or not _ERROR.fullmatch(error) \
+                    or not isinstance(at, str) or len(at) > 40:
+                return None
+            try:
+                moment = datetime.fromisoformat(at)
+            except ValueError:
+                return None
+            if moment.tzinfo is None:
+                return None
+            kept.append({"channels": channels, "error": error, "at": moment.isoformat()})
+        said.append({"name": name, "stops": kept})
+    return said
 
 
 def main() -> None:

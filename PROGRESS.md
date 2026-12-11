@@ -3126,9 +3126,26 @@ a resync 40 (its jsonb list of the known files' composers).
   (or, on a launcher, quit and start) and Support beside it, until the
   restart that brings it back — process state (`db_pool.listen_stopped`,
   the Library word `listeners`, told in-process: a NOTIFY would reach no
-  listener that stopped), so nothing persists and nothing is cleared. A
-  launcher's own two loops run in its process, not the backend's, and are
-  not said there (B-390, LISTEN-NOTICE-2).
+  listener that stopped), so nothing persists and nothing is cleared.
+  Since 2026-12-11 (LISTEN-NOTICE-2, B-390) a launcher's own two loops
+  (`launcher-p2p-listen`: chat, support, identity, relay;
+  `launcher-sync-listen`: the sync triggers), which stop in the launcher's
+  process, are said there too: the launcher NOTIFYs the whole set on
+  `sautium_launcher_stopped` (`desktop/backend_serve.LoopsStopped`, one per
+  launcher, every word the set as it is when sent, one at a time) and the
+  backend holds it beside its own (`db_pool.launcher_stopped`) — no table.
+  Each side says its word whenever its own LISTEN is made: the backend's
+  `launcher-listen` asks on `sautium_launcher_ask` at each connect, which
+  the launcher's loops answer, and each launcher loop tells at its own, so
+  whichever connects second is heard by the first. A backend's start is
+  told whatever the loops (`service_manager._backend_up`), and the backend
+  announces itself only once its LISTEN is in place (the lifespan waits
+  on `Listener.wait_listening`). A new P2PManager starts its loops anew:
+  the set clears, and its first loop to listen says so. The payload is a
+  closed set of loop names, each stop's channels, error class and moment,
+  bounded and checked at the backend (`backend_serve.read_stopped`); a
+  word that is not one is a warning, dropped. A Docker node has no
+  launcher: its loops run in the backend and are recorded there.
 
 - **A range past the end is 416, never the whole file.** HQPlayer resumes
   a stream cut short with `Range: bytes=<offset>-` and appends what comes

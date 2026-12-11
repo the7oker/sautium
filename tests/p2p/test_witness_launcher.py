@@ -265,13 +265,14 @@ def test_an_accepted_token_handshake_is_a_sighting(server, pool):
 
 
 def test_the_managers_probe_sink_records_through_the_sync_server(server, pool, monkeypatch, tmp_path):
+    from desktop.backend_serve import LoopsStopped
     from desktop.p2p.p2p_manager import P2PManager
     s, srv, served = server
     c = Node("client")
     d = node_identity._identity_dir()
     (d / "node_info.json").write_text(json.dumps({"node_id": c.pub, "public_key_hex": c.pub,
                                                   "username": c.name, "invite_code": c.invite}))
-    mgr = P2PManager("unused", {})
+    mgr = P2PManager("unused", {}, LoopsStopped(lambda: "unused"))
     assert mgr._peer_identity().witness is not None
     mgr._sync_server = srv
     other = Node("other")

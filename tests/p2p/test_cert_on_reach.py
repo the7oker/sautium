@@ -31,6 +31,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from desktop import node_identity
+from desktop.backend_serve import LoopsStopped
 from desktop.p2p import birth_cert, email_verify
 from desktop.p2p.p2p_manager import P2PManager
 from tests import slice_certs
@@ -155,7 +156,7 @@ def _manager(monkeypatch, *, first=3600.0, last=3600.0, floor=3600.0):
     on it recorded."""
     for name, seconds in (("RETRY_FIRST_S", first), ("RETRY_LAST_S", last), ("REACH_FLOOR_S", floor)):
         monkeypatch.setattr(birth_cert, name, seconds, raising=False)
-    manager = P2PManager("dbname=unused", {})
+    manager = P2PManager("dbname=unused", {}, LoopsStopped(lambda: manager.db_dsn))
     manager._cert_unborn = True
     went = types.SimpleNamespace(worker=0, certified=0, pickups=0, held=None)
 

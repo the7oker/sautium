@@ -1310,8 +1310,16 @@ def test_the_hardware_answer_says_what_stopped_listening_in_this_process(db, mon
 def _listener_names() -> set:
     """Every name a backend listener goes by: db_pool.Listener's first
     argument, and the names main gives the walk's and the slice cycles'
-    loops — each a literal, or the page could not word it."""
-    names, calls = set(), 0
+    loops — each a literal, or the page could not word it — and, on a
+    launcher, its own loops' (B-390): every loop of the launcher's process
+    told to its backend by a name of the closed set."""
+    from desktop import backend_serve
+    launcher = (REPO / "desktop" / "p2p" / "p2p_manager.py").read_text(encoding="utf-8")
+    told = re.findall(r"on_stopped=partial\(self\._loops_stopped\.stopped, (\w+)\)", launcher)
+    assert len(re.findall(r"\bsync_walk\.listen(?:_notifications)?\(", launcher)) == len(told), \
+        "a launcher loop told to no backend"
+    assert sorted(getattr(backend_serve, name) for name in told) == sorted(backend_serve.LAUNCHER_LOOPS)
+    names, calls = set(backend_serve.LAUNCHER_LOOPS), len(backend_serve.LAUNCHER_LOOPS)
     for path in BACKEND.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         calls += len(re.findall(r"\bListener\(", text)) - len(re.findall(r"\bclass Listener\(", text))
@@ -1352,6 +1360,9 @@ _WALK = {"name": "sync-sse-listener",
          "stops": [{"channels": ["sautium_notices"], "error": "AttributeError", "at": "2026-12-11T10:05:00+00:00"},
                    {"channels": ["sautium_library"], "error": "KeyError", "at": "2026-12-11T10:07:00+00:00"}]}
 _SW = {"version": "0.3.8", "commit": "abc1234"}
+# The launcher's own loop, as its backend holds the launcher's word (B-390)
+_TRIGGERS = {"name": "launcher-sync-listen",
+             "stops": [{"channels": ["sautium_quiet"], "error": "KeyError", "at": "2026-12-11T10:03:00+00:00"}]}
 
 
 def _text(html: str) -> str:
@@ -1364,6 +1375,8 @@ def _stopped_cases() -> dict:
         "image": {"restartable": True, "software": _SW, "listeners_stopped": [_CHAT, _WALK]},
         "launcher": {"restartable": False, "software": _SW, "listeners_stopped": [_CHAT]},
         "launcher running": {"restartable": False, "software": _SW, "listeners_stopped": []},
+        "launcher loop": {"restartable": False, "software": _SW, "listeners_stopped": [_TRIGGERS]},
+        "launcher both": {"restartable": False, "software": _SW, "listeners_stopped": [_CHAT, _TRIGGERS]},
     })
 
 
@@ -1402,6 +1415,23 @@ def test_this_machine_says_what_stopped_with_the_restart_and_support_beside_it()
     assert "restart-node" not in launcher and re.search(
         r'<div class="btn-row single"><button class="btn btn-secondary" type="button" data-action="machine-support"'
         r'>Support</button></div>', launcher)
+    # A launcher's own loop (B-390), alone and beside the backend's: its
+    # words, its fix the launcher's quit and start, its stop in the details
+    assert _text(out["launcher loop"]) == (
+        "Sautium Version Stopped after an error Until a restart Syncing when asked and pausing background work "
+        "while you listen: this part of Sautium stopped after an error and stays stopped until "
+        "Sautium starts again. Quit Sautium from its launcher and start it again to bring it back, and tell "
+        "Support so the error gets fixed: the details say what stopped. Copy the details Support")
+    assert _text(out["launcher both"]).startswith(
+        "Sautium Version Stopped after an error Until a restart New chat messages on open pages and syncing when "
+        "asked and pausing background work while you listen: these parts of Sautium stopped "
+        "after an error and stay stopped until Sautium starts again. Quit Sautium from its launcher and start it "
+        "again to bring them back")
+    assert re.search(r'data-copy-text="([^"]*)"', out["launcher both"]).group(1) == (
+        "Sautium 0.3.8 abc1234\n"
+        "chat-sse-listener: sautium_chat stopped (RuntimeError) at 2026-12-11T10:00:00+00:00\n"
+        "launcher-sync-listen: sautium_quiet stopped (KeyError) at 2026-12-11T10:03:00+00:00")
+    assert "restart-node" not in out["launcher loop"] + out["launcher both"]
     # Every listener the backend runs has its words, and no word stands for a listener gone
     assert set(out["names"]) == _listener_names() and out["empty"] == []
     # Support is the Support screen's own: writing to it, the diagnostics switch
@@ -1416,4 +1446,5 @@ def test_the_trail_ends_on_the_fix_of_what_stopped():
     listener runs."""
     out = _stopped_cases()
     assert ('data-action="restart-node" data-guide="listen_stopped">Restart Sautium</button>') in out["image"]
-    assert "data-guide" not in out["running"] + out["launcher running"] + out["launcher"]
+    assert "data-guide" not in (out["running"] + out["launcher running"] + out["launcher"]
+                                + out["launcher loop"] + out["launcher both"])

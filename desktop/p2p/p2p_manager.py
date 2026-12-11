@@ -19,6 +19,7 @@ from typing import Callable, Optional
 import psycopg2
 
 from desktop.api_client import BackendAPIClient
+from desktop.backend_serve import ASK_CHANNEL, P2P_LOOP, SYNC_LOOP, LoopsStopped
 from desktop.p2p import load_meter, master_node, sync_walk
 from desktop.p2p.chat_client import (ChatClient, ClientIdentity,
                                      public_addresses, replied_friends, upnp_heuristic)
@@ -78,9 +79,13 @@ def _said_if_failed(what: str) -> Callable:
 class P2PManager:
     """Orchestrates P2P sync server + DHT + LAN discovery + UPnP."""
 
-    def __init__(self, db_dsn: str, config: dict):
+    def __init__(self, db_dsn: str, config: dict, loops_stopped: LoopsStopped):
         self.db_dsn = db_dsn
         self.config = config
+        # What stopped listening among the loops here, told to the backend:
+        # the launcher's one record (its ServiceManager's), which outlives
+        # this manager (B-390)
+        self._loops_stopped = loops_stopped
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._proof_thread: Optional[threading.Thread] = None
@@ -519,6 +524,10 @@ class P2PManager:
                     "P2P online (LAN only, DHT disabled — "
                     "install libtorrent for internet discovery)"
                 )
+
+            # The loops below start anew: none of them stopped. Each tells
+            # the backend once it listens
+            self._loops_stopped.reset()
 
             # Start chat history sync + friend resolution
             # (works via LAN even without DHT)
@@ -1381,11 +1390,13 @@ class P2PManager:
         """
         await sync_walk.listen(self.db_dsn, (
             "sautium_chat", "sautium_diag", "sautium_diag_consent", "sautium_identity_rotated",
-            "sautium_identity_cert", "sautium_relay_off",
+            "sautium_identity_cert", "sautium_relay_off", ASK_CHANNEL,
         ), self._db_notes, lambda: self._running, on_listening=self._db_listening,
-            diag_record=self._diag_record)
+            diag_record=self._diag_record, on_stopped=partial(self._loops_stopped.stopped, P2P_LOOP))
 
     def _db_listening(self) -> None:
+        # The backend's ask may have come while nothing here listened
+        self._loops_stopped.tell()
         if self._diag:
             self._diag.listening()
         if self._cert_state in ("waiting", "asking"):
@@ -1418,6 +1429,8 @@ class P2PManager:
                 self._on_identity_rotated_cb()
         elif channel == "sautium_identity_cert":
             self._certificate_stored()
+        elif channel == ASK_CHANNEL:
+            self._loops_stopped.tell()
 
     async def _ping_wake_for(self, conn, friend_ids: set) -> None:
         """Signal the wake streams of friends a reply was just stored for —
@@ -1474,18 +1487,22 @@ class P2PManager:
             load_meter.LISTENING_CHANNEL: self._lock_follower.check,
             # The backend's quiet hours moved, or it started
             load_meter.QUIET_CHANNEL: self._quiet_hours.changed,
+            # The backend's LISTEN for what stopped here was made (B-390)
+            ASK_CHANNEL: self._loops_stopped.tell,
         }, lambda: self._running, on_listening=self._listening_again,
-            diag_record=self._diag_record)
+            diag_record=self._diag_record, on_stopped=partial(self._loops_stopped.stopped, SYNC_LOOP))
 
     def _listening_again(self) -> None:
         """The LISTENs are up — the first time, or after a reconnect: what was
         said while none was would be lost, so the switch and the dumps are
-        read again and an artist page's request made meanwhile is asked now."""
+        read again, an artist page's request made meanwhile is asked now, and
+        the backend told again what stopped here."""
         asyncio.create_task(self._sharing_changed())
         asyncio.create_task(self._dumps_changed())
         asyncio.create_task(self._lb_cycle.pages_waiting())
         self._lock_follower.check()
         self._quiet_hours.changed()
+        self._loops_stopped.tell()
 
     def _sharing_on(self) -> bool:
         """The "P2P sharing" switch as this process reads it — the sync
