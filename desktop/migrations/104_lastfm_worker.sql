@@ -1,4 +1,4 @@
--- 103 — LASTFM-WORKER-1 (2026-12-10): the same DDL as 001_initial.sql's
+-- 104 — LASTFM-WORKER-1 (2026-12-10): the same DDL as 001_initial.sql's
 -- Last.fm blocks, for nodes that ran the earlier files. Idempotent: a no-op on
 -- the schema 001 just created.
 --
