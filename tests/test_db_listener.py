@@ -382,30 +382,32 @@ def test_a_stop_waits_for_a_busy_handler_only_so_long(channel, notify, monkeypat
     assert not thread.is_alive()                 # it ends by itself once the handler returns
 
 
-def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog, waits):
+def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog, waits, monkeypatch):
     """The sweep is the connect's last step: one that failed — the pool's
     connections stale after a PostgreSQL restart — and was left so, would
     leave what came meanwhile waiting for the next NOTIFY of its kind. The
-    database answered the connect: each comes after the first wait, not a
-    doubled one (a restart leaves one stale connection per failed sweep),
-    said once until one holds."""
+    database answered the connect: a restart leaves one stale connection per
+    failed sweep, so as many as the pool keeps idle come after the first
+    wait, the rest doubled; said once until one holds."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "IDLE_CONNECTIONS", 2)
     heard = Heard()
 
     def on_connect():
         heard.on_connect()
-        if heard.connects <= 3:
+        if heard.connects <= 4:
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
     listener = Listener("test-listener", (channel,), heard.on_notify, on_connect)
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
         try:
-            _until(lambda: heard.connects == 4)
+            _until(lambda: heard.connects == 5)
             _until(lambda: len(_listening(channel)) == 1)
             notify("after")
             _until(lambda: heard.payloads == ["after"])
         finally:
             listener.stop()
-    assert waits == [0.1, 0.1, 0.1]
+    assert waits == [0.1, 0.1, 0.2, 0.4]
     assert _messages(caplog, logging.WARNING) == [
         "test-listener: its sweep failed — swept again on a connection made in 0.1 s: "
         "server closed the connection unexpectedly"]
@@ -612,3 +614,79 @@ def test_a_listen_loop_s_handler_meeting_the_database_on_another_connection_list
     assert heard == ["first", "second"] and ups == [1]
     assert _walk_messages(caplog, logging.WARNING) == [
         f"LISTEN {channel}: a handler failed: canceling statement due to statement timeout"]
+
+
+def test_a_listen_loop_s_handler_that_ends_its_own_connection_connects_again(channel, notify, caplog):
+    """The handler's query on the loop's own connection (P2PManager's wake
+    ping) met its end: that is the connection's loss."""
+    ups = []
+
+    async def scene():
+        up = asyncio.Queue()
+
+        async def on_notes(conn, notes):
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True,
+            on_listening=lambda: (ups.append(1), up.put_nowait(True))))
+        await asyncio.wait_for(up.get(), 10)
+        await asyncio.to_thread(notify)
+        await asyncio.wait_for(up.get(), 10)          # its connection made again
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert ups == [1, 1]
+    assert len(_walk_messages(caplog, logging.WARNING)) == 1
+    assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
+
+
+def test_a_listen_loop_s_wait_refused_its_socket_connects_again(channel, monkeypatch, caplog):
+    """Out of descriptors, the wait's own socket refused: the environment's,
+    not a bug — the loop waits and connects again."""
+    import errno
+    real_wait, refused = sync_walk.wait_readable, []
+
+    async def wait_readable(conn):
+        if not refused:
+            refused.append(1)
+            raise OSError(errno.EMFILE, "Too many open files")
+        await real_wait(conn)
+    monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
+
+    async def scene():
+        up = asyncio.Queue()
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: lambda: None}, lambda: True, on_listening=lambda: up.put_nowait(True)))
+        await asyncio.wait_for(up.get(), 10)
+        await asyncio.wait_for(up.get(), 10)          # connected again after its first wait
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    warned = _walk_messages(caplog, logging.WARNING)
+    assert len(warned) == 1 and "Too many open files" in warned[0]
+
+
+def test_a_listen_loop_s_handler_raising_an_os_error_ends_it(channel, notify):
+    """A handler's own OSError (a transport's reset) is its bug to say, not
+    the connection's loss: only the wait's socket is the environment's."""
+    reset = ConnectionResetError("a peer's stream reset")
+
+    async def scene():
+        up = asyncio.Event()
+
+        async def on_notes(conn, notes):
+            raise reset
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True, on_listening=up.set))
+        await asyncio.wait_for(up.wait(), 10)
+        await asyncio.to_thread(notify)
+        with pytest.raises(ConnectionResetError) as raised:
+            await asyncio.wait_for(task, 10)
+        return raised.value
+
+    assert asyncio.run(scene()) is reset

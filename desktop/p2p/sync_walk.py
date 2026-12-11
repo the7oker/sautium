@@ -433,14 +433,19 @@ async def listen(db_dsn: str, channels: Iterable[str],
             with conn.cursor() as cur:
                 for channel in channels:
                     cur.execute(f"LISTEN {channel}")
+            if on_listening:
+                on_listening()
             if lost:
                 logger.info("LISTEN %s: listening again", ", ".join(channels))
                 lost = 0
-            if on_listening:
-                on_listening()
             while running():
                 if not conn.notifies:
-                    await wait_readable(conn)
+                    try:
+                        await wait_readable(conn)
+                    except OSError as e:
+                        # The wait's own socket refused — a busy peer node
+                        # out of descriptors: the environment's, not a bug
+                        raise psycopg2.OperationalError(f"the wait's socket: {e}") from e
                     conn.poll()
                 notes = list(conn.notifies)
                 conn.notifies.clear()
@@ -455,7 +460,7 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         # does the same)
                         logger.warning("LISTEN %s: a handler failed: %s", ", ".join(channels),
                                        str(e).strip())
-        except (*LOST_CONNECTION, OSError) as e:
+        except LOST_CONNECTION as e:
             if not running():
                 return
             wait = min(RECONNECT_FIRST_S * 2 ** lost, RECONNECT_MAX_S)

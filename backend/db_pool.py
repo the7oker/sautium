@@ -254,8 +254,9 @@ class Listener:
     RETRY_MAX_S while it is refused; its return is said. A handler that meets
     the database away (or the pool all in use) is said as a warning too, and
     the connection, which did nothing wrong, listens on — but for the sweep,
-    which is made again on a connection made again after RETRY_S, said once
-    until a sweep holds. With `notify_sweeps` the
+    which is made again on a connection made again after RETRY_S (as many
+    times as the pool keeps idle connections, a restart's stale ones failing
+    one sweep each, then doubling), said once until a sweep holds. With `notify_sweeps` the
     notify's handler is a sweep too — it reads the whole state its channel
     announces, never the notifies — and one that fails is made again the
     same way: the move it missed would otherwise wait for the next NOTIFY of
@@ -299,8 +300,9 @@ class Listener:
             logger.warning("%s: still busy %g s after the stop", self.name, self.STOP_WAIT_S)
 
     def _run(self, wake: socket.socket) -> None:
-        failing = False             # the connection's loss said, its return not yet
-        lost = 0                    # rounds the database ended, in a row
+        failing = False             # the trouble said, its end not yet
+        lost = 0                    # connections lost or refused, in a row
+        swept = 0                   # sweeps failed on connections that held, in a row
         with selectors.DefaultSelector() as sel:
             sel.register(wake, selectors.EVENT_READ)
             try:
@@ -320,28 +322,32 @@ class Listener:
                         # The sweep is the connect's last step: one that
                         # failed is made again on a new connection, or what
                         # came while it was down waits for the next NOTIFY.
-                        # The database answered the connect: the next one
-                        # comes after the first wait, not a doubled one (a
-                        # restart's stale pool connections fail one sweep each)
+                        # The database answered the connect: a restart's
+                        # stale pool connections fail one sweep each, so as
+                        # many come after the first wait, the rest doubled
                         trouble = self._db_trouble(self.on_connect)
                         if trouble is None:
+                            swept = 0
                             if failing:
                                 logger.info("%s: listening again", self.name)
                                 failing = False
                             trouble = self._heard(conn, sel, wake)
                             if trouble is None:      # stopped
                                 return
+                        swept += 1
+                        wait = self._wait(swept - IDLE_CONNECTIONS + 1)
                         if not failing:
                             logger.warning("%s: its sweep failed — swept again on a connection made in %g s: %s",
-                                           self.name, self.RETRY_S, str(trouble).strip())
+                                           self.name, wait, str(trouble).strip())
                         failing = True
                     except LOST_CONNECTION as e:
                         if sel.select(0):            # stopped meanwhile: nothing to retry or say
                             return
                         lost += 1
+                        wait = self._wait(lost)
                         if not failing:
                             logger.warning("%s: %s — connecting again in %g s, doubling to %g s", self.name,
-                                           str(e).strip(), self._wait(lost), self.RETRY_MAX_S)
+                                           str(e).strip(), wait, self.RETRY_MAX_S)
                         failing = True
                     except Exception:
                         if sel.select(0):
@@ -352,7 +358,7 @@ class Listener:
                     finally:
                         if conn is not None:
                             conn.close()
-                    if sel.select(self._wait(lost)):
+                    if sel.select(wait):
                         return
             finally:
                 wake.close()
@@ -379,10 +385,10 @@ class Listener:
         finally:
             sel.unregister(fd)
 
-    def _wait(self, lost: int) -> float:
-        """The wait after `lost` connections lost or refused in a row (0: a
-        sweep that failed on a connection that held)."""
-        return min(self.RETRY_S * 2 ** max(lost - 1, 0), self.RETRY_MAX_S)
+    def _wait(self, failed: int) -> float:
+        """The wait after the `failed`th failure in a row: RETRY_S up to the
+        first, doubling after it to RETRY_MAX_S."""
+        return min(self.RETRY_S * 2 ** max(failed - 1, 0), self.RETRY_MAX_S)
 
     @staticmethod
     def _db_trouble(handler, *args) -> Optional[Exception]:
