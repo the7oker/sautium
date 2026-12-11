@@ -194,8 +194,8 @@ def _library_figures_uncounted(monkeypatch):
         return
     for counted in library_counts._counted:
         with counted._cond:
-            while counted._counting:
-                counted._cond.wait()
+            assert counted._cond.wait_for(lambda: not counted._counting, 30), \
+                f"the {counted.name} count a test before left running never ended"
         for name, value in (("_value", None), ("_moved", True), ("_failed", None)):
             monkeypatch.setattr(counted, name, value)
 

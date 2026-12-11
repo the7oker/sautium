@@ -190,6 +190,10 @@ def bg(db, scratch_dsn, monkeypatch):
     monkeypatch.setattr(bg, "_run_db_steps", lambda: {})
     bg.told = told
     library_counts.start()
+    # the listener's connect sweeps, its word a wake of the pages: what the
+    # tests read is the loop's
+    _said(bg, lambda s: True)
+    told.clear()
     yield bg
     library_counts.stop()
 
@@ -255,8 +259,12 @@ def test_the_loop_counts_before_its_first_pass_and_again_at_every_passs_end(bg, 
     monkeypatch.setattr(bg, "_run_local_model_steps", text_half)
     with _loop_running(bg):
         ended = _said(bg, _pass_ended)
-    # said before the pass's steps went on — never a stopped loop's figures
-    assert bg.told[0]["text_model"] == "on" and bg.told[0]["coverage"] == _counts()
+    # the loop's first figures said before the pass's steps went on, the
+    # stopped loop's never after them (a wake before them — the seed's
+    # writes are the library's word too — says the state as it stands)
+    first = next(i for i, s in enumerate(bg.told) if s["coverage"] not in (None, {"tracks": "a stopped loop's"}))
+    assert bg.told[first]["text_model"] == "on" and bg.told[first]["coverage"] == _counts()
+    assert all(s["coverage"] != {"tracks": "a stopped loop's"} for s in bg.told[first:])
     assert ended["coverage"] == _counts({"tracks": 2})
 
 

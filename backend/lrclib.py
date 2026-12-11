@@ -227,6 +227,9 @@ class LrclibService:
         self._store_external_metadata(db, track_id_str, "success", data.get("id"))
 
         db.commit()
+        # the Lyrics rows of Settings › Library and the Streaming library
+        import library_counts
+        library_counts.moved()
         return {"status": status, "data": data}
 
     def _store_external_metadata(

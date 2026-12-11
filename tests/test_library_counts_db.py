@@ -45,7 +45,9 @@ def lib(scratch_dsn, monkeypatch):
         real_moved = library_counts.moved
 
         def moved():
+            before = len(lib.wakes)
             real_moved()
+            lib.woke_by_word = len(lib.wakes) > before
             heard.set()
         monkeypatch.setattr(library_counts, "moved", moved)
         lib.heard = heard
@@ -69,7 +71,12 @@ class _Lib:
                 self.counts.append(name)
                 return count()
             monkeypatch.setattr(counted, "_count", counting)
-        monkeypatch.setattr(settings_router, "notify_library_subscribers", self.woken.set)
+        self.wakes = []
+
+        def wake():
+            self.wakes.append(1)
+            self.woken.set()
+        monkeypatch.setattr(settings_router, "notify_library_subscribers", wake)
 
     def owned_track(self, n: int) -> str:
         artist, album, track = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -99,9 +106,10 @@ class _Lib:
         return lib["total_tracks"], lib["total_artists"], streaming["artists"]
 
     def counted_after_the_word(self) -> None:
-        """The word heard; the next read starts the count, whose end wakes
-        the pages."""
+        """The word heard wakes the pages by itself; their read starts the
+        count, whose end wakes them again."""
         assert self.heard.wait(WAIT), "the library's word was never heard"
+        assert self.woke_by_word, "the library's word did not wake the pages"
         self.heard.clear()
         self.woken.clear()
         self.library()
@@ -155,7 +163,9 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
         # the track and its artist leave the library: the artist is a phantom now
         expected = (1, 1, 3)
     lib.counted_after_the_word()
-    assert sorted(lib.counts) == ["Library", "Streaming library"]
+    # both screens counted again (a delete is two words: files removed, and the
+    # listening history its rows set to NULL — one count each or one for both)
+    assert set(lib.counts) == {"Library", "Streaming library"}
     assert lib.served() == expected
     # the figures served are the counts the screens made per wake before
     figures = asyncio.run(lib.settings._library_state())
@@ -164,4 +174,3 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
         (direct["total_tracks"], direct["present_tracks"], direct["tracks_with_embeddings"])
     assert {k: lib.streaming()[k] for k in ("tracks", "artists", "albums")} == \
         {k: int(_count_phantoms()[k]) for k in ("tracks", "artists", "albums")}
-    assert sorted(lib.counts) == ["Library", "Streaming library"]

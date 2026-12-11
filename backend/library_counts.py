@@ -19,23 +19,24 @@ is the only thing that counts them again:
   and each (re)connect of the listener, which sweeps what was said while
   nobody listened;
 - moved(), called in this process where the moving write commits: the
-  scan's import every 100 files, each batch of the analysis run's sonic and
-  instrument passes and its end, the background pass's end (bios, lyrics,
-  canon, discography), the algorithmic canon letting go, each batch of an
-  AI canon run, the canon after an MB dump's load, an artist page's Last.fm
-  ask, each batch of the Streaming library's removal, a preview's analysis,
-  the owner's switch for re-analysing synced audio.
+  scan's import every 100 files and the scan queue's end, each batch of the
+  analysis run's sonic and instrument passes and its end, the background
+  pass's end, an artist's discography sync, the algorithmic canon letting
+  go, each batch of an AI canon run, the canon after an MB dump's load, an
+  artist page's Last.fm ask, lyrics fetched for a track, each batch of the
+  Streaming library's removal, a preview's analysis, the owner's switch for
+  re-analysing synced audio.
 
-Two ways of counting, one word. The text half's coverage
+A word marks the screens' figures (`Counted`) moved and wakes the pages; a
+page's read serves the figures counted last at once and starts the count
+— only the process's first read, with none counted, waits for it — whose
+end wakes the pages again, which read the new figures. Nothing is counted
+for a screen nobody has open: on the master the background's passes and a
+sync's imports say their word every few seconds while they drain, and a
+count is seconds there. One count runs at a time; a word heard while it
+runs is counted at the read its end wakes. The text half's coverage
 (background_enrichment.recount, ~0.2 s) is counted at its own words — a
-scan's end, files removed — while its loop runs (`subscribe`). The
-screens' figures (`Counted`) are only marked moved at a word, and counted
-at the next read that wants them: a page's read never waits for a count
-but the process's first, and the count's end wakes the pages, which read
-the new figures. Nothing is counted for a screen nobody has open — on the
-master the background's passes and a sync's imports say their word every
-few seconds while they drain, and a count is seconds there. One count runs
-at a time; a word heard while it runs is counted at the read its end wakes.
+scan's end, files removed — while its loop runs (`subscribe`).
 """
 
 import logging
@@ -116,19 +117,25 @@ def counted(name: str, count: Callable[[], Any]) -> Counted:
 
 
 def moved() -> None:
-    """The word, from this process: the screens' figures are counted again
-    at their next read."""
+    """The word: the screens' figures are counted again at their next read,
+    and the pages are woken to make it — moved first, so no page reads the
+    word's figures as unmoved. A process with no figures (the CLI) has no
+    pages to wake."""
     with _lock:
         counts = list(_counted)
+    if not counts:
+        return
     for c in counts:
         c.moved()
+    from routers.settings import notify_library_subscribers
+    notify_library_subscribers()
 
 
 def subscribe(fn: Callable[[], None], channels: Iterable[str]) -> None:
     """`fn` counts when the listener hears one of `channels` (of CHANNELS)
-    and at its connect's sweep, on the listener's thread: the database's
-    trouble is the listener's to outlive, so `fn` does not catch it
-    (db_pool.Listener)."""
+    and at its connect's sweep, on the listener's thread, after the pages'
+    wake. A failure of `fn` is its own to log: one that reached the
+    listener would end the channel for every screen (db_pool.Listener)."""
     with _lock:
         _subscribers.append((fn, frozenset(channels)))
 
@@ -139,6 +146,9 @@ def unsubscribe(fn: Callable[[], None]) -> None:
 
 
 def _heard(notifies: Optional[list] = None) -> None:
+    """A word heard: moved() — every channel's page wake is its, the sync's
+    and an import's included, so nothing wakes a page ahead of it — then the
+    subscribers."""
     moved()
     heard = None if notifies is None else {n.channel for n in notifies}
     with _lock:

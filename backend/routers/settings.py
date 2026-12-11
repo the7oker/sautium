@@ -688,8 +688,6 @@ def _load_now() -> Dict[str, Any]:
 def _on_sync_notify(notifies: list) -> None:
     global _load_said
     channels = {note.channel for note in notifies}
-    if channels & {"sautium_sync_done", "sautium_library"}:
-        notify_library_subscribers()
     if "sautium_notices" in channels:
         notify_notice_subscribers()
         _guidance.moved()
@@ -706,9 +704,11 @@ def _on_sync_notify(notifies: list) -> None:
         _tell_library_streams("load")
 
 
+# A sync's end and an import's records wake the pages through library_counts'
+# listener, which marks the Library's figures moved first
 _sync_listener = Listener("sync-sse-listener",
-                          ("sautium_sync_done", "sautium_library", "sautium_identity",
-                           "sautium_notices", load_meter.CHANNEL, load_meter.HOURS_CHANNEL),
+                          ("sautium_identity", "sautium_notices", load_meter.CHANNEL,
+                           load_meter.HOURS_CHANNEL),
                           _on_sync_notify)
 
 
@@ -3970,7 +3970,6 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
         # What the analysis rows count as done follows it (provenance.pending_sql)
         if _write("enrichment.reanalyze_imported", bool(req.reanalyze_imported)):
             library_counts.moved()
-            notify_library_subscribers()
     if req.relay_enabled is not None:
         _write("p2p.relay_enabled", bool(req.relay_enabled))
         if not req.relay_enabled:

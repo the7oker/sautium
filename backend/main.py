@@ -2214,6 +2214,8 @@ def _scan_loop() -> None:
             state["running"] = False
         resume_scans()          # what came in during the failed round
     finally:
+        import library_counts
+        library_counts.moved()      # the import's last files: the wake reads them
         notify_library_subscribers()
         _announce_done()
 

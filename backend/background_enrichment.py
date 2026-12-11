@@ -703,11 +703,10 @@ _LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
 def _recount_and_say() -> None:
-    """The listener's count: the database's trouble is the listener's to
-    outlive — said once, and the sweep made again on a new connection — so
-    it is not caught here (db_pool.Listener)."""
+    """The count at the library's word, on its listener's thread: a failure
+    is recount's to log, never the shared listener's to end on."""
     from routers.settings import notify_library_subscribers
-    _count_now()
+    recount()
     notify_library_subscribers()
 
 
