@@ -9,10 +9,11 @@
 -- file's transaction: the triggers exist before it, and CREATE TRIGGER
 -- (then the recount's own lock) holds embedding_segments SHARE ROW
 -- EXCLUSIVE until the commit — writers wait, readers do not — so no
--- segment is written between the count and the triggers. One sequential read of embedding_segments
--- (the master's copy of 2026-12-11: 510 k segments, 138 k pages, 1.1 GB;
--- 0.86 s warm on Legion, a few seconds on the Pi) and ~42 k small rows,
--- analysed at once so the readers' first plans have their statistics.
+-- segment is written between the count and the triggers. One sequential
+-- read of embedding_segments (a library of ~42 k analysed tracks: 510 k
+-- segments, 138 k pages, 1.1 GB; 0.86 s warm on an x86 desktop, a few
+-- seconds on a Pi) and ~42 k small rows, analysed at once so the readers'
+-- first plans have their statistics.
 
 -- The notary's records owed a seal, by their partial indexes (001 beside
 -- idx_audio_features_unstamped and idx_track_instruments_unstamped).
