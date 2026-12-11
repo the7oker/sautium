@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sqlalchemy import text
 
+import library_counts
 from api_cooldown import cooling_down
 from config import settings
 from database import get_db_context
@@ -262,6 +263,8 @@ def run_parallel_enrichment(
 
     def _progress(what):
         def on_batch(done, total):
+            # the batch committed: the Library screen's analysis rows moved
+            library_counts.moved()
             pipeline_progress["gpu"] = f"{what}: {done} of {total} tracks"
             _update_progress()
         return on_batch

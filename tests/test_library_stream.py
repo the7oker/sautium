@@ -109,8 +109,6 @@ def _load(headroom: float) -> str:
 # -- each channel wakes its own readers ------------------------------------------
 
 @pytest.mark.parametrize("channel, woken", [
-    ("sautium_sync_done", ["library"]),
-    ("sautium_library", ["library"]),
     ("sautium_identity", ["identity", "trail"]),
     ("sautium_notices", ["notices", "trail"]),
     ("sautium_load", ["streams: load"]),
@@ -130,9 +128,23 @@ def test_a_notify_wakes_the_readers_of_its_channel_and_no_others(trail, monkeypa
     assert heard == woken
 
 
+@pytest.mark.parametrize("channel", ["sautium_sync_done", "sautium_library"])
+def test_a_syncs_end_and_an_imports_records_move_the_figures_and_then_wake_the_library(monkeypatch, channel):
+    """library_counts' listener alone hears them: the Library's figures
+    marked moved before the wake, so the page's read counts them."""
+    import library_counts
+    order = []
+    figures = settings_router._library_counts
+    monkeypatch.setattr(figures, "moved", lambda: order.append("moved"))
+    monkeypatch.setattr(settings_router._phantom_counts, "moved", lambda: None)
+    monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: order.append("library"))
+    assert channel in library_counts.CHANNELS and channel not in settings_router._sync_listener.channels
+    library_counts._heard([Note(channel, "")])
+    assert order == ["moved", "library"]
+
+
 def test_the_listener_hears_the_loads_channel():
     assert "sautium_load" in settings_router._sync_listener.channels
-    assert "sautium_library" in settings_router._sync_listener.channels
     from desktop.p2p import load_meter
     assert load_meter.CHANNEL == "sautium_load"
     assert json.loads(load_meter.message({"headroom": 0.4}, {"mode": "shadow"})) == {
@@ -585,6 +597,8 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
             assert await page.named("claude") == {}
         await asyncio.to_thread(settings_router._aicanon_worker, None)
         for page in pages:
+            # what the batch canonized moved the Library's figures (library_counts): a wake first
+            assert await page.next() == WAKE
             assert await page.named("canonization") == {}
         for page in pages:
             await page.nothing_more()     # its wake is said to every page: one wake owed, read once
