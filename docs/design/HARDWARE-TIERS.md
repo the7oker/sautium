@@ -663,7 +663,11 @@ for the week — B-244), an artist page's LB request, a shown artist's or
 genre's Last.fm request (an opened page, Now Playing, the queue's next item
 — since 2026-12-09, LASTFM-LAZY-1: what the person is looking
 at is the Web UI's own), serving peers (a carry push included), chat and
-Support, the DHT's key re-announce.
+Support, the DHT's key re-announce, This machine's count of the text
+embeddings (`background_enrichment.recount`, a read of about 0.2 s for the
+page, at the library's word that its owned set changed and a pass's or an
+analysis run's end — since
+2026-12-11, BG-ROWS-1).
 
 ### A CPU node's background work runs in its share and waits through the quiet hours
 

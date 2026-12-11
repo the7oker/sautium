@@ -240,7 +240,11 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   (where the HQPlayer the node drives is here and a host agent can act on
   it: a row to its page), AI models (the switch, Models in memory), Quiet
   hours (and the databases' night window, named and linked), Background
-  work (Background enrichment and its lines), Disk (Downloaded models).
+  work (Background enrichment and its lines; since 2026-12-11, BG-ROWS-1,
+  the Last.fm allowance, then the text embeddings embedded and waiting per
+  kind, counted where vectors are made — a pass's or an analysis run's end
+  — and at the library's word that its owned set changed), Disk (Downloaded
+  models).
   Its page HQPlayer on this machine (`#more/machine-hqplayer`, the owner's
   word of 2026-12-08) holds HQPlayer's state, the DAC row with its notice,
   Start / Stop / Restart or the `./sautium hqplayer` line — reached whatever
