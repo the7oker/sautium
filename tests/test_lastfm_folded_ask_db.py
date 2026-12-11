@@ -73,7 +73,7 @@ def worker(monkeypatch):
 def woken(monkeypatch):
     from routers import artists as artists_router
     done = threading.Semaphore(0)
-    monkeypatch.setattr(artists_router, "wake_artist_clients", done.release)
+    monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: done.release())
     return lambda: done.acquire(timeout=30)
 
 
