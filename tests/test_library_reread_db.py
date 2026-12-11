@@ -112,27 +112,39 @@ def test_a_retag_with_its_mtime_kept_is_read_again_and_its_track_follows(cur, li
 def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library, template, monkeypatch):
     """What the catalogue holds of the walked files is read db_pool.ID_BATCH
     paths a statement (PostgreSQL plans an array element by element,
-    MEM-BOUND-1), and so are the away copies it sees again: one path a part,
-    the file whose stat moved is read again, the others are skipped and the
-    copy is back, as one read of the whole walk finds them."""
+    MEM-BOUND-1), and so are the away copies it sees again, the rows of the
+    files it reads again and their folders' rows: one a part, the files
+    whose stat moved are read again, the other is skipped and the copies are
+    back, as one read of the whole walk finds them."""
     import db_pool
     from tests.test_hqp_library import _Arrays
     _clean(cur)
-    files = [_flac(template, library / "A" / "LP" / f"{i:02d}.flac", f"T{i}", "Aurora", "LP", track=i)
+    files = [_flac(template, library / "A" / f"LP{i}" / "01.flac", f"T{i}", "Aurora", f"LP{i}", track=1)
              for i in (1, 2, 3)]
     assert _scan()["added"] == 3
     held = [r[1] for r in _rows(cur)]
+    dirs = [os.path.dirname(p) for p in held]
+    real = scanner.db_query
     found = []
-    for batch, f in ((1, files[0]), (10 ** 9, files[1])):
+    for batch, retagged in ((1, files[:2]), (10 ** 9, files[1:])):
         monkeypatch.setattr(db_pool, "ID_BATCH", batch)
-        _tag(f, keep_mtime=True, title=f"{f.stem} again")
-        cur.execute("UPDATE album_variants SET absent_since = now()")      # the walk sees it again
+        for f in retagged:
+            _tag(f, keep_mtime=True, title=f"{f.parent.name} again")
+        cur.execute("UPDATE album_variants SET absent_since = now()")      # the walk sees them again
+        folders = []
+
+        def query(sql, params=None):
+            if isinstance(params, dict) and isinstance(params.get("d"), list):
+                folders.append(len(set(params["d"]) & set(dirs)))
+            return real(sql, params)
+        monkeypatch.setattr(scanner, "db_query", query)
         with _Arrays() as sent:
             stats = _scan()
         found.append((stats["added"], stats["reread"], stats["skipped"], stats["back"],
-                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since = NULL")))
-    assert found == [(0, 1, 2, 1, 1, 1), (0, 1, 2, 1, 3, 3)]
-    assert sorted(r[2] for r in _rows(cur)) == ["01 again", "02 again", "T3"]
+                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since = NULL"),
+                      sent.most(held, where="v_title"), max(folders)))
+    assert found == [(0, 2, 1, 3, 1, 1, 1, 1), (0, 2, 1, 3, 3, 3, 2, 2)]
+    assert sorted(r[2] for r in _rows(cur)) == ["LP1 again", "LP2 again", "LP3 again"]
 
 def test_a_file_of_two_copies_retagged_alone_moves_alone(cur, library, template):
     _clean(cur)

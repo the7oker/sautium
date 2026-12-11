@@ -477,14 +477,17 @@ def _classify_dirs(entries, sink: FileSink):
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
         cue_filter = "AND f.cue_start_seconds IS NULL" if local else ""
-        for r in db_query(f"""
-            SELECT f.id, av.directory_path AS d, f.raw_album, f.disc_number, f.track_number,
-                   f.raw_album_artist, f.raw_artist, f.raw_track_name, f.{path_col} AS file_path
-            FROM album_variants av JOIN {sink.files_table} f ON f.album_variant_id = av.id
-            WHERE av.directory_path = ANY(%(d)s)
-              AND av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s {cue_filter}
-        """, {"d": list(by_dir), "e": sink.hqp_endpoint_id}):
-            existing_rows[r["d"]].append(r)
+        # a folder's rows are its own: the folders a part at a time
+        # (db_pool.ID_BATCH, MEM-BOUND-1)
+        for part in id_batches(list(by_dir)):
+            for r in db_query(f"""
+                SELECT f.id, av.directory_path AS d, f.raw_album, f.disc_number, f.track_number,
+                       f.raw_album_artist, f.raw_artist, f.raw_track_name, f.{path_col} AS file_path
+                FROM album_variants av JOIN {sink.files_table} f ON f.album_variant_id = av.id
+                WHERE av.directory_path = ANY(%(d)s)
+                  AND av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s {cue_filter}
+            """, {"d": part, "e": sink.hqp_endpoint_id}):
+                existing_rows[r["d"]].append(r)
     existing: Dict[int, Tuple[str, str]] = {}
     for hd, mds in by_dir.items():
         batch_paths = {md.get("file_path") for md in mds}
@@ -2175,8 +2178,9 @@ class LibraryScanner:
         reread_paths = [md["file_path"] for _d, md in entries if md["file_path"] in held]
         if reread_paths:
             with get_db_context() as db:
-                for r in db.execute(_REREAD_ROWS_SQL, {"paths": list(set(reread_paths))}):
-                    held_rows[(r.file_path, r.cue_start_seconds)] = r
+                for part in id_batches(sorted(set(reread_paths))):
+                    for r in db.execute(_REREAD_ROWS_SQL, {"paths": part}):
+                        held_rows[(r.file_path, r.cue_start_seconds)] = r
         assignments, existing = _classify_dirs(entries, LOCAL_FILES)
         rereads, new_entries = [], []
         for dir_path, md in entries:

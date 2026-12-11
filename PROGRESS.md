@@ -2895,8 +2895,10 @@ a resync 40 (its jsonb list of the known files' composers).
   `discography.move_slots`'s sweep, the scanner's prune of a local library
   (`_prune_files`, its dry run the Rescan's and Away's question too; the
   yes's `_still_missing`; the relink after it; the plan's folders,
-  `main._new_prune_plan`), the Rescan's held-files read (`_HELD_SQL`) and
-  its away copies seen again (`_mark_present`). The HQPlayer library's
+  `main._new_prune_plan`), the Rescan's held-files read (`_HELD_SQL`), its
+  away copies seen again (`_mark_present`), and the rows and folders of
+  the files it reads again (`_REREAD_ROWS_SQL`, `_classify_dirs`). The
+  HQPlayer library's
   steps peak at the backend's own now (21–33 MB at 35 000, flat with
   size); the capped server that killed the forget twice ran it through
   twice.
