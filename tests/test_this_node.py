@@ -906,6 +906,28 @@ def test_a_stopped_listener_leads_the_trail_to_its_restart_until_the_restart(tra
     assert trail.tasks() == []
 
 
+def test_the_trail_says_which_of_its_tasks_are_faults(trail, monkeypatch):
+    """A task's severity is the node's to say beside the task (the owner's
+    word of 2026-12-11): a fault — a stopped listener — is named in the
+    answer's `faults`, a step to take is not, and the restart takes the
+    fault away and leaves the step."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "_stopped_hooks", [])
+    monkeypatch.setattr(trail.router, "_tell_library_streams", lambda kind: None)
+    answer = lambda: {k: v for k, v in trail.router._GuidanceTrail().compute().items() if k in ("tasks", "faults")}
+    trail.db.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
+    trail.db.execute("INSERT INTO user_settings (key, value) VALUES ('node.birth_preset', '\"nano\"')")
+    tasks = lambda a: [t for t in a["tasks"] if t != "analyse_library"]
+    first = answer()
+    assert tasks(first) == ["this_node"] and first["faults"] == []
+    db_pool.listen_stopped("album-credits-listen", ["sautium_album_credits"], RuntimeError("a bug"))
+    both = answer()
+    assert tasks(both) == ["this_node", "listen_stopped"] and both["faults"] == ["listen_stopped"]
+    monkeypatch.setattr(db_pool, "_stopped", {})        # the restart
+    after = answer()
+    assert tasks(after) == ["this_node"] and after["faults"] == []
+
+
 def test_a_node_born_with_a_preset_is_shown_its_block_once(trail):
     trail.db.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
     assert trail.tasks() == []                         # born with none: nothing to show
@@ -920,7 +942,7 @@ def test_a_row_several_tasks_pass_through_is_marked_for_any_of_them():
     driver = r"""
 'use strict';
 const els = %s.map(g => ({ dataset: { guide: g }, on: false, hasAttribute: () => false,
-                           classList: { toggle(_c, on) { this.el.on = on; } } }));
+                           classList: { toggle(c, on) { if (c === 'is-guided') this.el.on = on; } } }));
 els.forEach(el => { el.classList.el = el; });
 const document = { querySelectorAll: () => els };
 const detached = [];
@@ -959,6 +981,60 @@ process.stdout.write(JSON.stringify(out));
     assert 'data-action="add-folder" data-guide="music_folder"' in SOURCE
     assert "settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide=\"this_node\"'" in SOURCE
     assert SOURCE.count('data-row="email" data-guide="verify_email"') == 2
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_a_fault_s_mark_is_red_and_wins_a_mark_it_shares_with_guidance():
+    """The owner's word of 2026-12-11: a dot that comes from an error is red,
+    and an item carrying both an amber step and a red fault shows one dot,
+    red — at every level of the trail. Red alone, amber alone, both, and the
+    restart that takes the red away and leaves an unrelated amber."""
+    driver = r"""
+'use strict';
+const els = %s.map(g => ({ dataset: { guide: g }, cls: new Set(), hasAttribute: () => false,
+                           classList: { toggle(c, on) { on ? this.el.cls.add(c) : this.el.cls.delete(c); } } }));
+els.forEach(el => { el.classList.el = el; });
+const document = { querySelectorAll: () => els };
+const attachGuidePuck = () => {}, detachGuidePuck = () => {}, _guidePucks = new Map();
+const libraryWake = { onEvent() {} };
+%s
+const out = {};
+const mark = el => el.cls.has('is-guided-fault') ? 'red' : el.cls.has('is-guided') ? 'amber' : '';
+for (const [name, answer] of [
+    ['red alone', { tasks: ['listen_stopped'], faults: ['listen_stopped'], seq: 1, run: 'r' }],
+    ['amber alone', { tasks: ['update'], faults: [], seq: 2, run: 'r' }],
+    ['both', { tasks: ['update', 'listen_stopped'], faults: ['listen_stopped'], seq: 3, run: 'r' }],
+    ['the restart', { tasks: ['update'], faults: [], seq: 1, run: 'r2' }]]) {
+  guide._take(answer);
+  out[name] = els.map(mark);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+    start = SOURCE.index("\n  const guide = {") + 1
+    guide = SOURCE[start:SOURCE.index("\n  };\n", start) + len("\n  };\n")]
+    # the More tab, the This machine tile, Restart Sautium, Profile's Update
+    marks = ["*", "this_node update listen_stopped", "listen_stopped", "update"]
+    proc = subprocess.run([NODE, "-e", driver % (json.dumps(marks), guide)],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {
+        "red alone": ["red", "red", "red", ""],
+        "amber alone": ["amber", "amber", "", "amber"],
+        "both": ["red", "red", "red", "amber"],
+        "the restart": ["amber", "amber", "", "amber"]}
+    # One dot, red: every host of the amber mark has the fault's, in the
+    # token a fault's state is said in, after the amber rules (equal or
+    # higher specificity, so it wins); no new colour
+    css = (BACKEND / "static" / "style.css").read_text(encoding="utf-8")
+    assert ".form-value.is-fault { color: var(--color-negative); }" in css
+    start = css.index(".nav-tab.is-guided-fault::after,")
+    rule = css[start:css.index("}", start)]
+    for host in (".nav-tab", ".more-row", ".more-tile", ".btn", ".btn-link", ".profile-btn",
+                 ".profile-btn.primary", ".hqp-chip-btn"):
+        amber = [m.start() for m in re.finditer(re.escape(host) + r"\.is-guided(?: \.more-label)?::after", css)]
+        assert amber and max(amber) < start, host
+        assert re.search(re.escape(host) + r"\.is-guided-fault(?: \.more-label)?::after", rule), host
+    assert rule.rstrip().endswith("background: var(--color-negative);")
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")

@@ -8229,6 +8229,22 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .btn-link.is-guided { background: var(--color-surface); }
 
+/* A fault's mark (is-guided-fault: something broke, not a step to take) is
+   red, the colour a fault's state is said in (.form-value.is-fault), and it
+   wins a mark it shares with guidance: one dot, red, at every host. */
+.nav-tab.is-guided-fault::after,
+.more-row.is-guided-fault .more-label::after,
+.more-tile.is-guided-fault::after,
+.btn.is-guided-fault::after,
+.btn-link.is-guided-fault::after,
+.profile-btn.is-guided-fault::after,
+.profile-btn.primary.is-guided-fault::after,
+.hqp-chip-btn.is-guided-fault::after {
+  background: var(--color-negative);
+}
+.btn-secondary.is-guided-fault,
+.hqp-chip-btn.is-guided-fault { border-color: var(--color-negative); }
+
 /* The rail is an out-of-flow strip from the top of the screen down to the
    target's centre (height measured in attachGuidePuck). Its only job is to
    be the puck's containing block: a sticky box cannot leave it, so the

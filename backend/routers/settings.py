@@ -568,7 +568,8 @@ class _GuidanceTrail:
         with self._lock:
             tasks = _guidance_state()["tasks"]
             self._seq += 1
-            answer = {"tasks": tasks, "seq": self._seq, "run": self._id}
+            answer = {"tasks": tasks, "faults": [t for t in tasks if t in _GUIDANCE_FAULTS],
+                      "seq": self._seq, "run": self._id}
             if self.said is None or self.said["tasks"] != tasks:
                 self.said = answer
                 _tell_library_streams("guidance")
@@ -1876,6 +1877,10 @@ def _audio_output_state() -> Dict[str, Any]:
 # The client owns only the route each id maps to.
 
 _GUIDANCE_DISMISSIBLE = {"audio_output", "update", "hqp_library", "this_node"}
+# A task's severity: a fault — something of the node broke and stays broken
+# until its fix — marks its trail red, and a mark it shares with guidance (a
+# step to take, amber) is red: the owner's word of 2026-12-11 (B-379).
+_GUIDANCE_FAULTS = {"listen_stopped"}
 _SIGNIN_NOTICES = {"claude_code.signed_out", "codex.signed_out"}
 
 

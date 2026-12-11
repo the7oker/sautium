@@ -387,6 +387,13 @@ A task whose completion is a judgement rather than a state we can
 read (visiting a screen IS the whole of it) is retired with
 `guide.seen(id)` and must be listed in `_GUIDANCE_DISMISSIBLE`.
 
+**A task has a severity** (since 2026-12-11, the owner's word at B-379): a
+fault — something of the node broke and stays broken until its fix — is
+listed in `_GUIDANCE_FAULTS`, and the answer names it in `faults`. Its marks
+are red (`is-guided-fault`, `--color-negative`, the colour a fault's state is
+said in), and an element marked for both a fault and a step to take shows
+one dot, red, at every level. Every other task is guidance, amber.
+
 **A notice lights no trail as such** (since 2026-11-27, NOTICES-HOME-1):
 a network line needs no attention, and every other state shows on its
 own domain's screen. A notice whose state asks something of the person

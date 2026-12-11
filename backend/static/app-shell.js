@@ -1117,10 +1117,15 @@
      which is what the tab bar can honestly say from outside the drawer; a
      row several tasks pass through names them all, space-separated.
 
+     A task the node calls a fault (`faults`: something broke, not a step to
+     take) marks its elements red as well (`is-guided-fault`), and red wins a
+     mark it shares with guidance: one dot, red.
+
      A guided control that also carries `data-guide-scroll` gets the puck
      below: the mark is useless on a control that sits past the fold. */
   const guide = {
     tasks: new Set(),
+    faults: new Set(),
     // The answer applied last: the node numbers them (`seq`, within one run
     // of the node), so an answer computed earlier that arrives later — the
     // first read after the stream's first word, a "seen" behind a change —
@@ -1129,22 +1134,26 @@
     seq: 0,
 
     has(id) { return id === '*' ? this.tasks.size > 0 : this.tasks.has(id); },
+    faulted(id) { return id === '*' ? this.faults.size > 0 : this.faults.has(id); },
 
     paint() {
       // A control a screen drew again in place (Network's refresh) leaves
       // its puck behind with the old element: gone with it
       [..._guidePucks.keys()].forEach(target => { if (!target.isConnected) detachGuidePuck(target); });
       document.querySelectorAll('[data-guide]').forEach(el => {
-        const on = el.dataset.guide.split(' ').some(id => this.has(id));
+        const ids = el.dataset.guide.split(' ');
+        const on = ids.some(id => this.has(id));
         el.classList.toggle('is-guided', on);
+        el.classList.toggle('is-guided-fault', ids.some(id => this.faulted(id)));
         if (el.hasAttribute('data-guide-scroll')) {
           if (on) attachGuidePuck(el); else detachGuidePuck(el);
         }
       });
     },
 
-    _apply(tasks) {
+    _apply(tasks, faults) {
       this.tasks = new Set(tasks || []);
+      this.faults = new Set(faults || []);
       this.paint();
     },
 
@@ -1154,7 +1163,7 @@
       if (answer.run === this.run && answer.seq <= this.seq) return;
       this.run = answer.run;
       this.seq = answer.seq;
-      this._apply(answer.tasks);
+      this._apply(answer.tasks, answer.faults);
     },
 
     /* The first paint, then the stream's word for every change after it. */
