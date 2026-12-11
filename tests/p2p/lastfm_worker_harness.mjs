@@ -15,7 +15,7 @@
 // /__harness/vars sets the owner's variables, POST /__harness/clock moves
 // the Worker's clock.
 
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -91,6 +91,8 @@ writeFileSync(join(tmpDir, "birth.mjs"), birthTest);
 writeFileSync(join(tmpDir, "lastfm.mjs"), src);
 const birth = await import(pathToFileURL(join(tmpDir, "birth.mjs")).href);
 const workerModule = await import(pathToFileURL(join(tmpDir, "lastfm.mjs")).href);
+// Loaded, the copies are spent: every run makes a folder of its own.
+rmSync(tmpDir, { recursive: true, force: true });
 const worker = workerModule.default;
 
 // ---------------------------------------------------------------------------

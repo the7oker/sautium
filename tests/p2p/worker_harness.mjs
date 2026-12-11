@@ -20,7 +20,7 @@
 // test that drains the master's mailbox signs as it); otherwise a fresh one.
 // --mail-per-sender sets the mailbox's per-sender day (3 otherwise, so a
 // scenario can reach it).
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -122,6 +122,8 @@ if (birthSrc !== null) writeFileSync(join(tmpDir, "birth.mjs"), testAuthority);
 // The small-order key filter, exported for its own test.
 writeFileSync(tmp, swapped + "\nexport { isSmallOrderKey };\n");
 const workerModule = await import(pathToFileURL(tmp).href);
+// Loaded, the copies are spent: every run makes a folder of its own.
+rmSync(tmpDir, { recursive: true, force: true });
 const worker = workerModule.default;
 
 // KV: a Map, every read and write counted, a switch that makes calls fail the
