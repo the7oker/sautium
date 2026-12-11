@@ -815,10 +815,6 @@ async def lifespan(app: FastAPI):
     # the library's from here on, before anything reads a path
     import library_root
     await asyncio.to_thread(library_root.apply)
-    # After a crash recovery no table has an analysis on record; the API
-    # need not wait for the statistics to come back.
-    threading.Thread(target=db_migrate.analyze_unrecorded, args=(settings.database_url,),
-                     name="analyze-unrecorded", daemon=True).start()
     # Every signed request derives its token from the epoch and the
     # node key; load both now so the first request never reads the
     # DB on the event loop (the auth middleware runs there).
@@ -852,6 +848,10 @@ async def lifespan(app: FastAPI):
     # starts: one inside them holds from its first seam
     from routers.settings import start_quiet_hours
     start_quiet_hours()
+    # What a crash recovery took from autovacuum, given back in the
+    # background: held from its first table by the music and the hours
+    threading.Thread(target=db_migrate.recover_maintenance, args=(settings.database_url,),
+                     name="recover-maintenance", daemon=True).start()
     # The models' give-backs on a thread of this one's making: one a
     # background thread made would run in the background's share at nice 19,
     # and a person's next load waits on its give-back (QUIET-PI-1)

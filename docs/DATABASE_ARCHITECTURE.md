@@ -865,6 +865,46 @@ open item of B-348.
 once the set holds a NULL. `album_credits.artist_id` is nullable and is
 filtered in the set, and the anti-join stays exact without that filter.
 
+### Autovacuum per table, and what a crash recovery takes from it
+
+**The churned product tables vacuum at a share of their rows** (since
+2026-12-11, DB-MAINT-1, delta 106): `track_artists`, `tracks` and
+`album_tracks` at 1 % (analyze ½ %), `albums`, `album_genres`,
+`media_files`, `embeddings` and `listening_history` at 5 % (2 %),
+`embedding_segments` at 10 % (5 %), each insert-driven at its vacuum's
+share. PostgreSQL's 20 % was 671 k–794 k dead rows on the master's three
+multi-million tables, more than its churn between two hard power cuts, and a
+crash recovery starts that count again: on the 0.3.8 copy 23–46 % of their
+pages were all-visible, and one VACUUM made the reads that lean on the
+visibility map 15–61 % faster (QUERY-AUDIT-1 § 6). The reasons per table
+are in `106_db_maint.sql`.
+
+**After a crash recovery the backend gives the counters back**
+(`db_migrate.recover_maintenance`, a thread the lifespan starts). It reads
+the recovery off PostgreSQL itself: a clean shutdown writes the cumulative
+statistics out and the next start reads them back, a crash recovery
+discards them and stamps every shared counter as reset at that start — so
+`pg_stat_archiver.stats_reset >= pg_postmaster_start_time()` is a server
+that came back without them (`stats_lost`; a first start or a
+`pg_stat_reset_shared()` reads the same, and is the same for autovacuum).
+`tests/test_recover_maintenance.py` crashes the suite's own cluster to hold
+it to that. The pass ANALYZEs every table with no analysis on record, then,
+when the statistics were lost, VACUUMs (ANALYZE) each churned table with no
+vacuum on record since, smallest first — so a backend restarted mid-pass
+goes on with what is left, and a clean restart finds nothing. It is
+background work of the heavy class: before each table it waits while
+HQPlayer plays here and through the quiet hours, each statement its own
+transaction, `SKIP_LOCKED`, one process at autovacuum's cost pace; a table
+under way finishes. It removes dead row versions only, no row anyone sees.
+The master's whole-database VACUUM took 140 s on Legion's copy, 93 of them
+`embedding_segments`' HNSW index: about 7–15 min on the Pi.
+
+**A character(n) btree index built before PostgreSQL's 2026 minors**
+claims a deduplication they rescinded for bpchar; amcheck flags it. Delta
+106 rebuilds the twelve such indexes (every one with a `CHAR(n)` key and no
+INCLUDE columns, a few kB each) under the running minor. Their hex values
+have one image each, so no answer had been wrong.
+
 ---
 
 ## External services and their pace

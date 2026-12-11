@@ -5553,3 +5553,26 @@ DROP TRIGGER IF EXISTS trg_track_mbids_seal_guard ON track_mbids;
 CREATE TRIGGER trg_track_mbids_seal_guard
 BEFORE UPDATE ON track_mbids
 FOR EACH ROW EXECUTE FUNCTION seal_guard_track_mbids();
+
+-- Autovacuum per table (DB-MAINT-1, 2026-12-11): the product tables whose
+-- rows churn are vacuumed and analyzed at a share of their rows that their
+-- churn reaches between two crash recoveries, which start autovacuum's count
+-- again; the values' reasons are in 106_db_maint.sql.
+ALTER TABLE track_artists SET (autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_analyze_scale_factor = 0.005);
+ALTER TABLE tracks SET (autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_analyze_scale_factor = 0.005);
+ALTER TABLE album_tracks SET (autovacuum_vacuum_scale_factor = 0.01,
+    autovacuum_vacuum_insert_scale_factor = 0.01, autovacuum_analyze_scale_factor = 0.005);
+ALTER TABLE albums SET (autovacuum_vacuum_scale_factor = 0.05,
+    autovacuum_vacuum_insert_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
+ALTER TABLE album_genres SET (autovacuum_vacuum_scale_factor = 0.05,
+    autovacuum_vacuum_insert_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
+ALTER TABLE media_files SET (autovacuum_vacuum_scale_factor = 0.05,
+    autovacuum_vacuum_insert_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
+ALTER TABLE embeddings SET (autovacuum_vacuum_scale_factor = 0.05,
+    autovacuum_vacuum_insert_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
+ALTER TABLE listening_history SET (autovacuum_vacuum_scale_factor = 0.05,
+    autovacuum_vacuum_insert_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);
+ALTER TABLE embedding_segments SET (autovacuum_vacuum_scale_factor = 0.1,
+    autovacuum_vacuum_insert_scale_factor = 0.1, autovacuum_analyze_scale_factor = 0.05);

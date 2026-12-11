@@ -241,7 +241,7 @@ The launcher's own P2P sync server is a separate process: on a launcher
 node with old-rule data a peer import racing this rewrite is a known
 window — keep P2P off for the first start after such an upgrade.
 
-Beside the migrations, analyze_unrecorded gives back what a crash recovery
+Beside the migrations, recover_maintenance gives back what a crash recovery
 takes from autovacuum (below); the lifespan runs it in the background.
 """
 
@@ -1599,31 +1599,78 @@ def _seed_ai_verdicts() -> int:
     return seeded
 
 
-def analyze_unrecorded(dsn: str) -> int:
-    """ANALYZE every table PostgreSQL holds no analysis on record for;
-    returns how many.
+# The product tables whose rows churn (QUERY-AUDIT-1 § 4; their autovacuum
+# settings are delta 106's): what a crash recovery leaves unvacuumed among
+# them is vacuumed once.
+CHURNED_TABLES = ("track_artists", "tracks", "album_tracks", "albums", "album_genres",
+                  "media_files", "embeddings", "embedding_segments", "listening_history")
 
-    A crash recovery (a killed container, a Windows session that ended
-    under the launcher, a power cut) discards PostgreSQL's cumulative
-    statistics, and those counters are what autovacuum schedules from: with
-    them gone a large table waits for another 10-20 % of churn before it is
-    analyzed or vacuumed again, and every recovery starts that count anew.
-    PostgreSQL's remedy for lost counters is a database-wide ANALYZE, which
-    also re-estimates each table's dead rows and so puts the vacuum backlog
-    back in front of autovacuum. A table with no analysis on record is one
-    whose counters were lost, or one nothing has analyzed yet — after a
-    clean restart there is nothing to do."""
+
+def stats_lost(cur) -> bool:
+    """PostgreSQL started without the cumulative statistics it had.
+
+    A clean shutdown writes them out and the next start reads them back,
+    the shared counters' reset time with them; a crash recovery (a killed
+    container, a power cut, a backend killed under the server) discards
+    them, and every shared counter reads as reset at that start. A reset at
+    or after the server's start is that — or a cluster with none to read
+    (its first start) or someone's pg_stat_reset_shared(), each a server
+    whose autovacuum counts from zero too. A backend started again under
+    the same server reads the same answer; what was done since is each
+    table's own record."""
+    cur.execute("SELECT stats_reset >= pg_postmaster_start_time() FROM pg_stat_archiver")
+    return cur.fetchone()[0]
+
+
+def _held() -> bool:
+    """Waits while HQPlayer plays here or the quiet hours are on; True when
+    the node is stopping instead."""
+    from desktop.p2p import load_meter
+    load_meter.listening.hold(quiet=True, on_line=lambda line: logger.info(
+        "database maintenance: %s", line))
+    return load_meter.listening.closed
+
+
+def recover_maintenance(dsn: str) -> dict:
+    """Gives back what a crash recovery takes from autovacuum; returns
+    {"analyzed": n, "vacuumed": m}.
+
+    A crash recovery discards PostgreSQL's cumulative statistics, and those
+    counters are what autovacuum schedules from: with them gone a table
+    waits for its share of churn again before it is analyzed or vacuumed,
+    and every recovery starts that count anew. First every table with no
+    analysis on record is analyzed — PostgreSQL's remedy for lost counters,
+    which also re-estimates the dead rows and so puts the vacuum backlog in
+    front of autovacuum; a table nothing has analyzed yet is one too. Then,
+    when the statistics were lost (stats_lost), each churned table with no
+    vacuum on record since is vacuumed, smallest first: the visibility map
+    the heavy reads lean on is only a vacuum's. After a clean restart there
+    is nothing to do, and a backend started again during a pass goes on with
+    the tables left. Removes no row anyone sees: dead row versions only.
+
+    Background work of the heavy class: it waits before each table while
+    HQPlayer plays here and through the quiet hours, outside any
+    transaction (each statement its own), skips a table another party holds
+    a lock on, and goes at autovacuum's pace — a table under way finishes
+    whoever starts listening."""
     started = time.monotonic()
-    analyzed = 0
+    out = {"analyzed": 0, "vacuumed": 0}
     conn = psycopg2.connect(dsn)
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
+            cur.execute("""SELECT set_config('vacuum_cost_delay', current_setting('autovacuum_vacuum_cost_delay'), false)
+                           WHERE current_setting('autovacuum_vacuum_cost_delay') <> '-1'""")
+            cur.execute("""SELECT set_config('vacuum_cost_limit', current_setting('autovacuum_vacuum_cost_limit'), false)
+                           WHERE current_setting('autovacuum_vacuum_cost_limit') <> '-1'""")
+            lost = stats_lost(cur)
             cur.execute("""
                 SELECT schemaname, relname FROM pg_stat_user_tables
                 WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
             """)
             for schema, table in cur.fetchall():
+                if _held():
+                    return out
                 try:
                     cur.execute(sql.SQL("ANALYZE (SKIP_LOCKED) {}.{}").format(
                         sql.Identifier(schema), sql.Identifier(table)))
@@ -1631,10 +1678,31 @@ def analyze_unrecorded(dsn: str) -> int:
                     # Dropped since the listing: a dump load's swap, a merge's
                     # scratch schema.
                     continue
-                analyzed += 1
+                out["analyzed"] += 1
+            tried: list = []
+            while lost:
+                if _held():
+                    return out
+                # Asked again after each wait: autovacuum may have come first
+                cur.execute("""
+                    SELECT relname FROM pg_stat_user_tables
+                    WHERE schemaname = 'public' AND relname = ANY(%(churned)s)
+                      AND relname <> ALL(%(tried)s::text[])
+                      AND last_vacuum IS NULL AND last_autovacuum IS NULL
+                    ORDER BY pg_total_relation_size(relid) LIMIT 1
+                """, {"churned": list(CHURNED_TABLES), "tried": tried})
+                row = cur.fetchone()
+                if row is None:
+                    break
+                tried.append(row[0])
+                # One process, as autovacuum: no parallel index workers
+                cur.execute(sql.SQL("VACUUM (ANALYZE, SKIP_LOCKED, PARALLEL 0) {}").format(
+                    sql.Identifier("public", row[0])))
+                out["vacuumed"] += 1
     finally:
         conn.close()
-    if analyzed:
-        logger.info("analyzed %d tables with no analysis on record (%.0f s)",
-                    analyzed, time.monotonic() - started)
-    return analyzed
+    if out["analyzed"] or out["vacuumed"]:
+        logger.info("database maintenance: %d tables analyzed with none on record, %d vacuumed "
+                    "after a crash recovery (%.0f s)", out["analyzed"], out["vacuumed"],
+                    time.monotonic() - started)
+    return out
