@@ -2903,6 +2903,14 @@ a resync 40 (its jsonb list of the known files' composers).
   derive's sweep follows every part, judging an artist one part dropped and
   a later part names again once. The tests run each step whole and a part
   of one id at a time from one state and compare what they leave.
+- **Parts, not one array value:** sending the set as ONE `'{…}'` literal
+  (a single Const) was measured too. The planner still estimates `= ANY`
+  over a constant array element by element (8.3 MB of planner memory for
+  one 35 000-id statement, against 11.8 for `ARRAY[…]`), and at 35 000 the
+  forget peaked 54 MB, the import 49, the resync 63, against 25 in parts
+  (the same time). `IN (SELECT unnest(…))` plans flat but still holds the
+  1.3 MB literal's copies and its hash, ~8 MB an array at 35 000: still
+  linear, while psycopg2 inlines every parameter into the query text.
 
 ## Known Gotchas
 
