@@ -7759,12 +7759,18 @@ html { -webkit-tap-highlight-color: transparent; }
   padding: calc(9 * var(--px)) calc(14 * var(--px)) calc(8 * var(--px));
   background: var(--color-surface-lo);
 }
-.output-held-ask,
+.output-held-over:focus-visible { outline: 1px solid var(--color-blue); outline-offset: -1px; }
+/* a long name gives way, never the question's mark */
+.output-held-ask { display: flex; white-space: nowrap; }
+.output-held-name,
 .output-held-said {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.output-held-said.is-output { color: var(--color-text-muted); }
+[data-output-content].is-asking [data-action="remove-renderer"] { opacity: 0.35; }
 .output-held-ask {
   font-size: calc(13 * var(--px));
   font-weight: 500;

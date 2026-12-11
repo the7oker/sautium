@@ -19904,11 +19904,11 @@
     const name = escapeProfileHtml(held.name);
     const off = held.state === 'sending' ? ' disabled' : '';
     const over = held.state === 'forgotten'
-      ? `<div class="output-held-ask">${name}</div>
-            <div class="output-held-said" aria-live="polite">${held.output
+      ? `<div class="output-held-ask"><span class="output-held-name">${name}</span></div>
+            <div class="output-held-said${held.output ? ' is-output' : ''}">${held.output
               ? 'Forgotten — it was the audio output: choose another'
               : 'Forgotten — a scan finds it again if it answers'}</div>`
-      : `<div class="output-held-ask" id="output-held-ask">Forget ${name}?</div>
+      : `<div class="output-held-ask" id="output-held-ask">Forget&nbsp;<span class="output-held-name">${name}</span>?</div>
             <div class="output-held-acts">
               <button type="button" class="ai-confirm-btn is-danger" data-forget-answer="yes"${off}>Forget</button>
               <button type="button" class="ai-confirm-btn" data-forget-answer="no"${off}>Cancel</button>
@@ -19916,8 +19916,8 @@
     return `
         <div class="form-row stacked output-held${held.state === 'forgotten' ? ' is-forgotten' : ''}" data-dlna-row data-held-udn="${escapeProfileHtml(held.udn)}">
           <div class="output-held-under" inert>${held.drawn}</div>
-          <div class="output-held-over"${held.state === 'forgotten' ? ''
-            : ' role="group" aria-labelledby="output-held-ask" tabindex="-1"'}>${over}</div>
+          <div class="output-held-over" tabindex="-1"${held.state === 'forgotten' ? ''
+            : ' role="group" aria-labelledby="output-held-ask"'}>${over}</div>
         </div>`;
   }
 
@@ -19934,13 +19934,22 @@
       else row.remove();
     }
     _armHeldRows(root);
-    // the question takes the focus the × had (a group, so a repeated Enter
-    // answers nothing); Escape is its Cancel
-    const asked = root.querySelector('[data-held-udn] .output-held-over[role="group"]');
-    if (asked && !asked.contains(document.activeElement)) asked.focus();
+    // Focus the outerHTML took goes back where the person's eyes are: the
+    // question, what became of the row, or the row's × given back
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const back = root.querySelector(`[data-held-udn="${CSS.escape(udn)}"] .output-held-over`)
+      || root.querySelector(`[data-dlna-row][data-udn="${CSS.escape(udn)}"] [data-action="remove-renderer"]`);
+    if (back) back.focus();
   }
 
   function _armHeldRows(root) {
+    // while a question is up the other ×s are dimmed: one Forget at a time
+    const list = root.querySelector('[data-output-content]');
+    const asking = [..._outputForgets.values()].some(held => held.state !== 'forgotten');
+    if (list) list.classList.toggle('is-asking', asking);
+    // a redraw of the whole list while the question had the focus gives it back
+    const asked = root.querySelector('[data-held-udn] .output-held-over[role="group"]');
+    if (asked && (!document.activeElement || document.activeElement === document.body)) asked.focus();
     root.querySelectorAll('[data-held-udn]').forEach(el => {
       const held = _outputForgets.get(el.dataset.heldUdn);
       const acts = el.querySelector('.output-held-acts');
@@ -20370,7 +20379,9 @@
       if (r) putOutput({ type: 'dlna', renderer: r });
     });
     list.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && e.target.closest('[data-held-udn]')) answerHeld(e.target, false, e.timeStamp);
+      if (e.key !== 'Escape' || !e.target.closest('[data-held-udn]')) return;
+      e.stopPropagation();   // Cancel only: the tablet's window stays
+      answerHeld(e.target, false, e.timeStamp);
     });
     _armHeldRows(root);
     const gear = root.querySelector('[data-action="hqp-settings"]');

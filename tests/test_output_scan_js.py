@@ -554,7 +554,7 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
     assert asked.index('data-udn="uuid:phone"') < asked.index('data-held-udn="uuid:speaker"') \
         < asked.index('data-udn="uuid:kitchen"')
     assert 'data-udn="uuid:speaker"' not in asked
-    assert "Forget Speaker &lt;2>?" in asked and '<div class="output-held-under" inert><i>as drawn</i></div>' in asked
+    assert "Forget&nbsp;<span class=\"output-held-name\">Speaker &lt;2></span>?" in asked and '<div class="output-held-under" inert><i>as drawn</i></div>' in asked
     acts = asked[asked.index('class="output-held-acts"'):]
     assert acts.index('data-forget-answer="yes"') < acts.index('data-forget-answer="no"')
     assert " disabled" not in acts[:acts.index("</div>")]
