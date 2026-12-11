@@ -241,13 +241,20 @@ The launcher's own P2P sync server is a separate process: on a launcher
 node with old-rule data a peer import racing this rewrite is a known
 window — keep P2P off for the first start after such an upgrade.
 
-Beside the migrations, analyze_unrecorded gives back what a crash recovery
-takes from autovacuum (below); the lifespan runs it in the background.
+Before the deltas, a maintenance pass a stopped backend left running in the
+server is ended (_end_maintenance_sessions, 2026-12-11, DB-MAINT-1).
+
+Beside the migrations, recover_maintenance gives back what a crash recovery
+takes from autovacuum and rebuilds the character(n) btree indexes under each
+server version (`bpchar_btrees_<server_version_num>`, below); the lifespan
+starts its listener, which runs it at the start and whenever the database
+comes back.
 """
 
 import json
 import logging
 import os
+import threading
 import time
 
 import psycopg2
@@ -255,11 +262,29 @@ from psycopg2 import errors, sql
 
 from config import settings
 from desktop import db_init
+from desktop.p2p import load_meter
 from uuid_utils import IDENTITY_RULE
 
 logger = logging.getLogger(__name__)
 
 _IDENTITY_MARK = "identity_rule_v{}"
+
+
+def _end_maintenance_sessions(conn) -> int:
+    """Ends the maintenance pass a stopped backend left running: a VACUUM
+    goes on in the server without its client, and holds the locks a delta or
+    a step waits for."""
+    with conn.cursor() as cur:
+        # Waiting for each to end: a delta's ALTER would otherwise queue
+        # behind the dying VACUUM's lock
+        cur.execute("""SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+                       WHERE application_name = %s AND datname = current_database()""",
+                    (MAINTENANCE_APP,))
+        ended = cur.fetchone()[0]
+    conn.commit()
+    if ended:
+        logger.warning("ended %d database maintenance session(s) a stopped backend left running", ended)
+    return ended
 
 
 def _marked(conn, name: str) -> bool:
@@ -1214,6 +1239,7 @@ def apply_pending() -> dict:
     try:
         out["adopted_baseline"] = db_init.adopt_baseline(conn)
         _assistant_role(conn)
+        out["maintenance_ended"] = _end_maintenance_sessions(conn)
         out["sql_applied"] = db_init.apply_migrations(conn, logger.info)
 
         if not _marked(conn, "birth_preset_v1"):
@@ -1599,42 +1625,280 @@ def _seed_ai_verdicts() -> int:
     return seeded
 
 
-def analyze_unrecorded(dsn: str) -> int:
-    """ANALYZE every table PostgreSQL holds no analysis on record for;
-    returns how many.
+# The product tables whose rows churn (QUERY-AUDIT-1 § 4; their autovacuum
+# settings are delta 106's): what a crash recovery leaves unvacuumed among
+# them is vacuumed once.
+CHURNED_TABLES = ("track_artists", "tracks", "album_tracks", "albums", "album_genres",
+                  "media_files", "embeddings", "embedding_segments", "listening_history")
+# The pass's sessions, by name: a VACUUM runs on in the server after its
+# client's process is gone, and the next start ends it (apply_pending)
+MAINTENANCE_APP = "sautium-maintenance"
 
-    A crash recovery (a killed container, a Windows session that ended
-    under the launcher, a power cut) discards PostgreSQL's cumulative
-    statistics, and those counters are what autovacuum schedules from: with
-    them gone a large table waits for another 10-20 % of churn before it is
-    analyzed or vacuumed again, and every recovery starts that count anew.
-    PostgreSQL's remedy for lost counters is a database-wide ANALYZE, which
-    also re-estimates each table's dead rows and so puts the vacuum backlog
-    back in front of autovacuum. A table with no analysis on record is one
-    whose counters were lost, or one nothing has analyzed yet — after a
-    clean restart there is nothing to do."""
+
+def stats_lost(cur) -> bool:
+    """PostgreSQL started without the cumulative statistics it had.
+
+    A clean shutdown writes them out and the next start reads them back,
+    the shared counters' reset time with them; a crash recovery (a killed
+    container, a power cut, a backend killed under the server) discards
+    them, and every shared counter reads as reset at that start. A reset at
+    or after the server's start is that — or a cluster with none to read
+    (its first start) or someone's pg_stat_reset_shared(), each a server
+    whose autovacuum counts from zero too; one that cannot be read counts
+    as lost, which costs at most a vacuum of a table with none on record.
+    The answer holds for the server's life; what was done since is each
+    table's own record, and a clean restart before the pass ends leaves the
+    rest to autovacuum."""
+    cur.execute("SELECT coalesce(stats_reset >= pg_postmaster_start_time(), true) FROM pg_stat_archiver")
+    return cur.fetchone()[0]
+
+
+# Every btree index with a character(n) key and no INCLUDE columns (an
+# INCLUDE index never deduplicates). PostgreSQL's 2026 minors rescinded
+# btree deduplication for bpchar, since equal values may differ in image;
+# an index built under an earlier minor still says in its metapage that
+# deduplication is safe, and amcheck flags it — the master's eleven
+# (QUERY-AUDIT-1 § 5). Their fixed-width hex values have one image each, so
+# no answer was wrong; a rebuild under the running minor writes the
+# metapage PostgreSQL asks for. Rebuilt under each server version the node
+# runs (marker bpchar_btrees_<server_version_num>): a node on a minor from
+# before the rescission builds them as it did, and its move to a later one
+# needs them built again.
+_BPCHAR_BTREES_SQL = """
+    SELECT c.relname, n.nspname, c.relname FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_am am ON am.oid = c.relam
+     WHERE am.amname = 'btree' AND i.indisvalid AND i.indnkeyatts = i.indnatts
+       AND n.nspname = 'public'
+       AND EXISTS (SELECT 1 FROM unnest(i.indkey) k
+                     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k
+                    WHERE a.atttypid = 'bpchar'::regtype)"""
+# What a REINDEX CONCURRENTLY that failed leaves: an invalid copy, kept up
+# by every write to its table until it is dropped
+_REINDEX_LEFTOVERS_SQL = """
+    SELECT n.nspname, c.relname FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE NOT i.indisvalid AND n.nspname = 'public'
+       AND c.relname ~ '_cc(new|old)[0-9]*$'"""
+
+# A REINDEX CONCURRENTLY waits for every session that holds its table: one
+# left idle in a transaction would hold the pass at that index for good
+_LOCK_TIMEOUT = "30s"
+
+
+def _drop_leftovers(cur, stop, left: list) -> bool:
+    """Drops what a failed REINDEX CONCURRENTLY left, after a wait like any
+    item's; True when one could not be dropped."""
+    cur.execute(_REINDEX_LEFTOVERS_SQL)
+    leftovers = cur.fetchall()
+    if not leftovers or _held(stop):
+        return False
+    kept = False
+    for schema, index in leftovers:
+        if stop():
+            break
+        logger.info("database maintenance: dropping %s, a failed rebuild's leftover", index)
+        try:
+            cur.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {}").format(sql.Identifier(schema, index)))
+        except psycopg2.ProgrammingError:
+            raise
+        except psycopg2.Error as e:
+            if cur.connection.closed or stop():
+                raise
+            logger.warning("database maintenance: DROP of %s failed: %s", index, str(e).strip())
+            left.append(index)
+            kept = True
+    return kept
+
+
+def _held(stop) -> bool:
+    """Waits while HQPlayer plays here or the quiet hours are on; True when
+    the pass ends instead: the node stopping."""
+    load_meter.listening.hold(stop=stop, quiet=True, on_line=lambda line: logger.info(
+        "database maintenance: %s", line))
+    return stop() or load_meter.listening.closed
+
+
+_pass_conn = None
+_pass_lock = threading.Lock()
+
+
+def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
+    """Gives back what a crash recovery takes from autovacuum, and rebuilds
+    the character(n) btree indexes under a new server version; returns
+    {"rebuilt": n, "analyzed": n, "vacuumed": n}.
+
+    A crash recovery discards PostgreSQL's cumulative statistics, and those
+    counters are what autovacuum schedules from: with them gone a table
+    waits for its share of churn again before it is analyzed or vacuumed,
+    and every recovery starts that count anew. So every table with no
+    analysis on record is analyzed — PostgreSQL's remedy for lost counters,
+    which also re-estimates the dead rows and so puts the vacuum backlog in
+    front of autovacuum; a table nothing has analyzed yet is one too. Then,
+    when the statistics were lost (stats_lost), each churned table with no
+    vacuum on record since is vacuumed and analyzed, smallest first (the
+    analysis leaves them to it): the visibility map the heavy reads lean on
+    is only a vacuum's. Before both, the btree indexes of _BPCHAR_BTREES_SQL
+    are rebuilt once under each server version. Each next item is asked for
+    again after the wait before it, so what autovacuum did meanwhile is not
+    done again, a backend started again during a pass goes on with what is
+    left, and after a clean restart there is nothing to do. Removes no row
+    anyone sees: dead row versions only.
+
+    Background work of the heavy class: it waits before each item while
+    HQPlayer plays here and through the quiet hours — only where there is
+    one —, outside any transaction (each statement its own), skips a table
+    another party holds a lock on — counted only when its record says it was
+    done, named when it was not — and goes at autovacuum's pace. One item's
+    failure is said and the pass goes on; the database going away ends it
+    with its error, and the maintenance listener (start_maintenance) runs
+    it again when the database answers. A stop cancels the statement under
+    way."""
+    global _pass_conn
     started = time.monotonic()
-    analyzed = 0
-    conn = psycopg2.connect(dsn)
+    out = {"rebuilt": 0, "analyzed": 0, "vacuumed": 0}
+    left: list = []
+    failed: set = set()
+    conn = psycopg2.connect(dsn, application_name=MAINTENANCE_APP, keepalives=1, keepalives_idle=30,
+                            keepalives_interval=10, keepalives_count=3)
     conn.autocommit = True
+    with _pass_lock:
+        _pass_conn = conn
     try:
         with conn.cursor() as cur:
-            cur.execute("""
-                SELECT schemaname, relname FROM pg_stat_user_tables
-                WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
-            """)
-            for schema, table in cur.fetchall():
-                try:
-                    cur.execute(sql.SQL("ANALYZE (SKIP_LOCKED) {}.{}").format(
-                        sql.Identifier(schema), sql.Identifier(table)))
-                except errors.UndefinedTable:
-                    # Dropped since the listing: a dump load's swap, a merge's
-                    # scratch schema.
-                    continue
-                analyzed += 1
+            cur.execute("""SELECT set_config('vacuum_cost_delay', current_setting('autovacuum_vacuum_cost_delay'), false)
+                           WHERE current_setting('autovacuum_vacuum_cost_delay') <> '-1'""")
+            cur.execute("""SELECT set_config('vacuum_cost_limit', current_setting('autovacuum_vacuum_cost_limit'), false)
+                           WHERE current_setting('autovacuum_vacuum_cost_limit') <> '-1'""")
+            cur.execute("SELECT set_config('lock_timeout', %s, false)", (_LOCK_TIMEOUT,))
+            cur.execute("SHOW server_version_num")
+            built = f"bpchar_btrees_{cur.fetchone()[0]}"
+            rebuild = not _marked(conn, built)
+            lost = stats_lost(cur)
+            churned = list(CHURNED_TABLES) if lost else []
+            if rebuild and _drop_leftovers(cur, stop, left):
+                failed.add("rebuilt")
+            # Each next item is one not tried yet: a rebuilt index by its
+            # name, since its rebuild gives it a new oid
+            stages = (("rebuilt", "REINDEX INDEX CONCURRENTLY {}", _BPCHAR_BTREES_SQL + """
+                          AND c.relname <> ALL(%(tried)s::name[]) LIMIT 1""", None) if rebuild else None,
+                      ("analyzed", "ANALYZE (SKIP_LOCKED) {}", """
+                          SELECT relid, schemaname, relname FROM pg_stat_user_tables
+                          WHERE last_analyze IS NULL AND last_autoanalyze IS NULL
+                            AND NOT (schemaname = 'public' AND relname = ANY(%(churned)s)
+                                     AND last_vacuum IS NULL AND last_autovacuum IS NULL)
+                            AND relid <> ALL(%(tried)s::oid[])
+                          LIMIT 1""", "last_analyze"),
+                      # PARALLEL 0: one process, as autovacuum — no index workers
+                      ("vacuumed", "VACUUM (ANALYZE, SKIP_LOCKED, PARALLEL 0) {}", """
+                          SELECT relid, schemaname, relname FROM pg_stat_user_tables
+                          WHERE schemaname = 'public' AND relname = ANY(%(churned)s)
+                            AND last_vacuum IS NULL AND last_autovacuum IS NULL
+                            AND relid <> ALL(%(tried)s::oid[])
+                          ORDER BY pg_total_relation_size(relid) LIMIT 1""", "last_vacuum"))
+            for done, statement, ask, record in filter(None, stages):
+                if done == "analyzed" and "rebuilt" in failed:
+                    # A rebuild that failed after its build (a transaction
+                    # older than the lock_timeout) left its copy, kept up by
+                    # every write until it goes: it goes now, not at the
+                    # next pass
+                    _drop_leftovers(cur, stop, left)
+                tried: list = []
+                while True:
+                    cur.execute(ask, {"churned": churned, "tried": tried})
+                    if cur.fetchone() is None:
+                        break
+                    if _held(stop):
+                        return out
+                    cur.execute(ask, {"churned": churned, "tried": tried})
+                    row = cur.fetchone()
+                    if row is None:
+                        break
+                    key, schema, name = row
+                    tried.append(key)
+                    try:
+                        cur.execute(sql.SQL(statement).format(sql.Identifier(schema, name)))
+                    except errors.UndefinedTable:
+                        # Dropped since it was asked for: a dump load's swap, a
+                        # merge's scratch schema.
+                        continue
+                    except psycopg2.ProgrammingError:
+                        raise
+                    except psycopg2.Error as e:
+                        if conn.closed or stop():
+                            raise
+                        logger.warning("database maintenance: %s of %s failed: %s",
+                                       statement.split(" ", 1)[0], name, str(e).strip())
+                        left.append(name)
+                        failed.add(done)
+                        continue
+                    if record is None:
+                        out[done] += 1
+                        continue
+                    cur.execute(f"SELECT {record} IS NOT NULL FROM pg_stat_user_tables WHERE relid = %s",
+                                (key,))
+                    row = cur.fetchone()
+                    if row is None:
+                        continue                     # dropped since: a dump load's swap
+                    if row[0]:
+                        out[done] += 1
+                    else:
+                        left.append(name)
+            if rebuild and "rebuilt" not in failed:
+                _mark(conn, built)
+    except errors.QueryCanceled:
+        if not stop():
+            raise
+        return out
     finally:
+        with _pass_lock:
+            if _pass_conn is conn:
+                _pass_conn = None
         conn.close()
-    if analyzed:
-        logger.info("analyzed %d tables with no analysis on record (%.0f s)",
-                    analyzed, time.monotonic() - started)
-    return analyzed
+    if any(out.values()) or left:
+        logger.info("database maintenance: %d btree indexes rebuilt under this server, %d tables analyzed "
+                    "with none on record, %d vacuumed after a crash recovery (%.0f s)%s",
+                    out["rebuilt"], out["analyzed"], out["vacuumed"], time.monotonic() - started,
+                    f"; left for another pass: {', '.join(left)}" if left else "")
+    return out
+
+
+_maintenance = None
+_maintenance_stop = None
+
+
+def start_maintenance() -> None:
+    """recover_maintenance at the backend's start and again whenever the
+    database answers after it went away — a crash recovery the backend lived
+    through (a server process the kernel killed, PostgreSQL's container
+    killed past its stop timeout) is one: its listener's connection, which
+    listens for nothing, goes with every session, and its reconnect is the
+    event. The pass runs on the listener's thread, one at a time; one the
+    database left is a failed sweep, run again on the next connection."""
+    global _maintenance, _maintenance_stop
+    from db_pool import Listener
+    stopping = _maintenance_stop = threading.Event()
+    _maintenance = Listener("database-maintenance", (), lambda notifies: None,
+                            on_connect=lambda: recover_maintenance(settings.database_url,
+                                                                   stop=stopping.is_set))
+    _maintenance.start()
+
+
+def stop_maintenance() -> None:
+    """The pass ends: a wait at once, a statement under way cancelled."""
+    if _maintenance_stop is None:
+        return
+    _maintenance_stop.set()
+    load_meter.listening.interrupt()
+    with _pass_lock:
+        if _pass_conn is not None:
+            try:
+                _pass_conn.cancel()
+            except psycopg2.Error as e:
+                # The server away or stopping: nothing runs there to cancel,
+                # and the next start ends what a killed one left
+                logger.warning("database maintenance: the statement under way was not cancelled: %s",
+                               str(e).strip())
+    _maintenance.stop()
