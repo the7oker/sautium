@@ -15,6 +15,7 @@ built from the migrations — skipped without a cluster:
   open between the reads, and its connection given back."""
 
 import asyncio
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -231,8 +232,8 @@ def test_the_artist_sets_stay_hashed_where_the_planner_thinks_the_library_large(
     with conn.cursor() as cur:
         def hashed() -> int:
             cur.execute(explain)
-            plan = "\n".join(r[0] for r in cur.fetchall())
-            return plan.count("ta.artist_id = (hashed SubPlan")
+            plan = "\n".join(r[0] for r in cur.fetchall())          # a subplan per set, named once
+            return len(set(re.findall(r"ta\.artist_id = \(hashed SubPlan (\d+)\)", plan)))
         try:
             for table, rows in (("track_artists", 4_000_000), ("media_files", 1_000_000)):
                 cur.execute("""SELECT pg_restore_relation_stats(
@@ -324,8 +325,12 @@ async def _yes():
 @pytest.mark.parametrize("phantoms", [True, False])
 def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scratch_dsn, monkeypatch, phantoms):
     t = _seed(conn)
-    if not phantoms:
-        with conn.cursor() as cur:
+    with conn.cursor() as cur:
+        lib = _Library(cur)                     # enough engaged rows that an order by chance is no pass
+        more = lib.artist("More")
+        for _ in range(8):
+            lib.track(more, owned=True)
+        if not phantoms:
             cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', 'false')")
     monkeypatch.setattr(sync_walk, "GAP_BATCH", 3)
     # a planner that keeps no order of its own (no index paths, sorting
@@ -337,9 +342,9 @@ def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scr
         with gaps._conn.cursor() as cur:                   # the statement ran in its own session
             cur.execute("SELECT current_setting('work_mem'), current_setting('hash_mem_multiplier')")
             assert cur.fetchone() == ("4MB", "16")
-        assert gaps.total == (17 if phantoms else 4) and gaps.core_n is None
+        assert gaps.total == (25 if phantoms else 12) and gaps.core_n is None
         first = list(gaps.batches())
-        assert max(len(b) for b in first) == 3 and gaps.core_n == (7 if phantoms else 4)
+        assert max(len(b) for b in first) == 3 and gaps.core_n == (15 if phantoms else 12)
         # in track-id order, a hash of the music: which tracks share an
         # inventory request (sync_client._chunks) samples no engagement
         tracks = [r[0] for b in first for r in b]
