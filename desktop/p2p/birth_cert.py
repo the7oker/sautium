@@ -51,6 +51,17 @@ CERT_VERSION = 4
 CERT_METHODS = ("pow", "email")
 EMAIL_CLASSES = ("major", "other", "disposable")
 
+# A node with an account whose certificate the authority did not give (not
+# reached, or not answering yet) asks again at its failure's deadline: the
+# first RETRY_FIRST_S on, each next one twice as far, up to RETRY_LAST_S — on
+# both runtimes. The launcher also asks at an event that says the internet
+# answers again (P2PManager._authority_may_answer), never sooner than
+# REACH_FLOOR_S after its last ask: a stream that reconnects again and again
+# costs the authority one ask a minute at most.
+RETRY_FIRST_S = 300
+RETRY_LAST_S = 3600
+REACH_FLOOR_S = 60
+
 _ISSUED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _EMAIL_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 

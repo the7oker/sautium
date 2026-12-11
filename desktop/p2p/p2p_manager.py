@@ -90,6 +90,17 @@ class P2PManager:
         self._running = False
         self._on_message_cb: Optional[Callable] = None
         self._on_identity_rotated_cb: Optional[Callable] = None
+        self._on_certified_cb: Optional[Callable] = None
+        # The certificate the start did not reach (_await_certificate): the
+        # waiter's task, its wake, whether it waits, its last ask and the
+        # deadline of its next (the loop's clock)
+        self._cert_unborn = False
+        self._cert_task: Optional[asyncio.Task] = None
+        self._cert_wake: Optional[asyncio.Event] = None
+        self._cert_waiting = False
+        self._cert_asked = 0.0
+        self._cert_next_ask = 0.0
+        self._verdict: Optional[str] = None     # the reachability verdict last applied
         # Support diagnostics (desktop/p2p/diag_worker.py, shared with the
         # Docker backend) — built with the chat client.
         self._diag: Optional[DiagWorker] = None
@@ -109,6 +120,14 @@ class P2PManager:
         manager holds is built on the old key, so the launcher answers by
         bringing it down and up again."""
         self._on_identity_rotated_cb = cb
+
+    def set_certified_callback(self, cb: Callable):
+        """Set the callback for this node's birth certificate held: at the
+        start that found it, or when it arrives later in the session
+        (_certificate_arrived) — what the owner asked for and waits on it
+        (the wizard's Last.fm page) goes then. Called from the starting
+        thread or the P2P thread."""
+        self._on_certified_cb = cb
 
     @property
     def _reachability_status(self) -> str:
@@ -167,11 +186,17 @@ class P2PManager:
         self._quiet_hours.start()
 
         self._proof_stopping = False
+        self._cert_unborn = False
         if account_info:
             from desktop.p2p.birth_cert import ensure_certificate
             cert = ensure_certificate()
             if cert is not None:
                 self._start_identity_proof_worker(cert)
+                if self._on_certified_cb:
+                    self._on_certified_cb()
+            else:
+                # Asked again at the authority's return (_await_certificate)
+                self._cert_unborn = True
 
         backend_port = self.config.get("ports", {}).get("web", 0)
         # The dump capabilities: served only with a completed FULL dump (the
@@ -299,7 +324,7 @@ class P2PManager:
                         on_reachability=self._apply_reachability,
                         on_incoming=self._chat_incoming,
                         on_warrant=lambda warrant, addr: self._diag.warrant(warrant, addr),
-                        on_master_reachable=lambda addr: self._diag.master_reachable(addr),
+                        on_master_reachable=self._master_reachable,
                     )
                     self._sync_server.set_inbound_cb(self._chat_client.note_inbound_reachable)
                     from desktop.config_manager import get_data_dir
@@ -382,6 +407,7 @@ class P2PManager:
         self._sharing_lock = asyncio.Lock()
         self._sharing_read: Optional[bool] = None   # the switch as _sharing_changed last read it
         self._pickup_lock = asyncio.Lock()
+        self._cert_wake = asyncio.Event()
         self._walk.bind()
 
         def _progress(msg):
@@ -390,6 +416,11 @@ class P2PManager:
                 progress_cb(msg)
 
         try:
+            # Before anything that can say the internet answers
+            # (_authority_may_answer): the DHT's bootstrap, the master's stream
+            if self._cert_unborn:
+                self._cert_task = asyncio.create_task(self._await_certificate())
+
             # Start HTTP sync server
             _progress("Starting sync server...")
             await self._open_listener()
@@ -527,6 +558,8 @@ class P2PManager:
         and discovery keys, the rare-artist tail, capabilities, the
         re-announce cycles — and the sync loop's first source."""
         await self._dht_service.wait_ready()
+        if self._dht_service.bootstrapped:
+            self._authority_may_answer()
 
         from desktop.node_identity import get_account_info
         account_info = get_account_info()
@@ -674,7 +707,7 @@ class P2PManager:
             await self._chat_client.stop()
         if self._diag:
             await self._diag.stop()
-        for task in (self._dht_online_task, self._reannounce_task,
+        for task in (self._cert_task, self._dht_online_task, self._reannounce_task,
                      self._db_listen_task,
                      self._pending_accepts_task, self._lan_discovery_task,
                      self._sync_request_listen_task, self._sync_request_task,
@@ -725,6 +758,82 @@ class P2PManager:
                     "wait_hold": load_meter.listening.hold},
             daemon=True, name="identity-proof")
         self._proof_thread.start()
+
+    async def _await_certificate(self) -> None:
+        """The certificate the start did not reach (the network's authority
+        unreachable then, or not answering): asked again when it may answer
+        — at an event that says the internet answers again
+        (_authority_may_answer), else at the failure's own deadline, twice
+        as far each time (birth_cert.RETRY_FIRST_S … RETRY_LAST_S): what
+        covers the authority's return while nothing else happens — and
+        taken at once when the backend stored it (NOTIFY
+        sautium_identity_cert: a route that asked). Then everything that
+        waited on it goes (_certificate_arrived)."""
+        from desktop.p2p import birth_cert
+        loop = asyncio.get_running_loop()
+        backoff = birth_cert.RETRY_FIRST_S
+        self._cert_asked = loop.time()           # the start's ask
+        self._cert_next_ask = self._cert_asked + backoff
+        self._cert_waiting = True
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(self._cert_wake.wait(),
+                                           max(0.0, self._cert_next_ask - loop.time()))
+                except asyncio.TimeoutError:
+                    pass
+                self._cert_wake.clear()
+                cert = await loop.run_in_executor(None, birth_cert.load_certificate)
+                if cert is None and loop.time() >= self._cert_next_ask:
+                    self._cert_asked = loop.time()
+                    cert = await loop.run_in_executor(None, birth_cert.request_certificate)
+                    if cert is None:
+                        backoff = min(backoff * 2, birth_cert.RETRY_LAST_S)
+                        self._cert_next_ask = self._cert_asked + backoff
+                        logger.warning(f"identity certificate unavailable — asked again in {backoff:.0f} s, "
+                                       "or sooner when the network answers")
+                if cert is not None:
+                    break
+        finally:
+            self._cert_waiting = False
+        await self._certificate_arrived()
+
+    def _authority_may_answer(self) -> None:
+        """An event that says the internet answers again (the loop's thread):
+        the DHT filled from nodes that answered, the master's stream
+        connected, the verdict turned reachable. A certificate still waited
+        for is asked at once — or, within REACH_FLOOR_S of the last ask,
+        at its end."""
+        if not self._cert_waiting:
+            return
+        from desktop.p2p import birth_cert
+        sooner = self._cert_asked + birth_cert.REACH_FLOOR_S
+        if sooner < self._cert_next_ask:
+            self._cert_next_ask = sooner
+            self._cert_wake.set()
+
+    async def _certificate_arrived(self) -> None:
+        """The certificate this start did not reach is held: what waited on
+        it goes, each by its own wake — the identity worker on it (its
+        publish says the state to the pages; its `ready` wakes the
+        handshakes parked on our identity), what the owner asked for
+        (on_certified), and the start's pickup of acceptances and adds,
+        which had no certificate to sign with."""
+        logger.info("identity certificate held — what waited on it goes now")
+        await asyncio.get_running_loop().run_in_executor(None, self._restart_identity_proof_worker)
+        if self._on_certified_cb:
+            self._on_certified_cb()
+        try:
+            if await self._pick_up():
+                self._resolve_soon()
+        except Exception as e:
+            logger.warning(f"Pickup at the certificate's arrival failed: {e}")
+
+    def _master_reachable(self, addr: tuple) -> None:
+        """The master's wake stream connected (the chat client, on this
+        loop): the support diagnostics resume, and the internet answers."""
+        self._diag.master_reachable(addr)
+        self._authority_may_answer()
 
     def _restart_identity_proof_worker(self) -> None:
         """The certificate changed under the worker (the Web UI's email
@@ -988,7 +1097,12 @@ class P2PManager:
 
     async def _apply_reachability(self, status: str, _detail: str) -> None:
         """The verdict's consumers here (the chat client holds and records
-        it): the DHT's own announces and the relay role."""
+        it): the DHT's own announces, the relay role, and a certificate
+        still waited for — a verdict turned reachable is a peer or the
+        master's call-back that reached this node over the internet."""
+        if status == "reachable" and self._verdict != "reachable":
+            self._authority_may_answer()
+        self._verdict = status
         if self._dht_service:
             self._dht_service.set_announces_enabled(
                 status not in ("cgnat", "unreachable"))
@@ -1196,7 +1310,11 @@ class P2PManager:
                     if ("sautium_identity_rotated" in channels
                             and self._on_identity_rotated_cb):
                         self._on_identity_rotated_cb()
-                    if "sautium_identity_cert" in channels:
+                    if "sautium_identity_cert" in channels and self._cert_waiting:
+                        # The certificate the start did not reach, stored
+                        # by a route that asked: the waiter takes it
+                        self._cert_wake.set()
+                    elif "sautium_identity_cert" in channels:
                         # Not awaited: the join of an Argon2 attempt holds no
                         # other notice of this loop back
                         asyncio.get_event_loop().run_in_executor(

@@ -378,6 +378,9 @@ class DHTService:
         # Set once the routing table is usable (or the bootstrap window
         # ended) — announces and lookups wait on it, nothing else does.
         self._ready: Optional[asyncio.Event] = None
+        # Whether the routing table filled from nodes that answered — the
+        # internet reached — rather than the window ending on a dead network
+        self.bootstrapped = False
         self._bootstrap_task: Optional[asyncio.Task] = None
 
     @property
@@ -479,7 +482,7 @@ class DHTService:
         deadline either way: a thin table still answers some lookups, and
         waiters must not hang on a dead network."""
         logger.info(f"DHT bootstrapping on UDP port {self.listen_port}...")
-        await self._wait_for_dht_ready()
+        self.bootstrapped = await self._wait_for_dht_ready()
         logger.info("DHT bootstrap complete")
         self._ready.set()
         # Snapshot right away: a process that never reaches a clean stop
@@ -516,15 +519,17 @@ class DHTService:
         except Exception as e:
             logger.warning(f"DHT: state save failed: {e}")
 
-    async def _wait_for_dht_ready(self, min_nodes: int = 20):
-        """Wait until DHT has enough nodes for reliable lookups."""
+    async def _wait_for_dht_ready(self, min_nodes: int = 20) -> bool:
+        """Wait until DHT has enough nodes for reliable lookups: True when
+        it has them, False at the window's end. A node counts once it
+        answered: a restored table's nodes are only where its pings start."""
         deadline = time.time() + DHT_BOOTSTRAP_TIMEOUT
         while time.time() < deadline and self._running:
             if self._session:
                 nodes = self._session.status().dht_nodes
                 if nodes >= min_nodes:
                     logger.info(f"DHT has {nodes} nodes")
-                    return
+                    return True
             await asyncio.sleep(1)
         if self._session:
             nodes = self._session.status().dht_nodes
@@ -532,6 +537,7 @@ class DHTService:
                 f"DHT bootstrap: {nodes} nodes "
                 f"(wanted {min_nodes}, timeout {DHT_BOOTSTRAP_TIMEOUT}s)"
             )
+        return False
 
     async def stop(self):
         """Shut down libtorrent session."""
