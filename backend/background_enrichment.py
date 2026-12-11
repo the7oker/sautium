@@ -668,9 +668,9 @@ def recount() -> None:
     """Count the text half's coverage again for This machine's rows, where
     the text model runs here; the caller's Library wake says it. About 0.2 s
     on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
-    are made — the loop's first pass, every pass's end, the analysis run's
-    end — never at a page's read, which a scan asks for several times a
-    second. A read for the page, as the page's own: it does not wait for the
+    are made — the loop's start, every pass's end, the analysis run's end and
+    a scan burst's — never at a page's read, which a scan asks for several
+    times a second. A read for the page, as the page's own: it does not wait for the
     music. A count that fails leaves the figures it would have replaced and
     the work of its caller, the loop's DB steps above all, as they were."""
     import hardware_profile
