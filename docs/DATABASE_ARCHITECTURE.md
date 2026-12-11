@@ -1101,7 +1101,7 @@ on `track_artists` alone: phantom tracklists made that column meaningless
 as "in catalog". Both signals are linear in user behavior, so a minted
 similar-stub only becomes a seed via a new human listen — no transitive
 expansion. Last.fm similars (`lastfm.backfill_similar`, the background
-`similar` step) and the sync's core pull (`sync_queries.split_engaged`)
+`similar` step) and the sync's core pull (`sync_queries.gap_tracks_sql`)
 carry this gate — an imported Last.fm scrobble or ListenBrainz listen
 placed on a canonical track is such a listen; the DHT announce tail is gated differently — on
 held analysis ("serveability", `ANNOUNCE_TAIL_SQL`), which name-only

@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from desktop.p2p import lb_slice_cycle, mb_slice_cycle, peer_auth, slice_sources, sync_walk
 from desktop.p2p.sync_walk import SyncWalk
+from desktop.sync_client import Gaps
 from tests.p2p.test_peer_auth import NODE_PUB, _make_cert
 from tests.test_peer_client_unsigned import no_secret, surface  # noqa: F401 — fixtures
 
@@ -49,7 +50,7 @@ def node(surface, no_secret, monkeypatch):  # noqa: F811
                     manual_peers=[address], after_run=after_run)
 
     async def db(fn, *args):
-        return {"incomplete_artist_uuids": ["a1"], "core_and_bulk": (["t1"], [])}.get(fn.__name__)
+        return {"open_gaps": Gaps(["t1"])}.get(fn.__name__)
     walk.db = db
 
     class _Client:                                  # the pull itself is not this test's: the dial is

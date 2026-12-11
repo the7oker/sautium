@@ -390,8 +390,12 @@ def test_the_changed_since_split_is_core_and_bulk_s(node, scratch_dsn):
         owned = cur.fetchone()[0]
     on = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, True)}
     assert on == {owned: True, phantom_of_owned: True, phantom: False}
-    core, bulk = sync_walk.core_and_bulk(scratch_dsn, sync_walk.incomplete_artist_uuids(scratch_dsn))
-    assert {t for t, c in on.items() if c} == set(core) and {t for t, c in on.items() if not c} == set(bulk)
+    gaps = sync_walk.open_gaps(scratch_dsn)
+    try:
+        full = {t: c for batch in gaps.batches() for t, c in batch}
+    finally:
+        gaps.close()
+    assert full == on
     off = {r["track"]: r["core"] for r in sync_queries.get_incomplete_since(conn, since, False)}
     assert off[owned] is True and off[phantom_of_owned] is False
 

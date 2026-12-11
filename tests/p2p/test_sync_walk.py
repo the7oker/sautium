@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from desktop.p2p import sync_walk
 from desktop.p2p.sync_walk import SyncWalk
+from desktop.sync_client import Gaps
 
 
 class _Identity:
@@ -121,8 +122,7 @@ class _Walked:
             walk._empty_peers[addr] = sync_walk._EmptyNote("v1", datetime(2026, 11, 1, tzinfo=timezone.utc), 1e18)
 
         async def db(fn, *args):
-            return {"incomplete_artist_uuids": ["a1"],
-                    "core_and_bulk": (["t1"], [])}.get(fn.__name__, [])
+            return {"open_gaps": Gaps(["t1"])}.get(fn.__name__, [])
 
         async def lookup():
             return list(dht_nodes)
@@ -184,8 +184,7 @@ def test_each_run_reads_this_nodes_holdings_afresh(monkeypatch):
     seen = []
 
     async def db(fn, *args):
-        return {"incomplete_artist_uuids": ["a1"],
-                "core_and_bulk": (["t1"], [])}.get(fn.__name__, [])
+        return {"open_gaps": Gaps(["t1"])}.get(fn.__name__, [])
 
     async def pull(addr, plan, progress, progress_cb, peer_api=None, is_lan=False):
         seen.append(dict(walk._run_cache))
@@ -249,12 +248,12 @@ class _Run:
 
         async def db(fn, *args):
             name = fn.__name__
-            if name in ("incomplete_artist_uuids", "core_and_bulk"):
+            if name == "open_gaps":
                 self.reads.append(name)
             if name == "gaps_since":
                 self.since.append(args[0])
-                return minted
-            return {"incomplete_artist_uuids": ["a1"], "core_and_bulk": gaps,
+                return Gaps(*minted)
+            return {"open_gaps": Gaps(*gaps),
                     "gaps_at": clock, "peer_refused": False}.get(name, [])
 
         run = self
@@ -264,12 +263,14 @@ class _Run:
                 self.api, self.cache = api_client, holdings_cache
                 self.peer_capabilities = set()
 
-            def run_sync(self, core, bulk):
+            def run_sync(self, gaps):
                 # SyncClient's way with the filter: the cached one while it is
                 # fresh, else a download
                 from desktop.sync_client import HOLDINGS_MAX_AGE_S, holdings_filters
                 addr = self.api.base_url.split("//")[1]
-                run.asked.setdefault(addr, []).append((list(core), list(bulk)))
+                rows = [row for batch in gaps.batches() for row in batch]
+                run.asked.setdefault(addr, []).append((sorted(t for t, core in rows if core),
+                                                       sorted(t for t, core in rows if not core)))
                 self.peer_capabilities = set(self.api.last_health.get("capabilities") or [])
                 from desktop.sync_client import holdings_key
                 key = holdings_key(self.api)
@@ -312,14 +313,14 @@ def test_a_run_with_no_reachable_peer_reads_no_gap_set(monkeypatch):
 def test_the_gap_set_is_read_once_for_peers_that_imported_nothing(monkeypatch):
     peers = {ADDR: _Peer(ADDR), "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
     r = _Run(monkeypatch, _walk(), reachable=peers)
-    assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
+    assert r.reads == ["open_gaps"]
     assert r.asked == {a: [(["t1"], ["b1"])] for a in peers}
 
 
 def test_the_gap_set_is_read_again_after_a_peer_that_imported(monkeypatch):
     peers = {ADDR: _Peer(ADDR), "198.51.100.21:21000": _Peer("198.51.100.21:21000")}
     r = _Run(monkeypatch, _walk(), reachable=peers, imports={ADDR: 3})
-    assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"] * 2
+    assert r.reads == ["open_gaps"] * 2
 
 
 def test_a_peer_with_nothing_new_is_asked_only_about_what_changed_here_since(monkeypatch):
@@ -347,7 +348,7 @@ def test_a_peer_whose_filter_moved_is_asked_in_full_though_its_health_says_the_s
     _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
     moved = _Peer(ADDR, version="v2", announced="v1")
     r = _Run(monkeypatch, walk, reachable={ADDR: moved})
-    assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
+    assert r.reads == ["open_gaps"]
     assert r.asked == {ADDR: [(["t1"], ["b1"])]}
     assert walk._empty_peers[ADDR].version == "v2"
     # One download: the filter the note's check fetched is the full ask's.
@@ -359,7 +360,7 @@ def test_a_note_lapses_into_the_full_ask(monkeypatch):
     _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
     walk._empty_peers[ADDR].until = 0.0
     r = _Run(monkeypatch, walk, reachable={ADDR: _Peer(ADDR)})
-    assert r.reads == ["incomplete_artist_uuids", "core_and_bulk"]
+    assert r.reads == ["open_gaps"]
 
 
 def test_a_peer_with_no_filter_is_noted_by_the_lapse_alone(monkeypatch):
@@ -412,7 +413,7 @@ def test_a_request_trigger_keeps_the_note(monkeypatch):
     walk_db = walk.db
 
     async def db(fn, *args):
-        if fn.__name__ in ("incomplete_artist_uuids", "core_and_bulk"):
+        if fn.__name__ == "open_gaps":
             reads.append(fn.__name__)
         return await walk_db(fn, *args)
 
@@ -438,7 +439,7 @@ def test_the_gap_set_waits_while_hqplayer_plays_here():
 
     async def db(fn, *args):
         read.append(_time.monotonic())
-        return {"incomplete_artist_uuids": [], "gaps_at": T0}.get(fn.__name__, [])
+        return {"open_gaps": Gaps(), "gaps_at": T0}.get(fn.__name__, [])
 
     walk.db = db
 
@@ -462,7 +463,7 @@ def test_a_wait_for_the_music_before_the_gap_set_moves_the_runs_deadline():
     walk = _walk()
 
     async def db(fn, *args):
-        return {"incomplete_artist_uuids": [], "gaps_at": T0}.get(fn.__name__, [])
+        return {"open_gaps": Gaps(), "gaps_at": T0}.get(fn.__name__, [])
 
     walk.db = db
     walk._run_deadline = time.monotonic() + 0.1         # less than the listen
