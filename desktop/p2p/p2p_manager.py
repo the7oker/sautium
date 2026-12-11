@@ -566,6 +566,9 @@ class P2PManager:
                 asyncio.create_task(self._lb_cycle.dispatch_loop()),
                 asyncio.create_task(self._lb_cycle.interval_loop()),
             ]
+            for task in (self._sync_request_task, self._auto_sync_task,
+                         *self._mb_cycle_tasks, *self._lb_cycle_tasks):
+                task.add_done_callback(_said_if_failed(task.get_coro().__qualname__))
 
             self._running = True
 

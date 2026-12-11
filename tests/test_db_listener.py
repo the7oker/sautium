@@ -18,6 +18,7 @@ import threading
 import time
 
 import psycopg2
+import psycopg2.pool
 import pytest
 
 from conftest import PG
@@ -211,16 +212,20 @@ def test_the_wait_doubles_to_its_ceiling_and_starts_again_once_a_connection_held
     assert waits == [0.1, 0.2, 0.4, 0.4, 0.4, 0.1]
 
 
-def test_a_handler_s_database_error_is_said_and_its_connection_listens_on(channel, notify, caplog):
+@pytest.mark.parametrize("raised", [psycopg2.OperationalError("its own query's database error"),
+                                    psycopg2.pool.PoolError("connection pool exhausted")],
+                         ids=["a-database-error", "the-pool-all-in-use"])
+def test_a_handler_s_database_error_is_said_and_its_connection_listens_on(channel, notify, caplog, raised):
     """A database error in a handler is the handler's, not the listening
     connection's: dropped and made again, the connection would lose what was
-    sent meanwhile on a channel with no sweep."""
+    sent meanwhile on a channel with no sweep. The pool all in use is a busy
+    moment, not a bug."""
     heard = Heard()
 
     def on_notify(notifies):
         heard.on_notify(notifies)
         if len(heard.calls) == 1:
-            raise psycopg2.OperationalError("its own query's database error")
+            raise raised
     listener = Listener("test-listener", (channel,), on_notify, heard.on_connect)
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
@@ -233,8 +238,7 @@ def test_a_handler_s_database_error_is_said_and_its_connection_listens_on(channe
         finally:
             listener.stop()
     assert heard.connects == 1
-    assert _messages(caplog, logging.WARNING) == [
-        "test-listener: its handler failed: its own query's database error"]
+    assert _messages(caplog, logging.WARNING) == [f"test-listener: its handler failed: {raised}"]
     assert _messages(caplog, logging.ERROR) == []
 
 
@@ -378,29 +382,34 @@ def test_a_stop_waits_for_a_busy_handler_only_so_long(channel, notify, monkeypat
     assert not thread.is_alive()                 # it ends by itself once the handler returns
 
 
-def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog):
+def test_a_sweep_that_fails_is_made_again_on_a_new_connection(channel, notify, caplog, waits):
     """The sweep is the connect's last step: one that failed — the pool's
     connections stale after a PostgreSQL restart — and was left so, would
-    leave what came meanwhile waiting for the next NOTIFY of its kind."""
+    leave what came meanwhile waiting for the next NOTIFY of its kind. The
+    database answered the connect: each comes after the first wait, not a
+    doubled one (a restart leaves one stale connection per failed sweep),
+    said once until one holds."""
     heard = Heard()
 
     def on_connect():
         heard.on_connect()
-        if heard.connects == 1:
+        if heard.connects <= 3:
             raise psycopg2.OperationalError("server closed the connection unexpectedly")
     listener = Listener("test-listener", (channel,), heard.on_notify, on_connect)
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
         try:
-            _until(lambda: heard.connects == 2)
+            _until(lambda: heard.connects == 4)
             _until(lambda: len(_listening(channel)) == 1)
             notify("after")
             _until(lambda: heard.payloads == ["after"])
         finally:
             listener.stop()
+    assert waits == [0.1, 0.1, 0.1]
     assert _messages(caplog, logging.WARNING) == [
         "test-listener: its sweep failed — swept again on a connection made in 0.1 s: "
         "server closed the connection unexpectedly"]
+    assert _messages(caplog, logging.INFO) == ["test-listener: listening again"]
     assert _messages(caplog, logging.ERROR) == []
 
 
@@ -524,8 +533,9 @@ def test_a_listen_loop_s_lost_connection_is_said_once_and_listened_again(channel
     with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
         asyncio.run(scene())
     assert heard == [1]
-    assert [m.split(" (")[0] for m in _walk_messages(caplog, logging.WARNING)] == [
-        f"LISTEN {channel}: the connection was lost"]
+    warned = _walk_messages(caplog, logging.WARNING)
+    assert len(warned) == 1 and warned[0].startswith(f"LISTEN {channel}: ")
+    assert warned[0].endswith(" — connecting again in 1 s, doubling to 30 s")
     assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
     assert _walk_messages(caplog, logging.ERROR) == []
 
@@ -570,3 +580,35 @@ def test_a_listen_loop_s_wait_doubles_to_its_ceiling_and_starts_again_once_it_he
     assert waits == [1, 2, 4, 8, 16, 30, 30, 1, 2]
     assert len(_walk_messages(caplog, logging.WARNING)) == 2       # once for each loss
     assert len(_walk_messages(caplog, logging.INFO)) == 2
+
+
+def test_a_listen_loop_s_handler_meeting_the_database_on_another_connection_listens_on(
+        channel, notify, caplog):
+    """Its own connection healthy: dropped and made again, it would lose
+    what comes meanwhile, as db_pool.Listener would."""
+    heard, ups = [], []
+
+    async def scene():
+        up, got = asyncio.Event(), asyncio.Event()
+
+        async def on_notes(conn, notes):
+            heard.extend(n.payload for n in notes)
+            got.set()
+            if len(heard) == 1:
+                raise psycopg2.OperationalError("canceling statement due to statement timeout")
+        task = asyncio.create_task(sync_walk.listen(
+            _dsn(), (channel,), on_notes, lambda: True,
+            on_listening=lambda: (ups.append(1), up.set())))
+        await asyncio.wait_for(up.wait(), 10)
+        for payload in ("first", "second"):
+            got.clear()
+            await asyncio.to_thread(notify, payload)
+            await asyncio.wait_for(got.wait(), 10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert heard == ["first", "second"] and ups == [1]
+    assert _walk_messages(caplog, logging.WARNING) == [
+        f"LISTEN {channel}: a handler failed: canceling statement due to statement timeout"]

@@ -3074,7 +3074,7 @@ a resync 40 (its jsonb list of the known files' composers).
   benchmark's 6 s. Not bounded is the process's exit after it, which
   waits for work still on its threads (a model a restart caught loading;
   on a Docker node, the walk's and the slice cycles' LISTEN selects, up to
-  5 s): there the kill stays the bound. After the backend has ended, the
+  5 s, until B-155 made the cancel end them): there the kill stays the bound. After the backend has ended, the
   launcher stops what it left running — a decode, an agent's call, which
   held the old wait for the whole tree — and waits for each process it
   kills, the macOS sleep hold's caffeinate included. A client that knows a
@@ -3089,7 +3089,10 @@ a resync 40 (its jsonb list of the known files' composers).
   listener and `sync_walk.listen`, the asyncio loops' (the launcher's two,
   a Docker node's walk and slice cycles) — outlives only the database:
   a lost connection is said once as a warning and made again after 1 s,
-  doubling to 30 s; anything else, a handler's bug included, is said with
+  doubling to 30 s (a sweep that failed on a connection that held, after
+  1 s: a restart leaves one stale pool connection per failed sweep); a
+  handler's database error, or the pool all in use, is a warning, the
+  connection kept; anything else, a handler's bug included, is said with
   its traceback and ends the loop. Until then the launcher's loop said
   every failure at debug and retried it every 5 s: a bug in it hung a test
   file 45 minutes, and on a launcher would have left its six channels deaf

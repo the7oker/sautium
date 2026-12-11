@@ -37,9 +37,12 @@ import psycopg2.pool
 from config import settings
 
 logger = logging.getLogger(__name__)
-# A LISTEN connection's own loss, or a handler's: the database is away
-# (desktop/p2p/sync_walk.LOST_CONNECTION, the asyncio side's)
+# A LISTEN connection's own loss, or a handler's: the database is away or
+# failed the statement (desktop/p2p/sync_walk.LOST_CONNECTION, the asyncio
+# side's). A handler on the pool meets one more: every connection in use
+# (getconn raises at once), a busy moment, not a bug.
 LOST_CONNECTION = (psycopg2.OperationalError, psycopg2.InterfaceError)
+_HANDLER_TROUBLE = LOST_CONNECTION + (psycopg2.pool.PoolError,)
 
 _pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
 
@@ -249,9 +252,10 @@ class Listener:
     does on the asyncio side. The connection's loss is said once, as a
     warning, and the connection made again after RETRY_S, doubling to
     RETRY_MAX_S while it is refused; its return is said. A handler that meets
-    the database away is said as a warning too, and the connection, which did
-    nothing wrong, listens on — but for the sweep, which is made again on a
-    connection made again, on the same waits. With `notify_sweeps` the
+    the database away (or the pool all in use) is said as a warning too, and
+    the connection, which did nothing wrong, listens on — but for the sweep,
+    which is made again on a connection made again after RETRY_S, said once
+    until a sweep holds. With `notify_sweeps` the
     notify's handler is a sweep too — it reads the whole state its channel
     announces, never the notifies — and one that fails is made again the
     same way: the move it missed would otherwise wait for the next NOTIFY of
@@ -310,23 +314,27 @@ class Listener:
                         with conn.cursor() as cur:
                             for channel in self.channels:
                                 cur.execute(f"LISTEN {channel}")
-                        if failing:
-                            logger.info("%s: listening again", self.name)
-                            failing = False
+                        lost = 0
                         if sel.select(0):            # stopped while it connected
                             return
                         # The sweep is the connect's last step: one that
                         # failed is made again on a new connection, or what
-                        # came while it was down waits for the next NOTIFY
+                        # came while it was down waits for the next NOTIFY.
+                        # The database answered the connect: the next one
+                        # comes after the first wait, not a doubled one (a
+                        # restart's stale pool connections fail one sweep each)
                         trouble = self._db_trouble(self.on_connect)
                         if trouble is None:
-                            lost = 0
+                            if failing:
+                                logger.info("%s: listening again", self.name)
+                                failing = False
                             trouble = self._heard(conn, sel, wake)
                             if trouble is None:      # stopped
                                 return
-                        lost += 1
-                        logger.warning("%s: its sweep failed — swept again on a connection made in %g s: %s",
-                                       self.name, self._wait(lost), str(trouble).strip())
+                        if not failing:
+                            logger.warning("%s: its sweep failed — swept again on a connection made in %g s: %s",
+                                           self.name, self.RETRY_S, str(trouble).strip())
+                        failing = True
                     except LOST_CONNECTION as e:
                         if sel.select(0):            # stopped meanwhile: nothing to retry or say
                             return
@@ -372,17 +380,19 @@ class Listener:
             sel.unregister(fd)
 
     def _wait(self, lost: int) -> float:
-        return min(self.RETRY_S * 2 ** (lost - 1), self.RETRY_MAX_S)
+        """The wait after `lost` connections lost or refused in a row (0: a
+        sweep that failed on a connection that held)."""
+        return min(self.RETRY_S * 2 ** max(lost - 1, 0), self.RETRY_MAX_S)
 
     @staticmethod
     def _db_trouble(handler, *args) -> Optional[Exception]:
         """`handler(*args)`; the database's trouble it met — a connection
-        the pool held went with a PostgreSQL restart — or None. Anything
-        else it raises is a bug, and propagates."""
+        the pool held went with a PostgreSQL restart, the pool all in use —
+        or None. Anything else it raises is a bug, and propagates."""
         if handler is None:
             return None
         try:
             handler(*args)
-        except LOST_CONNECTION as e:
+        except _HANDLER_TROUBLE as e:
             return e
         return None

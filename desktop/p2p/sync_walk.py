@@ -387,8 +387,9 @@ async def wait_readable(conn) -> None:
         wake.close()
 
 
-# A LISTEN connection's own loss — PostgreSQL restarted, the socket dropped —
-# is the database's, and the one failure a LISTEN loop outlives: anything
+# The database's trouble — PostgreSQL restarted, the socket dropped, a
+# statement it failed (OperationalError is its class for all of them) — is
+# the one failure a LISTEN loop outlives, on a new connection: anything
 # else is a bug, and ends it (B-376: a bug said at debug and retried every
 # 5 s hung a test file 45 minutes, and on a launcher would have left every
 # channel of its loop deaf, nothing in the log).
@@ -411,10 +412,12 @@ async def listen(db_dsn: str, channels: Iterable[str],
     state whose change is announced by a notify is read again then, so a
     change no one was listening for is not lost.
 
-    The connection's loss (or a handler's, meeting the database away) is
-    said once, as a warning, and the connection made again after
-    RECONNECT_FIRST_S, doubling to RECONNECT_MAX_S while it is refused; its
-    return is said. Anything else raised here ends the loop:
+    The connection's loss — or the wait's own socket refused it, the
+    process out of descriptors — is said once, as a warning, and the
+    connection made again after RECONNECT_FIRST_S, doubling to
+    RECONNECT_MAX_S while it is refused; its return is said. A handler that
+    meets the database's trouble on another connection is said as a warning,
+    and this one listens on. Anything else raised here ends the loop:
     it propagates, a note naming the channels, for the task's owner to say."""
     channels = tuple(channels)
     lost = 0                    # connections lost or refused in a row
@@ -442,15 +445,23 @@ async def listen(db_dsn: str, channels: Iterable[str],
                 notes = list(conn.notifies)
                 conn.notifies.clear()
                 if notes:
-                    await on_notes(conn, notes)
-        except LOST_CONNECTION as e:
+                    try:
+                        await on_notes(conn, notes)
+                    except LOST_CONNECTION as e:
+                        if conn.closed:
+                            raise
+                        # Another connection's: dropped and made again, this
+                        # one would lose what comes meanwhile (db_pool.Listener
+                        # does the same)
+                        logger.warning("LISTEN %s: a handler failed: %s", ", ".join(channels),
+                                       str(e).strip())
+        except (*LOST_CONNECTION, OSError) as e:
             if not running():
                 return
             wait = min(RECONNECT_FIRST_S * 2 ** lost, RECONNECT_MAX_S)
             if not lost:
-                logger.warning("LISTEN %s: the connection was lost (%s) — connecting again in %g s, "
-                               "doubling to %g s", ", ".join(channels), str(e).strip(), wait,
-                               RECONNECT_MAX_S)
+                logger.warning("LISTEN %s: %s — connecting again in %g s, doubling to %g s",
+                               ", ".join(channels), str(e).strip(), wait, RECONNECT_MAX_S)
             lost += 1
         except Exception as e:
             e.add_note(f"the LISTEN on {', '.join(channels)} ended: nothing said there is heard "
