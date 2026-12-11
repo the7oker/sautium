@@ -1062,12 +1062,14 @@ class LauncherApp(ctk.CTk):
                     self.p2p_manager = P2PManager(db_dsn, self.config)
                     self.p2p_manager.set_identity_rotated_callback(
                         self._on_identity_rotated)
+                    # This node's birth certificate held — at the start, or
+                    # at its arrival later in the session: the Last.fm
+                    # authorization the wizard asked for may begin
+                    self.p2p_manager.set_certified_callback(
+                        lambda: self.ui_call(self._check_lastfm_pending_auth))
                     self.p2p_manager.start(
                         node_id=node_id, progress_cb=progress,
                     )
-                # The start obtained this node's birth certificate: the
-                # Last.fm authorization the wizard asked for may begin
-                self.ui_call(self._check_lastfm_pending_auth)
             except Exception as e:
                 logger.error(f"P2P startup failed: {e}", exc_info=True)
                 from desktop.config_manager import get_data_dir
@@ -1083,10 +1085,11 @@ class LauncherApp(ctk.CTk):
     def _check_lastfm_pending_auth(self):
         """The wizard asked for Last.fm: the authorization page opens once
         this node's birth certificate is on disk — the Last.fm proxy answers
-        only born keys — which the P2P manager's start obtains (_start_p2p,
-        the one caller). One-shot: the flag clears once the backend hands the
-        page back, before the browser opens; a start the certificate did not
-        reach (the network's authority unreachable) keeps it for the next."""
+        only born keys — which the P2P manager says (its certified callback,
+        set in _start_p2p: at the start that holds the certificate, or at its
+        arrival later in the session). One-shot: the flag clears once the
+        backend hands the page back, before the browser opens; a page not
+        handed back keeps it for the next start."""
         lastfm = self.config.get("lastfm", {})
         if not lastfm.get("pending_auth"):
             return

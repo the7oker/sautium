@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,18 @@ TRUSTED_AUTHORITIES = [
 CERT_VERSION = 4
 CERT_METHODS = ("pow", "email")
 EMAIL_CLASSES = ("major", "other", "disposable")
+
+# A node with an account whose certificate the authority did not give (not
+# reached, or not answering yet) asks again at its failure's deadline: the
+# first RETRY_FIRST_S on, each next one twice as far, up to RETRY_LAST_S, and
+# never before the wait a 429 named — on both runtimes. The launcher also asks
+# at an event that says the internet answers again, when its last ask did not
+# reach the authority (P2PManager._authority_may_answer), never sooner than
+# REACH_FLOOR_S after it: a stream that reconnects again and again costs the
+# authority one ask a minute at most, and one that refused nothing more.
+RETRY_FIRST_S = 300
+RETRY_LAST_S = 3600
+REACH_FLOOR_S = 60
 
 _ISSUED_AT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _EMAIL_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -150,7 +162,7 @@ def load_certificate() -> Optional[dict]:
         cert = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if not verify_certificate(cert):
+    if not isinstance(cert, dict) or not verify_certificate(cert):
         return None
     own = _own_pubkey_hex()
     if own and cert["pubkey"].lower() != own.lower():
@@ -194,43 +206,52 @@ def save_certificate(cert: dict) -> bool:
     return True
 
 
-def request_certificate(pubkey_hex: Optional[str] = None,
-                        sign_fn=None) -> Optional[dict]:
-    """Request (or idempotently re-fetch) a certificate from the Worker
-    authority. The request is signed by the subject key itself — only the
-    key's owner can trigger first issuance.
+class Asked(NamedTuple):
+    """An ask's outcome: the certificate held, else whether the authority
+    answered (a refusal: an event that says the internet answers says
+    nothing new of it) and the wait its 429 named."""
+    cert: Optional[dict]
+    answered: bool
+    retry_after: Optional[int] = None
 
-    Defaults to this node's saved identity; pass pubkey_hex + sign_fn for a
-    derived-but-not-yet-saved identity (wizard flows). The verified result
-    is persisted next to the identity either way — the derivation is
-    deterministic, so the file stays valid after create_account()."""
-    if pubkey_hex is None:
-        from desktop.node_identity import get_account_info, sign_message
-        info = get_account_info()
-        if not info:
-            return None
-        pubkey_hex = info["public_key_hex"]
-        sign_fn = sign_message
 
-    pubkey = pubkey_hex.lower()
-    signature = sign_fn(f"birth:{pubkey}".encode("utf-8")).hex()
+def ask_certificate() -> Asked:
+    """Request (or idempotently re-fetch) this node's certificate from the
+    Worker authority. The request is signed by the subject key itself —
+    only the key's owner can trigger first issuance. The certificate is
+    stored only while the identity it was asked for is still this node's:
+    an ask signed before a rotation that answers after it is the old key's,
+    and its file would push the new key's aside."""
+    from desktop.node_identity import get_account_info, sign_message
+    info = get_account_info()
+    if not info:
+        return Asked(None, False)
+    pubkey = info["public_key_hex"].lower()
+    signature = sign_message(f"birth:{pubkey}".encode("utf-8")).hex()
 
-    from desktop.p2p.email_verify import _post_worker
-    cert = _post_worker("/birth-certificate", {
+    from desktop.p2p.email_verify import post_worker
+    answer = post_worker("/birth-certificate", {
         "pubkey_hex": pubkey,
         "signature": signature,
     })
-    if not cert or cert.get("pubkey") != pubkey or not verify_certificate(cert):
-        logger.warning("birth cert request failed or returned invalid cert")
-        return None
+    cert = answer.body
+    if (not isinstance(cert, dict) or cert.get("pubkey") != pubkey
+            or not verify_certificate(cert)):
+        if answer.answered:
+            logger.warning("birth cert request refused or returned an invalid cert")
+        return Asked(None, answer.answered, answer.retry_after)
+    if (_own_pubkey_hex() or "").lower() != pubkey:
+        logger.info("birth cert for %s… not stored: the identity changed while it was asked",
+                    pubkey[:8])
+        return Asked(None, True)
 
     _write(cert)
     logger.info("identity cert obtained (issued_at=%s method=%s)",
                 cert["issued_at"], cert["method"])
-    return cert
+    return Asked(cert, True)
 
 
-def ensure_certificate() -> Optional[dict]:
+def ensure() -> Asked:
     """This node's certificate: stored copy, or a silent fetch from the
     Worker when missing (issuance is idempotent — a re-fetch after moving
     devices returns the original birth date). A stored `method: pow`
@@ -238,8 +259,15 @@ def ensure_certificate() -> Optional[dict]:
     login+password on another device), so the email upgrade may have
     happened elsewhere — one cheap request keeps this device from mining
     and presenting a superseded certificate. Unreachable Worker → the
-    stored copy stands."""
+    stored copy stands. With the certificate, what the ask (if one went)
+    said."""
     cert = load_certificate()
     if cert is not None and cert["method"] != "pow":
-        return cert
-    return request_certificate() or cert
+        return Asked(cert, True)
+    asked = ask_certificate()
+    return asked if asked.cert is not None or cert is None else Asked(cert, asked.answered)
+
+
+def ensure_certificate() -> Optional[dict]:
+    """ensure()'s certificate."""
+    return ensure().cert

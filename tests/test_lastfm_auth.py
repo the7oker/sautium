@@ -479,10 +479,11 @@ def test_a_rejected_session_is_forgotten_and_its_account_kept(flow, monkeypatch)
 # -- the wizard's request, in the launcher -----------------------------------------------
 
 def test_the_wizards_request_waits_for_the_certificate_and_ends_once_the_page_opens():
-    """The launcher asks for the page once the P2P manager's start obtained
-    the node's birth certificate (_start_p2p, the one caller, after the
-    start): a start the certificate did not reach keeps the wizard's request
-    for the next, and the request ends the moment the backend hands the page
+    """The launcher asks for the page once the P2P manager says the node's
+    birth certificate is held — at the start, or at its arrival later in the
+    session (the manager's certified callback, which _start_p2p sets before
+    the start): a page the backend does not hand back keeps the wizard's
+    request, and the request ends the moment the backend hands the page
     back. The methods are read out of desktop/launcher.py's source, as
     tests/test_identity_missing_db.py reads them: tkinter is not in the
     suite's image."""
@@ -510,9 +511,9 @@ def test_the_wizards_request_waits_for_the_certificate_and_ends_once_the_page_op
         exec(textwrap.dedent(ast.get_source_segment(source, methods[name])), ns)
         setattr(app, name, types.MethodType(ns[name], app))
 
-    app._check_lastfm_pending_auth()           # a start the certificate did not reach
+    app._check_lastfm_pending_auth()           # a page the backend did not hand back
     assert app.config["lastfm"]["pending_auth"] is True and saved == [] and opened == []
-    app._check_lastfm_pending_auth()           # the next start's
+    app._check_lastfm_pending_auth()           # the certificate's next word
     assert saved == [{"pending_auth": False}] and opened == ["https://www.last.fm/api/auth/?cb=x"]
     assert dialogs == [1] and pages == []
     app._check_lastfm_pending_auth()           # one-shot
@@ -522,4 +523,7 @@ def test_the_wizards_request_waits_for_the_certificate_and_ends_once_the_page_op
                if f.name != "_check_lastfm_pending_auth" and "_check_lastfm_pending_auth" in ast.unparse(f)]
     assert callers == ["_start_p2p"]
     start_p2p = ast.unparse(methods["_start_p2p"])
-    assert start_p2p.index("self.p2p_manager.start(") < start_p2p.index("_check_lastfm_pending_auth")
+    # only as the certified callback, set before the start that may call it
+    assert start_p2p.count("_check_lastfm_pending_auth") == 1
+    wired = start_p2p.index("self.p2p_manager.set_certified_callback(")
+    assert wired < start_p2p.index("_check_lastfm_pending_auth") < start_p2p.index("self.p2p_manager.start(")
