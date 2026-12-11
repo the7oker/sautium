@@ -57,10 +57,13 @@ _STUB_DUE_SQL = """(a.last_mb_sync IS NULL
                                           WHERE key = 'musicbrainz.db_version'))"""
 
 
-# A phantom's whole name against MusicBrainz's artists, as the canon keys
-# names: idx_mb_artist_name_key serves it.
-NAME_PROBE_SQL = ("SELECT lower(btrim(name)) AS ln, gid::text AS gid "
-                  "FROM mb_artist WHERE lower(btrim(name)) = ANY(%(n)s)")
+# A phantom's whole name against MusicBrainz's artists; the names asked are
+# trimmed and lowered here. MusicBrainz's schema holds every artist name to
+# controlled_for_whitespace (no space at either end), so lower(name) is the
+# canon's key on its side and idx_mb_artist_name_lower serves the probe —
+# lower(btrim(name)) read no index and scanned the whole dump.
+NAME_PROBE_SQL = ("SELECT lower(name) AS ln, gid::text AS gid "
+                  "FROM mb_artist WHERE lower(name) = ANY(%(n)s)")
 
 
 def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False,

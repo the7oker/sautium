@@ -1064,9 +1064,10 @@ it joins last: the credit heads (`canon.phantom.canonize_engaged_credit_heads`)
 scanned every artist and probed `track_artists` for each, 1.2 s a pass with
 nothing to decide. Its ids as an array (`a.id = ANY(ARRAY(...))`) make every
 other gate an index probe per engaged artist: 157 ms, the set itself ~130 of
-it. The phantom name probe reads `idx_mb_artist_name_key`
-(`lower(btrim(name))`, delta 106), which the dump loader rebuilds with the
-table's other indexes.
+it. The phantom name probe (`canon.phantom.NAME_PROBE_SQL`) compares
+`lower(name)`, served by `idx_mb_artist_name_lower`: MusicBrainz's schema
+holds every artist name to `controlled_for_whitespace`, so trimming its side
+changed nothing and only kept the index out of reach.
 
 **Last.fm is asked ahead for the top set alone** (since 2026-12-09,
 LASTFM-LAZY-1, the owner's word under Last.fm's rewritten terms). It

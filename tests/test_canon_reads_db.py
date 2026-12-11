@@ -1,11 +1,10 @@
-"""CANON-READS-1 (QUERY-AUDIT-1 § 3.3–3.4): the canon's two reads that cost the
-master's database most of an hour's canon time.
+"""CANON-READS-1: the canon's two reads that cost the master's database most
+of an hour's canon time.
 
 - the credit heads read from the engaged set decides what it decided before:
   the same candidates, the same anchors, abstentions and digests, on heads of
   every kind its gates name (state identity, on both kinds of node);
-- a phantom's name probe on `mb_artist` is an index scan, and the dump loader
-  keeps that index; delta 106 is a no-op on the schema 001 made.
+- a phantom's name probe on `mb_artist` is a scan of `idx_mb_artist_name_lower`.
 
 On the module's scratch database; MusicBrainz is tests/mb_fakes.py's fake."""
 
@@ -23,8 +22,6 @@ if str(BACKEND) not in sys.path:
 
 import mb_fakes  # noqa: E402
 from mb_fakes import FakeMusicBrainz, Library, Slice, credit, drain, mbid  # noqa: E402
-
-MIGRATIONS = Path(__file__).resolve().parent.parent / "desktop" / "migrations"
 
 
 @pytest.fixture
@@ -278,42 +275,5 @@ def test_the_name_probe_reads_the_index(node):
                          FROM generate_series(1, 20000) i""")
         cur.execute("ANALYZE mb_artist")
         plan = _probe_plan(cur)
-    assert "idx_mb_artist_name_key" in plan, plan
+    assert "idx_mb_artist_name_lower" in plan, plan
     assert "Seq Scan" not in plan, plan
-
-
-def test_the_dump_loader_drops_and_rebuilds_the_name_index(node, tmp_path):
-    import dump_common
-    conn = node
-    ddl = dump_common.collect_index_ddl(conn, ["mb_artist"], str(tmp_path / "ddl.json"))
-    made = ddl["mb_artist"]["idx_mb_artist_name_key"]
-    assert made.endswith("USING btree (lower(btrim(name)))")
-    with conn.cursor() as cur:
-        dump_common.drop_indexes(cur, "mb_artist", ddl["mb_artist"])
-        try:
-            cur.execute("SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-            assert cur.fetchone()[0] == 0
-        finally:
-            dump_common.rebuild_indexes(conn, ddl["mb_artist"], lambda _frac: None)
-    with conn.cursor() as cur:
-        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-        assert cur.fetchone()[0] == made
-
-
-def test_delta_106_is_a_no_op_on_001_and_builds_on_a_table_that_holds_rows(node):
-    conn = node
-    delta = (MIGRATIONS / "106_mb_artist_name_key.sql").read_text()
-    with conn.cursor() as cur:
-        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-        made = cur.fetchone()[0]
-        cur.execute(delta)
-        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-        assert cur.fetchone()[0] == made
-        Slice(cur).artist(mbid(), "Luna")
-        cur.execute("DROP INDEX idx_mb_artist_name_key")
-        try:
-            cur.execute(delta)
-            cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
-            assert cur.fetchone()[0] == made
-        finally:
-            cur.execute(made.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1))
