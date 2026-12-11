@@ -2200,15 +2200,16 @@ class LibraryScanner:
         # of them: the shape changed as files arrived or were re-tagged.
         if existing:
             with get_db_context() as db:
-                for r in db.execute(text("""
-                    SELECT mf.id, mf.album_variant_id, mf.disc_number, av.raw_title, av.raw_artist
-                      FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-                     WHERE mf.id = ANY(:ids)"""), {"ids": list(existing)}):
-                    title, credit = existing[r.id]
-                    if (r.raw_title is not None and r.raw_artist is not None
-                            and group_key(r.raw_title, r.raw_artist) != group_key(title, credit)):
-                        moves.setdefault(r.album_variant_id, []).append(
-                            (r.id, title, credit, r.disc_number))
+                for part in id_batches(sorted(existing)):
+                    for r in db.execute(text("""
+                        SELECT mf.id, mf.album_variant_id, mf.disc_number, av.raw_title, av.raw_artist
+                          FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                         WHERE mf.id = ANY(:ids)"""), {"ids": part}):
+                        title, credit = existing[r.id]
+                        if (r.raw_title is not None and r.raw_artist is not None
+                                and group_key(r.raw_title, r.raw_artist) != group_key(title, credit)):
+                            moves.setdefault(r.album_variant_id, []).append(
+                                (r.id, title, credit, r.disc_number))
         if moves:
             stats["moved"] += move_albums(moves, LOCAL_FILES, touched_albums)
         if touched_albums:

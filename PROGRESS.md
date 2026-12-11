@@ -2897,14 +2897,17 @@ a resync 40 (its jsonb list of the known files' composers).
   yes's `_still_missing`; the relink after it; the plan's folders,
   `main._new_prune_plan`), the Rescan's held-files read (`_HELD_SQL`), its
   away copies seen again (`_mark_present`), and the rows and folders of
-  the files it reads again (`_REREAD_ROWS_SQL`, `_classify_dirs`). The
+  the files it reads again (`_REREAD_ROWS_SQL`, `_classify_dirs`, the
+  folders' other rows' albums after). The
   HQPlayer library's
   steps peak at the backend's own now (21–33 MB at 35 000, flat with
   size); the capped server that killed the forget twice ran it through
   twice.
 - **Not bounded, as of 2026-12-11:** the Rescan's set-aside
   (`_GONE_COPIES_SQL`) judges a copy by the whole missing set at once
-  (every file of it missing), so a part is not its unit. The cause-level
+  (every file of it missing), so a part is not its unit. Not audited for
+  the same cause: what the Rescan does with the files it reads again
+  (`reread_metadata`, `move_albums`). The cause-level
   form for it and for all of these, the set as a bound parameter the
   server never plans element by element, needs server-side binding
   (BACKLOG B-375).
