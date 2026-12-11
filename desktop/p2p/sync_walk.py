@@ -415,7 +415,8 @@ async def listen(db_dsn: str, channels: Iterable[str],
     The connection's loss — or the wait's own socket refused it, the
     process out of descriptors — is said once, as a warning, and the
     connection made again after RECONNECT_FIRST_S, doubling to
-    RECONNECT_MAX_S while it is refused; its return is said. A handler that
+    RECONNECT_MAX_S while it is refused; its return is said at its first
+    wait that worked. A handler that
     meets the database's trouble on another connection is said as a warning,
     and this one listens on. Anything else raised here ends the loop:
     it propagates, a note naming the channels, for the task's owner to say."""
@@ -425,8 +426,9 @@ async def listen(db_dsn: str, channels: Iterable[str],
         conn, wait = None, None
         try:
             # Keepalives: an idle socket reaped without an RST would hold
-            # the wait for ever, the loss never seen
-            conn = psycopg2.connect(db_dsn, keepalives=1, keepalives_idle=30,
+            # the wait for ever, the loss never seen. The connect runs on
+            # the event loop: a host that does not answer holds it 5 s at most
+            conn = psycopg2.connect(db_dsn, connect_timeout=5, keepalives=1, keepalives_idle=30,
                                     keepalives_interval=10, keepalives_count=3)
             conn.set_isolation_level(
                 psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
@@ -435,9 +437,6 @@ async def listen(db_dsn: str, channels: Iterable[str],
                     cur.execute(f"LISTEN {channel}")
             if on_listening:
                 on_listening()
-            if lost:
-                logger.info("LISTEN %s: listening again", ", ".join(channels))
-                lost = 0
             while running():
                 if not conn.notifies:
                     try:
@@ -446,6 +445,12 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         # The wait's own socket refused — a busy peer node
                         # out of descriptors: the environment's, not a bug
                         raise psycopg2.OperationalError(f"the wait's socket: {e}") from e
+                    if lost:
+                        # Back once a wait has worked, not at the connect:
+                        # one that holds while its wait is refused, round
+                        # after round, keeps doubling
+                        logger.info("LISTEN %s: listening again", ", ".join(channels))
+                        lost = 0
                     conn.poll()
                 notes = list(conn.notifies)
                 conn.notifies.clear()

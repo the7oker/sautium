@@ -3076,8 +3076,9 @@ a resync 40 (its jsonb list of the known files' composers).
   on a Docker node, the walk's and the slice cycles' LISTEN selects, up to
   5 s, until B-155 made the cancel end them): there the kill stays the
   bound. After the backend has ended, the launcher stops what it left
-  running — a decode, an agent's call, which held the old wait for the whole tree — and waits for each process it
-  kills, the macOS sleep hold's caffeinate included. A client that knows a
+  running — a decode, an agent's call, which held the old wait for the
+  whole tree — and waits for each process it kills, the macOS sleep
+  hold's caffeinate included. A client that knows a
   stream's end by its own words takes a close before them for a drop: the
   chat's reply ends at its `done`, and a reply a stop cut short goes to
   the reattach (the run gone, the messages say whether it was kept). A
@@ -3092,11 +3093,13 @@ a resync 40 (its jsonb list of the known files' composers).
   once as a warning and made again after 1 s, doubling to 30 s; a sweep
   that failed on a connection that held comes again after 1 s as many
   times as the pool keeps idle connections (a restart's stale ones fail
-  one sweep each), then doubling; a handler's database error on another
-  connection — on the listener, the pool all in use too — is a warning,
-  the connection kept; anything else, a handler's bug included, is said
-  with its traceback and ends the loop. Until then the launcher's loop said
-  every failure at debug and retried it every 5 s: a bug in it hung a test
+  one sweep each — the main pool's count, 8), then doubling; a handler's
+  database error that left the listening connection open — on the
+  listener, the pool all in use too — is a warning, the connection kept;
+  anything else, a handler's bug included, is said with its traceback and
+  ends the loop. Until then the asyncio loops (the launcher's own and
+  `sync_walk.listen_notifications`) said every failure at debug and
+  retried it every 5 s: a bug in the launcher's hung a test
   file 45 minutes, and on a launcher would have left its six channels deaf
   with nothing in the log.
 

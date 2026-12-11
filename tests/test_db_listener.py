@@ -581,7 +581,9 @@ def test_a_listen_loop_s_wait_doubles_to_its_ceiling_and_starts_again_once_it_he
         asyncio.run(scene())
     assert waits == [1, 2, 4, 8, 16, 30, 30, 1, 2]
     assert len(_walk_messages(caplog, logging.WARNING)) == 2       # once for each loss
-    assert len(_walk_messages(caplog, logging.INFO)) == 2
+    # the return said at the first wait that worked: the first loss's, ended
+    # by the server's word; the second's never waited
+    assert len(_walk_messages(caplog, logging.INFO)) == 1
 
 
 def test_a_listen_loop_s_handler_meeting_the_database_on_another_connection_listens_on(
@@ -640,35 +642,46 @@ def test_a_listen_loop_s_handler_that_ends_its_own_connection_connects_again(cha
         asyncio.run(scene())
     assert ups == [1, 1]
     assert len(_walk_messages(caplog, logging.WARNING)) == 1
-    assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
 
 
-def test_a_listen_loop_s_wait_refused_its_socket_connects_again(channel, monkeypatch, caplog):
-    """Out of descriptors, the wait's own socket refused: the environment's,
-    not a bug — the loop waits and connects again."""
+def test_a_listen_loop_s_wait_refused_its_socket_connects_again_ever_later(channel, notify, monkeypatch,
+                                                                          caplog):
+    """Out of descriptors, the wait's own socket refused while the connect
+    holds: the environment's, not a bug — the loop connects again, its waits
+    doubling round after round (a connect that held is not a wait that
+    worked), said once, its return at the first wait that worked."""
     import errno
-    real_wait, refused = sync_walk.wait_readable, []
+    real_wait, real_sleep, refusals, waits = sync_walk.wait_readable, asyncio.sleep, [3], []
 
     async def wait_readable(conn):
-        if not refused:
-            refused.append(1)
+        if refusals[0]:
+            refusals[0] -= 1
             raise OSError(errno.EMFILE, "Too many open files")
         await real_wait(conn)
+
+    async def sleep(delay, *args):
+        waits.append(delay)
+        await real_sleep(0)
     monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
 
     async def scene():
-        up = asyncio.Queue()
+        got, sent = asyncio.Event(), []
+        # a NOTIFY at every round's LISTEN: the round whose wait works hears it
         task = asyncio.create_task(sync_walk.listen_notifications(
-            _dsn(), {channel: lambda: None}, lambda: True, on_listening=lambda: up.put_nowait(True)))
-        await asyncio.wait_for(up.get(), 10)
-        await asyncio.wait_for(up.get(), 10)          # connected again after its first wait
+            _dsn(), {channel: got.set}, lambda: True,
+            on_listening=lambda: sent.append(asyncio.create_task(asyncio.to_thread(notify)))))
+        await asyncio.wait_for(got.wait(), 10)
+        await asyncio.gather(*sent)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
     with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
         asyncio.run(scene())
+    assert waits == [1, 2, 4]
     warned = _walk_messages(caplog, logging.WARNING)
     assert len(warned) == 1 and "Too many open files" in warned[0]
+    assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
 
 
 def test_a_listen_loop_s_handler_raising_an_os_error_ends_it(channel, notify):
