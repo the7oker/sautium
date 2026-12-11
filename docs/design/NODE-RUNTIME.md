@@ -187,36 +187,42 @@ start with no floor, its answer said on This machine's Power supply row
 again if the node missed it (a read is of its moment); since 2026-12-12
 (PI-POWER-1, B-361) `reboot` and `poweroff`: More › This machine's Restart
 machine and Turn off machine. The node refuses them while a backup is made
-(the making's advisory lock, any maker) or an update is asked and
-unanswered, then stops what sounds by its own Stop and waits for the
-output's word that it fell silent (`tracker.silent`, at most 10 s — a stop
+or an update asked in its run is unanswered; else it holds the backups'
+making lock from then on (a backup the weekly task or a console starts
+later is refused at its start, never cut by the stop; the agent's refusal
+lets it go), leaves the request and says the act as a report
+(`change.machine`, nothing undoes it). The agent's `done` is taken only
+once the node has stopped what sounds by its own Stop and heard the
+output's word that it fell silent (`tracker.silent`, at most 8 s — a stop
 let go while HQPlayer still sounded would stay open and be dropped by the
-HQPlayer that starts with the machine), leaves the request, and says the act
-as a report (`change.machine`, nothing undoes it). The agent answers `done`
-first (the node hears nothing after), stops the backend within its grace,
-then PostgreSQL within its own (`compose stop postgres`, its shutdown
-checkpoint written — what the OS's own shutdown would cut at systemd's
-timeout), and asks logind (`systemctl --no-ask-password poweroff|reboot`);
-where logind refuses, the node is started again and the refusal said. The
-right is a polkit rule the person installs as root (`./sautium power` and
-the setup's root steps print it; `./host/power/50-sautium-power.rules`):
-the user may `power-off`, `reboot` and their `-multiple-sessions` forms —
-never an `-ignore-inhibit` one, so another user's block on the shutdown (a
-system upgrade) holds, and is said. A rule, not a sudoers line: the agent's
-units run with `NoNewPrivileges=yes`, which no setuid helper passes. The
-`power` read carries `machine` — logind's `CanPowerOff`/`CanReboot`, the
-user's lingering, the block inhibitors of other users — read where the
-agent runs (the setup reads it the same way, `systemd-run --user …
-host_agent.py power-check`); the page offers the buttons only where both
-say `yes` and the user lingers. The stack the agent stopped (`parked`,
-with the boot's id) it starts at the machine's next boot by the boot unit
-— `restart: unless-stopped` keeps a container Compose stopped down across
-a boot — and the boot unit runs only for a lingering user: without it the
-act is refused. A restart is made at most once in 10 min (a node taken
-over could otherwise keep the machine in a loop); a turn-off has no floor
-(an accepted limit, SECURITY.md). Neither answer is ever said again at a
-later run: a `done` said after the boot would read as a stop still to
-come. Restart and Turn off are absent on a launcher's node and on one set
+HQPlayer that starts with the machine), so a refusal of the agent's stops
+nothing. The agent then stops the backend within its grace, then
+PostgreSQL by its fast shutdown (SIGINT: the compose files' SIGTERM is the
+smart one, which waits for every client and ends in a kill at the grace's
+end — the crash recovery this avoids) within its own, reads its exit (not
+0: the machine is left up, the node started again, the failure said), and
+asks logind (`systemctl --no-ask-password poweroff|reboot`); any failure
+past the node's stop starts the node again and is said. The right is a
+polkit rule the person installs as root (`./sautium power` and the setup's
+root steps print it; `./host/power/50-sautium-power.rules`): the user may
+`power-off`, `reboot` and their `-multiple-sessions` forms — never an
+`-ignore-inhibit` one, so another user's block on the shutdown (a system
+upgrade) holds, and is said. A rule, not a sudoers line: the agent's units
+run with `NoNewPrivileges=yes`, which no setuid helper passes. The rule
+names the user, whose uid the backend's container runs as: it is safe
+while no compose file mounts the system bus (`/run/dbus`). The `power`
+read carries `machine` — logind's `CanPowerOff`/`CanReboot`, the user's
+lingering, the block inhibitors of other users — read where the agent runs
+(the setup reads it the same way, `systemd-run --user … host_agent.py
+power-check`); the page offers the buttons only where both say `yes` and
+the user lingers. The stack the agent stopped (`parked`, with the boot's
+id) it starts at the machine's next boot by the boot unit — `restart:
+unless-stopped` keeps a container Compose stopped down across a boot — and
+the boot unit runs only for a lingering user: without it the act is
+refused. Neither act is made within 10 min of the machine's start
+(`/proc/uptime`), so a node taken over loops the machine no faster than
+that. Neither answer is ever said again at a later run: a `done` said
+after the boot would read as a stop still to come. Restart and Turn off are absent on a launcher's node and on one set
 up by hand; the Linux file's node without the agent is told the agent
 brings them. A start's asks —
 `check`, `power`, `hqplayer` — wait for the Web UI's server to listen

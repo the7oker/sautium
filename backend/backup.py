@@ -116,18 +116,6 @@ _WAITING_MAKER_SQL = """
        AND w.objsubid = 1 AND ((w.classid::bigint << 32) | w.objid::bigint) = %(playback)s
 """
 
-# Whether a backup of this node is being made — by any maker: the Web UI's, a
-# console's, the weekly task's, waiting for the music or not — read off the
-# making's lock, never taken. The machine's turn-off and restart are refused
-# while it is (routers/host.machine_refusal, PI-POWER-1)
-MAKING_HELD_SQL = """
-    SELECT EXISTS (
-        SELECT 1 FROM pg_locks
-         WHERE locktype = 'advisory' AND granted AND mode = 'ExclusiveLock' AND objsubid = 1
-           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-           AND ((classid::bigint << 32) | objid::bigint) = %(making)s) AS held
-"""
-
 
 # ---------------------------------------------------------------------------
 # This node

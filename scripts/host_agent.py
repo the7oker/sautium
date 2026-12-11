@@ -116,7 +116,7 @@ CHECK_FLOOR = 3600                       # a fetch from the project's own remote
 UPDATE_NOOP_FLOOR = 24 * 3600            # not again within a day of one that changed nothing
 DIAGNOSTICS_FLOOR = 600
 HELD_FLOOR = 600                         # after a refusal for the checkout's own files: the person fixes them
-POWER_FLOOR = 600                        # a restart of the machine, not again within ten minutes of the last
+POWER_FLOOR = 600                        # the machine restarted or turned off from Sautium: not within 10 min of its start
 RETRY_BACK = 3600                        # a way back whose database did not go back, tried again
 DATABASE_WAIT = 600                      # how long the agent follows the database's health before it starts the node
 EVENTS_GRACE = 60                        # past a health stream's --until, the agent ends it itself
@@ -2149,6 +2149,10 @@ def verb_power(state: dict, now: float, root: Path = None) -> Tuple[str, str, Op
 # (desktop/node_stop.py). So the agent stops the node itself first — the
 # backend within its grace, then PostgreSQL within its own, its shutdown
 # checkpoint written — and only then asks logind for the machine's act.
+# PostgreSQL by a fast shutdown (SIGINT): the compose files' SIGTERM is its
+# smart one, which waits for every client — a console's pg_dump, a person's
+# psql — and a grace run out ends in a kill, the very stop this avoids; the
+# fast one ends their sessions and writes the same checkpoint.
 #
 # The right is the person's, installed once as root (./sautium power prints
 # it): a polkit rule that lets this user power the machine off and restart it,
@@ -2158,10 +2162,16 @@ def verb_power(state: dict, now: float, root: Path = None) -> Tuple[str, str, Op
 # an inhibitor: what another user's program holds — a system upgrade — is
 # waited for, and said. A node an attacker controls can now turn the machine
 # off: what that costs is a person at the machine's button, the same order as
-# what it could do before (stop itself, refuse to start); a restart is not
-# made again within POWER_FLOOR of the last, so a node that asks one at every
-# start loops the machine no faster than that, with time in between to sign
-# in and stop it.
+# what it could do before (stop itself, refuse to start). Neither act is made
+# within POWER_FLOOR of the machine's start (/proc/uptime: a Pi with no clock
+# battery may set its clock back at a boot), so a node that asks one at every
+# start loops the machine no faster than that, with time between to sign in
+# and stop it.
+#
+# The polkit rule names the user, and the backend's container runs as that
+# user's uid (node_user.py): it is safe while no compose file mounts the
+# system bus (/run/dbus) — a mount of it would let the container ask logind
+# directly, past the node's stop and the floor.
 
 LOGIND = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
 LOGIND_WORDS = {"yes", "no", "challenge", "na"}
@@ -2172,6 +2182,8 @@ POLKIT_ACTIONS = ("org.freedesktop.login1.power-off", "org.freedesktop.login1.po
 # A user name a polkit rule can name in a JavaScript string as it is
 POLKIT_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
 DATABASE_STOP_TIMEOUT = 720              # PostgreSQL's grace (660 s, every compose file) and the kill's own
+UPTIME = Path("/proc/uptime")
+POWER_DOES = {"poweroff": "turns it off", "reboot": "restarts it"}
 
 
 def _logind(method: str):
@@ -2228,6 +2240,11 @@ def power_refusal(act: str, machine: dict, root: Path = None) -> Optional[str]:
             f"run {console_command('power', root)} once")
 
 
+def machine_up() -> float:
+    """Seconds since the machine's start, by the kernel's monotonic count."""
+    return float(UPTIME.read_text().split()[0])
+
+
 def boot_id() -> Optional[str]:
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
@@ -2237,17 +2254,17 @@ def boot_id() -> Optional[str]:
 
 def _power_ready(act: str, state: dict, now: float, root: Path) -> Tuple[str, str, Optional[str], Optional[str]]:
     """Whether the act goes, asked before anything is stopped: refused while
-    an update has not finished, or where the machine does not let it go; a
-    restart not within POWER_FLOOR of the last. `done` means the node is
-    told now (it stops next, and hears nothing after): the act follows in
-    `park_and_go`."""
+    an update has not finished, or where the machine does not let it go;
+    neither within POWER_FLOOR of the machine's start. `done` means the node
+    is told now — it stops what sounds before it takes the answer, and
+    hears nothing after: the act follows in `park_and_go`."""
     root = root or ROOT
     if state.get("moving"):
         return "refused", "an update has not finished: the machine is left as it is until it has", None, None
-    last = state.get("rebooted_at")
-    if act == "reboot" and last is not None and abs(now - last) < POWER_FLOOR:
-        return "floor", (f"this machine was restarted from Sautium {int(abs(now - last)) // 60} min ago; "
-                         f"at most once in {POWER_FLOOR // 60} min"), None, None
+    up = machine_up()
+    if up < POWER_FLOOR:
+        return "floor", (f"this machine started {int(up) // 60} min ago: Sautium {POWER_DOES[act]} only "
+                         f"{POWER_FLOOR // 60} min after its start"), None, None
     why = power_refusal(act, machine_power(), root)
     if why:
         return "refused", why, None, None
@@ -2275,13 +2292,17 @@ def park_and_go(act: str, state: dict, now: float, root: Path = None
     the boot unit's — starts them again (start_parked)."""
     root = root or ROOT
     state["parked"] = {"act": act, "at": now, "boot": boot_id()}
-    if act == "reboot":
-        state["rebooted_at"] = now
     save_state(state, root)
     try:
         stop_backend(root)
         log("the backend has stopped; the database stops next")
+        compose("kill", "-s", "SIGINT", "postgres", root=root, timeout=60)
         compose("stop", "postgres", root=root, timeout=DATABASE_STOP_TIMEOUT)
+        ended = compose("ps", "--all", "--format", "{{.ExitCode}}", "postgres", root=root, timeout=60)
+        code = (ended.stdout or b"").decode("utf-8", "replace").strip()
+        if code != "0":
+            raise Refusal("failed", f"the database did not stop cleanly (exit {code or 'unknown'}): "
+                          "the machine is left as it is")
         done = _run(["systemctl", "--no-ask-password", act], cwd=root, timeout=60, check=False)
         if done.returncode == 0:
             log(f"the node is stopped and logind took the {act}")
@@ -2292,11 +2313,15 @@ def park_and_go(act: str, state: dict, now: float, root: Path = None
         why = e.detail
     except subprocess.TimeoutExpired as e:
         why = f"{' '.join(e.cmd[:3])} did not end in {int(e.timeout)} s"
+    except Exception as e:      # any other failure past the stop: the node must not stay down until a boot
+        log(f"the machine's {act} failed past the node's stop:\n{traceback.format_exc()}")
+        why = f"{type(e).__name__}: {e}"
     state.pop("parked", None)
-    if act == "reboot":
-        state.pop("rebooted_at", None)       # not made: a restart asked again is no second one
     save_state(state, root)
-    back = _healthy_unchanged(root)
+    try:
+        back = _healthy_unchanged(root)
+    except subprocess.TimeoutExpired as e:
+        back = f"docker compose up did not end in {int(e.timeout)} s"
     return "failed", (f"{why}. " + ("Sautium was started again." if back is None
                                      else f"Sautium did not come back: {back}"))[:DETAIL_MAX], None, None
 

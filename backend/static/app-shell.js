@@ -21713,7 +21713,13 @@
       'machine-poweroff': () => machineAct('poweroff', hw.stop_wait),
       // A new read of what the machine lets Sautium do: its answer is the
       // `host` word, which reads this screen again
-      'machine-power-check': () => fetch('/api/host/power', { method: 'POST' }),
+      'machine-power-check': async () => {
+        const r = await fetch('/api/host/power', { method: 'POST' });
+        if (!r.ok) {
+          const data = await r.json().catch(() => ({}));
+          notices.toast({ kind: 'error', title: 'Not checked', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+        }
+      },
     };
     // The hours are the person's, read in this browser's zone from the
     // first switch on (routers/settings.put_quiet_hours)

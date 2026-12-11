@@ -60,8 +60,9 @@ A node that was fully controlled can turn its machine off, on a Linux host
 where the person installed the rule for More › This machine's Turn off
 (since 2026-12-12): the machine stays off until someone turns it on — an
 accepted limit, the same as stopping the node, which such a node can do
-anyway. It can restart the machine at most once in 10 minutes (the agent's
-floor), so it cannot hold it in a loop. The Compose files for macOS and WSL publish the Web UI and the
+anyway. The agent makes neither act within 10 minutes of the machine's
+start, so such a node can loop the machine no faster than that, with time
+in between to sign in and stop it. The Compose files for macOS and WSL publish the Web UI and the
 media ports on IPv4 alone — published with no address, Docker answers on
 IPv6 as well, which a router passing IPv6 would put on the internet. On a
 Windows host with Docker Desktop the LAN reaches them through the host's own

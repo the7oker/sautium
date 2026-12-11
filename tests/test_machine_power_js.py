@@ -137,7 +137,7 @@ def test_no_agent_no_buttons_and_the_linux_files_node_is_told_the_agent_brings_t
     assert "hardware: machineHardwareGroup(hw, sync, host)," in SOURCE
     for action in ("'machine-reboot': () => machineAct('reboot', hw.stop_wait),",
                    "'machine-poweroff': () => machineAct('poweroff', hw.stop_wait),",
-                   "'machine-power-check': () => fetch('/api/host/power', { method: 'POST' }),"):
+                   "const r = await fetch('/api/host/power', { method: 'POST' });"):
         assert action in SOURCE
 
 

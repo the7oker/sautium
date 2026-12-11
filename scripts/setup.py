@@ -2441,6 +2441,11 @@ def power_block() -> None:
     none (logind then lets no user but root power the machine). The rule
     names this user as polkit knows it: by name, never a number."""
     user = pwd.getpwuid(os.getuid()).pw_name
+    if not agent.POLKIT_USER.fullmatch(user):
+        say()
+        say(f"Restart and Turn off from the Web UI: the user name {printable(user)} cannot be named in a polkit")
+        say("rule as it is, so this optional step is left out.")
+        return
     rule = power_rule_file(user)
     commands = []
     if not os.path.isdir(POLKIT_RULES):

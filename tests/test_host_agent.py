@@ -2450,19 +2450,27 @@ def test_what_refuses_the_machines_act_is_said_with_its_one_command(checkout, ma
     assert said == (words and words.format(root=checkout))
 
 
-def test_a_restart_is_refused_while_an_update_is_unfinished_and_not_made_twice_in_ten_minutes(checkout, monkeypatch):
+def test_neither_act_while_an_update_is_unfinished_nor_within_ten_minutes_of_the_machines_start(
+        checkout, monkeypatch):
+    """The floor is the machine's own uptime — a Pi with no clock battery may
+    set its clock back at a boot — and holds both acts: a node taken over
+    that asks one at every start loops the machine no faster than that."""
     monkeypatch.setattr(ha, "machine_power", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
+    monkeypatch.setattr(ha, "machine_up", lambda: 3600.0)
     assert ha.verb_reboot({"moving": {"name": "v0.4.0"}}, 1000.0, checkout)[0] == "refused"
     assert ha.verb_poweroff({"moving": {"name": "v0.4.0"}}, 1000.0, checkout)[0] == "refused"
-    state = {"rebooted_at": 1000.0}
-    outcome, detail, _, _ = ha.verb_reboot(state, 1000.0 + ha.POWER_FLOOR - 1, checkout)
-    assert outcome == "floor" and "at most once in 10 min" in detail
-    # a clock the machine's start set back is no way past it
-    assert ha.verb_reboot(state, 1000.0 - 60, checkout)[0] == "floor"
-    assert ha.verb_reboot(state, 1000.0 + ha.POWER_FLOOR, checkout) == (
-        "done", "Sautium stops, then this machine restarts", None, None)
-    # a turn-off ends a loop rather than making one: no floor
-    assert ha.verb_poweroff(state, 1001.0, checkout)[0] == "done"
+    assert ha.verb_reboot({}, 1000.0, checkout) == ("done", "Sautium stops, then this machine restarts", None, None)
+    monkeypatch.setattr(ha, "machine_up", lambda: ha.POWER_FLOOR - 1.0)
+    assert ha.verb_poweroff({}, 1000.0, checkout) == (
+        "floor", "this machine started 9 min ago: Sautium turns it off only 10 min after its start", None, None)
+    assert ha.verb_reboot({}, 1000.0, checkout)[0] == "floor"
+
+
+def test_the_machines_uptime_is_the_kernels(tmp_path, monkeypatch):
+    uptime = tmp_path / "uptime"
+    uptime.write_text("4242.17 16000.03\n")
+    monkeypatch.setattr(ha, "UPTIME", uptime)
+    assert ha.machine_up() == 4242.17
 
 
 @pytest.fixture
@@ -2473,6 +2481,7 @@ def machine(checkout, monkeypatch):
     line = []
     monkeypatch.setattr(ha, "machine_power", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
     monkeypatch.setattr(ha, "boot_id", lambda: "boot-1")
+    monkeypatch.setattr(ha, "machine_up", lambda: 3600.0)
 
     def answer(verb, outcome, detail, release, report, key, api, replayed=False, root=None):
         line.append(("answer", verb, outcome, detail))
@@ -2487,26 +2496,59 @@ def machine(checkout, monkeypatch):
     monkeypatch.setattr(ha, "_run", run)
 
     def compose(*args, **kwargs):
+        if args[0] == "ps":
+            return subprocess.CompletedProcess(args, 0, systemctl["database_exit"], b"")
         line.append(("compose", *args))
         return subprocess.CompletedProcess(args, 0, b"", b"")
     monkeypatch.setattr(ha, "compose", compose)
+    systemctl["database_exit"] = b"0\n"
     return line, systemctl
 
 
 def test_the_node_is_told_then_stopped_whole_and_only_then_the_machine_turned_off(checkout, machine):
     """The order the act rests on: the node hears the answer while it still
-    listens; the backend stops within its grace (its stop keeps the queue
-    and its stop), then PostgreSQL within its own, its shutdown checkpoint
-    written; only then logind's act. Nothing more of the run after it."""
+    listens (and stops what sounds before it takes it); the backend stops
+    within its grace (its stop keeps the queue and its stop), then
+    PostgreSQL by its fast shutdown within its own, its checkpoint written
+    and its exit read; only then logind's act. Nothing more of the run."""
     line, _ = machine
     (checkout / "run" / "requests" / "poweroff").write_text("")
     assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
     assert line == [("answer", "poweroff", "done", "Sautium stops, then this machine turns off"),
-                    ("stop", "backend"), ("compose", "stop", "postgres"),
-                    ("systemctl", "--no-ask-password", "poweroff")]
+                    ("stop", "backend"), ("compose", "kill", "-s", "SIGINT", "postgres"),
+                    ("compose", "stop", "postgres"), ("systemctl", "--no-ask-password", "poweroff")]
     state = ha.load_state(checkout)
     assert state["parked"] == {"act": "poweroff", "at": 50.0, "boot": "boot-1"}
-    assert "rebooted_at" not in state and "unsent" not in state
+    assert "unsent" not in state
+
+
+def test_a_database_that_did_not_stop_cleanly_leaves_the_machine_up_and_the_node_started(checkout, machine):
+    """Its grace run out (a client held its smart shutdown, a stuck
+    checkpoint) ends in Docker's kill: the crash recovery the act exists to
+    spare — the machine is not powered, the node comes back, it is said."""
+    line, systemctl = machine
+    systemctl["database_exit"] = b"137\n"
+    (checkout / "run" / "requests" / "poweroff").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert not any(entry[0] == "systemctl" for entry in line)
+    assert line[-1] == ("answer", "poweroff", "failed", "the database did not stop cleanly (exit 137): the machine "
+                                                         "is left as it is. Sautium was started again.")
+    assert "parked" not in ha.load_state(checkout)
+
+
+def test_any_failure_past_the_nodes_stop_starts_it_again(checkout, machine, monkeypatch):
+    """Parked in this boot, a node the run left stopped would stay down
+    until the machine's next start (start_parked waits for another boot)."""
+    line, _ = machine
+
+    def broken(root=None, check=True):
+        raise OSError("the stop's module did not load")
+    monkeypatch.setattr(ha, "stop_backend", broken)
+    (checkout / "run" / "requests" / "reboot").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line[1][:5] == ("compose", "up", "-d", "--no-build", "--no-recreate")
+    assert line[2] == ("answer", "reboot", "failed", "OSError: the stop's module did not load. Sautium was started again.")
+    assert "parked" not in ha.load_state(checkout)
 
 
 def test_a_restart_logind_refused_starts_the_node_again_and_says_so(checkout, machine):
@@ -2514,15 +2556,15 @@ def test_a_restart_logind_refused_starts_the_node_again_and_says_so(checkout, ma
     systemctl["code"] = 1
     (checkout / "run" / "requests" / "reboot").write_text("")
     assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
-    assert line[:4] == [("answer", "reboot", "done", "Sautium stops, then this machine restarts"),
-                        ("stop", "backend"), ("compose", "stop", "postgres"),
-                        ("systemctl", "--no-ask-password", "reboot")]
-    assert line[4][:5] == ("compose", "up", "-d", "--no-build", "--no-recreate")
-    assert line[5] == ("answer", "reboot", "failed", "systemctl reboot said: Call to PowerOff failed: Access denied. "
+    assert line[:5] == [("answer", "reboot", "done", "Sautium stops, then this machine restarts"),
+                        ("stop", "backend"), ("compose", "kill", "-s", "SIGINT", "postgres"),
+                        ("compose", "stop", "postgres"), ("systemctl", "--no-ask-password", "reboot")]
+    assert line[5][:5] == ("compose", "up", "-d", "--no-build", "--no-recreate")
+    assert line[6] == ("answer", "reboot", "failed", "systemctl reboot said: Call to PowerOff failed: Access denied. "
                                                      "Sautium was started again.")
     state = ha.load_state(checkout)
-    # not parked, not counted for the floor, and no failure of the body's (the right is the person's)
-    assert "parked" not in state and "rebooted_at" not in state and "failed_since_installed" not in state
+    # not parked, and no failure of the body's (the right is the person's)
+    assert "parked" not in state and "failed_since_installed" not in state
 
 
 def test_an_act_asked_with_an_update_or_with_the_other_act(checkout, machine):
@@ -2535,7 +2577,7 @@ def test_an_act_asked_with_an_update_or_with_the_other_act(checkout, machine):
     line.clear()
     (checkout / "run" / "requests" / "poweroff").write_text("")
     (checkout / "run" / "requests" / "update").write_text("")
-    ha.run(checkout, "http://127.0.0.1:9", now=50.0 + ha.POWER_FLOOR, start_probe=lambda: None,
+    ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None,
            verbs={**ha.VERB, "update": lambda s, n, r: ("current", "nothing newer", None, None)})
     assert [entry[:3] for entry in line if entry[0] == "answer"] == [
         ("answer", "update", "current"), ("answer", "poweroff", "refused")]

@@ -26,10 +26,12 @@
 - POST /api/host/reboot, /api/host/poweroff — the machine restarted or
   turned off (PI-POWER-1, B-361): refused while a backup is made or an
   update runs, or where the agent's last power read says the machine does
-  not let it; else what sounds is stopped where its stop is kept, the
-  request left — the agent stops the node within each container's grace
-  and asks logind for the act — and the act said as a report
-  (`change.machine`). GET /api/host carries `machine` (machine_state).
+  not let it; else the backups' making lock is held from then on (no
+  backup starts to be cut), the request left and the act said as a report
+  (`change.machine`). The agent's `done` answer stops what sounds where
+  its stop is kept before it is taken; the agent then stops the node
+  within each container's grace and asks logind for the act; its refusal
+  lets the lock go. GET /api/host carries `machine` (machine_state).
 - HQPlayer on this machine (HQP-SERVICE-1): POST /api/host/hqplayer (a look),
   /hqplayer-start, /hqplayer-stop, /hqplayer-restart — the one unit the host
   recorded, never one a request names — and POST /api/host/hqplayer-set
@@ -44,6 +46,7 @@
 import asyncio
 import logging
 import secrets
+import threading
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
@@ -272,6 +275,13 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
+    if body.verb in host_channel.POWER_VERBS and not body.replayed:
+        if body.outcome == "done":
+            # The agent stops the backend once this answer is taken: what
+            # sounds is stopped first, its stop settled (machine_stop)
+            await asyncio.to_thread(machine_stop)
+        else:
+            await asyncio.to_thread(_let_the_making_go)
     if body.verb == "power" and body.outcome == "done" and body.report is not None:
         # The supply as this start read it: a weak one narrows the
         # background's share from its next model pass (B-302 (a))
@@ -361,10 +371,11 @@ async def hqplayer_start_settings() -> dict:
 
 # -- the machine restarted or turned off (PI-POWER-1, B-361) ---------------------
 
-# How long the machine's act waits for what sounds to say it stopped: an
+# How long the agent's `done` waits for what sounds to say it stopped: an
 # output that answers says so in well under a second; one gone out of reach
-# never does, and the act goes on with the stop last heard
-MACHINE_STOP_WAIT = 10.0
+# never does, and the act goes on with the stop last heard. Under the
+# agent's 10 s for the answer's read (host_agent.answer)
+MACHINE_STOP_WAIT = 8.0
 
 
 def machine_state() -> Optional[dict]:
@@ -411,50 +422,108 @@ def machine_state() -> Optional[dict]:
 # Draft words (PI-POWER-1, level C)
 MACHINE_WORDS = {"reboot": "restart", "poweroff": "turn off"}
 
+# The backups' making lock (backup.MAKING_LOCK_KEY), held on a session of its
+# own from the machine's act until the agent refuses it or this process ends
+# with the node's stop: a backup that starts after the act's check — the
+# weekly task, a console's — is refused at its start (backup.sole_maker)
+# rather than cut by the stop. One act at a time is this lock's too.
+_making_hold = None
+_machine_lock = threading.Lock()
+
+
+def _hold_the_making() -> bool:
+    """The making's lock taken for the act: False where a backup holds it."""
+    global _making_hold
+    import psycopg2
+
+    from backup import MAKING_LOCK_KEY
+    from config import settings
+    conn = psycopg2.connect(settings.database_url)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
+        if cur.fetchone()[0]:
+            _making_hold = conn
+            return True
+    conn.close()
+    return False
+
+
+def _release_the_making() -> None:
+    global _making_hold
+    if _making_hold is not None:
+        _making_hold.close()
+        _making_hold = None
+
+
+def _let_the_making_go() -> None:
+    """The agent refused the act, or failed it and started the node again."""
+    with _machine_lock:
+        _release_the_making()
+
 
 def machine_refusal(verb: str) -> Optional[str]:
-    """Why the machine's act is refused before anything is touched, in the
-    words the page says; None where it goes to the agent. A backup being
-    made — by any maker, read off its lock — or an update asked and not yet
-    answered (the agent's update stops and starts the node itself) refuses
-    it (the owner's word, 2026-12-11); so does a read that says the machine
-    would not let it, and an act already under way."""
-    from backup import MAKING_HELD_SQL, MAKING_LOCK_KEY
-    if db_query(MAKING_HELD_SQL, {"making": MAKING_LOCK_KEY})[0]["held"]:
-        return (f"A backup is being made. Wait until it has finished, or cancel it, then "
-                f"{MACHINE_WORDS[verb]} this machine.")
-    if db_query("SELECT 1 FROM host_requests WHERE verb = 'update' AND asked_at IS NOT NULL "
-                "AND (answered_at IS NULL OR answered_at < asked_at)"):
+    """Why the machine's act is refused, in the words the page says; None
+    where it goes to the agent — the making's lock then held. An update
+    asked in this run and not yet answered (the agent's update stops and
+    starts the node itself; one asked before this run is the agent's to
+    refuse) or a backup being made — by any maker — refuses it (the owner's
+    word, 2026-12-11); so does a read that says the machine would not let
+    it, and an act already under way. Under _machine_lock."""
+    if db_query("SELECT 1 FROM host_requests WHERE verb = 'update' AND asked_at >= %(started)s "
+                "AND (answered_at IS NULL OR answered_at < asked_at)", {"started": _STARTED}):
         return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]} this machine."
     state = machine_state()
-    if state["going"]:
-        return ("This machine is already restarting." if state["going"]["act"] == "reboot"
-                else "This machine is already turning off.")
+    if state["going"] or _making_hold is not None:
+        act = state["going"]["act"] if state["going"] else verb
+        return "This machine is already restarting." if act == "reboot" else "This machine is already turning off."
     if not state["acts"][verb]:
         return {"linger": "Sautium would not start again after this machine starts: run ./sautium power on it.",
                 "held": "Another program on this machine holds its shutdown: "
                         + "; ".join(f"{h['who']} ({h['why']})" for h in state["held"]),
                 }.get(state["missing"], f"This machine does not let Sautium {MACHINE_WORDS[verb]} it: "
                                         "run ./sautium power on it.")
+    if not _hold_the_making():
+        return (f"A backup is being made. Wait until it has finished, or cancel it, then "
+                f"{MACHINE_WORDS[verb]} this machine.")
     return None
 
 
+def _machine_ask(verb: str) -> Optional[str]:
+    """Refused (the reason), or the request left with the making held."""
+    with _machine_lock:
+        why = machine_refusal(verb)
+        if why:
+            return why
+        try:
+            leave_request(verb)
+        except host_channel.NoChannel:
+            _release_the_making()
+            raise
+    return None
+
+
+def machine_stop() -> None:
+    """At the agent's `done`: what sounds stopped by the node's own Stop and
+    its stop settled before the agent stops the backend, which lets the
+    output go — an output let go while it sounded keeps the stop open
+    (B-353)."""
+    from playback.manager import manager
+    manager.stop_for_the_machine(MACHINE_STOP_WAIT)
+
+
 async def _machine_act(verb: str, request: Request, act: str) -> dict:
-    """The park, in its order: refused with the reason before anything is
-    touched; what sounds stopped and its stop settled (the agent's stop of
-    the backend lets the output go next, and an output let go while it
-    sounded would keep the stop open); the request left; the act said."""
+    """Refused with the reason before anything is touched; else the request
+    left and the act said. Nothing stops here: the agent may still refuse
+    (its floor, logind's word now), and the music stops at its `done`."""
     if not host_channel.available():
         raise HTTPException(status_code=409, detail="This node has no host agent")
-    why = await asyncio.to_thread(machine_refusal, verb)
-    if why:
-        raise HTTPException(status_code=409, detail=why)
-    from playback.manager import manager
-    await asyncio.to_thread(manager.stop_for_the_machine, MACHINE_STOP_WAIT)
     try:
-        leave_request(verb)
+        why = await asyncio.to_thread(_machine_ask, verb)
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    if why:
+        raise HTTPException(status_code=409, detail=why)
     from routers.settings import _said_address, report_change
     report_change("change.machine", _said_address(request), act=act[:64], change=verb)
     logger.info("the machine's %s asked from the Web UI", verb)

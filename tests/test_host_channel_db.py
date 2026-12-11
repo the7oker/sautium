@@ -440,12 +440,14 @@ def test_the_machines_acts_are_offered_by_the_agents_last_read(node, machine, ac
 
 
 @pytest.fixture
-def parking(node, monkeypatch):
-    """The node's act with its playback's stop watched: what the stop finds
-    on disk when it runs (the request must not be there yet)."""
+def parking(node, scratch_dsn, monkeypatch):
+    """The node's act with its playback's stop watched — what is on disk when
+    it runs — and the backups' making lock taken on the test's database."""
+    from config import settings
     from playback.manager import manager
-    from routers import settings as settings_router
+    from routers import host as host_router, settings as settings_router
     client, requests, conn, woken = node
+    monkeypatch.setattr(settings, "postgres_db", scratch_dsn.rsplit("/", 1)[-1])
     order = []
     monkeypatch.setattr(manager, "stop_for_the_machine",
                         lambda within: order.append(("stop", within, sorted(p.name for p in requests.iterdir()))))
@@ -456,33 +458,63 @@ def parking(node, monkeypatch):
         real(key, address, act=act, **facts)
     monkeypatch.setattr(settings_router, "report_change", report)
     _power_read(conn, ALLOWED)
-    return client, requests, conn, order
+    yield client, requests, conn, order
+    host_router._let_the_making_go()
 
 
-def test_the_node_stops_what_sounds_before_it_asks_and_says_the_act_after(parking):
+def _a_backup_starts(dsn) -> bool:
+    """Whether a backup maker in another session would get the making's lock."""
+    import backup
+    maker = psycopg2.connect(dsn)
+    try:
+        with maker.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (backup.MAKING_LOCK_KEY,))
+            return cur.fetchone()[0]
+    finally:
+        maker.close()
+
+
+def test_the_act_is_asked_and_said_and_what_sounds_stops_at_the_agents_done(parking, scratch_dsn):
+    """Nothing stops at the press: the agent may still refuse. From the
+    press no backup starts to be cut; the music stops when the agent's
+    `done` comes, before the answer is taken (the agent stops the backend
+    next)."""
     client, requests, conn, order = parking
     response = _signed(client, "/api/host/poweroff?act=page-1", {}, TOKEN.encode())
     assert response.status_code == 200, response.text
-    assert order == [("stop", 10.0, []), ("report", "change.machine", {"change": "poweroff"}, ["poweroff"])]
-    assert [p.name for p in requests.iterdir()] == ["poweroff"]
+    assert order == [("report", "change.machine", {"change": "poweroff"}, ["poweroff"])]
     with conn.cursor() as cur:
         cur.execute("SELECT value->>'change', value->>'act' FROM user_settings WHERE key = 'change.machine'")
         assert cur.fetchone() == ("poweroff", hashlib.sha256(b"page-1").hexdigest())
+    assert not _a_backup_starts(scratch_dsn)
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
     assert machine["going"] == {"act": "poweroff", "stage": "asked"}
-    # asked again (another page) while it goes: refused, nothing stopped twice
+    # asked again (another page) while it goes: refused
     again = _signed(client, "/api/host/reboot", {}, TOKEN.encode())
     assert (again.status_code, again.json()["detail"]) == (409, "This machine is already turning off.")
-    assert len(order) == 2
-    # the agent took it: the node stops next
+    assert len(order) == 1 and [p.name for p in requests.iterdir()] == ["poweroff"]
     assert _signed(client, host_channel.ANSWER_PATH, {"verb": "poweroff", "outcome": "done",
                                                       "detail": "Sautium stops, then this machine turns off"},
                    KEY.encode()).status_code == 200
+    assert order[1] == ("stop", 8.0, ["poweroff"])
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
     assert machine["going"] == {"act": "poweroff", "stage": "stopping"}
+    assert not _a_backup_starts(scratch_dsn)                 # held until the process ends with the node's stop
 
 
-def test_a_backup_being_made_or_an_update_refuses_the_act_before_anything_stops(parking, scratch_dsn):
+def test_the_agents_refusal_lets_the_backups_go_and_stops_nothing(parking, scratch_dsn):
+    client, requests, conn, order = parking
+    assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 200
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "reboot", "outcome": "floor",
+                                                      "detail": "this machine started 3 min ago"},
+                   KEY.encode()).status_code == 200
+    assert [entry[0] for entry in order] == ["report"]
+    assert _a_backup_starts(scratch_dsn)
+    # and the act may be asked again
+    assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 200
+
+
+def test_a_backup_being_made_or_an_update_refuses_the_act_before_anything_is_touched(parking, scratch_dsn):
     client, requests, conn, order = parking
     import backup
     maker = psycopg2.connect(scratch_dsn)
@@ -498,10 +530,12 @@ def test_a_backup_being_made_or_an_update_refuses_the_act_before_anything_stops(
     response = _signed(client, "/api/host/poweroff", {}, TOKEN.encode())
     assert (response.status_code, response.json()["detail"]) == (
         409, "Sautium is updating. Wait until it is back, then turn off this machine.")
-    assert order == [] and list(requests.iterdir()) == []
-    # the update answered: the act goes
+    assert order == [] and list(requests.iterdir()) == [] and _a_backup_starts(scratch_dsn)
+    # an update asked before this run that the agent never answered is the agent's to refuse
     with conn.cursor() as cur:
-        cur.execute("UPDATE host_requests SET answered_at = now(), outcome = 'updated' WHERE verb = 'update'")
+        from routers import host as host_router
+        cur.execute("UPDATE host_requests SET asked_at = %s - interval '1 min' WHERE verb = 'update'",
+                    (host_router._STARTED,))
     assert _signed(client, "/api/host/poweroff", {}, TOKEN.encode()).status_code == 200
 
 
