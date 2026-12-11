@@ -119,6 +119,8 @@ def pytest_configure(config):
                                        "(hqp_here.follow) itself")
     config.addinivalue_line("markers", "lastfm_asks: the test lets a shown page or track ask "
                                        "Last.fm (lastfm._ask, ask_for_tracks), its network faked")
+    config.addinivalue_line("markers", "lyrics_asks: the test lets the playing track ask LRCLIB "
+                                       "for its lyrics (lrclib.ask_later) on its own thread")
     config.addinivalue_line("markers", "kin_asks: the test lets a not-owned artist's opened page ask "
                                        "for its list (artist_kin.ask_page) and waits for it")
 
@@ -257,6 +259,22 @@ def _lastfm_asks_nothing(request, monkeypatch):
         return
     monkeypatch.setattr(lastfm, "_ask", lambda *a, **kw: None)
     monkeypatch.setattr(lastfm, "ask_for_tracks", lambda track_ids: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_play_asks_for_lyrics(request, monkeypatch):
+    """The track that plays asks LRCLIB for its lyrics (lrclib.ask_later,
+    LYRICS-2) on a thread of its own that would outlive the test and read a
+    scratch database already dropped — or one a fake playback never built. A
+    test plays with nothing asked; the tests of the ask
+    (`pytest.mark.lyrics_asks`) let it through."""
+    if request.node.get_closest_marker("lyrics_asks") is not None:
+        return
+    try:
+        import lrclib
+    except ImportError:
+        return                      # a test with no backend on its path plays nothing
+    monkeypatch.setattr(lrclib, "ask_later", lambda *a, **kw: None)
 
 
 @pytest.fixture(autouse=True)
