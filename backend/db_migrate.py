@@ -679,7 +679,7 @@ def _remove_genius_lyrics(conn) -> dict:
                    AND tl.plain_lyrics IS NOT NULL
                 RETURNING le.track_id)
             SELECT count(*), count(DISTINCT track_id) FROM gone""")
-        chunks, vectors = cur.fetchone()
+        chunks, vector_tracks = cur.fetchone()
         cur.execute("""
             WITH gone AS (
                 DELETE FROM track_lyrics WHERE source = 'genius'
@@ -702,7 +702,7 @@ def _remove_genius_lyrics(conn) -> dict:
         states = cur.rowcount
         cur.execute("DELETE FROM external_api_cooldown WHERE source = 'genius'")
     conn.commit()
-    return {"rows": rows, "texts": texts, "vectors": vectors, "chunks": chunks,
+    return {"rows": rows, "texts": texts, "vector_tracks": vector_tracks, "chunks": chunks,
             "tracks_without_lyrics": alone, "lrclib_verdicts_cleared": reopened,
             "fetch_states": states}
 

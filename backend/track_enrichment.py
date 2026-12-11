@@ -488,12 +488,14 @@ def _fetch_lyrics_batch(
     library's fetch, which runs only where the owner asked for it — the
     background's step under his switch (routers.settings
     .lyrics_whole_library_on), the CLI by hand. Everyone else's lyrics are asked at a play or an open
-    (lrclib.ask). The pace is the client's (lrclib._turn), one per process."""
-    from lrclib import LrclibService, paused_for, WAIT_MAX_S
+    (lrclib.ask). Each track goes through that same ask, so a track a play
+    asks at the same moment is asked once; the pace is the client's
+    (lrclib._turn), one per process."""
+    import lrclib
 
     stats = {"processed": 0, "found": 0, "not_found": 0, "errors": 0}
 
-    with LrclibService() as lrclib_service, get_db_context() as db:
+    with lrclib.LrclibService() as lrclib_service, get_db_context() as db:
         # Driven from owned_files — the OWNED set (~37k; a track held at an
         # HQPlayer included, the lookup needs no bytes), NOT the tracks table,
         # which now holds millions of trackless phantom rows from missing-album
@@ -542,10 +544,8 @@ def _fetch_lyrics_batch(
                 break
             # LRCLIB refused us for longer than a call waits: the batch ends,
             # and the interval timer is the backoff
-            if cooling_down('lrclib') or paused_for() > WAIT_MAX_S:
+            if cooling_down('lrclib') or lrclib.waits_long():
                 break
-
-            stats["processed"] += 1
 
             if progress_cb and i % 5 == 0:
                 elapsed = time.time() - start
@@ -560,19 +560,25 @@ def _fetch_lyrics_batch(
             # error, not a not_found — the background drain reads a full
             # error-free batch as progress and would never back off from a
             # failing source otherwise.
-            result = lrclib_service.fetch_and_store(
-                db, row.track_id, row.title, row.artist,
-                album_name=row.album,
-                duration=int(row.duration_seconds) if row.duration_seconds else None,
-            )
-            status = result.get("status")
+            try:
+                status = lrclib.ask(row.track_id, row.title, row.artist, row.album,
+                                    row.duration_seconds, svc=lrclib_service)
+            except Exception:
+                # One track's failure never ends the pass
+                logger.warning("Lyrics: the ask for a track failed", exc_info=True)
+                stats["processed"] += 1
+                stats["errors"] += 1
+                continue
+            if status in ("held", "missing"):
+                continue    # a play's ask stored it since the candidates' read
+            if status == "waiting":
+                break
+            stats["processed"] += 1
             if status == "error":
                 stats["errors"] += 1
             elif status == "not_found":
                 stats["not_found"] += 1
             else:
                 stats["found"] += 1
-
-            db.commit()
 
     return stats

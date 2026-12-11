@@ -24,10 +24,13 @@ import re
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Any
 
 import httpx
+from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 import api_cooldown
@@ -47,8 +50,15 @@ PACE_S = 0.7
 # longer one ends the call (the caller records a retryable 'error') and the
 # pause holds every later request until it ends.
 WAIT_MAX_S = 10.0
+# The most a pause's jitter adds to the wait LRCLIB named
+_JITTER_MAX_S = 1.0
 # A Retry-After past this is read as a fault of the header, not a schedule
 RETRY_AFTER_CAP_S = 24 * 3600.0
+# A 429 whose Retry-After is longer than this, or that names none, arms the
+# persistent cooldown too (api_cooldown, 30 min and up): a restart must not
+# ask before LRCLIB's time. A shorter one is the in-process pause alone, so
+# a play after it is asked as soon as LRCLIB allows.
+_COOLDOWN_OVER_S = 30 * 60.0
 # What LRCLIB's rules leave a client to choose on a 5xx or a transport
 # failure that names no Retry-After: 1, 2 and 4 s, then the call ends
 _BACKOFF_S = 1.0
@@ -67,17 +77,18 @@ class Paused(Exception):
         self.left = left
 
 
-def _turn() -> None:
-    """Take the next slot of the pace. The lock is held through the wait,
-    which queues the callers onto the pace: it spaces the STARTS. A pause
-    LRCLIB asked for longer than WAIT_MAX_S is not waited out here."""
+def _turn(not_before: float = 0.0) -> None:
+    """Take the next slot of the pace, not before `not_before` (a call's own
+    backoff). The lock is held through the wait, which queues the callers
+    onto the pace: it spaces the STARTS. A pause LRCLIB asked for longer
+    than a call waits is not waited out here."""
     global _next_at
     with _pace_lock:
         now = time.monotonic()
         left = _paused_until - now
-        if left > WAIT_MAX_S:
+        if left > WAIT_MAX_S + _JITTER_MAX_S:
             raise Paused(left)
-        start = max(now, _next_at, _paused_until)
+        start = max(now, _next_at, _paused_until, not_before)
         if start > now:
             time.sleep(start - now)
         _next_at = start + PACE_S
@@ -88,7 +99,7 @@ def _pause(seconds: float) -> float:
     (no two clients LRCLIB paused together come back in step); the pause
     only ever lengthens. Returns the seconds held."""
     global _paused_until
-    held = seconds + random.uniform(0.0, min(1.0, seconds * 0.1))
+    held = seconds + random.uniform(0.0, min(_JITTER_MAX_S, seconds * 0.1))
     with _pace_lock:
         _paused_until = max(_paused_until, time.monotonic() + held)
     return held
@@ -156,13 +167,17 @@ class LrclibService:
         negative cache with a permanent not_found for what was only a blip
         (LRCLIB read-times-out on niche/Cyrillic queries — those must be
         retried, not cached as missing)."""
+        not_before = 0.0
         for attempt in range(max_retries + 1):
-            _turn()
+            last = attempt == max_retries
+            _turn(not_before)
             try:
                 resp = self.client.get(path, params=params)
             except httpx.TransportError:
-                if attempt < max_retries:
-                    _pause(_BACKOFF_S * (2 ** attempt))
+                # One query's failure (a read time-out on a niche query): its
+                # own retry waits, never another caller's
+                if not last:
+                    not_before = time.monotonic() + _BACKOFF_S * (2 ** attempt)
                     continue
                 raise
             if resp.status_code in (400, 404):
@@ -170,13 +185,15 @@ class LrclibService:
                 return resp
             if resp.status_code == 429 or resp.status_code >= 500:
                 asked = retry_after(resp)
-                wait = asked if asked is not None else _BACKOFF_S * (2 ** attempt)
-                held = _pause(wait)
-                if attempt < max_retries and held <= WAIT_MAX_S:
+                # LRCLIB's word, or its trouble, holds every request of the
+                # process; after the last try only its word does
+                if asked is not None:
+                    _pause(asked)
+                elif not last:
+                    _pause(_BACKOFF_S * (2 ** attempt))
+                if not last and (asked is None or asked <= WAIT_MAX_S):
                     continue
-                if resp.status_code == 429:
-                    # Refused for longer than a call waits: the persistent
-                    # cooldown keeps every ask off LRCLIB, across a restart too
+                if resp.status_code == 429 and (asked is None or asked > _COOLDOWN_OVER_S):
                     api_cooldown.arm('lrclib', f"HTTP 429, Retry-After {asked:.0f} s"
                                      if asked is not None else "HTTP 429")
             resp.raise_for_status()
@@ -301,32 +318,23 @@ class LrclibService:
             self._store_external_metadata(db, track_id_str, "not_found", None)
             return {"status": "not_found"}
 
-        # Upsert into track_lyrics
-        existing = db.query(TrackLyrics).filter_by(
-            track_id=track_id, source="lrclib"
-        ).first()
-
-        if existing:
-            existing.plain_lyrics = data.get("plainLyrics")
-            existing.synced_lyrics = data.get("syncedLyrics")
-            existing.instrumental = is_instrumental
-            existing.external_id = data.get("id")
-            existing.updated_at = datetime.utcnow()
-        else:
-            lyrics_record = TrackLyrics(
-                track_id=track_id,
-                source="lrclib",
-                plain_lyrics=data.get("plainLyrics"),
-                synced_lyrics=data.get("syncedLyrics"),
-                instrumental=is_instrumental,
-                external_id=data.get("id"),
+        # An upsert, never read-then-insert: the whole-library pass and a
+        # play's ask may store the same track at once
+        fields = dict(
+            plain_lyrics=data.get("plainLyrics"),
+            synced_lyrics=data.get("syncedLyrics"),
+            instrumental=is_instrumental,
+            external_id=data.get("id"),
+        )
+        db.execute(
+            pg_insert(TrackLyrics)
+            .values(track_id=track_id, source="lrclib", **fields)
+            .on_conflict_do_update(
+                index_elements=[TrackLyrics.track_id, TrackLyrics.source],
+                set_={**fields, "updated_at": func.now()},
             )
-            db.add(lyrics_record)
-
-        # Store success in external_metadata
+        )
         self._store_external_metadata(db, track_id_str, "success", data.get("id"))
-
-        db.commit()
         # the Lyrics rows of Settings › Library and the Streaming library
         import library_counts
         library_counts.moved()
@@ -335,31 +343,18 @@ class LrclibService:
     def _store_external_metadata(
         self, db: Session, track_id_str: str, fetch_status: str, external_id: Optional[int]
     ):
-        """Store or update fetch status in external_metadata table."""
-        existing = db.query(ExternalMetadata).filter_by(
-            entity_type="track",
-            entity_id=track_id_str,
-            source="lrclib",
-            metadata_type="lyrics",
-        ).first()
-
+        """Store this track's verdict (an upsert) and commit the ask."""
         meta_data = {"external_id": external_id} if external_id else {}
-
-        if existing:
-            existing.fetch_status = fetch_status
-            existing.data = meta_data or {}
-            existing.updated_at = datetime.utcnow()
-        else:
-            record = ExternalMetadata(
-                entity_type="track",
-                entity_id=track_id_str,
-                source="lrclib",
-                metadata_type="lyrics",
-                data=meta_data or {},
-                fetch_status=fetch_status,
+        db.execute(
+            pg_insert(ExternalMetadata)
+            .values(entity_type="track", entity_id=track_id_str, source="lrclib",
+                    metadata_type="lyrics", data=meta_data, fetch_status=fetch_status)
+            .on_conflict_do_update(
+                constraint="uq_external_metadata",
+                set_={"data": meta_data, "fetch_status": fetch_status,
+                      "updated_at": func.now()},
             )
-            db.add(record)
-
+        )
         db.commit()
 
     @staticmethod
@@ -398,6 +393,11 @@ def paused_for() -> float:
     return max(0.0, _paused_until - time.monotonic())
 
 
+def waits_long() -> bool:
+    """LRCLIB asked this process to wait longer than a call waits."""
+    return paused_for() > WAIT_MAX_S + _JITTER_MAX_S
+
+
 # The tracks whose ask is under way: a second caller (a stream's lyrics
 # enricher and the play of the same track) gets the first's answer
 _asking: Dict[str, Future] = {}
@@ -405,14 +405,17 @@ _asking_lock = threading.Lock()
 
 
 def ask(track_id, title: str, artist: str, album: Optional[str] = None,
-        duration: Optional[float] = None) -> str:
+        duration: Optional[float] = None,
+        svc: Optional[LrclibService] = None) -> str:
     """A track a person plays or opens: its lyrics from LRCLIB, stored,
     unless the track holds a lyrics row or LRCLIB's recorded miss. Never
     waits for the music (a person's own act, CLAUDE.md); waits only for its
     slot in the pace. Returns 'held', 'missing' (a recorded miss), 'waiting'
     (LRCLIB asked this process to wait, or the source cools down: nothing
     sent, nothing recorded — the track is asked again at its next play) or
-    the fetch's status (LrclibService.fetch_and_store)."""
+    the fetch's status (LrclibService.fetch_and_store). The whole-library
+    pass asks through here too, with its one client (`svc`), so a track is
+    never asked twice at once."""
     tid = str(track_id)
     with _asking_lock:
         running = _asking.get(tid)
@@ -421,7 +424,7 @@ def ask(track_id, title: str, artist: str, album: Optional[str] = None,
     if running is not None:
         return running.result()
     try:
-        status = _ask(tid, title, artist, album, duration)
+        status = _ask(tid, title, artist, album, duration, svc)
     except BaseException as e:
         mine.set_exception(e)
         raise
@@ -433,7 +436,7 @@ def ask(track_id, title: str, artist: str, album: Optional[str] = None,
 
 
 def _ask(tid: str, title: str, artist: str, album: Optional[str],
-         duration: Optional[float]) -> str:
+         duration: Optional[float], svc: Optional[LrclibService]) -> str:
     import uuid
     from sqlalchemy import text
     from database import SessionLocal
@@ -448,13 +451,14 @@ def _ask(tid: str, title: str, artist: str, album: Optional[str],
         return "held"
     if verdict == "not_found":
         return "missing"
-    if api_cooldown.cooling_down("lrclib") or paused_for() > WAIT_MAX_S:
+    if api_cooldown.cooling_down("lrclib") or waits_long():
         return "waiting"
-    with LrclibService() as svc, SessionLocal() as db:
-        result = svc.fetch_and_store(
+    # The caller's client stays open for its next ask
+    with (nullcontext(svc) if svc else LrclibService()) as client, SessionLocal() as db:
+        result = client.fetch_and_store(
             db, track_id=uuid.UUID(tid), track_name=title, artist_name=artist,
             album_name=album or None, duration=int(duration) if duration else None)
-    logger.info("lyrics asked at a play or an open: %s", result.get("status"))
+    logger.debug("lyrics asked for a track: %s", result.get("status"))
     return result.get("status")
 
 

@@ -1108,9 +1108,10 @@ LYRICS-2, within its API terms and docs): one pace per process, a request
 begun at most every 0.7 s (`lrclib.PACE_S`: ~86 a minute, under the ~90 an
 identified client may ask, past its 200–500 ms between requests), the waits
 all the pace's (`lrclib._turn`); a 429 or a 5xx pauses every request until
-its `Retry-After`, with jitter (1, 2 and 4 s where it names none), the call
-waiting it out up to 10 s and otherwise ending as a retryable `error`, a 429
-arming the persistent cooldown; the User-Agent names Sautium and its
+its `Retry-After`, with jitter (1, 2 and 4 s where it names none; a
+transport failure waits its own retry alone), the call waiting it out up to
+10 s and otherwise ending as a retryable `error`, a 429 arming the persistent
+cooldown only past 30 min or when it names no end; the User-Agent names Sautium and its
 repository. A text is asked when its track plays or is opened (`lrclib.ask`:
 a play, the stream's lyrics enricher, `GET /api/player/lyrics`), the owned
 library's ahead only under the owner's switch "Lyrics for the whole library"

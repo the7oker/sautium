@@ -1101,13 +1101,17 @@ class PlaybackManager:
     def _ask_lyrics(self, item: QueueItem) -> None:
         """The track that plays has its lyrics asked of LRCLIB (lrclib.ask,
         the lazy rule of LYRICS-2): once per track, off this thread. An
-        excerpt's length is the clip's, so none is sent."""
-        if item.track_id == self._lyrics_key:
+        excerpt is nothing (CLAUDE.md), and a stream with no copy here is
+        asked only where the deployment lets a stream be enriched
+        (STREAMING_PREVIEW_ANALYZE)."""
+        if item.track_id == self._lyrics_key or item.excerpt:
+            return
+        if item.media_file_id is None and not settings.streaming_preview_analyze:
             return
         self._lyrics_key = item.track_id
         import lrclib
         lrclib.ask_later(item.track_id, item.title, item.artist, item.album,
-                         None if item.excerpt else item.duration_seconds)
+                         item.duration_seconds)
 
     def _maintain_preview_window(self, idx, start=None) -> None:
         """Playback-position-keyed RAM bound for streamed/transcoded buffers —
@@ -1377,7 +1381,8 @@ class PlaybackManager:
         self._maintain_preview_window(idx, s.extra.get("start_slot"))
         if new_data["state"] in ("playing", "paused") and item is not None:
             self._ask_shown(item, idx)
-            self._ask_lyrics(item)
+            if new_data["state"] == "playing":
+                self._ask_lyrics(item)
         self.lane.maintain()
         if new_data["state"] == "playing" and s.position > 0 and item is not None and idx:
             # A slot of the queue sounds. What plays at no slot of it — another

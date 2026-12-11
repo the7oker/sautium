@@ -22720,7 +22720,7 @@
           <span class="form-label">Lyrics for the whole library</span>
           <button class="toggle ${lib.lyrics_whole_library ? 'on' : ''}" data-action="toggle-lyrics-library" aria-pressed="${lib.lyrics_whole_library ? 'true' : 'false'}"><span class="knob"></span></button>
         </div>
-        <div class="form-row stacked"><div class="row-stack-sub">Off, lyrics come from LRCLIB for the tracks you play. On, Background enrichment also asks LRCLIB for every track in your library, one at a time, so a lyrics search covers all of it; LRCLIB then sees your whole library.</div></div>
+        <div class="form-row stacked"><div class="row-stack-sub">Off, lyrics come from LRCLIB for the tracks you play or open. On, Background enrichment, while it is on, also asks LRCLIB for every track in your library, one at a time, so a lyrics search covers all of it; LRCLIB then sees your whole library.</div></div>
         ${lib.sharing && localAnalysis ? `<div class="form-row">
           <span class="form-label">Re-analyze synced audio</span>
           <button class="toggle ${lib.reanalyze_imported ? 'on' : ''}" data-action="toggle-reanalyze" aria-pressed="${lib.reanalyze_imported ? 'true' : 'false'}"><span class="knob"></span></button>

@@ -17,7 +17,6 @@ scratch database (conftest.scratch_dsn)."""
 
 import sys
 import threading
-import time
 import types
 import uuid
 from pathlib import Path
@@ -168,7 +167,7 @@ def test_genius_goes_with_every_vector_that_may_be_its_own_once(cur, lrclib_fake
     cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason) "
                 "VALUES ('genius', now() + interval '1 hour', 'HTTP 429')")
 
-    assert _step(scratch_dsn) == {"rows": 3, "texts": 2, "vectors": 2, "chunks": 2,
+    assert _step(scratch_dsn) == {"rows": 3, "texts": 2, "vector_tracks": 2, "chunks": 2,
                        "tracks_without_lyrics": 2, "lrclib_verdicts_cleared": 2,
                        "fetch_states": 2}
 
@@ -194,7 +193,7 @@ def test_genius_goes_with_every_vector_that_may_be_its_own_once(cur, lrclib_fake
     assert [(str(r.track_id), r.plain_lyrics) for r in pending] == [(both, "A line LRCLIB had.")]
 
     # again: nothing left to take
-    assert _step(scratch_dsn) == {"rows": 0, "texts": 0, "vectors": 0, "chunks": 0,
+    assert _step(scratch_dsn) == {"rows": 0, "texts": 0, "vector_tracks": 0, "chunks": 0,
                        "tracks_without_lyrics": 0, "lrclib_verdicts_cleared": 0,
                        "fetch_states": 0}
 
@@ -207,53 +206,85 @@ def test_genius_goes_with_every_vector_that_may_be_its_own_once(cur, lrclib_fake
 
 # ── the lazy rule ───────────────────────────────────────────────────────────
 
-def test_a_play_asks_the_track_it_plays_once_and_never_what_it_holds(cur, lrclib_fake):
+@pytest.fixture
+def asked_later(monkeypatch):
+    """lrclib.ask_later's thread run inline: the play's asks, in order, each
+    with its answer."""
+    calls = []
+
+    def inline(track_id, title, artist, album=None, duration=None):
+        calls.append((title, duration, lrclib.ask(track_id, title, artist, album, duration)))
+    monkeypatch.setattr(lrclib, "ask_later", inline)
+    return calls
+
+
+def _play(manager, track, file_id, title, excerpt=False):
     from playback.manager import PlaybackManager
     from playback.queue import QueueItem
+    PlaybackManager._ask_lyrics(manager, QueueItem(
+        track_id=track, media_file_id=file_id,
+        source={"kind": "file"} if file_id else {"kind": "track"}, title=title,
+        artist="An Artist", album="An Album", duration_seconds=30.0 if excerpt else 200.0,
+        excerpt=excerpt))
+
+
+def test_a_play_asks_the_track_it_plays_once_and_never_what_it_holds(cur, lrclib_fake,
+                                                                     asked_later):
     lrclib_fake.records.append(_record("A Played Song", "An Artist", "An Album", 200,
                                        synced="[00:01.00] A line"))
     played, file_id = _owned(cur, "A Played Song")
-    held, _ = _owned(cur, "A Song With Lyrics")
+    held, held_file = _owned(cur, "A Song With Lyrics")
     _lyric(cur, held, "lrclib", "Its line.")
-    missed, _ = _owned(cur, "A Song LRCLIB Lacks")
+    missed, missed_file = _owned(cur, "A Song LRCLIB Lacks")
     _verdict(cur, missed, "lrclib", "not_found")
 
     manager = types.SimpleNamespace(_lyrics_key=None)
-
-    def play(track, title, excerpt=False):
-        PlaybackManager._ask_lyrics(manager, QueueItem(
-            track_id=track, media_file_id=None, source={"kind": "track"}, title=title,
-            artist="An Artist", album="An Album", duration_seconds=30.0 if excerpt else 200.0,
-            excerpt=excerpt))
-
     for _ in range(3):                                   # the status ticks of one play
-        play(played, "A Played Song")
-    play(held, "A Song With Lyrics")
-    play(missed, "A Song LRCLIB Lacks")
-    deadline = time.monotonic() + 5
-    while _ledger(cur, played) != "success" and time.monotonic() < deadline:
-        time.sleep(0.02)
-    time.sleep(0.1)
-    assert _asked(lrclib_fake) == ["A Played Song"]
+        _play(manager, played, file_id, "A Played Song")
+    _play(manager, held, held_file, "A Song With Lyrics")
+    _play(manager, missed, missed_file, "A Song LRCLIB Lacks")
+    assert asked_later == [("A Played Song", 200.0, "synced"),
+                           ("A Song With Lyrics", 200.0, "held"),
+                           ("A Song LRCLIB Lacks", 200.0, "missing")]
     assert [p.get("duration") for path, p in lrclib_fake.requests] == ["200"]
     cur.execute("SELECT synced_lyrics FROM track_lyrics WHERE track_id = %s", (played,))
     assert cur.fetchone()[0] == "[00:01.00] A line"
 
 
-def test_an_excerpt_is_asked_by_its_names_not_the_clips_length(cur, lrclib_fake):
-    from playback.manager import PlaybackManager
-    from playback.queue import QueueItem
-    track, _ = _owned(cur, "An Excerpted Song")
-    PlaybackManager._ask_lyrics(types.SimpleNamespace(_lyrics_key=None), QueueItem(
-        track_id=track, media_file_id=None, source={"kind": "proxy", "token": "t"},
-        title="An Excerpted Song", artist="An Artist", album="An Album",
-        duration_seconds=30.0, excerpt=True))
-    deadline = time.monotonic() + 5
-    while not lrclib_fake.requests and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert lrclib_fake.requests[0] == ("/api/get", {"track_name": "An Excerpted Song",
-                                                    "artist_name": "An Artist",
-                                                    "album_name": "An Album"})
+def test_an_excerpt_is_never_asked_and_a_stream_only_where_streams_are_enriched(
+        cur, lrclib_fake, asked_later, monkeypatch):
+    """An excerpt is nothing (CLAUDE.md). A stream with no copy here is
+    asked only where STREAMING_PREVIEW_ANALYZE lets the node enrich one
+    (PHANTOM-DISCOVERY § Streaming follows the streaming library's switch)."""
+    from config import settings
+    track, _ = _owned(cur, "A Streamed Song")
+    _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song", excerpt=True)
+    monkeypatch.setattr(settings, "streaming_preview_analyze", False)
+    _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song")
+    assert asked_later == [] and lrclib_fake.requests == []
+    monkeypatch.setattr(settings, "streaming_preview_analyze", True)
+    _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song")
+    assert asked_later == [("A Streamed Song", 200.0, "not_found")]
+
+
+def test_a_streams_enricher_embeds_what_the_ask_stored_or_held_never_a_miss(
+        cur, lrclib_fake, monkeypatch):
+    import hardware_profile
+    from streaming.enrichment import PreviewLyricsEnricher
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        lambda: types.SimpleNamespace(ml_available=True))
+    lrclib_fake.records.append(_record("A Streamed Song", "An Artist", "An Album", 200,
+                                       plain="A streamed line."))
+    found, _ = _owned(cur, "A Streamed Song")
+    lacking, _ = _owned(cur, "A Song LRCLIB Lacks")
+
+    def fetch(track, title):
+        return PreviewLyricsEnricher._fetch(None, track, title, "An Artist", "An Album", 200)
+    assert fetch(found, "A Streamed Song") is True          # stored now
+    assert fetch(found, "A Streamed Song") is True          # held
+    assert fetch(lacking, "A Song LRCLIB Lacks") is False   # LRCLIB's miss
+    assert fetch(lacking, "A Song LRCLIB Lacks") is False   # the recorded miss
+    assert _asked(lrclib_fake) == ["A Streamed Song", "A Song LRCLIB Lacks"]
 
 
 def test_an_open_asks_the_track_it_opens(cur, lrclib_fake):
@@ -295,8 +326,10 @@ def test_the_whole_library_waits_while_hqplayer_plays_and_a_play_does_not(cur, l
     import background_enrichment
     from desktop.p2p import load_meter
     from routers import settings
+    held = threading.Event()
     monkeypatch.setattr(background_enrichment, "_said", lambda line: None)
-    monkeypatch.setattr(background_enrichment, "_waiting", lambda held: None)
+    monkeypatch.setattr(background_enrichment, "_waiting",
+                        lambda waits: held.set() if waits else None)
     _owned(cur, "A Library Song")
     played, _ = _owned(cur, "A Played Song")
     settings.set_lyrics(settings.LyricsReq(whole_library=True))
@@ -306,7 +339,7 @@ def test_the_whole_library_waits_while_hqplayer_plays_and_a_play_does_not(cur, l
         drained = {}
         runner = threading.Thread(target=lambda: drained.update(background_enrichment._step_lyrics(50)))
         runner.start()
-        time.sleep(0.3)
+        assert held.wait(5)
         assert _asked(lrclib_fake) == ["A Played Song"] and runner.is_alive()
     finally:
         load_meter.listening.set(False, source="test")
@@ -323,19 +356,27 @@ def test_a_stream_and_its_play_ask_once_and_a_cooling_source_is_not_asked(cur, l
     import api_cooldown
     from datetime import datetime, timedelta, timezone
     track, _ = _owned(cur, "A Streamed Song")
-    gate = threading.Event()
+    entered, gate, second = threading.Event(), threading.Event(), threading.Event()
     real_get = lrclib.LrclibService.get_lyrics
 
     def slow_get(self, *a, **k):
+        entered.set()
         gate.wait(5)
         return real_get(self, *a, **k)
+
+    class SeenFuture(lrclib.Future):
+        def result(self, timeout=None):
+            second.set()            # the second caller waits on the first's ask
+            return super().result(timeout)
     monkeypatch.setattr(lrclib.LrclibService, "get_lyrics", slow_get)
+    monkeypatch.setattr(lrclib, "Future", SeenFuture)
     answers = []
     callers = [threading.Thread(target=lambda: answers.append(
         lrclib.ask(track, "A Streamed Song", "An Artist", "An Album", 200))) for _ in range(2)]
-    for c in callers:
-        c.start()
-    time.sleep(0.2)
+    callers[0].start()
+    assert entered.wait(5)
+    callers[1].start()
+    assert second.wait(5)
     gate.set()
     for c in callers:
         c.join(5)
