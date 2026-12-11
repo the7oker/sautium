@@ -2876,6 +2876,29 @@ groups one gap (24) apart.
   stay there after Filter. The DAC's toast leads to the page.
 - **No shim for `#more/sync`**: the address lands Home, as any unknown one.
 
+### A step over a library names its set a part at a time (2026-12-11)
+
+MEM-BOUND-1 (B-373): a forget of a 35 000-file HQPlayer library was
+OOM-killed in a memory-capped PostgreSQL, and an import once. Measured on a
+Pi-shaped server (work_mem 16 MB), the backend's own memory rose linearly
+with the set, by one statement: an id array literal (`= ANY(CAST(:t AS
+uuid[]))`, which psycopg2 sends as `ARRAY['…', …]`) is parsed and planned
+element by element (a selectivity estimate each), ~1.5 kB an id. At 35 000
+the forget peaked 70 MB above the backend's ~22 MB, the import's settle 45,
+a resync 40 (its jsonb list of the known files' composers).
+
+- **`db_pool.id_batches`** (`ID_BATCH` = 500) names such a set a part at a
+  time: `hqp_library._forget` and the resync's writes, `derive_composers`,
+  the settle's reads (`_copies`, `_completion`, `_album_credit_follows`,
+  `slots_off_owned`, `slots_onto_copies`). Each peaks at the backend's own
+  now (22–31 MB at 35 000, flat with size); the capped server that killed
+  the forget twice ran it through twice.
+- **Each statement over all its parts before the next**, so every row's
+  rule reads what the whole step before left, as one statement would; the
+  derive's sweep follows every part, judging an artist one part dropped and
+  a later part names again once. The tests run each step whole and a part
+  of one id at a time from one state and compare what they leave.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build

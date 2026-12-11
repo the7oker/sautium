@@ -731,17 +731,28 @@ _FILES_SQL = """
 def _copies(db: Session, variant_ids: Optional[List[int]]) -> Dict[tuple, list]:
     """{copy: its files} — every copy (variant_ids None), or the copies that
     hold one of `variant_ids`, a disc folder's sibling folders with it."""
+    from db_pool import id_batches
     copies: Dict[tuple, list] = defaultdict(list)
-    for f in db.execute(text(_FILES_SQL), {"v": variant_ids, "fit": TRACK_LENGTH_FIT_S}).mappings():
-        f = dict(f)
-        # a file with no track number has no position (the first of its
-        # title); with no title tag, the scanner named it from its file name
-        f["loose"] = f["n"] is None or f["title"] is None
-        f["title"] = f["title"] or f["track_title"]
-        f["artist"] = f["artist"] or f["track_artist"]
-        f["pos"] = _position(f["disc_number"], 0 if f["loose"] else f["n"], f["cue_start_seconds"])
-        f["key"] = song_key(f["title"], f["artist"])
-        copies[(f["album_id"], copy_root(f["directory_path"]), f["hqp_endpoint_id"])].append(f)
+    files = text(_FILES_SQL)
+    # a part reads every file of its variants' albums: an album an earlier
+    # part read whole is not taken twice
+    read: set = set()
+    for part in [None] if variant_ids is None else id_batches(variant_ids):
+        albums = set()
+        for f in db.execute(files, {"v": part, "fit": TRACK_LENGTH_FIT_S}).mappings():
+            if f["album_id"] in read:
+                continue
+            albums.add(f["album_id"])
+            f = dict(f)
+            # a file with no track number has no position (the first of its
+            # title); with no title tag, the scanner named it from its file name
+            f["loose"] = f["n"] is None or f["title"] is None
+            f["title"] = f["title"] or f["track_title"]
+            f["artist"] = f["artist"] or f["track_artist"]
+            f["pos"] = _position(f["disc_number"], 0 if f["loose"] else f["n"], f["cue_start_seconds"])
+            f["key"] = song_key(f["title"], f["artist"])
+            copies[(f["album_id"], copy_root(f["directory_path"]), f["hqp_endpoint_id"])].append(f)
+        read |= albums
     if variant_ids is not None:
         wanted = set(variant_ids)
         copies = {c: fs for c, fs in copies.items() if any(f["v"] in wanted for f in fs)}
@@ -808,15 +819,17 @@ def _completion(db: Session, partial: List[Tuple[tuple, list]]) -> Dict[int, int
     gids = sorted({f["rec"] for _fs, f in asked})
     if not gids:
         return {}
+    from db_pool import id_batches
     on = defaultdict(set)   # recording gid → {(medium, position, credit)}
-    for r in db.execute(text("""
-            SELECT x.gid::text AS gid, mt.medium, mt.position, mt.artist_credit
-              FROM unnest(CAST(:g AS uuid[])) x(gid)
-              JOIN mb_track mt ON mt.recording = coalesce(
-                   (SELECT r.id FROM mb_recording r WHERE r.gid = x.gid),
-                   (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = x.gid))"""),
-            {"g": gids}):
-        on[r.gid].add((r.medium, r.position, r.artist_credit))
+    for part in id_batches(gids):
+        for r in db.execute(text("""
+                SELECT x.gid::text AS gid, mt.medium, mt.position, mt.artist_credit
+                  FROM unnest(CAST(:g AS uuid[])) x(gid)
+                  JOIN mb_track mt ON mt.recording = coalesce(
+                       (SELECT r.id FROM mb_recording r WHERE r.gid = x.gid),
+                       (SELECT g.new_id FROM mb_recording_gid_redirect g WHERE g.gid = x.gid))"""),
+                {"g": part}):
+            on[r.gid].add((r.medium, r.position, r.artist_credit))
     picked: Dict[tuple, int] = {}
     for _copy, files in partial:
         for disc in {f["pos"][0] for f in files}:
@@ -974,6 +987,7 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     where its release is not held. Idempotent: a slot on its key is not one."""
     from canon import confirm
     from credits import lock_credits
+    from db_pool import id_batches
     from discography import held_slot_keys, move_slots
     if tracks is not None and not tracks:
         return {**move_slots(db, []), "fallback": 0}
@@ -983,11 +997,17 @@ def slots_off_owned(db: Session, tracks: Optional[Sequence[str]] = None) -> Dict
     lock_credits(db)
     names = ("(SELECT mbid AS gid, title AS name FROM mbws_recordings)" if confirm.required()
              else "mb_recording")
-    rows = db.execute(text(_OFF_OWNED_SQL.format(
+    off_owned = text(_OFF_OWNED_SQL.format(
         names=names,
         scope="WHERE o.track_id = ANY(CAST(:tracks AS uuid[]))" if tracks is not None else "",
-        same_not=_SAME_RECORDING_NOT.format(a="atr.recording_mbid", b="o.recording_mbid"))),
-        {"tracks": sorted(tracks or [])}).mappings().all()
+        same_not=_SAME_RECORDING_NOT.format(a="atr.recording_mbid", b="o.recording_mbid")))
+    if tracks is None:
+        rows = db.execute(off_owned).mappings().all()
+    else:
+        # a slot is read off its own track alone: the parts' rows, in the
+        # parts' order, are the whole set's
+        rows = [r for part in id_batches(sorted(set(tracks)))
+                for r in db.execute(off_owned, {"tracks": part}).mappings().all()]
     held: Dict[str, object] = {}
     parts: Dict[str, Optional[dict]] = {}
     moves = []
@@ -1056,15 +1076,22 @@ def slots_onto_copies(db: Session, albums: Optional[Sequence[str]] = None) -> Di
     `slots_off_owned`, and a state as it is: idempotent, a slot on its
     file's track is not one."""
     from credits import lock_credits
+    from db_pool import id_batches
     from discography import move_slots
     if albums is not None and not albums:
         return {**move_slots(db, []), "ambiguous": 0}
     lock_credits(db)
-    rows = db.execute(text(_ONTO_COPIES_SQL.format(
+    onto_copies = text(_ONTO_COPIES_SQL.format(
         scope="AND s.album_id = ANY(CAST(:albums AS uuid[]))" if albums is not None else "",
         same_not=_SAME_RECORDING_NOT.format(a="s.recording_mbid", b="o.recording_mbid"),
-        same_slot=_SAME_RECORDING_NOT.format(a="s2.recording_mbid", b="s.recording_mbid"))),
-        {"albums": sorted(albums or [])}).mappings().all()
+        same_slot=_SAME_RECORDING_NOT.format(a="s2.recording_mbid", b="s.recording_mbid")))
+    if albums is None:
+        rows = db.execute(onto_copies).mappings().all()
+    else:
+        # a slot is read within its own album alone: the parts' rows are the
+        # whole set's
+        rows = [r for part in id_batches(sorted(set(albums)))
+                for r in db.execute(onto_copies, {"albums": part}).mappings().all()]
     parts: Dict[str, Optional[dict]] = {}
     moves = []
     ambiguous = 0
@@ -1283,11 +1310,12 @@ def _album_credit_follows(db: Session, copies: Dict[tuple, list]) -> None:
            if len(ys) == 1 and len(raws) == 1}
     if not one:
         return
-    rows = db.execute(text("""
+    from db_pool import id_batches
+    rows = [r for part in id_batches(sorted(one)) for r in db.execute(text("""
         SELECT aa.album_id::text AS album, aa.artist_id::text AS artist, a.name
           FROM album_artists aa JOIN artists a ON a.id = aa.artist_id
          WHERE aa.album_id = ANY(CAST(:ids AS uuid[])) AND aa.role = 'primary'"""),
-                      {"ids": list(one)}).mappings().all()
+                      {"ids": part}).mappings().all()]
     for r in rows:
         y, raw = one[r["album"]]
         if r["artist"] == y or normalize(r["name"]) != raw:

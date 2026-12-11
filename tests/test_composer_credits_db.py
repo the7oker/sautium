@@ -1052,7 +1052,7 @@ def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, l
     _flac(templates, library / "G" / "G" / "01.flac", "Aria", "Glenn Gould", "G", [BACH], 1)
     real = credits._derive
 
-    def failing(db, tids, sweep):
+    def failing(db, tids, *written):
         db.execute(credits.text("SELECT 1/0"))          # a real SQL error, in the savepoint
     monkeypatch.setattr(credits, "_derive", failing)
     stats = _scan()
@@ -1090,10 +1090,10 @@ def test_a_track_whose_derive_keeps_failing_stays_alone(cur, library, templates,
     (poison,), = cur.fetchall()
     real = credits._derive
 
-    def failing_for_poison(db, tids, sweep):
+    def failing_for_poison(db, tids, *written):
         if poison in tids:
             db.execute(credits.text("SELECT 1/0"))
-        return real(db, tids, sweep)
+        return real(db, tids, *written)
     monkeypatch.setattr(credits, "_derive", failing_for_poison)
     _retag(library / "P" / "P" / "01.flac", composer="New Composer")
     _scan()
