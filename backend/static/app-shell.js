@@ -21198,7 +21198,7 @@
         <div class="row-stack-sub">What search by words reads, made on this machine; counted at the end of each batch.</div></div>
       ${TEXT_COVERAGE_KINDS.map(([kind, label]) => `<div class="form-row">
         <span class="form-label">${label}</span>
-        <span class="form-value mono">${_textCoverageValue(s.coverage[kind])}</span>
+        <span class="form-value">${_textCoverageValue(s.coverage[kind])}</span>
       </div>`).join('')}`;
   }
 
