@@ -360,3 +360,49 @@ def test_no_playback_class_defines_a_method_twice():
                                                         for d in f.decorator_list))
                 twice.update({f"{path.name}:{node.name}.{name}": n for name, n in names.items() if n > 1})
     assert twice == {}
+
+
+def test_the_machines_stop_waits_for_the_outputs_word_that_it_fell_silent(monkeypatch):
+    """PI-POWER-1: before the agent stops the node — which lets the output go
+    — what sounds is stopped by the node's own Stop and its stop settled at
+    the output's word: let go while it sounded, HQPlayer's stop would be
+    kept open, and dropped by the HQPlayer that starts again with the
+    machine. The word is an event the Stop is followed by, never a look."""
+    import threading
+    from playback import tracker
+    for name, value in (("_sounding", False), ("_heard_open", False), ("_heard_owed", None), ("_last_heard", None)):
+        monkeypatch.setattr(tracker, name, value)
+    # the listen's own bookkeeping (its history rows) is not this test's: the stretch of sound is
+    monkeypatch.setattr(tracker, "_track_play_event", lambda *a, **k: None)
+    monkeypatch.setattr(tracker, "behind_writes", lambda fn: None)
+    mgr = PlaybackManager()
+    mgr.lane.maintain = lambda: None
+    persisted = []
+    monkeypatch.setattr(mgr, "_schedule_persist", lambda: persisted.append(True))
+    sent = []
+
+    class _Output(_Stub):
+        answers = True
+
+        def stop(self):
+            sent.append("Stop")
+            if self.answers:
+                threading.Timer(0.05, self._emit, args=(PlaybackStatus(state="stopped", queue_index=1),)).start()
+            return True
+
+    out = _Output(mgr._on_backend_status)
+    assert mgr.stop_for_the_machine(1.0) is True and sent == []          # no output: nothing to stop
+    mgr._active = out
+    assert mgr.stop_for_the_machine(1.0) is True and sent == []          # silent already: no Stop sent
+    out._emit(PlaybackStatus(state="playing", queue_index=1, position=12.0, length=200.0))
+    assert tracker.sounding()
+    assert mgr.stop_for_the_machine(5.0) is True
+    assert sent == ["Stop"] and not tracker.sounding() and persisted      # its stop settled, kept with the queue
+    # an output gone out of reach never says it: the act goes on after the bound
+    out.answers = False
+    out._emit(PlaybackStatus(state="playing", queue_index=1, position=13.0, length=200.0))
+    assert mgr.stop_for_the_machine(0.2) is False and tracker.sounding()
+    # one lent to a job is the job's: its own stop puts HQPlayer back
+    sent.clear()
+    monkeypatch.setattr(mgr, "_hold", {"job": "benchmark"})
+    assert mgr.stop_for_the_machine(1.0) is True and sent == []

@@ -40,7 +40,11 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 VERBS = ("check", "update", "diagnostics",
-         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power")
+         "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power",
+         "reboot", "poweroff")
+# The machine restarted or turned off (PI-POWER-1): asked by their own route,
+# which parks the node first (routers/host.machine_act), never by the bare name
+POWER_VERBS = ("reboot", "poweroff")
 # HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
 # unit the HOST recorded, and its settings — asked by one name of their own a
 # batch, `hqplayer-set.<key>.<value>[.<key>.<value>…]` (HQP_SETTINGS, HQP_START),
@@ -54,6 +58,9 @@ OUTCOMES = {
     "diagnostics": {"done", "floor", "failed"},
     # the supply's read (MORE-BUILD-1): a read, whatever it found
     "power": {"done", "failed"},
+    # done: the node stops now and the machine's act follows; failed: past
+    # the stop, the node started again
+    **{verb: {"done", "refused", "floor", "failed"} for verb in POWER_VERBS},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
 # The settings of HQPlayer's the agent writes to its files: the one list the
@@ -251,7 +258,10 @@ def read_power(text: Optional[str]) -> Optional[dict]:
     """The power verb's report as the node keeps it (scripts/host_agent
     .power_report): the board's model, the current the supply negotiated in
     mA and whether the firmware lets USB draw its high current — each of its
-    form or None; None for anything else."""
+    form or None; None for anything else. Beside them `machine`
+    (host_agent.machine_power, PI-POWER-1): logind's word on turning the
+    machine off and restarting it, whether the user's services linger, and
+    what holds the shutdown — None where the read carried none."""
     try:
         data = json.loads(text or "")
     except ValueError:
@@ -262,7 +272,21 @@ def read_power(text: Optional[str]) -> Optional[dict]:
     return {"model": model[:120] if isinstance(model, str) else None,
             "max_current_ma": current if isinstance(current, int) and not isinstance(current, bool)
             and 0 < current < 100_000 else None,
-            "usb_high": high if isinstance(high, bool) else None}
+            "usb_high": high if isinstance(high, bool) else None,
+            "machine": _read_machine(data.get("machine"))}
+
+
+_LOGIND_WORDS = {"yes", "no", "challenge", "na"}
+
+
+def _read_machine(data) -> Optional[dict]:
+    if not isinstance(data, dict):
+        return None
+    held = [{"who": h["who"][:80], "why": h["why"][:160]} for h in (data.get("held") or [])[:4]
+            if isinstance(h, dict) and isinstance(h.get("who"), str) and isinstance(h.get("why"), str)]
+    return {**{verb: data[verb] if isinstance(data.get(verb), str) and data[verb] in _LOGIND_WORDS else None
+               for verb in POWER_VERBS},
+            "linger": data.get("linger") is True, "held": held}
 
 
 def read_report(text: Optional[str]) -> Optional[dict]:

@@ -82,7 +82,7 @@ def test_a_request_is_an_empty_file_of_the_verbs_name_and_a_row(node):
         cur.execute("SELECT verb::text, asked_at IS NOT NULL, outcome FROM host_requests")
         assert cur.fetchall() == [("update", True, None)]
     assert woken[:2] == ["wake", "host"]           # This machine reads the host's side at `host`, not every wake
-    assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 404
+    assert _signed(client, "/api/host/shutdown", {}, TOKEN.encode()).status_code == 404
     assert [p.name for p in requests.iterdir()] == ["update"]
 
 
@@ -93,7 +93,8 @@ def test_a_node_without_an_agent_says_so_and_writes_nothing(node, monkeypatch):
     assert list(requests.iterdir()) == []
     state = client.get("/api/host", headers=_get_headers("/api/host"))
     from routers import host as host_router
-    assert state.json() == {"available": False, "run": host_router._RUN, "requests": {}, "offered": None}
+    assert state.json() == {"available": False, "run": host_router._RUN, "requests": {}, "offered": None,
+                            "machine": None}
     assert len(host_router._RUN) == 16                # this process's run: another after a restart
 
 
@@ -121,7 +122,8 @@ def test_the_answer_is_taken_under_the_channels_key_alone(node):
 
 def test_an_answer_with_no_such_outcome_for_its_verb_is_refused(node):
     client, _, _, _ = node
-    for verb, outcome in (("check", "updated"), ("diagnostics", "offered"), ("reboot", "done")):
+    for verb, outcome in (("check", "updated"), ("diagnostics", "offered"), ("reboot", "updated"),
+                          ("shutdown", "done")):
         response = _signed(client, host_channel.ANSWER_PATH,
                            {"verb": verb, "outcome": outcome, "detail": ""}, KEY.encode())
         assert response.status_code == 422, (verb, outcome)
@@ -405,3 +407,134 @@ def test_the_supplys_read_is_kept_and_the_share_runs_by_the_newest(node, monkeyp
                    KEY.encode()).status_code == 422
     monkeypatch.setattr(host_channel, "_KEY", None)
     assert host_router.ask_power() is False                   # no agent: nothing asked
+
+
+# -- the machine restarted or turned off (PI-POWER-1, B-361) ----------------------
+
+def _power_read(conn, machine=None, at="now()"):
+    report = json.dumps({"v": 1, "model": None, "max_current_ma": None, "usb_high": None,
+                         **({"machine": machine} if machine is not None else {})})
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, report, answered_at) "
+                    f"VALUES ('power', {at}, 'done', %s, {at}) ON CONFLICT (verb) DO UPDATE SET "
+                    "report = EXCLUDED.report, answered_at = EXCLUDED.answered_at", (report,))
+
+
+ALLOWED = {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []}
+
+
+@pytest.mark.parametrize("machine, acts, missing", [
+    (None, False, None),                                          # no read of the machine yet: nothing offered
+    (ALLOWED, True, None),
+    ({**ALLOWED, "linger": False}, False, "linger"),
+    ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge"}, False, "right"),
+    ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge",
+      "held": [{"who": "apt", "why": "upgrading"}]}, False, "held"),
+])
+def test_the_machines_acts_are_offered_by_the_agents_last_read(node, machine, acts, missing):
+    client, _, conn, _ = node
+    _power_read(conn, machine)
+    said = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert said["acts"] == {"reboot": acts, "poweroff": acts}
+    assert (said["read"], said["missing"], said["going"], said["said"]) == (machine is not None, missing, None, None)
+
+
+@pytest.fixture
+def parking(node, monkeypatch):
+    """The node's act with its playback's stop watched: what the stop finds
+    on disk when it runs (the request must not be there yet)."""
+    from playback.manager import manager
+    from routers import settings as settings_router
+    client, requests, conn, woken = node
+    order = []
+    monkeypatch.setattr(manager, "stop_for_the_machine",
+                        lambda within: order.append(("stop", within, sorted(p.name for p in requests.iterdir()))))
+    real = settings_router.report_change
+
+    def report(key, address, act="", **facts):
+        order.append(("report", key, facts, sorted(p.name for p in requests.iterdir())))
+        real(key, address, act=act, **facts)
+    monkeypatch.setattr(settings_router, "report_change", report)
+    _power_read(conn, ALLOWED)
+    return client, requests, conn, order
+
+
+def test_the_node_stops_what_sounds_before_it_asks_and_says_the_act_after(parking):
+    client, requests, conn, order = parking
+    response = _signed(client, "/api/host/poweroff?act=page-1", {}, TOKEN.encode())
+    assert response.status_code == 200, response.text
+    assert order == [("stop", 10.0, []), ("report", "change.machine", {"change": "poweroff"}, ["poweroff"])]
+    assert [p.name for p in requests.iterdir()] == ["poweroff"]
+    with conn.cursor() as cur:
+        cur.execute("SELECT value->>'change', value->>'act' FROM user_settings WHERE key = 'change.machine'")
+        assert cur.fetchone() == ("poweroff", hashlib.sha256(b"page-1").hexdigest())
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert machine["going"] == {"act": "poweroff", "stage": "asked"}
+    # asked again (another page) while it goes: refused, nothing stopped twice
+    again = _signed(client, "/api/host/reboot", {}, TOKEN.encode())
+    assert (again.status_code, again.json()["detail"]) == (409, "This machine is already turning off.")
+    assert len(order) == 2
+    # the agent took it: the node stops next
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "poweroff", "outcome": "done",
+                                                      "detail": "Sautium stops, then this machine turns off"},
+                   KEY.encode()).status_code == 200
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert machine["going"] == {"act": "poweroff", "stage": "stopping"}
+
+
+def test_a_backup_being_made_or_an_update_refuses_the_act_before_anything_stops(parking, scratch_dsn):
+    client, requests, conn, order = parking
+    import backup
+    maker = psycopg2.connect(scratch_dsn)
+    try:
+        maker.cursor().execute("SELECT pg_advisory_lock(%s)", (backup.MAKING_LOCK_KEY,))
+        response = _signed(client, "/api/host/reboot", {}, TOKEN.encode())
+        assert response.status_code == 409
+        assert response.json()["detail"].startswith("A backup is being made.")
+    finally:
+        maker.close()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")
+    response = _signed(client, "/api/host/poweroff", {}, TOKEN.encode())
+    assert (response.status_code, response.json()["detail"]) == (
+        409, "Sautium is updating. Wait until it is back, then turn off this machine.")
+    assert order == [] and list(requests.iterdir()) == []
+    # the update answered: the act goes
+    with conn.cursor() as cur:
+        cur.execute("UPDATE host_requests SET answered_at = now(), outcome = 'updated' WHERE verb = 'update'")
+    assert _signed(client, "/api/host/poweroff", {}, TOKEN.encode()).status_code == 200
+
+
+def test_an_act_the_machine_would_not_let_is_refused_and_the_bare_name_never_parks(parking, monkeypatch):
+    client, requests, conn, order = parking
+    _power_read(conn, {**ALLOWED, "linger": False})
+    response = _signed(client, "/api/host/reboot", {}, TOKEN.encode())
+    assert response.status_code == 409 and "./sautium power" in response.json()["detail"]
+    assert order == [] and list(requests.iterdir()) == []
+    monkeypatch.setattr(host_channel, "_KEY", None)
+    assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 409
+    # the generic request route never leaves the act's request: only its own route, which parks first
+    import asyncio
+    from fastapi import HTTPException
+    from routers import host as host_router
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(host_router.ask("poweroff"))
+    assert refused.value.status_code == 404 and list(requests.iterdir()) == []
+
+
+def test_what_the_agent_said_is_this_runs_and_an_earlier_runs_act_is_history(parking, monkeypatch):
+    client, requests, conn, order = parking
+    from routers import host as host_router
+    assert _signed(client, "/api/host/reboot", {}, TOKEN.encode()).status_code == 200
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "reboot", "outcome": "floor",
+                                                      "detail": "restarted 3 min ago"}, KEY.encode()).status_code == 200
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert (machine["going"], machine["said"]) == (None, {"act": "reboot", "outcome": "floor",
+                                                         "detail": "restarted 3 min ago"})
+    # a `done` of the run before the machine's restart: the act is over, nothing goes
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "reboot", "outcome": "done", "detail": "x"},
+                   KEY.encode()).status_code == 200
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(host_router, "_STARTED", datetime.now(timezone.utc) + timedelta(seconds=5))
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert (machine["going"], machine["said"], machine["acts"]["reboot"]) == (None, None, True)

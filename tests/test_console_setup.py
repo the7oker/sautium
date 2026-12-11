@@ -58,6 +58,14 @@ def _load():
 
 setup = _load()
 automount_stale = setup.automount_stale       # the function itself, where a fixture replaces it
+power_read = setup.power_read
+
+
+@pytest.fixture(autouse=True)
+def _power_allowed(monkeypatch):
+    """Restart and Turn off allowed on the test's machine (PI-POWER-1): the
+    root steps print the rule's block only where a test says it is missing."""
+    monkeypatch.setattr(setup, "power_read", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
 pcie_gen3, journal_in_memory = setup.pcie_gen3, setup.journal_in_memory      # the same
 
 
@@ -1681,7 +1689,7 @@ def test_the_setup_refuses_root_and_runs_no_sudo(monkeypatch, capsys):
     monkeypatch.setattr(setup.os, "geteuid", lambda: 0)
     assert setup.main([]) == 1
     assert "not as root" in capsys.readouterr().out
-    for command in ("status", "roots", "pair", "update", "remove"):
+    for command in ("status", "roots", "pair", "update", "remove", "power"):
         assert setup.main([command]) == 1
     # Every sudo in the file is inside a line it prints
     for line in SOURCE.splitlines():
@@ -3577,3 +3585,116 @@ def test_the_root_steps_wait_saying_where_the_blocks_go(checkout, monkeypatch, c
     setup.root_steps(types.SimpleNamespace(yes=False), {})
     assert asked == ["The setup runs no sudo itself and waits here: paste each block you want into a second "
                      "terminal, let it finish there, then press Enter here (Enter alone goes on without them): "]
+
+
+# -- Restart and Turn off from the Web UI (PI-POWER-1, B-361) ------------------------
+
+def test_the_rule_lets_this_user_power_the_machine_and_nothing_else():
+    """The printed right: the two acts and their "other users are signed
+    in" forms, for this user alone; never an action that ignores an
+    inhibitor (another user's program holding the shutdown, an upgrade),
+    never suspend or anything else of logind's."""
+    text = setup.power_rule_text("valerii")
+    assert text == (
+        "// Sautium (written by ./sautium power; installed by the person, as root).\n"
+        "// The user valerii may turn this machine off and restart it with no password:\n"
+        "// the Web UI's More > This machine > Restart machine and Turn off machine, which\n"
+        "// Sautium's host agent asks once it has stopped Sautium itself. Nothing else:\n"
+        "// no suspend, and never past another user's program that holds the shutdown\n"
+        "// (a system upgrade) - the actions that ignore one are not granted.\n"
+        "polkit.addRule(function(action, subject) {\n"
+        '    if (subject.user == "valerii" &&\n'
+        '        (action.id == "org.freedesktop.login1.power-off" ||\n'
+        '         action.id == "org.freedesktop.login1.power-off-multiple-sessions" ||\n'
+        '         action.id == "org.freedesktop.login1.reboot" ||\n'
+        '         action.id == "org.freedesktop.login1.reboot-multiple-sessions")) {\n'
+        "        return polkit.Result.YES;\n"
+        "    }\n"
+        "});\n")
+    assert "ignore-inhibit" not in text and "suspend\"" not in text and text.isascii()
+    for name in ('a"; return polkit.Result.YES; //', "back\\slash", "", "x" * 40):
+        with pytest.raises(setup.Stop):
+            setup.power_rule_text(name)
+
+
+def test_the_rules_step_is_printed_whole_with_polkit_first_where_it_is_missing(checkout, tmp_path, monkeypatch, capsys):
+    rules = tmp_path / "rules.d"
+    monkeypatch.setattr(setup, "POLKIT_RULES", str(rules))
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: "/usr/bin/apt-get" if name == "apt-get" else None)
+    setup.power_block()
+    said = capsys.readouterr().out
+    user = setup.pwd.getpwuid(os.getuid()).pw_name
+    written = checkout / "host" / "power" / "50-sautium-power.rules"
+    assert written.read_text() == setup.power_rule_text(user)
+    assert stat.S_IMODE(written.stat().st_mode) == 0o644 and stat.S_IMODE(written.parent.stat().st_mode) == 0o700
+    commands = [line[4:] for line in said.splitlines() if line.startswith("    ")]
+    assert commands == ["sudo apt-get install -y polkitd", f"A={written.parent}",
+                        f'sudo install -m 0644 "$A/50-sautium-power.rules" {rules}/',
+                        "sudo rm -f /etc/polkit-1/rules.d/50-sautium-power.rules"]
+    assert f"Read it first: {written}" in said and "── Restart and Turn off from the Web UI (optional)" in said
+    rules.mkdir()                                                       # polkit is there: the rule alone
+    setup.power_block()
+    assert "polkitd" not in capsys.readouterr().out
+    rules.rmdir()
+    monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: None)
+    setup.power_block()                                                 # no apt-get: no command is guessed
+    said = capsys.readouterr().out
+    assert "need polkit" in said and "sudo" not in said
+
+
+def test_the_right_is_read_where_the_agent_reads_it(checkout, monkeypatch):
+    """A terminal on the machine's own screen may be allowed what the
+    agent's manager, in no session, is not: the read runs as a unit of the
+    user's own manager, the agent's own command."""
+    asked = []
+
+    def run(args, **kwargs):
+        asked.append(args)
+        return subprocess.CompletedProcess(args, 0, b'{"poweroff": "yes", "reboot": "challenge"}\n', b"")
+    monkeypatch.setattr(setup, "run", run)
+    assert power_read() == {"poweroff": "yes", "reboot": "challenge"}
+    assert asked[0][:6] == ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect"]
+    assert asked[0][-3:] == ["-I", str(checkout / "scripts" / "host_agent.py"), "power-check"]
+    assert not setup.power_allowed(power_read()) and not setup.power_allowed(None)
+    monkeypatch.setattr(setup, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, b"", b"no manager"))
+    assert power_read() is None
+
+
+def test_the_root_steps_offer_the_rule_where_logind_does_not_let_the_agent(checkout, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "POLKIT_RULES", str(tmp_path))
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
+    monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
+    monkeypatch.setattr(setup, "pcie_gen3", lambda: None)
+    monkeypatch.setattr(setup, "journal_in_memory", lambda: None)
+    monkeypatch.setattr(setup, "power_read", lambda: {"poweroff": "challenge", "reboot": "challenge"})
+    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    said = capsys.readouterr().out
+    assert "── Restart and Turn off from the Web UI (optional)" in said
+    assert said.endswith("Restart and Turn off from the Web UI: not set — run ./sautium power to see the step again.\n")
+
+
+def test_sautium_power_says_whats_missing_and_tells_the_node(checkout, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "POLKIT_RULES", str(tmp_path))
+    (checkout / "run" / "requests").mkdir(parents=True)
+    with pytest.raises(setup.Stop):
+        setup.cmd_power(types.SimpleNamespace())                       # no agent: installed first
+    (checkout / "host" / "agent.env").write_text("SAUTIUM_HOST_CHANNEL_KEY=" + "ab" * 32 + "\n")
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    assert setup.cmd_power(types.SimpleNamespace()) == 0
+    assert capsys.readouterr().out == "Restart and Turn off are allowed on this machine: nothing to install.\n"
+    assert [p.name for p in (checkout / "run" / "requests").iterdir()] == ["power"]   # the node reads it again
+    (checkout / "run" / "requests" / "power").unlink()
+    monkeypatch.setattr(setup, "lingering", lambda: False)
+    monkeypatch.setattr(setup, "power_read", lambda: {"poweroff": "challenge", "reboot": "challenge",
+                                                      "held": [{"who": "apt", "why": "upgrading"}]})
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: False)
+    assert setup.cmd_power(types.SimpleNamespace()) == 0
+    said = capsys.readouterr().out
+    user = os.environ.get("USER") or str(os.getuid())
+    assert "Another program holds this machine's shutdown now: apt (upgrading)" in said
+    assert "── Restart and Turn off from the Web UI (optional)" in said
+    assert f"    sudo loginctl enable-linger {user}" in said
+    assert said.endswith("Restart and Turn off: not yet allowed — the Web UI says what is missing.\n")
+    assert [p.name for p in (checkout / "run" / "requests").iterdir()] == ["power"]

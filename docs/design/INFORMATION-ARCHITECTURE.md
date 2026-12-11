@@ -238,7 +238,9 @@ Library for `music_folder` and `analyse_library`, AI assistant for
 - This machine (`#more/machine`, since 2026-12-08) — keeping the box well:
   Sautium (the version and Check / Update through the host agent, Restart
   where the image holds the node), Hardware (Machine, the hardware profile
-  and its line, Headroom where sharing is on), HQPlayer on this machine
+  and its line, Headroom where sharing is on; since 2026-12-12, PI-POWER-1,
+  Restart machine and Turn off machine where the host agent can act on the
+  machine, else the one command that allows it), HQPlayer on this machine
   (where the HQPlayer the node drives is here and a host agent can act on
   it: a row to its page), AI models (the switch, Models in memory), Quiet
   hours (and the databases' night window, named and linked), Background

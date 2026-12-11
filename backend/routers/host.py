@@ -23,6 +23,13 @@
   request and answer.
 - GET /api/host/diagnostics/report — the last report as text for the page,
   and when it was made.
+- POST /api/host/reboot, /api/host/poweroff — the machine restarted or
+  turned off (PI-POWER-1, B-361): refused while a backup is made or an
+  update runs, or where the agent's last power read says the machine does
+  not let it; else what sounds is stopped where its stop is kept, the
+  request left — the agent stops the node within each container's grace
+  and asks logind for the act — and the act said as a report
+  (`change.machine`). GET /api/host carries `machine` (machine_state).
 - HQPlayer on this machine (HQP-SERVICE-1): POST /api/host/hqplayer (a look),
   /hqplayer-start, /hqplayer-stop, /hqplayer-restart — the one unit the host
   recorded, never one a request names — and POST /api/host/hqplayer-set
@@ -40,7 +47,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 import host_channel
@@ -51,6 +58,9 @@ logger = logging.getLogger(__name__)
 
 # This run of the node, to a page that drew the node's state before it
 _RUN = secrets.token_hex(8)
+# When this run began: a machine's act asked or answered before it is
+# history — the machine went down and came back since (machine_state)
+_STARTED = datetime.now(timezone.utc)
 
 router = APIRouter(prefix="/api/host", tags=["host"])
 
@@ -77,7 +87,8 @@ async def host_state() -> dict:
             "run": _RUN,
             "requests": {row.pop("verb"): row for row in rows},
             # The release a check offered while this node still runs an older one
-            "offered": (offered_release() or {}).get("release")}
+            "offered": (offered_release() or {}).get("release"),
+            "machine": machine_state()}
 
 
 def host_folder() -> Optional[str]:
@@ -348,9 +359,122 @@ async def hqplayer_start_settings() -> dict:
     return {"asked": "hqplayer-set", "settings": settings}
 
 
+# -- the machine restarted or turned off (PI-POWER-1, B-361) ---------------------
+
+# How long the machine's act waits for what sounds to say it stopped: an
+# output that answers says so in well under a second; one gone out of reach
+# never does, and the act goes on with the stop last heard
+MACHINE_STOP_WAIT = 10.0
+
+
+def machine_state() -> Optional[dict]:
+    """Turn off and Restart as This machine draws them, from the agent's
+    last power read (asked at every start, and by the page's Check again):
+    `acts` — whether each would go; `missing` — why not, the same for both
+    (the one rule ./sautium power prints grants both): `right` (logind does
+    not let this user), `linger` (the node would not come back after the
+    machine's start), `held` (another user's program holds the shutdown,
+    `held` naming it); `going` — an act asked in this run and not refused,
+    `asked` until the agent answers, `stopping` once it took it; `said` — the
+    agent's refusal or failure, answered in this run. None where the node has
+    no agent; `acts` all False until a read that carries the machine comes."""
+    if not host_channel.available():
+        return None
+    rows = {row["verb"]: row for row in db_query(
+        "SELECT verb::text, asked_at, outcome::text, detail, answered_at, report FROM host_requests "
+        "WHERE verb IN ('power', 'reboot', 'poweroff')")}
+    read = host_channel.read_power((rows.get("power") or {}).get("report"))
+    machine = (read or {}).get("machine")
+    held = machine["held"] if machine else []
+    acts = {verb: bool(machine and machine[verb] == "yes" and machine["linger"])
+            for verb in host_channel.POWER_VERBS}
+    missing = None
+    if machine and not all(acts.values()):
+        missing = ("linger" if any(machine[v] == "yes" for v in host_channel.POWER_VERBS)
+                   else "held" if held else "right")
+    going = said = None
+    latest = max((rows[v] for v in host_channel.POWER_VERBS if v in rows and rows[v]["asked_at"]),
+                 key=lambda row: row["asked_at"], default=None)
+    if latest is not None:
+        answered = latest["answered_at"] is not None and latest["answered_at"] >= latest["asked_at"]
+        if not answered and latest["asked_at"] >= _STARTED:
+            going = {"act": latest["verb"], "stage": "asked"}
+        elif answered and latest["answered_at"] >= _STARTED:
+            if latest["outcome"] == "done":
+                going = {"act": latest["verb"], "stage": "stopping"}
+            else:
+                said = {"act": latest["verb"], "outcome": latest["outcome"], "detail": latest["detail"]}
+    return {"read": machine is not None, "acts": acts, "missing": missing, "held": held,
+            "going": going, "said": said}
+
+
+# Draft words (PI-POWER-1, level C)
+MACHINE_WORDS = {"reboot": "restart", "poweroff": "turn off"}
+
+
+def machine_refusal(verb: str) -> Optional[str]:
+    """Why the machine's act is refused before anything is touched, in the
+    words the page says; None where it goes to the agent. A backup being
+    made — by any maker, read off its lock — or an update asked and not yet
+    answered (the agent's update stops and starts the node itself) refuses
+    it (the owner's word, 2026-12-11); so does a read that says the machine
+    would not let it, and an act already under way."""
+    from backup import MAKING_HELD_SQL, MAKING_LOCK_KEY
+    if db_query(MAKING_HELD_SQL, {"making": MAKING_LOCK_KEY})[0]["held"]:
+        return (f"A backup is being made. Wait until it has finished, or cancel it, then "
+                f"{MACHINE_WORDS[verb]} this machine.")
+    if db_query("SELECT 1 FROM host_requests WHERE verb = 'update' AND asked_at IS NOT NULL "
+                "AND (answered_at IS NULL OR answered_at < asked_at)"):
+        return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]} this machine."
+    state = machine_state()
+    if state["going"]:
+        return ("This machine is already restarting." if state["going"]["act"] == "reboot"
+                else "This machine is already turning off.")
+    if not state["acts"][verb]:
+        return {"linger": "Sautium would not start again after this machine starts: run ./sautium power on it.",
+                "held": "Another program on this machine holds its shutdown: "
+                        + "; ".join(f"{h['who']} ({h['why']})" for h in state["held"]),
+                }.get(state["missing"], f"This machine does not let Sautium {MACHINE_WORDS[verb]} it: "
+                                        "run ./sautium power on it.")
+    return None
+
+
+async def _machine_act(verb: str, request: Request, act: str) -> dict:
+    """The park, in its order: refused with the reason before anything is
+    touched; what sounds stopped and its stop settled (the agent's stop of
+    the backend lets the output go next, and an output let go while it
+    sounded would keep the stop open); the request left; the act said."""
+    if not host_channel.available():
+        raise HTTPException(status_code=409, detail="This node has no host agent")
+    why = await asyncio.to_thread(machine_refusal, verb)
+    if why:
+        raise HTTPException(status_code=409, detail=why)
+    from playback.manager import manager
+    await asyncio.to_thread(manager.stop_for_the_machine, MACHINE_STOP_WAIT)
+    try:
+        leave_request(verb)
+    except host_channel.NoChannel as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    from routers.settings import _said_address, report_change
+    report_change("change.machine", _said_address(request), act=act[:64], change=verb)
+    logger.info("the machine's %s asked from the Web UI", verb)
+    return {"asked": verb}
+
+
+@router.post("/reboot")
+async def machine_reboot(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return await _machine_act("reboot", request, act)
+
+
+@router.post("/poweroff")
+async def machine_poweroff(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return await _machine_act("poweroff", request, act)
+
+
 @router.post("/{verb}")
 async def ask(verb: str) -> dict:
-    if verb not in host_channel.VERBS or verb == "hqplayer-set":
+    # The machine's acts are their own routes above: they park the node first
+    if verb not in host_channel.VERBS or verb == "hqplayer-set" or verb in host_channel.POWER_VERBS:
         raise HTTPException(status_code=404, detail="no such request")
     try:
         if verb == "hqplayer-restart":

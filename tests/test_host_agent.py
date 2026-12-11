@@ -438,10 +438,13 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
     def returned(name):
         return set(re.findall(r'return \(?"([a-z]+)"', source[source.index(f"def {name}("):].split("\ndef ", 1)[0]))
 
+    assert ha.POWER_VERBS == host_channel.POWER_VERBS and ha.ORDER[-2:] == ha.POWER_VERBS
     for verb, allowed in host_channel.OUTCOMES.items():
         said = returned(f"verb_{verb.replace('-', '_')}")
         if verb in ("hqplayer-start", "hqplayer-stop", "hqplayer-restart"):
             said |= returned("_hqp_act")        # the three acts' one body
+        if verb in ha.POWER_VERBS:
+            said |= returned("_power_ready") | returned("park_and_go")
         assert said <= allowed | {"current", "refused"}, verb
 
 
@@ -468,17 +471,21 @@ def test_the_power_read_takes_the_firmwares_cells_and_nothing_else(tmp_path, fil
                       "max_current_ma": said[0], "usb_high": said[1]}
     sys.path.insert(0, str(REPO / "backend"))
     import host_channel
-    assert host_channel.read_power(json.dumps(report)) == {k: report[k] for k in ("model", "max_current_ma", "usb_high")}
+    assert host_channel.read_power(json.dumps(report)) == {
+        **{k: report[k] for k in ("model", "max_current_ma", "usb_high")}, "machine": None}
 
 
 def test_the_power_verb_answers_done_with_its_report_and_has_no_floor(monkeypatch, tmp_path):
     monkeypatch.setattr(ha, "POWER_DIR", tmp_path / "none")
     monkeypatch.setattr(ha, "BOARD_MODEL", tmp_path / "none-model")
+    machine = {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []}
+    monkeypatch.setattr(ha, "machine_power", lambda: machine)
     state = {}
     for now in (1.0, 2.0):                                   # asked twice in a second: read twice
         outcome, detail, release, report = ha.verb_power(state, now)
         assert (outcome, release) == ("done", None) and "no supply's current" in detail
-        assert json.loads(report) == {"v": 1, "model": None, "max_current_ma": None, "usb_high": None}
+        assert json.loads(report) == {"v": 1, "model": None, "max_current_ma": None, "usb_high": None,
+                                      "machine": machine}
     assert state == {}
 
 
@@ -489,9 +496,15 @@ def test_the_node_keeps_the_known_fields_of_a_power_report_alone():
     assert host_channel.read_power(json.dumps({"v": 2, "max_current_ma": 5000})) is None
     assert host_channel.read_power(json.dumps({"v": 1, "model": "x" * 300, "max_current_ma": True,
                                                "usb_high": 1, "extra": "kept?"})) == {
-        "model": "x" * 120, "max_current_ma": None, "usb_high": None}
+        "model": "x" * 120, "max_current_ma": None, "usb_high": None, "machine": None}
     assert host_channel.read_power(json.dumps({"v": 1, "max_current_ma": -5})) == {
-        "model": None, "max_current_ma": None, "usb_high": None}
+        "model": None, "max_current_ma": None, "usb_high": None, "machine": None}
+    # PI-POWER-1: logind's words alone, a lingering that is True alone, what holds the shutdown bounded
+    machine = {"poweroff": "yes", "reboot": ["yes"], "linger": "yes", "suspend": "yes",
+               "held": [{"who": "w" * 200, "why": "y" * 300}, {"who": 1, "why": "x"}, "z"] + [{"who": "a", "why": "b"}] * 9}
+    assert host_channel.read_power(json.dumps({"v": 1, "machine": machine}))["machine"] == {
+        "poweroff": "yes", "reboot": None, "linger": False,
+        "held": [{"who": "w" * 80, "why": "y" * 160}, {"who": "a", "why": "b"}]}
 
 
 # -- the starter -----------------------------------------------------------------
@@ -2383,3 +2396,181 @@ def test_the_report_names_the_kept_logs_and_carries_the_newest_as_a_log(checkout
     # a log section on the node's side too: it rides a bundle only with the person's tick
     assert "log: backend before the last update" in ha.LOG_SECTIONS
     assert list(report)[list(report).index("log: backend") + 1] == "log: backend before the last update"
+
+
+# -- the machine restarted or turned off (PI-POWER-1, B-361) ----------------------
+
+def _busctl(answers: dict, calls: list = None):
+    """busctl as logind answers: `answers` by method, JSON as busctl prints
+    it; a method with no answer exits 1 (logind did not answer)."""
+    def run(args, **kwargs):
+        if args[0] == "loginctl":
+            return subprocess.CompletedProcess(args, 0, answers.get("linger", b"yes\n"), b"")
+        method = args[-1]
+        if calls is not None:
+            calls.append(method)
+        if method not in answers:
+            return subprocess.CompletedProcess(args, 1, b"", b"Failed to connect to bus")
+        return subprocess.CompletedProcess(args, 0, json.dumps({"type": "s", "data": [answers[method]]}).encode(), b"")
+    return run
+
+
+def test_logind_is_asked_for_each_act_and_only_another_users_block_on_the_shutdown_counts(monkeypatch):
+    me = os.getuid()
+    inhibitors = [["shutdown:sleep", "unattended-upgrades", "Upgrading packages", "block", me + 1, 10],
+                  ["shutdown", "NetworkManager", "a delay of its own", "delay", 0, 11],
+                  ["sleep", "a player", "playing", "block", 0, 12],
+                  ["shutdown", "my own desktop", "mine", "block", me, 13],
+                  "not an inhibitor"]
+    calls = []
+    monkeypatch.setattr(ha, "_run", _busctl({"CanPowerOff": "yes", "CanReboot": "challenge",
+                                             "ListInhibitors": inhibitors}, calls))
+    assert ha.machine_power() == {"poweroff": "yes", "reboot": "challenge", "linger": True,
+                                  "held": [{"who": "unattended-upgrades", "why": "Upgrading packages"}]}
+    assert calls == ["CanPowerOff", "CanReboot", "ListInhibitors"]
+    # logind gone, a word it never says, lingering off: nothing is taken for yes
+    monkeypatch.setattr(ha, "_run", _busctl({"CanPowerOff": "maybe", "linger": b"no\n"}))
+    assert ha.machine_power() == {"poweroff": None, "reboot": None, "linger": False, "held": []}
+
+
+@pytest.mark.parametrize("machine, words", [
+    ({"poweroff": "yes", "reboot": "yes", "linger": True, "held": []}, None),
+    ({"poweroff": "yes", "reboot": "yes", "linger": False, "held": []},
+     "after the machine's start Sautium would stay stopped until you sign in to it: let its services run while "
+     "you are signed out — run cd {root} && ./sautium power"),
+    ({"poweroff": "challenge", "reboot": "challenge", "linger": True, "held": []},
+     "this machine does not let Sautium turn it off (logind answered challenge): run cd {root} && ./sautium power once"),
+    ({"poweroff": None, "reboot": None, "linger": True, "held": []},
+     "this machine does not let Sautium turn it off (logind answered nothing): run cd {root} && ./sautium power once"),
+    ({"poweroff": "challenge", "reboot": "yes", "linger": True, "held": [{"who": "apt", "why": "upgrading"}]},
+     "another program holds this machine's shutdown: apt (upgrading)"),
+])
+def test_what_refuses_the_machines_act_is_said_with_its_one_command(checkout, machine, words):
+    said = ha.power_refusal("poweroff", machine, checkout)
+    assert said == (words and words.format(root=checkout))
+
+
+def test_a_restart_is_refused_while_an_update_is_unfinished_and_not_made_twice_in_ten_minutes(checkout, monkeypatch):
+    monkeypatch.setattr(ha, "machine_power", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
+    assert ha.verb_reboot({"moving": {"name": "v0.4.0"}}, 1000.0, checkout)[0] == "refused"
+    assert ha.verb_poweroff({"moving": {"name": "v0.4.0"}}, 1000.0, checkout)[0] == "refused"
+    state = {"rebooted_at": 1000.0}
+    outcome, detail, _, _ = ha.verb_reboot(state, 1000.0 + ha.POWER_FLOOR - 1, checkout)
+    assert outcome == "floor" and "at most once in 10 min" in detail
+    # a clock the machine's start set back is no way past it
+    assert ha.verb_reboot(state, 1000.0 - 60, checkout)[0] == "floor"
+    assert ha.verb_reboot(state, 1000.0 + ha.POWER_FLOOR, checkout) == (
+        "done", "Sautium stops, then this machine restarts", None, None)
+    # a turn-off ends a loop rather than making one: no floor
+    assert ha.verb_poweroff(state, 1001.0, checkout)[0] == "done"
+
+
+@pytest.fixture
+def machine(checkout, monkeypatch):
+    """The agent with the machine's every outside call recorded in one line:
+    its answers to the node, Docker, logind's act."""
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    line = []
+    monkeypatch.setattr(ha, "machine_power", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
+    monkeypatch.setattr(ha, "boot_id", lambda: "boot-1")
+
+    def answer(verb, outcome, detail, release, report, key, api, replayed=False, root=None):
+        line.append(("answer", verb, outcome, detail))
+        return True
+    monkeypatch.setattr(ha, "answer", answer)
+    monkeypatch.setattr(ha, "stop_backend", lambda root=None, check=True: line.append(("stop", "backend")))
+    systemctl = {"code": 0}
+
+    def run(args, **kwargs):
+        line.append(tuple(args))
+        return subprocess.CompletedProcess(args, systemctl["code"], b"", b"Call to PowerOff failed: Access denied")
+    monkeypatch.setattr(ha, "_run", run)
+
+    def compose(*args, **kwargs):
+        line.append(("compose", *args))
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+    monkeypatch.setattr(ha, "compose", compose)
+    return line, systemctl
+
+
+def test_the_node_is_told_then_stopped_whole_and_only_then_the_machine_turned_off(checkout, machine):
+    """The order the act rests on: the node hears the answer while it still
+    listens; the backend stops within its grace (its stop keeps the queue
+    and its stop), then PostgreSQL within its own, its shutdown checkpoint
+    written; only then logind's act. Nothing more of the run after it."""
+    line, _ = machine
+    (checkout / "run" / "requests" / "poweroff").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line == [("answer", "poweroff", "done", "Sautium stops, then this machine turns off"),
+                    ("stop", "backend"), ("compose", "stop", "postgres"),
+                    ("systemctl", "--no-ask-password", "poweroff")]
+    state = ha.load_state(checkout)
+    assert state["parked"] == {"act": "poweroff", "at": 50.0, "boot": "boot-1"}
+    assert "rebooted_at" not in state and "unsent" not in state
+
+
+def test_a_restart_logind_refused_starts_the_node_again_and_says_so(checkout, machine):
+    line, systemctl = machine
+    systemctl["code"] = 1
+    (checkout / "run" / "requests" / "reboot").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line[:4] == [("answer", "reboot", "done", "Sautium stops, then this machine restarts"),
+                        ("stop", "backend"), ("compose", "stop", "postgres"),
+                        ("systemctl", "--no-ask-password", "reboot")]
+    assert line[4][:5] == ("compose", "up", "-d", "--no-build", "--no-recreate")
+    assert line[5] == ("answer", "reboot", "failed", "systemctl reboot said: Call to PowerOff failed: Access denied. "
+                                                     "Sautium was started again.")
+    state = ha.load_state(checkout)
+    # not parked, not counted for the floor, and no failure of the body's (the right is the person's)
+    assert "parked" not in state and "rebooted_at" not in state and "failed_since_installed" not in state
+
+
+def test_an_act_asked_with_an_update_or_with_the_other_act(checkout, machine):
+    line, _ = machine
+    for name in ("reboot", "poweroff"):
+        (checkout / "run" / "requests" / name).write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line[0] == ("answer", "reboot", "refused", "asked together with a turn-off, which this run took")
+    assert line[1][:3] == ("answer", "poweroff", "done") and line[-1][0] == "systemctl"
+    line.clear()
+    (checkout / "run" / "requests" / "poweroff").write_text("")
+    (checkout / "run" / "requests" / "update").write_text("")
+    ha.run(checkout, "http://127.0.0.1:9", now=50.0 + ha.POWER_FLOOR, start_probe=lambda: None,
+           verbs={**ha.VERB, "update": lambda s, n, r: ("current", "nothing newer", None, None)})
+    assert [entry[:3] for entry in line if entry[0] == "answer"] == [
+        ("answer", "update", "current"), ("answer", "poweroff", "refused")]
+    assert not any(entry[0] in ("systemctl", "stop") for entry in line)
+
+
+def test_the_machines_answers_are_never_said_again_at_a_later_run(checkout, monkeypatch):
+    """A `done` said after the machine's start would read as a stop still
+    to come; a refusal of its moment is no news later."""
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "reboot").write_text("")
+    ha.run(checkout, "http://127.0.0.1:9", now=10.0, start_probe=lambda: None,
+           verbs={"reboot": lambda s, n, r: ("refused", "not allowed", None, None)})
+    assert "unsent" not in ha.load_state(checkout)
+
+
+def test_the_node_the_agent_stopped_is_started_after_the_machines_start_and_not_before(checkout, machine, monkeypatch):
+    line, _ = machine
+    ha.save_state({"parked": {"act": "reboot", "at": 1.0, "boot": "boot-1"}}, checkout)
+    # the same boot: the machine is going down — nothing started
+    assert ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None) == 0
+    assert line == [] and ha.load_state(checkout)["parked"]["boot"] == "boot-1"
+    monkeypatch.setattr(ha, "boot_id", lambda: "boot-2")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None) == 0
+    assert line == [("compose", "up", "-d", "--no-build", "--no-recreate")]
+    assert "parked" not in ha.load_state(checkout)
+
+
+def test_a_docker_not_up_at_the_machines_start_is_waited_for_by_the_boot_unit(checkout, machine, monkeypatch):
+    line, _ = machine
+    ha.save_state({"parked": {"act": "poweroff", "at": 1.0, "boot": "boot-1"}}, checkout)
+    monkeypatch.setattr(ha, "boot_id", lambda: "boot-2")
+    monkeypatch.setattr(ha, "compose", lambda *a, **k: subprocess.CompletedProcess(
+        a, 1, b"", b"Cannot connect to the Docker daemon"))
+    assert ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None) == 3
+    assert ha.load_state(checkout)["parked"]["act"] == "poweroff"
+    # the boot unit starts the body again on a failure
+    assert "Restart=on-failure" in ha.units(checkout)[f"{ha.UNIT}-boot.service"]

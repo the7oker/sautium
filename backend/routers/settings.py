@@ -2122,7 +2122,10 @@ def _end_reached(at) -> None:
 # notice's domain is the screen that undoes it.
 CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
                   "change.signin.codex": "assistant", "change.email": "account",
-                  "change.invite_link": "account", "change.listenbrainz": "account"}
+                  "change.invite_link": "account", "change.listenbrainz": "account",
+                  # the machine restarted or turned off from a page (PI-POWER-1):
+                  # nothing undoes it, so its words say who may have asked
+                  "change.machine": "node"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "hqplayer.ab_left_on", "auth.login_failures",
             "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
 _change_lock = threading.Lock()

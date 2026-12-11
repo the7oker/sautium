@@ -15830,6 +15830,17 @@
       action: { label: 'Invite links', run: () => openInviteTokensSheet() },
     };
   };
+  // The machine restarted or turned off from a page (PI-POWER-1): nothing
+  // undoes it, so the words name who may have asked. Draft words.
+  NOTICE_COPY['change.machine'] = n => {
+    const d = n.data || {};
+    return {
+      title: d.change === 'reboot' ? 'This machine was restarted' : 'This machine was turned off',
+      text: `${d.change === 'reboot' ? 'A restart' : 'A turn-off'} of this machine was asked ${changeWhen(d)}. `
+          + 'Not you? Sign out every other device in Profile.',
+      action: { label: 'Profile', run: () => navigate('more/profile') },
+    };
+  };
   // A Raspberry Pi whose supply dropped under its voltage since the node's
   // start (backend/power_watch.py): a report, gone once seen.
   NOTICE_COPY['power.undervoltage'] = () => ({
@@ -21353,7 +21364,49 @@
       <div class="form-row stacked"><div class="row-stack-sub" data-power-line>${[offers, dip, narrowed].filter(Boolean).join(' ')}</div></div>`;
   }
 
-  function machineHardwareGroup(hw, sync) {
+  // Restart and Turn off the machine itself (PI-POWER-1, B-361): the host
+  // agent stops the node first, each container within its grace, then asks
+  // the machine. Only where the node has an agent (`host.machine`); the Linux
+  // file's node without one is told the agent brings them; a launcher's node
+  // (the person's own computer) and one set up by hand have none. Where the
+  // agent's last read says the machine would not let it, the one command
+  // that prints the step, and Check again (a new read; its answer redraws).
+  // Draft words (PI-POWER-1, level C).
+  const MACHINE_GOING = {
+    reboot: { asked: 'Restart asked…', stopping: 'Restarting: Sautium is stopping, then this machine restarts.' },
+    poweroff: { asked: 'Turn off asked…', stopping: 'Turning off: Sautium is stopping, then this machine turns off.' },
+  };
+  function machinePowerParts(host) {
+    const m = host.machine;
+    if (!m) {
+      const install = window.Sautium.console && window.Sautium.console.kind === 'linux'
+        && consoleCommandHtml('');
+      return { rows: install ? `<div class="form-row stacked"><div class="row-stack-sub">Restarting or turning off `
+        + `this machine from here comes with the host agent: install it with ${install}</div></div>` : '', buttons: '' };
+    }
+    if (!m.read) return { rows: '', buttons: '' };
+    const said = m.going ? escapeProfileHtml(MACHINE_GOING[m.going.act][m.going.stage])
+      : m.said ? escapeProfileHtml(`${m.said.act === 'reboot' ? 'Not restarted' : 'Not turned off'}: `
+                                   + `${m.said.detail || m.said.outcome}`) : '';
+    const sub = html => `<div class="form-row stacked"><div class="row-stack-sub" data-machine-power>${html}</div></div>`;
+    if (m.missing) {
+      const why = m.missing === 'held'
+        ? `Restarting or turning off this machine from here waits: another program holds its shutdown (${
+            escapeProfileHtml(m.held.map(h => `${h.who}: ${h.why}`).join('; '))}).`
+        : `Restarting or turning off this machine from here needs one step on it, by its administrator: run ${
+            consoleCommandHtml('power')}, then Check again.`;
+      return { rows: sub(said ? `${said} ${why}` : why),
+               buttons: '<div class="btn-row single"><button class="btn btn-secondary" type="button" '
+                 + 'data-action="machine-power-check">Check again</button></div>' };
+    }
+    const off = m.going ? ' disabled' : '';
+    return { rows: said ? sub(said) : '',
+             buttons: `<div class="btn-row"><button class="btn btn-secondary" type="button" data-action="machine-reboot"${off}>`
+               + `Restart machine</button><button class="btn btn-secondary" type="button" data-action="machine-poweroff"${off}>`
+               + 'Turn off machine</button></div>' };
+  }
+
+  function machineHardwareGroup(hw, sync, host) {
     const d = hw.detected || {};
     const machine = hw.machine ? `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
         <span class="row-stack-label">Machine</span>
@@ -21362,13 +21415,14 @@
         <span class="form-label">Headroom</span>
         <span class="form-value mono" data-sync-load title="${escapeProfileHtml(loadDetail(sync.load))}">${escapeProfileHtml(loadLabel(sync.load))}</span>
       </div>` : '';
-    return settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide="this_node"', rows: `${machine}
+    const power = machinePowerParts(host);
+    return settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide="this_node"', buttons: power.buttons, rows: `${machine}
       ${machinePowerRows(hw.power)}
       <div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${escapeProfileHtml(hwProfileName(hw))}${hw.source === 'env' ? ' · env override' : ''}</span></div>
       <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
         ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
         : 'Scales analysis, model pre-warm and background load.'}</div></div>
-      ${headroom}` });
+      ${headroom}${power.rows}` });
   }
 
   // "HQPlayer on this machine": the way to its page, with its state — only
@@ -21496,7 +21550,7 @@
       if (!hw || subs.aborted || !document.contains(body)) return;
       const html = {
         sautium: machineSautiumGroup(hw, host),
-        hardware: machineHardwareGroup(hw, sync),
+        hardware: machineHardwareGroup(hw, sync, host),
         hqplayer: machineHqpGroup(here),
         models: settingsGroup({ label: 'AI models', rows: hwModelsRow(hw) + hwModelsKeptRow(hw) }),
         quiet: settingsGroup({ label: 'Quiet hours', rows: hwQuietRow(hw) + machineDumpWindowRow(hw) }),
@@ -21655,6 +21709,11 @@
       'restart-node': async () => {
         if (await confirmDestructive(restartQuestion(hw.stop_wait))) await restartNode(hw.stop_wait);
       },
+      'machine-reboot': () => machineAct('reboot', hw.stop_wait),
+      'machine-poweroff': () => machineAct('poweroff', hw.stop_wait),
+      // A new read of what the machine lets Sautium do: its answer is the
+      // `host` word, which reads this screen again
+      'machine-power-check': () => fetch('/api/host/power', { method: 'POST' }),
     };
     // The hours are the person's, read in this browser's zone from the
     // first switch on (routers/settings.put_quiet_hours)
@@ -21718,6 +21777,44 @@
       const data = await r.json().catch(() => ({}));
       notices.toast({ kind: 'error', title: 'Not restarted', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
     }
+  }
+
+  // The machine restarted or turned off (PI-POWER-1): the question names
+  // what stops and what comes back; the node refuses with its reason (a
+  // backup being made, an update) before anything stops. A turn-off's
+  // instruction must not be missed (the machine is unplugged after it): a
+  // dialog; a restart's page reconnects by itself: a toast. `wait`: an
+  // analysis finishes the track it is on first, where the models run on
+  // the CPU (the hardware answer's stop_wait). Draft words (PI-POWER-1).
+  async function machineAct(verb, wait) {
+    const first = wait ? ` ${escapeHtml(wait)}` : '';
+    const ok = await confirmDestructive(verb === 'reboot' ? {
+      title: 'Restart this machine?',
+      message: 'Music stops and Sautium stops, then the whole machine restarts: HQPlayer, the disks and '
+             + `everything else on it. Sautium is back in a few minutes.${first}`,
+      confirmText: 'Restart',
+    } : {
+      title: 'Turn off this machine?',
+      message: 'Music stops and Sautium stops, then the machine turns off. Sautium comes back when the '
+             + `machine is turned on again.${first}`,
+      confirmText: 'Turn off',
+    });
+    if (!ok) return;
+    const r = await fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' });
+    if (!r.ok) {
+      const data = await r.json().catch(() => ({}));
+      notices.toast({ kind: 'error', title: verb === 'reboot' ? 'Not restarted' : 'Not turned off',
+                      text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+      return;
+    }
+    if (verb === 'reboot') {
+      notices.toast({ kind: 'info', title: 'Restarting this machine',
+                      text: 'Sautium stops first. This page reconnects by itself when it is back.' });
+      return;
+    }
+    await notifyDialog({ title: 'Turning off', kind: 'info',
+      message: `Sautium stops first, then this machine turns off.${first} Unplug it only once it is off: `
+             + 'on a Raspberry Pi, when its fan has stopped and its green light has gone out.' });
   }
 
   /* The imported listening histories (Profile screen, one block per

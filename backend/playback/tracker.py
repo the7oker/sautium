@@ -65,6 +65,9 @@ _last_heard: "Optional[tuple]" = None
 # listen's end): the moments the manager keeps it with the persisted queue
 # (B-353), never a tick in between
 _sounding = False
+# Told where a stretch of sound ends (_sounding falls): the machine's
+# turn-off waits on it for the Stop it sent to settle (silent)
+_fell_silent = threading.Condition(_lock)
 # Whether the stop is kept while an output that plays on with no node
 # (HQPlayer — `plays_on`) still sounds or may: through its listen (a listen's
 # start, a queue edit's write mid-play), gone mid-play (unreachable) or let go
@@ -304,7 +307,22 @@ def silenced(*, plays_on: bool, away: bool = False) -> bool:
         if was:
             _heard_open = plays_on
             _heard_owed = _heard_owed or ("away" if plays_on and away else None)
+            _fell_silent.notify_all()
     return was
+
+
+def sounding() -> bool:
+    """Whether the latest tick sounded a slot of ours."""
+    with _lock:
+        return _sounding
+
+
+def silent(within: float) -> bool:
+    """Wait for the stretch of sound to end — the tick that says the output
+    fell silent settles its stop (track_play_event) — at most `within`
+    seconds: whether it ended. Its event, never a look on a timer."""
+    with _lock:
+        return _fell_silent.wait_for(lambda: not _sounding, timeout=within)
 
 
 def stop_stands() -> None:
@@ -492,7 +510,9 @@ def track_play_event(state_name: str, position: float, length: float,
         settled = moved or (_sounding and not sounds)
         if sounds or settled:
             _heard_open = sounds and plays_on
-        _sounding = sounds
+        fell, _sounding = _sounding and not sounds, sounds
+        if fell:
+            _fell_silent.notify_all()
         if _heard_owed and state_name in _DECISIVE and not again and not (sounds and item is None):
             owed, _heard_owed = _heard_owed, None
             ours = not (external or taken)
