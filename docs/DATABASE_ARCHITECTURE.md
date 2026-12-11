@@ -988,9 +988,11 @@ cache and breaker (`routers/covers._art_lookup`). A share spent is said once
 in the log (info) and on This machine's Background work group (since
 2026-12-11, BG-ROWS-1: "Last.fm allowance · N of M used", what counts against
 it and what has a share of its own, and when room comes back, from
-`lastfm.share`: a refusal's `frees_at`; the whole share used, `moves_at` for
-some and `renews_at` for all of it; the background's part used, `renews_at`
-for the background; the count 0 once `renews_at` passed); a page whose text
+`lastfm.share`: a refusal's `frees_at`, said by whose it is — the share's,
+the first week's (the young keys' half), the network's; the whole share used,
+`moves_at` for some and `renews_at` for all of it; the background's part (its
+number) used, `renews_at` for the background; the count 0 once `renews_at`
+passed); a page whose text
 is not there says "Its description comes later.", and the history import's
 status line pauses until the day the Worker named. MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
