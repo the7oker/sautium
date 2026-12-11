@@ -351,28 +351,6 @@ def holdings_summary() -> Optional[dict]:
             "instruments": _holdings["instruments_n"]}
 
 
-def split_engaged(conn, artist_uuids: list[str]) -> tuple[list[str], list[str]]:
-    """Partition artists into the ENGAGED core — an owned file (here, or in
-    the library of the HQPlayer the node drives: owned_files) or a
-    completed, unskipped listen — asked of every peer in full, and the
-    phantom bulk, asked through the holdings filter."""
-    if not artist_uuids:
-        return [], []
-    rows = db_query(conn, """
-        SELECT DISTINCT ta.artist_id::text AS artist_uuid
-          FROM track_artists ta
-         WHERE ta.artist_id = ANY(%s::uuid[])
-           AND (EXISTS (SELECT 1 FROM owned_files f
-                         WHERE f.track_id = ta.track_id)
-                OR EXISTS (SELECT 1 FROM listening_history lh
-                            WHERE lh.track_id = ta.track_id
-                              AND lh.completed AND NOT lh.skipped))""",
-        [artist_uuids])
-    engaged = {r["artist_uuid"] for r in rows}
-    return ([a for a in artist_uuids if a in engaged],
-            [a for a in artist_uuids if a not in engaged])
-
-
 # ---------------------------------------------------------------------------
 # Pull handlers
 # ---------------------------------------------------------------------------
@@ -1455,37 +1433,57 @@ _ANALYSED = HOLDS_SEGMENTS.format(t="ta.track_id")
 _FEATURED = HOLDS_FEATURES.format(t="ta.track_id")
 _INSTRUMENTED = HOLDS_INSTRUMENTS.format(t="ta.track_id")
 # A track an owned file (here or at the HQPlayer) or a completed, unskipped
-# listen engages — split_engaged's rule, per track.
+# listen engages, per track.
 _ENGAGED_TRACK = """(EXISTS (SELECT 1 FROM owned_files f WHERE f.track_id = {t})
                     OR EXISTS (SELECT 1 FROM listening_history lh
                                 WHERE lh.track_id = {t} AND lh.completed AND NOT lh.skipped))"""
-
-
-RARE_SEARCH_SQL = f"""
-    WITH engaged AS (
+# The same as sets: the engaged tracks and the ENGAGED artists — those with
+# an engaged track, the gate of every walk set that sorts by person
+# (CLAUDE.md: human engagement). Driven from the engaged tracks, tens of
+# thousands, never from track_artists, millions on a node with the phantom
+# layer (QUERY-AUDIT-1 § 3.2).
+_ENGAGED_CTES = """engaged_track AS MATERIALIZED (
+        SELECT track_id FROM owned_files
+        UNION
+        SELECT track_id FROM listening_history WHERE completed AND NOT skipped),
+    engaged AS MATERIALIZED (
         SELECT DISTINCT ta.artist_id
-          FROM track_artists ta
-         WHERE EXISTS (SELECT 1 FROM owned_files f
-                        WHERE f.track_id = ta.track_id)
-            OR EXISTS (SELECT 1 FROM listening_history lh
-                        WHERE lh.track_id = ta.track_id
-                          AND lh.completed AND NOT lh.skipped)
-    )
-    SELECT ta.artist_id::text AS artist_uuid
+          FROM engaged_track x JOIN track_artists ta ON ta.track_id = x.track_id)"""
+# The tracks holding every kind of audio analysis (HOLDS_SEGMENTS,
+# HOLDS_FEATURES, HOLDS_INSTRUMENTS) — the gap sets' complement, driven from
+# embeddings: tens of thousands of rows where the gaps are millions.
+_DONE_CTE = f"""done AS MATERIALIZED (
+        SELECT e.track_id FROM embeddings e
+          LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
+         WHERE {HELD_EMBEDDING}
+           AND {HOLDS_FEATURES.format(t="e.track_id")}
+           AND {HOLDS_INSTRUMENTS.format(t="e.track_id")})"""
+
+
+# "Has an artist a track that …", asked of a few thousand artists, is a probe
+# per artist down its own tracks (the artist index), stopping at the first: a
+# scalar subquery, which the planner keeps per row. Written as EXISTS it is
+# pulled up into a semi-join, and from a CTE's default estimate the planner
+# hashes all of track_artists for it (3.9 M rows to answer for 4 734 artists,
+# measured on the master's copy, WALK-GAPS-1).
+RARE_SEARCH_SQL = f"""
+    WITH {_ENGAGED_CTES}
+    SELECT e.artist_id::text AS artist_uuid
       FROM engaged e
-      JOIN track_artists ta ON ta.artist_id = e.artist_id
-      LEFT JOIN artist_bios ab ON ab.artist_id = ta.artist_id
-     WHERE NOT {_ANALYSED}
-       AND NOT {_FEATURED}
-     GROUP BY ta.artist_id
-     ORDER BY MAX(ab.listeners) ASC NULLS FIRST, ta.artist_id
+      LEFT JOIN artist_bios ab ON ab.artist_id = e.artist_id
+     WHERE (SELECT true FROM track_artists ta              -- a probe per artist (above RARE_SEARCH_SQL)
+             WHERE ta.artist_id = e.artist_id
+               AND NOT {_ANALYSED}
+               AND NOT {_FEATURED}
+             LIMIT 1)
+     ORDER BY ab.listeners ASC NULLS FIRST, e.artist_id
 """
 
 
 def get_rare_search_uuids(conn) -> list[str]:
     """The artists worth an exact DHT key: ENGAGED (an owned file or a
-    completed, unskipped listen — the same gate as split_engaged and the
-    similars pull) with a track this node holds no analysis for, rarest
+    completed, unskipped listen — the same gate as the gap set's core and
+    the similars pull) with a track this node holds no analysis for, rarest
     first (the announce tail's order — the popular ones are found through
     the node key, the rare ones are what a per-artist key is for).
 
@@ -1497,35 +1495,49 @@ def get_rare_search_uuids(conn) -> list[str]:
     return [r["artist_uuid"] for r in db_query(conn, RARE_SEARCH_SQL)]
 
 
-def get_incomplete_artist_uuids(conn) -> list[str]:
-    """
-    Artist UUIDs with at least one track missing analysis in ANY category —
-    segments, features, instruments — the trigger set for a sync run, and
-    what every peer of it is asked about (since 2026-11-10 the internet
-    tier's drain and the master hint too, not only the manual and LAN
-    peers): partial states as well — embeddings landed but features didn't
-    (a transient pull failure, an imported track whose features the records'
-    cutover deleted), or an author's instrument pass came days after its
-    sonic one. Only the DHT's exact keys keep to a track holding neither
-    (get_rare_search_uuids): a partial gap costs no DHT traffic. Inventory +
-    _compute_needed at the peer/category level filter out anything we
-    already have, the peers' instruments filters keep an instruments gap no
-    peer can fill a local test, and the walk reads this set only for a peer
-    that may hold something new — once a run, and again only after a peer
-    imported (sync_walk, BACKGROUND-COST-1): it costs ~10 s and ~0.3 GB of
-    temp files on a node with the phantom layer.
+def gap_tracks_sql(phantoms: bool) -> str:
+    """The walk's gap set, partitioned, as one statement: every track of an
+    artist with a track missing analysis in ANY category — segments,
+    features, instruments, partial states too (embeddings landed but
+    features didn't, an author's instruments came after its sonic records)
+    — as (track, core) rows, one a track. The CORE is a track of such an
+    artist who is engaged, asked of every peer; the rest is the phantom
+    BULK. With the phantom layer off (`phantoms` False), as the carry offer
+    does, only the engaged tracks are read, all of them core, and there is
+    no bulk. Both halves are priced the same way against a peer's holdings
+    filter (SyncClient.run_sync); the split keeps the logs honest about
+    what a run is made of.
 
-    Until 2026-09-19 a missing bio, tag list, similars or track stats was a
-    trigger too; that layer is node-local now (Last.fm's API terms) and no
-    peer can fill it.
-    """
-    rows = db_query(
-        conn,
-        f"""SELECT DISTINCT ta.artist_id::text AS artist_uuid
-           FROM track_artists ta
-           WHERE NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}""",
-    )
-    return [r["artist_uuid"] for r in rows]
+    A track rides with its artist whether or not it lacks anything itself:
+    an imported record of an older methodology is held, so no gap, and a
+    peer's newer one still replaces it (KEPT_RECORD) — what the planner
+    learns only of a track it asks about. Read from the complement, the
+    artists every track of which holds everything (a few thousand), so the
+    millions of gap rows are never sorted or hashed: one pass over
+    track_artists in its key's order (WALK-GAPS-1). Until 2026-12-11 the
+    artists were read first and sent back as a literal array, 310 611 of
+    them on the master (QUERY-AUDIT-1 § 3.1).
+
+    The walk reads it through a server-side cursor (sync_walk.open_gaps):
+    millions of rows on a node with the phantom layer."""
+    source = ("track_artists ta" if phantoms else
+              "engaged_track x JOIN track_artists ta ON ta.track_id = x.track_id")
+    return f"""
+    WITH {_DONE_CTE},
+         {_ENGAGED_CTES},
+         complete AS MATERIALIZED (
+            SELECT h.artist_id
+              FROM (SELECT DISTINCT ta.artist_id
+                      FROM done d JOIN track_artists ta ON ta.track_id = d.track_id) h
+             WHERE (SELECT true FROM track_artists x      -- a probe per artist (above RARE_SEARCH_SQL)
+                     WHERE x.artist_id = h.artist_id
+                       AND x.track_id NOT IN (SELECT track_id FROM done)
+                     LIMIT 1) IS NULL)
+    SELECT ta.track_id AS track,             -- psycopg2 reads a uuid as its text
+           bool_or(ta.artist_id IN (SELECT artist_id FROM engaged)) AS core
+      FROM {source}
+     WHERE ta.artist_id NOT IN (SELECT artist_id FROM complete)
+     GROUP BY ta.track_id"""
 
 
 # The instant a gap set is read at, as the changed-since test reads it: a
@@ -1550,7 +1562,7 @@ def gaps_at(conn):
 def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
     """The tracks written here at or after `since` (gaps_at's instant: a mint,
     the canon's re-key of an id, any change of the row) that miss analysis in
-    any category, as (track, core) rows — core_and_bulk's split read off those
+    any category, as (track, core) rows — gap_tracks_sql's split read off those
     tracks alone: a track of an engaged artist is the core (with the phantom
     layer off, only one an owned file or a completed listen engages itself),
     the rest the bulk. What a peer that had nothing new for us at `since`, and

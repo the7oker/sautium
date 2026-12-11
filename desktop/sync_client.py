@@ -31,7 +31,7 @@ import time
 import unicodedata
 import uuid
 from functools import partial
-from typing import Optional, Callable
+from typing import Callable, Iterable, Iterator, Optional
 
 import psycopg2
 import psycopg2.extras
@@ -415,6 +415,56 @@ def answer_to(result: dict, asked: set) -> dict:
 HOLDINGS_MAX_AGE_S = 15 * 60
 
 
+class Gaps:
+    """What a peer is asked about: tracks this node lacks analysis for, each
+    marked CORE (an engaged artist's, asked of every peer) or phantom BULK,
+    read as batches of (track, core) as often as a run has a peer to ask.
+    This one holds its tracks in a list (the tracks written since a peer's
+    note, a test's); the walk's full set streams from PostgreSQL a batch at
+    a time (sync_walk.HeldGaps), so a run never holds millions of ids."""
+
+    def __init__(self, core: Iterable[str] = (), bulk: Iterable[str] = ()):
+        # in random order: core first would make the first requests the core
+        self._rows = [(t, True) for t in core] + [(t, False) for t in bulk]
+        random.shuffle(self._rows)
+        self.total = len(self._rows)
+        self.core_n: Optional[int] = sum(1 for _, c in self._rows if c)
+
+    def batches(self) -> Iterator[list[tuple[str, bool]]]:
+        if self._rows:
+            yield self._rows
+
+    def tracks(self) -> Iterator[str]:
+        for batch in self.batches():
+            for track, _core in batch:
+                yield track
+
+    def said(self) -> str:
+        """The make-up of the set for a log line: core and bulk once known."""
+        if self.core_n is None:
+            return f"{self.total} tracks"
+        bulk = self.total - self.core_n
+        return f"{self.core_n} core" + (f" + {bulk} phantom-bulk" if bulk else "") + " tracks"
+
+    def close(self) -> None:
+        pass
+
+
+def _chunks(tracks: Iterable[str], size: int) -> Iterator[list[str]]:
+    """`tracks` in lists of at most `size`, each in random order: a request's
+    order says nothing of which of its tracks are core."""
+    chunk: list[str] = []
+    for track in tracks:
+        chunk.append(track)
+        if len(chunk) == size:
+            random.shuffle(chunk)
+            yield chunk
+            chunk = []
+    if chunk:
+        random.shuffle(chunk)
+        yield chunk
+
+
 class SharingOff(Exception):
     """The owner turned P2P sharing off while a pull went on: nothing more is
     asked of the peer."""
@@ -508,13 +558,6 @@ class SyncClient:
             self._conn.close()
             self._conn = None
 
-    def _get_local_track_uuids(self) -> list[str]:
-        """Get all track UUIDs from the local database."""
-        conn = self._get_conn()
-        with conn.cursor() as cur:
-            cur.execute("SELECT id::text FROM tracks ORDER BY id")
-            return [row[0] for row in cur.fetchall()]
-
     # The existence check is bounded by the INVENTORY, never by the
     # table: a filled node holds millions of rows per category and a run
     # asks about a few thousand — reading the whole table per category,
@@ -561,15 +604,10 @@ class SyncClient:
                 self.run_cache["lacking_only_instruments"] = {row[0] for row in cur.fetchall()}
         return self.run_cache["lacking_only_instruments"]
 
-    def run_sync(self, track_uuids: list[str] = None,
-                 bulk_track_uuids: Optional[list[str]] = None) -> dict:
+    def run_sync(self, gaps: Gaps) -> dict:
         """
-        Run full synchronization.
-
-        Args:
-            track_uuids: the CORE — tracks of engaged artists; None = every
-                local track.
-            bulk_track_uuids: the phantom BULK.
+        Run full synchronization of `gaps` (Gaps: the core — tracks of
+        engaged artists — and the phantom bulk).
 
         Core and bulk are priced the same way against the peer's holdings
         filter: one filter download and a handful of exact questions about
@@ -581,28 +619,19 @@ class SyncClient:
         """
         self._pulled = {}
         try:
-            return self._run_sync_inner(track_uuids, bulk_track_uuids or [])
+            return self._run_sync_inner(gaps)
         except SharingOff:
             self._progress("P2P sharing is off — nothing more is asked of this peer.")
             return {**self._pulled, "error": "sharing_off"}
         finally:
             self._close_conn()
 
-    def _run_sync_inner(self, track_uuids: list[str],
-                        bulk_track_uuids: list[str]) -> dict:
-        # Step 1: Get track UUIDs
-        if track_uuids is None:
-            self._progress("Getting local track UUIDs...")
-            track_uuids = self._get_local_track_uuids()
-
-        if not track_uuids and not bulk_track_uuids:
+    def _run_sync_inner(self, gaps: Gaps) -> dict:
+        if not gaps.total:
             self._progress("No tracks to sync.")
             return {"total_tracks": 0}
 
-        self._progress(
-            f"Syncing analysis for {len(track_uuids)} tracks"
-            + (f" + {len(bulk_track_uuids)} phantom-bulk tracks"
-               if bulk_track_uuids else "") + "...")
+        self._progress(f"Syncing analysis for {gaps.said()}...")
 
         # Step 2: Capability probe — does the peer serve sealed segments?
         health = self.api.get_health() or {}
@@ -619,13 +648,10 @@ class SyncClient:
         # exact inventory only about the hits. Until 2026-09-08 the core
         # was always asked in full: a 3M-track master paid 48 exact
         # requests per peer per run for what the filter answers in a
-        # second.
-        # One list in random order: the core (the engaged artists' tracks)
-        # and the bulk ride the same requests, so a request's order or its
-        # chunk does not tell which tracks this node owns or listened to.
-        asked = list(track_uuids) + list(bulk_track_uuids)
-        random.shuffle(asked)
-        inventory = self._holdings_inventory(health, asked)
+        # second. The core and the bulk ride the same requests, in random
+        # order within each (_chunks), so a request's order or its chunk
+        # does not tell which tracks this node owns or listened to.
+        inventory = self._holdings_inventory(health, gaps)
         if inventory is None:
             self._progress("Inventory request failed.")
             return {"error": "inventory_failed"}
@@ -677,16 +703,15 @@ class SyncClient:
                 time.sleep(wait)
         return None
 
-    def _fetch_inventory(self, track_uuids: list[str]) -> Optional[dict]:
+    def _fetch_inventory(self, gaps: Gaps) -> Optional[dict]:
         """Inventory in ≤INVENTORY_CHUNK slices, merged: chunks are disjoint
         track sets, so list values concatenate."""
-        requests = [track_uuids[i:i + INVENTORY_CHUNK]
-                    for i in range(0, len(track_uuids), INVENTORY_CHUNK)]
+        n = math.ceil(gaps.total / INVENTORY_CHUNK)
         merged: dict = {k: [] for k in EMPTY_INVENTORY}
-        for i, tracks in enumerate(requests, 1):
+        for i, tracks in enumerate(_chunks(gaps.tracks(), INVENTORY_CHUNK), 1):
             t0 = time.monotonic()
             part = self._ask(lambda: self.api.sync_inventory(tracks), "tracks",
-                             f"Inventory {i}/{len(requests)}")
+                             f"Inventory {i}/{n}")
             if part is None:
                 return None
             asked = set(tracks)
@@ -694,11 +719,11 @@ class SyncClient:
                 if isinstance(v, list):
                     merged.setdefault(k, []).extend(_asked(v, asked))
             self._progress(
-                f"  inventory {i}/{len(requests)}: {len(tracks)} tracks "
+                f"  inventory {i}/{n}: {len(tracks)} tracks "
                 f"in {time.monotonic() - t0:.1f}s")
         return merged
 
-    def _holdings_inventory(self, health: dict, tracks: list[str]) -> Optional[dict]:
+    def _holdings_inventory(self, health: dict, gaps: Gaps) -> Optional[dict]:
         """Inventory for our gaps by the cheaper direction: the peer's
         holdings filters (one download, cached by version, tested locally)
         when the ask is bigger than the filters, the exact inventory
@@ -716,8 +741,8 @@ class SyncClient:
         if "holdings" not in self.peer_capabilities:
             self._progress(
                 f"  peer has no holdings filter — asking about "
-                f"{len(tracks)} tracks directly")
-            return self._fetch_inventory(tracks)
+                f"{gaps.total} tracks directly")
+            return self._fetch_inventory(gaps)
 
         key = holdings_key(self.api)
         cached = self.holdings_cache.get(key)
@@ -732,14 +757,14 @@ class SyncClient:
         else:
             # Price the two directions: ~40 bytes per uuid on the wire
             # against ~1.2 bytes per held element in the filter.
-            ask_cost = len(tracks) * 40
+            ask_cost = gaps.total * 40
             if summary:
                 fetch_cost = (summary.get("tracks", 0) + summary.get("instruments", 0)) * 1.2
                 if fetch_cost > ask_cost:
                     self._progress(
-                        f"  {len(tracks)} track gaps weigh less than the "
+                        f"  {gaps.total} track gaps weigh less than the "
                         f"peer's filter — asking directly")
-                    return self._fetch_inventory(tracks)
+                    return self._fetch_inventory(gaps)
             payload = self._ask(
                 lambda: self.api.sync_holdings(cached["version"] if cached else None),
                 "version", "Holdings")
@@ -764,15 +789,15 @@ class SyncClient:
 
         self.tested_version = filters["version"]
         only_instruments = self._lacking_only_instruments()
-        hits = filters["tracks"].hits([t for t in tracks if t not in only_instruments])
-        if filters.get("instruments") is not None:
-            hits += filters["instruments"].hits([t for t in tracks if t in only_instruments])
-            random.shuffle(hits)
+        held, instruments = filters["tracks"], filters.get("instruments")
+        hits = [t for t in gaps.tracks()
+                if (instruments is not None and t in instruments
+                    if t in only_instruments else t in held)]
         self._progress(
-            f"  holdings filter: {len(hits)} of {len(tracks)} tracks worth asking")
+            f"  holdings filter: {len(hits)} of {gaps.said()} worth asking")
         if not hits:
             return dict(EMPTY_INVENTORY)
-        return self._fetch_inventory(hits)
+        return self._fetch_inventory(Gaps(hits))
 
     def _protected_analysis_tracks(self, uuids: list[str]) -> set:
         """Tracks whose local analysis a peer import must never replace: what

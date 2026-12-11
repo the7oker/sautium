@@ -110,7 +110,7 @@ class _Peer:
 
 
 def _walk(peer, dsn, track) -> None:
-    sync_client.SyncClient(peer, dsn).run_sync([track])
+    sync_client.SyncClient(peer, dsn).run_sync(sync_client.Gaps([track]))
 
 
 def _segments(conn, track) -> int:

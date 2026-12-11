@@ -9,7 +9,7 @@ import uuid
 
 from desktop import sync_client
 from desktop.p2p.bloom import BloomFilter
-from desktop.sync_client import EMPTY_INVENTORY, SyncClient
+from desktop.sync_client import EMPTY_INVENTORY, Gaps, SyncClient
 
 
 def _uuids(n):
@@ -59,7 +59,7 @@ def test_core_gaps_are_filtered_like_the_bulk():
     core_t, bulk_t = _uuids(3000), _uuids(3000)
     held_t = core_t[:2] + bulk_t[:3]
     api = _Api(held_t)
-    inv = _client(api)._holdings_inventory(api.get_health(), core_t + bulk_t)
+    inv = _client(api)._holdings_inventory(api.get_health(), Gaps(core_t, bulk_t))
     assert inv is not None
     asked_t = [u for tracks in api.asked for u in tracks]
     # every held element is asked about — core and bulk alike — and a 1 %
@@ -80,7 +80,7 @@ def test_an_instruments_gap_is_asked_only_where_the_peers_instruments_filter_hol
     peer_sonic = only_instruments + lacking + complete
     api = _Api(peer_sonic, instrumented=only_instruments[:1] + lacking[1:])
     _client(api, only_instruments=only_instruments)._holdings_inventory(
-        api.get_health(), only_instruments + lacking + complete + noise)
+        api.get_health(), Gaps(only_instruments + lacking + complete + noise))
     asked = {u for tracks in api.asked for u in tracks}
     assert only_instruments[0] in asked and not set(only_instruments[1:]) & asked
     assert set(lacking) <= asked and set(complete) <= asked
@@ -88,7 +88,7 @@ def test_an_instruments_gap_is_asked_only_where_the_peers_instruments_filter_hol
 
     old = _Api(peer_sonic)              # a peer that publishes no instruments filter
     _client(old, only_instruments=only_instruments)._holdings_inventory(
-        old.get_health(), only_instruments + lacking + noise)
+        old.get_health(), Gaps(only_instruments + lacking + noise))
     asked = {u for tracks in old.asked for u in tracks}
     assert not set(only_instruments) & asked and set(lacking) <= asked
 
@@ -96,24 +96,24 @@ def test_an_instruments_gap_is_asked_only_where_the_peers_instruments_filter_hol
 def test_small_ask_goes_directly_and_no_filter_means_direct():
     core_t = _uuids(5)
     big = _Api(_uuids(20000))         # filter heavier than a 5-uuid ask
-    _client(big)._holdings_inventory(big.get_health(), core_t)
-    assert big.asked == [core_t]
+    _client(big)._holdings_inventory(big.get_health(), Gaps(core_t))
+    assert [sorted(a) for a in big.asked] == [sorted(core_t)]
     plain = _Api([], capabilities=("segments",))   # no holdings capability at all
-    _client(plain)._holdings_inventory(plain.get_health(), core_t)
-    assert plain.asked == [core_t]
+    _client(plain)._holdings_inventory(plain.get_health(), Gaps(core_t))
+    assert [sorted(a) for a in plain.asked] == [sorted(core_t)]
 
 
 def test_nothing_held_is_an_empty_inventory_not_a_failure(monkeypatch):
     monkeypatch.setattr(sync_client.time, "sleep", lambda s: None)
     api = _Api([])                      # an empty filter never hits
-    inv = _client(api)._holdings_inventory(api.get_health(), _uuids(3000))
+    inv = _client(api)._holdings_inventory(api.get_health(), Gaps(_uuids(3000)))
     assert inv == dict(EMPTY_INVENTORY) and api.asked == []
 
     class _Down(_Api):
         def sync_holdings(self, have=None):
             return None
     down = _Down(_uuids(5))
-    assert _client(down)._holdings_inventory(down.get_health(), _uuids(3000)) is None
+    assert _client(down)._holdings_inventory(down.get_health(), Gaps(_uuids(3000))) is None
 
 
 def test_a_busy_peer_is_asked_again_after_the_wait_it_names(monkeypatch):
@@ -143,21 +143,21 @@ def test_a_busy_peer_is_asked_again_after_the_wait_it_names(monkeypatch):
 
     held = _uuids(3000)
     api = _Busy(held[:2])
-    inv = _client(api)._holdings_inventory(api.get_health(), held)
+    inv = _client(api)._holdings_inventory(api.get_health(), Gaps(held))
     assert inv is not None and set(held[:2]) <= set(inv["tracks"])
     assert waits == [30, 30]
 
     waits.clear()
     direct = _Busy([], capabilities=("segments",))
-    assert _client(direct)._fetch_inventory(_uuids(3))["tracks"]
+    assert _client(direct)._fetch_inventory(Gaps(_uuids(3)))["tracks"]
     assert waits == [30]
 
 
 def test_merged_inventory_never_aliases_the_shared_empty_constant():
     api = _Api([], capabilities=("segments",))
     tracks = _uuids(3)
-    inv = _client(api)._fetch_inventory(tracks)
-    assert inv["tracks"] == tracks
+    inv = _client(api)._fetch_inventory(Gaps(tracks))
+    assert sorted(inv["tracks"]) == sorted(tracks)
     assert EMPTY_INVENTORY == {"tracks": [], "embeddings": [], "audio_features": [],
                                "instruments": []}
 
@@ -169,9 +169,45 @@ def test_the_core_and_the_bulk_ride_one_list_in_random_order():
     api = _Api([], capabilities=())
     client = _client(api)
     client.api = api
-    out = client._run_sync_inner(core_t, bulk_t)
+    out = client._run_sync_inner(Gaps(core_t, bulk_t))
     assert "error" not in out
     asked = [u for tracks in api.asked for u in tracks]
     assert sorted(asked) == sorted(core_t + bulk_t)
     assert asked[:100] != core_t and set(asked[:100]) != set(core_t)
 
+
+
+class _Streamed(Gaps):
+    """The gap set as the walk streams it: batches, the core known only once
+    a full read has counted it (sync_walk.HeldGaps)."""
+
+    def __init__(self, core, bulk, batch):
+        rows = [(t, True) for t in core] + [(t, False) for t in bulk]
+        self._parts = [rows[i:i + batch] for i in range(0, len(rows), batch)]
+        self.total, self.core_n, self.reads = len(rows), None, 0
+
+    def batches(self):
+        self.reads += 1
+        yield from self._parts
+
+
+def test_a_streamed_gap_set_is_tested_batch_by_batch_and_asked_in_shuffled_chunks(monkeypatch):
+    """The filter is tested a batch at a time, never over a list of the
+    whole set; a direct ask goes in INVENTORY_CHUNK slices, each in random
+    order, so a chunk read core first does not send the core first."""
+    core_t, bulk_t = _uuids(2500), _uuids(2500)
+    held = core_t[:3] + bulk_t[-3:]
+    api = _Api(held)
+    gaps = _Streamed(core_t, bulk_t, batch=700)
+    inv = _client(api)._holdings_inventory(api.get_health(), gaps)
+    asked = [u for tracks in api.asked for u in tracks]
+    assert set(held) <= set(asked) and len(asked) < 200 and set(inv["tracks"]) == set(asked)
+    assert gaps.reads == 1
+
+    monkeypatch.setattr(sync_client, "INVENTORY_CHUNK", 1000)
+    direct = _Api([], capabilities=())
+    gaps = _Streamed(core_t, bulk_t, batch=700)
+    _client(direct)._holdings_inventory(direct.get_health(), gaps)
+    assert [len(a) for a in direct.asked] == [1000] * 5
+    assert sorted(u for a in direct.asked for u in a) == sorted(core_t + bulk_t)
+    assert direct.asked[0] != core_t[:1000] and set(direct.asked[0]) == set(core_t[:1000])

@@ -82,9 +82,9 @@ physical files — locality is enforced by *code*, not constraints:
   when a person opens his page (`lastfm.ask_page`). Before, bio-time
   similars went to every owned artist and `backfill_similar` to every
   engaged one.
-- `desktop/p2p/sync_queries.py` `split_engaged` — the sync walk asks
-  every peer in full only for the engaged core (the same predicate);
-  the phantom bulk goes through the holdings filter. Imported Last.fm
+- `desktop/p2p/sync_queries.py` `gap_tracks_sql` — the sync walk's
+  core is the engaged artists' tracks (the same predicate), the rest the
+  phantom bulk; both are priced through the holdings filter. Imported Last.fm
   listens (2026-09-24) are completed listens and count.
 
 ### Why UUID v5 makes phantom→local seamless
