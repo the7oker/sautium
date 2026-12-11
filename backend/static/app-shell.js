@@ -19541,8 +19541,14 @@
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
       // and the change of the kept renderers it holds
       _outputListListed = data.scan ? (data.scan.listed ?? null) : null;
+      // (_outputListListed moves ahead at a word, as its read starts)
+      _outputListRead = data.scan ? { boot: data.scan.boot, listed: data.scan.listed ?? 0 } : null;
       const dlna = (data.outputs || []).find(o => o.type === 'dlna');
       _outputRenderers = new Map(((dlna && dlna.renderers) || []).map(r => [r.udn, r]));
+      // a forgotten renderer this read lists again: its own row
+      for (const [udn, held] of _outputForgets) {
+        if (held.state === 'forgotten' && _listedAgain(held)) _outputForgets.delete(udn);
+      }
     }
     if (!data) {
       paintBody(body, '<div class="placeholder">Could not load the settings.</div>');
@@ -19585,14 +19591,20 @@
      what the renderers the node keeps answered at its start (`running.kept`,
      B-369) redraws their rows' dots in place too; its end reads the list
      again, once (B-222, OUTPUT-SCAN-1). A change of the kept renderers
-     (`listed`: one kept at a pick, a Forget, its Undo — on any page) reads
+     (`listed`: one kept at a pick, a Forget — on any page) reads
      it once: marked read as the read starts — the node writes before it
      tells, so that read holds it, and the words after it start no other
      read to cancel this one. */
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
   let _outputListListed = null;    // the change of the kept renderers it was read after
+  let _outputListRead = null;      // the drawn read's own words: { boot, listed }
   let _outputRenderers = new Map(); // the renderer rows as the list was last read, by UDN
+  let _outputRowWords = null;      // what a renderer's row is drawn with, from that read
+  // A renderer's Forget as the screen holds it, by UDN (_forgetRenderer):
+  // asked, sent or forgotten, its row drawn in the place it had at its ×
+  // until the screen is left
+  const _outputForgets = new Map();
   let _outputScanSubs = null;
 
   function _takeOutputScan(scan) {
@@ -19629,6 +19641,10 @@
       _outputScanSubs.forEach(sub => sub.abort());
       _outputScanSubs = null;
       _outputHqpHere = null;
+      // a question left unanswered is no Forget; what was forgotten is
+      // simply gone at the next visit
+      for (const held of _outputForgets.values()) if (held.answer) held.answer(false);
+      _outputForgets.clear();
     };
     window.addEventListener('sautium:route', left);
   }
@@ -19769,43 +19785,155 @@
       + (why ? `<div class="output-scan-said">${escapeProfileHtml(why)}</div>` : '');
   }
 
-  // A renderer's Forget, done at the tap: the list is read again (no scan),
-  // and the toast's Undo hands back what the node answered it took — the
-  // pin, the selection, a scan's row (routers/player.py dlna_restore) — so
-  // nothing is lost that asks a dialog first. What its Seeks showed is
-  // learnt again at its next Seeks. One toast a renderer: a second Forget
-  // leaves the first one's Undo standing.
-  async function _forgetRenderer(udn) {
-    const key = 'output.forget.' + udn;
-    const post = (path, body) => fetch(path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const refused = async (r, title, words) => {
-      const err = r ? await r.json().catch(() => ({})) : {};
-      const detail = typeof err.detail === 'string' ? err.detail : '';
-      notices.toast({ kind: 'error', key, title, text: escapeProfileHtml(
-        detail || (r ? words : 'The node is not answering right now. Try again.')) });
-    };
-    // the list is read again on the node's word of the change (`listed`),
-    // on this page and any other, never from here
-    const r = await post('/api/player/outputs/dlna/remove', { udn }).catch(() => null);
-    if (!r || !r.ok) { await refused(r, 'Renderer not forgotten', 'Could not forget it.'); return; }
-    const taken = await r.json();
-    if (!taken.removed) {
-      notices.toast({ kind: 'info', key, title: 'Already forgotten',
-                      text: 'The node no longer lists this renderer.' });
-      return;
+  /* A renderer's Forget (B-370, DLNA-FORGET-1). Its × asks in the row's own
+     place, as a chat's trash does (`confirmDeleteRow`, the same bar): the
+     question on the left, Forget and Cancel on the right, Cancel where the
+     × was, so the second tap of a double-tap on the × cancels — harmless.
+     - the question stays until a tap answers it, its buttons disabled while
+       the Forget is out;
+     - forgotten, the row stays, still, in its place for the visit, so the
+       row under it never moves up under a second tap; a read that lists the
+       renderer again after the Forget (a scan begun after it found it, a
+       pick on another page kept it) draws its row there instead.
+     The list is read again on the node's word of the change (`listed`), on
+     this page and any other, never from here. What its Seeks showed is
+     learnt again at its next Seeks. */
+  async function _forgetRenderer(root, row) {
+    const udn = row.dataset.udn;
+    const held = { udn, name: (_outputRenderers.get(udn) || {}).name || 'Renderer', drawn: row.innerHTML,
+                   at: [...root.querySelectorAll('[data-dlna-row]')].indexOf(row),
+                   state: 'asking', answer: null };
+    _outputForgets.set(udn, held);
+    const ours = () => _outputForgets.get(udn) === held;
+    try {
+      while (ours()) {
+        const yes = await new Promise(resolve => { held.answer = resolve; _redrawRendererRow(root, udn); });
+        if (!yes) break;
+        held.state = 'sending';
+        _redrawRendererRow(root, udn);
+        const r = await fetch('/api/player/outputs/dlna/remove', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ udn }) })
+          .catch(() => null);
+        if (r && r.ok) {
+          const taken = await r.json();
+          Object.assign(held, { state: 'forgotten', output: taken.output, boot: taken.boot, listed: taken.listed });
+          // the list read while it was out may list it again already
+          if (_listedAgain(held)) _outputForgets.delete(udn);
+          return;
+        }
+        const err = r ? await r.json().catch(() => ({})) : {};
+        const detail = typeof err.detail === 'string' ? err.detail : '';
+        notices.toast({ kind: 'error', key: 'output.forget.' + udn, title: 'Renderer not forgotten',
+                        text: escapeProfileHtml(detail || (r ? 'Could not forget it.'
+                          : 'The node is not answering right now. Try again.')) });
+        held.state = 'asking';
+      }
+      if (ours()) _outputForgets.delete(udn);
+    } finally {
+      _redrawRendererRow(root, udn);
     }
-    const name = escapeProfileHtml(taken.renderer.name || 'The renderer');
-    notices.toast({
-      kind: 'info', key, title: `${name} forgotten`,
-      text: 'It is off the list. A scan lists it again if it can reach it, or add it by address; choose it to keep it.'
-        + (taken.output ? ' It was the audio output: choose another before you play.' : ''),
-      action: { label: 'Undo', run: async () => {
-        const back = await post('/api/player/outputs/dlna/restore', {
-          renderer: taken.renderer, pinned: taken.pinned, chosen: taken.chosen }).catch(() => null);
-        if (!back || !back.ok) await refused(back, `${name} not put back`, 'Could not put it back.');
-      } },
-    });
+  }
+
+  // Whether the list as last read lists a forgotten renderer again: read
+  // after its Forget (the read's words are taken before its rows, so a
+  // `listed` at or past the Forget's own, in the node's same boot, says the
+  // rows came after it) and listing it — a scan begun after it found it, a
+  // pick kept it. A read of another boot is no word either way: the row
+  // stays as forgotten.
+  function _listedAgain(held) {
+    const read = _outputListRead;
+    return _outputRenderers.has(held.udn) && read !== null
+      && read.boot === held.boot && read.listed >= held.listed;
+  }
+
+  // A renderer's row as the list draws it, from the words of the last read
+  // (_renderOutputs)
+  function _rendererRow(r) {
+    const { active, lookedFor, mark, mono } = _outputRowWords;
+    const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
+    // Known — kept (played to, or added by address) or reached by an
+    // earlier scan — and not answering the last look: listed, dimmed,
+    // instead of vanishing. A phone with its app closed is the everyday
+    // case, never an error. No word of it yet (a start, the scan's look
+    // still out): looked for, redrawn as the scan goes.
+    const asleep = r.answering === false;
+    const unknown = r.answering == null;
+    const state = r.answering ? 'online' : asleep ? 'asleep' : lookedFor ? 'checking' : 'offline';
+    // Removable whatever put it in the list. A renderer that was
+    // discovered once and has since moved networks is exactly the entry a
+    // user most wants gone, and it used to be the one entry they couldn't
+    // touch.
+    const unpin = `
+            <button data-action="remove-renderer" data-udn="${escapeProfileHtml(r.udn)}"
+              style="background:none;border:none;color:var(--color-text-dim);font-size:calc(15*var(--px));padding:0 calc(4*var(--px));cursor:pointer;line-height:1;"
+              title="Forget this renderer" aria-label="Forget ${escapeProfileHtml(r.name || 'Renderer')}">&times;</button>`;
+    // The address, because which network a device is on decides whether
+    // it can play at all — and two entries named "BubbleUPnP" are
+    // otherwise indistinguishable.
+    let host = '';
+    try { host = new URL(r.location || '').hostname; } catch (e) { host = ''; }
+    return `
+        <div class="form-row stacked is-clickable${asleep ? ' is-quiet' : ''}" data-action="select-renderer" data-dlna-row data-udn="${escapeProfileHtml(r.udn)}">
+          <div class="row-stack">
+            <span class="row-stack-label">${escapeProfileHtml(r.name || 'Renderer')}</span>
+            <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
+          </div>
+          <div class="row-stack-value">
+            <span style="${mono}"><span${unknown ? ` data-scan-unknown${r.pinned ? ` data-kept="${escapeProfileHtml(r.udn)}"` : ''}` : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
+          </div>
+        </div>`;
+  }
+
+  // A Forget's row: the row as drawn at its ×, hidden, holds the place, and
+  // over it the chat row's confirm bar or, forgotten, what became of it.
+  // The words name no device: they fit the row whatever its name.
+  function _heldRendererRow(held) {
+    const off = held.state === 'sending' ? ' disabled' : '';
+    const over = held.state === 'forgotten'
+      ? `<span class="output-held-said${held.output ? ' is-output' : ''}">${held.output
+              ? 'Forgotten — choose another output'
+              : 'Forgotten — Rescan or add it by address'}</span>`
+      : `<span class="ai-confirm-ask">Forget this device?</span>
+            <button type="button" class="ai-confirm-btn is-danger" data-forget-answer="yes"${off}>Forget</button>
+            <button type="button" class="ai-confirm-btn" data-forget-answer="no"${off}>Cancel</button>`;
+    return `
+        <div class="form-row stacked output-held${held.state === 'forgotten' ? ' is-forgotten' : ''}" data-dlna-row data-held-udn="${escapeProfileHtml(held.udn)}">
+          <div class="output-held-under" inert>${held.drawn}</div>
+          <div class="output-held-over" tabindex="-1"${held.state === 'forgotten' ? ''
+            : ` role="group" aria-label="Forget ${escapeProfileHtml(held.name)}?"`}><div class="ai-confirm-bar">${over}</div></div>
+        </div>`;
+  }
+
+  // One renderer's row drawn again in place — a Forget's step
+  function _redrawRendererRow(root, udn) {
+    const row = [...root.querySelectorAll('[data-dlna-row]')]
+      .find(el => (el.dataset.heldUdn || el.dataset.udn) === udn);
+    if (row) {
+      const held = _outputForgets.get(udn);
+      const r = _outputRenderers.get(udn);
+      if (held) row.outerHTML = _heldRendererRow(held);
+      else if (r) row.outerHTML = _rendererRow(r);
+      else row.remove();
+    }
+    _markHeldRows(root);
+    // Focus the outerHTML took goes back where the person's eyes are: the
+    // question, what became of the row, or the row's × given back
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const back = root.querySelector(`[data-held-udn="${CSS.escape(udn)}"] .output-held-over`)
+      || root.querySelector(`[data-dlna-row][data-udn="${CSS.escape(udn)}"] [data-action="remove-renderer"]`);
+    if (back) back.focus({ preventScroll: true });
+  }
+
+  function _markHeldRows(root) {
+    // while a question is up the other ×s are dimmed: one Forget at a time
+    const list = root.querySelector('[data-output-content]');
+    const asking = [..._outputForgets.values()].some(held => held.state !== 'forgotten');
+    if (list) list.classList.toggle('is-asking', asking);
+    // a redraw of the whole list while the question had the focus gives it back
+    const asked = root.querySelector('[data-held-udn] .output-held-over[role="group"]');
+    if (asked && (!document.activeElement || document.activeElement === document.body)) {
+      asked.focus({ preventScroll: true });
+    }
   }
 
   function _renderOutputs(data) {
@@ -19937,46 +20065,20 @@
 
     let dlnaRows = '';
     if (dlna && dlna.available) {
-      const rows = (dlna.renderers || []).map(r => {
-        const sel = active.type === 'dlna' && active.renderer_udn === r.udn;
-        // Known — kept (played to, or added by address) or reached by an
-        // earlier scan — and not answering the last look: listed, dimmed,
-        // instead of vanishing. A phone with its app closed is the everyday
-        // case, never an error. No word of it yet (a start, the scan's look
-        // still out): looked for, redrawn as the scan goes.
-        const asleep = r.answering === false;
-        if (asleep) quiet = true;
-        const unknown = r.answering == null;
-        const state = r.answering ? 'online' : asleep ? 'asleep' : lookedFor ? 'checking' : 'offline';
-        // Removable whatever put it in the list. A renderer that was
-        // discovered once and has since moved networks is exactly the entry a
-        // user most wants gone, and it used to be the one entry they couldn't
-        // touch.
-        const unpin = `
-            <button data-action="remove-renderer" data-udn="${escapeProfileHtml(r.udn)}"
-              style="background:none;border:none;color:var(--color-text-dim);font-size:calc(15*var(--px));padding:0 calc(4*var(--px));cursor:pointer;line-height:1;"
-              title="Forget this renderer">&times;</button>`;
-        // The address, because which network a device is on decides whether
-        // it can play at all — and two entries named "BubbleUPnP" are
-        // otherwise indistinguishable.
-        let host = '';
-        try { host = new URL(r.location || '').hostname; } catch (e) { host = ''; }
-        return `
-        <div class="form-row stacked is-clickable${asleep ? ' is-quiet' : ''}" data-action="select-renderer" data-udn="${escapeProfileHtml(r.udn)}">
-          <div class="row-stack">
-            <span class="row-stack-label">${escapeProfileHtml(r.name || 'Renderer')}</span>
-            <span style="display:inline-flex;align-items:center;gap:calc(6*var(--px));">${unpin}${mark(sel)}</span>
-          </div>
-          <div class="row-stack-value">
-            <span style="${mono}"><span${unknown ? ` data-scan-unknown${r.pinned ? ` data-kept="${escapeProfileHtml(r.udn)}"` : ''}` : ''}>${_hqpDot(state)}</span> · ${escapeProfileHtml(host || 'DLNA')}${r.model ? ' · ' + escapeProfileHtml(r.model) : ''}</span>
-          </div>
-        </div>`;
-      }).join('');
-      const empty = (dlna.renderers || []).length ? '' : `
+      _outputRowWords = { active, lookedFor, mark, mono };
+      const rows = (dlna.renderers || []).filter(r => !_outputForgets.has(r.udn)).map(r => {
+        if (r.answering === false) quiet = true;
+        return _rendererRow(r);
+      });
+      // A Forget's row is drawn in the place it had at its × (B-370): asked,
+      // sent or forgotten, whatever this read lists
+      [..._outputForgets.values()].sort((a, b) => a.at - b.at)
+        .forEach(held => rows.splice(Math.min(held.at, rows.length), 0, _heldRendererRow(held)));
+      const empty = rows.length ? '' : `
         <div class="form-row stacked">
           <div class="row-stack-sub" data-scan-empty="dlna">${escapeProfileHtml(_outputEmptyWords('dlna', data.scan))}</div>
         </div>`;
-      dlnaRows = rows + empty;
+      dlnaRows = rows.join('') + empty;
     } else if (dlna) {
       dlnaRows = `
         <div class="form-row disabled stacked">
@@ -20217,14 +20319,51 @@
     root.querySelectorAll('[data-action="set-quality"]').forEach(el =>
       el.addEventListener('click', () =>
         putOutput({ stream_quality: el.dataset.quality })));
+    // The renderer rows answer through the list, one listener, so a row
+    // drawn again in place (a Forget's step) needs no wiring of its own.
     // A pick is the row as the list was last read, into the output's write
     // chain at the tap: taps land in tap order and the last one stands.
-    root.querySelectorAll('[data-action="select-renderer"]').forEach(el =>
-      el.addEventListener('click', (e) => {
+    const list = root.querySelector('[data-output-content]');
+    const answerHeld = (el, yes) => {
+      const held = _outputForgets.get(el.closest('[data-held-udn]').dataset.heldUdn);
+      if (!held || !held.answer) return false;
+      const said = held.answer;
+      held.answer = null;
+      said(yes);
+      return true;
+    };
+    list.addEventListener('click', (e) => {
+      const forget = e.target.closest('[data-action="remove-renderer"]');
+      if (forget) {
+        // a triple tap's third lands on the × that Cancel gave back
         if (e.detail > 1) return;
-        const r = _outputRenderers.get(el.dataset.udn);
-        if (r) putOutput({ type: 'dlna', renderer: r });
-      }));
+        // one Forget at a time on the screen, from its question to its answer
+        onceInFlight(root, () => _forgetRenderer(root, forget.closest('[data-dlna-row]')));
+        return;
+      }
+      const answer = e.target.closest('[data-forget-answer]');
+      if (answer) {
+        const yes = answer.dataset.forgetAnswer === 'yes';
+        // a refusal that answers inside a double-tap on Forget asks again
+        // under its second tap: that tap is no second Forget
+        if (!(yes && e.detail > 1)) answerHeld(answer, yes);
+        return;
+      }
+      const pick = e.target.closest('[data-action="select-renderer"]');
+      if (!pick || e.detail > 1) return;
+      const r = _outputRenderers.get(pick.dataset.udn);
+      if (r) putOutput({ type: 'dlna', renderer: r });
+    });
+    list.addEventListener('keydown', (e) => {
+      const at = e.key === 'Escape' && e.target.closest('[data-held-udn]');
+      const held = at && _outputForgets.get(at.dataset.heldUdn);
+      if (!held || held.state === 'forgotten') return;
+      // the question owns Escape, its Forget sent or not: a Cancel when it
+      // can be one, and the tablet's window stays
+      e.stopPropagation();
+      answerHeld(e.target, false);
+    });
+    _markHeldRows(root);
     const gear = root.querySelector('[data-action="hqp-settings"]');
     if (gear) {
       gear.addEventListener('click', e => {
@@ -20246,16 +20385,6 @@
           }
           await hqpHere.read();
         });
-      }));
-    root.querySelectorAll('[data-action="remove-renderer"]').forEach(el =>
-      el.addEventListener('click', (e) => {
-        e.stopPropagation();   // the × sits inside the select-renderer row
-        // one Forget at a time on the screen while its POST is out; the
-        // row goes at the node's word after it, and the next row then under
-        // the finger is open to a tap (a still row in its place is the
-        // owner's to decide: DLNA-REMEMBER-1 record § 8)
-        if (e.detail > 1) return;
-        onceInFlight(root, () => _forgetRenderer(el.dataset.udn));
       }));
     const addDevice = root.querySelector('[data-action="add-device"]');
     if (addDevice) {
