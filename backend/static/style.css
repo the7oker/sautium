@@ -7760,8 +7760,6 @@ html { -webkit-tap-highlight-color: transparent; }
   background: var(--color-surface-lo);
 }
 .output-held-over:focus-visible { outline: 1px solid var(--color-blue); outline-offset: -1px; }
-/* a long name gives way, never the question's mark */
-.output-held-ask { display: flex; white-space: nowrap; }
 .output-held-name,
 .output-held-said {
   min-width: 0;
@@ -7771,7 +7769,10 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .output-held-said.is-output { color: var(--color-text-muted); }
 [data-output-content].is-asking [data-action="remove-renderer"] { opacity: 0.35; }
+/* a long name gives way, never the question's mark */
 .output-held-ask {
+  display: flex;
+  white-space: nowrap;
   font-size: calc(13 * var(--px));
   font-weight: 500;
   color: var(--color-negative);

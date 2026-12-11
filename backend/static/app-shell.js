@@ -19893,7 +19893,7 @@
     const unpin = `
             <button data-action="remove-renderer" data-udn="${escapeProfileHtml(r.udn)}"
               style="background:none;border:none;color:var(--color-text-dim);font-size:calc(15*var(--px));padding:0 calc(4*var(--px));cursor:pointer;line-height:1;"
-              title="Forget this renderer">&times;</button>`;
+              title="Forget this renderer" aria-label="Forget ${escapeProfileHtml(r.name || 'Renderer')}">&times;</button>`;
     // The address, because which network a device is on decides whether
     // it can play at all — and two entries named "BubbleUPnP" are
     // otherwise indistinguishable.
@@ -19920,7 +19920,7 @@
       ? `<div class="output-held-ask"><span class="output-held-name">${name}</span></div>
             <div class="output-held-said${held.output ? ' is-output' : ''}">${held.output
               ? 'Forgotten — it was the audio output: choose another'
-              : 'Forgotten — a scan finds it again if it answers'}</div>`
+              : 'Forgotten — a scan or its address brings it back'}</div>`
       : `<div class="output-held-ask" id="output-held-ask">Forget&nbsp;<span class="output-held-name">${name}</span>?</div>
             <div class="output-held-acts">
               <button type="button" class="ai-confirm-btn is-danger" data-forget-answer="yes"${off}>Forget</button>
@@ -20368,11 +20368,12 @@
     // picker's gate counts the double-tap interval from it
     const answerHeld = (el, yes, at) => {
       const held = _outputForgets.get(el.closest('[data-held-udn]').dataset.heldUdn);
-      if (!held || !held.answer) return;
+      if (!held || !held.answer) return false;
       const said = held.answer;
       held.answer = null;
       _outputArmFrom = at;
       said(yes);
+      return true;
     };
     list.addEventListener('click', (e) => {
       const forget = e.target.closest('[data-action="remove-renderer"]');
@@ -20395,8 +20396,8 @@
     });
     list.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !e.target.closest('[data-held-udn]')) return;
-      e.stopPropagation();   // Cancel only: the tablet's window stays
-      answerHeld(e.target, false, e.timeStamp);
+      // a question's Cancel, and nothing more: the tablet's window stays
+      if (answerHeld(e.target, false, e.timeStamp)) e.stopPropagation();
     });
     _armHeldRows(root);
     const gear = root.querySelector('[data-action="hqp-settings"]');

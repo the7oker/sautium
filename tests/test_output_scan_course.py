@@ -449,6 +449,7 @@ def test_a_renderer_forgotten_while_the_scan_describes_it_is_listed_again_only_b
     Forget, and the page's held place gave way under his finger. The next
     scan, which reaches it after the Forget, lists it again."""
     shelf = renderers()
+    lan.answers["192.0.2.200"] = ([("uuid:shelf-1::urn:x", shelf.location)], None)
     lan.store["output.dlna_pinned"] = [{"udn": shelf.udn, "name": "Shelf", "location": shelf.location,
                                         "locations": [shelf.location]}]
     shelf.gate = threading.Event()

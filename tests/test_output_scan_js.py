@@ -590,6 +590,6 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
         < forgotten.index('data-udn="uuid:kitchen"')
     still = forgotten[forgotten.index('data-held-udn="uuid:speaker"'):forgotten.index('data-udn="uuid:kitchen"')]
     assert "data-forget-answer" not in still and "select-renderer" not in still.split("inert>")[0]
-    assert "Forgotten — a scan finds it again if it answers" in still
+    assert "Forgotten — a scan or its address brings it back" in still
     assert "Forgotten — it was the audio output: choose another" in held["wasOutput"]
     assert 'data-held-udn="uuid:speaker"' in held["alone"] and 'data-scan-empty="dlna"' not in held["alone"]
