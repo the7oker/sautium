@@ -81,19 +81,23 @@ class LoopsStopped:
     """The launcher's end: what stopped listening in the launcher's process,
     by its loop's name — the shape of the backend's own record — and its
     word to the backend. One per launcher process (the ServiceManager's),
-    handed to each P2PManager it runs, so a manager that went cannot say
-    an older set after its successor's: every word, whoever asks for it,
-    is the set as it is when it is sent, one at a time."""
+    handed to each P2PManager it runs. One sender sends every word, the set
+    as it is when it goes: a manager that went cannot say an older set after
+    its successor's, words asked for while one is on its way go as one, and
+    no caller — the P2P event loop among them — waits on the database."""
 
     def __init__(self, dsn: Callable[[], str]):
         self._dsn = dsn
-        self._lock = threading.Lock()
+        self._said = threading.Condition()     # the record and the words owed
         self._stopped: dict = {}
+        self._owed = 0                         # words asked for
+        self._sent = 0                         # of them, gone (or refused)
+        self._sender: Optional[threading.Thread] = None
 
     def stopped(self, name: str, channels: Sequence[str], e: BaseException) -> None:
         """`name`'s `channels` heard no more, after `e` (sync_walk.listen's
         on_stopped, on the loop): kept, and the backend told."""
-        with self._lock:
+        with self._said:
             entry = self._stopped.setdefault(name, {"name": name, "stops": []})
             entry["stops"].append({"channels": list(channels), "error": type(e).__name__,
                                    "at": datetime.now(timezone.utc).isoformat()})
@@ -101,33 +105,47 @@ class LoopsStopped:
 
     def reset(self) -> None:
         """A P2PManager starts its loops anew: none of them stopped. Its
-        loops tell the backend once they listen."""
-        with self._lock:
+        loops tell the backend once they listen — until then they do not."""
+        with self._said:
             self._stopped.clear()
 
     def tell(self) -> None:
-        """The set to the backend, on a thread of its own: callers are an
-        event loop, the backend's start and the loops' handlers."""
-        threading.Thread(target=self._send, daemon=True, name="tell-backend-stopped").start()
+        """The set to the backend, by the sender: callers are an event loop,
+        the backend's start and the loops' handlers."""
+        with self._said:
+            self._owed += 1
+            if self._sender is None:
+                self._sender = threading.Thread(target=self._send_owed, daemon=True,
+                                                name="tell-backend-stopped")
+                self._sender.start()
+            self._said.notify_all()
 
-    def _send(self) -> None:
+    def _send_owed(self) -> None:
+        while True:
+            with self._said:
+                self._said.wait_for(lambda: self._sent < self._owed)
+                owed = self._owed
+                payload = json.dumps(sorted(self._stopped.values(), key=lambda e: e["name"]),
+                                     separators=(",", ":"))
+            self._send(payload)
+            with self._said:
+                self._sent = owed
+                self._said.notify_all()
+
+    def _send(self, payload: str) -> None:
         import psycopg2
-        with self._lock:
-            payload = json.dumps(sorted(self._stopped.values(), key=lambda e: e["name"]),
-                                 separators=(",", ":"))
+        try:
+            conn = psycopg2.connect(self._dsn(), connect_timeout=5)
             try:
-                conn = psycopg2.connect(self._dsn(), connect_timeout=5)
-                try:
-                    conn.autocommit = True
-                    with conn.cursor() as cur:
-                        cur.execute("SELECT pg_notify(%s, %s)", (STOPPED_CHANNEL, payload))
-                finally:
-                    conn.close()
-            except psycopg2.Error as e:
-                # The backend asks again when its LISTEN is made again, and
-                # each loop of this process tells it once its own is
-                logger.warning("The backend was not told what stopped listening here: %s",
-                               str(e).strip())
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_notify(%s, %s)", (STOPPED_CHANNEL, payload))
+            finally:
+                conn.close()
+        except psycopg2.Error as e:
+            # The backend asks again when its LISTEN is made again, and each
+            # loop of this process tells it once its own is
+            logger.warning("The backend was not told what stopped listening here: %s", str(e).strip())
 
 
 def read_stopped(payload: str) -> Optional[list]:
@@ -139,7 +157,7 @@ def read_stopped(payload: str) -> Optional[list]:
         return None
     try:
         entries = json.loads(payload)
-    except ValueError:
+    except (ValueError, RecursionError):        # nesting past the decoder's depth
         return None
     if not isinstance(entries, list) or len(entries) > len(LAUNCHER_LOOPS):
         return None
@@ -168,7 +186,9 @@ def read_stopped(payload: str) -> Optional[list]:
                 return None
             if moment.tzinfo is None:
                 return None
-            kept.append({"channels": channels, "error": error, "at": moment.isoformat()})
+            # In UTC: the page orders the stops by this text
+            kept.append({"channels": channels, "error": error,
+                         "at": moment.astimezone(timezone.utc).isoformat()})
         said.append({"name": name, "stops": kept})
     return said
 

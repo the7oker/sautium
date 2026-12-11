@@ -68,13 +68,27 @@ def backend(scratch_dsn, monkeypatch):
 
 @pytest.fixture
 def launcher(backend):
-    """The launcher's record — the ServiceManager's one — over the same database."""
-    return LoopsStopped(lambda: backend.dsn)
+    """The launcher's record — the ServiceManager's one — over the same database;
+    every word it owes gone before the next test listens."""
+    record = LoopsStopped(lambda: backend.dsn)
+    yield record
+    _sent(record)
+
+
+def _sent(record: LoopsStopped) -> None:
+    """Every word asked of the record so far has gone."""
+    with record._said:
+        assert record._said.wait_for(lambda: record._sent == record._owed, 10)
+
+
+def _told(record: LoopsStopped) -> None:
+    record.tell()
+    _sent(record)
 
 
 def _kept(record: LoopsStopped, name: str, channels: list, error: str) -> None:
     """A stop in the launcher's record, told to no one."""
-    with record._lock:
+    with record._said:
         record._stopped[name] = {"name": name, "stops": [
             {"channels": channels, "error": error, "at": "2026-12-11T10:00:00+00:00"}]}
 
@@ -186,10 +200,8 @@ def test_a_backend_started_after_the_stop_learns_it_at_its_start(backend, launch
     from desktop import utils
     from desktop.service_manager import ServiceManager
     _kept(launcher, P2P_LOOP, [], "RuntimeError")
-    launcher._send()                            # to no backend
+    _told(launcher)                             # to no backend
     db_pool.hear_the_launcher()
-    time.sleep(0.3)                             # nothing answers the ask
-    assert _held() == []
     monkeypatch.setattr(utils, "keep_awake", lambda on: None)
     sm = ServiceManager({"ports": {"web": 18999}})
     sm.loops_stopped = launcher
@@ -208,7 +220,7 @@ def test_a_backend_that_connects_second_asks_and_a_launcher_loop_answers(backend
     loop = LauncherLoop(backend.dsn, launcher)
     try:
         _kept(launcher, P2P_LOOP, ["sautium_chat"], "RuntimeError")
-        launcher._send()                        # to no backend
+        _told(launcher)                         # to no backend
         db_pool.hear_the_launcher()
         _until(lambda: _held() == [(P2P_LOOP, [(["sautium_chat"], "RuntimeError")])])
     finally:
@@ -223,6 +235,27 @@ def test_a_launcher_loop_that_connects_second_tells_the_backend(backend, launche
         _until(lambda: _held() == [(P2P_LOOP, [(["sautium_diag"], "TypeError")])])
     finally:
         loop.stop()
+
+
+def test_the_last_word_is_the_set_as_it_is_last(backend, launcher):
+    """Stops and asks from many threads at once: one sender, every word the
+    set when it goes, so the backend ends on the record's last state."""
+    db_pool.hear_the_launcher()
+
+    def stop(k):
+        launcher.stopped(SYNC_LOOP if k % 2 else P2P_LOOP, [f"channel_{k}"], RuntimeError(str(k)))
+        launcher.tell()
+    threads = [threading.Thread(target=stop, args=(k,)) for k in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    _sent(launcher)
+    _until(lambda: sum(len(e["stops"]) for e in db_pool.listeners_stopped()) == 16)
+    with launcher._said:
+        kept = sorted(launcher._stopped.values(), key=lambda e: e["name"])
+    assert [(e["name"], sorted(s["channels"][0] for s in e["stops"])) for e in kept] == sorted(
+        (e["name"], sorted(s["channels"][0] for s in e["stops"])) for e in db_pool.listeners_stopped())
 
 
 # -- a loop coming back ------------------------------------------------------------------------
@@ -248,8 +281,8 @@ def test_the_same_set_again_tells_no_page(backend, launcher):
     launcher.stopped(SYNC_LOOP, ["sautium_sharing"], AttributeError("a bug"))
     _until(lambda: _held() != [])
     told = len(backend.told)
-    launcher._send()                            # in order, as the record's lock keeps them
-    launcher._send()
+    _told(launcher)
+    _told(launcher)
     _notify(backend.dsn, STOPPED_CHANNEL, "[]")          # a word after them, to know they came
     _until(lambda: _held() == [])
     assert len(backend.told) == told + 1
@@ -276,6 +309,18 @@ _STOP = {"channels": ["sautium_chat"], "error": "RuntimeError", "at": "2026-12-1
 def test_a_word_that_is_not_the_launchers_set_is_refused(payload):
     import json
     assert backend_serve.read_stopped(payload.replace("%s", json.dumps(_STOP))) is None
+
+
+def test_a_word_nested_past_the_decoders_depth_is_refused():
+    assert backend_serve.read_stopped("[" * 3999 + "]" * 3999) is None
+
+
+def test_a_moment_is_kept_in_utc():
+    """The page orders the stops by the moment's text."""
+    import json
+    word = [{"name": SYNC_LOOP, "stops": [{**_STOP, "at": "2026-12-11T12:00:00+02:00"}]}]
+    [entry] = backend_serve.read_stopped(json.dumps(word))
+    assert entry["stops"][0]["at"] == "2026-12-11T10:00:00+00:00"
 
 
 def test_the_word_is_bounded():
