@@ -196,7 +196,8 @@ def test_the_background_completes_a_bio_only_fetch_and_stops_at_its_share(cur, s
     out = background_enrichment._step_missing_artists(30)
 
     # the two calls he lacks, and the share has fewer than three left for the next
-    assert out == {"processed": 1, "success": 1, "not_found": 0, "errors": 0, "unavailable": True}
+    assert out == {"processed": 1, "success": 1, "not_found": 0, "errors": 0, "by_mbid": 0,
+                   "unavailable": True}
     assert sorted(sent.log[1:]) == [("artist.getSimilar", "Shown Once"),
                                     ("artist.getTopTags", "Shown Once")]
     assert _tags(cur, shown) == ["shoegaze"] and not _info_marker(cur, shown)

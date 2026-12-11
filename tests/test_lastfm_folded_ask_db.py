@@ -245,7 +245,7 @@ def test_the_mark_makes_every_call_due_whatever_he_holds(cur):
     cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
                 "VALUES (%s, 'lastfm', 'A band.', 'A Greek band.', 1535)", (artist,))
     cur.execute("INSERT INTO tags (id, name) VALUES (%s, 'prog') RETURNING id", (str(uuid.uuid4()),))
-    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, source) VALUES (%s, %s, 'lastfm')",
+    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, weight, source) VALUES (%s, %s, 50, 'lastfm')",
                 (artist, cur.fetchone()[0]))
     cur.execute("UPDATE artists SET last_similar_sync = now() WHERE id = %s", (artist,))
     cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "
@@ -303,7 +303,7 @@ def test_the_roads_failure_keeps_the_mark(cur, worker, road):
 def test_playback_spends_the_mark_with_the_bio_and_leaves_the_tags_and_similars_owed(cur, worker, woken):
     artist = _artist(cur, "Jane’s Addiction")
     cur.execute("INSERT INTO tags (id, name) VALUES (%s, 'variant') RETURNING id", (str(uuid.uuid4()),))
-    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, source) VALUES (%s, %s, 'lastfm')",
+    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, weight, source) VALUES (%s, %s, 50, 'lastfm')",
                 (artist, cur.fetchone()[0]))
     _reask(cur, artist)                      # the step nulled his similars' stamp
     worker.artists["Jane's Addiction"] = artist_info("Jane's Addiction")
@@ -333,7 +333,7 @@ def _scene(cur) -> dict:
                 "fetch_status) VALUES ('artist', %s, 'lastfm', 'bio', '{}', 'not_found')", (s["not found"],))
     s["tags only"] = _artist(cur, "Bomfunk MC’s")
     cur.execute("INSERT INTO tags (id, name) VALUES (%s, 'electro') RETURNING id", (str(uuid.uuid4()),))
-    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, source) VALUES (%s, %s, 'lastfm')",
+    cur.execute("INSERT INTO artist_tags (artist_id, tag_id, weight, source) VALUES (%s, %s, 50, 'lastfm')",
                 (s["tags only"], cur.fetchone()[0]))
     s["never asked"] = _artist(cur, "Robert John “Mutt” Lange")
     s["plain name"] = _artist(cur, "Sade")
