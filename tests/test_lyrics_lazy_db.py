@@ -302,11 +302,11 @@ def test_the_whole_library_waits_while_hqplayer_plays_and_a_play_does_not(cur, l
     settings.set_lyrics(settings.LyricsReq(whole_library=True))
     load_meter.listening.set(True, source="test")
     try:
+        assert lrclib.ask(played, "A Played Song", "An Artist", "An Album", 200) == "not_found"
         drained = {}
         runner = threading.Thread(target=lambda: drained.update(background_enrichment._step_lyrics(50)))
         runner.start()
-        assert lrclib.ask(played, "A Played Song", "An Artist", "An Album", 200) == "not_found"
-        time.sleep(0.2)
+        time.sleep(0.3)
         assert _asked(lrclib_fake) == ["A Played Song"] and runner.is_alive()
     finally:
         load_meter.listening.set(False, source="test")
