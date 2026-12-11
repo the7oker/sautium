@@ -221,10 +221,11 @@ def test_the_one_statement_partitions_as_the_reads_it_replaced(conn, phantoms):
 
 
 def test_the_artist_sets_stay_hashed_where_the_planner_thinks_the_library_large(conn):
-    """The engaged and complete sets are hashed subplans whatever the
-    planner thinks of the library's size (sync_queries.GAP_SET_SESSION):
-    statistics of 4 M track_artists rows, 500 k artists and 1 M owned files,
-    at the launcher's stock work_mem."""
+    """The engaged set is a hashed subplan whatever the planner thinks of the
+    library's size (sync_queries.GAP_SET_SESSION): statistics of 4 M
+    track_artists rows, 500 k artists and 1 M owned files, at the launcher's
+    stock work_mem. (The complete set's estimate passes through a scalar
+    subquery's IS NULL, a fixed 0.5 %: it never reaches the cliff.)"""
     _seed(conn)
     explain = "EXPLAIN (VERBOSE) " + sync_queries.gap_tracks_sql(True)
     with conn.cursor() as cur:
@@ -333,6 +334,9 @@ def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scr
         "-c enable_indexscan=off -c enable_indexonlyscan=off -c enable_bitmapscan=off -c enable_sort=off"))
     gaps = sync_walk.open_gaps(unordered)
     try:
+        with gaps._conn.cursor() as cur:                   # the statement ran in its own session
+            cur.execute("SELECT current_setting('work_mem'), current_setting('hash_mem_multiplier')")
+            assert cur.fetchone() == ("4MB", "16")
         assert gaps.total == (17 if phantoms else 4) and gaps.core_n is None
         first = list(gaps.batches())
         assert max(len(b) for b in first) == 3 and gaps.core_n == (7 if phantoms else 4)

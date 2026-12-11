@@ -1565,10 +1565,11 @@ def gap_tracks_sql(phantoms: bool) -> str:
 # every row rescans the set — hours over millions of rows. Their real sizes
 # are artist counts, megabytes; the estimates follow track_artists' n_distinct
 # and the owned-file and listen rows, and the launcher's stock 4 MB work_mem
-# gives up at ~200 k (WALK-GAPS-1 review). 16 × work_mem bounds this
-# statement's hash nodes; sorts and the cursor's hold store still spill at
-# work_mem.
-GAP_SET_SESSION = "SET hash_mem_multiplier = 16"
+# gives up at ~200 k (WALK-GAPS-1 review). Pinned, not scaled from the node's
+# own work_mem: 64 MB a hash node on every node, a 4 GB Pi too (enough for an
+# estimate of ~1.7 M artists); sorts and the cursor's hold store spill at
+# 4 MB, as they do anyway.
+GAP_SET_SESSION = "SET work_mem = '4MB'; SET hash_mem_multiplier = 16"
 
 
 # The instant a gap set is read at, as the changed-since test reads it: a
