@@ -161,10 +161,35 @@ SLICE_TABLES = {
         "id", "link", "entity0", "entity1", "edits_pending", "last_updated",
         "link_order", "entity0_credit", "entity1_credit",
     ],
+    # A matched Group's or Choir's voice facts (VOICE-BUILD, v4 receipts):
+    # its member-of-band relations, its own singers' vocal credits on the
+    # recordings this blob carries, the links and the attributes they name —
+    # what mb_artist_voice reads besides the vocal attribute tree, which no
+    # blob carries: 001 ships it (mb_link_attribute_type), so no author can
+    # move a voice type from lead to background on every node at once.
+    "mb_link": [
+        "id", "link_type", "begin_date_year", "begin_date_month", "begin_date_day",
+        "end_date_year", "end_date_month", "end_date_day", "attribute_count",
+        "created", "ended",
+    ],
+    "mb_link_attribute": ["link", "attribute_type", "created"],
+    "mb_l_artist_artist": [
+        "id", "link", "entity0", "entity1", "edits_pending", "last_updated",
+        "link_order", "entity0_credit", "entity1_credit",
+    ],
+    "mb_l_artist_recording": [
+        "id", "link", "entity0", "entity1", "edits_pending", "last_updated",
+        "link_order", "entity0_credit", "entity1_credit",
+    ],
     "mb_tag": ["id", "name", "ref_count"],
     "mb_artist_tag": ["artist", "tag", "count", "last_updated"],
     "mb_release_group_tag": ["release_group", "tag", "count", "last_updated"],
 }
+
+# The voice subtree's links, as the dump loader keeps them
+# (mb_dump_load._ROW_FILTERS reads these): artist–recording "vocal"
+# and "member of band".
+VOICE_LINK_TYPES = (149, 103)
 
 # Type dictionaries: tiny, shipped whole in every response (idempotent on import).
 _DICT_TABLES = ("mb_release_group_primary_type", "mb_release_group_secondary_type")
@@ -210,12 +235,20 @@ class DumpBusy(Exception):
 # a signed statement WITHOUT those tables, and a signed hole closes a name
 # for good on the requester — so a v3 requester must not verify one.
 # Migration 016 empties every node's blob cache and provenance log.
-RECEIPT_CONTEXT = b"sautium-mb-slice-v3:"
-# v4 (2026-11-07): any dump holder may author slices, so an entry carries its
-# author's birth certificate (author_cert, and author_proof for `pow`); the
-# signed bytes are v3's. A node passes a blob on only once its own check
-# against MusicBrainz ran (desktop/p2p/slice_checks.py).
-PROTOCOL_VERSION = 4
+# v4 (2026-12-10, VOICE-BUILD) = a matched group's voice subtree rides in the
+# blob (mb_link, mb_link_attribute, mb_l_artist_artist,
+# mb_l_artist_recording), for the same reason: a v3 blob is a signed
+# statement that a group has no singers. Migration 105 empties every node's
+# blob cache and provenance log.
+RECEIPT_CONTEXT = b"sautium-mb-slice-v4:"
+# Protocol v4 (2026-11-07), apart from the receipt's context: any dump holder
+# may author slices, so an entry carries its author's birth certificate
+# (author_cert, and author_proof for `pow`); the signed bytes are the
+# receipt's. A node passes a blob on only once its own check
+# against MusicBrainz ran (desktop/p2p/slice_checks.py). v5 (2026-12-10,
+# VOICE-BUILD) with the v4 receipts: a node not yet updated answers v4, and
+# its whole answer is set aside at once rather than refused name by name.
+PROTOCOL_VERSION = 5
 
 
 def name_key(name: str) -> str:
@@ -397,10 +430,25 @@ _WIRE_TABLES_POPULATED_SQL = "SELECT " + " AND ".join(
     f"EXISTS (SELECT 1 FROM {t})" for t in SLICE_TABLES)
 
 
+def dump_held(conn):
+    """Dump version string if the loader's marker is here: this node holds a
+    full load, so it asks no peer for slices, imports none and a rebuild
+    never empties its catalogue — whether or not every wire table is
+    populated yet. A dump loaded before a table joined the wire format
+    serves nothing until its Update (local_dump_available) and stays a dump
+    node meanwhile: taken for a requester, it would import other authors'
+    rows into its catalogue and sign them later as its own builds."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT value FROM user_settings WHERE key = %s",
+                    (DB_VERSION_KEY,))
+        row = cur.fetchone()
+    return row[0] if row and row[0] else None
+
+
 def local_dump_available(conn):
     """Dump version string if this node holds a COMPLETED full load on this
-    DSN (serve-slices / serve-search / search-locally authority), else
-    None. The in-DB marker is the per-DSN truth; populated wire tables are
+    DSN with every wire table populated (serve-slices / serve-search
+    authority), else None. The in-DB marker is the per-DSN truth; populated wire tables are
     the sanity check that the data is all there and was not dropped
     underneath it."""
     with conn.cursor() as cur:
@@ -564,6 +612,43 @@ def match_artist_ids(conn, name: str) -> list:
         return sorted(set(_match_artist_ids(cur, name.strip())))
 
 
+def _voice_subtree(cur, tables: dict, a_ids: list, truncated: list) -> None:
+    """The voice facts of the matched Groups and Choirs (mb_artist_voice):
+    who MusicBrainz names a member of each, its own singers' vocal credits
+    on the recordings already in `tables` that its credits name (a guest's
+    are never read, so never carried), the links and attributes those
+    relations name, and the members' bare mb_artist rows for their type and
+    gender."""
+    cur.execute("SELECT id FROM mb_artist WHERE id = ANY(%s) AND type IN (2, 6)", (a_ids,))
+    groups = sorted(r[0] for r in cur.fetchall())
+    tables["mb_l_artist_artist"] = _fetch(
+        cur, "mb_l_artist_artist", "entity1 = ANY(%s)", (groups,), truncated)
+    aa = SLICE_TABLES["mb_l_artist_artist"]
+    members = {row[aa.index("entity0")] for row in tables["mb_l_artist_artist"]}
+
+    acn = SLICE_TABLES["mb_artist_credit_name"]
+    credits = {row[acn.index("artist_credit")] for row in tables["mb_artist_credit_name"]
+               if row[acn.index("artist")] in groups}
+    rec = SLICE_TABLES["mb_recording"]
+    rec_ids = sorted(row[rec.index("id")] for row in tables["mb_recording"]
+                     if row[rec.index("artist_credit")] in credits)
+    tables["mb_l_artist_recording"] = _fetch(
+        cur, "mb_l_artist_recording", "entity1 = ANY(%s) AND entity0 = ANY(%s)",
+        (rec_ids, sorted(members | set(groups))), truncated)
+
+    ar = SLICE_TABLES["mb_l_artist_recording"]
+    link_ids = sorted({row[aa.index("link")] for row in tables["mb_l_artist_artist"]}
+                      | {row[ar.index("link")] for row in tables["mb_l_artist_recording"]})
+    tables["mb_link"] = _fetch(cur, "mb_link", "id = ANY(%s)", (link_ids,), truncated)
+    tables["mb_link_attribute"] = _fetch(
+        cur, "mb_link_attribute", "link = ANY(%s)", (link_ids,), truncated)
+
+    held = {row[SLICE_TABLES["mb_artist"].index("id")] for row in tables["mb_artist"]}
+    if members - held:
+        tables["mb_artist"] += _fetch(
+            cur, "mb_artist", "id = ANY(%s)", (sorted(members - held),), truncated)
+
+
 def get_slice_one(conn, name: str, artist_ids: Optional[list] = None) -> dict:
     """ONE artist's slice subtree — the v2 signing unit. Batch requests are
     served as a loop of these on the server (with the blob cache in
@@ -653,6 +738,8 @@ def get_slice_one(conn, name: str, artist_ids: Optional[list] = None) -> dict:
                 seen_rec.add(row[rec_id_col])
                 recordings.append(row)
         tables["mb_recording"] = recordings
+
+        _voice_subtree(cur, tables, a_ids, truncated)
 
         # Bandcamp pages (the dump keeps no other store): release links for
         # the whole subtree, artist links for the matched artists — a

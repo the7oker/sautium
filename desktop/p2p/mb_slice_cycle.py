@@ -84,13 +84,12 @@ def _connect(dsn: str):
     return conn
 
 
-def local_dump_available(dsn: str):
-    """Full dump in THIS node's DB (the VERSION marker AND mb_artist rows on
-    our DSN) — on a dev host the Docker loader stamps VERSION through the repo
-    bind-mount while the launcher's embedded PG has empty mb_*."""
+def dump_held(dsn: str):
+    """Full dump in THIS node's DB (the loader's marker on our DSN): such a
+    node asks for no slice, whether or not it serves yet."""
     conn = _connect(dsn)
     try:
-        return mb_slice_queries.local_dump_available(conn)
+        return mb_slice_queries.dump_held(conn)
     finally:
         conn.close()
 
@@ -302,7 +301,7 @@ class MbSliceCycle:
             return
         async with self._probe_lock:
             loop = asyncio.get_event_loop()
-            if await loop.run_in_executor(None, local_dump_available, self.db_dsn):
+            if await loop.run_in_executor(None, dump_held, self.db_dsn):
                 return
             self._sources.forget()
             await self.find_sources()
@@ -340,7 +339,7 @@ class MbSliceCycle:
             return {}
         if not self._has_identity():
             return {}
-        if await loop.run_in_executor(None, local_dump_available, self.db_dsn):
+        if await loop.run_in_executor(None, dump_held, self.db_dsn):
             # A dump node serves; it has nothing to ask for — and nothing to
             # report: the row from before its load goes, once per process,
             # not on every wake.

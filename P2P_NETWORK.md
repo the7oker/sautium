@@ -1527,7 +1527,8 @@ zero-match, never on transport silence — and since 2026-11-07 for 30 days,
 after which it is asked again, of another author's source first.
 
 **A "Music catalogue" wizard step** with the box pre-ticked when the disk has
-room for the load (~31 GB: the 7.5 GB archive, ~21 GB of tables, a margin;
+room for the load (~33 GB: the 7.5 GB archive, ~21.5 GB of tables, the
+voice members' ~1.5 GB spool while it streams, a margin;
 the ListenBrainz statistics are a second box, ~32 GB while they install):
 the case stated plainly (discographies beyond the
 shelf → streaming and recommendations; exact identity → search, radio,
@@ -1566,6 +1567,42 @@ DHT's `mbdump` key read the markers again, and so does every LISTEN
 reconnect. Until then a launcher read the MB capability at its start alone,
 and a dump loaded under a running launcher stayed unannounced until a
 restart.
+
+**v4 (2026-12-10, VOICE-BUILD): a matched group's voice subtree rides in the
+slice.** A Group's or a Choir's gender is its own singers' voice
+(DATABASE_ARCHITECTURE, `mb_artist_voice`), which a dump-less node derives
+from the same rows a dump node holds: `SLICE_TABLES` gained `mb_link`,
+`mb_link_attribute`, `mb_l_artist_artist` (the group's members) and
+`mb_l_artist_recording` (its own singers' vocal credits on the recordings the
+blob already carries, a guest's never), with the members' bare `mb_artist`
+rows; the vocal attribute tree travels in no blob — 001 ships it. The
+receipt context moved to `sautium-mb-slice-v4:` and the protocol version to
+5, so a node not yet updated is set aside whole, not refused name by name.
+The bump is v3's reason: a v3 blob is a signed statement that a group has no
+singers. MusicBrainz shares one `link` row among every relation of its type,
+dates and attributes and never changes its attributes: a link held here keeps
+the attributes it came with, whatever a later blob carries for it (an extra
+"background" on the common plain-vocal link would otherwise turn every credit
+on it background, node-wide). A link's attribute rows are not held to its
+`attribute_count`: MusicBrainz's own rows disagree on ten vocal and member
+links (the 2026-12 dump). Delta 105 is
+016's pattern — `mb_slice_blobs` and `mb_slice_fetches` emptied on every
+node, with the checks' plans and clashes; the subject index stays — so the
+pool re-asks every name at its pace; a dump node whose dump predates the
+tables serves nothing until its Update adds them (the night window's with
+automatic update on, never at once), and is a dump node meanwhile: its role
+— asking for no slice, importing none, a rebuild never emptying its
+catalogue, its own local search — reads the loader's marker alone
+(`mb_slice_queries.dump_held`), serving reads every wire table populated
+(`local_dump_available`). The url tables' v3 gap was the same until then:
+such a node took slices as a requester. The import cuts the voice rows to what
+the loader keeps (`_as_the_loader_keeps`), the subtree walk
+(`slice_trust.subtree_ok`) reaches them from the matched groups alone, and a
+group's word changes once the blob's ledger and index rows are in
+(`_import_one`). The re-ask is paced by what was there: a requester asks ~25
+names a minute, a dump node builds at most 120 a minute and serves a stored
+blob whatever the budget, and a name past it is `missing` for that answer and
+asked again at the next cycle.
 
 **One requester for both runtimes (2026-09-24).** The cycle left the
 launcher's P2PManager for `desktop/p2p/mb_slice_cycle.py`, which the Docker
@@ -1665,7 +1702,16 @@ pass them on; no key's signature is trusted for what it says.
   completed full dump) re-serves another author's blob, and only after its own check
   against MusicBrainz in the last 30 days found no suspected fabrication;
   every other node — a dump node included — passes on its own builds only
-  and queues no check. **No re-serve by origin** (2026-11-14): a blob
+  and queues no check. The voice rows no receiver re-makes are checked too
+  (since 2026-12-10): a drawn subject group's members against its
+  MusicBrainz artist lookup, and one recording a matched group is credited
+  on — whether or not the blob gives it a singer, so an omission shows —
+  drawn among the random facts, against MusicBrainz's `recording_vocals`
+  answer (its artist-credits and artist-rels in one call, which settles the
+  `recording` question too); an MBID answered under a merged one is not
+  compared. A difference holds the blob back, with no event against anyone.
+  The check guards what a node passes on (D1); the node that imported the
+  blob holds its voice rows as it holds every other kind's. **No re-serve by origin** (2026-11-14): a blob
   fetched for the owner's imported history (a name its waiting room holds,
   an artist a placed scrobble or an imported listen engages, a spelling no
   artist here bears whose slice covers only artists the history alone placed

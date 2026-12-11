@@ -446,7 +446,7 @@ def search_similar(
             works, the seed only needs to be analysed)
         limit: Maximum number of similar tracks (default 15)
         vocalist: 'vocal' | 'instrumental' (optional)
-        gender: 'male' | 'female' | 'mixed' (optional)
+        gender: 'female' | 'male' | 'mixed' (optional): a person's gender, a group's singers' voice
         genres: Genre names to require, OR within the list (optional)
         instruments: Broad instrument names to require (optional)
         year_from: Earliest album release year (optional)
@@ -514,7 +514,7 @@ def search_semantic(
         query: Natural language SOUND description ("energetic rock", "calm piano")
         limit: Maximum number of results (default 15)
         vocalist: 'vocal' | 'instrumental' (optional)
-        gender: 'male' | 'female' | 'mixed' (optional)
+        gender: 'female' | 'male' | 'mixed' (optional): a person's gender, a group's singers' voice
         genres: Genre names to require, OR within the list (optional)
         instruments: Broad instrument names ("saxophone", "piano") (optional)
         bpm_min: Lower BPM bound (optional)

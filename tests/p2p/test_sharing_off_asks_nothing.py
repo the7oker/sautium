@@ -213,7 +213,7 @@ def test_turned_off_during_a_carry_no_further_part_leaves(monkeypatch):
 # ------------------------------------------------------------- the cycles
 
 def _mb_cycle(sharing, published, monkeypatch, pending=("owned one", "gone quiet")):
-    monkeypatch.setattr(mb_slice_cycle, "local_dump_available", lambda dsn: None)
+    monkeypatch.setattr(mb_slice_cycle, "dump_held", lambda dsn: None)
     monkeypatch.setattr(mb_slice_cycle, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(mb_slice_cycle, "pending_names", lambda dsn, n: list(pending))
     monkeypatch.setattr(mb_slice_cycle, "reopened_authors", lambda dsn, names: {})
