@@ -19537,17 +19537,13 @@
       _outputListScan = data.scan && data.scan.last ? data.scan.last.id : null;
       // and the change of the kept renderers it holds
       _outputListListed = data.scan ? (data.scan.listed ?? null) : null;
+      // (_outputListListed moves ahead at a word, as its read starts)
+      _outputListRead = data.scan ? { boot: data.scan.boot, listed: data.scan.listed ?? 0 } : null;
       const dlna = (data.outputs || []).find(o => o.type === 'dlna');
       _outputRenderers = new Map(((dlna && dlna.renderers) || []).map(r => [r.udn, r]));
-      // A forgotten renderer this read lists although it was read after the
-      // Forget is listed again (a scan found it, a pick kept it): its own
-      // row. The read's words are taken before its rows, so a `listed` at or
-      // past the Forget's own says the rows came after it.
+      // a forgotten renderer this read lists again: its own row
       for (const [udn, held] of _outputForgets) {
-        if (held.state === 'forgotten' && _outputRenderers.has(udn) && data.scan
-            && (data.scan.boot !== held.boot || (data.scan.listed ?? 0) >= held.listed)) {
-          _outputForgets.delete(udn);
-        }
+        if (held.state === 'forgotten' && _listedAgain(held)) _outputForgets.delete(udn);
       }
     }
     if (!data) {
@@ -19598,6 +19594,7 @@
   let _outputScan = null;          // the newest state this page holds
   let _outputListScan = null;      // the id of the last scan the drawn list was read after
   let _outputListListed = null;    // the change of the kept renderers it was read after
+  let _outputListRead = null;      // the drawn read's own words: { boot, listed }
   let _outputRenderers = new Map(); // the renderer rows as the list was last read, by UDN
   let _outputRowWords = null;      // what a renderer's row is drawn with, from that read
   // A renderer's Forget as the screen holds it, by UDN (_forgetRenderer):
@@ -19615,7 +19612,8 @@
   // on the row it gave back). A click by keyboard has no press of its own.
   let _outputArmFrom = -Infinity;
   let _outputPressed = -Infinity;
-  const _outputPress = e => { _outputPressed = e.timeStamp; };
+  // a press that ends in no click (a scroll, a cancel) measures no later click
+  const _outputPress = e => { _outputPressed = e.type === 'pointerdown' ? e.timeStamp : -Infinity; };
   const _outputEarly = e => {
     const at = _outputPressed > _outputArmFrom ? _outputPressed : e.timeStamp;
     _outputPressed = -Infinity;
@@ -19654,6 +19652,7 @@
     _outputScanSubs = [libraryWake.onEvent('outputs', heard), libraryWake.onEvent('stream', reconnected),
                        hqpHere.watch(hqpHereSaid)];
     document.addEventListener('pointerdown', _outputPress, true);
+    document.addEventListener('pointercancel', _outputPress, true);
     document.addEventListener('click', _outputEarly, true);
     const left = () => {
       if (parseHash().startsWith('more/output')) return;
@@ -19662,7 +19661,9 @@
       _outputScanSubs = null;
       _outputHqpHere = null;
       document.removeEventListener('pointerdown', _outputPress, true);
+      document.removeEventListener('pointercancel', _outputPress, true);
       document.removeEventListener('click', _outputEarly, true);
+      _outputPressed = -Infinity;
       // a question left unanswered is no Forget; what was forgotten is
       // simply gone at the next visit
       for (const held of _outputForgets.values()) if (held.answer) held.answer(false);
@@ -19845,6 +19846,8 @@
         if (r && r.ok) {
           const taken = await r.json();
           Object.assign(held, { state: 'forgotten', output: taken.output, boot: taken.boot, listed: taken.listed });
+          // the list read while it was out may list it again already
+          if (_listedAgain(held)) _outputForgets.delete(udn);
           return;
         }
         const err = r ? await r.json().catch(() => ({})) : {};
@@ -19858,6 +19861,16 @@
     } finally {
       _redrawRendererRow(root, udn);
     }
+  }
+
+  // Whether the list as last read lists a forgotten renderer again: read
+  // after its Forget (the read's words are taken before its rows, so a
+  // `listed` at or past the Forget's own says the rows came after it) and
+  // listing it — a scan begun after it found it, a pick kept it
+  function _listedAgain(held) {
+    const read = _outputListRead;
+    return _outputRenderers.has(held.udn) && read !== null
+      && (read.boot !== held.boot || read.listed >= held.listed);
   }
 
   // A renderer's row as the list draws it, from the words of the last read
@@ -19939,7 +19952,7 @@
     if (document.activeElement && document.activeElement !== document.body) return;
     const back = root.querySelector(`[data-held-udn="${CSS.escape(udn)}"] .output-held-over`)
       || root.querySelector(`[data-dlna-row][data-udn="${CSS.escape(udn)}"] [data-action="remove-renderer"]`);
-    if (back) back.focus();
+    if (back) back.focus({ preventScroll: true });
   }
 
   function _armHeldRows(root) {
@@ -19949,7 +19962,9 @@
     if (list) list.classList.toggle('is-asking', asking);
     // a redraw of the whole list while the question had the focus gives it back
     const asked = root.querySelector('[data-held-udn] .output-held-over[role="group"]');
-    if (asked && (!document.activeElement || document.activeElement === document.body)) asked.focus();
+    if (asked && (!document.activeElement || document.activeElement === document.body)) {
+      asked.focus({ preventScroll: true });
+    }
     root.querySelectorAll('[data-held-udn]').forEach(el => {
       const held = _outputForgets.get(el.dataset.heldUdn);
       const acts = el.querySelector('.output-held-acts');

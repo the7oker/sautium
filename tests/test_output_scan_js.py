@@ -237,7 +237,7 @@ out.rows = {
 const speaker = { udn: 'uuid:speaker', name: 'Speaker', location: 'http://192.0.2.41:49152/d.xml', answering: true };
 const kitchen = { udn: 'uuid:kitchen', name: 'Kitchen', location: 'http://192.0.2.42:49152/d.xml', answering: true };
 _outputForgets.set('uuid:speaker', { udn: 'uuid:speaker', name: 'Speaker <2>', drawn: '<i>as drawn</i>', at: 1,
-                                     state: 'asking', armFrom: 0 });
+                                     state: 'asking' });
 // asked, the node still listing it: its own row is not drawn, the question is in its place
 out.held = { asked: outputs([phone(true), speaker, kitchen], [], last) };
 // sent, and the node's word read before the answer: the place is held all the same
@@ -440,6 +440,8 @@ const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/<
 const _FORGET_ARM_MS = 500;
 const _outputForgets = new Map();
 let _outputRenderers = new Map([['uuid:phone', { udn: 'uuid:phone', name: 'Phone <1>' }]]);
+// the drawn read: taken before the Forget, listing it
+let _outputListRead = { boot: 'b', listed: 3 };
 const calls = [], toasts = [], answers = [];
 let redraws = 0;
 const _redrawRendererRow = () => { redraws += 1; };
@@ -451,11 +453,12 @@ globalThis.fetch = async (url, init) => {
 };
 %(gate)s
 %(code)s
+%(again)s
 const row = { dataset: { udn: 'uuid:phone' }, innerHTML: '<i>as drawn</i>' };
 const root = { querySelectorAll: () => [{}, row] };
 // a tap: its press (none by keyboard), then its click; whether the screen got it
 const tap = (down, at) => {
-  if (down !== null) _outputPress({ timeStamp: down });
+  if (down !== null) _outputPress({ type: 'pointerdown', timeStamp: down });
   let stopped = false;
   _outputEarly({ timeStamp: at, stopPropagation() { stopped = true; }, preventDefault() {} });
   return !stopped;
@@ -470,6 +473,10 @@ const tick = () => new Promise(r => setImmediate(r));
   // keyboard click after a press that was stopped is measured by itself
   out.taps = [tap(1050, 1100), tap(1450, 1520), tap(null, 1400), tap(1600, 1650), tap(null, 1600),
               tap(1100, 1150), tap(null, 1700)];
+  // a press that ends in no click (a scroll): a later keyboard click is its own
+  _outputPress({ type: 'pointerdown', timeStamp: 1100 });
+  _outputPress({ type: 'pointercancel', timeStamp: 1180 });
+  out.taps.push(tap(null, 1700));
   let flow = _forgetRenderer(root, row);
   const held = _outputForgets.get('uuid:phone');
   out.asked = { state: held.state, at: held.at, name: held.name, drawn: held.drawn, calls: calls.length };
@@ -503,6 +510,17 @@ const tick = () => new Promise(r => setImmediate(r));
   _outputForgets.clear();
   await flow;
   out.leftSending = { held: _outputForgets.size, calls: calls.length };
+  // a read after the Forget already lists it again (a pick on another page)
+  // while the Forget was out: at its answer the row is its own again; a read
+  // of another boot is after it too
+  for (const read of [{ boot: 'b', listed: 5 }, { boot: 'c', listed: 0 }]) {
+    _outputListRead = read;
+    flow = _forgetRenderer(root, row);
+    answers.push([true, { ok: true, removed: true, output: false, boot: 'b', listed: 5 }]);
+    _outputForgets.get('uuid:phone').answer(true);
+    await flow;
+    out.listedAgain = (out.listedAgain || []).concat(_outputForgets.size);
+  }
   process.stdout.write(JSON.stringify(out));
 })();
 """
@@ -516,14 +534,18 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
     on the screen; one after it is a tap. A refusal is said in words and
     asks again. Forgotten, the row is held with the change the node answered
     (its place stays until a read at or past it lists the renderer again);
-    Cancel, or the screen left, sends nothing and holds nothing."""
+    Cancel, or the screen left, sends nothing and holds nothing. A read
+    after the Forget that lists the renderer, drawn while it was out, gives
+    the row back at its answer."""
     start = SHELL.index("\n  async function _forgetRenderer(root, row) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
     gate = SHELL[SHELL.index("\n  let _outputArmFrom = -Infinity;\n"):SHELL.index("\n  let _outputScanSubs = null;\n")]
-    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "gate": gate}], capture_output=True, timeout=30)
+    again = _function("_listedAgain(held)")
+    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "gate": gate, "again": again}],
+                          capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     said = json.loads(proc.stdout)
-    assert said["taps"] == [False, False, False, True, True, False, True]
+    assert said["taps"] == [False, False, False, True, True, False, True, True]
     assert said["asked"] == {"state": "asking", "at": 1, "name": "Phone <1>", "drawn": "<i>as drawn</i>",
                              "calls": 0}
     refused = said["refused"]
@@ -540,6 +562,7 @@ def test_forget_asks_and_the_double_taps_second_answers_nothing():
     assert said["cancelled"] == {"held": 0, "calls": 2}
     assert said["left"] == {"held": 0, "calls": 2}
     assert said["leftSending"] == {"held": 0, "calls": 3}
+    assert said["listedAgain"] == [0, 0]
 
 
 def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):

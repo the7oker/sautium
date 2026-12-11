@@ -569,8 +569,19 @@ def choose_renderer(renderer: Optional[dict]) -> None:
             pins = _dlna_pins()
             added = _keep(pins, record)
             _dlna_save_pins(pins)
+    if record is not None:
+        _kept_again(record["udn"])
     if added:
         _say_listed()
+
+
+def _kept_again(key: str) -> None:
+    """A renderer forgotten since the scan under way began, kept again (a pick,
+    an add): that scan's end lists it as it reached it."""
+    global _dlna_forgotten
+    with _dlna_lock:
+        if key in _dlna_forgotten:
+            _dlna_forgotten = {k: at for k, at in _dlna_forgotten.items() if k != key}
 
 
 class AddDeviceRequest(BaseModel):
@@ -1512,6 +1523,7 @@ async def add_device(req: AddDeviceRequest):
         _dlna_save_pins(pins)
     # It answered just now, here: not "not answering" until the next scan, and
     # an earlier scan's record of it (an older address first) not its row's
+    _kept_again(key)
     with _dlna_lock:
         _dlna_added = {**_dlna_added, key: time.monotonic()}
         if _dlna_reached is not None:
