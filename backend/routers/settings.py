@@ -39,7 +39,8 @@ import library_watch
 import model_cache
 from config import settings as app_settings
 from database import get_db_context
-from db_pool import Listener, db_execute, db_query, db_query_one, get_conn, transaction
+from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
+                     on_listen_stopped, transaction)
 from desktop.p2p import load_meter
 from routers.auth import EmptyPayload, boxed
 from sql_queries import ARTIST_OWNED_SET
@@ -535,7 +536,8 @@ class _GuidanceTrail:
     """The guidance trail (_guidance_state) as the pages hear it (the Library's words).
 
     One thread computes it, once for every stream, whenever something it
-    reads moved — a Library wake, the node's identity, the notices — and the
+    reads moved — a Library wake, the node's identity, the notices, a
+    listener's stop (db_pool.listen_stopped, said in-process) — and the
     streams are told only when the set of tasks changed. With no page open
     nothing is computed; the first connection after such a gap moves it
     (open_library_stream), and a connect is told what it said last (a
@@ -566,7 +568,8 @@ class _GuidanceTrail:
         with self._lock:
             tasks = _guidance_state()["tasks"]
             self._seq += 1
-            answer = {"tasks": tasks, "seq": self._seq, "run": self._id}
+            answer = {"tasks": tasks, "faults": [t for t in tasks if t in _GUIDANCE_FAULTS],
+                      "seq": self._seq, "run": self._id}
             if self.said is None or self.said["tasks"] != tasks:
                 self.said = answer
                 _tell_library_streams("guidance")
@@ -705,6 +708,18 @@ _sync_listener = Listener("sync-sse-listener",
                           ("sautium_identity", "sautium_notices", load_meter.CHANNEL,
                            load_meter.HOURS_CHANNEL),
                           _on_sync_notify)
+
+
+def _listen_stopped_said() -> None:
+    """A listener of this process stopped (db_pool.listen_stopped): This
+    machine reads its state again, and the trail, which leads to its
+    restart, is computed again. Told in-process — the sync listener's own
+    stop among them."""
+    _tell_library_streams("listeners")
+    _guidance.moved()
+
+
+on_listen_stopped(_listen_stopped_said)
 
 
 def start_sync_listener() -> None:
@@ -1862,6 +1877,10 @@ def _audio_output_state() -> Dict[str, Any]:
 # The client owns only the route each id maps to.
 
 _GUIDANCE_DISMISSIBLE = {"audio_output", "update", "hqp_library", "this_node"}
+# A task's severity: a fault — something of the node broke and stays broken
+# until its fix — marks its trail red, and a mark it shares with guidance (a
+# step to take, amber) is red: the owner's word of 2026-12-11 (B-379).
+_GUIDANCE_FAULTS = {"listen_stopped"}
 _SIGNIN_NOTICES = {"claude_code.signed_out", "codex.signed_out"}
 
 
@@ -1979,6 +1998,14 @@ def _guidance_state() -> Dict[str, Any]:
         tasks.append("update")
     if any(n["key"].startswith("support.request.") for n in notices):
         tasks.append("support_request")
+
+    # A listener of this process stopped after an error (B-379): what it
+    # served stays silent until a restart, which nothing on any other page
+    # asks — More tab, the This machine tile, its Restart Sautium (where the
+    # launcher restarts the node, the tile: its line says how). Done by the
+    # restart itself, or the listener made anew: a state, never a visit.
+    if listeners_stopped():
+        tasks.append("listen_stopped")
 
     # An agent the node needs has lost its sign-in (the notices name it):
     # the trail leads to its Sign in button — More tab, the AI assistant
@@ -2682,7 +2709,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host", "listeners"):
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:
@@ -3398,6 +3425,9 @@ def _hardware_state() -> Dict[str, Any]:
     # it offer a Nano node the screen only then
     state["dumps_held"] = _dumps_held(mb_job.section(), lb_job.section())
     state["quiet"] = _quiet_state()
+    # What stopped listening in this process, said until the restart that
+    # brings it back (B-379)
+    state["listeners_stopped"] = listeners_stopped()
     # This machine names the databases' night window beside the quiet hours
     # (B-291: the two windows meet), where the databases are offered
     if not state.get("nano") or state["dumps_held"]:

@@ -3119,7 +3119,16 @@ a resync 40 (its jsonb list of the known files' composers).
   `sync_walk.listen_notifications`) said every failure at debug and
   retried it every 5 s: a bug in the launcher's hung a test
   file 45 minutes, and on a launcher would have left its six channels deaf
-  with nothing in the log.
+  with nothing in the log. Since 2026-12-11 (LISTEN-NOTICE-1, B-379) the
+  backend process's stops are the owner's to see too, whatever the
+  diagnostics switch: More › This machine's Sautium group says what
+  stopped, in plain words by the listener's name, with Restart Sautium
+  (or, on a launcher, quit and start) and Support beside it, until the
+  restart that brings it back — process state (`db_pool.listen_stopped`,
+  the Library word `listeners`, told in-process: a NOTIFY would reach no
+  listener that stopped), so nothing persists and nothing is cleared. A
+  launcher's own two loops run in its process, not the backend's, and are
+  not said there (B-390, LISTEN-NOTICE-2).
 
 - **A range past the end is 416, never the whole file.** HQPlayer resumes
   a stream cut short with `Range: bytes=<offset>-` and appends what comes

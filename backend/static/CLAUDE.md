@@ -375,9 +375,10 @@ To point at something new:
    three surfaces re-deriving it from raw counters would drift, and
    a trail whose steps disagree points nowhere. Whatever the rule reads
    must say when it changes — a Library wake
-   (`notify_library_subscribers()`), `NOTIFY sautium_identity` or
-   `NOTIFY sautium_notices`: the trail is computed again at those, and
-   at nothing else.
+   (`notify_library_subscribers()`), `NOTIFY sautium_identity`,
+   `NOTIFY sautium_notices`, or — said in-process, since no NOTIFY reaches
+   a listener that stopped — a listener's stop (`db_pool.listen_stopped`):
+   the trail is computed again at those, and at nothing else.
 2. Put `data-guide="<id>"` on each element along the path.
 3. Call `guide.paint()` after that markup is built (renderers do
    this at the end; the drawer does it on open).
@@ -385,6 +386,13 @@ To point at something new:
 A task whose completion is a judgement rather than a state we can
 read (visiting a screen IS the whole of it) is retired with
 `guide.seen(id)` and must be listed in `_GUIDANCE_DISMISSIBLE`.
+
+**A task has a severity** (since 2026-12-11, the owner's word at B-379): a
+fault — something of the node broke and stays broken until its fix — is
+listed in `_GUIDANCE_FAULTS`, and the answer names it in `faults`. Its marks
+are red (`is-guided-fault`, `--color-negative`, the colour a fault's state is
+said in), and an element marked for both a fault and a step to take shows
+one dot, red, at every level. Every other task is guidance, amber.
 
 **A notice lights no trail as such** (since 2026-11-27, NOTICES-HOME-1):
 a network line needs no attention, and every other state shows on its
@@ -394,7 +402,11 @@ own pointing at its control: `update` (a release offered — More tab, the
 Profile row, the Update button; retired by the visit, again for a newer
 release) and `support_request` (a support request waiting — More tab, the
 Sync row, the Support row's Review; done when answered or expired), beside
-`ai_signin` (an agent signed out). There is no `notices` task.
+`ai_signin` (an agent signed out) and, since 2026-12-11, `listen_stopped` (a
+listener of the node stopped after an error until a restart — More tab, the
+This machine tile, Restart Sautium — where a launcher restarts the node, the
+tile, the line saying how; done by the restart, B-379). There is no
+`notices` task.
 
 A control that sits past the fold also gets `data-guide-scroll`.
 That attaches the **puck**: a handle that rides the bottom of the

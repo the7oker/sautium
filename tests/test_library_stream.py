@@ -607,6 +607,35 @@ def test_the_ai_screens_words_reach_every_page_by_name(trail, monkeypatch):
     asyncio.run(scenario())
 
 
+
+def test_a_listener_that_stopped_is_said_to_every_page_in_process(trail, monkeypatch):
+    """B-379: a listener's stop (db_pool.listen_stopped — a channel dropped,
+    a loop ended) is told to every page by name, payload-free: This machine
+    reads its state again. Told in-process, never by a NOTIFY — the sync
+    listener, which hears the notices' channel, is one that can stop."""
+    import db_pool
+    moved = []
+    monkeypatch.setattr(trail, "moved", lambda: moved.append(True))
+
+    async def scenario():
+        pages = [await Page().open(), await Page().open()]
+        for page in pages:
+            await page.named("guidance")
+        before = len(moved)
+        await asyncio.to_thread(db_pool.listen_stopped, "sync-sse-listener", ["sautium_notices"],
+                                RuntimeError("a handler's bug"))
+        assert len(moved) == before + 1     # the trail, which leads to the restart, computed again
+        for page in pages:
+            assert await page.named("listeners") == {}
+        for page in pages:
+            await page.nothing_more()
+
+        for page in pages:
+            await page.close()
+    asyncio.run(scenario())
+    assert settings_router._listen_stopped_said in db_pool._stopped_hooks
+
+
 @pytest.fixture
 def aicanon(monkeypatch):
     """The AI canon job over a stream the test scripts (`aicanon.script`:

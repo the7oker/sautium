@@ -14,6 +14,7 @@ if hasattr(signal, "SIGUSR1"):
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 import asyncio
+import functools
 import logging
 import secrets
 import sys
@@ -33,7 +34,7 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import db_query, db_query_one, diag_record, id_batches
+from db_pool import db_query, db_query_one, diag_record, id_batches, listen_stopped
 import csp
 import device_auth
 import lastfm_auth
@@ -1150,7 +1151,8 @@ async def lifespan(app: FastAPI):
             _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_sync_request": lambda: _sync_walk.request("request")},
-                lambda: _sync_walk.running, diag_record=diag_record)),
+                lambda: _sync_walk.running, diag_record=diag_record,
+                on_stopped=functools.partial(listen_stopped, "sync-walk-listen"))),
             _host_task(_sync_walk.dispatch_loop()),
             _host_task(_sync_walk.interval_loop()),
         ]
@@ -1173,7 +1175,8 @@ async def lifespan(app: FastAPI):
                 lambda: _lb_cycle.running,
                 # A page's request made while no LISTEN was up is asked now.
                 on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()),
-                diag_record=diag_record)),
+                diag_record=diag_record,
+                on_stopped=functools.partial(listen_stopped, "lb-cycle-listen"))),
             _host_task(_lb_cycle.dispatch_loop()),
             _host_task(_lb_cycle.interval_loop()),
         ]
@@ -1190,7 +1193,8 @@ async def lifespan(app: FastAPI):
             _host_task(sync_walk.listen_notifications(
                 settings.database_url, _mb_cycle_wakes(), lambda: _mb_cycle.running,
                 on_listening=lambda: asyncio.create_task(_dumps_changed()),
-                diag_record=diag_record)),
+                diag_record=diag_record,
+                on_stopped=functools.partial(listen_stopped, "mb-cycle-listen"))),
             _host_task(_mb_cycle.dispatch_loop()),
             _host_task(_mb_cycle.interval_loop()),
         ]

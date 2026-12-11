@@ -967,7 +967,8 @@
      A named word (`onEvent`) carries its payload — `guidance`, the trail;
      `load`, the node's load; `claude`, `codex` and `canonization`, the AI
      screen's words; `hqplayer_here`, `outputs`; `quiet`, the quiet hours'
-     edge; `host`, a request to the host agent asked or answered; `stream`,
+     edge; `host`, a request to the host agent asked or answered;
+     `listeners`, a listener of the node stopped until a restart; `stream`,
      a connection's name at its connect; `console`, what the node is and
      the checkout the host agent said — and is no wake: only who asked for
      it by name hears it.
@@ -1116,10 +1117,15 @@
      which is what the tab bar can honestly say from outside the drawer; a
      row several tasks pass through names them all, space-separated.
 
+     A task the node calls a fault (`faults`: something broke, not a step to
+     take) marks its elements red as well (`is-guided-fault`), and red wins a
+     mark it shares with guidance: one dot, red.
+
      A guided control that also carries `data-guide-scroll` gets the puck
      below: the mark is useless on a control that sits past the fold. */
   const guide = {
     tasks: new Set(),
+    faults: new Set(),
     // The answer applied last: the node numbers them (`seq`, within one run
     // of the node), so an answer computed earlier that arrives later — the
     // first read after the stream's first word, a "seen" behind a change —
@@ -1128,22 +1134,29 @@
     seq: 0,
 
     has(id) { return id === '*' ? this.tasks.size > 0 : this.tasks.has(id); },
+    faulted(id) { return id === '*' ? this.faults.size > 0 : this.faults.has(id); },
 
     paint() {
       // A control a screen drew again in place (Network's refresh) leaves
       // its puck behind with the old element: gone with it
       [..._guidePucks.keys()].forEach(target => { if (!target.isConnected) detachGuidePuck(target); });
       document.querySelectorAll('[data-guide]').forEach(el => {
-        const on = el.dataset.guide.split(' ').some(id => this.has(id));
+        const ids = el.dataset.guide.split(' ');
+        const on = ids.some(id => this.has(id));
+        const fault = ids.some(id => this.faulted(id));
         el.classList.toggle('is-guided', on);
+        el.classList.toggle('is-guided-fault', fault);
         if (el.hasAttribute('data-guide-scroll')) {
           if (on) attachGuidePuck(el); else detachGuidePuck(el);
+          // the puck sits outside its control, so it is told the severity
+          _guidePucks.get(el)?.rail.classList.toggle('is-fault', fault);
         }
       });
     },
 
-    _apply(tasks) {
+    _apply(tasks, faults) {
       this.tasks = new Set(tasks || []);
+      this.faults = new Set(faults || []);
       this.paint();
     },
 
@@ -1153,7 +1166,7 @@
       if (answer.run === this.run && answer.seq <= this.seq) return;
       this.run = answer.run;
       this.seq = answer.seq;
-      this._apply(answer.tasks);
+      this._apply(answer.tasks, answer.faults);
     },
 
     /* The first paint, then the stream's word for every change after it. */
@@ -10481,7 +10494,7 @@
                 ['gear',     'more/gear',      ICON_GEAR,    'My gear',           ''],
                 ['ai',       'more/ai',        ICON_AI,      'AI assistant',      'ai_signin'],
                 ['network',  'more/network',   ICON_SYNC,    'Network',           ''],
-                ['machine',  'more/machine',   ICON_MACHINE, 'This machine',      'this_node update'],
+                ['machine',  'more/machine',   ICON_MACHINE, 'This machine',      'this_node update listen_stopped'],
                 ['support',  'more/support',   ICON_SUPPORT, 'Support',           'support_request'],
               ].map(([key, go, icon, label, guideIds]) => `
               <button class="more-tile" type="button" data-go="${go}"${guideIds ? ` data-guide="${guideIds}"` : ''}>
@@ -21230,7 +21243,8 @@
      hardware and its supply, HQPlayer on it, the models, the quiet hours,
      the background work, the disk. Several reads, each group keeping its
      live word (MORE-MACHINE-1 § 0.5) — never one aggregate route: the
-     node's hardware answer (the `quiet` word, a node that came back), the
+     node's hardware answer (the `quiet` word, `listeners` — a listener
+     that stopped until a restart —, a node that came back), the
      host agent's answers (each Library wake re-reads them, and the node's
      answer again only when they moved: an update ended, the node
      restarted), HQPlayer here (hqpHere's own reads) and the sharing state
@@ -21240,11 +21254,73 @@
      element. */
   const MACHINE_GROUPS = ['sautium', 'hardware', 'hqplayer', 'models', 'quiet', 'background', 'disk'];
 
-  // "Sautium": what runs here, its update through the host agent, the restart
+  // What stopped listening in the node after an error (B-379: a handler's
+  // bug drops its channel, a listener's own bug ends it, each until a
+  // restart), in plain words by the listener's name — db_pool.Listener's,
+  // and main's for the walk and the slice cycles. Draft words (LISTEN-NOTICE-1).
+  const LISTENER_WORDS = {
+    'chat-sse-listener': 'new chat messages on open pages',
+    'sync-sse-listener': 'live updates on open pages',
+    'sharing-listener': 'following a change of the sharing switch',
+    'witness-listener': 'recording the nodes this one sees',
+    'artist-kin-listen': 'finding related artists',
+    'library-counts': 'keeping the library\'s figures up to date',
+    'diag-listen': 'the diagnostics Support asks for',
+    'database-maintenance': 'tidying the database after a crash',
+    'gear-state-sse': 'gear research updates on open pages',
+    'identity-born': 'taking up the identity made at setup',
+    'gear-research-listener': 'gear research',
+    'queue-files-listener': 'the queue following moved or removed files',
+    'mb-sources-sse': 'MusicBrainz and ListenBrainz updates on open pages',
+    'mb-answers-listen': 'MusicBrainz lookups',
+    'slice-rebuild-listen': 'rebuilding what this node shares',
+    'album-credits-listen': 'album credits',
+    'recommendations-listener': 'Home\'s recommendations following your listening',
+    'sync-walk-listen': 'syncing with other nodes when asked',
+    'lb-cycle-listen': 'ListenBrainz statistics from other nodes',
+    'mb-cycle-listen': 'MusicBrainz data from other nodes',
+  };
+  const _wordList = words => words.length < 2 ? words.join('')
+    : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  // The line while anything is stopped, with its fix beside it: the restart
+  // (here, or from the launcher), and Support with the details to paste
+  function machineStoppedRows(hw) {
+    const stopped = hw.listeners_stopped || [];
+    if (!stopped.length) return '';
+    // A name with no words (a test holds every listener to its words) is
+    // said as it is rather than leave the page undrawn
+    const what = _wordList(stopped.map(s => LISTENER_WORDS[s.name] || s.name));
+    const sw = hw.software || {};
+    // Support's facts: the release, then every stop — its channels, error, moment
+    const details = [`Sautium ${sw.version || ''} ${sw.commit || sw.build || ''}`.replace(/\s+/g, ' ').trim(),
+      ...stopped.flatMap(l => l.stops.map(s => `${l.name}: ${s.channels.join(', ') || 'its connection'}`
+                                               + ` stopped (${s.error}) at ${s.at}`))].join('\n');
+    const one = stopped.length === 1, them = one ? 'it' : 'them';
+    const fix = hw.restartable ? `Restart Sautium to bring ${them} back`
+      : `Quit Sautium from its launcher and start it again to bring ${them} back`;
+    return `<div class="form-row"><span class="form-label">Stopped after an error</span>
+        <span class="form-value is-fault">Until a restart</span></div>
+      <div class="form-row stacked"><div class="row-stack-sub">${escapeHtml(
+        `${what[0].toUpperCase()}${what.slice(1)}: ${one ? 'this part of Sautium stopped after an error and stays'
+          : 'these parts of Sautium stopped after an error and stay'} stopped until Sautium starts again. `
+        + `${fix}, and tell Support so the error gets fixed: the details say what stopped.`)} ${copyButtonHtml(
+        `data-copy-text="${escapeHtml(details)}"`, 'Copy the details')}</div></div>`;
+  }
+
+  // "Sautium": what runs here, its update through the host agent, the
+  // restart, and what stopped until one
   function machineSautiumGroup(hw, host) {
-    return settingsGroup({ label: 'Sautium', rows: hwSoftwareRow(hw, host),
-      buttons: hw.restartable ? '<div class="btn-row single"><button class="btn btn-secondary" type="button" '
-        + 'data-action="restart-node">Restart Sautium</button></div>' : '' });
+    const stopped = (hw.listeners_stopped || []).length > 0;
+    // The trail (listen_stopped) ends on the fix, Restart Sautium; where the
+    // launcher restarts the node, on the tile — no control here ends it, and
+    // the line says how. No puck: the group is the page's first
+    const restart = hw.restartable ? `<button class="btn ${stopped ? 'btn-primary' : 'btn-secondary'}" type="button" `
+      + `data-action="restart-node"${stopped ? ' data-guide="listen_stopped"' : ''}>Restart Sautium</button>` : '';
+    const support = stopped ? '<button class="btn btn-secondary" type="button" data-action="machine-support">'
+      + 'Support</button>' : '';
+    return settingsGroup({ label: 'Sautium', rows: hwSoftwareRow(hw, host) + machineStoppedRows(hw),
+      buttons: restart || support
+        ? `<div class="btn-row${restart && support ? '' : ' single'}">${restart}${support}</div>` : '' });
   }
 
   // "Hardware": the board, the profile it gave this node, and the headroom
@@ -21477,6 +21553,8 @@
       libraryWake.on(live(readSync)),
       libraryWake.onEvent('host', live(readHw)),
       libraryWake.onEvent('quiet', live(readHw)),
+      // A listener stopped (db_pool.listen_stopped): the Sautium group's line
+      libraryWake.onEvent('listeners', live(readHw)),
       libraryWake.onEvent('load', live(said => _paintSyncLoad(body, said))),
       libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
       // What the node is, and the agent's folder: the Sautium row's update
@@ -21495,6 +21573,7 @@
 
     const ACTIONS = {
       'machine-hqplayer': () => navigate('more/machine-hqplayer'),
+      'machine-support': () => navigate('more/support'),
       'dump-window': () => navigate('more/databases'),
       'models-switch': async el => {
         const on = el.dataset.on === '1';

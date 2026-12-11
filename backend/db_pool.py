@@ -27,6 +27,7 @@ import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Callable, Iterator, Optional, Sequence
 
 import psycopg2
@@ -247,6 +248,55 @@ def diag_record(kind: str, detail: dict) -> None:
         logger.warning("diag: the incident %s was not recorded — the database refused it (%s)", kind, e)
 
 
+# What stopped listening in this process, by its listener's name (B-379): a
+# handler's bug drops its channel and a listener's own bug ends it, each for
+# the process's life — so the state is the process's too, and a restart, its
+# fix, starts with none. More › This machine says it (routers/settings), told
+# by the hooks, in-process: a NOTIFY would reach no listener that stopped.
+_stopped_lock = threading.Lock()
+_stopped: dict = {}
+_stopped_hooks: list = []
+
+
+def listen_stopped(name: str, channels: Sequence[str], e: BaseException) -> None:
+    """`name`'s `channels` heard no more, after `e` (Listener._stopped; the
+    backend's asyncio loops through sync_walk.listen's `on_stopped`): one stop
+    of the listener's, each kept with its own error and moment."""
+    with _stopped_lock:
+        entry = _stopped.setdefault(name, {"name": name, "stops": []})
+        entry["stops"].append({"channels": list(channels), "error": type(e).__name__,
+                               "at": datetime.now(timezone.utc).isoformat()})
+        hooks = list(_stopped_hooks)
+    for hook in hooks:
+        hook()
+
+
+def listen_resumed(name: str) -> None:
+    """`name` listens again — its owner made it anew in this process (a
+    background loop switched off and on, a client restarted after a key's
+    rotation): what it served is heard again, so its stops are no longer
+    said. The hooks are told only where there were some."""
+    with _stopped_lock:
+        if _stopped.pop(name, None) is None:
+            return
+        hooks = list(_stopped_hooks)
+    for hook in hooks:
+        hook()
+
+
+def listeners_stopped() -> list:
+    """What stopped listening in this process, by listener, the first stop first."""
+    with _stopped_lock:
+        return sorted(({"name": e["name"], "stops": [dict(s) for s in e["stops"]]} for e in _stopped.values()),
+                      key=lambda e: e["stops"][0]["at"])
+
+
+def on_listen_stopped(hook: Callable[[], None]) -> None:
+    """`hook()` after every stop, on the thread or loop that stopped."""
+    with _stopped_lock:
+        _stopped_hooks.append(hook)
+
+
 class Listener:
     """A thread LISTENing on `channels` until stop(). `on_notify(notifies)`
     runs on it once per channel with that channel's notifies that arrived
@@ -277,7 +327,8 @@ class Listener:
     announces, never the notifies — and one that fails is made again the
     same way: the move it missed would otherwise wait for the next NOTIFY of
     its kind. Anything else is a bug, said with its traceback and reported
-    once as a `listen.stopped` incident (support diagnostics, diag_record):
+    once as a `listen.stopped` incident (support diagnostics, diag_record)
+    and said on More › This machine until a restart (listen_stopped):
     said again at each NOTIFY, or retried for ever, it would be the log's
     noise and still a bug. A handler's bug drops its channel alone —
     UNLISTENed, the other channels listen on, the listener ends with the
@@ -303,6 +354,7 @@ class Listener:
     def start(self) -> None:
         if self._thread is not None:
             return
+        listen_resumed(self.name)
         self._wake, heard = socket.socketpair()
         self._thread = threading.Thread(target=self._run, args=(heard,), daemon=True,
                                         name=self.name)
@@ -430,6 +482,7 @@ class Listener:
     def _stopped(self, channels: list, e: Exception) -> None:
         diag_record("listen.stopped", {"listener": self.name, "channels": list(channels),
                                        "error": type(e).__name__})
+        listen_stopped(self.name, channels, e)
 
     def _wait(self, failed: int) -> float:
         """The wait after the `failed`th failure in a row: RETRY_S up to the

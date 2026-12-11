@@ -26,6 +26,15 @@ from db_pool import Listener
 from desktop.p2p import sync_walk
 
 
+@pytest.fixture(autouse=True)
+def _no_page_told(monkeypatch):
+    """A stop here tells no page: the hooks another file's import put in
+    place (routers.settings) are not this file's. The record itself is
+    every test's own (conftest)."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "_stopped_hooks", [], raising=False)
+
+
 @pytest.fixture
 def channel(monkeypatch):
     """A channel of this test's own on the cluster's maintenance database,
@@ -816,3 +825,162 @@ def test_a_listen_loop_s_handler_raising_an_os_error_drops_its_channel(channel, 
 
     asyncio.run(scene())
     assert reported == [("listen.stopped", {"channels": [channel], "error": "ConnectionResetError"})]
+
+
+# -- what stopped, said to the owner until a restart (B-379, LISTEN-NOTICE-1) --------------------
+
+@pytest.fixture
+def stopped(monkeypatch):
+    """Each time the process's record told its hooks, with how many listeners it held."""
+    import db_pool
+    told = []
+    monkeypatch.setattr(db_pool, "_stopped_hooks", [lambda: told.append(len(db_pool._stopped))])
+    return told
+
+
+def _stops(name: str) -> list:
+    import db_pool
+    return [(s["channels"], s["error"]) for e in db_pool.listeners_stopped() if e["name"] == name
+            for s in e["stops"]]
+
+
+def test_a_dropped_channel_is_the_process_s_to_say_until_a_restart(channel, notify, incidents, stopped):
+    """A handler's bug drops its channel alone: the process records it by the
+    listener's name — whatever the diagnostics switch, which governs only the
+    incident, written first — and tells its hooks (This machine's word),
+    while the other channel listens on; a later stop of the same listener is
+    kept beside it with its own error and moment."""
+    import db_pool
+    other = f"{channel}_other"
+    heard = Heard()
+
+    def on_notify(notifies):
+        heard.on_notify(notifies)
+        raise (RuntimeError if notifies[0].channel == channel else ValueError)("a handler's own bug")
+    listener = Listener("test-listener", (channel, other), on_notify, heard.on_connect)
+    listener.start()
+    try:
+        _until(lambda: heard.connects == 1)
+        notify("dropped")
+        _until(lambda: stopped)
+        assert listener._thread.is_alive()
+        assert _stops("test-listener") == [([channel], "RuntimeError")] and len(incidents) == 1
+        with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+            conn.autocommit = True
+            cur.execute("SELECT pg_notify(%s, 'the last')", (other,))
+        _until(lambda: len(stopped) == 2)
+    finally:
+        listener.stop()
+    assert _stops("test-listener") == [([channel], "RuntimeError"), ([other], "ValueError")]
+    [entry] = db_pool.listeners_stopped()
+    assert entry["stops"][0]["at"] <= entry["stops"][1]["at"]
+    assert stopped == [1, 1]
+
+
+def test_a_listener_ended_by_its_own_bug_is_the_process_s_to_say(channel, incidents, stopped):
+    def connect_bug():
+        raise KeyError("the sweep's own bug")
+    listener = Listener("test-listener", (channel,), lambda notifies: None, connect_bug)
+    listener.start()
+    try:
+        _until(lambda: stopped)
+        listener._thread.join(10)
+    finally:
+        listener.stop()
+    assert _stops("test-listener") == [([channel], "KeyError")]
+
+
+def test_nothing_is_said_while_every_listener_runs(channel, notify, incidents, stopped):
+    import db_pool
+    heard = Heard()
+    listener = Listener("test-listener", (channel,), heard.on_notify, heard.on_connect)
+    listener.start()
+    try:
+        _until(lambda: heard.connects == 1)
+        notify("heard")
+        _until(lambda: heard.payloads == ["heard"])
+    finally:
+        listener.stop()
+    assert db_pool.listeners_stopped() == [] and stopped == []
+
+
+def test_a_listen_loop_s_stops_reach_its_process_s_record(channel, notify, stopped):
+    """The backend's asyncio loops (the walk's and the slice cycles' triggers,
+    main.py) name themselves through `on_stopped`: a dropped channel and a
+    loop's own end each reach the record, after the incident, the end with
+    every channel it had."""
+    import db_pool
+    import functools
+    other = f"{channel}_other"
+    said = []
+
+    def bug():
+        raise RuntimeError("the first channel's own bug")
+
+    def record(kind, detail):
+        said.append(("incident", detail["channels"]))
+
+    def stopped_as(name):
+        partial = functools.partial(db_pool.listen_stopped, name)
+
+        def on_stopped(channels, e):
+            said.append(("record", channels))
+            partial(channels, e)
+        return on_stopped
+
+    async def scene():
+        up = asyncio.Event()
+        dropping = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: bug, other: lambda: None}, lambda: True, on_listening=up.set,
+            diag_record=record, on_stopped=stopped_as("test-walk-listen")))
+        await asyncio.wait_for(up.wait(), 10)
+        await asyncio.to_thread(notify)
+        await asyncio.wait_for(asyncio.to_thread(_until, lambda: stopped), 15)
+        assert not dropping.done()
+        dropping.cancel()
+        await asyncio.gather(dropping, return_exceptions=True)
+
+        def listening():
+            raise AttributeError("the loop's own bug")
+        with pytest.raises(AttributeError):
+            await asyncio.wait_for(sync_walk.listen_notifications(
+                _dsn(), {channel: lambda: None, other: lambda: None}, lambda: True, on_listening=listening,
+                diag_record=record, on_stopped=stopped_as("test-cycle-listen")), 10)
+
+    asyncio.run(scene())
+    assert _stops("test-walk-listen") == [([channel], "RuntimeError")]
+    assert _stops("test-cycle-listen") == [([channel, other], "AttributeError")]
+    assert said == [("incident", [channel]), ("record", [channel]),
+                    ("incident", [channel, other]), ("record", [channel, other])]
+    assert stopped == [1, 2]
+
+
+def test_a_listener_made_anew_is_said_no_more(channel, notify, incidents, stopped):
+    """Its owner made it again in this process (background work switched off
+    and on, a client restarted): what it served is heard again, so the line
+    and the trail go with its record — and a start with no stop recorded
+    tells nobody."""
+    import db_pool
+
+    def connect_bug():
+        raise KeyError("the sweep's own bug")
+    first = Listener("test-listener", (channel,), lambda notifies: None, connect_bug)
+    first.start()
+    try:
+        _until(lambda: stopped)
+        first._thread.join(10)
+    finally:
+        first.stop()
+    assert _stops("test-listener") == [([channel], "KeyError")]
+    heard = Heard()
+    again = Listener("test-listener", (channel,), heard.on_notify, heard.on_connect)
+    again.start()
+    try:
+        assert db_pool.listeners_stopped() == [] and stopped == [1, 0]
+        _until(lambda: heard.connects == 1)
+        other = Listener("test-other", (channel,), heard.on_notify)
+        other.start()
+        other.stop()
+        assert stopped == [1, 0]
+    finally:
+        again.stop()

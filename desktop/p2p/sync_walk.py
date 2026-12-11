@@ -404,7 +404,8 @@ async def listen(db_dsn: str, channels: Iterable[str],
                  on_notes: Callable[[object, list], Awaitable[None]],
                  running: Callable[[], bool],
                  on_listening: Optional[Callable[[], None]] = None,
-                 diag_record: Optional[Callable[[str, dict], None]] = None) -> None:
+                 diag_record: Optional[Callable[[str, dict], None]] = None,
+                 on_stopped: Optional[Callable[[list, BaseException], None]] = None) -> None:
     """LISTEN on `channels` while `running()`, awaiting `on_notes(conn,
     notes)` once per channel with that channel's notifies each read
     collected — on the event loop, so anything long is a task; `conn` is
@@ -423,7 +424,10 @@ async def listen(db_dsn: str, channels: Iterable[str],
     wait that worked. A handler that meets the database's trouble on another
     connection is said as a warning, and this one listens on. Anything else
     is a bug, said with its traceback and reported once as a
-    `listen.stopped` incident through `diag_record` (support diagnostics).
+    `listen.stopped` incident through `diag_record` (support diagnostics)
+    and to `on_stopped(channels, error)`, the process's own record of what
+    stopped (the backend's: db_pool.listen_stopped, said on This machine;
+    the launcher's process passes none yet — BACKLOG B-390).
     A handler's bug drops its channel alone: UNLISTENed, the other channels
     listen on, the loop ends with the last. The loop's own (its connect,
     `on_listening`) ends it: it propagates, a note naming the channels, for
@@ -485,7 +489,7 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         logger.exception("LISTEN %s: its handler failed — %s", channel,
                                          "that channel dropped, the rest listen on" if live
                                          else "the last channel dropped, the loop ends")
-                        await _stopped(diag_record, [channel], e)
+                        await _stopped(diag_record, on_stopped, [channel], e)
                         if not live:
                             return
                         with conn.cursor() as cur:
@@ -501,7 +505,7 @@ async def listen(db_dsn: str, channels: Iterable[str],
         except Exception as e:
             e.add_note(f"the LISTEN on {', '.join(live)} ended: nothing said there is heard "
                        f"until a restart")
-            await _stopped(diag_record, live, e)
+            await _stopped(diag_record, on_stopped, live, e)
             raise
         finally:
             if conn is not None:
@@ -510,27 +514,31 @@ async def listen(db_dsn: str, channels: Iterable[str],
             await asyncio.sleep(wait)
 
 
-async def _stopped(diag_record: Optional[Callable[[str, dict], None]], channels: list,
+async def _stopped(diag_record: Optional[Callable[[str, dict], None]],
+                   on_stopped: Optional[Callable[[list, BaseException], None]], channels: list,
                    e: Exception) -> None:
-    """The `listen.stopped` incident, on a worker thread: the recorders
-    connect."""
+    """The `listen.stopped` incident, on a worker thread (the recorders
+    connect), and the stop in the process's record."""
     if diag_record:
         await asyncio.to_thread(diag_record, "listen.stopped",
                                 {"channels": list(channels), "error": type(e).__name__})
+    if on_stopped:
+        on_stopped(list(channels), e)
 
 
 async def listen_notifications(db_dsn: str,
                                handlers: dict[str, Callable[[], None]],
                                running: Callable[[], bool],
                                on_listening: Optional[Callable[[], None]] = None,
-                               diag_record: Optional[Callable[[str, dict], None]] = None) -> None:
+                               diag_record: Optional[Callable[[str, dict], None]] = None,
+                               on_stopped: Optional[Callable[[list, BaseException], None]] = None) -> None:
     """listen() on every channel in `handlers`, calling a channel's handler
     once per read in which it fired, however many notifies arrived."""
 
     async def on_notes(_conn, notes: list) -> None:
         handlers[notes[0].channel]()
 
-    await listen(db_dsn, handlers, on_notes, running, on_listening, diag_record)
+    await listen(db_dsn, handlers, on_notes, running, on_listening, diag_record, on_stopped)
 
 
 class DeadAddresses:

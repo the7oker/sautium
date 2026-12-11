@@ -158,6 +158,19 @@ def _threads_keep_their_cpus(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nothing_stopped_listening(monkeypatch):
+    """What stopped listening, as a process records it (db_pool.listen_stopped,
+    B-379): a test starts in a process where nothing did, so a listener one
+    test's database left behind lights no line or trail in the next. Read
+    off the module loaded. `raising=False`: these tests are proved red on a
+    tree from before the record, where every test would otherwise fail here
+    for a reason not its own."""
+    db_pool = sys.modules.get("db_pool")
+    if db_pool is not None:
+        monkeypatch.setattr(db_pool, "_stopped", {}, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _supply_unread(monkeypatch):
     """The power supply as a process knows it (hardware_profile._supply: the
     host agent's read, a dip power_watch saw — B-302 (a)): a test starts in
