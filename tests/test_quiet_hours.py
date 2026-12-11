@@ -347,6 +347,8 @@ HOLD_SITES = {
     ("backend/canon/ai_canon.py", "ai_canonize_stream._hold", "hold"): {"quiet"},
     ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
     ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},
+    # The database's maintenance: before each index it rebuilds, table it ANALYZEs or VACUUMs
+    ("backend/db_migrate.py", "_held", "hold"): {"quiet"},
     ("backend/dump_job.py", "DumpJob.run", "hold"): {"quiet"},
     ("backend/dump_job.py", "Music.__call__", "hold"): {"quiet"},
     ("backend/dump_job.py", "Music.due", "holds"): {"quiet"},
