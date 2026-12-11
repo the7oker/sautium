@@ -67,7 +67,7 @@ ASSISTANT_READS = (
     "gear_models", "gear_pair_notes", "gear_registry_entries",
     "gear_sentiment_terms", "gear_spec_attributes", "gear_specs",
     "gear_technologies", "genre_desc_embeddings", "genre_descriptions",
-    "genres", "hqp_benchmark_points", "hqp_benchmark_runs", "hqp_dsp_samples",
+    "genres", "hqp_ab_slow_starts", "hqp_benchmark_points", "hqp_benchmark_runs", "hqp_dsp_samples",
     "hqp_dsp_speed", "hqp_endpoints", "hqp_library_files", "lb_artist",
     "lb_recording", "library_stats", "listening_history", "listening_sessions",
     "local_play_stats", "lyrics_embeddings", "mb_area", "mb_artist",

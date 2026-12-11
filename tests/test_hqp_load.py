@@ -350,6 +350,8 @@ def test_a_comparisons_slow_start_is_read_beside_the_points_at_its_own_key(db):
         == refused(src_channels=6) == {"filters": {}, "shapers": {}}
     assert hqp_load.headroom(_ctx(db, convolution=True), rate_out=11289600, filter="poly-sinc-gauss-xla",
                              shaper="ASDM7ECv3", src_rate=44100, src_channels=2)["refused"]["filters"] == {}
+    # the shaper picker of the filter it is of reads it at the shaper it was at
+    assert refused(filter="poly-sinc-long-mp", shaper="DSD7") == {"filters": {}, "shapers": {"ASDM7ECv3": "slow_start"}}
     # HQPlayer went away or was restarted in that build: too heavy here, as a point's
     ended = hqp_load.slow_start(db.endpoint_id, filter="sinc-L", **key)
     hqp_load.slow_start_ended(ended, "ended", 71.0)
@@ -365,6 +367,12 @@ def test_a_comparisons_slow_start_is_read_beside_the_points_at_its_own_key(db):
     assert "poly-sinc-xtr" in refused()["filters"]
     hqp_load.write(_sample(db, 2.4, filter="poly-sinc-xtr"))
     assert "poly-sinc-xtr" not in refused()["filters"]
+    # a rung a neighbour answered for since says nothing of a build: the start's answer stands
+    _implied(db, _run_row(db), 11289600, True, by=5644800, filter="sinc-L")
+    assert refused()["filters"]["sinc-L"] == "too_heavy"
+    # a twin's key, or an earlier build's, that met it keeps the filter out of what a sitting plays on its own
+    twin = hqp_load.priors(ctx, rate_out=12288000, shaper="ASDM7ECv3", src_rate=48000, src_channels=2)
+    assert (twin["sinc-L"]["heavy"], twin["poly-sinc-long-mp"]["heavy"]) == ("too_heavy", "slow_start")
     # the newest answer at the key decides: a benchmark that measured it since
     run = _run_row(db)
     _asked(db, run, "measured", filter="poly-sinc-long-mp", at="now() + interval '1 second'")

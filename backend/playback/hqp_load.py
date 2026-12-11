@@ -243,6 +243,30 @@ def _shown(p: str) -> str:
             f"ELSE {p}.result::text END")
 
 
+# A comparison's slow starts that still stand, on an endpoint in a context
+# of any build (`m`): its answer is the start's as a point's is, shown the
+# same way (_shown), until a benchmark asks that key itself — a direct
+# answer there since (measured, refused, a start of its own; never a rung a
+# neighbour answered for, which says nothing of a build) takes it back.
+_STARTS_SQL = """
+    SELECT m.hqp_engine, m.rate_hz, m.filter, m.shaper, m.src_rate, m.src_channels, m.at, m.id,
+           CASE WHEN m.build_end = 'ended' THEN 'too_heavy' ELSE 'slow_start' END AS result
+      FROM hqp_ab_slow_starts m
+     WHERE m.hqp_endpoint_id = %(endpoint_id)s
+       AND m.cuda IS NOT DISTINCT FROM %(cuda)s::hqp_cuda AND m.mode = %(mode)s
+       AND m.matrix_profile IS NOT DISTINCT FROM %(matrix_profile)s
+       AND m.convolution = %(convolution)s
+       AND NOT EXISTS (
+           SELECT 1 FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+            WHERE r.hqp_endpoint_id = m.hqp_endpoint_id AND r.hqp_engine = m.hqp_engine
+              AND r.cuda IS NOT DISTINCT FROM m.cuda AND r.mode = m.mode
+              AND r.matrix_profile IS NOT DISTINCT FROM m.matrix_profile
+              AND r.convolution = m.convolution
+              AND p.rate_hz = m.rate_hz AND p.filter = m.filter AND p.shaper = m.shaper
+              AND p.src_rate = m.src_rate AND p.src_channels = m.src_channels
+              AND p.result NOT IN ('failed', 'implied') AND p.at > m.at)"""
+
+
 def _lives(p: str, days: str = "%(days)s") -> str:
     """A ledger row (`p`) that still counts: an engine's own answer
     (ENGINE_ANSWERS) for as long as its key — the engine build among it —
@@ -323,8 +347,9 @@ def slow_start(endpoint_id: int, *, mode: str, matrix_profile: Optional[str], co
                rate_out: int, filter: str, shaper: str, src_rate: int, src_channels: int) -> Optional[int]:
     """A start a comparison's speed play waited out past the benchmark's
     build limit, kept as a point's 'slow_start' is — outside any run, a
-    comparison has none: headroom's `refused` reads it beside the points.
-    Its id; None when the endpoint is gone or has no build on record."""
+    comparison has none: headroom's `refused` and priors' `heavy` read it
+    beside the points. Its id; None when the endpoint is gone or has no
+    build on record."""
     with transaction() as cur:
         cur.execute("""
             INSERT INTO hqp_ab_slow_starts
@@ -577,30 +602,29 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
     # asked — the owner's rate slot, 0 at an automatic one (`asked_rate`) — a
     # mark by the rate that plays.
     asked = db_query(f"""
-        SELECT * FROM (
-            SELECT DISTINCT ON (rate_hz, filter, shaper) * FROM (
-                SELECT p.rate_hz, p.filter, p.shaper, {_shown("p")} AS result, p.implied_from,
-                       p.implied_ok, p.at, p.id, {_IMPLIED_HOLDS} AS holds
-                  FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
-                 WHERE {_RUN_KEY} AND p.result <> 'failed'
-                   AND p.src_rate = %(src_rate)s AND p.src_channels = %(src_channels)s
-                   AND ((p.rate_hz IN (%(rate_out)s, %(asked)s)
-                         AND (p.shaper = %(shaper)s OR p.filter = %(filter)s))
-                        OR (p.filter = %(filter)s AND p.shaper = %(shaper)s))
-                   AND {_lives("p")}
-                UNION ALL
-                -- a comparison's own speed play, waited out past the build
-                -- limit (slow_start): the engine's answer at this key as a
-                -- point's is, for as long as the key holds
-                SELECT rate_hz, filter, shaper,
-                       CASE WHEN build_end = 'ended' THEN 'too_heavy' ELSE 'slow_start' END,
-                       NULL::integer, NULL::boolean, at, id, TRUE
-                  FROM hqp_ab_slow_starts
-                 WHERE {_KEY}
-                   AND src_rate = %(src_rate)s AND src_channels = %(src_channels)s
-                   AND rate_hz = %(rate_out)s AND shaper = %(shaper)s) answers
-             ORDER BY rate_hz, filter, shaper, at DESC, id DESC) newest
-         WHERE result IN ('refused', 'unstarted', 'slow_start', 'too_heavy', 'implied') AND holds
+        SELECT * FROM ((SELECT * FROM (
+            SELECT DISTINCT ON (p.rate_hz, p.filter, p.shaper)
+                   p.rate_hz, p.filter, p.shaper, {_shown("p")} AS result, p.implied_from,
+                   p.implied_ok, p.at, p.id, {_IMPLIED_HOLDS} AS holds
+              FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+             WHERE {_RUN_KEY} AND p.result <> 'failed'
+               AND p.src_rate = %(src_rate)s AND p.src_channels = %(src_channels)s
+               AND ((p.rate_hz IN (%(rate_out)s, %(asked)s)
+                     AND (p.shaper = %(shaper)s OR p.filter = %(filter)s))
+                    OR (p.filter = %(filter)s AND p.shaper = %(shaper)s))
+               AND {_lives("p")}
+             ORDER BY p.rate_hz, p.filter, p.shaper, p.at DESC, p.id DESC) newest
+         WHERE result IN ('refused', 'unstarted', 'slow_start', 'too_heavy', 'implied') AND holds)
+        UNION ALL
+        -- a comparison's own play that did not start within its bound: a
+        -- mark is keyed by the rate that played, as a sample is
+        (SELECT DISTINCT ON (m.filter, m.shaper)
+                m.rate_hz, m.filter, m.shaper, m.result, NULL::integer, NULL::boolean, m.at, m.id, TRUE
+           FROM ({_STARTS_SQL}) m
+          WHERE m.hqp_engine = %(engine)s
+            AND m.src_rate = %(src_rate)s AND m.src_channels = %(src_channels)s
+            AND m.rate_hz = %(rate_out)s AND (m.shaper = %(shaper)s OR m.filter = %(filter)s)
+          ORDER BY m.filter, m.shaper, m.at DESC, m.id DESC)) answers
          ORDER BY at DESC, id DESC
     """, {**ctx, **th, "rate_out": rate_out, "filter": filter, "shaper": shaper,
           "src_rate": src_rate, "src_channels": src_channels, "days": RETENTION_DAYS,
@@ -699,7 +723,8 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
     _screen). A start slower than the build limit, or one that ended
     HQPlayer, at any of them keeps a filter out whatever another key says
     (`heavy`, that answer): a speed play is not worth a build that big (a
-    Pi's memory, PI-HQP-1).
+    Pi's memory, PI-HQP-1) — a benchmark's point, or a comparison's own play
+    that met it (hqp_ab_slow_starts).
     Of any age, as a mark is here: an earlier build is never measured
     again, and nothing admitted plays before its speed is read. A mark that
     dropped out decides too (`dropout`): no later key admits what a key
@@ -760,7 +785,12 @@ def priors(ctx: Dict[str, Any], *, rate_out: int, shaper: str, src_rate: int,
               FROM answers WHERE result = 'implied' AND holds
             UNION ALL
             SELECT filter, hqp_engine, src_rate, rate_out, NULL, FALSE, 2, FALSE, result
-              FROM answers WHERE result IN ('slow_start', 'too_heavy'))
+              FROM answers WHERE result IN ('slow_start', 'too_heavy')
+            UNION ALL
+            SELECT m.filter, m.hqp_engine, m.src_rate, m.rate_hz, NULL, FALSE, 2, FALSE, m.result
+              FROM ({_STARTS_SQL}) m
+             WHERE m.shaper = %(shaper)s AND m.src_channels = %(src_channels)s
+               AND {at_keys("m.hqp_engine", "m.src_rate", "m.rate_hz")})
         SELECT DISTINCT ON (filter) filter, hqp_engine, src_rate, rate_out, speed, dropout, measured,
                heavy
           FROM known

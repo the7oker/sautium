@@ -1636,44 +1636,55 @@ the owner's design.
   ask bounded by what is left of the limit so that it is the same minute
   on a 45 s link): a filter that starts inside the limit is read and stays
   — one HQPlayer built and then stopped has its speed play made again,
-  once, as a point is; one
-  still silent past it leaves as a start over the limit ("Over a minute to
-  start here") and its answer is kept at the sitting's key
-  (`hqp_ab_slow_starts`, delta 105; read by `hqp_load.headroom`'s `refused`
-  beside the benchmark's points, the newest answer at a key deciding), so
-  no later sitting asks it again. That is this build's measured start at
-  this key, not a prediction: "no filter dropped on a guess" (AB-4) stands,
-  a filter never played here is still played. The sitting goes on as soon
-  as HQPlayer answers again (the mark keeps the silence's whole length,
-  `build_end` as a point's), the sheet saying meanwhile that HQPlayer is
-  still preparing a filter, unnamed. A Stop tapped in that silence waits
-  for HQPlayer's answer, as it does in a timing play's build — a put-back
-  sent into the silence would be owed; only the app's stop cuts the wait.
-  HQPlayer gone or restarted in that build ends the sitting, the mark
-  reading "too heavy here" as a point's. *Their own filter HQPlayer does
-  not play* at the
-  sitting's setting — its Play refused, or stopped twice without playing
-  (a modulator that takes no 44.1 kHz source: "No suitable output rate" in
-  HQPlayer's log) — ends the sitting at once with that reason, where it
-  used to go on to a timing play and end 90 s later on a meter that showed
-  nothing; their own silent past the limit ends it too, once HQPlayer
-  answers, so that the put-back reaches an HQPlayer that takes it. *The
-  timing play's side of the same silence*: a candidate whose speed is
+  once, as a point is; one still silent past it leaves as a start over the
+  limit ("Over a minute to start here") and its answer is kept at the
+  sitting's key (`hqp_ab_slow_starts`, its delta; a measurement the
+  assistant's role reads as it reads the points, moved with its endpoint
+  when two rows of one HQPlayer are folded). That is this build's measured
+  start at this key, not a prediction: "no filter dropped on a guess"
+  (AB-4) stands, a filter never played here is still played. The sitting
+  then waits for HQPlayer's answer the same way, with no limit but the
+  build's own length, and goes on (the mark keeps the silence's whole
+  length, `build_end` as a point's), the sheet saying meanwhile that
+  HQPlayer is still preparing a filter, unnamed. A Stop ends either wait
+  at its next ask (the link is not interrupted for it); their filter's
+  put-back is then the silent HQPlayer's to take, owed until its next
+  answer as any put-back it does not answer. HQPlayer gone or restarted in
+  that build ends the sitting — a "Try it" too — and the mark reads "too
+  heavy here" as a point's. *Their own filter HQPlayer does not play* at
+  the sitting's setting — its Play refused, or stopped twice without
+  playing (a modulator that takes no 44.1 kHz source: "No suitable output
+  rate" in HQPlayer's log) — ends the sitting at once with that reason,
+  where it used to go on to a timing play and end 90 s later on a meter
+  that showed nothing; their own silent past the limit ends it too, once
+  HQPlayer answers, so that the put-back reaches an HQPlayer that takes it.
+  *The timing play's side of the same silence*: a candidate whose speed is
   known at the key has no speed play, so its first play in a sitting is
   the warm-up's timing play, where a build past the 90 s bound
-  (`FIRST_FRAME_S`) ended the sitting on a meter that showed no frame,
-  no mark left. No frame within the bound with HQPlayer silent (the pair's
-  Pause unanswered, or the Status asked at the bound), or a frame that
-  comes only once it answers again, is that start's own answer: the same
-  mark, the same leave, the same wait; HQPlayer answering stopped, or
-  playing with nothing on its meter, ends the sitting as before. So a
-  start's answer (`slow_start`, and `too_heavy`) holds beside a measured
-  speed, in `hqp_load.headroom` and in the sitting's screen: a speed read
-  at a listen says nothing of how long the build before it took; a
-  benchmark's newer point at the key still decides. *A phase
-  left is not gone back to*: a warm-up that failed set the first screen
-  again before the sitting was ended, and the sheet showed it, Start and
-  all, for as long as the put-back waited.
+  (`FIRST_FRAME_S`) ended the sitting on a meter that showed no frame, no
+  mark left. No frame within the bound is that start's own answer — the
+  same mark, leave and wait — on HQPlayer's own word alone: it answers
+  nothing (the pair's Pause, or the Status asked at the bound: a Desktop),
+  or answers that it is still building (an Embedded:
+  `hqp_benchmark._building`). Answering and playing, its frame is waited
+  for a little longer and the start is the timing's to say ("Takes too
+  long to start here to compare it", no mark: a late frame is not a
+  build); stopped, or playing with nothing on its meter, ends the sitting
+  as before. *What reads the mark*: `hqp_load.headroom`'s `refused`, beside
+  the benchmark's points (the filter and the shaper pickers, the sitting's
+  screen), and `hqp_load.priors`' `heavy` (a twin's key or an earlier
+  build's that met it keeps the filter out of what a sitting plays on its
+  own). A start's answer (`slow_start`, `too_heavy`) — a comparison's mark
+  or a benchmark's point — holds beside a measured speed: a speed read at
+  a listen says nothing of how long the build before it took; the picker
+  asks before such a filter is chosen, and a sitting leaves it out. A
+  benchmark's own answer at the same key since (measured, refused, a start
+  of its own; not a rung a neighbour answered for) takes a mark back; under
+  an automatic output rate its points are keyed by the rate asked (0), a
+  mark by the rate that played, and none does. *A phase left is not gone
+  back to*: a warm-up that failed set the first screen again before the
+  sitting was ended, and the sheet showed it, Start and all, for as long
+  as the put-back waited.
 - **What is kept**: `hqp_ab_sittings`, `hqp_ab_duels` and `hqp_ab_slips`, the person's own
   record under the track's context (mode, slot, a conversion across rate
   families) — in the node backup and its life-data merge, never in the
@@ -3182,6 +3193,12 @@ cooling — so Sautium measures it instead of predicting it
   reader's fault of "Streams go under the stream contract" above; the
   signals go under that contract since 2026-11-29, and the null device has
   not been run again since.
+  Since 2026-12-11 (AB-5b) each ask of that wait is bounded by what is
+  left of the limit, so the limit is the same on any link (a comparison's
+  waits 45 s for an answer, where the run's own waits 20 s): on a run the
+  asks end at 20, 40 and 60 s as before, but after the pauses of a
+  reconnect an answer that used to be taken up to 20 s past the minute is
+  now a slow start.
   An HQPlayer silent that long, from the point's Play on, did not start the
   combination here within the bound (`slow_start`, since 2026-11-22): a
   long build and a stopped HQPlayer look the same from outside — 6.3.3

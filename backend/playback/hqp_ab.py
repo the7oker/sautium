@@ -649,6 +649,9 @@ class Sitting:
         self.refused: Optional[_Refusal] = None
         self.link = None
         self._halt = threading.Event()
+        # A Stop, or the app's stop: what ends the one wait that asks
+        # HQPlayer in a loop of its own, a build's silence (_outlast)
+        self._quit = threading.Event()
         self._tokens: Tuple[str, ...] = ()
         # What the sitting waits for an answer to: one answer (or the end's
         # choice) a window, taken under the condition (ask)
@@ -903,6 +906,7 @@ class Sitting:
                 self._replaying = True
             if name == "stop":
                 self._stopping = True
+                self._quit.set()
             self._asks.append((name, args))
             self._cv.notify_all()
             return True
@@ -915,6 +919,7 @@ class Sitting:
 
     def halt(self) -> None:
         self._halt.set()
+        self._quit.set()
         with self._cv:
             self._halting = self._stopping = True
             self._cv.notify_all()
@@ -1566,7 +1571,7 @@ class Sitting:
                 self.measuring["done"] = i + 1
                 self._publish()
         finally:
-            self.measuring = None
+            self.measuring = self.building = None
             self._tap(self.link)
         self._end()
 
@@ -1604,10 +1609,10 @@ class Sitting:
         silence is no failure of the link here. It is waited out as a
         benchmark point's is, by the benchmark's own wait and limit
         (_outlast, BUILD_LIMIT_S) — past it the play is `unstarted` and
-        `silenced`, HQPlayer silent still (_read_speed). Only the app's stop
-        cuts that wait: a Stop waits for HQPlayer's answer, as it does in a
-        timing play's build — their filter is put back by an HQPlayer that
-        takes it."""
+        `silenced`, HQPlayer silent still (_read_speed). A Stop ends that
+        wait at its next ask (the link is not interrupted for it: at most
+        its answer wait later); their filter's put-back is then a silent
+        HQPlayer's to take, owed until its next answer (recover)."""
         try:
             return self._speed_play(name, uri, token)
         except _BuiltStopped:
@@ -1623,7 +1628,7 @@ class Sitting:
 
         def outlast():
             try:
-                return bench._outlast(link, settle, self._building, cancel=self._halt)
+                return bench._outlast(link, settle, self._building, cancel=self._quit)
             except bench._Reopened as e:
                 raise _BuiltStopped(str(e)) from e
 
@@ -1683,27 +1688,44 @@ class Sitting:
     def _outwait(self, mark: Optional[int], began: float, own: bool) -> None:
         """HQPlayer is silent still in a build past the limit, and nothing
         can be asked of it until it answers — the next play no more than
-        their filter's put-back: its <Status/> is asked for on each new
-        connection until it does, a Stop waiting with it (the app's stop
-        ends the link's reconnects). The silence's whole length is kept on
-        the mark, as a point's build_end is (`began`: the wall clock's).
-        `own`: it is their own filter, and the sitting ends once HQPlayer
-        answers — said so while it waits."""
+        their filter's put-back: waited out as the benchmark waits a build
+        (_outlast, with no limit: the build's own length is the bound, a
+        Stop ends it), a connection that flapped under it included. How the
+        silence ended is kept on the mark, as a point's build_end is
+        (`began`: the wall clock's): answered — or HQPlayer gone, or
+        restarted out of the build, which ends the sitting ("too heavy
+        here"). `own`: it is their own filter, and the sitting ends once
+        HQPlayer answers — said so while it waits."""
         from playback import hqp_benchmark as bench
         from playback import hqp_load
         self.building = "own" if own else "left"
         self._publish()
         try:
-            while True:
-                try:
-                    self.link("get_status")
-                    break
-                except bench._Silent:
-                    continue
+            status = bench._outlast(self.link, bench.Settle(time.monotonic(), build_limit=math.inf),
+                                    cancel=self._quit)
+        except bench._Ended as e:
+            silent = time.time() - began
+            if mark is not None:
+                hqp_load.slow_start_ended(mark, "ended", silent)
+            # the link's own failure to the sitting's thread: no "Try it" goes on after it
+            raise bench._Lost(f"HQPlayer {'was restarted' if isinstance(e, bench._Restarted) else 'went away'} "
+                              f"after {silent:.0f} s of silence building a filter") from e
+        except bench._Reopened:
+            status = None       # built, and stopped at the build's end: it answers
         finally:
             self.building = None
         if mark is not None:
             hqp_load.slow_start_ended(mark, "answered", time.time() - began)
+        self._publish()
+        self._ours(status)
+
+    def _ours(self, status) -> None:
+        """What plays once HQPlayer answers again is the sitting's own —
+        another controller's Play, queued in the silence, is theirs."""
+        from hqplayer_client import PlaybackState
+        if (status is not None and status.state != PlaybackState.STOPPED and status.uri
+                and not any(t in status.uri for t in self._tokens)):
+            raise _Left(TAKEN, taken=True)
 
     def _read_speed(self, name: str, v: Dict[str, Any]) -> None:
         """A speed play's verdict: written as the key's sample (source
@@ -1766,15 +1788,16 @@ class Sitting:
     def _slow_start(self, name: str, began: float, *, why: str, ended: Optional[float] = None,
                     silent: bool = True) -> None:
         """A start past its bound — a speed play HQPlayer was silent in past
-        the benchmark's build limit, or a timing play with no frame within
-        FIRST_FRAME_S: this build's own answer at this key, kept as the
-        benchmark keeps a point's (hqp_load.slow_start) — measured, never
-        predicted — so no later sitting asks it again. The filter leaves
-        with that reason and the sitting goes on once HQPlayer answers
-        (`silent`: it does not yet); their own ends it — then too, so that
-        their filter is put back by an HQPlayer that answers — and so does
-        HQPlayer going away, or restarted, in that build (`ended`: the
-        silence until then). `began`: the wall clock's."""
+        the benchmark's build limit, or a timing play HQPlayer was still
+        building at FIRST_FRAME_S: this build's own answer at this key, kept
+        as the benchmark keeps a point's (hqp_load.slow_start) — measured,
+        never predicted — so no later sitting asks it again. The filter
+        leaves with that reason and the sitting goes on once HQPlayer
+        answers (`silent`: it does not yet); their own ends it — then too,
+        so that their filter is put back by an HQPlayer that answers — and
+        so does HQPlayer going away, or restarted, in that build (`ended`:
+        the silence until then). `began`: the wall clock's."""
+        from playback import hqp_benchmark as bench
         from playback import hqp_load
         own, shaper, mode_name = self._screened_by
         logger.info("Comparison: %s did not start within its bound (%s)", name, why)
@@ -1785,29 +1808,31 @@ class Sitting:
         if ended is not None:
             if mark is not None:
                 hqp_load.slow_start_ended(mark, "ended", ended)
-            raise Refused(why)
+            raise bench._Lost(why)      # as _outwait's: HQPlayer's failure, the sitting's end
         if name != self.yours:
             self._speed_read.add(name)
             self._leave("slow_start", name)
         if silent:
             self._outwait(mark, began, own=name == self.yours)
-        elif mark is not None:
-            hqp_load.slow_start_ended(mark, "answered", time.time() - began)
         self.link("stop")
         if name == self.yours:
             raise Refused(OWN_SLOW_START.format(name=name))
         if self._stopping:
-            raise _Stopped()
+            raise _Stopped()        # tapped as HQPlayer answered: no next play is begun
 
     def _first(self, name: str, played_at: float, unbuilt: bool) -> float:
         """The passage's first frame on the meter, FIRST_FRAME_S from Play.
-        The first play of a filter in a sitting (`unbuilt`: the warm-up's,
-        the passage learned) may be a build nobody measured — one whose
-        speed is known skips its speed play, where such a build is met
-        otherwise (_speed). No frame within the bound with HQPlayer silent,
-        or one that comes only once it answers again, is that build's own
-        answer (_slow_start), never the meter's failure; HQPlayer answering
-        stopped, or playing with nothing on its meter, is as before."""
+        The first play of a filter in a sitting (`unbuilt`: a warm-up's, the
+        passage learned) may be a build nobody measured — one whose speed is
+        known skips its speed play, where such a build is met otherwise
+        (_speed). No frame within the bound is that build's own answer
+        (_slow_start) only on HQPlayer's own word: it answers nothing
+        (Desktop), or answers that it is still building (Embedded:
+        hqp_benchmark._building) — never on the meter's silence alone, which
+        a late frame or a source slow to come makes too. Answering and
+        playing, its frame is waited for a little longer: a start that long
+        is the timing's to say (long_start). Stopped, or playing with
+        nothing on its meter, is as before."""
         from hqplayer_client import PlaybackState
         from playback import hqp_benchmark as bench
 
@@ -1821,15 +1846,17 @@ class Sitting:
             try:
                 status = self.link("get_status")
             except bench._Silent:
-                self._started_late(name, played_at, silent=True)
+                self._not_started(name, played_at, silent=True)
             if status is None or status.state == PlaybackState.STOPPED:
                 raise
-            self._wait(frame, SOUND_S, "frame of the passage")
-            self._started_late(name, played_at, silent=False)
+            self._ours(status)
+            if bench._building(status):
+                self._not_started(name, played_at, silent=False)
+            return self._wait(frame, SOUND_S, "frame of the passage")
 
-    def _started_late(self, name: str, played_at: float, silent: bool) -> None:
+    def _not_started(self, name: str, played_at: float, silent: bool) -> None:
         self._slow_start(name, time.time() - (time.monotonic() - played_at), silent=silent,
-                         why=f"no frame of it within {FIRST_FRAME_S:.0f} s of Play")
+                         why=f"HQPlayer was still building it {FIRST_FRAME_S:.0f} s after Play")
         raise _SlowStarted()
 
     def _settle_on_own(self, since: float) -> float:
@@ -1939,7 +1966,7 @@ class Sitting:
             # the Pause waits FIRST_FRAME_S for the build's end: silent past it
             if timing is not None:
                 raise
-            self._started_late(name, played_at, silent=True)
+            self._not_started(name, played_at, silent=True)
         if not pausing:
             raise Refused(f"HQPlayer refused to pause the passage ({link.refusal()})")
         paused = time.monotonic()
