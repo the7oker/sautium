@@ -25,6 +25,7 @@ import pytest
 
 from desktop.p2p import lb_slice_cycle, mb_slice_cycle, sync_walk
 from desktop.p2p.sync_walk import DeadAddresses, SyncWalk
+from desktop.sync_client import Gaps
 from tests.walk_plans import fixed_plan  # noqa: E402
 
 
@@ -100,7 +101,7 @@ def test_no_rare_artist_lookup_once_sharing_went_off_during_the_run(monkeypatch)
     walk._skip_addrs = None
 
     async def db(fn, *args):
-        return {"incomplete_artist_uuids": ["a1"], "core_and_bulk": (["t1"], []),
+        return {"open_gaps": Gaps(["t1"]),
                 "rare_search_uuids": ["a1"], "read_setting": 0}.get(fn.__name__)
 
     async def connect(addr, is_lan=False, expected_pubkey=None):
