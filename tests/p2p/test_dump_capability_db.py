@@ -153,6 +153,7 @@ def test_a_launcher_serves_a_dump_loaded_while_it_runs_and_withdraws_one_deleted
     manager._lock_follower = SimpleNamespace(check=lambda: None)
     manager._quiet_hours = SimpleNamespace(changed=lambda: None)
     manager._sharing_changed = nothing
+    manager._loops_stopped = SimpleNamespace(stopped=lambda name, channels, e: None, tell=lambda: None)
 
     async def scene():
         node.start()

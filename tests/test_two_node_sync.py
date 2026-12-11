@@ -250,8 +250,9 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
     (node_identity._identity_dir() / identity_proof.PROOF_FILENAME).write_text(json.dumps(L.proof))
     monkeypatch.setattr(birth_cert, "_served", (None, None))
     srv = SyncServer(launcher_dsn, port=0, node_id=L.pub, account_info=L.info)
+    from desktop.backend_serve import LoopsStopped
     from desktop.p2p.p2p_manager import P2PManager
-    manager = P2PManager("unused", {})
+    manager = P2PManager("unused", {}, LoopsStopped(lambda: "unused"))
     manager._sync_server = srv
 
     docker_db, launcher_db = _connect(scratch_dsn), _connect(launcher_dsn)

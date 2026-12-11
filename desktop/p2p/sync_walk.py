@@ -426,8 +426,9 @@ async def listen(db_dsn: str, channels: Iterable[str],
     is a bug, said with its traceback and reported once as a
     `listen.stopped` incident through `diag_record` (support diagnostics)
     and to `on_stopped(channels, error)`, the process's own record of what
-    stopped (the backend's: db_pool.listen_stopped, said on This machine;
-    the launcher's process passes none yet — BACKLOG B-390).
+    stopped (the backend's: db_pool.listen_stopped; the launcher's:
+    backend_serve.LoopsStopped, which tells its backend — either said on
+    This machine).
     A handler's bug drops its channel alone: UNLISTENed, the other channels
     listen on, the loop ends with the last. The loop's own (its connect,
     `on_listening`) ends it: it propagates, a note naming the channels, for

@@ -108,6 +108,11 @@ class ServiceManager:
         # close() took it — and close() stops it — or finds _closed set.
         self._lifecycle = threading.Lock()
         self._closed = False
+        # What stopped listening in this process (its P2PManager's loops),
+        # told to every backend it starts (B-390)
+        from desktop.backend_serve import LoopsStopped
+        from desktop.config_manager import local_db_dsn
+        self.loops_stopped = LoopsStopped(lambda: local_db_dsn(self.config))
         from desktop.utils import get_project_root
         self._project_root = get_project_root()
         self._backend_dir = self._project_root / "backend"
@@ -706,6 +711,9 @@ class ServiceManager:
         threading.Thread(target=self._watch_backend, args=(proc,),
                          daemon=True, name="backend-watchdog").start()
         keep_awake(True)
+        # A backend announces itself once it listens for the word
+        # (db_pool.hear_the_launcher): a new one holds nothing of it
+        self.loops_stopped.tell()
         self._backend_state(True, "", "")
 
     def _backend_state(self, up: bool, status: str, detail: str) -> None:
