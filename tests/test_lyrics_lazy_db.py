@@ -218,6 +218,21 @@ def asked_later(monkeypatch):
     return calls
 
 
+@pytest.mark.lyrics_asks
+def test_a_play_asks_off_its_own_thread_and_only_with_the_names_lrclib_needs(monkeypatch):
+    done, seen = threading.Event(), []
+
+    def ask(*args):
+        seen.append((threading.current_thread().name, args))
+        done.set()
+    monkeypatch.setattr(lrclib, "ask", ask)
+    lrclib.ask_later(None, "A Title", "An Artist")
+    lrclib.ask_later("t", "A Title", "")
+    lrclib.ask_later("t", "A Title", "An Artist", "An Album", 200.0)
+    assert done.wait(5)
+    assert seen == [("lrclib-ask", ("t", "A Title", "An Artist", "An Album", 200.0))]
+
+
 def _play(manager, track, file_id, title, excerpt=False):
     from playback.manager import PlaybackManager
     from playback.queue import QueueItem
