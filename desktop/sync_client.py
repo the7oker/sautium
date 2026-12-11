@@ -452,7 +452,9 @@ class Gaps:
 
 def _chunks(tracks: Iterable[str], size: int) -> Iterator[list[str]]:
     """`tracks` in lists of at most `size`, each in random order: a request's
-    order says nothing of which of its tracks are core."""
+    order says nothing of which of its tracks are core. Which tracks share a
+    request is the stream's order — the walk's is by track id, a hash of the
+    music (sync_queries.gap_tracks_sql), so no sample of engagement either."""
     chunk: list[str] = []
     for track in tracks:
         chunk.append(track)

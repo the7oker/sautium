@@ -218,6 +218,10 @@ def test_the_rare_search_names_the_artists_the_search_from_track_artists_named(c
         cur.execute("SELECT name FROM artists WHERE id = ANY(%s::uuid[])", (old,))
         assert {r[0] for r in cur.fetchall()} == {"Owner", "Listener", "Hqp"}
     assert sync_queries.get_rare_search_uuids(conn) == old          # the order too: rarest first
+    with conn.cursor() as cur:                  # a bio of another source: no second row, no reorder
+        cur.execute("""INSERT INTO artist_bios (artist_id, source, listeners)
+                       SELECT id, 'other', 100 FROM artists WHERE name = 'Listener'""")
+    assert sync_queries.get_rare_search_uuids(conn) == old
 
 
 class _Statements:
@@ -282,6 +286,10 @@ def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scr
         assert gaps.total == 12 and gaps.core_n is None
         first = list(gaps.batches())
         assert max(len(b) for b in first) == 3 and gaps.core_n == 7
+        # in track-id order, a hash of the music: which tracks share an
+        # inventory request (sync_client._chunks) samples no engagement
+        tracks = [r[0] for b in first for r in b]
+        assert tracks == sorted(tracks) and {c for b in first for _, c in b} == {True, False}
         # nothing open between the reads: no transaction pins what the walk asks
         assert gaps._conn.get_transaction_status() == psycopg2.extensions.TRANSACTION_STATUS_IDLE
         with conn.cursor() as cur:                        # a change after the read is the next run's

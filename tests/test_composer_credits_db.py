@@ -285,9 +285,9 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
     from desktop.p2p import lb_slice_queries, mb_slice_queries, sync_queries
     conn = psycopg2.connect(scratch_dsn)
     try:
-        with conn.cursor() as c:
-            c.execute(f"WITH {sync_queries._ENGAGED_CTES} SELECT artist_id::text FROM engaged")
-            assert {r[0] for r in c.fetchall()} == {akamus}       # the walk's core: its engaged artists
+        with conn.cursor() as c:                                  # the walk's core: his engaged track
+            c.execute(sync_queries.gap_tracks_sql(True))
+            assert c.fetchall() == [(str(track), True)]
         # each set holds the performer of the same track (it can fail) and not the composer
         tail = sync_queries.get_announce_tail_uuids(conn, 100)
         assert akamus in tail and bach not in tail

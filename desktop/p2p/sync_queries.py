@@ -1451,9 +1451,10 @@ _ENGAGED_CTES = """engaged_track AS MATERIALIZED (
           FROM engaged_track x JOIN track_artists ta ON ta.track_id = x.track_id)"""
 # The tracks holding every kind of audio analysis (HOLDS_SEGMENTS,
 # HOLDS_FEATURES, HOLDS_INSTRUMENTS) — the gap sets' complement, driven from
-# embeddings: tens of thousands of rows where the gaps are millions.
+# embeddings: tens of thousands of rows where the gaps are millions. Their
+# artists are the only ones who can have no gap.
 _DONE_CTE = f"""done AS MATERIALIZED (
-        SELECT e.track_id FROM embeddings e
+        SELECT DISTINCT e.track_id FROM embeddings e
           LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
          WHERE {HELD_EMBEDDING}
            AND {HOLDS_FEATURES.format(t="e.track_id")}
@@ -1470,7 +1471,7 @@ RARE_SEARCH_SQL = f"""
     WITH {_ENGAGED_CTES}
     SELECT e.artist_id::text AS artist_uuid
       FROM engaged e
-      LEFT JOIN artist_bios ab ON ab.artist_id = e.artist_id
+      LEFT JOIN artist_bios ab ON ab.artist_id = e.artist_id AND ab.source = 'lastfm'
      WHERE (SELECT true FROM track_artists ta              -- a probe per artist (above RARE_SEARCH_SQL)
              WHERE ta.artist_id = e.artist_id
                AND NOT {_ANALYSED}
@@ -1514,14 +1515,35 @@ def gap_tracks_sql(phantoms: bool) -> str:
     learns only of a track it asks about. Read from the complement, the
     artists every track of which holds everything (a few thousand), so the
     millions of gap rows are never sorted or hashed: one pass over
-    track_artists in its key's order (WALK-GAPS-1). Until 2026-12-11 the
+    track_artists in its key's order (WALK-GAPS-1). That order is the rows'
+    too, and it is a hash of the music: the walk asks a peer about the set
+    in slices of it (SyncClient._fetch_inventory), so which tracks share a
+    request says nothing of which are the owner's. Whether a track holds
+    everything is asked of its own rows through their indexes, never of a
+    set of the held tracks, whose hash would stop fitting work_mem as the
+    walk's own imports grow it. Until 2026-12-11 the
     artists were read first and sent back as a literal array, 310 611 of
     them on the master (QUERY-AUDIT-1 § 3.1).
 
     The walk reads it through a server-side cursor (sync_walk.open_gaps):
     millions of rows on a node with the phantom layer."""
-    source = ("track_artists ta" if phantoms else
-              "engaged_track x JOIN track_artists ta ON ta.track_id = x.track_id")
+    if phantoms:
+        rows = """
+    SELECT ta.track_id AS track,             -- psycopg2 reads a uuid as its text
+           bool_or(ta.artist_id IN (SELECT artist_id FROM engaged)) AS core
+      FROM track_artists ta
+     WHERE ta.artist_id NOT IN (SELECT artist_id FROM complete)
+     GROUP BY ta.track_id
+     ORDER BY ta.track_id"""
+    else:                                    # an engaged track's artists are all engaged
+        rows = """
+    SELECT x.track_id AS track, true AS core
+      FROM engaged_track x
+     WHERE (SELECT true FROM track_artists ta
+             WHERE ta.track_id = x.track_id
+               AND ta.artist_id NOT IN (SELECT artist_id FROM complete)
+             LIMIT 1)
+     ORDER BY x.track_id"""
     return f"""
     WITH {_DONE_CTE},
          {_ENGAGED_CTES},
@@ -1531,13 +1553,10 @@ def gap_tracks_sql(phantoms: bool) -> str:
                       FROM done d JOIN track_artists ta ON ta.track_id = d.track_id) h
              WHERE (SELECT true FROM track_artists x      -- a probe per artist (above RARE_SEARCH_SQL)
                      WHERE x.artist_id = h.artist_id
-                       AND x.track_id NOT IN (SELECT track_id FROM done)
-                     LIMIT 1) IS NULL)
-    SELECT ta.track_id AS track,             -- psycopg2 reads a uuid as its text
-           bool_or(ta.artist_id IN (SELECT artist_id FROM engaged)) AS core
-      FROM {source}
-     WHERE ta.artist_id NOT IN (SELECT artist_id FROM complete)
-     GROUP BY ta.track_id"""
+                       AND NOT ({HOLDS_SEGMENTS.format(t="x.track_id")}
+                                AND {HOLDS_FEATURES.format(t="x.track_id")}
+                                AND {HOLDS_INSTRUMENTS.format(t="x.track_id")})
+                     LIMIT 1) IS NULL){rows}"""
 
 
 # The instant a gap set is read at, as the changed-since test reads it: a

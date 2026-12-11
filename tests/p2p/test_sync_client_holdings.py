@@ -194,7 +194,9 @@ class _Streamed(Gaps):
 def test_a_streamed_gap_set_is_tested_batch_by_batch_and_asked_in_shuffled_chunks(monkeypatch):
     """The filter is tested a batch at a time, never over a list of the
     whole set; a direct ask goes in INVENTORY_CHUNK slices, each in random
-    order, so a chunk read core first does not send the core first."""
+    order, so a chunk read core first does not send the core first (the
+    walk's stream is in track-id order, which says nothing of the core:
+    test_walk_gaps_db)."""
     core_t, bulk_t = _uuids(2500), _uuids(2500)
     held = core_t[:3] + bulk_t[-3:]
     api = _Api(held)
