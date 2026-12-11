@@ -312,6 +312,16 @@ def test_a_stopping_node_ends_the_pass_before_its_next_table(dsn, monkeypatch):
     assert db_migrate.recover_maintenance(dsn) == NONE
 
 
+def _holds_tables(dbname: str) -> bool:
+    conn = _connect(dbname)
+    with conn.cursor() as cur:
+        held = _one(cur, "SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                         "WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                         "AND n.nspname NOT LIKE 'pg\\_toast%')")
+    conn.close()
+    return held
+
+
 def _maintenance_sessions(cur) -> int:
     return _one(cur, "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s",
                 (db_migrate.MAINTENANCE_APP,))
@@ -395,11 +405,14 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
     admin = _connect("postgres")
     with admin.cursor() as cur:
         cur.execute("SELECT datname FROM pg_database")
-        others = [d for (d,) in cur.fetchall() if not THROWAWAY.match(d)]
+        named = [d for (d,) in cur.fetchall() if not THROWAWAY.match(d)]
         superuser = _one(cur, "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
         restarts = _one(cur, "SELECT current_setting('restart_after_crash') = 'on'")
         sessions = _others(cur)
     admin.close()
+    # A database the suite did not name may still be nothing: the image's
+    # entrypoint makes one after the role, and it holds no table
+    others = [d for d in named if _holds_tables(d)]
     if others or not superuser or not restarts or sessions:
         pytest.skip(f"not the suite's own cluster to crash now (databases {others}, superuser {superuser}, "
                     f"restart after a crash {restarts}, {sessions} other sessions)")
