@@ -13,6 +13,8 @@ end, in tests/test_lastfm_worker_client_db.py.
   the second each was signed at.
 - `artists`, `tags`: what Last.fm knows, by name (artist_info, tag_info);
   any other name is its error 6.
+- `mbids`: the page Last.fm answers an MBID with (artist_info); any other
+  MBID is its error 6.
 - `listens`: the account's history, newest first (listen()); `bound`;
   `page`, its page's size (a test of the walk shrinks it with the node's
   lastfm_history.PAGE_SIZE). A range is Last.fm's: from `from`, strictly
@@ -90,6 +92,7 @@ class FakeWorker:
         self.sizes: list = []
         self.stamps: list = []
         self.artists: dict = {}
+        self.mbids: dict = {}
         self.tags: dict = {}
         self.top_tags = [{"name": "shoegaze", "count": 100, "url": "https://www.last.fm/tag/shoegaze"}]
         self.similar: list = []
@@ -158,9 +161,14 @@ class FakeWorker:
             return 403, {"error": "share_spent", "share": self._word(lane), "young": False,
                          "frees_at": _iso(self.moves_at or self.frees_at)}
         share["spent"] += 1
-        self.log.append((METHODS[path], req.get("artist") or req.get("tag")))
+        self.log.append((METHODS[path], req.get("artist") or req.get("tag") or req.get("mbid")))
         said = {"charged": True, "share": self._word(lane)}
         name = req.get("artist") or req.get("tag")
+        if path == "/v1/artist/info" and "mbid" in req:
+            if req["mbid"] not in self.mbids:
+                return 200, {"ok": False, "lastfm": {"error": 6, "message":
+                             "The artist you supplied could not be found"}, **said}
+            return 200, {"ok": True, "data": self.mbids[req["mbid"]], **said}
         if path == "/v1/artist/info":
             if name not in self.artists:
                 return 200, {"ok": False, "lastfm": {"error": 6, "message":
