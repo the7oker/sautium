@@ -27,7 +27,7 @@ the phantom BULK, both priced against the peer's holdings filter
 (sync_queries.gap_tracks_sql). The set is read only once a peer needs it,
 once a run, and again only after a peer imported something (`_Plan`); one
 statement the server keeps for the run and each peer reads a batch at a time
-(HeldGaps): on the master's copy 3.35 M tracks, ~2 s, never all in this
+(HeldGaps): on the master's copy 3.35 M tracks, ~2.5 s to read and ~1 s a pass, never all in this
 process (WALK-GAPS-1). A run whose peers have nothing new reads it not at
 all. A peer that had nothing new
 keeps a note of the holdings filter its ask was tested against (`_EmptyNote`):
