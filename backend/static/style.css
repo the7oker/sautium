@@ -8236,6 +8236,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .more-row.is-guided-fault .more-label::after,
 .more-tile.is-guided-fault::after,
 .btn.is-guided-fault::after,
+.btn-primary.is-guided-fault::after,
 .btn-link.is-guided-fault::after,
 .profile-btn.is-guided-fault::after,
 .profile-btn.primary.is-guided-fault::after,
@@ -8244,6 +8245,17 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .btn-secondary.is-guided-fault,
 .hqp-chip-btn.is-guided-fault { border-color: var(--color-negative); }
+/* On amber ground red is faint (the reason the amber dot takes the label's
+   colour there): a ring of the page's ground sets it off */
+.btn-primary.is-guided-fault::after,
+.profile-btn.primary.is-guided-fault::after {
+  box-shadow: 0 0 0 calc(1.5 * var(--px)) var(--color-foundation);
+}
+/* The puck that leads to a fault's control (outside it, so the rail carries it) */
+.guide-rail.is-fault .guide-puck {
+  color: var(--color-negative);
+  border-color: var(--color-negative);
+}
 
 /* The rail is an out-of-flow strip from the top of the screen down to the
    target's centre (height measured in attachGuidePuck). Its only job is to

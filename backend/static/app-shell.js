@@ -1143,10 +1143,13 @@
       document.querySelectorAll('[data-guide]').forEach(el => {
         const ids = el.dataset.guide.split(' ');
         const on = ids.some(id => this.has(id));
+        const fault = ids.some(id => this.faulted(id));
         el.classList.toggle('is-guided', on);
-        el.classList.toggle('is-guided-fault', ids.some(id => this.faulted(id)));
+        el.classList.toggle('is-guided-fault', fault);
         if (el.hasAttribute('data-guide-scroll')) {
           if (on) attachGuidePuck(el); else detachGuidePuck(el);
+          // the puck sits outside its control, so it is told the severity
+          _guidePucks.get(el)?.rail.classList.toggle('is-fault', fault);
         }
       });
     },
@@ -21261,7 +21264,7 @@
     'sharing-listener': 'following a change of the sharing switch',
     'witness-listener': 'recording the nodes this one sees',
     'artist-kin-listen': 'finding related artists',
-    'library-counts': 'the library\'s counts and coverage',
+    'library-counts': 'keeping the library\'s figures up to date',
     'diag-listen': 'the diagnostics Support asks for',
     'database-maintenance': 'tidying the database after a crash',
     'gear-state-sse': 'gear research updates on open pages',

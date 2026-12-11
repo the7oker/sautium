@@ -991,50 +991,64 @@ def test_a_fault_s_mark_is_red_and_wins_a_mark_it_shares_with_guidance():
     restart that takes the red away and leaves an unrelated amber."""
     driver = r"""
 'use strict';
-const els = %s.map(g => ({ dataset: { guide: g }, cls: new Set(), hasAttribute: () => false,
-                           classList: { toggle(c, on) { on ? this.el.cls.add(c) : this.el.cls.delete(c); } } }));
-els.forEach(el => { el.classList.el = el; });
+const classes = () => { const cls = new Set(); return { cls, classList: { toggle(c, on) { on ? cls.add(c) : cls.delete(c); } } }; };
+const els = %s.map(([g, scroll]) => ({ dataset: { guide: g }, hasAttribute: a => scroll && a === 'data-guide-scroll',
+                                        ...classes() }));
 const document = { querySelectorAll: () => els };
-const attachGuidePuck = () => {}, detachGuidePuck = () => {}, _guidePucks = new Map();
+// a fault's control past the fold: its puck, on a rail outside it, is red too
+const _guidePucks = new Map();
+const attachGuidePuck = t => { if (!_guidePucks.has(t)) _guidePucks.set(t, { rail: classes() }); };
+const detachGuidePuck = t => { _guidePucks.delete(t); };
 const libraryWake = { onEvent() {} };
 %s
 const out = {};
 const mark = el => el.cls.has('is-guided-fault') ? 'red' : el.cls.has('is-guided') ? 'amber' : '';
+const puck = el => !_guidePucks.has(el) ? '' : _guidePucks.get(el).rail.cls.has('is-fault') ? 'red' : 'amber';
 for (const [name, answer] of [
     ['red alone', { tasks: ['listen_stopped'], faults: ['listen_stopped'], seq: 1, run: 'r' }],
     ['amber alone', { tasks: ['update'], faults: [], seq: 2, run: 'r' }],
     ['both', { tasks: ['update', 'listen_stopped'], faults: ['listen_stopped'], seq: 3, run: 'r' }],
     ['the restart', { tasks: ['update'], faults: [], seq: 1, run: 'r2' }]]) {
   guide._take(answer);
-  out[name] = els.map(mark);
+  out[name] = [...els.map(mark), els.slice(-2).map(puck).join('/')];
 }
 process.stdout.write(JSON.stringify(out));
 """
     start = SOURCE.index("\n  const guide = {") + 1
     guide = SOURCE[start:SOURCE.index("\n  };\n", start) + len("\n  };\n")]
-    # the More tab, the This machine tile, Restart Sautium, Profile's Update
-    marks = ["*", "this_node update listen_stopped", "listen_stopped", "update"]
+    # the More tab, the This machine tile, Restart Sautium, Profile's Update;
+    # then a fault's control and a step's control, each past the fold (a puck)
+    marks = [["*"], ["this_node update listen_stopped"], ["listen_stopped"], ["update"],
+             ["listen_stopped", True], ["update", True]]
     proc = subprocess.run([NODE, "-e", driver % (json.dumps(marks), guide)],
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == {
-        "red alone": ["red", "red", "red", ""],
-        "amber alone": ["amber", "amber", "", "amber"],
-        "both": ["red", "red", "red", "amber"],
-        "the restart": ["amber", "amber", "", "amber"]}
-    # One dot, red: every host of the amber mark has the fault's, in the
-    # token a fault's state is said in, after the amber rules (equal or
-    # higher specificity, so it wins); no new colour
+        "red alone": ["red", "red", "red", "", "red", "", "red/"],
+        "amber alone": ["amber", "amber", "", "amber", "", "amber", "/amber"],
+        "both": ["red", "red", "red", "amber", "red", "amber", "red/amber"],
+        "the restart": ["amber", "amber", "", "amber", "", "amber", "/amber"]}
+    # One dot, red: every host the stylesheet gives an amber dot or border
+    # has the fault's, in the token a fault's state is said in, after the
+    # amber rules (equal or higher specificity, so it wins); no new colour
     css = (BACKEND / "static" / "style.css").read_text(encoding="utf-8")
     assert ".form-value.is-fault { color: var(--color-negative); }" in css
     start = css.index(".nav-tab.is-guided-fault::after,")
-    rule = css[start:css.index("}", start)]
-    for host in (".nav-tab", ".more-row", ".more-tile", ".btn", ".btn-link", ".profile-btn",
-                 ".profile-btn.primary", ".hqp-chip-btn"):
-        amber = [m.start() for m in re.finditer(re.escape(host) + r"\.is-guided(?: \.more-label)?::after", css)]
-        assert amber and max(amber) < start, host
-        assert re.search(re.escape(host) + r"\.is-guided-fault(?: \.more-label)?::after", rule), host
-    assert rule.rstrip().endswith("background: var(--color-negative);")
+    dot = css[start:css.index("}", start)]
+    assert dot.rstrip().endswith("background: var(--color-negative);")
+    border_at = css.index(".btn-secondary.is-guided-fault,")
+    border = css[border_at:css.index("}", border_at)]
+    assert border.rstrip().endswith("border-color: var(--color-negative);")
+    dots = set(re.findall(r"(\.[\w.-]+?)\.is-guided( \.more-label)?::after", css))
+    borders = {m.group(1) for m in re.finditer(r"(\.[\w.-]+?)\.is-guided \{[^}]*border-color: var\(--color-amber\)", css)}
+    assert len(dots) >= 8 and borders == {".btn-secondary", ".hqp-chip-btn"}
+    for host, label in dots:
+        amber = [m.start() for m in re.finditer(re.escape(host) + r"\.is-guided" + re.escape(label) + "::after", css)]
+        assert max(amber) < start, host
+        assert host + ".is-guided-fault" + label + "::after" in dot, host
+    for host in borders:
+        assert host + ".is-guided-fault" in border, host
+    assert ".guide-rail.is-fault .guide-puck {\n  color: var(--color-negative);\n  border-color: var(--color-negative);" in css
 
 
 @pytest.mark.skipif(NODE is None, reason="node not installed")
