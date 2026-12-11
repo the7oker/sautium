@@ -114,25 +114,29 @@ def test_a_spent_share_says_when_room_comes_back():
         "background": (_word(350, renews, background_spent=True), True),
         "switch_off": (_word(350, renews, background_spent=True), False),
     })
-    assert said["refused"].endswith("It is all used: descriptions come again on 12-14 at 12:00.")
-    assert "500 of 500 used" in said["refused"] and "background may" not in said["refused"]
-    assert said["first_week"].endswith("Nodes in their first week share half of Sautium's requests, and that "
+    # each refusal names the lane refused — the lookups — never Sautium's requests as a whole
+    assert said["refused"].endswith("Your share is all used: descriptions come again on 12-14 at 12:00.")
+    assert "500 of 500 used" in said["refused"] and "background stops" not in said["refused"]
+    assert said["first_week"].endswith("Nodes in their first week share half of Sautium's lookups, and that "
                                        "half is used: descriptions come again on 12-14 at 12:00.")
     assert "3 of 500 used" in said["first_week"]
-    assert said["network"].endswith("All of Sautium's Last.fm requests are used for now: descriptions come "
+    assert said["network"].endswith("Every node's lookups together are used for now: descriptions come "
                                     "again on 12-14 at 12:00.")
+    for kind in ("refused", "first_week", "network"):
+        refusal = said[kind].split("have shares of their own. ", 1)[1]
+        assert "requests" not in refusal and "Last.fm" not in refusal
     # the whole share used with no refusal: a page asks no more either, whatever the switch
     for state in ("all_used", "all_used_off"):
-        assert said[state].endswith("It is all used: descriptions come again on 12-20 at 12:00.")
-    assert said["all_used_moves"].endswith("It is all used: some comes back on 12-15 at 12:00, as other "
+        assert said[state].endswith("Your share is all used: descriptions come again on 12-20 at 12:00.")
+    assert said["all_used_moves"].endswith("Your share is all used: some comes back on 12-15 at 12:00, as other "
                                            "nodes' requests age out, and all of it on 12-20 at 12:00.")
     # moves_at passed: the next ask learns the new share, and the start over still stands
     assert said["aged_out"].endswith("It starts over on 12-20 at 12:00.")
-    assert said["background"].endswith("The background may use 350 of it, and has: descriptions now come "
-                                       "when Sautium shows them to you, and from the background again on "
-                                       "12-20 at 12:00.")
+    assert said["background"].endswith("The background stops at 350 of it, and that is reached: descriptions "
+                                       "now come when Sautium shows them to you, and from the background again "
+                                       "on 12-20 at 12:00.")
     # the switch off: the background asks nothing, and the count's start over is what the row can say
-    assert "background may" not in said["switch_off"]
+    assert "background stops" not in said["switch_off"]
     assert said["switch_off"].endswith("It starts over on 12-20 at 12:00.")
 
 

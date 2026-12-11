@@ -6,11 +6,13 @@ artist bios, genre descriptions — what is embedded and what still waits.
 pick (`pending_sql`), so a pass that takes N leaves the count N lower, and a
 pass with no limit leaves none — the scope is the step's (owned tracks for
 the metadata; every lyric, bio and description the step embeds), an older
-rule's bio chunks are waiting again. Counted where vectors are made, never
-at a page's read: the loop's start, before a first pass a listen may hold
-for hours; every pass's end; an analysis run's end. A count that fails costs
-the pass nothing else. A node whose text model does not run (the owner's
-switch off, or no models installed) counts nothing and says why.
+rule's bio chunks are waiting again. Counted when what it counts changed,
+never at a page's read: the library's own word that its sets changed (files
+removed, a scan's end) and its listener's connect — the loop's first figures,
+before a first pass a listen may hold for hours; every pass's end; an
+analysis run's end. A count that fails costs the pass nothing else. A node
+whose text model does not run (the owner's switch off, or no models
+installed) counts nothing and says why.
 
 The encoder is tests/test_text_embedding_passes.py's fake; the database is
 real (conftest.scratch_dsn)."""
@@ -19,6 +21,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -158,10 +161,21 @@ def test_a_bio_whose_chunks_are_of_an_older_rule_waits_until_the_step_makes_it_a
 # ── the loop ────────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def bg(db, monkeypatch):
+def bg(db, scratch_dsn, monkeypatch):
+    """The loop on this module's database — its sessions, and its listener's
+    DSN (config.settings) — every step a stub, each Library wake's status
+    kept in `told`."""
     import background_enrichment as bg
+    from config import settings
+    from db_pool import Listener
     from routers import host as host_router
     from routers import settings as settings_router
+    from conftest import PG
+    for key, value in dict(postgres_host=PG["host"], postgres_port=PG["port"], postgres_user=PG["user"],
+                           postgres_password=PG["password"],
+                           postgres_db=scratch_dsn.rsplit("/", 1)[1]).items():
+        monkeypatch.setattr(settings, key, value)
+    monkeypatch.setattr(Listener, "RETRY_S", 0.1)
     monkeypatch.setattr(bg, "_pass_wake", threading.Event())
     monkeypatch.setattr(bg, "_db_wake", threading.Event())
     monkeypatch.setattr(bg, "_state", {**bg._state, "running": True, "cancel": False, "waiting": None,
@@ -185,43 +199,81 @@ def _profile(monkeypatch, models):
     monkeypatch.setattr(hardware_profile, "into_the_share", lambda: None)
 
 
-def _one_pass(bg):
-    """What the loop's start said, and its first pass's end."""
+def _said(bg, what):
+    """The first Library wake whose status `what` holds for, within WAIT."""
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        found = next((s for s in list(bg.told) if what(s)), None)
+        if found is not None:
+            return found
+        time.sleep(0.01)
+    raise AssertionError(f"never said; said: {bg.told}")
+
+
+@contextmanager
+def _loop_running(bg):
     t = threading.Thread(target=bg._loop, daemon=True)
     t.start()
-    deadline = time.monotonic() + WAIT
-    while time.monotonic() < deadline and len(bg.told) < 2:
-        time.sleep(0.01)
-    bg.stop()
-    t.join(WAIT)
-    assert not t.is_alive() and len(bg.told) >= 2, "the pass never ended"
-    return bg.told[0], bg.told[1]
+    try:
+        yield
+    finally:
+        bg.stop()
+        t.join(WAIT)
+        assert not t.is_alive(), "the loop never stopped"
 
 
-def _counts(embedded=None):
+def _pass_ended(status):
+    return status["last_batch"] is not None
+
+
+def _counts(embedded=None, whole=None):
+    whole = {**WHOLE, **(whole or {})}
     return {kind: {"embedded": (embedded or {}).get(kind, 0),
-                   "waiting": n - (embedded or {}).get(kind, 0)} for kind, n in WHOLE.items()}
+                   "waiting": n - (embedded or {}).get(kind, 0)} for kind, n in whole.items()}
+
+
+def _held_until_the_first_figures(bg):
+    """The pass's network steps, held until the loop's first figures are
+    said: they come of themselves, as while a listen holds the pass."""
+    def network_steps():
+        _said(bg, lambda s: s["coverage"] == _counts())
+        return {}, False
+    return network_steps
 
 
 def test_the_loop_counts_before_its_first_pass_and_again_at_every_passs_end(bg, db, monkeypatch):
     _seed(db)
     _profile(monkeypatch, "on")
-    seen = []
-
-    def network_steps():
-        seen.append(bg._state["coverage"])
-        return {}, False
 
     def text_half():
         _run(db, "tracks", monkeypatch, limit=2)
         return {}, False
-    monkeypatch.setattr(bg, "_run_network_steps", network_steps)
+    monkeypatch.setattr(bg, "_run_network_steps", _held_until_the_first_figures(bg))
     monkeypatch.setattr(bg, "_run_local_model_steps", text_half)
-    started, ended = _one_pass(bg)
-    # said at the loop's start, before the pass's steps — not a stopped loop's
-    assert started["text_model"] == "on" and started["coverage"] == _counts()
-    assert seen == [_counts()]
+    with _loop_running(bg):
+        ended = _said(bg, _pass_ended)
+    # said before the pass's steps went on — never a stopped loop's figures
+    assert bg.told[0]["text_model"] == "on" and bg.told[0]["coverage"] == _counts()
     assert ended["coverage"] == _counts({"tracks": 2})
+
+
+def test_the_librarys_own_word_that_its_sets_changed_counts_again(bg, db, monkeypatch):
+    """Files removed (the media_files trigger) and a scan's end, each heard
+    on its own, with no pass: the figures follow the owned set."""
+    _seed(db)
+    _profile(monkeypatch, "on")
+    with _loop_running(bg):
+        _said(bg, _pass_ended)
+        _sql(db, "DELETE FROM media_files WHERE file_path = '/music/a/04.flac'")
+        db.commit()
+        _said(bg, lambda s: s["coverage"] == _counts(whole={"tracks": 4}))
+        variant = _sql(db, "SELECT album_variant_id FROM media_files LIMIT 1").scalar()
+        for i in (4, 5):
+            _sql(db, "INSERT INTO media_files (track_id, album_variant_id, file_path) VALUES (:t, :v, :p)",
+                 t=uuid.UUID(int=i + 1), v=variant, p=f"/music/a/{i:02d}-new.flac")
+        _sql(db, "NOTIFY sautium_scan_done")
+        db.commit()
+        _said(bg, lambda s: s["coverage"] == _counts(whole={"tracks": 6}))
 
 
 def test_a_count_that_fails_keeps_the_figures_and_costs_the_pass_nothing_else(bg, db, monkeypatch,
@@ -233,14 +285,15 @@ def test_a_count_that_fails_keeps_the_figures_and_costs_the_pass_nothing_else(bg
 
     def failing():
         calls.append(1)
-        if len(calls) > 1:
+        if len(calls) > 1:              # the first: the listener's, before the pass
             raise RuntimeError("canceling statement due to statement timeout")
         return count()
     db_steps = []
     monkeypatch.setattr(bg, "_count_coverage", failing)
+    monkeypatch.setattr(bg, "_run_network_steps", _held_until_the_first_figures(bg))
     monkeypatch.setattr(bg, "_run_db_steps", lambda: db_steps.append(1) or {"canon": {"artists": 0}})
-    with caplog.at_level("ERROR", logger=bg.logger.name):
-        _, ended = _one_pass(bg)
+    with caplog.at_level("ERROR", logger=bg.logger.name), _loop_running(bg):
+        ended = _said(bg, _pass_ended)
     assert db_steps == [1] and ended["last_batch"] == {"canon": {"artists": 0}}
     assert ended["coverage"] == _counts()
     assert any("Counting the text embeddings failed" in r.getMessage() for r in caplog.records)
@@ -276,7 +329,9 @@ def test_a_node_whose_text_model_does_not_run_counts_nothing_and_says_why(bg, db
     _profile(monkeypatch, models)
     counted = []
     monkeypatch.setattr(bg, "_count_coverage", lambda: counted.append(1) or {})
-    started, ended = _one_pass(bg)
+    with _loop_running(bg):
+        ended = _said(bg, _pass_ended)
+        # nothing listens for the library's word: there is nothing to count
+        assert bg._library_listener is None or bg._library_listener._thread is None
     assert counted == []
-    for said in (started, ended):
-        assert said["text_model"] == models and said["coverage"] is None
+    assert ended["text_model"] == models and ended["coverage"] is None

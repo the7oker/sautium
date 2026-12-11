@@ -21176,8 +21176,8 @@
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
-  // what its step would take next, as last counted where vectors are made
-  // (background_enrichment.recount) — or, where the text model
+  // what its step would take next, as last counted when what it counts
+  // changed (background_enrichment.recount) — or, where the text model
   // does not run here, why none is made. Draft words (BG-ROWS-1).
   const TEXT_COVERAGE_KINDS = [['tracks', 'Track details'], ['lyrics', 'Lyrics'],
                                ['bios', 'Artist bios'], ['genres', 'Genre descriptions']];
@@ -21216,14 +21216,16 @@
     // A word with something spent and no refusal always names its start over (renews_at)
     const over = m.spent && !m.refusal ? fmtUntil(m.renews_at) : '';
     const again = m.frees_at ? `descriptions come again ${fmtUntil(m.frees_at)}.` : '';
-    const when = m.refusal === 'network' ? `All of Sautium's Last.fm requests are used for now: ${again}`
-      : m.refusal === 'first_week' ? `Nodes in their first week share half of Sautium's requests, and that half is used: ${again}`
-      : m.refusal ? `It is all used: ${again}`
+    // A refusal names the lane refused, the lookups: never Sautium's requests
+    // as a whole, whose scrobbles and now-playing go on (their own lanes)
+    const when = m.refusal === 'network' ? `Every node's lookups together are used for now: ${again}`
+      : m.refusal === 'first_week' ? `Nodes in their first week share half of Sautium's lookups, and that half is used: ${again}`
+      : m.refusal ? `Your share is all used: ${again}`
       : m.spent_all ? (m.moves_at
-          ? `It is all used: some comes back ${fmtUntil(m.moves_at)}, as other nodes' requests age out, and all of it ${over}.`
-          : `It is all used: descriptions come again ${over}.`)
-      : on && m.background_spent ? `The background may use ${fmtNum(m.background_share)} of it, and has: descriptions `
-          + `now come when Sautium shows them to you, and from the background again ${over}.`
+          ? `Your share is all used: some comes back ${fmtUntil(m.moves_at)}, as other nodes' requests age out, and all of it ${over}.`
+          : `Your share is all used: descriptions come again ${over}.`)
+      : on && m.background_spent ? `The background stops at ${fmtNum(m.background_share)} of it, and that is reached: `
+          + `descriptions now come when Sautium shows them to you, and from the background again ${over}.`
       : m.spent ? `It starts over ${over}.` : '';
     return `<div class="form-row">
         <span class="form-label">Last.fm allowance</span>

@@ -585,18 +585,6 @@ def _scan(main_module, monkeypatch, prune, post=_post_import):
     return main_module._scan_state
 
 
-def test_a_scan_bursts_end_counts_the_text_embeddings_again(cur, library, main_module, monkeypatch):
-    """BG-ROWS-1: the burst's tracks wait for their text, on This machine's
-    rows — counted while the worker still runs, so its last wake says it."""
-    import background_enrichment
-    counted = []
-    monkeypatch.setattr(background_enrichment, "recount",
-                        lambda: counted.append(main_module._scan_state["running"]))
-    _albums_one_unreadable_one_gone(cur, library, monkeypatch)
-    _scan(main_module, monkeypatch, False)
-    assert counted == [True]
-
-
 def _rescan(main_module, monkeypatch):
     """The Library's Rescan up to its question: the scan, then the plan."""
     return _scan(main_module, monkeypatch, True)

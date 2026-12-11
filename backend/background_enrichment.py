@@ -664,22 +664,46 @@ def _count_coverage() -> Dict[str, Dict[str, int]]:
                 **enrichment_embeddings.coverage(db)}
 
 
+_recount_lock = threading.Lock()
+
+
 def recount() -> None:
     """Count the text half's coverage again for This machine's rows, where
     the text model runs here; the caller's Library wake says it. About 0.2 s
-    on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
-    are made — the loop's start, every pass's end, the analysis run's end and
-    a scan burst's — never at a page's read, which a scan asks for several
-    times a second. A read for the page, as the page's own: it does not wait for the
-    music. A count that fails leaves the figures it would have replaced and
-    the work of its caller, the loop's DB steps above all, as they were."""
+    on a library of 38k tracks (BG-ROWS-1), so it is counted when what it
+    counts changed — vectors made (a pass's end, an analysis run's end) or
+    the library's sets (_LIBRARY_CHANGED) — never at a page's read, which a
+    scan asks for several times a second. A read for the page, as the page's
+    own: it does not wait for the music. Two at once count in turn, so the
+    later count's figures are the ones kept. A count that fails leaves the
+    figures it would have replaced and the work of its caller, the loop's DB
+    steps above all, as they were."""
     import hardware_profile
     if not hardware_profile.resolve().ml_available:
         return
     try:
-        _set(coverage=_count_coverage())
+        with _recount_lock:
+            _set(coverage=_count_coverage())
     except Exception as e:
         logger.error(f"Counting the text embeddings failed: {e}", exc_info=True)
+
+
+# The library's own word that its sets changed: a scan queue's end (every
+# exit — an import, a prune, a copy set aside as away) and files removed (the
+# media_files and hqp_library_files delete triggers, a copy set aside, a
+# track's id the canon rewrote); and each (re)connect, which sweeps what was
+# said while nobody listened — the loop's first figures among them, before a
+# first pass a listen may hold for hours.
+_LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
+
+
+def _recount_and_say(_notifies: Optional[list] = None) -> None:
+    from routers.settings import notify_library_subscribers
+    recount()
+    notify_library_subscribers()
+
+
+_library_listener = None
 
 
 def _hold_text_for_the_drain() -> None:
@@ -798,6 +822,7 @@ def _loop() -> None:
     behind is followed by the next one at once (drain); otherwise the loop
     idles until the interval elapses or a wake lands. Exits when cancel is
     set."""
+    global _library_listener
     logger.info("Background enrichment loop started")
     from desktop.p2p import load_meter
     db_due_at = 0.0        # the first pass runs the DB steps too
@@ -807,12 +832,13 @@ def _loop() -> None:
         # Inside the try: a loop that cannot begin ends as one that stopped
         import hardware_profile
         hardware_profile.into_the_share()
-        # A loop's first figures before its first pass, which a listen may
-        # hold for hours; a stopped loop's are not this one's
+        # A stopped loop's figures are not this one's
         _set(coverage=None)
-        recount()
-        from routers.settings import notify_library_subscribers
-        notify_library_subscribers()
+        if hardware_profile.resolve().ml_available:
+            from db_pool import Listener
+            _library_listener = Listener("coverage-listen", _LIBRARY_CHANGED,
+                                         on_notify=_recount_and_say, on_connect=_recount_and_say)
+            _library_listener.start()
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
         while not _cancel_flag():
@@ -908,6 +934,8 @@ def _loop() -> None:
             _set(current_step="idle")
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
+        if _library_listener is not None:
+            _library_listener.stop()
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)
