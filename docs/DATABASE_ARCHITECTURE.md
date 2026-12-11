@@ -918,7 +918,8 @@ with `REINDEX … CONCURRENTLY`, first of all and once under each server
 version the node runs (marker `bpchar_btrees_<server_version_num>`, written
 when every one was rebuilt): a node on a minor from before the rescission
 builds them as it did, and its move to a later one needs them built again.
-A failed rebuild's invalid copy (`…_ccnew`) is dropped before the next.
+A failed rebuild's invalid copy (`…_ccnew`) is dropped in the same pass
+(a transaction older than the lock timeout fails one after its build).
 Their hex values have one image each, so no answer had been wrong.
 
 ---
