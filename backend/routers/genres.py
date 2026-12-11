@@ -61,7 +61,7 @@ def get_genre(genre_id: str) -> dict:
     import lastfm
     asked = lastfm.ask_genre(genre_id, genre["name"])
     genre["text_pending"] = asked == "pending"
-    genre["text_next_month"] = asked == "next_month" and not genre["description"]
+    genre["text_later"] = asked == "later" and not genre["description"]
     # The Last.fm tag page behind the description, the artist ranking and the
     # popular tracks — the credit link clause 2.7 of the API terms requires.
     genre["lastfm_url"] = desc["url"] if desc else None

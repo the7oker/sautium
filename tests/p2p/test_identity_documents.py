@@ -166,18 +166,19 @@ def test_the_launcher_s_writers_keep_another_key_s_documents(launcher, tmp_path,
     assert birth_cert.save_certificate(certificate(mine, method="pow"))
     assert _aside(tmp_path) == {CERT: kept}
 
-    # The wizard's request for a key not saved yet writes through the same door
+    # The authority's answer to this node's ask writes through the same door
     for p in tmp_path.glob("replaced-*"):
         for f in p.iterdir():
             f.unlink()
         p.rmdir()
     kept = _write(tmp_path, CERT, theirs)
-    other = _key()
     from desktop.p2p import email_verify
-    monkeypatch.setattr(email_verify, "_post_worker", lambda path, body: certificate(other))
-    assert birth_cert.request_certificate(other, lambda message: b"\0" * 64) is not None
+    monkeypatch.setattr(node_identity, "sign_message", lambda message: b"\0" * 64)
+    monkeypatch.setattr(email_verify, "post_worker",
+                        lambda path, body: email_verify.WorkerAnswer(certificate(mine, method="pow"), True))
+    assert birth_cert.ask_certificate().cert is not None
     assert _aside(tmp_path) == {CERT: kept}
-    assert _moved_said(caplog, CERT, theirs["pubkey"], other)
+    assert _moved_said(caplog, CERT, theirs["pubkey"], mine)
 
 
 def test_the_mining_worker_keeps_another_key_s_proof(tmp_path):

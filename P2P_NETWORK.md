@@ -801,6 +801,26 @@ catalogue (§ "Carry", the carry filters).
   2026-08-18 and run in shadow (`p2p.gate_mode`) — the would-be price is
   computed and logged, nothing is charged. Format + vectors:
   P2P-SYNC-INTEGRITY.md § "Wire format v1", `tests/p2p/vectors/`.
+- Since 2026-12-10 (LASTFM-WORKER-1) the network's Last.fm proxy
+  (`worker/lastfm.js`) reads the birth certificate as the notary does
+  (`worker/birth.js`): a node reaches Last.fm only by its certificate and
+  its key's signature on each request, so a node with no account has no
+  Last.fm; each key has a share of the network's calls, the keys born in
+  the last seven days sharing half of the lookups; a session the person
+  connects is bound to the key that earned it (its ticket), so a node asks
+  only for its own account. DATABASE_ARCHITECTURE § External services.
+- A node whose certificate the authority did not give (not reached, or not
+  answering) asks again at the failure's own deadline, 5 minutes on and
+  twice as far each time up to an hour (`birth_cert.RETRY_FIRST_S`), never
+  before the wait a 429 named, on both runtimes; a certificate a route
+  stored meanwhile is taken at once. Since 2026-12-11 (CERT-ON-REACH-1) the
+  launcher, whose start until then was its only ask in a session, also asks
+  at an event that says the internet answers again — the DHT filled from
+  nodes that answered, the master's wake stream connected, the verdict
+  turned reachable — when its last ask did not reach the authority, never
+  sooner than a minute after it (an ask the authority refused waits out its
+  deadline); at the certificate's arrival its identity worker starts, the
+  wizard's Last.fm request opens its page and the start's pickup runs.
 
 ### Witness records — SHIPPED 2026-11-02 (BIRTH-SYNC slice 1)
 - Every node keeps a local record of the identities it meets: for each
@@ -2011,7 +2031,11 @@ falsification it holds against this node) and `slice.penalized` (a key this
 node penalized on the slice lanes),
 `migration.waiting` (the
 analysis records' cutover failed closed for want of the node's key, and
-whether the identity re-normalization waits with it; since 2026-11-11). The master accepts any
+whether the identity re-normalization waits with it; since 2026-11-11),
+`listen.stopped` (a LISTEN that a bug ended, or one of its channels whose
+handler failed and was dropped — one per channel: the backend listener's
+name, the channels, the error's type; every runtime's loops, since
+2026-12-11, B-376). The master accepts any
 well-formed `family.name`, so
 a node one release ahead is never refused a whole report over a new kind.
 Before a database exists (wizard, a PostgreSQL that did not start) events

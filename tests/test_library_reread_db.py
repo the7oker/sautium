@@ -108,6 +108,47 @@ def test_a_retag_with_its_mtime_kept_is_read_again_and_its_track_follows(cur, li
     assert _scan()["reread"] == 0                   # read once
 
 
+
+def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library, template, monkeypatch):
+    """What the catalogue holds of the walked files is read db_pool.ID_BATCH
+    paths a statement (PostgreSQL plans an array element by element,
+    MEM-BOUND-1), and so are the away copies it sees again, the rows of the
+    files it reads again, their folders' rows and those rows' albums: one a
+    part, the files whose stat moved are read again, the others are skipped
+    and the copies are back, as one read of the whole walk finds them."""
+    import db_pool
+    from tests.test_hqp_library import _Arrays
+    _clean(cur)
+    files = [_flac(template, library / "A" / f"LP{i}" / f"0{n}.flac", f"T{i}{n}", "Aurora", f"LP{i}", track=n)
+             for i in (1, 2, 3) for n in (1, 2)]
+    assert _scan()["added"] == 6
+    held = [r[1] for r in _rows(cur)]
+    dirs = [os.path.dirname(p) for p in held]
+    cur.execute("SELECT id FROM media_files")
+    ids = [r[0] for r in cur.fetchall()]
+    real = scanner.db_query
+    found = []
+    for batch, retagged in ((1, files[0:4:2]), (10 ** 9, files[2:6:2])):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        for f in retagged:
+            _tag(f, keep_mtime=True, title=f"{f.parent.name} again")
+        cur.execute("UPDATE album_variants SET absent_since = now()")      # the walk sees them again
+        folders = []
+
+        def query(sql, params=None):
+            if isinstance(params, dict) and isinstance(params.get("d"), list):
+                folders.append(len(set(params["d"]) & set(dirs)))
+            return real(sql, params)
+        monkeypatch.setattr(scanner, "db_query", query)
+        with _Arrays() as sent:
+            stats = _scan()
+        found.append((stats["added"], stats["reread"], stats["skipped"], stats["back"],
+                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since = NULL"),
+                      sent.most(held, where="v_title"), max(folders),
+                      sent.most(ids, where="mf.disc_number, av.raw_title")))
+    assert found == [(0, 2, 4, 3, 1, 1, 1, 1, 1), (0, 2, 4, 3, 6, 6, 2, 2, 2)]
+    assert sorted(r[2] for r in _rows(cur)) == ["LP1 again", "LP2 again", "LP3 again", "T12", "T22", "T32"]
+
 def test_a_file_of_two_copies_retagged_alone_moves_alone(cur, library, template):
     _clean(cur)
     _flac(template, library / "A" / "LP" / "01.flac", "Song", "Aurora", "LP")

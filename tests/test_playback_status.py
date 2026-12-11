@@ -57,6 +57,26 @@ def test_manager_hears_the_active_backend_only():
     assert mgr.latest_status["output"]["label"] == "stub"
 
 
+def test_the_scrobbles_may_go_as_the_listening_pauses_or_stops_never_at_a_track_change(monkeypatch):
+    """Leaving the listening — a pause, a Stop, a load that ended stopped —
+    lets the Last.fm scrobbles waiting go (lastfm_scrobbles.flush), behind
+    the write of the listen it ended; a track change loads between two
+    plays and lets nothing go."""
+    import lastfm_scrobbles
+    from playback import tracker
+    monkeypatch.setattr(tracker, "track_play_event", lambda *a, **k: False)
+    flushed = []
+    monkeypatch.setattr(tracker, "behind_writes", flushed.append)
+    mgr = PlaybackManager()
+    out = _Stub(mgr._on_backend_status)
+    mgr._active = out
+    for state, flushes in (("playing", 0), ("loading", 0), ("playing", 0), ("paused", 1), ("playing", 1),
+                           ("loading", 1), ("stopped", 2), ("stopped", 2), ("loading", 2), ("stopped", 3)):
+        out._emit(PlaybackStatus(state=state))
+        assert len(flushed) == flushes, state
+    assert set(flushed) == {lastfm_scrobbles.flush}
+
+
 def test_only_a_slot_of_the_queue_sounding_ends_what_a_play_said_of_its_failures(monkeypatch):
     """A Play none of whose slots streams is said (`stream_event`) until
     something of the queue sounds. What plays at no slot of it is no such

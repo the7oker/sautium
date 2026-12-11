@@ -2876,6 +2876,55 @@ groups one gap (24) apart.
   stay there after Filter. The DAC's toast leads to the page.
 - **No shim for `#more/sync`**: the address lands Home, as any unknown one.
 
+### An HQPlayer library's forget, import and resync name their set a part at a time (2026-12-11)
+
+MEM-BOUND-1 (B-373): a forget of a 35 000-file HQPlayer library was
+OOM-killed in a memory-capped PostgreSQL, and an import once. Measured on a
+Pi-shaped server (work_mem 16 MB), the backend's own memory rose linearly
+with the set, by one statement: an id array literal (`= ANY(CAST(:t AS
+uuid[]))`, which psycopg2 sends as `ARRAY['…', …]`) is parsed and planned
+element by element (a selectivity estimate each), ~1.5 kB an id. At 35 000
+the forget peaked 70 MB above the backend's ~22 MB, the import's settle 45,
+a resync 40 (its jsonb list of the known files' composers).
+
+- **`db_pool.id_batches`** (`ID_BATCH` = 500) names such a set a part at a
+  time in these steps: `hqp_library._forget` and the resync's writes,
+  `derive_composers` and `rederive_commas` (one derive over its set), the
+  settle's reads (`_copies`, `_completion`, `_album_credit_follows`,
+  `slots_off_owned`, `slots_onto_copies`, `settle_slots`) and
+  `discography.move_slots`'s sweep, the scanner's prune of a local library
+  (`_prune_files`, its dry run the Rescan's and Away's question too; the
+  yes's `_still_missing`; the relink after it; the plan's folders,
+  `main._new_prune_plan`), the Rescan's held-files read (`_HELD_SQL`), its
+  away copies seen again (`_mark_present`), and the rows and folders of
+  the files it reads again (`_REREAD_ROWS_SQL`, `_classify_dirs`, the
+  folders' other rows' albums after). The
+  HQPlayer library's
+  steps peak at the backend's own now (21–33 MB at 35 000, flat with
+  size); the capped server that killed the forget twice ran it through
+  twice.
+- **Not bounded, as of 2026-12-11:** the Rescan's set-aside
+  (`_GONE_COPIES_SQL`) judges a copy by the whole missing set at once
+  (every file of it missing), so a part is not its unit. Not audited for
+  the same cause: what the Rescan does with the files it reads again
+  (`reread_metadata`, `move_albums`). The cause-level
+  form for it and for all of these, the set as a bound parameter the
+  server never plans element by element, needs server-side binding
+  (BACKLOG B-375).
+- **Each statement over all its parts before the next**, so every row's
+  rule reads what the whole step before left, as one statement would; the
+  derive's sweep follows every part, judging an artist one part dropped and
+  a later part names again once. The tests run each step whole and a part
+  of one id at a time from one state and compare what they leave.
+- **Parts, not one array value:** sending the set as ONE `'{…}'` literal
+  (a single Const) was measured too. The planner still estimates `= ANY`
+  over a constant array element by element (8.3 MB of planner memory for
+  one 35 000-id statement, against 11.8 for `ARRAY[…]`), and at 35 000 the
+  forget peaked 54 MB, the import 49, the resync 63, against 25 in parts
+  (the same time). `IN (SELECT unnest(…))` plans flat but still holds the
+  1.3 MB literal's copies and its hash, ~8 MB an array at 35 000: still
+  linear, while psycopg2 inlines every parameter into the query text.
+
 ## Known Gotchas
 
 - **The Docker image took the node's secrets.** `./backend` is the build
@@ -3025,18 +3074,38 @@ groups one gap (24) apart.
   benchmark's 6 s. Not bounded is the process's exit after it, which
   waits for work still on its threads (a model a restart caught loading;
   on a Docker node, the walk's and the slice cycles' LISTEN selects, up to
-  5 s): there the kill stays the bound. After the backend has ended, the
-  launcher stops what it left running — a decode, an agent's call, which
-  held the old wait for the whole tree — and waits for each process it
-  kills, the macOS sleep hold's caffeinate included. A client that knows a
+  5 s, until B-155 made the cancel end them): there the kill stays the
+  bound. After the backend has ended, the launcher stops what it left
+  running — a decode, an agent's call, which held the old wait for the
+  whole tree — and waits for each process it kills, the macOS sleep
+  hold's caffeinate included. A client that knows a
   stream's end by its own words takes a close before them for a drop: the
   chat's reply ends at its `done`, and a reply a stop cut short goes to
-  the reattach (the run gone, the messages say whether it was kept). The
-  listener's handlers fail on their own — a database error in one is said
-  with its traceback, its connection kept; the reconnect's sweep, which
-  makes the connect whole, is made again on a new connection — and it
-  waits through the selectors module, as every wait on HQPlayer does:
-  `select.select` refuses a descriptor past 1023.
+  the reattach (the run gone, the messages say whether it was kept). A
+  handler's database error is said as a warning, its connection kept; the
+  reconnect's sweep, which makes the connect whole, is made again on a new
+  connection — and the listener waits through the selectors module, as
+  every wait on HQPlayer does: `select.select` refuses a descriptor past
+  1023. Since 2026-12-11 (LISTEN-LOUD-1, B-376) every LISTEN loop — this
+  listener and `sync_walk.listen`, the asyncio loops' (the launcher's two,
+  a Docker node's walk and slice cycles) — outlives only the database:
+  a lost connection (an `OperationalError` or `InterfaceError`) is said
+  once as a warning and made again after 1 s, doubling to 30 s; a sweep
+  that failed on a connection that held comes again after 1 s as many
+  times as the pool keeps idle connections (a restart's stale ones fail
+  one sweep each — the main pool's count, 8), then doubling; a handler's
+  database error that left the listening connection open — on the
+  listener, the pool all in use too — is a warning, the connection kept;
+  anything else is a bug, said with its traceback and reported once as a
+  `listen.stopped` incident (support diagnostics). A handler's bug drops
+  its channel alone — UNLISTENed, the other channels of that loop listen
+  on: the launcher's own loop carries chat, support, identity and relay
+  for different owners — and the loop's own bug (its connect, its sweep)
+  ends the loop. Until then the asyncio loops (the launcher's own and
+  `sync_walk.listen_notifications`) said every failure at debug and
+  retried it every 5 s: a bug in the launcher's hung a test
+  file 45 minutes, and on a launcher would have left its six channels deaf
+  with nothing in the log.
 
 - **A range past the end is 416, never the whole file.** HQPlayer resumes
   a stream cut short with `Range: bytes=<offset>-` and appends what comes

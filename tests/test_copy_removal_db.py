@@ -189,6 +189,43 @@ def test_one_copy_of_two_removed_takes_nothing_of_the_album(cur, library):
     assert asked == removed and (asked["copies"], asked["tracks"], asked["albums"]) == (1, 0, 0)
 
 
+
+def test_a_removal_names_its_files_a_part_at_a_time_and_plans_as_one_statement_would(cur, library,
+                                                                                     monkeypatch):
+    """The removal names its set db_pool.ID_BATCH ids a statement —
+    PostgreSQL plans an id array element by element (MEM-BOUND-1, B-373) —
+    and each statement runs over every part before the next: the plan one
+    id a part asks what one statement over the whole set asks, and the yes
+    removes that, the copy of an album that stays, the album that goes with
+    its only copy, its artist, and the track a listen keeps."""
+    import db_pool
+    from tests.test_hqp_library import _Arrays
+    _scan(library, "Solar Fields", "Movements", ["Sol", "Circles of Motion"])
+    _scan(library, "Solar Fields", "Movements", ["Sol", "Circles of Motion"], folder="Movements [24-96]")
+    _scan(library, "Carbon Based Lifeforms", "Hydroponic Garden", ["Central Plains", "Tensor", "Vortex"])
+    cur.execute("""INSERT INTO listening_history (track_id, started_at, duration_listened, completed)
+                   SELECT id, now(), 200, TRUE FROM tracks WHERE title = 'Tensor'""")
+    cur.execute("""UPDATE album_variants SET absent_since = now()
+                    WHERE directory_path NOT LIKE '%%24-96]'""")
+    plans = []
+    for batch in (10 ** 9, 1):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        plans.append(scanner.plan_away_removal())
+    whole, parted = plans
+    assert parted == whole
+    asked = scanner.prune_counts(whole)
+    assert (asked["files"], asked["copies"], asked["tracks"], asked["albums"], asked["artists"]) == (
+        3, 1, 2, 1, 0)
+    cur.execute("SELECT id::text AS id FROM tracks")
+    tracks = [r["id"] for r in cur.fetchall()]
+    with _Arrays() as sent:
+        done = scanner.prune_missing_files(whole["file_ids"], asked)
+    assert not done.get("grew") and scanner.prune_counts(done) == asked
+    assert sent.most(whole["file_ids"]) == 1 and sent.most(tracks) == 1
+    assert (_titles(cur, "albums"), _titles(cur, "tracks")) == (
+        ["Movements"], ["Circles of Motion", "Sol", "Tensor"])
+    assert _titles(cur, "artists") == ["Carbon Based Lifeforms", "Solar Fields"]
+
 def _pick(cur, album_title, rank=1):
     """The seed picked the album: its row in seed_picks, as the seed's import leaves it."""
     cur.execute("INSERT INTO seed_picks (album_id, tier, rank) SELECT id, 1, %s FROM albums WHERE title = %s",

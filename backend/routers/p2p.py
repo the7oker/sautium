@@ -1510,7 +1510,8 @@ async def identity_proof_task(worker: _IdentityWorker) -> None:
                     "waits for a verified email")
         return
 
-    backoff = 300
+    from desktop.p2p import birth_cert
+    backoff = birth_cert.RETRY_FIRST_S
     while True:
         worker.certified.clear()
         cert, wait = await _worker_certificate()
@@ -1523,7 +1524,7 @@ async def identity_proof_task(worker: _IdentityWorker) -> None:
             try:
                 await asyncio.wait_for(worker.certified.wait(), wait)
             except asyncio.TimeoutError:
-                backoff = min(backoff * 2, 3600)
+                backoff = min(backoff * 2, birth_cert.RETRY_LAST_S)
             continue
         path = p2p_identity.proof_path(settings)
         if path is None:

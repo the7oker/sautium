@@ -180,7 +180,7 @@ sounddevice (MIT) · async-upnp-client (Apache-2.0) · defusedxml (PSF-2.0) · P
 imagehash (BSD-2-Clause) · torch, torchvision, torchaudio (BSD-3-Clause) ·
 transformers (Apache-2.0) · sentence-transformers (Apache-2.0) · hear21passt
 (Apache-2.0) · librosa (ISC) · threadpoolctl (BSD-3-Clause; librosa's, through scikit-learn) · ctranslate2 (MIT) · anthropic (MIT) · openai
-(Apache-2.0) · mcp (MIT) · pylast (Apache-2.0) · lyricsgenius (MIT) ·
+(Apache-2.0) · mcp (MIT) · lyricsgenius (MIT) ·
 argon2-cffi (MIT) · PyNaCl (Apache-2.0) · zxcvbn (MIT) · cryptography (Apache-2.0 OR BSD-3-Clause) · python-dotenv
 (BSD-3-Clause) · psutil (BSD-3-Clause) · click (BSD-3-Clause) · tqdm (MPL-2.0
 AND MIT) · numpy (BSD-3-Clause) · pandas (BSD-3-Clause) · tzdata (Apache-2.0) · scipy
@@ -215,22 +215,26 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
 ## Services and data
 
 - **Last.fm** — metadata enrichment, scrobbling and, since 2026-09-24, the
-  import of the owner's own listening history (`user.getRecentTracks`)
-  through the Last.fm API, under Last.fm's API terms of service. Imported
-  scrobbles wait as raw strings only until they are placed on a canonical
-  track (clause 4.3.4: a small, temporary portion), and leave the node in
-  nothing but the owner's own backup. The application key ships in source,
-  as desktop scrobblers do; scrobbling still needs the user's own session
-  authorisation. What the API answers stays on the node that asked: it is
-  not part of the P2P protocol, the share export or the seed bundle — every
-  node fetches its own. Clause 2.7 of those terms is honoured in the UI: the
-  Artist and Genre screens end with a `data from Last.fm` credit linking back
-  to that artist's or tag's own Last.fm page (the clause asks for a `powered
-  by AudioScrobbler` button off `last.fm/resources`, a page that is now 404
-  and a phrase that never names Last.fm — the name clause 4.2.2 requires
-  crediting), and the connected account in Profile links to its
-  `last.fm/user/<name>` page. Clause 3 limits the data to non-commercial
-  use, which is where Sautium's own licence already sits.
+  import of the owner's own listening history (`user.getRecentTracks`, its
+  newest listens up to the bound the Worker names — 5 000 since 2026-12-10)
+  through the Last.fm API, under Last.fm's API terms of service. Since
+  2026-12-10 (LASTFM-WORKER-1) no key ships: every node asks the project's
+  own Last.fm Worker (below), which holds the application's key, counts and
+  paces every call for the whole network, keeps Last.fm's catalogue answers
+  — without images — up to 30 days, and signs a scrobble only for the asking
+  node's own session; scrobbling still needs the person's own authorisation.
+  Imported scrobbles wait as raw strings only until they are placed on a
+  canonical track (clause 4.3.4: a small, temporary portion), and leave the
+  node in nothing but the owner's own backup. What the API answers stays on
+  the node that asked: it is not part of the P2P protocol, the share export
+  or the seed bundle. Clause 2.5 of those terms is honoured in the UI: the
+  Artist and Genre screens end with a `powered by AudioScrobbler and
+  Last.fm` credit linking back to that artist's or tag's own Last.fm page
+  (its logo is a Mark that needs Last.fm's approval, so the words stand as
+  text), the bios keep their licence notices under the text, and the
+  connected account in Profile links to its `last.fm/user/<name>` page.
+  Clause 3 limits the data to non-commercial use, which is where Sautium's
+  own licence already sits.
 - **ListenBrainz** (MetaBrainz Foundation) — listening statistics, and the
   person's own account. A node that opts in downloads the public statistics dump
   (`data.metabrainz.org/pub/musicbrainz/listenbrainz/fullexport/`, CC0)
@@ -279,8 +283,10 @@ Sautium. Source: https://github.com/quodlibet/mutagen.
   the matched video's thumbnail stands in for a cover Cover Art Archive lacks.
   A terms-of-service matter for the user, not anti-circumvention.
 - **Cloudflare Workers** — the project's verification/notary service
-  (`worker/`), operated by the maintainer; **Resend** delivers the mails
-  that Worker sends (verification codes, invites).
+  (`worker/verify.js`) and, since 2026-12-10, its Last.fm Worker
+  (`worker/lastfm.js`), both operated by the maintainer, Cloudflare
+  processing what passes through them as his processor; **Resend** delivers
+  the mails the notary sends (verification codes, invites).
 - **HQPlayer** (Signalyst) — a separate commercial product the node drives
   over its network control protocol and finds by its discovery datagram;
   nothing of the program is shipped. The HQPlayer atlas's data file

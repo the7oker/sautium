@@ -33,7 +33,7 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import db_query, db_query_one
+from db_pool import db_query, db_query_one, diag_record, id_batches
 import csp
 import device_auth
 import lastfm_auth
@@ -142,21 +142,6 @@ async def _ask_the_host() -> None:
         logger.warning("HQPlayer's state was not asked of the host agent: %s", e)
 
 
-def _diag_record(kind: str, detail: dict) -> None:
-    """A failed walk or slice run as a local incident (support diagnostics).
-    The run loop that reports it goes on whatever the database says: a run
-    fails mostly while it is gone, and the incident then has the log line the
-    run wrote, as the launcher's recorder spools it (diag_events.
-    record_or_spool) — a Docker node has no reader for a spool."""
-    from db_pool import get_conn
-    from desktop.p2p import diag_events
-    try:
-        with get_conn() as conn:
-            diag_events.record(conn, kind, detail)
-    except psycopg2.Error as e:
-        logger.warning("diag: the incident %s was not recorded — the database refused it (%s)", kind, e)
-
-
 async def _after_walk() -> None:
     """What the walk just carried in may name artists canon waits on (MB
     slices) and may have brought new artist MBIDs (LB slices)."""
@@ -230,7 +215,7 @@ def _build_sync_walk():
         sharing_enabled=sharing_enabled,
         passing_on=serving_enabled,
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         after_run=_after_walk,
         on_enriched_count=_lan_discovery.update_enriched_count if _lan_discovery else None,
     )
@@ -252,7 +237,7 @@ def _build_mb_cycle(walk):
         has_identity=walk.has_identity,
         config={"fetch": True, "auto_interval_min": 360},
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         first_source=lambda: walk.first_source,
     )
 
@@ -271,7 +256,7 @@ def _build_lb_cycle(walk):
         has_identity=walk.has_identity,
         config={"fetch": True, "auto_interval_min": 360},
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         first_source=lambda: walk.first_source,
     )
 
@@ -878,8 +863,8 @@ async def lifespan(app: FastAPI):
     import provenance
     await asyncio.to_thread(provenance.fingerprinter)
 
-    # Overlay Last.fm credentials from user_settings (Pydantic Settings
-    # only reads .env at startup; the OAuth callback persists to DB).
+    # The Last.fm account from user_settings (the authorization flow's one
+    # road: no environment variable names a session).
     lastfm_auth.load_from_db()
     import listenbrainz_auth
     listenbrainz_auth.load_from_db()
@@ -907,6 +892,9 @@ async def lifespan(app: FastAPI):
     listenbrainz_history.reset_reading()
     listenbrainz_history.resume()
     listenbrainz_submit.start()
+    # ...and those waiting for the person's Last.fm profile (lastfm_scrobbles)
+    import lastfm_scrobbles
+    lastfm_scrobbles.start()
     from canon import scrobbles as scrobble_canon
     scrobble_canon.start()
 
@@ -1159,12 +1147,12 @@ async def lifespan(app: FastAPI):
         _sync_walk = _build_sync_walk()
         _sync_walk.bind()
         _sync_walk_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_sync_request": lambda: _sync_walk.request("request")},
-                lambda: _sync_walk.running)),
-            asyncio.create_task(_sync_walk.dispatch_loop()),
-            asyncio.create_task(_sync_walk.interval_loop()),
+                lambda: _sync_walk.running, diag_record=diag_record)),
+            _host_task(_sync_walk.dispatch_loop()),
+            _host_task(_sync_walk.interval_loop()),
         ]
         from routers.sync import sharing_hooks
         sharing_hooks.append(_walk_follows_sharing(asyncio.get_running_loop(), _sync_walk))
@@ -1177,16 +1165,17 @@ async def lifespan(app: FastAPI):
         _lb_cycle = _build_lb_cycle(_sync_walk)
         _lb_cycle.bind()
         _lb_cycle_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_lb_pending": lambda: _lb_cycle.request("pending"),
                  "sautium_lb_request": lambda: _lb_cycle.request("request"),
                  "sautium_lb_sources": lambda: asyncio.create_task(_dumps_changed(_lb_cycle))},
                 lambda: _lb_cycle.running,
                 # A page's request made while no LISTEN was up is asked now.
-                on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()))),
-            asyncio.create_task(_lb_cycle.dispatch_loop()),
-            asyncio.create_task(_lb_cycle.interval_loop()),
+                on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()),
+                diag_record=diag_record)),
+            _host_task(_lb_cycle.dispatch_loop()),
+            _host_task(_lb_cycle.interval_loop()),
         ]
 
         # The MusicBrainz slice cycle — until 2026-09-24 launcher-only, so a
@@ -1198,11 +1187,12 @@ async def lifespan(app: FastAPI):
         _mb_cycle = _build_mb_cycle(_sync_walk)
         _mb_cycle.bind()
         _mb_cycle_tasks = [
-            asyncio.create_task(sync_walk.listen_notifications(
+            _host_task(sync_walk.listen_notifications(
                 settings.database_url, _mb_cycle_wakes(), lambda: _mb_cycle.running,
-                on_listening=lambda: asyncio.create_task(_dumps_changed()))),
-            asyncio.create_task(_mb_cycle.dispatch_loop()),
-            asyncio.create_task(_mb_cycle.interval_loop()),
+                on_listening=lambda: asyncio.create_task(_dumps_changed()),
+                diag_record=diag_record)),
+            _host_task(_mb_cycle.dispatch_loop()),
+            _host_task(_mb_cycle.interval_loop()),
         ]
 
         if _lan_discovery is not None:
@@ -1330,7 +1320,7 @@ async def lifespan(app: FastAPI):
             _dht_online_task = asyncio.create_task(_dht_online())
         except Exception as e:
             logger.error(f"DHT startup failed: {e}")
-            _diag_record("p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
+            diag_record("p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
             _dht_service = None
     # The client half of chat (desktop/p2p/chat_client.py): the Support
     # contact, the handshakes, the outbox, the history, the wake streams it
@@ -1347,7 +1337,7 @@ async def lifespan(app: FastAPI):
             await p2p_chat.start_client()
         except Exception as e:
             logger.error(f"chat client start failed: {e}", exc_info=True)
-            _diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
+            diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
         if _upnp is not None:
             _host_tasks.append(_host_task(_map_peer_port()))
 
@@ -1526,7 +1516,7 @@ async def lifespan(app: FastAPI):
     if _sync_walk is not None:
         _sync_walk.stop()
     for _task in (*_mb_cycle_tasks, *_lb_cycle_tasks, *_sync_walk_tasks, *_host_tasks):
-        if _task in _host_tasks and _task.done():
+        if _task.done():
             continue        # ended by itself: a failure was said as it ended (_host_task)
         _task.cancel()
         try:
@@ -1796,8 +1786,8 @@ async def get_config() -> Dict[str, Any]:
         "hqplayer_enabled": settings.hqplayer_enabled,
         "hqplayer_host": settings.hqplayer_host,
         "hqplayer_port": settings.hqplayer_port,
-        "lastfm_username": settings.lastfm_username or "",
-        "lastfm_authorized": bool(settings.lastfm_session_key),
+        "lastfm_username": lastfm_auth.username() or "",
+        "lastfm_authorized": lastfm_auth.held() is not None,
         "postgres_port": settings.postgres_port,
         "p2p_enabled": settings.p2p_enabled,
     }
@@ -1981,7 +1971,8 @@ def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
     import library_root
     from scanner import prune_counts
     known = library_root.paths()
-    rows = db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (file_ids,)) if file_ids else []
+    rows = [r for part in id_batches(file_ids)
+            for r in db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (part,))]
     folders = sorted({f for f in (library_root.folder_of(r["file_path"], known) for r in rows) if f})
     plan = {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
             "counts": prune_counts(stats), "folders": folders}

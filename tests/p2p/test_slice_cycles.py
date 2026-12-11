@@ -312,13 +312,11 @@ def test_the_backend_s_record_of_a_failed_run_refused_by_the_database_ends_no_ru
     if str(backend) not in sys.path:
         sys.path.insert(0, str(backend))
     pytest.importorskip("fastapi")
-    monkeypatch.chdir(backend)            # main mounts its static folder by a relative path
     import psycopg2
     import db_pool
-    import main
 
     def refused():
         raise psycopg2.OperationalError("the server closed the connection unexpectedly")
 
     monkeypatch.setattr(db_pool, "get_conn", refused)
-    assert main._diag_record("lb_slice.failed", {"trigger": "auto", "error": "down"}) is None
+    assert db_pool.diag_record("lb_slice.failed", {"trigger": "auto", "error": "down"}) is None

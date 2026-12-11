@@ -871,64 +871,124 @@ filtered in the set, and the anti-join stays exact without that filter.
 
 ### Rate-limit external APIs
 
-**Rate-limit external APIs.** Last.fm: one pace for every request
-(`lastfm.lastfm_network`, since 2026-09-24), in the backend process alone,
-0.6 s ≈ 1.67 req/s — since 2026-12-09 (LASTFM-PACE-1; Last.fm's API terms
-4.4: at most an average of two requests a second over any rolling five
-minutes; 0.34 s before). No CLI command, `__main__` block, launcher or MCP
-server asks Last.fm, so the node's sum is the backend's (the CLI's
-`enrich-lastfm`, `enrich-tracks`' Last.fm pipeline and `canon.scrobbles
---report` went then, `tests/test_lastfm_pace.py`) — never a sleep in a
-caller's loop. The pace bounds one node; 4.4 counts requests "aggregated
-across all API keys, accounts and applications owned or controlled by you",
-and every node calls with the one key that ships in source, so the
-network's sum is a question of its own (LASTFM-EXIT-1, with the 50 000 a
-month of the same clause). Since 2026-12-09 (LASTFM-LAZY-1) each node keeps
-a budget of its own under it: `lastfm.MONTHLY_BUDGET` (500) requests a
-calendar month (UTC), counted by the pace itself as it lets each request
-through (`lastfm._count` into `lastfm_calls`, one row a month and lane,
-node-local) and refused by it (`lastfm.BudgetSpent`, no request made) once a
-lane's ceiling is reached. Since 2026-12-10 (LASTFM-LEDGER-1, B-341) a
-request counts when it reaches Last.fm: the unit is still reserved at the
-slot, with the ceiling in the same statement — requests in flight at once
-(their starts a pace apart, each up to 25 s) cannot pass it together — and
-an attempt whose connection never opened (no name, no route, refused, a
-failed TLS handshake or proxy tunnel: pylast's `NetworkError` over httpx2's
-`ConnectError`, `ConnectTimeout`, `ProxyError`) gives it back to the month
-it was taken from (`lastfm._give_back`). Every HTTP answer counts, an error
-or a 5xx included, and so does a read timeout or a reset after the request
-went out. When the last retry of such an attempt finds the route still down,
-the 'lastfm' cooldown is armed for its first window, 30 minutes, never
-escalated (`api_cooldown.arm(escalate=False)`: an attempt that never left
-costs Last.fm nothing, so there is nothing to back off from; the strikes
-stay as the refusals left them; a row no success has cleared keeps its
-onset, so an outage is one notice, whose toast still up and rows say the
-re-armed end — `notices.apply` amends a same-onset item's words), and both lanes wait it out — before, one
-failing artist spent 4 of the background's share at each pass, so an
-outage emptied it in ~9 h. The person's scrobbles and now-playing heed a
-refusal alone: its deadline has a column of its own
-(`external_api_cooldown.refused_until`, delta 101; `api_cooldown.refusing`),
-which an outage's window, outlasting the outage, never moves; a report a
-refusal holds back is lost to Last.fm and logged at warning by its track's
-id. Every request names its lane (`lastfm.Lane`): a
-person looking (a page, Now Playing, the queue's next item) up to the whole
-budget; the person connecting their account counted, never
-refused; the history import and the background loop up to 70 % of the month
-(`BACKGROUND_CEILING`, the month's total of every lane), the pages keeping
-the rest. The pace gives its next slot to the lowest rank waiting — a
-person, then the history's walk, then the background's drain — so a page
-waits at most one pace. The person's own listening reported to Last.fm (the
-scrobble and now-playing, lane `SCROBBLE`) is paced and never counted: the
-budget's boundary, marked where the lane is defined. Last.fm's album
-images are asked no more: its terms forbid storing them (4.1, 5.1.8), and a
-folder's outside cover is the Cover Art Archive's front of its release
-group (`covers.resolve_cover_for_folder`: embedded, folder image, Cover Art
-Archive, sentinel), fetched through the phantom covers' own cache and
-breaker (`routers/covers._art_lookup`). A month spent is said
-once in the log (info), on This machine's Background work group ("Last.fm ·
-N of 500 this month"), on a page whose text is not there ("Its description
-comes next month.") and on the history import's status line, which pauses
-until the 1st. MusicBrainz's web service: lookups by
+**Rate-limit external APIs.** Last.fm: since 2026-12-10 (LASTFM-WORKER-1)
+no node holds Last.fm's key or calls it. Every request goes to the network's
+Worker (`worker/lastfm.js`, the Cloudflare Worker `sautium-lastfm`, its key
+and secret its own secrets; `backend/lastfm.py` is its one client,
+`lastfm.WORKER_URL`, which no setting overrides), the one licensee Last.fm's
+rewritten terms see: at most 50 000 calls a month and an average of two a
+second over any rolling five minutes (4.4). The Worker counts each call it
+makes, exactly, in one Durable Object — 49 000 in any 32 days, in lanes
+(lookups 33 000, the history 5 000, scrobbles 5 500, the session exchange
+500, now-playing 5 000), by the day since 2026-12-11 — a call counts for 32
+days at least and 33 at most, and no hour is kept, which for the few nodes
+of a lane would be their listening hours — makes them a pace apart (0.6 s), stops on
+Last.fm's 33, 26 or 10 or the owner's pause, and backs off on its 29; a
+call still waiting for its turn when one of them comes is given back unasked,
+uncounted and uncharged, and the answer to a call already on its way when a
+29 came is that backoff's own — it neither ends nor doubles it. Each node's key has a share of each lane: a water level over
+the keys' counts — one per key and lane over its own 32 days from its first
+call in them, never a day of it — between a floor and a ceiling, the keys
+born in the last seven days sharing half of the lookups. Each answer carries
+the word — spent, share and `renews_at`, when the key's 32 days end and its
+count starts over (the next day for a key that has spent nothing), and for
+a key at its share `moves_at`, the first instant before then that the
+others' 32 days ending would raise its share past what it spent (none where
+the floor or the ceiling holds it) — which the node keeps (`lastfm_shares`,
+node-local) with the key whose certificate signed the request: after a
+rotation the new key reads none of the old one's words and asks afresh
+(`node_pubkey`, since 2026-12-11). At its share a lane asks nothing until
+the earlier of the two, after a refusal nothing until the refusal's
+`frees_at`, which is that earlier time for a spent share, and the refusal
+says whose limit it was — this node's share or the network's lane
+(`refused_own`, since 2026-12-11; `lastfm.budget_left`, `lastfm.held_back`,
+`lastfm.BudgetSpent`); a share that falls below what the key already spent
+is the same refusal. It costs a key at its share one refusal at each
+boundary it asks at. The Worker keeps a
+lookup's answer under exactly the name it asked Last.fm — composed and
+trimmed, its case its own — so no spelling a node sends stands in for
+another's; a kept answer carries the day it was fetched and the day it
+expires (`fetched_at`, `expires_at`: UTC midnights since 2026-12-11 — a hit
+costs nothing, so an instant would tell any node when one person asked),
+and it lives to that very midnight: whole days from the start of its fetch
+day, as many as its life allows (30 at most, a shorter `Cache-Control` or
+`Expires` winning; under a day, nothing is kept), so a node asking an item
+until its first miss learns the day it was fetched alone. The cache keeps
+the day each item was last asked, never its moment. A
+request is the node's birth certificate and an Ed25519 signature over its
+path, its second, a nonce and its digest, good for a minute either side of
+the Worker's clock, its signature kept a minute past that (since
+2026-12-11), so a copy sent at the edge still meets it; the answer is Last.fm's data reshaped (no image; its licence
+notices and urls kept), its verdict (`lastfm.LastFmError`), or the Worker's
+refusal (`lastfm._ask_worker`). The node keeps a pace of its own in the
+backend process — 0.6 s since 2026-12-09 (LASTFM-PACE-1; 0.34 s before); no
+CLI command, `__main__` block, launcher or MCP server asks Last.fm
+(`tests/test_lastfm_pace.py`), and never a sleep in a caller's loop — and
+its lanes (`lastfm.Lane`): the pace gives its next slot to the lowest rank
+waiting — a person looking (a page, Now Playing, the queue's next item) or
+connecting their account, then the history's walk, then the background's
+drain, which takes at most 70 % of the node's lookup share
+(`BACKGROUND_SHARE`: the node's policy, which the Worker knows nothing of, so
+`moves_at` never comes for it — at its 70 % the background waits for the
+word's renewal or the next answer a person's ask brings; accepted
+2026-12-11) — so a page waits at most one pace; the Worker's "come
+back in N s" holds its own lane alone, out of the queue. `lastfm_calls`
+(one row a month and lane) is the node's statistics of the calls the Worker
+charged it, never a budget. An attempt whose connection never opened (no
+name, no route, refused, a failed TLS handshake or proxy tunnel:
+`lastfm._NotSent` over httpx's `ConnectError`, `ConnectTimeout`,
+`ProxyError`) costs Last.fm nothing: when its retry finds the route still
+down, the 'lastfm' cooldown is armed for its first window, 30 minutes, never
+escalated (`api_cooldown.arm(escalate=False)`; a row no success has cleared
+keeps its onset, so an outage is one notice, whose toast still up and rows
+say the re-armed end — `notices.apply` amends a same-onset item's words);
+the Worker's refusal of the node (stopped, stale, unborn, a bad signature,
+a denied key) arms it escalating, and the reads wait it out — but a request
+refused as out of its minute is signed again, once, by the Worker's time.
+Every answer says that time (`now`, since 2026-12-11): the node signs by it
+and keeps each time the Worker names on its own clock (`lastfm._skew`, to
+the second; `lastfm._when`), so a clock ahead of the Worker's never asks
+before the time a refusal named. The person's
+listening reaches Last.fm through a durable outbox (`lastfm_outbox`,
+`backend/lastfm_scrobbles.py`, since 2026-12-10): a listen is queued at the
+scrobble rule's point by the one statement that reads the Scrobbling
+switch, and sent while it is on (read again before each part a halving
+sends, since 2026-12-11) — a full batch (50) at once, a partial one
+after an event (the listening paused or stopped, the backend's start, a
+connection, the switch turned on) at the lane's turn: the node's scrobble
+share spread over the Worker's 32 days from the lane's last call
+(`lastfm_scrobbles.pace`, 12.8 hours at the floor's 60). Held otherwise by
+the road's word alone — a spent share's too, until it frees — never asked
+again at once (a lost answer would reach Last.fm twice; a pass of its own
+that failed arms the same backoff and looks again at its end, since
+2026-12-11), it is dropped only
+by Last.fm's word on that play (a batch halved down to it, a level at a time
+and the oldest part first, within 2·⌈log₂ n⌉ + 1 calls, and only once
+another part of it was carried: an error on every part may be the
+request's, and the outbox waits out the backoff) or once it is two weeks
+old (Last.fm takes no older scrobble): the one loss a held outbox can come
+to. What a batch's calls leave unresolved is set aside
+(`lastfm_outbox.next_try`, since 2026-12-11) for two of the lane's turns, or
+as long again as it has waited, so it never holds up the plays behind it; a
+batch with six or more refused plays spread over it may never resolve, and
+its good plays can age out with it — keeping the halving's depth with the
+plays is the next step if Last.fm's error 6 on a play is ever seen. The now-playing
+is the person's choice (`lastfm.now_playing`, off until turned on), sent
+once and never queued. The history import reads the newest 5 000 listens
+(the Worker's `bound`) and says how many it left on Last.fm
+(`lastfm_import.older_left`). The key and secret every release before
+LASTFM-WORKER-1's shipped in `backend/app_keys.py` stay valid until the
+owner deletes them, once the Worker is live and its release out: a node
+that never updated loses Last.fm then (LASTFM-WORKER-1's record).
+Last.fm's album images are asked no more: its terms forbid storing them
+(4.1, 5.1.8), and a folder's outside cover is the Cover Art Archive's front
+of its release group (`covers.resolve_cover_for_folder`: embedded, folder
+image, Cover Art Archive, sentinel), fetched through the phantom covers' own
+cache and breaker (`routers/covers._art_lookup`). A share spent is said once
+in the log (info) and on This machine's Background work group ("Last.fm ·
+N of M in 32 days", with when descriptions come again); a page whose text
+is not there says "Its description comes later.", and the history import's
+status line pauses until the day the Worker named. MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
 through the one queue's consumer (`mb_answers`), and only on a node without
 the dump (since 2026-11-07): a 503 or 429 is a short jittered pause, a
@@ -996,7 +1056,7 @@ LASTFM-LAZY-1, the owner's word under Last.fm's rewritten terms). It
 replaces the rule of 2026-08-28 that the bio step was one hop wider than
 engagement — engaged, OR an MB anchor, OR an edge in `similar_artists` — so
 that every page of the discovery graph had a bio before anyone opened it:
-a node's budget (above) cannot fetch that graph, and a person reads few of
+a node's share (above) cannot fetch that graph, and a person reads few of
 its pages. The top set (`sql_queries.LASTFM_TOP_SET`, computed per node)
 ranks artists by the person's own listening time over 90 days (completed,
 unskipped listens, native and imported, of each track's primary artists),
@@ -1006,7 +1066,9 @@ ranks by owned duration alone and takes the floor. The clamps come from the
 master's listening on 2026-11-30: 31 artists held 80 % of its 90 days (56
 held 90 %; over 365 days 130 held 80 %), 2–3 of them new each month; a
 set's first fill is three requests an artist, so the ceiling's 300 fit one
-month's background share. Only the top
+month's background share of the 500 a node had then; since 2026-12-10 the
+share is the Worker's word (above), and a fill it does not hold goes on
+once the word renews. Only the top
 set gets the full set ahead (`artist.getInfo`, `getTopTags`, `getSimilar`):
 the bio step and the similars step (`lastfm.backfill_similar`) read it.
 Neighbours and phantom stubs are never fetched ahead. The rest is asked

@@ -36,7 +36,7 @@ def test_config_allowlist_drops_every_credential():
 
 
 def test_settings_allowlist_never_names_a_credential_key():
-    for key in ("ai.api_key", "lastfm.session_key", "auth.token_epoch"):
+    for key in ("ai.api_key", "lastfm.session_key", "lastfm.ticket", "auth.token_epoch"):
         assert key not in diag_bundle.SETTINGS_KEYS
         assert not key.startswith(diag_bundle.SETTINGS_KEY_PREFIXES)
     assert "ai.provider" in diag_bundle.SETTINGS_KEYS

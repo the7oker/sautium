@@ -351,6 +351,35 @@ def test_a_stored_reply_wakes_that_friends_stream():
     assert pinged == ["ab" * 32]
 
 
+class _ListenConn:
+    """A LISTEN connection holding the notices `notes`, collected by a query
+    before: nothing more comes on its socket."""
+
+    def __init__(self, *notes):
+        self.notifies = list(notes)
+
+    def set_isolation_level(self, level):
+        pass
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql):
+        pass
+
+    def poll(self):
+        pass
+
+    def close(self):
+        pass
+
+
 def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch):
     """A query on the LISTEN connection (the wake ping's) leaves the notices
     it read in conn.notifies, with nothing left on the socket to wake a wait."""
@@ -361,6 +390,7 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
     manager._chat_client = None
     manager._sync_server = None
     manager._on_identity_rotated_cb = None
+    manager._cert_state = None                  # born: no waiter for the certificate
     manager.db_dsn = "postgresql://unused"
 
     class _Diag:
@@ -372,35 +402,12 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
 
     manager._diag = _Diag()
 
-    class _Conn:
-        notifies = [SimpleNamespace(channel="sautium_diag", payload="")]
-
-        def set_isolation_level(self, level):
-            pass
-
-        def cursor(self):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, sql):
-            pass
-
-        def poll(self):
-            pass
-
-        def close(self):
-            pass
-
     async def wait_readable(conn):
         waits.append(len(conn.notifies))
         raise asyncio.CancelledError            # the stop: its cancel ends the wait
 
-    monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn: _Conn())
+    monkeypatch.setattr(p2p_manager.psycopg2, "connect",
+                        lambda dsn, **kw: _ListenConn(SimpleNamespace(channel="sautium_diag", payload="")))
     monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(manager._listen_for_db_notifications())
@@ -414,43 +421,37 @@ def test_the_relay_off_notice_ends_the_slots_and_the_capability(monkeypatch):
     closed, withdrawn = [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running, manager._chat_client, manager._on_identity_rotated_cb = True, None, None
+    manager._cert_state = None
     manager.db_dsn = "postgresql://unused"
     manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
     manager._dht_service = SimpleNamespace(withdraw_capability=withdrawn.append)
     manager._diag = SimpleNamespace(listening=lambda: None, notes=lambda channels: None)
 
-    class _Conn:
-        notifies = [SimpleNamespace(channel="sautium_relay_off", payload="")]
-
-        def set_isolation_level(self, level):
-            pass
-
-        def cursor(self):
-            return self
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, sql):
-            pass
-
-        def poll(self):
-            pass
-
-        def close(self):
-            pass
-
     async def wait_readable(conn):
         raise asyncio.CancelledError            # the stop: its cancel ends the wait
 
-    monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn: _Conn())
+    monkeypatch.setattr(p2p_manager.psycopg2, "connect",
+                        lambda dsn, **kw: _ListenConn(SimpleNamespace(channel="sautium_relay_off", payload="")))
     monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(manager._listen_for_db_notifications())
     assert closed == [True] and withdrawn == ["relay"]
+
+
+def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
+    """B-376: a bare manager with no certificate state — the loop's read of
+    it raised AttributeError, said at debug and retried every 5 s, and a
+    test file hung 45 minutes. The bug ends the loop, raised to the task's
+    owner, who says it (_said_if_failed), and reported."""
+    manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
+    manager._running, manager._diag = True, None
+    manager.db_dsn = "postgresql://unused"
+    reported = []
+    manager._diag_record = lambda kind, detail: reported.append((kind, detail["error"]))
+    monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn, **kw: _ListenConn())
+    with pytest.raises(AttributeError, match="_cert_state"):
+        asyncio.run(asyncio.wait_for(manager._listen_for_db_notifications(), 10))
+    assert reported == [("listen.stopped", "AttributeError")]       # for support, as it ends
 
 
 def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):

@@ -8,9 +8,9 @@ the same owned artists Last.fm has no page for on every pass (the master,
 2026-11-28: 43 artists, ~1 900 calls an hour), and the 30 first in its order
 held every batch, so an artist behind them was never asked (B-176).
 
-Last.fm is a fake at pylast's one door to the network
-(`_Request._download_response`), answering as Last.fm answers an artist it
-has no page for; the ledger is a real PostgreSQL — the module's scratch
+Last.fm's road is a fake Worker at the node's one door to it
+(tests/lastfm_fakes.py), answering as Last.fm answers an artist it has no
+page for; the verdicts are kept in a real PostgreSQL — the module's scratch
 database (conftest.scratch_dsn)."""
 
 import sys
@@ -23,14 +23,9 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-pylast = pytest.importorskip("pylast")
-
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
-
-# What Last.fm answers for an artist it has no page for (status 6)
-_NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
-              '<error code="6">The artist you supplied could not be found</error></lfm>')
+from tests.lastfm_fakes import FakeWorker  # noqa: E402
 
 
 @pytest.fixture
@@ -42,13 +37,13 @@ def cur(scratch_dsn, monkeypatch):
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
-    # the node's Last.fm budget is read through db_pool (lastfm.budget_left)
+    # the node's Last.fm share is read through db_pool (lastfm.budget_left)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE artists, tracks, albums, external_metadata CASCADE")
+        c.execute("TRUNCATE artists, tracks, albums, external_metadata, lastfm_shares CASCADE")
         yield c
     conn.close()
     pool.closeall()
@@ -57,14 +52,9 @@ def cur(scratch_dsn, monkeypatch):
 
 @pytest.fixture
 def asked(monkeypatch):
-    """Every Last.fm request, (method, artist), each answered "not found"."""
-    sent = []
-
-    def download(request):
-        sent.append((request.params.get("method"), request.params.get("artist")))
-        request._check_response_for_errors(_NOT_FOUND)
-    monkeypatch.setattr(pylast._Request, "_download_response", download)
-    return sent
+    """Every Last.fm request, (method, artist), each answered "not found"
+    (Last.fm knows no artist here)."""
+    return FakeWorker().install(monkeypatch).log
 
 
 def _owned_artist(cur, name: str) -> str:

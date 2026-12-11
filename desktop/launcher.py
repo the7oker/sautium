@@ -587,9 +587,6 @@ class LauncherApp(ctk.CTk):
         if self.p2p_manager is None and not self._p2p_starting:
             self._identity.check()
 
-        # Auto-trigger Last.fm auth if pending from wizard
-        self._check_lastfm_pending_auth()
-
         # Catalogue download the wizard asked for. One-shot: the flag is
         # cleared as soon as the job starts, so a later restart never
         # re-triggers a multi-GB download behind the user's back.
@@ -1065,6 +1062,11 @@ class LauncherApp(ctk.CTk):
                     self.p2p_manager = P2PManager(db_dsn, self.config)
                     self.p2p_manager.set_identity_rotated_callback(
                         self._on_identity_rotated)
+                    # This node's birth certificate held — at the start, or
+                    # at its arrival later in the session: the Last.fm
+                    # authorization the wizard asked for may begin
+                    self.p2p_manager.set_certified_callback(
+                        lambda: self.ui_call(self._check_lastfm_pending_auth))
                     self.p2p_manager.start(
                         node_id=node_id, progress_cb=progress,
                     )
@@ -1081,23 +1083,35 @@ class LauncherApp(ctk.CTk):
         threading.Thread(target=_start, daemon=True).start()
 
     def _check_lastfm_pending_auth(self):
-        """The wizard asked for Last.fm: open the authorization page once the
-        backend is up. One-shot — the flag clears before the browser opens."""
+        """The wizard asked for Last.fm: the authorization page opens once
+        this node's birth certificate is on disk — the Last.fm proxy answers
+        only born keys — which the P2P manager says (its certified callback,
+        set in _start_p2p: at the start that holds the certificate, or at its
+        arrival later in the session). One-shot: the flag clears once the
+        backend hands the page back, before the browser opens; a page not
+        handed back keeps it for the next start."""
         lastfm = self.config.get("lastfm", {})
         if not lastfm.get("pending_auth"):
             return
-        self.config["lastfm"]["pending_auth"] = False
-        save_config(self.config)
         if lastfm.get("username"):
-            return  # already connected
+            self._clear_lastfm_pending_auth()     # already connected
+            return
 
         def _auth():
-            if self._open_lastfm_page():
-                self.ui_call(self._show_lastfm_auth_dialog)
-            else:
-                logger.warning("Last.fm auth start failed")
+            url = (self.api_client.lastfm_auth_start() or {}).get("auth_url")
+            if not url:
+                logger.warning("Last.fm auth start failed — the wizard's request waits for "
+                               "the next start of P2P")
+                return
+            self.ui_call(self._clear_lastfm_pending_auth)
+            webbrowser.open(url)
+            self.ui_call(self._show_lastfm_auth_dialog)
 
         threading.Thread(target=_auth, daemon=True).start()
+
+    def _clear_lastfm_pending_auth(self):
+        self.config["lastfm"]["pending_auth"] = False
+        save_config(self.config)
 
     def _open_lastfm_page(self) -> Optional[str]:
         """Ask the backend for the authorization page and open it. A live

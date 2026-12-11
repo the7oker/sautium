@@ -35,7 +35,7 @@ IDENTITY_KEY = "01" + "00" * 31
 UNIVERSAL_SIG = bytes.fromhex("01" + "00" * 63)
 
 # libsodium's list, which ignores the sign bit; the Worker's SMALL_ORDER_KEYS
-# (worker/verify.js) is the same seven, also either sign bit.
+# (worker/birth.js) is the same seven, also either sign bit.
 SMALL_ORDER = [
     "0000000000000000000000000000000000000000000000000000000000000000",
     "0100000000000000000000000000000000000000000000000000000000000000",

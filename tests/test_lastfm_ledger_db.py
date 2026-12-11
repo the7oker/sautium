@@ -1,30 +1,30 @@
-"""LASTFM-LEDGER-1 (B-341, 2026-12-10): a Last.fm request counts when it
-reaches Last.fm. The pace still reserves each request's unit in
-`lastfm_calls` at its slot, the lane's ceiling read in the same statement,
-so requests in flight together cannot pass it; an attempt whose connection
-never opened gives its unit back (lastfm._give_back) and, when the route is
-still down after the retries, arms the 'lastfm' cooldown for its first
-window, never escalated (api_cooldown.arm(escalate=False)). Before, one
-failing artist spent four of the background's share at every pass, and an
-outage emptied it in ~9 h (REL-038 F1). A refusal keeps a deadline of its
-own (`refused_until`, delta 101), which the person's scrobbles heed alone
-(tests/test_scrobble_switch.py).
+"""The node's word from the network's Last.fm Worker (LASTFM-WORKER-1). The
+Worker counts every call it makes for the node and gives each answer the
+node's share of the lane — the budget is its, exact, network-wide; the node
+keeps that last word (`lastfm_shares`) to ask no more than the share holds,
+and counts every call the Worker charged it in `lastfm_calls`, its own
+statistics (the ledger of LASTFM-LEDGER-1, B-341, as figures alone). A
+share spent is kept until the time the Worker named, so nothing asks before
+it.
 
-The network is faked at its boundary alone: the name's resolution
-(`socket.getaddrinfo` — behind it a real refused connection, a real failed
-TLS handshake) or httpx2's transport call (an answer, a timeout). pylast's
-own request path, the lanes, the pace and the ledger run as on a node, over
-a real database (conftest.scratch_dsn)."""
+An attempt that never reached the Worker spends nothing and arms the
+'lastfm' cooldown for its first window, never escalated (B-341): an outage
+costs Last.fm nothing. The cooldown's own backoffs are held here too.
 
+The road is faked at its door (tests/lastfm_fakes.py), or — for an outage —
+below the node's real client, at the name's resolution: a refused
+connection, a failed TLS handshake, a name that does not resolve, all on
+this host. The database is real (conftest.scratch_dsn)."""
+
+import logging
 import socket
 import sys
 import threading
+import time
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs
-from xml.sax.saxutils import escape
 
 import pytest
 
@@ -32,32 +32,15 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-pylast = pytest.importorskip("pylast")
-
 import api_cooldown  # noqa: E402
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
 import lastfm  # noqa: E402
+from tests.lastfm_fakes import NODE_KEY, SESSION, FakeWorker, artist_info  # noqa: E402
 
 pytestmark = pytest.mark.lastfm_asks
 
-httpx = pylast.httpx
-
-_NOT_FOUND = ('<lfm status="failed"><error code="6">The artist you supplied could not be found'
-              '</error></lfm>')
-_RATE_LIMIT = '<lfm status="failed"><error code="29">Rate limit exceeded</error></lfm>'
-_ANSWERS = {"artist.getTopTags": '<lfm status="ok"><toptags artist="x"><tag><name>shoegaze</name>'
-                                 '<count>100</count></tag></toptags></lfm>',
-            "artist.getSimilar": '<lfm status="ok"><similarartists artist="x"></similarartists></lfm>'}
-
-
-def _info(name: str) -> str:
-    return ('<lfm status="ok"><artist>'
-            f"<name>{escape(name)}</name><mbid></mbid>"
-            f"<url>https://www.last.fm/music/{escape(name)}</url>"
-            "<stats><listeners>12</listeners><playcount>40</playcount></stats>"
-            f"<bio><summary>{escape(name)} is a band.</summary>"
-            f"<content>{escape(name)} is a band from Oulu.</content></bio></artist></lfm>")
+MIGRATIONS = Path(__file__).resolve().parent.parent / "desktop" / "migrations"
 
 
 @pytest.fixture
@@ -69,22 +52,19 @@ def cur(scratch_dsn, monkeypatch):
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
-    pool = psycopg2.pool.ThreadedConnectionPool(1, 24, dsn=scratch_dsn)
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 8, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
     monkeypatch.setattr(lastfm, "_asked", set())
     monkeypatch.setattr(lastfm, "_asking", set())
-    monkeypatch.setattr(lastfm, "_said_spent", set())
-    monkeypatch.setattr(lastfm.settings, "lastfm_api_key", "k")
     monkeypatch.setattr(api_cooldown, "_cache", {})
-    monkeypatch.setattr(api_cooldown, "_refused", {})
-    # the product's retries — 1 + 3 — without their backoff's seconds
-    monkeypatch.setattr(lastfm.LastFmService._with_retry, "__defaults__", (3, 0.0))
+    # the retry's two seconds, never waited; the clocks the pace reads, real
+    monkeypatch.setattr(lastfm, "time", SimpleNamespace(monotonic=time.monotonic, time=time.time,
+                                                        sleep=lambda seconds: None))
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE artists, tracks, external_metadata, lastfm_calls, listening_history, "
-                  "external_api_cooldown CASCADE")
+        c.execute("TRUNCATE artists, tracks, external_metadata, lastfm_calls, lastfm_shares, "
+                  "listening_history, external_api_cooldown CASCADE")
         yield c
     conn.close()
     pool.closeall()
@@ -92,43 +72,24 @@ def cur(scratch_dsn, monkeypatch):
 
 
 @pytest.fixture
-def net(monkeypatch):
-    """Last.fm behind httpx2's transport: every request pylast sends reaches
-    its `handle_request`. `hold(name)`, when set, runs first; `fail(name)`,
-    when set, names the exception the transport raises instead of an answer
-    (ConnectError: the connection never opened; ReadTimeout: the request
-    went out, no answer came back). Otherwise the answer is `answer` when
-    set, else Last.fm's: the artist's getInfo, a tag, no similar artists.
-    `served` lists every request answered, (method, name)."""
-    state = SimpleNamespace(served=[], hold=None, fail=None, answer=None)
-
-    def handle_request(transport, request):
-        params = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-        method, name = params["method"], params.get("artist")
-        if state.hold:
-            state.hold(name)
-        raised = state.fail and state.fail(name)
-        if raised:
-            raise raised("faked at the transport", request=request)
-        state.served.append((method, name))
-        status, body = state.answer or (200, _ANSWERS.get(method) or _info(name))
-        return httpx.Response(status, content=body.encode(), request=request)
-
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle_request)
-    return state
+def worker(monkeypatch):
+    return FakeWorker(share=100).install(monkeypatch)
 
 
 @pytest.fixture
 def route(monkeypatch):
-    """The name's resolution, the step before every connection: `cut(kind)`
-    makes every Last.fm request fail the way a node with no route out does —
-    "no name" (it does not resolve), "refused" (a port of this host nobody
-    listens on), "handshake" (a port that takes the connection and closes it
-    before TLS). `asked` counts the resolutions: one an attempt. With no
-    proxy from the environment: through one, a connection closed before TLS
-    would be the tunnel's answer (RemoteProtocolError), not a handshake's."""
+    """The name's resolution, the step before every connection the node's
+    real client makes: `cut(kind)` makes every request to the Worker fail
+    the way a node with no route out does — "no name" (it does not
+    resolve), "refused" (a port of this host nobody listens on), "handshake"
+    (a port that takes the connection and closes it before TLS). `asked`
+    counts the resolutions: one an attempt. With a born identity faked and
+    no proxy from the environment: through one, a connection closed before
+    TLS would be the tunnel's answer, not a handshake's."""
     for proxy in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(proxy, raising=False)
+    monkeypatch.setattr(lastfm, "_identity", lambda: ({"v": 4, "pubkey": "00" * 32}, lambda m: bytes(64)))
+    monkeypatch.setattr(lastfm, "_PACE_S", 0.0)
     real = socket.getaddrinfo
     state = SimpleNamespace(asked=0)
     listener = socket.socket()
@@ -196,10 +157,9 @@ def _ledger(cur) -> dict:
     return dict(cur.fetchall())
 
 
-def _spend(cur, lane: str, calls: int) -> None:
-    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
-                "(date_trunc('month', now() AT TIME ZONE 'UTC')::date, %s, %s) "
-                "ON CONFLICT (month, lane) DO UPDATE SET calls = EXCLUDED.calls", (lane, calls))
+def _shares(cur) -> dict:
+    cur.execute("SELECT lane::text, spent, share, frees_at IS NOT NULL FROM lastfm_shares")
+    return {lane: (spent, share, refused) for lane, spent, share, refused in cur.fetchall()}
 
 
 def _cooldown(cur):
@@ -209,8 +169,7 @@ def _cooldown(cur):
 
 
 def _row(cur):
-    cur.execute("SELECT cooldown_until, refused_until, strikes FROM external_api_cooldown "
-                "WHERE source = 'lastfm'")
+    cur.execute("SELECT cooldown_until, strikes FROM external_api_cooldown WHERE source = 'lastfm'")
     return cur.fetchone()
 
 
@@ -222,11 +181,10 @@ def _onset() -> datetime:
 
 
 def _age(cur, minutes: int) -> None:
-    """The 'lastfm' row's deadlines `minutes` nearer than armed, as a
-    restart would find them (load_from_db)."""
-    cur.execute("UPDATE external_api_cooldown SET cooldown_until = cooldown_until - %(m)s, "
-                "refused_until = refused_until - %(m)s WHERE source = 'lastfm'",
-                {"m": timedelta(minutes=minutes)})
+    """The 'lastfm' row's deadline `minutes` nearer than armed, as a restart
+    would find it (load_from_db)."""
+    cur.execute("UPDATE external_api_cooldown SET cooldown_until = cooldown_until - %(m)s "
+                "WHERE source = 'lastfm'", {"m": timedelta(minutes=minutes)})
     api_cooldown.load_from_db()
 
 
@@ -235,12 +193,250 @@ def _marked(cur, artist: str) -> bool:
     return cur.fetchone() is not None
 
 
-def _ask(lane, name):
-    svc = lastfm.LastFmService(lane)
-    return svc._with_retry(lambda: svc.get_artist_info(name, ("info",)))
-
-
 _WINDOW = timedelta(seconds=api_cooldown._BASE_SEC)
+
+
+# -- what the Worker said -------------------------------------------------------------
+
+def test_every_call_the_worker_charged_is_counted_in_its_lane_and_the_share_kept(cur, worker):
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    svc = lastfm.LastFmService(lastfm.PERSON)
+    assert svc.get_artist_info("Heard Most", ("info", "tags"))["bio"]["summary"] == "Heard Most is a band."
+    assert svc.get_artist_info("Nobody Known", ("info",)) is None        # a verdict, charged too
+    lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Heard Most", ("similar",))
+    # a cached answer, then Last.fm's own failure twice, as the Worker gives them
+    worker.next = [(200, {"ok": True, "data": artist_info("Heard Most"), "cached": True, "charged": False,
+                          "share": {"lane": "lookup", "spent": 4, "share": 100}}),
+                   (502, {"error": "upstream", "charged": True,
+                          "share": {"lane": "lookup", "spent": 5, "share": 100}}),
+                   (502, {"error": "upstream", "charged": True,
+                          "share": {"lane": "lookup", "spent": 6, "share": 100}})]
+    svc.get_artist_info("Heard Most", ("info",))
+    with pytest.raises(lastfm.SourceUnavailable) as raised:
+        svc.get_artist_info("Heard Most", ("info",))
+    assert type(raised.value) is lastfm.SourceUnavailable          # after its one retry
+
+    assert _ledger(cur) == {"person": 5, "background": 1}
+    assert lastfm.month_spent() == 6
+    assert _shares(cur) == {"lookup": (6, 100, False)}
+    assert lastfm.budget_left(lastfm.PERSON) == 94
+    assert lastfm.budget_left(lastfm.BACKGROUND) == 70 - 6
+    assert lastfm.share() == {"spent": 6, "share": 100, "frees_at": None, "background_spent": False}
+
+
+def test_a_scrobble_is_counted_in_its_own_lane_and_spends_nothing_of_the_lookups(cur, worker):
+    lastfm.scrobble(dict(SESSION), [{"artist": "A", "track": "B", "timestamp": 1_700_000_000}])
+    lastfm.now_playing(dict(SESSION), {"artist": "A", "track": "B"})
+
+    assert _ledger(cur) == {"scrobble": 1, "nowplaying": 1}
+    assert _shares(cur) == {"scrobble": (1, 100, False), "nowplaying": (1, 100, False)}
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.share() is None
+
+
+def test_a_spent_share_is_kept_until_the_time_the_worker_named_and_said_once(cur, worker, caplog):
+    worker.shares["lookup"] = {"spent": 100, "share": 100}
+    with caplog.at_level(logging.DEBUG, logger=lastfm.logger.name):
+        for lane in (lastfm.PERSON, lastfm.BACKGROUND, lastfm.PERSON):
+            with pytest.raises(lastfm.BudgetSpent) as raised:
+                lastfm.LastFmService(lane).get_artist_info("Heard Most", ("info",))
+            assert raised.value.frees_at == worker.frees_at
+
+    assert worker.log == [] and _ledger(cur) == {}
+    assert _shares(cur) == {"lookup": (100, 100, True)}
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
+    said = lastfm.share()
+    assert said["background_spent"] is True and datetime.fromisoformat(said["frees_at"]) == worker.frees_at
+    said_by_lastfm = [r for r in caplog.records if r.name == lastfm.logger.name]
+    assert [r.levelname for r in said_by_lastfm] == ["INFO"]
+    assert "this node's share of the lookup lane is spent until" in said_by_lastfm[0].getMessage()
+
+    # its time passed — the node's 32 days over and its count started again,
+    # the word with it: the next ask learns the new one
+    cur.execute("UPDATE lastfm_shares SET frees_at = now() - interval '1 second', "
+                "renews_at = now() - interval '1 second'")
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.share()["frees_at"] is None
+    worker.shares["lookup"] = {"spent": 20, "share": 120}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (21, 120, False)} and lastfm.budget_left(lastfm.PERSON) == 99
+
+
+def test_a_word_its_own_asks_left_at_the_share_renews_when_the_worker_said(cur, worker):
+    """The last ask the share held brings the word to it, and no refusal
+    names a time: nothing asks on that word (a page's three asks would not
+    finish, the background keeps its part) until the node's 32 days end at
+    the Worker — then the next ask learns its count started again. Kept for
+    good, the word would hold the lane shut: no ask could learn another."""
+    worker.shares["lookup"] = {"spent": 99, "share": 100}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (100, 100, False)}
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
+    assert lastfm.share()["background_spent"] is True
+
+    cur.execute("UPDATE lastfm_shares SET renews_at = now() - interval '1 second'")
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.budget_left(lastfm.BACKGROUND) is None
+    assert lastfm.share()["background_spent"] is False
+    worker.shares["lookup"] = {"spent": 40, "share": 100}             # its first days gone
+    lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (41, 100, False)}
+    assert lastfm.budget_left(lastfm.BACKGROUND) == 70 - 41
+
+
+def test_a_word_at_the_share_renews_the_instant_the_others_ending_would_carry_it(cur, worker):
+    """The Worker names, beside the word's own renewal, the first instant
+    the others' 32 days ending would raise the share past what the node
+    spent (`moves_at`): the word holds until then, not a month — whether
+    the node's own asks brought it to the share or a refusal said it — and
+    then the next ask learns the new one."""
+    moves = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+    worker.moves_at = moves
+    worker.shares["lookup"] = {"spent": 99, "share": 100}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (100, 100, False)} and lastfm.budget_left(lastfm.PERSON) == 0
+    held = lastfm.held_back(lastfm.PERSON)
+    assert held.frees_at == moves and held.own is True
+
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert raised.value.frees_at == moves and raised.value.own is True
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and datetime.fromisoformat(lastfm.share()["frees_at"]) == moves
+
+    # the crowd's 32 days end: the word renews, long before its own count ends
+    cur.execute("UPDATE lastfm_shares SET frees_at = now() - interval '1 second', "
+                "moves_at = now() - interval '1 second'")
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.held_back(lastfm.PERSON) is None
+    worker.moves_at = None
+    worker.shares["lookup"] = {"spent": 100, "share": 160}
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert _shares(cur) == {"lookup": (101, 160, False)} and lastfm.budget_left(lastfm.PERSON) == 59
+
+
+def test_a_refusal_or_a_turn_given_back_leaves_when_the_lane_last_called(cur, worker):
+    """The scrobbles' pace counts from the lane's last call: an answer for a
+    call the Worker made moves it; a refusal, or a turn the Worker gave
+    back unasked (its 429, uncharged), keeps the word it carries and no
+    call."""
+    def called():
+        cur.execute("SELECT called_at FROM lastfm_shares WHERE lane = 'scrobble'")
+        return cur.fetchone()[0]
+    play = [{"artist": "A", "track": "B", "timestamp": 1_700_000_000}]
+    lastfm.scrobble(dict(SESSION), play)
+    first = called()
+    cur.execute("UPDATE lastfm_shares SET called_at = called_at - interval '1 hour'")
+    first -= timedelta(hours=1)
+    worker.next = [(429, {"error": "busy", "retry_after": 30, "charged": False,
+                          "share": {"lane": "scrobble", "spent": 1, "share": 90}})]
+    with pytest.raises(lastfm.WorkerBusy):
+        lastfm.scrobble(dict(SESSION), play)
+    assert called() == first and _shares(cur)["scrobble"] == (1, 90, False)
+    lastfm._busy_until.clear()                        # its 30 s passed
+    worker.shares["scrobble"] = {"spent": 90, "share": 90}
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.scrobble(dict(SESSION), play)
+    assert called() == first and _ledger(cur) == {"scrobble": 1}
+    worker.shares["scrobble"] = {"spent": 1, "share": 90}
+    lastfm.scrobble(dict(SESSION), play)
+    assert called() > first and _ledger(cur) == {"scrobble": 2}
+
+
+def test_whose_limit_holds_a_lane_is_the_last_refusals_word(cur, worker):
+    """A word at this node's share holds the lane as its own; the network's
+    lane full after it (the Worker's 503) holds it as the network's until the
+    time it named — whatever the node's own word said — and its own share's
+    refusal after that as its own again."""
+    worker.shares["history"] = {"spent": 39, "share": 40}
+    lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert held.own is True and held.frees_at == worker.frees_at
+
+    frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
+    worker.next = [(503, {"error": "spent", "lane": "history", "frees_at": frees.isoformat().replace("+00:00", "Z")})]
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert raised.value.own is False and (held.own, held.frees_at) == (False, frees)
+    assert _shares(cur) == {"history": (40, 40, True)}
+
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    held = lastfm.held_back(lastfm.HISTORY)
+    assert raised.value.own is True and (held.own, held.frees_at) == (True, worker.frees_at)
+
+
+def test_a_word_about_another_key_is_no_word(cur, worker, monkeypatch):
+    """The Worker counts a node's shares by the key its certificate names,
+    and the node keeps each word with that key: after a rotation the new key
+    reads none of the old one's — a share spent, a refusal's time — and asks
+    afresh in its own; the old key's word stays its own."""
+    worker.shares["lookup"] = {"spent": 100, "share": 100}
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.held_back(lastfm.PERSON).own is True
+
+    rotated = "11" * 32
+    monkeypatch.setattr(lastfm, "_identity", lambda: ({"v": 4, "pubkey": rotated}, lambda message: bytes(64)))
+    assert lastfm.node_pubkey() == rotated
+    assert lastfm.budget_left(lastfm.PERSON) is None and lastfm.held_back(lastfm.PERSON) is None
+    assert lastfm.share() is None
+    worker.shares["lookup"] = {"spent": 0, "share": 100}
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert lastfm.budget_left(lastfm.PERSON) == 99 and lastfm.share()["spent"] == 1
+    cur.execute("SELECT node_pubkey, spent, frees_at IS NOT NULL FROM lastfm_shares ORDER BY node_pubkey")
+    assert cur.fetchall() == [(NODE_KEY, 100, True), (rotated, 1, False)]
+
+
+def test_the_times_the_worker_names_are_kept_on_this_machines_clock(cur, worker):
+    """This machine's clock half a minute ahead of the Worker's — inside the
+    minute a request is good for, so none is refused as stale. Its answer
+    says its time, and the time its refusal names is kept on this machine's
+    clock: the lane waits for the instant the Worker meant, where read as
+    is, it would have passed here already and the lane would ask again."""
+    worker.clock_lead = -30
+    worker.shares["lookup"] = {"spent": 100, "share": 100}
+    worker.frees_at = datetime.now(timezone.utc) - timedelta(seconds=10)      # 20 s on, by the Worker's clock
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    here = worker.frees_at + timedelta(seconds=30)
+    assert lastfm._skew == -30 and raised.value.frees_at == here
+    # read as is, the refusal's time and the word's renewal had passed: the lane open, to be refused again
+    assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
+    assert lastfm.held_back(lastfm.PERSON).frees_at == here
+
+
+def test_the_networks_full_lane_holds_the_node_until_its_window_frees(cur, worker):
+    frees = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0)
+    worker.next = [(503, {"error": "spent", "lane": "history",
+                          "frees_at": frees.isoformat().replace("+00:00", "Z")})]
+    with pytest.raises(lastfm.BudgetSpent) as raised:
+        lastfm.LastFmService(lastfm.HISTORY).recent_tracks_page(dict(SESSION), None, None)
+    assert raised.value.frees_at == frees
+    assert _shares(cur) == {"history": (0, None, True)} and lastfm.budget_left(lastfm.HISTORY) == 0
+    assert _cooldown(cur) is None                     # a full lane is no refusal of the node
+
+
+@pytest.mark.parametrize("status, error", [(503, "stopped"), (401, "signature"), (403, "denied")])
+def test_a_stop_or_a_refusal_of_the_node_arms_the_cooldown_and_escalates(cur, worker, status, error):
+    worker.next = [(status, {"error": error}), (status, {"error": error})]
+    for _ in range(2):
+        with pytest.raises(lastfm.SourceRefused):
+            lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Heard Most", ("info",))
+    strikes, left, reason = _cooldown(cur)
+    assert strikes == 2 and left > _WINDOW and reason == f"the Last.fm proxy refused: {error}"
+    assert _ledger(cur) == {}
+
+
+def test_a_read_clears_the_cooldown_and_a_scrobble_does_not(cur, worker):
+    """Last.fm's error 33 stops the reads alone while the scrobbles go on:
+    a scrobble's answer says nothing of the reads."""
+    api_cooldown.arm("lastfm", "the Last.fm proxy refused: stopped")
+    lastfm.scrobble(dict(SESSION), [{"artist": "A", "track": "B", "timestamp": 1_700_000_000}])
+    assert api_cooldown.cooling_down("lastfm") is not None and _cooldown(cur) is not None
+    worker.artists["Heard Most"] = artist_info("Heard Most")
+    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert api_cooldown.cooling_down("lastfm") is None and _cooldown(cur) is None
 
 
 # -- an attempt that never left -------------------------------------------------
@@ -248,8 +444,8 @@ _WINDOW = timedelta(seconds=api_cooldown._BASE_SEC)
 @pytest.mark.parametrize("kind", ["no name", "refused", "handshake"])
 def test_an_outage_spends_nothing_and_arms_the_first_window(cur, route, kind):
     """REL-038 F1: the background's first batch on a node with no route out
-    — one top-set artist, four attempts (1 + 3 retries), none reaching
-    Last.fm. Nothing is spent; the cooldown holds the passes for its first
+    — one top-set artist, two attempts (one retry), neither reaching the
+    Worker. Nothing is counted; the cooldown holds the passes for its first
     window, the artist stays unmarked for the pass after it."""
     artist = _artist(cur, "Heard Most", listened_secs=3000)
     route.cut(kind)
@@ -257,8 +453,8 @@ def test_an_outage_spends_nothing_and_arms_the_first_window(cur, route, kind):
     out = background_enrichment._step_missing_artists(30)
 
     assert out == {"processed": 0, "success": 0, "not_found": 0, "errors": 0, "unavailable": True}
-    assert route.asked == 4
-    assert _ledger(cur) == {"background": 0} and lastfm.month_spent() == 0
+    assert route.asked == 2
+    assert _ledger(cur) == {} and lastfm.month_spent() == 0 and _shares(cur) == {}
     strikes, left, reason = _cooldown(cur)
     assert strikes == 0 and timedelta(0) < left <= _WINDOW
     assert reason.startswith("Last.fm unreachable") and "ConnectError" in reason
@@ -266,170 +462,41 @@ def test_an_outage_spends_nothing_and_arms_the_first_window(cur, route, kind):
     assert not _marked(cur, artist)
 
 
-@pytest.mark.parametrize("raised", ["ConnectTimeout", "ProxyError"])
-def test_a_connection_that_timed_out_or_a_tunnel_refused_spends_nothing(cur, net, raised):
-    net.fail = lambda name: getattr(httpx, raised)
-    with pytest.raises(lastfm.SourceUnavailable):
-        _ask(lastfm.PERSON, "Heard Most")
-    assert _ledger(cur) == {"person": 0}
-    assert _cooldown(cur)[0] == 0 and api_cooldown.cooling_down("lastfm") is not None
+def test_an_answer_lost_after_the_request_left_arms_nothing(cur, worker, monkeypatch):
+    """The request went out and no answer came back: it may have reached
+    Last.fm — no outage, no window, and the batch still ends."""
+    import httpx
+
+    def lost(path, envelope):
+        raise httpx.ReadTimeout("faked after the request left")
+    monkeypatch.setattr(lastfm, "_send", lost)
+    with pytest.raises(lastfm.SourceUnavailable) as raised:
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    assert not isinstance(raised.value, lastfm.Unreachable)
+    assert _cooldown(cur) is None and api_cooldown.cooling_down("lastfm") is None
 
 
-def test_the_unit_goes_back_to_the_month_it_was_taken_from(cur):
-    """A request reserved before midnight of the 1st and failing after it:
-    the month that ended gives it back, the new one is not touched."""
-    cur.execute("INSERT INTO lastfm_calls (month, lane, calls) VALUES "
-                "((date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')::date, "
-                "'background', 7)")
-    _spend(cur, "background", 2)
-    cur.execute("SELECT (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')::date")
-    lastfm._held.unit = (cur.fetchone()[0], "background")
-
-    lastfm._give_back()
-
-    cur.execute("SELECT calls FROM lastfm_calls ORDER BY month")
-    assert [r[0] for r in cur.fetchall()] == [6, 2]
-    assert lastfm._held.unit is None
-
-
-def test_each_thread_gives_back_the_unit_its_own_slot_reserved(cur):
-    """Two requests in flight at once, the person's slot taken after the
-    background's: the background's attempt that never left gives back its
-    own unit, not the last one reserved on the node."""
-    took, person_took, given = threading.Event(), threading.Event(), threading.Event()
-
-    def background():
-        lastfm._take_slot(lastfm.BACKGROUND)
-        took.set()
-        assert person_took.wait(30)
-        lastfm._give_back()
-        given.set()
-    t = threading.Thread(target=background)
-    t.start()
-    assert took.wait(30)
-    lastfm._take_slot(lastfm.PERSON)
-    person_took.set()
-    assert given.wait(30)
-    t.join(30)
-    assert _ledger(cur) == {"background": 0, "person": 1}
-    lastfm._give_back()
-    assert _ledger(cur) == {"background": 0, "person": 0}
-
-
-# -- an answer counts ---------------------------------------------------------------
-
-@pytest.mark.parametrize("answer, fail, counted, strikes", [
-    ((503, ""), None, 4, None),                             # a 5xx: served, retried, each counted
-    ((200, _RATE_LIMIT), None, 4, 1),                       # error 29: a refusal, escalating
-    ((200, "<html><body>Just a moment...<br></body></html>"), None, 4, 1),  # not the API's
-    ((200, _NOT_FOUND), None, 1, None),                     # a verdict: once, not retried
-    (None, "ReadTimeout", 4, None),                         # sent, no answer: it may have been served
-    (None, "RemoteProtocolError", 4, None),                 # a reset after the request went out
-], ids=["5xx", "rate-limit", "html", "not-found", "read-timeout", "reset"])
-def test_a_request_that_reached_last_fm_counts_whatever_the_answer(cur, net, answer, fail, counted,
-                                                                    strikes):
-    net.answer = answer
-    net.fail = fail and (lambda name: getattr(httpx, fail))
-    try:
-        _ask(lastfm.BACKGROUND, "Heard Most")
-    except (lastfm.SourceUnavailable, pylast.WSError):
-        pass
-    assert _ledger(cur) == {"background": counted}
-    assert (_cooldown(cur) or (None,))[0] == strikes
-
-
-# -- the budget's guarantee -------------------------------------------------------------
-
-def test_requests_in_flight_together_never_pass_the_ceiling(cur, net):
-    """Twelve callers at once under a ceiling of five: five reserve their
-    unit and go out; while they wait for their answers the other seven find
-    the month spent, though nothing is answered yet. Two of the five never
-    reach Last.fm and give their units back, which the next callers take —
-    and the month ends at its ceiling, every unit a request Last.fm
-    answered."""
-    lane = lastfm.Lane("background", 2, 5)
-    cond, gate = threading.Condition(), threading.Event()
-    arrived, spent, results = [], [], {}
-
-    def hold(name):
-        with cond:
-            arrived.append(name)
-            cond.notify_all()
-        assert gate.wait(30)
-    net.hold = hold
-    net.fail = lambda name: httpx.ConnectError if name in arrived[:2] else None
-
-    def caller(name):
-        try:
-            _ask(lane, name)
-            results[name] = "answered"
-        except lastfm.BudgetSpent:
-            with cond:
-                spent.append(name)
-                cond.notify_all()
-            results[name] = "spent"
-        except lastfm.SourceUnavailable:
-            results[name] = "never left"
-
-    threads = [threading.Thread(target=caller, args=(f"Caller {i}",)) for i in range(12)]
-    for t in threads:
-        t.start()
-    with cond:
-        assert cond.wait_for(lambda: len(arrived) + len(spent) == 12, timeout=30)
-    assert len(arrived) == 5 and len(spent) == 7
-    assert _ledger(cur) == {"background": 5}          # reserved while in flight
-    gate.set()
-    for t in threads:
-        t.join(30)
-    assert sorted(results.values()).count("never left") == 2
-    assert sorted(results.values()).count("answered") == 3
-    assert _ledger(cur) == {"background": 3}
-
-    net.hold = None
-    net.fail = None
-    late = [f"Late {i}" for i in range(3)]
-    for name in late:
-        caller(name)
-    assert [results[n] for n in late] == ["answered", "answered", "spent"]
-    assert _ledger(cur) == {"background": 5}
-    assert len(net.served) == 5
-
-
-# -- the person lane -------------------------------------------------------------------
-
-def test_the_person_lane_is_untouched_by_an_outage(cur, net, monkeypatch):
-    """An outage with the background's share three short of its ceiling: a
-    page's attempts and the background's spend nothing of either lane; the
-    window holds the pages as it holds the background (the same gate as a
-    refusal's); once it has passed, a page's three requests count in its
-    lane as before, and the background's share is where the outage found
-    it."""
+def test_the_pages_wait_out_an_outages_window_and_the_next_answer_clears_it(cur, worker, monkeypatch):
     from routers import artists as artists_router
     done = threading.Semaphore(0)
     monkeypatch.setattr(artists_router, "wake_artist_clients", done.release)
-    _artist(cur, "Heard Most", listened_secs=3000)
     opened, later, after = (_artist(cur, n) for n in ("Opened", "Opened Later", "Opened After"))
-    _spend(cur, "background", lastfm.BACKGROUND_CEILING - 3)
-    attempts = []
-    net.fail = lambda name: attempts.append(name) or httpx.ConnectError
+    worker.down = True
 
     assert lastfm.ask_page(opened, "Opened") == "pending"
     assert done.acquire(timeout=30)
-    assert background_enrichment._step_missing_artists(30)["unavailable"] is True
-    assert done.acquire(timeout=30)                             # its claim's end wakes the pages too
-    assert attempts == ["Opened"] * 4 + ["Heard Most"] * 4
-    assert _ledger(cur) == {"background": lastfm.BACKGROUND_CEILING - 3, "person": 0}
+    assert [p for p, _ in worker.requests] == ["/v1/artist/info"] * 2
     assert lastfm.ask_page(later, "Opened Later") is None       # the window holds the pages
-    assert len(attempts) == 8
+    assert len(worker.requests) == 2 and _ledger(cur) == {}
 
-    net.fail = None                                             # the route is back,
+    worker.down = False                                         # the route is back,
     api_cooldown._cache["lastfm"] = datetime.now(timezone.utc)  # the window over
+    worker.artists["Opened After"] = artist_info("Opened After")
     assert lastfm.ask_page(after, "Opened After") == "pending"
     assert done.acquire(timeout=30)
-    assert sorted(net.served) == [("artist.getInfo", "Opened After"), ("artist.getSimilar", "Opened After"),
+    assert sorted(worker.log) == [("artist.getInfo", "Opened After"), ("artist.getSimilar", "Opened After"),
                                   ("artist.getTopTags", "Opened After")]
-    assert _ledger(cur) == {"background": lastfm.BACKGROUND_CEILING - 3, "person": 3}
-    assert lastfm.budget_left(lastfm.PERSON) == lastfm.MONTHLY_BUDGET - lastfm.BACKGROUND_CEILING
+    assert _ledger(cur) == {"person": 3}
     assert _cooldown(cur) is None                                # the answer cleared it
 
 
@@ -475,38 +542,6 @@ def test_a_first_refusal_after_an_outage_is_the_first_strike(cur):
     assert strikes == 1 and timedelta(minutes=29) < left <= _WINDOW
 
 
-def test_a_refusal_and_an_outage_keep_each_their_own_deadline(cur):
-    """A refusal with ten minutes left, then an outage: the window runs the
-    outage's half hour, the refusal still ends in ten minutes, its strike
-    untouched. The other way round, an outage then a refusal: the refusal's
-    window, which covers the outage's, is both deadlines."""
-    api_cooldown.arm("lastfm", "29")
-    _age(cur, 20)
-    refused = api_cooldown.refusing("lastfm")
-    assert timedelta(minutes=9) < refused - datetime.now(timezone.utc) <= timedelta(minutes=10)
-
-    outage = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
-    assert _row(cur) == (outage, refused, 1)
-    assert api_cooldown.cooling_down("lastfm") == outage and api_cooldown.refusing("lastfm") == refused
-
-    api_cooldown.clear("lastfm")
-    assert _row(cur) is None and api_cooldown.refusing("lastfm") is None
-    outage = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
-    assert _row(cur) == (outage, None, 0) and api_cooldown.refusing("lastfm") is None
-    refusal = api_cooldown.arm("lastfm", "29")
-    assert refusal >= outage and _row(cur) == (refusal, refusal, 1)
-    assert api_cooldown.refusing("lastfm") == refusal == api_cooldown.cooling_down("lastfm")
-
-
-def test_a_refusal_that_ended_holds_nothing_though_the_outages_window_stands(cur):
-    api_cooldown.arm("lastfm", "29")
-    _age(cur, 31)
-    api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
-    assert api_cooldown.cooling_down("lastfm") is not None
-    assert api_cooldown.refusing("lastfm") is None
-    assert _row(cur)[2] == 1
-
-
 def test_an_outage_is_one_onset_however_many_windows_it_lasts(cur):
     """One notice an outage, not one every half hour: a re-arm after its
     window lapsed keeps the onset the notice carries (`since`). A success
@@ -529,25 +564,22 @@ def test_an_outage_is_one_onset_however_many_windows_it_lasts(cur):
 
 
 @pytest.mark.parametrize("left", ["1 day", "10 minutes"], ids=["kept", "outlasted"])
-def test_an_outage_with_a_cold_cache_learns_the_tables_refusal(cur, left):
+def test_an_outage_with_a_cold_cache_learns_the_tables_window(cur, left):
     """The start's warm-up failed (main says so and goes on): a refusal
-    stands in the table, the caches hold nothing. An outage keeps a day's
-    window, or outlasts ten minutes' — and either way the caches learn the
-    table's deadlines: no KeyError, which _with_retry took for our own
-    failure, and no scrobble sent to a Last.fm that asked us to stop."""
-    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, refused_until, reason, "
-                "strikes) VALUES ('lastfm', now() + %(l)s::interval, now() + %(l)s::interval, '29', 6)",
-                {"l": left})
+    stands in the table, the cache holds nothing. An outage keeps a day's
+    window, or outlasts ten minutes' — either way the cache learns the
+    table's deadline, and the strikes stay."""
+    cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) "
+                "VALUES ('lastfm', now() + %(l)s::interval, '29', 6)", {"l": left})
     deadline = api_cooldown.arm("lastfm", "Last.fm unreachable", escalate=False)
-    until, refused, strikes = _row(cur)
-    assert deadline == until == api_cooldown.cooling_down("lastfm")
-    assert api_cooldown.refusing("lastfm") == refused and strikes == 6
-    assert (until == refused) is (left == "1 day")
+    until, strikes = _row(cur)
+    assert deadline == until == api_cooldown.cooling_down("lastfm") and strikes == 6
+    assert (until - datetime.now(timezone.utc) > _WINDOW) is (left == "1 day")
 
 
-def test_a_clear_that_fails_leaves_the_caches_with_the_tables_row(cur, monkeypatch):
-    """A success whose DELETE fails: the row stands, and so do the guards
-    that read it — the next success clears both."""
+def test_a_clear_that_fails_leaves_the_cache_with_the_tables_row(cur, monkeypatch):
+    """A success whose DELETE fails: the row stands, and so does the guard
+    that reads it — the next success clears both."""
     api_cooldown.arm("lastfm", "29")
     real = api_cooldown.db_execute
 
@@ -558,18 +590,16 @@ def test_a_clear_that_fails_leaves_the_caches_with_the_tables_row(cur, monkeypat
     monkeypatch.setattr(api_cooldown, "db_execute", refuse_delete)
     with pytest.raises(RuntimeError):
         api_cooldown.clear("lastfm")
-    assert _row(cur) is not None
-    assert api_cooldown.cooling_down("lastfm") and api_cooldown.refusing("lastfm")
+    assert _row(cur) is not None and api_cooldown.cooling_down("lastfm")
 
     monkeypatch.setattr(api_cooldown, "db_execute", real)
     api_cooldown.clear("lastfm")
     assert _row(cur) is None and not api_cooldown.cooling_down("lastfm")
-    assert not api_cooldown.refusing("lastfm")
 
 
-def test_arms_at_once_leave_the_cache_with_the_tables_deadlines(cur):
+def test_arms_at_once_leave_the_cache_with_the_tables_deadline(cur):
     """A page's outage, the background's and two refusals at the same
-    moment: what the hot-path guards read is what the table kept."""
+    moment: what the hot-path guard reads is what the table kept."""
     start, raised = threading.Barrier(8), []
 
     def arm(i):
@@ -585,45 +615,44 @@ def test_arms_at_once_leave_the_cache_with_the_tables_deadlines(cur):
     for t in threads:
         t.join(30)
     assert not any(t.is_alive() for t in threads) and raised == []
-    until, refused, strikes = _row(cur)
-    assert strikes == 2 and refused == until
-    assert api_cooldown._cache["lastfm"] == until and api_cooldown._refused["lastfm"] == refused
+    until, strikes = _row(cur)
+    assert strikes == 2 and api_cooldown._cache["lastfm"] == until
 
 
 # -- the schema ----------------------------------------------------------------------
 
-def test_the_delta_is_the_baselines_column_and_runs_again_as_a_no_op(cur):
-    """A node before 101: its standing rows were every one a refusal's, and
-    keep their windows as the refusal's. Run again, the file changes
-    nothing; the table ends as 001 makes it."""
-    migrations = Path(__file__).resolve().parent.parent / "desktop" / "migrations"
-    delta = (migrations / "101_cooldown_refused_until.sql").read_text(encoding="utf-8")
-    baseline = (migrations / "001_initial.sql").read_text(encoding="utf-8")
-    ddl = next(line for line in delta.splitlines() if line.startswith("ALTER TABLE"))
-    assert ddl in baseline
+def test_the_delta_is_the_baselines_blocks_and_runs_again_as_a_no_op(cur):
+    """The delta brings a node that ran the files before it to 001's: the
+    Worker's lanes, the share it said, the scrobbles' outbox, the history's
+    older listens — and the refusal's own deadline of 101 gone with its one
+    reader. Run again, it changes nothing."""
+    (delta_file,) = MIGRATIONS.glob("*_lastfm_worker.sql")
+    delta = delta_file.read_text(encoding="utf-8")
+    baseline = (MIGRATIONS / "001_initial.sql").read_text(encoding="utf-8")
+    blocks = [b.strip() for b in delta.split("\n\n") if b.strip().startswith(("DO $$", "CREATE TABLE"))]
+    assert len(blocks) == 3 and all(b in baseline for b in blocks)
+    assert "older_left     INTEGER CHECK (older_left > 0)" in baseline
+    assert "refused_until" not in baseline
 
     def shape():
-        cur.execute("SELECT column_name, data_type, is_nullable, column_default "
-                    "FROM information_schema.columns WHERE table_name = 'external_api_cooldown' "
-                    "ORDER BY column_name")
+        cur.execute("""SELECT table_name, column_name, data_type, is_nullable, column_default
+                         FROM information_schema.columns
+                        WHERE table_name IN ('lastfm_shares', 'lastfm_outbox', 'lastfm_import',
+                                             'external_api_cooldown')
+                        ORDER BY table_name, column_name""")
         return cur.fetchall()
-    fresh = shape()
-    assert ("refused_until", "timestamp with time zone", "YES", None) in fresh
 
-    cur.execute("ALTER TABLE external_api_cooldown DROP COLUMN refused_until")
-    try:
-        cur.execute("INSERT INTO external_api_cooldown (source, cooldown_until, reason, strikes) VALUES "
-                    "('lastfm', now() + interval '1 hour', '29', 2), "
-                    "('deezer', now() - interval '1 hour', '429', 1)")
-        cur.execute(delta)
-        cur.execute("SELECT source, refused_until = cooldown_until FROM external_api_cooldown "
-                    "ORDER BY source")
-        assert cur.fetchall() == [("deezer", True), ("lastfm", True)]
-        cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
-        after = cur.fetchall()
-        cur.execute(delta)
-        cur.execute("SELECT source, refused_until FROM external_api_cooldown ORDER BY source")
-        assert cur.fetchall() == after
-        assert shape() == fresh
-    finally:
-        cur.execute(ddl)        # the module's later tests find the column whatever failed
+    def lanes():
+        cur.execute("SELECT enum_range(NULL::lastfm_lane)::text, enum_range(NULL::lastfm_share_lane)::text")
+        return cur.fetchone()
+    assert lanes() == ("{person,background,history,scrobble,nowplaying}",
+                       "{lookup,history,scrobble,connect,nowplaying}")
+    fresh = shape()
+    assert not [c for c in fresh if c[1] == "refused_until"]
+
+    # a node that ran 101
+    cur.execute("ALTER TABLE external_api_cooldown ADD COLUMN refused_until TIMESTAMP WITH TIME ZONE")
+    cur.execute(delta)
+    assert shape() == fresh
+    cur.execute(delta)
+    assert shape() == fresh and lanes()[1] == "{lookup,history,scrobble,connect,nowplaying}"

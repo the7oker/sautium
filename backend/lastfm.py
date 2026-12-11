@@ -1,18 +1,25 @@
 """
-Last.fm API integration for Sautium.
-Fetches artist bios, tags, and similar artists, storing in external_metadata table.
+Last.fm for Sautium: artist bios, tags and similar artists, genre texts —
+the Last.fm layer, local to this node — asked of the network's one road to
+Last.fm, the `sautium-lastfm` Worker (worker/lastfm.js, LASTFM-WORKER-1). It
+holds the API key and secret, the network's budget, the pace and a cache of
+what any node asked; this node holds none of them. The account's connection
+(lastfm_auth), the history import (lastfm_history) and the scrobbles
+(lastfm_scrobbles) take the same road, through _ask_worker.
 """
 
+import hashlib
+import json
 import logging
 import re
+import secrets
 import threading
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
-from xml.dom.minidom import Document
 
-import pylast
+import httpx
 
 import api_cooldown
 from sqlalchemy import func, text
@@ -30,159 +37,90 @@ from uuid_utils import tag_uuid
 
 logger = logging.getLogger(__name__)
 
-# One pace for every Last.fm request this process makes — enrichment,
-# scrobbles, the history import, the authorization flow. pylast's own limiter lives on
-# each network object (every LastFmService built its own, so parallel callers
-# never saw each other), holds no lock, and stamps the time BEFORE its sleep,
-# so back-to-back calls left in pairs. The lock is held through the sleep,
-# which is what queues the callers onto the pace. It spaces the STARTS, so
-# any 300 s holds at most 501 of them (1.67 req/s): under the API terms' 4.4,
-# an average of two a second over any rolling five minutes, with room for the
-# network to bunch arrivals — 0.5 s would already allow 601.
-_PACE_S = 0.6
+# The Worker (worker/lastfm.toml): the owner's deploy, under his Cloudflare
+# account's workers.dev name, as the notary's (sautium-verify).
+WORKER_URL = "https://sautium-lastfm.sautium.workers.dev"
+# The Worker may hold a request for its turn in the network's pace (its
+# lanes wait at most 20 s) and then wait on Last.fm's answer (20 s).
+_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+_USER_AGENT = "Sautium"
 
-# pylast builds every request's client with its module's SSL_CONTEXT, read at
-# the call — made at its import from the default context, which on a fresh
-# Windows trusts only the roots the machine's store has cached (B-250). One
-# context for every request, the module's: their starts are a pace apart, and
-# two that overlap wait for each other's handshake (truststore holds its lock
-# across one), within pylast's 5 s connect timeout.
-pylast.SSL_CONTEXT = tls_trust.context()
+# One pace for every request this process makes to the Worker — pages, the
+# background, the history, the scrobbles: the network's own pace is the
+# Worker's (0.6 s between Last.fm calls, LASTFM-PROXY-LEGAL-1 § 10), and a
+# node asking faster than it only queues there. The lock is held through
+# the sleep, which is what queues the callers onto the pace; it spaces the
+# STARTS.
+_PACE_S = 0.6
 _pace_lock = threading.Lock()
 _last_call = 0.0
 
-# The node's own budget under the shipped key (LASTFM-LAZY-1, the owner's
-# word of 2026-12-09): Last.fm's terms (4.4) cap the whole network — every
-# node asks with the one key — at 50 000 requests a calendar month, so a node
-# makes at most MONTHLY_BUDGET of them, counted per UTC month in
-# `lastfm_calls`. The background stops at BACKGROUND_CEILING of the month's
-# total, so a page opened late in the month is still answered.
-MONTHLY_BUDGET = 500
-BACKGROUND_CEILING = MONTHLY_BUDGET * 7 // 10
+# What the background may spend of the node's share of the network's
+# lookups (the Worker's answer): it stops there, so a page opened late in
+# the window is still answered.
+BACKGROUND_SHARE = 0.7
 
 
 class Lane(NamedTuple):
-    """Who a request is for. `ledger`: its row in `lastfm_calls`, None for a
-    request outside the budget; `rank`: its place in the pace — a caller
-    goes to the next slot only while no caller of a lower rank waits;
-    `ceiling`: the month's total (every lane's) at which it makes no more
-    requests, None for one the budget counts but never refuses."""
-    ledger: Optional[str]
+    """Who a request is for. `ledger`: its row in `lastfm_calls`, the node's
+    statistics; `rank`: its place in the pace — a caller goes to the next
+    slot only while no caller of a lower rank waits; `worker`: the Worker's
+    lane, which counts it against the node's share there (lookup, history,
+    scrobble, connect, nowplaying); `part`: the part of that share this lane may
+    spend; `patience`: the longest, in seconds, the Worker's word to come
+    back later may hold it before it gives up (SourceUnavailable)."""
+    ledger: str
     rank: int
-    ceiling: Optional[int]
+    worker: str
+    part: float
+    patience: float
 
 
 # A person is looking: an artist or genre page, Now Playing, the queue's
 # next item.
-PERSON = Lane("person", 0, MONTHLY_BUDGET)
-# The person connecting their account: counted, never refused — one
-# request, their own act.
-CONNECT = Lane("person", 0, None)
+PERSON = Lane("person", 0, "lookup", 1.0, 20.0)
+# The person connecting their account (auth.getSession): their own act,
+# in a lane of its own at the Worker — a spent scrobble share never keeps
+# the account from connecting, the connection that sends what waits.
+CONNECT = Lane("scrobble", 0, "connect", 1.0, 20.0)
 # The person's history import: asked for by them, so ahead of the top set's
-# fill, but a long walk — the background's share, and it pauses at its end.
-HISTORY = Lane("background", 1, BACKGROUND_CEILING)
+# fill, but a long walk.
+HISTORY = Lane("history", 1, "history", 1.0, 120.0)
 # The background loop's steps: the top set, ahead of anyone asking.
-BACKGROUND = Lane("background", 2, BACKGROUND_CEILING)
-# THE BUDGET'S BOUNDARY. The person's own listening reported to Last.fm —
-# the scrobble and the now-playing — is outside the node's budget (the
-# owner's reading, 2026-12-09): paced as every request is, never counted,
-# never refused by it. Nothing else may use this lane.
-SCROBBLE = Lane(None, 0, None)
+BACKGROUND = Lane("background", 2, "lookup", BACKGROUND_SHARE, 120.0)
+# The person's own listening, reported: the scrobble batches (the outbox's
+# consumer waits out the Worker's word itself) and the now-playing, which
+# is stale a moment later and never waits.
+SCROBBLE = Lane("scrobble", 0, "scrobble", 1.0, 0.0)
+NOW_PLAYING = Lane("nowplaying", 0, "nowplaying", 1.0, 0.0)
 
 
 _turn = threading.Condition()
 _waiting = [0, 0, 0]          # callers waiting for a slot, by Lane.rank
+# The Worker's word to come back later (its 429), by its lane: when this
+# node may ask in it again, on the monotonic clock
+_busy_until: Dict[str, float] = {}
 _said_spent: set = set()
+# The Worker's clock less this machine's, in whole seconds, as its last answer
+# said it (`now`, in every one): every request is signed by it, and every
+# instant the Worker names is kept on this machine's clock by it (_when) — a
+# clock ahead of the Worker's would otherwise ask before the time it named,
+# and read the time again as one passed. To the second: the answer's way back
+# blurs anything finer, and a request is signed in seconds; so a Worker's
+# midnight stays one here while the clocks agree. A time is taken only as a
+# clock reads one, before 2100 (the Worker's own bound on a play's): an
+# infinity, or a number no float holds, would end every signing after it
+_skew = 0.0
+_CLOCK_END = 4_102_444_800
 
 
-def _month_sql(alias: str = "") -> str:
-    return f"{alias}month = date_trunc('month', now() AT TIME ZONE 'UTC')::date"
-
-
-def _count(lane: Lane) -> date:
-    """Reserve one request of `lane` in this month's ledger and return the
-    month, or BudgetSpent when the month's total has reached the lane's
-    ceiling. Read and written in one statement, under the pace lock: the
-    backend process is the only one that asks Last.fm (LASTFM-PACE-1), so
-    nothing else counts between.
-
-    Taken before the request, not at its answer: the pace spaces only the
-    starts, and a request may wait up to 25 s for its answer (pylast's
-    timeouts), so dozens can be in flight at once — counted at their
-    answers, they would all pass a ceiling they were checked against
-    together. A request that never reached Last.fm gives its unit back
-    (_give_back); one that did, answered or not, keeps it: what Last.fm
-    received is what its terms (4.4) count."""
-    from db_pool import db_execute
-    row = db_execute(f"""
-        WITH spent AS (SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls WHERE {_month_sql()})
-        INSERT INTO lastfm_calls (month, lane, calls)
-        SELECT date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1
-          FROM spent WHERE %(ceiling)s::int IS NULL OR spent.n < %(ceiling)s::int
-        ON CONFLICT (month, lane) DO UPDATE SET calls = lastfm_calls.calls + 1
-        RETURNING month""", {"lane": lane.ledger, "ceiling": lane.ceiling})
-    if row is not None:
-        return row["month"]
-    said = (datetime.now(timezone.utc).strftime("%Y-%m"), lane.ledger)
-    if said not in _said_spent:
-        _said_spent.add(said)
-        if lane.ceiling >= MONTHLY_BUDGET:
-            logger.info("Last.fm: this month's %d requests are spent; "
-                        "the rest waits for the 1st", MONTHLY_BUDGET)
-        else:
-            logger.debug("Last.fm: the %s lane's share of this month is spent", lane.ledger)
-    raise BudgetSpent(f"Last.fm budget spent for {lane.ledger} this month")
-
-
-def month_spent() -> int:
-    """This month's requests under the budget, every lane's."""
-    from db_pool import db_query_one
-    return int(db_query_one(f"SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls "
-                            f"WHERE {_month_sql()}")["n"])
-
-
-def budget_left(lane: Lane) -> int:
-    """How many requests `lane` may still make this month."""
-    return max(0, lane.ceiling - month_spent())
-
-
-class _Held(threading.local):
-    """The unit (month, ledger) the last slot of this thread reserved: the
-    request pylast sends right after the slot, on the same thread, is the
-    one it is for. None for a slot outside the budget or one it refused."""
-    unit: Optional[Tuple[date, str]] = None
-
-
-_held = _Held()
-
-
-def _give_back() -> None:
-    """The request this thread's last slot reserved never reached Last.fm
-    (no connection opened): its unit goes back to the month it was taken
-    from, not the month it failed in — a request begun before midnight of
-    the 1st was counted in the month that ended. Called only by _with_retry
-    for the NetworkError of the request that slot let through, which a
-    counted lane's slot reserved: pylast raises one solely from its send,
-    right after the slot (_delay_call)."""
-    from db_pool import db_execute
-    (month, ledger), _held.unit = _held.unit, None
-    db_execute("UPDATE lastfm_calls SET calls = calls - 1 "
-               "WHERE month = %(month)s AND lane = %(lane)s::lastfm_lane",
-               {"month": month, "lane": ledger})
-
-
-def _stamp(lane: Lane) -> None:
+def _stamp() -> None:
     """The slot itself, under the pace lock, held through the sleep: that is
-    what queues the callers onto the pace. A counted request is reserved
-    after its wait, before its stamp — one the budget refuses takes no
-    slot."""
+    what queues the callers onto the pace."""
     global _last_call
     wait = _last_call + _PACE_S - time.monotonic()
     if wait > 0:
         time.sleep(wait)
-    _held.unit = None
-    if lane.ledger is not None:
-        _held.unit = (_count(lane), lane.ledger)
     _last_call = time.monotonic()
 
 
@@ -191,134 +129,430 @@ def _take_slot(lane: Lane) -> None:
     pace lock only while no caller of a lower rank waits, and steps back if
     one came meanwhile — so a person waits at most for the slot already
     given (one pace), never behind the history's walk or the background's
-    drain."""
-    with _turn:
-        _waiting[lane.rank] += 1
-    try:
-        while True:
+    drain. A lane the Worker told to come back later waits for that time
+    outside every lock and out of the queue — holding no other lane — or
+    gives up past its patience (WorkerBusy)."""
+    while True:
+        busy = _busy_until.get(lane.worker, 0.0) - time.monotonic()
+        if busy > lane.patience:
+            raise WorkerBusy(busy)
+        if busy > 0:
+            time.sleep(busy)
+            continue
+        with _turn:
+            _waiting[lane.rank] += 1
+        try:
             with _turn:
                 while any(_waiting[:lane.rank]):
                     _turn.wait()
             with _pace_lock:
-                if any(_waiting[:lane.rank]):
-                    continue
-                _stamp(lane)
-                return
-    finally:
-        with _turn:
-            _waiting[lane.rank] -= 1
-            _turn.notify_all()
+                if not any(_waiting[:lane.rank]) and _busy_until.get(lane.worker, 0.0) <= time.monotonic():
+                    _stamp()
+                    return
+        finally:
+            with _turn:
+                _waiting[lane.rank] -= 1
+                _turn.notify_all()
 
 
-class _PacedNetwork(pylast.LastFMNetwork):
-    """pylast calls `_delay_call` before every request once `limit_rate` is
-    set (`_Request._download_response`); this one waits for the process-wide
-    slot of its lane instead of the instance's own clock."""
-
-    def __init__(self, lane: Lane, **kwargs):
-        super().__init__(**kwargs)
-        self.lane = lane
-        self.limit_rate = True
-
-    def _delay_call(self) -> None:
-        _take_slot(self.lane)
-
-
-def lastfm_network(lane: Lane, session_key: str = "", username: str = "") -> pylast.LastFMNetwork:
-    """The only way this codebase builds a Last.fm network: behind the pace,
-    in `lane`, signing every call when a session key is given."""
-    return _PacedNetwork(lane, api_key=settings.lastfm_api_key,
-                         api_secret=settings.lastfm_api_secret,
-                         session_key=session_key or "", username=username or "")
-
-
-# A failed fetch means one of three things, and each has its own handling —
-# reading them as one "error" is how a ban once marked thirty innocent
-# artists per pass, and how one bug of ours held a queue for weeks.
+# What an answer means, and each its own handling — reading them as one
+# "error" is how a ban once marked thirty innocent artists per pass, and how
+# one bug of ours held a queue for weeks.
 #
-#   1. The SOURCE'S VERDICT about the entity: a pylast.WSError that reaches
-#      the caller — status 6 (not found) or another per-entity refusal.
-#      Cached in external_metadata so the planner backs off for the window
-#      (not_found 90 days, error 7 days).
-#   2. The SOURCE IS UNAVAILABLE to us: a transport failure, a 5xx, its own
-#      "offline / try again" statuses, or a refusal — the rate limit (29),
-#      a dead key, an HTML challenge page instead of XML. _with_retry turns
-#      these into SourceUnavailable (SourceRefused for the refusals, which
-#      also arm the persistent cooldown). Says nothing about the entity:
-#      the batch ends, the entity stays unmarked, the next pass retries.
-#      An attempt whose connection never opened — no route, no name, a
-#      refused or failed handshake — never reached Last.fm: it costs the
-#      budget nothing (_give_back), and when the last retry finds the route
-#      still down the cooldown is armed for its first window (never
-#      escalated): an outage spends nothing, and pages, passes and the
-#      history import stop asking until that window ends (B-341). The
-#      person's scrobbles heed a refusal alone (playback/tracker).
-#   3. OUR OWN FAILURE: anything else — a UniqueViolation, a value too
-#      long, a TypeError. Nothing here is a statement about the artist, and
-#      recording it as a verdict turned a transient bug into permanent
-#      data loss: measured on the master before this existed, 26 of 49
-#      cached "errors" were our own database errors, one captioned
-#      "(transient)" and five months old. Never cached. But the same code
-#      fed the same row fails the same way, and an unmarked row is
-#      re-selected at the head of every pass — so it is registered here
-#      (internal_failures) and skipped until this process is replaced,
-#      because a fix is a restart.
+#   1. LAST.FM'S VERDICT about what was asked: the Worker's 200 with `ok:
+#      false` (LastFmError) — status 6 (not found) or another per-entity
+#      refusal. Cached in external_metadata so the planner backs off for the
+#      window (not_found 90 days, error 7 days).
+#   2. THE ROAD IS CLOSED to us, for now: Last.fm failed (the Worker's 502,
+#      retried once), the Worker cannot be reached, or it says to come back
+#      later (its 429, waited out within the lane's patience) — SourceUnavailable;
+#      the node's share or the network's is spent until a time the Worker
+#      names — BudgetSpent; the Worker stopped for Last.fm's word (error 33,
+#      26, 10) or the owner's, or refuses this node — SourceRefused, which
+#      also arms the persistent cooldown. Says nothing about the entity: the
+#      batch ends, the entity stays unmarked, the next pass retries. A Worker
+#      that cannot be reached arms the cooldown for its first window, never
+#      escalated (B-341): an outage costs nothing, and pages, passes and the
+#      history import stop asking until that window ends.
+#   3. OUR OWN FAILURE: a request the Worker refuses as malformed, anything
+#      else raised here — a UniqueViolation, a value too long, a TypeError.
+#      Nothing here is a statement about the artist, and recording it as a
+#      verdict turned a transient bug into permanent data loss: measured on
+#      the master before this existed, 26 of 49 cached "errors" were our own
+#      database errors. Never cached. But the same code fed the same row
+#      fails the same way, and an unmarked row is re-selected at the head of
+#      every pass — so it is registered here (internal_failures) and skipped
+#      until this process is replaced, because a fix is a restart.
+
+class LastFmError(Exception):
+    """Last.fm's verdict on what was asked: its error code and its words."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
 
 class SourceUnavailable(Exception):
-    """Last.fm gave no answer about the entity asked for, and every retry
-    in _with_retry failed. Callers end the batch and leave the entity
-    unmarked; the loop's interval is the backoff — the cooldown's window
-    when the last attempt never reached Last.fm."""
+    """Last.fm gave no answer about what was asked. Callers end the batch and
+    leave the entity unmarked; the loop's interval is the backoff — the
+    cooldown's window when the Worker could not be reached."""
+
+
+class WorkerBusy(SourceUnavailable):
+    """The Worker said to come back later than the lane would wait: in
+    `retry_after` seconds."""
+
+    def __init__(self, retry_after: float):
+        super().__init__(f"the Last.fm proxy is busy for {retry_after:.0f} s")
+        self.retry_after = retry_after
+
+
+class Unreachable(SourceUnavailable):
+    """The Worker could not be reached: no connection opened, so nothing was
+    asked of Last.fm."""
+
+
+class Unborn(SourceUnavailable):
+    """This node has no birth certificate (no Sautium account yet, or its
+    birth not confirmed): the Worker answers only born keys."""
 
 
 class BudgetSpent(SourceUnavailable):
-    """The node's own budget for the lane is spent this month (_count): no
-    request was made. Every caller's "unavailable" path holds — the batch
-    ends, nothing is marked, no cooldown — and the month's first ask takes it
-    up again."""
+    """The Worker's word: this node's share of the lane is spent (`own`: its
+    own share, or a young key's half of the lookups), or the network's —
+    until `frees_at`. No call was made. Every caller's "unavailable" path
+    holds — the batch ends, nothing is marked, no cooldown."""
+
+    def __init__(self, message: str, frees_at: Optional[datetime], *, own: bool):
+        super().__init__(message)
+        self.frees_at = frees_at
+        self.own = own
 
 
 class SourceRefused(SourceUnavailable):
-    """The refusal variant — rate limit (29), invalid or suspended key
-    (10, 26), or a non-API answer such as an HTML challenge page — and the
-    persistent 'lastfm' cooldown has been armed (api_cooldown)."""
+    """The Worker stopped asking Last.fm — Last.fm's error 33, 26 or 10, or
+    the owner's word — or refuses this node, and the persistent 'lastfm'
+    cooldown has been armed (api_cooldown)."""
 
 
-_REFUSED_STATUSES = {"29", "10", "26"}
-# 8 "operation failed, try again", 11 "service offline", 16 "temporary
-# error"; pylast reports an HTTP 5xx as a WSError carrying the HTTP code.
-_TRANSIENT_STATUSES = {"8", "11", "16", "500", "502", "503", "504"}
-# The connection never opened, so the request never left: the name did not
-# resolve, there was no route, the connection was refused, the TLS
-# handshake failed or timed out, a proxy would not open the tunnel (pylast
-# opens a fresh connection for every request, so none of these follows a
-# request already sent). A read timeout or a reset comes after the request
-# went out and may have been served: it counts. The classes are those of
-# the HTTP library pylast's one request path raises from (httpx2 under
-# pylast 7), wrapped in its NetworkError; tests/test_lastfm_ledger_db.py
-# fails if a refused connection stops reading as one.
-_UNSENT = (pylast.httpx.ConnectError, pylast.httpx.ConnectTimeout, pylast.httpx.ProxyError)
+class TicketRefused(Exception):
+    """The Worker did not take the session's ticket: the session is not this
+    node's key's (an identity rotation since the connection) — the account
+    connects again (lastfm_auth.rejects_session)."""
 
 
-def _failure_class(exc: BaseException) -> Optional[str]:
-    """'refused', 'transient' or 'unreachable' (_UNSENT: the request never
-    left) for a failure of the source; None for its verdict about the
-    entity (any other WSError) and for our own errors — neither is
-    retried."""
-    if isinstance(exc, pylast.NetworkError) and isinstance(exc.underlying_error, _UNSENT):
-        return "unreachable"
-    if isinstance(exc, pylast.WSError):
-        status = str(exc.status)
-        if status in _REFUSED_STATUSES:
-            return "refused"
-        if status in _TRANSIENT_STATUSES:
-            return "transient"
+# The Worker's refusals of a request it holds malformed — a bug of ours.
+_OURS = {400, 404, 405, 409, 413, 415}
+# The lanes the 'lastfm' cooldown pauses: the reads — the lookups and the
+# history. Last.fm's error 33 (Pro) stops the reads alone while the scrobbles
+# go on, so a scrobble's answer says nothing of the reads and never clears
+# it; a refusal the Worker gives any lane (stopped for all, this node
+# refused, unreachable) arms it.
+_READS = ("lookup", "history")
+
+
+def _identity() -> Optional[Tuple[dict, Callable[[bytes], bytes]]]:
+    """This node's birth certificate and its signer, or None without one."""
+    import p2p_identity
+    cert = p2p_identity.served_certificate(settings)
+    key = p2p_identity.load_signing_key(settings)
+    if cert is None or key is None:
         return None
-    if isinstance(exc, pylast.MalformedResponseError):
-        return "refused"
-    if isinstance(exc, (pylast.NetworkError, ConnectionError, TimeoutError, OSError)):
-        return "transient"
-    return None
+    return cert, key.sign
+
+
+def available() -> bool:
+    """Whether this node can ask the Worker at all: it holds its birth
+    certificate."""
+    return _identity() is not None
+
+
+def _envelope(path: str, req: Dict[str, Any]) -> Dict[str, Any]:
+    """The request as the Worker takes it: the request's JSON text, signed by
+    the node's key with its path, its second and a nonce (worker/lastfm.js
+    readEnvelope)."""
+    held = _identity()
+    if held is None:
+        raise Unborn("this node has no birth certificate yet")
+    cert, sign = held
+    body = json.dumps(req, ensure_ascii=False, separators=(",", ":"))
+    ts = int(time.time() + _skew)
+    nonce = secrets.token_hex(16)
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    sig = sign(f"sautium-lastfm:v1:{path}:{ts}:{nonce}:{digest}".encode("utf-8")).hex()
+    return {"cert": cert, "ts": ts, "nonce": nonce, "req": body, "sig": sig}
+
+
+class _NotSent(Exception):
+    """No connection to the Worker opened: the request never left."""
+
+
+def _body(envelope: Dict[str, Any]) -> bytes:
+    """The request's bytes as they go, the node's own encoding — what a
+    batch is measured by against the Worker's 64 KB (lastfm_scrobbles._fit),
+    whatever an HTTP client's own JSON would escape."""
+    return json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _send(path: str, envelope: Dict[str, Any]) -> Tuple[int, Any]:
+    """One POST to the Worker: its status and its JSON body (None when it is
+    not JSON — a page of Cloudflare's own). A connection that never opened
+    raises _NotSent; one lost after the request left raises httpx's own."""
+    try:
+        with httpx.Client(timeout=_TIMEOUT, verify=tls_trust.context()) as client:
+            resp = client.post(WORKER_URL + path, content=_body(envelope),
+                               headers={"User-Agent": _USER_AGENT, "Accept": "application/json",
+                                        "Content-Type": "application/json"})
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as e:
+        # Not chained: a transport's own words may quote the request
+        raise _NotSent(type(e).__name__) from None
+    try:
+        return resp.status_code, resp.json()
+    except ValueError:
+        return resp.status_code, None
+
+
+def _when(value: Any) -> Optional[datetime]:
+    """An instant the Worker named, on this machine's clock: its own, less
+    the Worker's clock's lead on this one's (_skew)."""
+    try:
+        at = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return at - timedelta(seconds=_skew) if at else None
+
+
+def node_pubkey() -> Optional[str]:
+    """The key this node's birth certificate names — the one the Worker
+    counts its shares by, and the one its kept words are about — or None
+    without one."""
+    held = _identity()
+    return held[0]["pubkey"] if held else None
+
+
+def _heard(lane: Lane, body: Dict[str, Any], key: str) -> None:
+    """The Worker's word on the share of `key` (the certificate that signed
+    the request), as each answer carries it, kept for the next ask and the
+    settings' row (lastfm_shares) until it renews — its count's end, or for a
+    word at the share the first instant the others' 32 days ending would
+    carry it further (`moves_at`) — and, for a call the Worker made and
+    counted (`charged`), when it was made; that call into the node's
+    statistics (lastfm_calls)."""
+    from db_pool import db_execute
+    share = body.get("share")
+    charged = body.get("charged") is True
+    if isinstance(share, dict) and isinstance(share.get("spent"), int) and isinstance(share.get("share"), int):
+        db_execute("""
+            INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at, moves_at, frees_at, refused_own,
+                                       called_at)
+            VALUES (%(lane)s::lastfm_share_lane, %(key)s, %(spent)s, %(share)s, %(renews)s, %(moves)s, NULL, NULL,
+                    CASE WHEN %(charged)s THEN now() END)
+            ON CONFLICT (lane, node_pubkey) DO UPDATE SET
+                spent = EXCLUDED.spent, share = EXCLUDED.share, renews_at = EXCLUDED.renews_at,
+                moves_at = EXCLUDED.moves_at, frees_at = NULL, refused_own = NULL,
+                called_at = COALESCE(EXCLUDED.called_at, lastfm_shares.called_at)""",
+                   {"lane": lane.worker, "key": key, "spent": share["spent"], "share": share["share"],
+                    "renews": _when(share.get("renews_at")), "moves": _when(share.get("moves_at")),
+                    "charged": charged})
+    if charged:
+        db_execute("""
+            INSERT INTO lastfm_calls (month, lane, calls)
+            VALUES (date_trunc('month', now() AT TIME ZONE 'UTC')::date, %(lane)s::lastfm_lane, 1)
+            ON CONFLICT (month, lane) DO UPDATE SET calls = lastfm_calls.calls + 1""",
+                   {"lane": lane.ledger})
+
+
+def _spent(lane: Lane, body: Dict[str, Any], key: str) -> BudgetSpent:
+    """A refusal for a spent share (403) or a full lane or network (503):
+    kept for `key` until the time the Worker named, with whose it was, so
+    nothing asks before it. No call was made: when the Worker last called
+    Last.fm in the lane stays as it was."""
+    from db_pool import db_execute
+    frees_at = _when(body.get("frees_at"))
+    share = body.get("share") if isinstance(body.get("share"), dict) else {}
+    own = body.get("error") == "share_spent"
+    db_execute("""
+        INSERT INTO lastfm_shares (lane, node_pubkey, spent, share, renews_at, moves_at, frees_at, refused_own)
+        VALUES (%(lane)s::lastfm_share_lane, %(key)s, COALESCE(%(spent)s, 0), %(share)s, %(renews)s, %(moves)s,
+                %(frees)s, %(own)s)
+        ON CONFLICT (lane, node_pubkey) DO UPDATE SET
+            spent = COALESCE(%(spent)s, lastfm_shares.spent), share = COALESCE(%(share)s, lastfm_shares.share),
+            renews_at = CASE WHEN %(said)s THEN %(renews)s ELSE lastfm_shares.renews_at END,
+            moves_at = CASE WHEN %(said)s THEN %(moves)s ELSE lastfm_shares.moves_at END,
+            frees_at = EXCLUDED.frees_at, refused_own = EXCLUDED.refused_own""",
+               {"lane": lane.worker, "key": key, "spent": share.get("spent"), "share": share.get("share"),
+                "said": "spent" in share, "renews": _when(share.get("renews_at")),
+                "moves": _when(share.get("moves_at")), "frees": frees_at, "own": own})
+    whose = "this node's share" if own else "the network's"
+    said = (lane.worker, whose, frees_at)
+    if said not in _said_spent:
+        _said_spent.add(said)
+        logger.info("Last.fm: %s of the %s lane is spent until %s", whose, lane.worker,
+                    frees_at.strftime("%Y-%m-%d %H:%M UTC") if frees_at else "the Worker's next word")
+    return BudgetSpent(f"Last.fm: {whose} of the {lane.worker} lane is spent", frees_at, own=own)
+
+
+def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) -> Dict[str, Any]:
+    """One request to the Worker in `lane`, behind the pace: its answer for a
+    200 — Last.fm's data, `ok`, or its verdict, raised as LastFmError. A
+    failure of Last.fm's or of the road is retried `retries` times; what is
+    left of it raises (the taxonomy above). The Worker counts every call it
+    makes for us, a retry's too: the retries are few. A request it refused as
+    out of its minute (this machine's clock off its own) is signed again by
+    the time it named, once — it asked Last.fm nothing."""
+    global _skew
+    attempt, resigned = 0, False
+    while True:
+        _take_slot(lane)
+        envelope = _envelope(path, req)
+        key = envelope["cert"]["pubkey"]
+        try:
+            status, body = _send(path, envelope)
+        except _NotSent as e:
+            failure, unsent = f"the Last.fm proxy cannot be reached ({e})", True
+        except httpx.HTTPError as e:
+            failure, unsent = f"the Last.fm proxy's answer was lost ({type(e).__name__})", False
+        else:
+            unsent = False
+            told = (isinstance(body, dict) and type(body.get("now")) in (int, float)
+                    and 0 < body["now"] < _CLOCK_END)
+            if told:
+                _skew = float(round(body["now"] - time.time()))
+            if not isinstance(body, dict):
+                failure = f"the Last.fm proxy answered HTTP {status} without its answer"
+            elif body.get("error") in ("share_spent", "spent"):
+                raise _spent(lane, body, key)
+            else:
+                # Every answer: a call the Worker charged is counted, whatever
+                # Last.fm made of it, and the node's share kept
+                _heard(lane, body, key)
+                if status == 200:
+                    if lane.worker in _READS:
+                        api_cooldown.clear("lastfm")
+                    if body.get("ok") is True:
+                        return body
+                    verdict = body.get("lastfm") if isinstance(body.get("lastfm"), dict) else {}
+                    raise LastFmError(int(verdict.get("error") or 0), str(verdict.get("message") or ""))
+                if status == 429:
+                    wait = float(body.get("retry_after") or 60)
+                    _busy_until[lane.worker] = max(_busy_until.get(lane.worker, 0.0), time.monotonic() + wait)
+                    if wait <= lane.patience and attempt < retries:
+                        attempt += 1
+                        continue
+                    raise WorkerBusy(wait)
+                if body.get("error") == "ticket":
+                    raise TicketRefused("the Last.fm proxy did not take this session's ticket")
+                if status == 401 and body.get("error") == "stale" and not resigned and told:
+                    resigned = True
+                    logger.warning("Last.fm: this machine's clock is %+.0f s off the proxy's — "
+                                   "its requests are signed by the proxy's time", -_skew)
+                    continue
+                if status in (401, 403, 503):
+                    # stopped (Last.fm's 33, 26, 10, the owner's pause), or this
+                    # node refused (stale, unborn, signature, denied)
+                    reason = f"the Last.fm proxy refused: {body.get('error')}"
+                    api_cooldown.arm("lastfm", reason)
+                    raise SourceRefused(reason)
+                if status in _OURS:
+                    raise RuntimeError(f"the Last.fm proxy refused {path} as {body.get('error')} (HTTP {status})")
+                failure = f"Last.fm did not answer (the proxy's HTTP {status})"
+        if attempt < retries:
+            attempt += 1
+            logger.warning("Last.fm: %s — retry %d/%d in 2 s", failure, attempt, retries)
+            time.sleep(2.0)
+            continue
+        if unsent:
+            api_cooldown.arm("lastfm", f"Last.fm unreachable: {failure}", escalate=False)
+            raise Unreachable(failure)
+        raise SourceUnavailable(failure)
+
+
+def scrobble(session: Dict[str, str], plays: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One batch of the account's plays (lastfm_scrobbles): how many Last.fm
+    took ({accepted, ignored, ignored_codes}). Never asked again at once: a
+    batch that failed waits in the outbox for the road's next word, and one
+    whose answer was lost may have reached Last.fm already."""
+    return _ask_worker(SCROBBLE, "/v1/scrobble", {"session": session, "scrobbles": plays}, retries=0)["data"]
+
+
+def now_playing(session: Dict[str, str], play: Dict[str, Any]) -> None:
+    """The account's now-playing (lastfm_scrobbles.playing_now): once, never
+    retried — it is stale a moment later."""
+    _ask_worker(NOW_PLAYING, "/v1/nowplaying", {"session": session, **play}, retries=0)
+
+
+# The Worker's last word on this node's share of a lane, about this node's
+# key: a word about another — the key it held before a rotation — is none
+_WORD_SQL = """
+    SELECT spent, share, frees_at > now() AS refused, frees_at, refused_own,
+           LEAST(renews_at, moves_at) AS renews, LEAST(renews_at, moves_at) <= now() AS renewed
+      FROM lastfm_shares WHERE lane = %(lane)s::lastfm_share_lane AND node_pubkey = %(key)s"""
+
+
+def _word(lane: Lane) -> Optional[Dict[str, Any]]:
+    from db_pool import db_query_one
+    return db_query_one(_WORD_SQL, {"lane": lane.worker, "key": node_pubkey()})
+
+
+def _left(lane: Lane, word: Optional[Dict[str, Any]]) -> Optional[int]:
+    if word is None:
+        return None
+    if word["refused"]:
+        return 0
+    if word["share"] is None or word["renewed"]:
+        return None
+    return max(0, int(word["share"] * lane.part) - word["spent"])
+
+
+def budget_left(lane: Lane) -> Optional[int]:
+    """How many requests `lane` may still make by the Worker's last word on
+    this node's share: 0 until the time it named after a refusal; None
+    before any word, or once the word has renewed — the node's 32 days ended
+    and its count starts over, or a day passed while it had spent nothing
+    and the others' spends moved its share, or for a word at the share the
+    others' 32 days ending carried it further (`moves_at`) — by what only
+    the next ask learns: a word left at the share would otherwise hold the
+    lane shut for good."""
+    return _left(lane, _word(lane))
+
+
+def held_back(lane: Lane) -> Optional[BudgetSpent]:
+    """The refusal the Worker's last word holds `lane` by now, as it would
+    say it — until the time a refusal named or, for a word that left the
+    share spent, until that word renews (budget_left) — or None while the
+    lane may ask; read once, so its time and whose it is are one word's.
+    Its `own`: the node's share holds it — a refusal of its share's (the
+    young keys' half of the lookups too, which the Worker refuses as one),
+    or a word at the share — not the network's lane."""
+    word = _word(lane)
+    if _left(lane, word) != 0:
+        return None
+    own = word["refused_own"] if word["refused"] else True
+    whose = "this node's share" if own else "the network's"
+    return BudgetSpent(f"Last.fm: {whose} of the {lane.worker} lane is spent",
+                       word["frees_at"] if word["refused"] else word["renews"], own=own)
+
+
+def share() -> Optional[Dict[str, Any]]:
+    """The Worker's last word on this node's share of the lookups, for the
+    settings' row: None before any."""
+    from db_pool import db_query_one
+    row = db_query_one("""
+        SELECT spent, share, CASE WHEN frees_at > now() THEN frees_at END AS frees_at
+          FROM lastfm_shares WHERE lane = 'lookup' AND node_pubkey = %(key)s""", {"key": node_pubkey()})
+    if row is None or row["share"] is None:
+        return None
+    return {"spent": row["spent"], "share": row["share"],
+            "frees_at": row["frees_at"].isoformat() if row["frees_at"] else None,
+            "background_spent": budget_left(BACKGROUND) == 0}
+
+
+def month_spent() -> int:
+    """This calendar month's calls the Worker made for this node, every lane's
+    (the statistics)."""
+    from db_pool import db_query_one
+    return int(db_query_one("SELECT coalesce(sum(calls), 0) AS n FROM lastfm_calls "
+                            "WHERE month = date_trunc('month', now() AT TIME ZONE 'UTC')::date")["n"])
 
 
 # Entities this process's own code failed on, by entity type ('artist',
@@ -334,15 +568,6 @@ def note_internal_failure(entity_type: str, entity_id) -> None:
 def internal_failures(entity_type: str) -> List[str]:
     """For `<> ALL(CAST(:skip AS uuid[]))` in a candidate query."""
     return sorted(_internal_failures.get(entity_type, ()))
-
-
-def _first_text(doc: Document, tag: str) -> Optional[str]:
-    """Text of the first `tag` element (pylast's own reading: the artist's
-    fields come before the similar-artist block in getInfo), or None."""
-    nodes = doc.getElementsByTagName(tag)
-    if not nodes or nodes[0].firstChild is None:
-        return None
-    return nodes[0].firstChild.wholeText.strip() or None
 
 
 def strip_html(s: str) -> str:
@@ -399,16 +624,18 @@ def bio_notice(summary: Optional[str], content: Optional[str]) -> str:
     return ""
 
 
-def _artist_info(doc: Document) -> Dict[str, Any]:
-    """The fields enrichment keeps from one artist.getInfo answer."""
+def _artist_info(data: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields enrichment keeps from one artist.getInfo answer, as the
+    Worker shaped it."""
+    bio = data.get("bio") or {}
     return {
-        "bio": {"summary": _first_text(doc, "summary"),
-                "content": _first_text(doc, "content")},
-        "stats": {"listeners": int(_first_text(doc, "listeners") or 0),
-                  "playcount": int(_first_text(doc, "playcount") or 0)},
+        "bio": {"summary": bio.get("summary") or None, "content": bio.get("content") or None,
+                "url": data.get("url") or None},
+        "stats": {"listeners": int(data.get("listeners") or 0),
+                  "playcount": int(data.get("playcount") or 0)},
         # Last.fm's canonical MBID for this name — disambiguates namesakes
         # (one display name → several real MB artists).
-        "mbid": _first_text(doc, "mbid"),
+        "mbid": data.get("mbid") or None,
     }
 
 
@@ -424,35 +651,29 @@ def _uuid_or_none(value: str) -> Optional[str]:
         return None
 
 
-def _recent_tracks(doc: Document) -> Dict[str, Any]:
-    """One user.getRecentTracks page: the range's total and its dated
-    scrobbles, newest first. The now-playing item carries no date and is not a
-    scrobble. The MBIDs are Last.fm's own name-based association — hints
-    (an album's is an MB release, a track's often an MB track, not a
-    recording), never anchors."""
-    root = doc.getElementsByTagName("recenttracks")[0]
+def _recent_tracks(data: Dict[str, Any]) -> Dict[str, Any]:
+    """One page of the account's listens as the Worker shaped it: the range's
+    total and its dated scrobbles, newest first (the one playing now is none:
+    the Worker leaves it out). The MBIDs are Last.fm's own name-based
+    association — hints (an album's is an MB release, a track's often an MB
+    track, not a recording), never anchors."""
     items, dated = [], []
-    for track in root.getElementsByTagName("track"):
-        dates = track.getElementsByTagName("date")
-        if track.getAttribute("nowplaying") == "true" or not dates:
-            continue
-        played_at = datetime.fromtimestamp(int(dates[0].getAttribute("uts")), tz=timezone.utc)
+    for listen in data.get("listens") or []:
+        played_at = datetime.fromtimestamp(int(listen["played_at"]), tz=timezone.utc)
         dated.append(played_at)
-        artist = track.getElementsByTagName("artist")[0]
-        album = track.getElementsByTagName("album")[0]
         items.append({
             "played_at": played_at,
-            "artist": (_first_text(track, "artist") or "")[:_SCROBBLE_TEXT_MAX],
-            "title": (_first_text(track, "name") or "")[:_SCROBBLE_TEXT_MAX],
-            "album": (_first_text(track, "album") or "")[:_SCROBBLE_TEXT_MAX] or None,
-            "artist_mbid": _uuid_or_none(artist.getAttribute("mbid")),
-            "album_mbid": _uuid_or_none(album.getAttribute("mbid")),
-            "track_mbid": _uuid_or_none(_first_text(track, "mbid") or ""),
+            "artist": (listen.get("artist") or "").strip()[:_SCROBBLE_TEXT_MAX],
+            "title": (listen.get("title") or "").strip()[:_SCROBBLE_TEXT_MAX],
+            "album": (listen.get("album") or "").strip()[:_SCROBBLE_TEXT_MAX] or None,
+            "artist_mbid": _uuid_or_none(listen.get("artist_mbid") or ""),
+            "album_mbid": _uuid_or_none(listen.get("album_mbid") or ""),
+            "track_mbid": _uuid_or_none(listen.get("mbid") or ""),
         })
     # `dated` counts every scrobble on the page, a nameless one included: the
     # walk's end and its next bound read the page as Last.fm sent it — one
     # scrobble without a title once ended a walk 55,000 scrobbles early.
-    return {"total": int(root.getAttribute("total") or 0),
+    return {"total": int(data.get("total") or 0),
             "dated": len(dated), "oldest": min(dated, default=None),
             "items": [i for i in items if i["artist"] and i["title"]]}
 
@@ -460,91 +681,48 @@ def _recent_tracks(doc: Document) -> Dict[str, Any]:
 class LastFmService:
     """Service for fetching and storing Last.fm metadata."""
 
-    def __init__(self, lane: Lane, session_key: str = ""):
-        """Initialize Last.fm network connection in `lane` — signed as the
-        owner when a session key is given (their own history, even a private
-        one)."""
-        if not settings.lastfm_api_key:
-            raise ValueError("LASTFM_API_KEY is not configured")
+    def __init__(self, lane: Lane):
+        """The requests of `lane`."""
+        self.lane = lane
 
-        self.network = lastfm_network(lane, session_key)
-        logger.debug("Last.fm service initialized")
-
-    @staticmethod
-    def _with_retry(fn, max_retries=3, base_delay=2.0):
-        """Call fn(), retrying a failure of the SOURCE (see _failure_class)
-        with exponential backoff. One that survives every retry becomes
-        SourceUnavailable — SourceRefused, with the persistent 'lastfm'
-        cooldown armed, when the source is refusing us rather than merely
-        failing. An attempt that never reached Last.fm gives back the unit
-        its slot reserved (_give_back): only what Last.fm received is
-        counted; when the last one is such, the cooldown is armed for its
-        first window, never escalated (api_cooldown.arm(escalate=False)).
-        A verdict about the entity and our own errors are raised untouched,
-        at once. A successful call clears the cooldown's strikes: this is
-        the one place that arms it, so it is the one place that resets
-        it."""
-        for attempt in range(max_retries + 1):
-            try:
-                result = fn()
-                api_cooldown.clear('lastfm')
-                return result
-            except Exception as e:
-                kind = _failure_class(e)
-                if kind is None:
-                    raise
-                if kind == "unreachable":
-                    _give_back()
-                if attempt < max_retries:
-                    delay = base_delay * (2 ** attempt)
-                    logger.warning(f"Last.fm {kind} ({type(e).__name__}: {e}), "
-                                   f"retry {attempt + 1}/{max_retries} in {delay:.0f}s")
-                    time.sleep(delay)
-                    continue
-                if kind == "refused":
-                    api_cooldown.arm('lastfm', str(e))
-                    raise SourceRefused(str(e)) from e
-                if kind == "unreachable":
-                    cause = e.underlying_error
-                    api_cooldown.arm('lastfm', f"Last.fm unreachable: {type(cause).__name__}: {cause}",
-                                     escalate=False)
-                raise SourceUnavailable(str(e)) from e
-
-    @staticmethod
-    def _is_genuine_not_found(e: pylast.WSError) -> bool:
-        """True only for Last.fm status 6 ("... could not be found") — the sole
-        permanent miss. Rate-limit (29), malformed/empty bodies and server errors
-        carry misleading messages, so classifying by error code (not a substring
-        of the message) is what keeps transient failures out of the negative cache
-        and stops real entities being recorded as missing forever."""
-        return str(getattr(e, "status", "")) == str(pylast.STATUS_INVALID_PARAMS)
-
-    def recent_tracks_page(self, user: str, before: Optional[datetime],
+    def recent_tracks_page(self, session: Dict[str, str], before: Optional[datetime],
                            after: Optional[datetime]) -> Dict[str, Any]:
-        """The newest page (≤200) of `user`'s scrobbles before `before` and
-        after `after` — the import walks down by moving `before`, never by
-        page number (Last.fm's deep pages are slow and unstable). Requested
-        page by page rather than through pylast's own paging, which drops the
-        MBIDs and turns a refusal (error 29) into a bare PyLastError the
-        failure classifier cannot read."""
-        params = {"user": user, "limit": "200", "extended": "0"}
+        """The newest page (≤200) of the connected account's listens before
+        `before` and after `after` — the import walks down by moving
+        `before`, never by page number (Last.fm's deep pages are slow and
+        unstable) — and `bound`, the Worker's word on how many of the newest
+        listens an import reads. `session`: the account as lastfm_auth holds
+        it; the Worker reads only that account's history, unsigned (a
+        private profile answers 17)."""
+        req: Dict[str, Any] = {"session": session}
         if before is not None:
-            params["to"] = str(int(before.timestamp()))
+            req["to"] = int(before.timestamp())
         if after is not None:
-            params["from"] = str(int(after.timestamp()))
-        doc = self._with_retry(
-            lambda: pylast._Request(self.network, "user.getRecentTracks", params).execute(False))
-        return _recent_tracks(doc)
+            req["from"] = int(after.timestamp())
+        body = _ask_worker(self.lane, "/v1/history", req)
+        page = _recent_tracks(body["data"])
+        page["bound"] = int(body.get("bound") or 0)
+        return page
 
-    def auth_session(self, token: str) -> Tuple[str, str]:
+    def auth_url(self, callback: str) -> str:
+        """Last.fm's authorisation page for this node's callback, as the
+        Worker gives it (its key is in it, not ours)."""
+        return str(_ask_worker(self.lane, "/v1/auth/url", {"cb": callback})["url"])
+
+    def auth_session(self, token: str) -> Dict[str, str]:
         """auth.getSession for a token the owner granted on Last.fm's page:
-        (session key, username). Under the failure policy of every other
-        call — a source that does not answer ends in SourceUnavailable, and
-        Last.fm's verdict about the token is the WSError itself
-        (lastfm_auth decides what each means for the flow)."""
-        generator = pylast.SessionKeyGenerator(self.network)
-        return self._with_retry(
-            lambda: generator.get_web_auth_session_key_username(None, token))
+        {username, sk, ticket} — the ticket the Worker binds to this node's
+        key, which every later request of the account carries. Last.fm's
+        verdict about the token is the LastFmError itself (lastfm_auth
+        decides what each means for the flow)."""
+        data = _ask_worker(self.lane, "/v1/auth/session", {"token": token})["data"]
+        return {"username": data["username"], "sk": data["sk"], "ticket": data["ticket"]}
+
+    @staticmethod
+    def _is_genuine_not_found(e: LastFmError) -> bool:
+        """True only for Last.fm status 6 ("... could not be found") — the sole
+        permanent miss, read by its code, never its message."""
+        return e.code == 6
 
     def get_artist_info(self, artist_name: str, parts: Tuple[str, ...]) -> Optional[Dict[str, Any]]:
         """
@@ -558,38 +736,32 @@ class LastFmService:
         - tags: [{name, count}, ...] ("tags")
         - similar: [{name, match}, ...] ("similar")
         """
+        # getInfo, getTopTags and getSimilar, each where asked. Nothing is
+        # caught per section: a missing section reads as None or [], and an
+        # exception here is the road failing or refusing, which _ask_worker
+        # classified for the caller. Per-section swallowing once turned a ban
+        # into "empty artist" verdicts cached for a week. getInfo's own five
+        # tags and five similar artists carry no count and no match, and
+        # every reader weighs them: the Worker does not pass them on
+        # (LASTFM-LAZY-1 Q4).
+        ask = {"artist": artist_name}
+        out: Dict[str, Any] = {"bio": None, "stats": None, "lastfm_mbid": None,
+                               "tags": None, "similar": None}
         try:
-            artist = self.network.get_artist(artist_name)
-            # One getInfo read whole (pylast's per-field getters each send
-            # their own — five requests for one answer), getTopTags and
-            # getSimilar, each where asked. Nothing is caught per section:
-            # a missing section reads as None or [], and an exception here is
-            # the source failing or refusing, which _with_retry classifies for
-            # the caller. Per-section swallowing once turned a ban into
-            # "empty artist" verdicts cached for a week. getInfo's own five
-            # tags and five similar artists carry no count and no match, and
-            # every reader weighs them: they are not taken (LASTFM-LAZY-1 Q4).
-            out: Dict[str, Any] = {"bio": None, "stats": None, "lastfm_mbid": None,
-                                   "tags": None, "similar": None}
             if "info" in parts:
-                info = _artist_info(artist._request(artist.ws_prefix + ".getInfo", True))
-                out.update(bio={**info["bio"], "url": artist.get_url()}, stats=info["stats"],
-                           lastfm_mbid=info["mbid"])
+                info = _artist_info(_ask_worker(self.lane, "/v1/artist/info", ask)["data"])
+                out.update(bio=info["bio"], stats=info["stats"], lastfm_mbid=info["mbid"])
             if "tags" in parts:
-                out["tags"] = [
-                    {"name": tag.item.get_name(), "count": int(tag.weight)}
-                    for tag in artist.get_top_tags(limit=30)
-                ]
+                out["tags"] = [{"name": t["name"], "count": int(t["count"])}
+                               for t in _ask_worker(self.lane, "/v1/artist/tags", ask)["data"]["tags"]]
             if "similar" in parts:
-                out["similar"] = [
-                    {"name": s.item.get_name(), "match": float(s.match)}
-                    for s in artist.get_similar(limit=20)
-                ]
+                out["similar"] = [{"name": a["name"], "match": float(a["match"])}
+                                  for a in _ask_worker(self.lane, "/v1/artist/similar", ask)["data"]["similar"]]
             return out
 
-        except pylast.WSError as e:
+        except LastFmError as e:
             if self._is_genuine_not_found(e):
-                logger.info(f"Artist not found on Last.fm: {artist_name}")
+                logger.debug("Artist not found on Last.fm: %s", artist_name)
                 return None
             raise
 
@@ -835,20 +1007,18 @@ class LastFmService:
         so this is a getSimilar-only call. Idempotent."""
         result = {"status": "success", "stored": 0}
         try:
-            artist = self.network.get_artist(artist_name)
-            similar = self._with_retry(lambda: artist.get_similar(limit=20))
-            similar_data = [
-                {"name": s.item.get_name(), "match": float(s.match)} for s in similar
-            ]
-        except pylast.WSError as e:
-            # The source's verdict about this name — not found, or another
-            # per-entity refusal (its own failures became SourceUnavailable
-            # in _with_retry). Nothing to store either way, and the stamp
+            similar_data = [{"name": a["name"], "match": float(a["match"])}
+                            for a in _ask_worker(self.lane, "/v1/artist/similar",
+                                                 {"artist": artist_name})["data"]["similar"]]
+        except LastFmError as e:
+            # Last.fm's verdict about this name — not found, or another
+            # per-entity refusal (the road's own failures raised
+            # SourceUnavailable). Nothing to store either way, and the stamp
             # below keeps the backfill from asking again.
             if self._is_genuine_not_found(e):
                 result["status"] = "not_found"
             else:
-                logger.warning(f"Last.fm error for similars of {artist_name}: {e}")
+                logger.warning("Last.fm error for the similars of artist %s: %s", artist_id, e)
                 result["status"] = "error"
             similar_data = []
         result["stored"] = self._store_similar_artists(db, artist_id, artist_name, similar_data)
@@ -995,10 +1165,10 @@ class LastFmService:
 
         Returns summary dict with status and stored flags.
         """
-        logger.info(f"Enriching artist: {artist_name} (ID: {artist_id}): {', '.join(parts)}")
+        logger.info("Enriching artist %s: %s", artist_id, ", ".join(parts))
 
         try:
-            data = self._with_retry(lambda: self.get_artist_info(artist_name, parts))
+            data = self.get_artist_info(artist_name, parts)
 
             if data is None:
                 # Not found: its window stands for the full fetch too, or
@@ -1059,11 +1229,11 @@ class LastFmService:
                 "artist_name": artist_name,
                 "error": str(e),
             }
-        except pylast.WSError as e:
-            # The source's verdict about this name (status 6 was answered
-            # as not_found above). Cached so the planner backs off for the
+        except LastFmError as e:
+            # Last.fm's verdict about this name (status 6 was answered as
+            # not_found above). Cached so the planner backs off for the
             # window.
-            logger.warning(f"Last.fm error for artist {artist_name}: {e}")
+            logger.warning("Last.fm error for artist %s: %s", artist_id, e)
             db.rollback()
             self._upsert_metadata(
                 db,
@@ -1085,7 +1255,7 @@ class LastFmService:
         except Exception as e:
             # Ours (see the taxonomy at the top): logged with its trace,
             # registered for this process, never cached.
-            logger.error(f"Enriching artist {artist_name} failed in our code: {e}",
+            logger.error(f"Enriching artist {artist_id} failed in our code: {e}",
                          exc_info=True)
             db.rollback()
             note_internal_failure("artist", artist_id)
@@ -1106,30 +1276,17 @@ class LastFmService:
         - url: Last.fm tag page URL
         """
         try:
-            tag = self.network.get_tag(tag_name)
-            # One tag.getInfo read whole: pylast's get_wiki_summary and
-            # get_wiki_content each send their own. Not caught: an exception
-            # is the source failing, for _with_retry.
-            doc = tag._request(tag.ws_prefix + ".getInfo", True)
-            wikis = doc.getElementsByTagName("wiki")
-            if not wikis:
-                return None
-            summary = pylast._extract(wikis[0], "summary")
-            content = pylast._extract(wikis[0], "content")
-            if not summary and not content:
-                return None
-
-            return {
-                "summary": summary,
-                "content": content,
-                "url": tag.get_url(),
-            }
-
-        except pylast.WSError as e:
+            data = _ask_worker(self.lane, "/v1/tag/info", {"tag": tag_name})["data"]
+        except LastFmError as e:
             if self._is_genuine_not_found(e):
-                logger.info(f"Tag not found on Last.fm: {tag_name}")
+                logger.debug("Tag not found on Last.fm: %s", tag_name)
                 return None
             raise
+        wiki = data.get("wiki") or {}
+        summary, content = wiki.get("summary") or None, wiki.get("content") or None
+        if not summary and not content:
+            return None
+        return {"summary": summary, "content": content, "url": data.get("url") or None}
 
     def enrich_genre(self, db: Session, genre_id: int, genre_name: str) -> Dict[str, Any]:
         """
@@ -1137,15 +1294,15 @@ class LastFmService:
 
         Returns summary dict with status.
         """
-        logger.info(f"Enriching genre: {genre_name} (ID: {genre_id})")
+        logger.info("Enriching genre %s", genre_id)
 
         try:
-            data = self._with_retry(lambda: self.get_tag_info(genre_name))
+            data = self.get_tag_info(genre_name)
 
             if data is None:
                 # No wiki (or no such tag): marked here, not by the caller,
                 # so every batch — background or CLI — stops asking.
-                logger.info(f"Genre not found on Last.fm: {genre_name}")
+                logger.info("Genre %s not found on Last.fm", genre_id)
                 self._upsert_metadata(
                     db,
                     entity_type="genre",
@@ -1207,8 +1364,8 @@ class LastFmService:
                 "genre_name": genre_name,
                 "error": str(e),
             }
-        except pylast.WSError as e:
-            logger.warning(f"Last.fm error for genre {genre_name}: {e}")
+        except LastFmError as e:
+            logger.warning("Last.fm error for genre %s: %s", genre_id, e)
             db.rollback()
             self._upsert_metadata(
                 db,
@@ -1228,7 +1385,7 @@ class LastFmService:
                 "error": str(e),
             }
         except Exception as e:
-            logger.error(f"Enriching genre {genre_name} failed in our code: {e}",
+            logger.error(f"Enriching genre {genre_id} failed in our code: {e}",
                          exc_info=True)
             db.rollback()
             note_internal_failure("genre", genre_id)
@@ -1252,9 +1409,9 @@ class LastFmService:
 #     it is due — a show the person did not ask for;
 #   - an opened genre page: its one tag.getInfo, where its text is due.
 # Each at most once per process (a failure that leaves no marker would
-# otherwise ask again at every re-read of the page), unless the month's
-# budget refused it: then the page's re-read asks again within what is left,
-# or says the month is spent.
+# otherwise ask again at every re-read of the page), unless the node's share
+# refused it: then the page's re-read asks again within what is left, or
+# says the text comes later (the Worker's word on when its share frees).
 #
 # One fetch at a time per ENTITY, whoever asks: a page, playback or the
 # background's top-set steps (`claim`/`release`). Two fetches of one artist
@@ -1296,9 +1453,10 @@ _GENRE_DUE = f"SELECT 1 AS x FROM genres g WHERE g.id = %(id)s::uuid AND {GENRE_
 def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
          what: str) -> Optional[str]:
     """Start `fetch` (given `due_sql`'s row) for one shown entity: "pending" while it (or another
-    fetch of the entity) is on its way, "next_month" when it is due and the
-    month's budget is spent (nothing asked, nothing marked), None when there
-    is nothing to ask."""
+    fetch of the entity) is on its way, "later" when it is due and the node's
+    share is spent (nothing asked, nothing marked), None when there is
+    nothing to ask — or no road to ask it by (no birth certificate, the
+    cooldown)."""
     from api_cooldown import cooling_down
     from db_pool import db_query_one
     entity = (key[0] if key[0] == "genre" else "artist", entity_id)
@@ -1307,13 +1465,14 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
             return "pending"
         if key in _asked:
             return None
-    if not settings.lastfm_api_key or cooling_down("lastfm"):
+    if cooling_down("lastfm") or not available():
         return None
     due = db_query_one(due_sql, {"id": entity_id})
     if due is None:
         return None
-    if budget_left(PERSON) < 1:
-        return "next_month"
+    left = budget_left(PERSON)
+    if left is not None and left < 1:
+        return "later"
     with _ask_lock:
         if entity in _asking:
             return "pending"
@@ -1327,8 +1486,8 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
             status = fetch(due)
             logger.info("%s: Last.fm %s", what, status)
             if status == "budget_spent":
-                # The budget, not the source, refused it: the page's re-read
-                # asks within what is left, or says the month is spent
+                # The share, not the source, refused it: the page's re-read
+                # asks within what is left, or says the text comes later
                 with _ask_lock:
                     _asked.discard(key)
         except Exception:
@@ -1352,22 +1511,23 @@ def _enrich(artist_id: str, name: str, parts: Tuple[str, ...]) -> str:
 
 def ask_page(artist_id: str, name: str) -> Optional[str]:
     """An opened artist page (see above): the calls he lacks, as many as
-    this month has left, in ARTIST_PARTS' order — the rest stays lacking
-    for the month's first page."""
+    the node's share has left, in ARTIST_PARTS' order — the rest stays
+    lacking for a page opened once the share frees."""
     def fetch(lacks: dict) -> str:
         owed = tuple(p for p in ARTIST_PARTS if lacks[p])
-        parts = owed[:budget_left(PERSON)]
+        left = budget_left(PERSON)
+        parts = owed if left is None else owed[:left]
         status = _enrich(artist_id, name, parts) if parts else "budget_spent"
-        # a fetch the month cut short is not the page's done: the 1st's page
-        # asks for the rest
+        # a fetch the share cut short is not the page's done: a page opened
+        # once it frees asks for the rest
         return "budget_spent" if status == "success" and len(parts) < len(owed) else status
-    return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of {name!r}")
+    return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of artist {artist_id}")
 
 
 def ask_shown(artist_id: str, name: str) -> Optional[str]:
     """An artist Now Playing or the queue's next item shows: his bio."""
     return _ask(("shown", artist_id), _ARTIST_BIO_DUE, artist_id,
-                lambda due: _enrich(artist_id, name, ("info",)), f"Playing {name!r}")
+                lambda due: _enrich(artist_id, name, ("info",)), f"Playing artist {artist_id}")
 
 
 def ask_genre(genre_id: str, name: str) -> Optional[str]:
@@ -1376,13 +1536,13 @@ def ask_genre(genre_id: str, name: str) -> Optional[str]:
         from database import get_db_context
         with get_db_context() as db:
             return _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
-    return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {name!r}")
+    return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {genre_id}")
 
 
 def ask_for_tracks(track_ids: List[str]) -> None:
     """The primary artists of the tracks playback shows (the playing one,
     the next), asked off the caller's thread: the status thread calls it."""
-    if not settings.lastfm_api_key or not track_ids:
+    if not track_ids or not available():
         return
 
     def run() -> None:
@@ -1409,7 +1569,7 @@ def backfill_similar(limit: Optional[int] = None,
 
     Every row counted in ``processed`` left the queue — stamped, or registered
     as this process's own failure (internal_failures). An unavailable source,
-    or the background's share of the month spent, ends the batch
+    or the background's part of the node's share spent, ends the batch
     (``unavailable``) with the row unstamped for the next pass.
     """
     from database import get_db_context
@@ -1452,7 +1612,7 @@ def backfill_similar(limit: Optional[int] = None,
         except Exception as e:
             stats["errors"] += 1
             note_internal_failure("artist", row.id)
-            logger.error(f"backfill_similar failed for {row.name} in our code: {e}",
+            logger.error(f"backfill_similar failed for artist {row.id} in our code: {e}",
                          exc_info=True)
         else:
             stats["stored"] += r["stored"]

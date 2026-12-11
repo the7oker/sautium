@@ -33,6 +33,7 @@ from mutagen.id3 import ID3, TALB, TCOM, TIT2, TPE1, TPE2  # noqa: E402
 from mutagen.mp4 import MP4  # noqa: E402
 
 import scanner  # noqa: E402
+from tests.lastfm_fakes import FakeWorker  # noqa: E402
 from tests.test_scan_unreachable import cur, library, main_module  # noqa: E402,F401
 from uuid_utils import artist_uuid  # noqa: E402
 
@@ -257,6 +258,7 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
 
     import lastfm
     from routers import artists as artists_router
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     asked = []
 
     def info(self, name, parts):
@@ -972,6 +974,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     _flac(templates, library / "A" / "B" / "01.flac", "Air", AKAMUS, "B", [BACH])
     _scan()
     bach = _artist_id(cur, BACH)
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     monkeypatch.setattr(lastfm, "_asked", set())
     calls = []
 
@@ -1006,6 +1009,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     bach, page_url = _artist_id(cur, BACH), "https://www.last.fm/music/Johann+Sebastian+Bach"
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners, playcount) "
                 "VALUES (%s, 'lastfm', %s, 9, 30)", (bach, page_url))
+    FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
     monkeypatch.setattr(lastfm, "_asked", set())
     asked = []
 
@@ -1048,7 +1052,7 @@ def test_a_failed_derive_keeps_the_batch_and_its_tracks_wait_for_the_next(cur, l
     _flac(templates, library / "G" / "G" / "01.flac", "Aria", "Glenn Gould", "G", [BACH], 1)
     real = credits._derive
 
-    def failing(db, tids, sweep):
+    def failing(db, tids, *written):
         db.execute(credits.text("SELECT 1/0"))          # a real SQL error, in the savepoint
     monkeypatch.setattr(credits, "_derive", failing)
     stats = _scan()
@@ -1086,10 +1090,10 @@ def test_a_track_whose_derive_keeps_failing_stays_alone(cur, library, templates,
     (poison,), = cur.fetchall()
     real = credits._derive
 
-    def failing_for_poison(db, tids, sweep):
+    def failing_for_poison(db, tids, *written):
         if poison in tids:
             db.execute(credits.text("SELECT 1/0"))
-        return real(db, tids, sweep)
+        return real(db, tids, *written)
     monkeypatch.setattr(credits, "_derive", failing_for_poison)
     _retag(library / "P" / "P" / "01.flac", composer="New Composer")
     _scan()

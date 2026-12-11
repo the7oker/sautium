@@ -459,17 +459,3 @@ def test_nothing_switches_verification_off_but_the_pin_and_the_named_peer_reads(
                 stray.append(f"{rel}:{line} {where}: {what}")
     assert stray == []
     assert sorted(_UNVERIFIED_ALLOWED - used) == []
-
-
-def test_pylast_requests_carry_the_policy():
-    """pylast builds each request's client from its module's SSL_CONTEXT,
-    read at the call; the one module that makes a Last.fm network sets it."""
-    tree = ast.parse((REPO / "backend" / "lastfm.py").read_text(encoding="utf-8"))
-    set_at_import = [n for n in tree.body if isinstance(n, ast.Assign)
-                     and any(ast.unparse(t) == "pylast.SSL_CONTEXT" for t in n.targets)]
-    assert len(set_at_import) == 1 and _names_the_policy(set_at_import[0].value)
-    others = [rel for rel, tree in _sources() if rel != "backend/lastfm.py"
-              for n in ast.walk(tree)
-              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-              and n.func.attr in ("LastFMNetwork", "LibreFMNetwork")]
-    assert others == [], "a Last.fm network is lastfm.lastfm_network's alone"
