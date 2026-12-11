@@ -158,6 +158,7 @@ def lan(monkeypatch):
     monkeypatch.setattr(player, "_dlna_discovered", {})
     monkeypatch.setattr(player, "_dlna_reached", None)
     monkeypatch.setattr(player, "_dlna_added", {})
+    monkeypatch.setattr(player, "_dlna_forgotten", {})
     return net
 
 
@@ -439,6 +440,47 @@ def test_an_address_forgotten_while_the_scan_describes_stays_forgotten_at_its_en
     scan.result(30)
     assert player._dlna_discovered[player.udn_key(shelf.udn)]["locations"] == [shelf.location]
     assert lan.store["output.dlna_pinned"][0]["locations"] == [shelf.location]
+
+
+def test_a_renderer_forgotten_while_the_scan_describes_it_is_listed_again_only_by_a_later_scan(
+        lan, renderers):
+    """B-370: the scan under way reached the renderer before its Forget, and
+    its end put it back — the owner saw it return seconds after he confirmed
+    Forget, and the page's held place gave way under his finger. The next
+    scan, which reaches it after the Forget, lists it again."""
+    shelf = renderers()
+    lan.answers["192.0.2.200"] = ([("uuid:shelf-1::urn:x", shelf.location)], None)
+    lan.store["output.dlna_pinned"] = [{"udn": shelf.udn, "name": "Shelf", "location": shelf.location,
+                                        "locations": [shelf.location]}]
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    with shelf.told:
+        assert shelf.told.wait_for(lambda: shelf.asks >= 2, 15), "the scan never described the renderer"
+    asyncio.run(player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn)))
+    shelf.gate.set()
+    scan.result(30)
+    assert _rows() == [] and lan.store["output.dlna_pinned"] == []
+    player._scan().result(30)
+    (row,) = _rows()
+    assert (row["udn"], row.get("pinned", False), row["answering"]) == (player.udn_key(shelf.udn), False, True)
+
+
+def test_a_renderer_forgotten_and_picked_again_while_the_scan_runs_is_reached_at_its_end(lan, renderers):
+    """Kept again (a pick) after its Forget, the renderer the scan reached is
+    listed as answering at the scan's end, not left out as forgotten."""
+    shelf = renderers()
+    record = {"udn": shelf.udn, "name": "Shelf", "location": shelf.location, "locations": [shelf.location]}
+    lan.store["output.dlna_pinned"] = [record]
+    shelf.gate = threading.Event()
+    scan = player._scan()
+    with shelf.told:
+        assert shelf.told.wait_for(lambda: shelf.asks >= 2, 15), "the scan never described the renderer"
+    asyncio.run(player.dlna_remove(player.DlnaRemoveRequest(udn=shelf.udn)))
+    player.choose_renderer(record)
+    shelf.gate.set()
+    scan.result(30)
+    (row,) = _rows()
+    assert (row["pinned"], row["answering"]) == (True, True)
 
 
 def test_a_renderer_added_by_hand_while_the_scan_describes_it_keeps_the_address_it_was_added_at(
