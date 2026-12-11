@@ -233,6 +233,11 @@ the text of the Last.fm bios that were none — an artist Last.fm knows and no
 one wrote about is answered with its link line alone, which was stored and
 embedded as a bio — and their chunks (_clear_bio_stubs).
 
+The folded-ask step (`lastfm_folded_ask_v1`, 2026-12-11, LASTFM-MBID-1 B-407)
+marks once every artist Last.fm answered under a typographic spelling of his
+name, which it is no longer asked by (lastfm.asked_name): a `reask` row in
+external_metadata makes each of his calls due again (_mark_folded_asks).
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -645,6 +650,49 @@ def _clear_bio_stubs(conn) -> dict:
     conn.commit()
     return {"stubs": len(stubs), "texts_cleared": cleared, "rows_removed": removed,
             "chunks_removed": chunks}
+
+
+def _mark_folded_asks(conn) -> dict:
+    """lastfm_folded_ask_v1 (2026-12-11, LASTFM-MBID-1, B-407): Last.fm is
+    asked an artist's name with its typographic marks folded from now on
+    (lastfm.asked_name), and its canonical page is the folded spelling's —
+    the typographic one a small page of its own, most often with no bio. Every
+    artist whose name the fold changes and who holds anything Last.fm
+    answered under the old spelling (a bio row, tags, a verdict, a similar
+    list's stamp) is marked `reask` once: each of his calls is due again
+    (sql_queries.ARTIST_REASK), asked when his page opens, playback shows him
+    or the top set takes him, and Last.fm's word spends the mark. No text is
+    taken: a stored bio stays until an answer brings another. His similars'
+    stamp goes, so getSimilar is asked again after a re-ask of the bio
+    alone."""
+    from lastfm import FOLDED_MARKS
+    with conn.cursor() as cur:
+        cur.execute("""
+            WITH asked AS (
+                SELECT a.id FROM artists a
+                 WHERE a.name ~ %(marks)s
+                   AND (a.last_similar_sync IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM artist_bios ab
+                                    WHERE ab.artist_id = a.id AND ab.source = 'lastfm')
+                        OR EXISTS (SELECT 1 FROM artist_tags t
+                                    WHERE t.artist_id = a.id AND t.source = 'lastfm')
+                        OR EXISTS (SELECT 1 FROM external_metadata em
+                                    WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                                      AND em.source = 'lastfm'))),
+            marked AS (
+                INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data)
+                SELECT 'artist', id::text, 'lastfm', 'reask', '{}'::jsonb FROM asked
+                ON CONFLICT (entity_type, entity_id, source, metadata_type) DO NOTHING
+                RETURNING 1),
+            unstamped AS (
+                UPDATE artists a SET last_similar_sync = NULL
+                  FROM asked WHERE a.id = asked.id AND a.last_similar_sync IS NOT NULL
+                RETURNING 1)
+            SELECT (SELECT count(*) FROM marked), (SELECT count(*) FROM unstamped)""",
+                    {"marks": f"[{FOLDED_MARKS}]"})
+        marked, unstamped = cur.fetchone()
+    conn.commit()
+    return {"marked": marked, "similar_unstamped": unstamped}
 
 
 def _repair_naive_listen_times(conn) -> int:
@@ -1466,6 +1514,12 @@ def apply_pending() -> dict:
             logger.info("Last.fm bios that were its link line alone, their text and chunks "
                         "taken once: %s", out["lastfm_bio_stubs"])
             _mark(conn, "lastfm_bio_stubs_v1")
+
+        if not _marked(conn, "lastfm_folded_ask_v1"):
+            out["lastfm_folded_ask"] = _mark_folded_asks(conn)
+            logger.info("artists asked of Last.fm under a typographic spelling, marked to be "
+                        "asked again folded, once: %s", out["lastfm_folded_ask"])
+            _mark(conn, "lastfm_folded_ask_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):

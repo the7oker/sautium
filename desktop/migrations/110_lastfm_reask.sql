@@ -1,0 +1,11 @@
+-- 110 — LASTFM-MBID-1 (2026-12-11, B-407): the same DDL as 001_initial.sql's
+-- metadata_kind, for nodes that ran the earlier files. Idempotent: a no-op on
+-- the schema 001 just created.
+--
+-- Last.fm is asked an artist's name with its typographic marks folded
+-- (lastfm.asked_name). An artist asked under his typographic spelling before
+-- carries a `reask` row in external_metadata, written once by the data step
+-- lastfm_folded_ask_v1 (backend/db_migrate.py), which runs after this file
+-- has committed: a value ADD VALUE makes cannot be used in its own
+-- transaction, and nothing here uses it.
+ALTER TYPE metadata_kind ADD VALUE IF NOT EXISTS 'reask';

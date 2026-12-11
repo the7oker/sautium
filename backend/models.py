@@ -100,7 +100,7 @@ MetadataEntityTypeEnum = ENUM(
     create_type=False,
 )
 MetadataKindEnum = ENUM(
-    "bio", "info", "stats", "lyrics", "description",
+    "bio", "info", "stats", "lyrics", "description", "reask",
     name="metadata_kind",
     create_type=False,
 )

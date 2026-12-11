@@ -644,6 +644,26 @@ def bio_notice(summary: Optional[str], content: Optional[str]) -> str:
     return ""
 
 
+# MusicBrainz spells names with typographic marks and the canon keeps its
+# spelling; Last.fm's canonical page of such an artist is the ASCII one, the
+# typographic spelling a small page of its own with no bio (B-407: "Jane’s
+# Addiction" 11 050 listeners and no bio, "Jane's Addiction" 1.4 M and one).
+# Only what is sent to Last.fm is folded: the stored name and its identity
+# (uuid_utils.normalize) never are. A change here makes the names it changes
+# asked under another spelling: it wants a data step like
+# lastfm_folded_ask_v1, which marks them due (FOLDED_MARKS reads this table).
+_ASK_FOLD = {"’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"',
+             "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "…": "..."}
+_ASK_TABLE = str.maketrans(_ASK_FOLD)
+FOLDED_MARKS = "".join(_ASK_FOLD)
+
+
+def asked_name(name: str) -> str:
+    """An artist's name as Last.fm is asked it: its typographic marks
+    folded to the ASCII ones Last.fm's canonical pages are spelled with."""
+    return name.translate(_ASK_TABLE)
+
+
 def _artist_info(data: Dict[str, Any]) -> Dict[str, Any]:
     """The fields enrichment keeps from one artist.getInfo answer, as the
     Worker shaped it."""
@@ -764,7 +784,7 @@ class LastFmService:
         # tags and five similar artists carry no count and no match, and
         # every reader weighs them: the Worker does not pass them on
         # (LASTFM-LAZY-1 Q4).
-        ask = {"artist": artist_name}
+        ask = {"artist": asked_name(artist_name)}
         out: Dict[str, Any] = {"bio": None, "stats": None, "lastfm_mbid": None,
                                "tags": None, "similar": None}
         try:
@@ -849,7 +869,13 @@ class LastFmService:
         row.listeners = stats.get("listeners")
         row.playcount = stats.get("playcount")
         stored["bio"] = has_bio
-        if not has_bio and row.summary is None and row.content is None:
+        if has_bio:
+            # A verdict of before (a not-found of the spelling asked then)
+            # would hold his similars back for its window
+            db.execute(text(
+                "DELETE FROM external_metadata WHERE entity_type = 'artist' AND entity_id = :id "
+                "AND source = 'lastfm' AND metadata_type = 'bio'"), {"id": str(artist_id)})
+        elif row.summary is None and row.content is None:
             # Last.fm's verdict that it has no bio, the step's to wait out
             # (sql_queries.ARTIST_BIO_DUE)
             self._upsert_metadata(
@@ -1029,7 +1055,7 @@ class LastFmService:
         try:
             similar_data = [{"name": a["name"], "match": float(a["match"])}
                             for a in _ask_worker(self.lane, "/v1/artist/similar",
-                                                 {"artist": artist_name})["data"]["similar"]]
+                                                 {"artist": asked_name(artist_name)})["data"]["similar"]]
         except LastFmError as e:
             # Last.fm's verdict about this name — not found, or another
             # per-entity refusal (the road's own failures raised
@@ -1171,6 +1197,46 @@ class LastFmService:
             )
             db.add(record)
 
+    @staticmethod
+    def _answered(db: Session, artist_id) -> bool:
+        """Last.fm gave its word on the artist's name: the mark that his
+        stored answers were asked under another spelling (`reask`,
+        lastfm_folded_ask_v1) is spent. True when he had one."""
+        return db.execute(text(
+            "DELETE FROM external_metadata WHERE entity_type = 'artist' AND entity_id = :id "
+            "AND source = 'lastfm' AND metadata_type = 'reask'"), {"id": str(artist_id)}).rowcount > 0
+
+    def _info_by_mbid(self, db: Session, artist_id, artist_name: str
+                      ) -> Tuple[bool, Optional[Dict[str, Any]]]:
+        """B-407's second ask, where the name's page is found but empty: the
+        page of the artist's one MBID, when MusicBrainz names him otherwise
+        than we do beyond case and typography (a tag's spelling the canon
+        kept: "Lil' Jon & …" against MB's "Lil Jon & …"). Last.fm answers an
+        MBID with the page that claims it, else with MB's name's page — a
+        namesake's as easily (measured 2026-12-11) — so the answer is taken
+        only when its MBID is ours and it has a bio. Returns (asked, the
+        getInfo fields to store or None)."""
+        rows = db.execute(text(
+            "SELECT mbid::text AS mbid, name FROM artist_mbids WHERE artist_id = :id LIMIT 2"),
+            {"id": str(artist_id)}).fetchall()
+        if len(rows) != 1 or rows[0].name is None:
+            return False, None
+        mbid, mb_name = rows[0].mbid, rows[0].name
+        if asked_name(mb_name).casefold() == asked_name(artist_name).casefold():
+            return False, None
+        try:
+            info = _artist_info(_ask_worker(self.lane, "/v1/artist/info", {"mbid": mbid})["data"])
+        except LastFmError as e:
+            # Last.fm's word that the MBID is no page of its own: the name's
+            # answer stands
+            logger.debug("Last.fm has no page by MBID %s of artist %s: %s", mbid, artist_id, e)
+            return True, None
+        if (info["mbid"] or "").lower() != mbid or not bio_text(info["bio"]["summary"],
+                                                              info["bio"]["content"]):
+            return True, None
+        logger.info("Last.fm: the bio of artist %s came by his MBID", artist_id)
+        return True, {"bio": info["bio"], "stats": info["stats"], "lastfm_mbid": info["mbid"]}
+
     def enrich_artist(
         self, db: Session, artist_id: int, artist_name: str, parts: Tuple[str, ...],
     ) -> Dict[str, Any]:
@@ -1181,7 +1247,10 @@ class LastFmService:
         for Now Playing and the queue's next item. A bio fetched without the
         tags, of an artist who has none, leaves an `info` row in
         external_metadata, so they still come when his page opens or he
-        enters the top set; a fetch of the tags removes it.
+        enters the top set; a fetch of the tags removes it. Last.fm's word on
+        the bio's ask (an answer, a not-found, an error code) spends his
+        `reask` mark; the road's failure keeps it. A found page with no bio
+        may take a second ask, by his MBID (_info_by_mbid: `by_mbid`).
 
         Returns summary dict with status and stored flags.
         """
@@ -1189,8 +1258,16 @@ class LastFmService:
 
         try:
             data = self.get_artist_info(artist_name, parts)
+            by_mbid = False
+            if data is not None and data["bio"] is not None and not bio_text(
+                    data["bio"]["summary"], data["bio"]["content"]):
+                by_mbid, better = self._info_by_mbid(db, artist_id, artist_name)
+                if better is not None:
+                    data.update(better)
 
             if data is None:
+                if "info" in parts:
+                    self._answered(db, artist_id)
                 # Not found: its window stands for the full fetch too, or
                 # an opened page would ask past it
                 db.execute(text(
@@ -1215,14 +1292,16 @@ class LastFmService:
                     "stored": {},
                 }
 
+            reasked = "info" in parts and self._answered(db, artist_id)
             if "tags" in parts:
                 db.execute(text(
                     "DELETE FROM external_metadata WHERE entity_type = 'artist' "
                     "AND entity_id = :id AND source = 'lastfm' AND metadata_type = 'info'"),
                     {"id": str(artist_id)})
-            elif "info" in parts and db.execute(text(
+            elif "info" in parts and (reasked or db.execute(text(
                     "SELECT NOT EXISTS (SELECT 1 FROM artist_tags WHERE artist_id = :id "
-                    "AND source = 'lastfm')"), {"id": str(artist_id)}).scalar():
+                    "AND source = 'lastfm')"), {"id": str(artist_id)}).scalar()):
+                # A re-ask's tags are the old spelling's page's: owed as well
                 self._upsert_metadata(db, entity_type="artist", entity_id=artist_id,
                                       source="lastfm", metadata_type="info",
                                       data={"bio_only": True})
@@ -1234,6 +1313,7 @@ class LastFmService:
                 "artist_id": artist_id,
                 "artist_name": artist_name,
                 "stored": stored,
+                "by_mbid": by_mbid,
                 "tags_count": len(data["tags"] or []),
                 "similar_count": len(data["similar"] or []),
             }
@@ -1255,6 +1335,8 @@ class LastFmService:
             # window.
             logger.warning("Last.fm error for artist %s: %s", artist_id, e)
             db.rollback()
+            if "info" in parts:
+                self._answered(db, artist_id)
             self._upsert_metadata(
                 db,
                 entity_type="artist",

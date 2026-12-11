@@ -547,21 +547,29 @@ NEGATIVE_CACHE_WINDOW = """
                                      ELSE INTERVAL '90 days' END)
 """
 
+# Whether an artist (aliased `a`) was asked of Last.fm under a spelling it
+# no longer asks by — his `reask` mark (lastfm_folded_ask_v1, B-407): every
+# call of his is due, whatever he holds and whatever Last.fm said of that
+# spelling, until its word on the new one (lastfm.LastFmService._answered).
+ARTIST_REASK = """EXISTS (SELECT 1 FROM external_metadata em
+                 WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                   AND em.source = 'lastfm' AND em.metadata_type = 'reask')"""
+
 # Whether Last.fm is due to be asked for the bio of an `artists` row aliased
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
-# B-27) and no verdict of the source within its window — the precondition of
-# the background step's top set and of every on-request ask (lastfm.ask_page,
-# ask_shown). Never of Various Artists (ARTIST_VARIOUS), nor his full set or
-# similars below, and LASTFM_TOP_SET never names him: where each ask's
-# artists are chosen.
+# B-27) and no verdict of the source within its window, or his reask mark —
+# the precondition of the background step's top set and of every on-request
+# ask (lastfm.ask_page, ask_shown). Never of Various Artists (ARTIST_VARIOUS),
+# a reask mark or not, nor his full set or similars below, and LASTFM_TOP_SET
+# never names him: where each ask's artists are chosen.
 ARTIST_BIO_DUE = f"""NOT {ARTIST_VARIOUS}
-     AND NOT EXISTS (SELECT 1 FROM artist_bios ab
+     AND ((NOT EXISTS (SELECT 1 FROM artist_bios ab
                     WHERE ab.artist_id = a.id AND ab.source = 'lastfm'
                       AND (ab.summary IS NOT NULL OR ab.content IS NOT NULL))
      AND NOT EXISTS (SELECT 1 FROM external_metadata em
                       WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
-    + NEGATIVE_CACHE_WINDOW + ")"
+    + NEGATIVE_CACHE_WINDOW + "))\n     OR " + ARTIST_REASK + ")"
 
 # Whether an artist (aliased `a`) of whom only the bio was fetched — the
 # `info` row a passive show leaves (lastfm.enrich_artist, LASTFM-LAZY-1) —
@@ -581,19 +589,23 @@ ARTIST_FULL_OWED = f"""NOT {ARTIST_VARIOUS}
 # bio is due; getTopTags where a passive show fetched the bio alone (the
 # `info` row) or nothing was ever fetched; getSimilar where none was ever
 # answered (`last_similar_sync`) and Last.fm's last verdict on the name is
-# not a miss or an error within its window. An opened page and the top set's
+# not a miss or an error within its window. All three while his reask mark
+# stands. An opened page and the top set's
 # fill ask exactly these, each counted.
 ARTIST_LASTFM_LACKS = f"""
        ({ARTIST_BIO_DUE}) AS info,
        ({ARTIST_FULL_OWED}
+        OR (NOT {ARTIST_VARIOUS} AND {ARTIST_REASK})
         OR ({ARTIST_BIO_DUE}
             AND NOT EXISTS (SELECT 1 FROM artist_tags at
                              WHERE at.artist_id = a.id AND at.source = 'lastfm'))) AS tags,
-       (a.last_similar_sync IS NULL AND NOT {ARTIST_VARIOUS}
-        AND NOT EXISTS (SELECT 1 FROM external_metadata em
-                         WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
-                           AND em.source = 'lastfm' AND em.metadata_type = 'bio'
-                           AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """)) AS similar"""
+       (NOT {ARTIST_VARIOUS}
+        AND ({ARTIST_REASK}
+             OR (a.last_similar_sync IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                                  WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                                    AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                                    AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """)))) AS similar"""
 
 # An artist nothing credits — no track, no album, no credit, no album credit — correlated
 # against an `artists` row aliased {a}: the clause every sweep of artists

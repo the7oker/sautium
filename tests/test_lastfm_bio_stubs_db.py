@@ -225,7 +225,7 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
     out = background_enrichment._step_missing_artists(30)
 
     assert _asked_info(sent) == sorted(due)
-    assert out == {"processed": 4, "success": 4, "not_found": 0, "errors": 0}
+    assert out == {"processed": 4, "success": 4, "not_found": 0, "errors": 0, "by_mbid": 0}
     for name, artist in due.items():
         assert _bio(cur, artist)[1].startswith(f"{name} is a band from Oulu.")
     assert _bio(cur, waiting["Written"])[0] == "A duo."

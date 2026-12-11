@@ -364,7 +364,10 @@ def jobs_facts(conn, sources: Sources) -> dict:
         return sources.backend.get(path) if sources.backend else None
 
     with conn.cursor() as cur:
-        cur.execute("SELECT fetch_status::text, count(*) FROM external_metadata GROUP BY 1")
+        # What the sources answered: a `reask` row is the node's own mark that
+        # an answer is owed again (lastfm_folded_ask_v1), no fetch of any
+        cur.execute("SELECT fetch_status::text, count(*) FROM external_metadata "
+                    "WHERE metadata_type <> 'reask' GROUP BY 1")
         fetch_status = dict(cur.fetchall())
         cur.execute("""
             SELECT left(error_message, 200), count(*) FROM external_metadata

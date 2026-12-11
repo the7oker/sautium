@@ -1014,7 +1014,15 @@ says whose limit it was — this node's share or the network's lane
 (`refused_own`, since 2026-12-11; `lastfm.budget_left`, `lastfm.held_back`,
 `lastfm.BudgetSpent`); a share that falls below what the key already spent
 is the same refusal. It costs a key at its share one refusal at each
-boundary it asks at. The Worker keeps a
+boundary it asks at. Since 2026-12-11 (LASTFM-MBID-1, B-407) a node asks
+an artist's name with its typographic marks folded to Last.fm's ASCII
+(`lastfm.asked_name`: ’ ‐ “ ” … — the stored name and its identity keep
+MusicBrainz's spelling), and once more by his one MBID only where the name's
+page is found with no bio and MusicBrainz names him otherwise beyond case
+and typography, that answer taken only as his MBID's page with a bio
+(`LastFmService._info_by_mbid`); the artists asked under a typographic
+spelling before were marked `reask` once (`lastfm_folded_ask_v1`), each of
+their calls due again until Last.fm's word. The Worker keeps a
 lookup's answer under exactly the name it asked Last.fm — composed and
 trimmed, its case its own — so no spelling a node sends stands in for
 another's; a kept answer carries the day it was fetched and the day it
@@ -1400,7 +1408,7 @@ external_metadata:
   entity_id   TEXT                  -- polymorphic, NOT an FK: the entity's
                                     -- uuid as text (genres included)
   source      VARCHAR(50)           -- 'lastfm' | 'genius' | 'lrclib' | ...
-  metadata_type metadata_kind       -- bio | info | stats | lyrics | description
+  metadata_type metadata_kind       -- bio | info | stats | lyrics | description | reask
   data        JSONB                 -- the response, or what identifies it
   fetch_status fetch_status         -- success | not_found | error
   UNIQUE (entity_type, entity_id, source, metadata_type)
@@ -1429,8 +1437,12 @@ Written by `backend/lastfm.py`, `backend/lrclib.py`, `backend/genius.py`.
 
 The `lastfm` / `stats` rows left two days later with migration 020
 (2026-09-20), when track statistics moved to ListenBrainz. Nothing writes
-`stats` or `info` since — Last.fm's calls are ledgered as `bio` and
-`description` — though both remain values of `metadata_kind`.
+`stats` since, though it remains a value of `metadata_kind`. Last.fm's calls
+are ledgered as `bio` and `description`; two kinds are marks of the node's
+own, no call: `info`, an artist whose bio was fetched alone and whose tags
+are owed (since 2026-12-09, LASTFM-LAZY-1), and `reask`, an artist asked
+under a spelling Last.fm is no longer asked by (since 2026-12-11,
+LASTFM-MBID-1).
 
 The ledger is node-local: it describes this node's own calls, so it rides in a
 node backup but in no share file and in no sync category

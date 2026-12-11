@@ -271,7 +271,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     from lastfm import (ARTIST_PARTS, BACKGROUND, LastFmService, budget_left, claim,
                         internal_failures, note_internal_failure, release)
 
-    stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0}
+    stats = {"processed": 0, "success": 0, "not_found": 0, "errors": 0, "by_mbid": 0}
     lastfm = LastFmService(BACKGROUND)
 
     sql = text(f"""
@@ -334,6 +334,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
                     break
                 if result["status"] == "success":
                     stats["success"] += 1
+                    stats["by_mbid"] += result["by_mbid"]
                 elif result["status"] == "not_found":
                     stats["not_found"] += 1
                 else:

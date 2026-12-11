@@ -518,7 +518,8 @@ def test_an_outage_spends_nothing_and_arms_the_first_window(cur, route, kind):
 
     out = background_enrichment._step_missing_artists(30)
 
-    assert out == {"processed": 0, "success": 0, "not_found": 0, "errors": 0, "unavailable": True}
+    assert out == {"processed": 0, "success": 0, "not_found": 0, "errors": 0, "by_mbid": 0,
+                   "unavailable": True}
     assert route.asked == 2
     assert _ledger(cur) == {} and lastfm.month_spent() == 0 and _shares(cur) == {}
     strikes, left, reason = _cooldown(cur)
