@@ -262,6 +262,9 @@ def test_the_librarys_own_word_that_its_sets_changed_counts_again(bg, db, monkey
     on its own, with no pass: the figures follow the owned set."""
     _seed(db)
     _profile(monkeypatch, "on")
+    # the pass held until the listener's sweep said its figures: what follows
+    # is the word's, never a late sweep's
+    monkeypatch.setattr(bg, "_run_network_steps", _held_until_the_first_figures(bg))
     with _loop_running(bg):
         _said(bg, _pass_ended)
         _sql(db, "DELETE FROM media_files WHERE file_path = '/music/a/04.flac'")

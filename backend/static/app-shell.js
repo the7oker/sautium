@@ -21176,8 +21176,8 @@
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
-  // what its step would take next, as last counted when what it counts
-  // changed (background_enrichment.recount) — or, where the text model
+  // what its step would take next, as last counted where vectors are made
+  // and when the owned set changes (background_enrichment.recount) — or, where the text model
   // does not run here, why none is made. Draft words (BG-ROWS-1).
   const TEXT_COVERAGE_KINDS = [['tracks', 'Track details'], ['lyrics', 'Lyrics'],
                                ['bios', 'Artist bios'], ['genres', 'Genre descriptions']];

@@ -242,8 +242,8 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   hours (and the databases' night window, named and linked), Background
   work (Background enrichment and its lines; since 2026-12-11, BG-ROWS-1,
   the Last.fm allowance, then the text embeddings embedded and waiting per
-  kind, counted when what they count changed — the library's word that its
-  sets changed, a pass's or an analysis run's end), Disk (Downloaded
+  kind, counted where vectors are made — a pass's or an analysis run's end
+  — and at the library's word that its owned set changed), Disk (Downloaded
   models).
   Its page HQPlayer on this machine (`#more/machine-hqplayer`, the owner's
   word of 2026-12-08) holds HQPlayer's state, the DAC row with its notice,

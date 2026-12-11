@@ -670,9 +670,9 @@ _recount_lock = threading.Lock()
 def recount() -> None:
     """Count the text half's coverage again for This machine's rows, where
     the text model runs here; the caller's Library wake says it. About 0.2 s
-    on a library of 38k tracks (BG-ROWS-1), so it is counted when what it
-    counts changed — vectors made (a pass's end, an analysis run's end) or
-    the library's sets (_LIBRARY_CHANGED) — never at a page's read, which a
+    on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
+    are made (a pass's end, an analysis run's end) and when the owned set
+    changes (_LIBRARY_CHANGED) — never at a page's read, which a
     scan asks for several times a second. A read for the page, as the page's
     own: it does not wait for the music. Two at once count in turn, so the
     later count's figures are the ones kept. A count that fails leaves the
@@ -682,14 +682,19 @@ def recount() -> None:
     if not hardware_profile.resolve().ml_available:
         return
     try:
-        with _recount_lock:
-            _set(coverage=_count_coverage())
+        _count_now()
     except Exception as e:
         logger.error(f"Counting the text embeddings failed: {e}", exc_info=True)
 
 
-# The library's own word that its sets changed: a scan queue's end (every
-# exit — an import, a prune, a copy set aside as away) and files removed (the
+def _count_now() -> None:
+    with _recount_lock:
+        _set(coverage=_count_coverage())
+
+
+# The library's own word that its owned set changed: a scan's end (every exit
+# of the scan queue — an import, a prune, a copy set aside as away — and an
+# HQPlayer library's import that added files) and files removed (the
 # media_files and hqp_library_files delete triggers, a copy set aside, a
 # track's id the canon rewrote); and each (re)connect, which sweeps what was
 # said while nobody listened — the loop's first figures among them, before a
@@ -698,8 +703,11 @@ _LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
 def _recount_and_say(_notifies: Optional[list] = None) -> None:
+    """The listener's count: the database's trouble is the listener's to
+    outlive — said once, and the sweep made again on a new connection — so
+    it is not caught here (db_pool.Listener)."""
     from routers.settings import notify_library_subscribers
-    recount()
+    _count_now()
     notify_library_subscribers()
 
 
