@@ -768,8 +768,9 @@ def get_similar_albums(
     Computed per view (~0.3s in the FastAPI threadpool; the shelf loads async)
     — the old read-through cache fossilised (new rips never joined old albums'
     neighbour lists) and silently served a dead embedding space after the mean
-    flip. Owned AND phantom neighbours rank together purely by similarity;
-    tiles hydrate via the shared phantom-aware hydrator, so a phantom neighbour
+    flip. Owned neighbours and phantom ones whose analysis covers their own
+    tracklist but for 1–2 tracks (album_similarity, B-395) rank together
+    purely by similarity; tiles hydrate via the shared phantom-aware hydrator, so a phantom neighbour
     renders with its CAA cover and routes to the streamable album page.
     """
     from album_similarity import compute_similar
