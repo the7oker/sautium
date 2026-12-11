@@ -544,8 +544,9 @@ def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
     """Asked, sent or forgotten, the row is drawn where it was at its × —
     the node's own row of it not drawn, a read without it no gap: the chat
     row's confirm bar over it (the same classes, Cancel last, where the ×
-    was), a question that names no device; disabled while the Forget is out; forgotten, still, with no button and
-    nothing to pick. Never the empty list's words in its place."""
+    was), a question that names no device; disabled while the Forget is
+    out; forgotten, still, with no button and nothing to pick. Never the
+    empty list's words in its place."""
     held = out["held"]
     asked = held["asked"]
     assert asked.count('data-dlna-row') == 3

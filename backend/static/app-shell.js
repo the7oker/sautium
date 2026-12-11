@@ -19784,7 +19784,7 @@
   /* A renderer's Forget (B-370, DLNA-FORGET-1). Its × asks in the row's own
      place, as a chat's trash does (`confirmDeleteRow`, the same bar): the
      question on the left, Forget and Cancel on the right, Cancel where the
-     × was — the second tap of a double-tap on the × cancels, harmless;
+     × was, so the second tap of a double-tap on the × cancels — harmless.
      - the question stays until a tap answers it, its buttons disabled while
        the Forget is out;
      - forgotten, the row stays, still, in its place for the visit, so the
@@ -20331,14 +20331,18 @@
     list.addEventListener('click', (e) => {
       const forget = e.target.closest('[data-action="remove-renderer"]');
       if (forget) {
+        // a triple tap's third lands on the × that Cancel gave back
+        if (e.detail > 1) return;
         // one Forget at a time on the screen, from its question to its answer
-        if (e.detail > 1 || root.dataset.busy) return;
         onceInFlight(root, () => _forgetRenderer(root, forget.closest('[data-dlna-row]')));
         return;
       }
       const answer = e.target.closest('[data-forget-answer]');
       if (answer) {
-        answerHeld(answer, answer.dataset.forgetAnswer === 'yes');
+        const yes = answer.dataset.forgetAnswer === 'yes';
+        // a refusal that answers inside a double-tap on Forget asks again
+        // under its second tap: that tap is no second Forget
+        if (!(yes && e.detail > 1)) answerHeld(answer, yes);
         return;
       }
       const pick = e.target.closest('[data-action="select-renderer"]');
@@ -20347,9 +20351,13 @@
       if (r) putOutput({ type: 'dlna', renderer: r });
     });
     list.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || !e.target.closest('[data-held-udn]')) return;
-      // a question's Cancel, and nothing more: the tablet's window stays
-      if (answerHeld(e.target, false)) e.stopPropagation();
+      const at = e.key === 'Escape' && e.target.closest('[data-held-udn]');
+      const held = at && _outputForgets.get(at.dataset.heldUdn);
+      if (!held || held.state === 'forgotten') return;
+      // the question owns Escape, its Forget sent or not: a Cancel when it
+      // can be one, and the tablet's window stays
+      e.stopPropagation();
+      answerHeld(e.target, false);
     });
     _markHeldRows(root);
     const gear = root.querySelector('[data-action="hqp-settings"]');

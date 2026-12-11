@@ -7745,7 +7745,7 @@ html { -webkit-tap-highlight-color: transparent; }
    the row as drawn at its × holds the place, hidden, so nothing below moves;
    over it the chat row's confirm bar (.ai-confirm-bar, its sizes), Cancel
    where the × was. Forgotten, the row stays, still, for the visit. */
-/* a desktop double-click on the × selects no word of the question */
+/* the bar's words are no text to select, like any row's ("A tap is a tap") */
 .form-row.output-held { position: relative; user-select: none; -webkit-user-select: none; }
 .output-held-under { visibility: hidden; }
 .output-held-over {
