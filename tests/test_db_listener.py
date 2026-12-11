@@ -291,7 +291,7 @@ def test_a_handler_s_bug_on_the_last_channel_ends_the_listener_said_and_reported
             _until(lambda: heard.connects == 1)
             notify("first")
             said = _ended(caplog, listener, channel, f"test-listener: its handler failed on {channel} — "
-                                                     f"that channel dropped, the rest listen on")
+                                                     f"the last channel dropped, the listener ends")
             assert said.exc_info[1] is raised
         finally:
             listener.stop()
@@ -620,7 +620,7 @@ def test_a_bug_in_a_listen_loop_s_handler_drops_its_channel_alone(channel, caplo
     failed = [r for r in caplog.records if r.name == "desktop.p2p.sync_walk" and r.levelno >= logging.WARNING]
     assert [r.getMessage() for r in failed] == [
         f"LISTEN {channel}: its handler failed — that channel dropped, the rest listen on",
-        f"LISTEN {other}: its handler failed — that channel dropped, the rest listen on"]
+        f"LISTEN {other}: its handler failed — the last channel dropped, the loop ends"]
 
 
 def test_a_listen_loop_s_lost_connection_is_said_once_and_listened_again(channel, notify, caplog):

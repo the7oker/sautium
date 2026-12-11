@@ -400,14 +400,19 @@ class Listener:
                     by_channel.setdefault(note.channel, []).append(note)
                 conn.notifies.clear()
                 for channel, notifies in by_channel.items():
+                    # A note's channel is the server's, folded to lower case:
+                    # every name LISTENed here is written so
                     if channel not in live:          # dropped while these were on their way
                         continue
                     try:
                         trouble = self._db_trouble(self.on_notify, notifies)
                     except Exception as e:
-                        logger.exception("%s: its handler failed on %s — that channel dropped, the rest "
-                                         "listen on", self.name, channel)
+                        if any(key.fileobj is wake for key, _ in sel.select(0)):
+                            return None              # stopped meanwhile: nothing to say
                         live.remove(channel)
+                        logger.exception("%s: its handler failed on %s — %s", self.name, channel,
+                                         "that channel dropped, the rest listen on" if live
+                                         else "the last channel dropped, the listener ends")
                         self._stopped([channel], e)
                         if not live:
                             return None

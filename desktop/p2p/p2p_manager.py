@@ -1370,7 +1370,8 @@ class P2PManager:
 
     async def _listen_for_db_notifications(self):
         """LISTEN for what the backend says to the launcher's own services
-        (sync_walk.listen: a bug ends the loop, said by its task's owner).
+        (sync_walk.listen: a channel's bug drops that channel, the loop's own
+        ends it, said by its task's owner; either reported for support).
 
         sautium_chat wakes the chat client's pass instantly when the
         backend inserts a new outgoing message (ChatClient.chat_notes); sautium_diag (the
@@ -1393,26 +1394,29 @@ class P2PManager:
             self._cert_wake.set()
 
     async def _db_notes(self, conn, notes: list) -> None:
-        """One channel's notifies (sync_walk.listen: a bug here drops that
-        channel alone)."""
-        channels = {note.channel for note in notes}
-        if self._chat_client:
-            self._chat_client.chat_notes(notes)
-        replies = replied_friends(notes)
-        if replies:
-            await self._ping_wake_for(conn, replies)
-        if self._diag:
-            self._diag.notes(channels)
-        if "sautium_relay_off" in channels and self._sync_server:
-            # The owner switched relaying off: the slots held end
-            # now, and the capability goes with them.
-            self._sync_server.close_relay_clients()
-            if self._dht_service:
-                self._dht_service.withdraw_capability("relay")
-        if ("sautium_identity_rotated" in channels
-                and self._on_identity_rotated_cb):
-            self._on_identity_rotated_cb()
-        if "sautium_identity_cert" in channels:
+        """One channel's notifies, each channel's work its own: a bug here
+        drops the channel it serves, never another (sync_walk.listen)."""
+        channel = notes[0].channel
+        if channel == "sautium_chat":
+            if self._chat_client:
+                self._chat_client.chat_notes(notes)
+            replies = replied_friends(notes)
+            if replies:
+                await self._ping_wake_for(conn, replies)
+        elif channel in ("sautium_diag", "sautium_diag_consent"):
+            if self._diag:
+                self._diag.notes({channel})
+        elif channel == "sautium_relay_off":
+            if self._sync_server:
+                # The owner switched relaying off: the slots held end
+                # now, and the capability goes with them.
+                self._sync_server.close_relay_clients()
+                if self._dht_service:
+                    self._dht_service.withdraw_capability("relay")
+        elif channel == "sautium_identity_rotated":
+            if self._on_identity_rotated_cb:
+                self._on_identity_rotated_cb()
+        elif channel == "sautium_identity_cert":
             self._certificate_stored()
 
     async def _ping_wake_for(self, conn, friend_ids: set) -> None:

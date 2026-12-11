@@ -390,7 +390,8 @@ async def wait_readable(conn) -> None:
 # The database's trouble — PostgreSQL restarted, the socket dropped, a
 # statement it failed (OperationalError is its class for all of them) — is
 # the one failure a LISTEN loop outlives, on a new connection: anything
-# else is a bug, and ends it (B-376: a bug said at debug and retried every
+# else is a bug — its channel dropped, or the loop ended when the bug is the
+# loop's own step, said and reported (B-376: a bug said at debug and retried every
 # 5 s hung a test file 45 minutes, and on a launcher would have left every
 # channel of its loop deaf, nothing in the log).
 LOST_CONNECTION = (psycopg2.OperationalError, psycopg2.InterfaceError)
@@ -463,6 +464,8 @@ async def listen(db_dsn: str, channels: Iterable[str],
                     by_channel.setdefault(note.channel, []).append(note)
                 conn.notifies.clear()
                 for channel, notes in by_channel.items():
+                    # A note's channel is the server's, folded to lower case:
+                    # every name LISTENed here is written so
                     if channel not in live:          # dropped while these were on their way
                         continue
                     try:
@@ -475,9 +478,12 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         # does the same)
                         logger.warning("LISTEN %s: a handler failed: %s", channel, str(e).strip())
                     except Exception as e:
-                        logger.exception("LISTEN %s: its handler failed — that channel dropped, the rest "
-                                         "listen on", channel)
+                        if not running():            # its owner stopping: nothing to say
+                            return
                         live.remove(channel)
+                        logger.exception("LISTEN %s: its handler failed — %s", channel,
+                                         "that channel dropped, the rest listen on" if live
+                                         else "the last channel dropped, the loop ends")
                         await _stopped(diag_record, [channel], e)
                         if not live:
                             return
