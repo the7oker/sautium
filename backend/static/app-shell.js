@@ -1198,8 +1198,8 @@
      A control the trail points at is often past the fold, and a mark the
      user cannot see teaches nothing. The puck is a handle that rides the
      bottom of the viewport while the target is out of sight, lands exactly
-     on it as it scrolls into view, and slides under it — the control it
-     points at is the thing that hides it. Tapping it scrolls the target to
+     on it as it scrolls into view, and slides under the card the control
+     stands in (style.css raises it over the rail). Tapping it scrolls the target to
      the puck's own resting place, so the button arrives under the finger
      that asked for it.
 

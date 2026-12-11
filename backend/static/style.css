@@ -4758,11 +4758,9 @@ a.am-kind { text-decoration: none; }
 }
 .hqp-chip-btn:disabled { color: var(--color-text-dim); cursor: default; }
 .hqp-chip-btn.is-danger { color: var(--color-negative); }
-/* A guided chip: the trail's dot after its text, and an opaque ground
-   raised above the puck, as for .btn-secondary.is-guided. */
+/* A guided chip: the trail's dot after its text, on the ground of
+   .btn-secondary.is-guided. */
 .hqp-chip-btn.is-guided {
-  position: relative;
-  z-index: 21;
   background: var(--color-foundation);
   border-color: var(--color-amber);
 }
@@ -8196,11 +8194,8 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 /* .btn is a flex row with its own gap, so the dot needs no margin. The
    opaque ground is load-bearing: a secondary button is transparent, and
-   the puck below has to disappear behind this one. */
-.btn.is-guided {
-  position: relative;
-  z-index: 21;
-}
+   where it stands on no card (Analyse library) the puck has to disappear
+   behind the button itself. */
 .btn-secondary.is-guided {
   background: var(--color-foundation);
   border-color: var(--color-amber);
@@ -8221,13 +8216,6 @@ html { -webkit-tap-highlight-color: transparent; }
   background: var(--color-amber);
 }
 .profile-btn.primary.is-guided::after { background: currentColor; }
-/* Raised over the puck, which slides under them (an opaque ground for the link) */
-.btn-link.is-guided,
-.profile-btn.is-guided {
-  position: relative;
-  z-index: 21;
-}
-.btn-link.is-guided { background: var(--color-surface); }
 
 /* A fault's mark (is-guided-fault: something broke, not a step to take) is
    red, the colour a fault's state is said in (.form-value.is-fault), and it
@@ -8260,8 +8248,22 @@ html { -webkit-tap-highlight-color: transparent; }
 /* The rail is an out-of-flow strip from the top of the screen down to the
    target's centre (height measured in attachGuidePuck). Its only job is to
    be the puck's containing block: a sticky box cannot leave it, so the
-   puck stops exactly on the control and slides under it. */
+   puck stops exactly on the control, under its raised block (below). */
 .screen.has-guide-rail { position: relative; }
+
+/* The puck hides under the block its control stands in, not under the
+   control: the card around it (a settings card, an HQPlayer section) or,
+   on no card, the control's own row of buttons rises over the rail (21 over
+   its 20, in the stacking context the screen sits in — the document, or the
+   tablet's section window: nothing between the screen and the card makes
+   one), so the puck and its shadow slide under the card's opaque ground. Only while the control is guided — every other card stays
+   under the floating puck. */
+.form-group:has([data-guide-scroll].is-guided),
+.hqp-section:has([data-guide-scroll].is-guided),
+.btn-row:has(> [data-guide-scroll].is-guided) {
+  position: relative;
+  z-index: 21;
+}
 
 .guide-rail {
   position: absolute;
