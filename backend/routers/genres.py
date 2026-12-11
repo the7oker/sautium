@@ -4,16 +4,17 @@ Genre detail endpoint.
 Aggregates everything the Genre screen needs in a single roundtrip:
 identity (id + name), description (preferring summary; falls back to
 content), a representative album cover (most-tracks-in-genre as a soft
-proxy for "iconic for this genre in *your* library"), and the artist
-list ranked by relevance — primary track count in this genre, with
-local play count as a tiebreaker.
+proxy for "iconic for this genre in *your* library"), and the first
+page of the artist list ranked by relevance — Last.fm weight, then primary
+track count in this genre, then local play count — with the whole list's
+size; the rest of the list comes at "See all" (/{id}/artists).
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from db_pool import db_query, db_query_one
 from playback.manager import active_hqp_endpoint
-from sql_queries import HERE, best_rip_order, owned_rank
+from sql_queries import ARTIST_OWNED_SET, HERE, best_rip_order, owned_rank
 
 
 router = APIRouter(prefix="/api/genres", tags=["genres"])
@@ -34,6 +35,115 @@ def top_genres(limit: int = 14) -> dict:
         LIMIT %(limit)s
     """, {"limit": min(int(limit), 40)})
     return {"genres": rows}
+
+
+# The artists shown with the page; the rest come at "See all"
+# (GET /{genre_id}/artists). The stat line counts the whole cohort.
+ARTISTS_SHOWN = 60
+
+# An artist is in the genre — the artist page's rule (genre_queries), so
+# artist-X-on-genre-Y and genre-Y-on-artist-X agree — if either:
+#   * a Last.fm artist tag that names the genre (tags.name_key = genres.name_key:
+#     "nu-jazz" is "Nu Jazz") weighs >= 10, the signal the artist hero's chips
+#     read; or
+#   * the artist is primary on >= 5 owned tracks on albums tagged with the genre
+#     (album_genres), which finds niche artists Last.fm tags weakly.
+# Ranked by the Last.fm weight, then those tracks, then local plays, then name.
+#
+# Every owned-side read is driven from the owned files (owned_primary, about
+# 1 % of the tracks), never from the cohort: a tagged phantom artist's
+# discography is in track_artists, and walking it from the artist read 450 k
+# rows for Electronic on the master's copy. is_owned is the product's one rule
+# (ARTIST_OWNED_SET): a composer or an artist MusicBrainz credits an owned
+# album to is owned here as on his own page.
+_COHORT_CTES = """
+    WITH g AS (
+        SELECT id, name_key FROM genres WHERE id = %(id)s::uuid
+    ),
+    via_tag AS (
+        SELECT at.artist_id, MAX(at.weight) AS weight
+          FROM tags tg
+          JOIN artist_tags at ON at.tag_id = tg.id
+         WHERE tg.name_key = (SELECT name_key FROM g) AND at.weight >= 10
+         GROUP BY at.artist_id
+    ),
+    owned_primary AS MATERIALIZED (
+        SELECT f.track_id, f.album_variant_id, ta.artist_id
+          FROM owned_files f
+          JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+    ),
+    via_track AS (
+        SELECT gt.artist_id, COUNT(*) AS track_count,
+               COALESCE(SUM(lps.play_count), 0) AS plays
+          FROM (SELECT DISTINCT op.artist_id, op.track_id
+                  FROM owned_primary op
+                  JOIN album_variants av ON av.id = op.album_variant_id
+                  JOIN album_genres ag ON ag.album_id = av.album_id
+                                      AND ag.genre_id = (SELECT id FROM g)) gt
+          LEFT JOIN local_play_stats lps ON lps.track_id = gt.track_id
+         GROUP BY gt.artist_id
+        HAVING COUNT(*) >= 5
+    ),
+    cohort AS MATERIALIZED (
+        SELECT COALESCE(vt.artist_id, vk.artist_id) AS artist_id,
+               COALESCE(vt.weight, 0) AS weight,
+               COALESCE(vk.track_count, 0) AS track_count,
+               COALESCE(vk.plays, 0) AS plays
+          FROM via_tag vt FULL JOIN via_track vk ON vk.artist_id = vt.artist_id
+    )"""
+
+# The stat line's tracks and albums: the cohort's primary owned output, which
+# says more than the tracks tagged with the genre where Last.fm's artist tags
+# are the stronger signal (older and niche genres).
+_COUNTS_CTE = """,
+    counts AS (
+        SELECT COUNT(DISTINCT op.track_id) AS tracks, COUNT(DISTINCT av.album_id) AS albums
+          FROM owned_primary op
+          JOIN cohort c ON c.artist_id = op.artist_id
+          JOIN album_variants av ON av.id = op.album_variant_id
+    )"""
+
+
+def _page_sql(with_counts: bool) -> str:
+    counts_cte, counts_cols, counts_join = (
+        (_COUNTS_CTE, ", k.tracks, k.albums", " CROSS JOIN counts k") if with_counts else ("", "", ""))
+    return f"""{_COHORT_CTES}{counts_cte},
+    page AS (
+        SELECT c.artist_id, a.name, c.weight, c.track_count, c.plays,
+               COUNT(*) OVER () AS total
+          FROM cohort c JOIN artists a ON a.id = c.artist_id
+         ORDER BY c.weight DESC, c.track_count DESC, c.plays DESC, a.name, c.artist_id
+         LIMIT %(limit)s OFFSET %(offset)s
+    ),
+    owned AS ({ARTIST_OWNED_SET})
+    SELECT p.artist_id::text AS id, p.name,
+           p.weight::int AS weight, p.track_count::int AS track_count,
+           p.plays::int AS plays, o.artist_id IS NOT NULL AS is_owned,
+           p.total{counts_cols}
+      FROM page p
+      LEFT JOIN owned o ON o.artist_id = p.artist_id{counts_join}
+     ORDER BY p.weight DESC, p.track_count DESC, p.plays DESC, p.name, p.artist_id
+"""
+
+
+_PAGE_SQL = _page_sql(False)
+_FIRST_PAGE_SQL = _page_sql(True)
+
+
+def _cohort(genre_id: str, limit, offset: int, with_counts: bool = False) -> dict:
+    """A page of the genre's artists ({id, name, weight, track_count, plays,
+    is_owned}) from `offset`, `limit` None for all the rest; with_counts adds
+    the cohort's size and its owned tracks and albums (the stat line)."""
+    rows = db_query(_FIRST_PAGE_SQL if with_counts else _PAGE_SQL,
+                    {"id": genre_id, "limit": limit, "offset": offset})
+    first = rows[0] if rows else {}
+    out = {"artists": [{k: r[k] for k in ("id", "name", "weight", "track_count", "plays", "is_owned")}
+                       for r in rows]}
+    if with_counts:
+        out.update(artist_count=int(first.get("total") or 0),
+                   track_count=int(first.get("tracks") or 0),
+                   album_count=int(first.get("albums") or 0))
+    return out
 
 
 @router.get("/{genre_id}")
@@ -73,97 +183,7 @@ def get_genre(genre_id: str) -> dict:
     # frontend. No precomputed cover_id needed; /api/covers/by-artist
     # lazy-resolves the photo from Last.fm on first hit.
 
-    # Artists in this genre — same evidence model as the artist
-    # detail page (so artist-X-on-genre-Y and genre-Y-on-artist-X
-    # stay in sync). An artist is "in" the genre if either:
-    #   * Last.fm artist-level tag for the genre carries
-    #     weight >= 10 ("authoritative" signal; same source as the
-    #     artist hero's chip row), OR
-    #   * the artist has at least 5 primary tracks on albums tagged
-    #     with the genre (album_genres) ("library-derived" signal —
-    #     picks up niche artists with weak Last.fm tagging but heavy
-    #     genre coverage in this library).
-    # Last.fm weight is the primary sort key — track-level evidence
-    # is supplementary, surfaced after every weighted artist.
-    artist_rows = db_query("""
-        WITH g AS (
-            SELECT id,
-                   regexp_replace(LOWER(name), '[^a-z0-9]', '', 'g') AS norm
-            FROM genres WHERE id = %(id)s::uuid
-        ),
-        via_tag AS (
-            SELECT a.id::text AS id, a.name,
-                   COALESCE(at.weight, 0)::int AS lastfm_weight,
-                   0::int AS track_count,
-                   0::int AS plays
-            FROM artists a
-            JOIN artist_tags at ON at.artist_id = a.id
-            JOIN tags ag ON ag.id = at.tag_id
-            WHERE regexp_replace(LOWER(ag.name), '[^a-z0-9]', '', 'g')
-                = (SELECT norm FROM g)
-              AND COALESCE(at.weight, 0) >= 10
-        ),
-        via_track AS (
-            SELECT a.id::text AS id, a.name,
-                   0::int AS lastfm_weight,
-                   COUNT(DISTINCT t.id)::int AS track_count,
-                   COALESCE(SUM(lps.play_count), 0)::int AS plays
-            FROM artists a
-            JOIN track_artists ta
-              ON ta.artist_id = a.id AND ta.role = 'primary'
-            JOIN tracks t ON t.id = ta.track_id
-            LEFT JOIN local_play_stats lps ON lps.track_id = t.id
-            WHERE EXISTS (
-                SELECT 1 FROM owned_files mf
-                JOIN album_variants av ON av.id = mf.album_variant_id
-                JOIN album_genres ag ON ag.album_id = av.album_id
-                WHERE mf.track_id = t.id AND ag.genre_id = (SELECT id FROM g)
-            )
-            GROUP BY a.id, a.name
-            HAVING COUNT(DISTINCT t.id) >= 5
-        )
-        SELECT id, name,
-               MAX(lastfm_weight)::int AS weight,
-               MAX(track_count)::int   AS track_count,
-               MAX(plays)::int         AS plays,
-               EXISTS (SELECT 1 FROM owned_files mf
-                       JOIN track_artists ta ON ta.track_id = mf.track_id
-                       WHERE ta.artist_id = u.id::uuid) AS is_owned
-        FROM (SELECT * FROM via_tag UNION ALL SELECT * FROM via_track) u
-        GROUP BY id, name
-        ORDER BY weight DESC, track_count DESC, plays DESC, name
-    """, {"id": genre_id})
-
-    artist_uuids = [r["id"] for r in artist_rows]
-    if artist_uuids:
-        # Tracks/albums are scoped to the matched cohort's primary
-        # output in the user's library — broader than just tracks
-        # tagged with this genre, which understates the picture
-        # whenever Last.fm artist-level tagging is stronger signal
-        # than per-track tagging (typical for older or niche genres).
-        cohort_counts = db_query_one("""
-            SELECT COUNT(DISTINCT t.id)::int AS tracks,
-                   COUNT(DISTINCT al.id)::int AS albums
-            FROM track_artists ta
-            JOIN tracks t ON t.id = ta.track_id
-            JOIN owned_files mf ON mf.track_id = t.id
-            JOIN album_variants av ON av.id = mf.album_variant_id
-            JOIN albums al ON al.id = av.album_id
-            WHERE ta.role = 'primary'
-              AND ta.artist_id::text = ANY(%(ids)s)
-        """, {"ids": artist_uuids})
-        genre["track_count"] = (cohort_counts and cohort_counts["tracks"]) or 0
-        genre["album_count"] = (cohort_counts and cohort_counts["albums"]) or 0
-    else:
-        genre["track_count"] = 0
-        genre["album_count"] = 0
-
-    # Return the full cohort — frontend tiles use loading="lazy" so
-    # the browser only fetches photos as the user scrolls, and the
-    # stat line stays honest with the grid below it (no "X of Y"
-    # split between header and tiles).
-    genre["artist_count"] = len(artist_rows)
-    genre["artists"] = artist_rows
+    genre.update(_cohort(genre_id, ARTISTS_SHOWN, 0, with_counts=True))
 
     # Popular tracks for this genre — hybrid rank weighted by how
     # strongly each track belongs to the genre.
@@ -197,23 +217,49 @@ def get_genre(genre_id: str) -> dict:
     hqp_id = active_hqp_endpoint()
     genre["popular_tracks"] = db_query(f"""
         WITH g AS (
-            SELECT id,
-                   regexp_replace(LOWER(name), '[^a-z0-9]', '', 'g') AS norm
-            FROM genres WHERE id = %(id)s::uuid
+            SELECT id, name_key FROM genres WHERE id = %(id)s::uuid
         ),
         artist_weights AS (
-            SELECT a.id AS artist_id,
-                   MAX(at.weight)::int AS weight
-            FROM artists a
-            JOIN artist_tags at ON at.artist_id = a.id
-            JOIN tags tg ON tg.id = at.tag_id
-            WHERE regexp_replace(LOWER(tg.name), '[^a-z0-9]', '', 'g')
-                = (SELECT norm FROM g)
-            GROUP BY a.id
+            SELECT at.artist_id, MAX(at.weight)::int AS weight
+            FROM tags tg
+            JOIN artist_tags at ON at.tag_id = tg.id
+            WHERE tg.name_key = (SELECT name_key FROM g)
+            GROUP BY at.artist_id
+        ),
+        copies AS (
+            SELECT mf.id, mf.track_id, mf.duration_seconds,
+                   mf.is_lossless, mf.sample_rate, mf.bit_depth,
+                   av.location, av.hqp_endpoint_id, {HERE} AS here, av.album_id
+            FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+            UNION ALL
+            SELECT hf.id, hf.track_id, hf.duration_seconds,
+                   hf.is_lossless, hf.sample_rate, hf.bit_depth,
+                   av.location, av.hqp_endpoint_id, true, av.album_id
+            FROM hqp_library_files hf JOIN album_variants av ON av.id = hf.album_variant_id
+        ),
+        -- Driven from the copies (a tagged phantom artist's discography is
+        -- in track_artists: walked from the weighted artists it read 620 k
+        -- rows for Electronic on the master's copy)
+        copy_primary AS MATERIALIZED (
+            SELECT f.track_id, ta.artist_id FROM copies f
+            JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
+        ),
+        -- The tracks whose relevance is above 0: a copy on an album of the
+        -- genre, or a primary artist the genre's tag weighs. Every row of such
+        -- a track is kept below (the tag is read over all its copies); the
+        -- rest of the library would only be dropped there, after its
+        -- popularity was summed.
+        relevant AS (
+            SELECT f.track_id FROM copies f
+            JOIN album_genres ag ON ag.album_id = f.album_id AND ag.genre_id = (SELECT id FROM g)
+            UNION
+            SELECT cp.track_id FROM copy_primary cp
+            JOIN artist_weights aw ON aw.artist_id = cp.artist_id AND aw.weight > 0
         ),
         track_pop AS (
             SELECT tm.track_id, SUM(lr.listen_count) AS listens
-            FROM track_mbids tm
+            FROM relevant r
+            JOIN track_mbids tm ON tm.track_id = r.track_id
             JOIN lb_recording lr ON lr.recording_mbid = tm.recording_mbid
             GROUP BY tm.track_id
         ),
@@ -233,20 +279,11 @@ def get_genre(genre_id: str) -> dict:
                    )::int AS relevance_pct,
                    COALESCE(lps.play_count, 0)::int AS local_plays,
                    COALESCE(tp.listens, 0)::bigint AS lb_listens
-            FROM tracks t
+            FROM relevant r
+            JOIN tracks t ON t.id = r.track_id
             JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
             JOIN artists a ON a.id = ta.artist_id
-            JOIN (
-                SELECT mf.id, mf.track_id, mf.duration_seconds,
-                       mf.is_lossless, mf.sample_rate, mf.bit_depth,
-                       av.location, av.hqp_endpoint_id, {HERE} AS here, av.album_id
-                FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-                UNION ALL
-                SELECT hf.id, hf.track_id, hf.duration_seconds,
-                       hf.is_lossless, hf.sample_rate, hf.bit_depth,
-                       av.location, av.hqp_endpoint_id, true, av.album_id
-                FROM hqp_library_files hf JOIN album_variants av ON av.id = hf.album_variant_id
-            ) f ON f.track_id = t.id
+            JOIN copies f ON f.track_id = t.id
             JOIN albums al ON al.id = f.album_id
             LEFT JOIN album_genres ag
                    ON ag.album_id = f.album_id AND ag.genre_id = (SELECT id FROM g)
@@ -263,7 +300,7 @@ def get_genre(genre_id: str) -> dict:
             CASE WHEN lb_listens > 0 THEN 0 ELSE 1 END,
             lb_listens * relevance_pct DESC,
             local_plays * relevance_pct DESC,
-            title
+            title, track_id
         LIMIT 5
     """, {"id": genre_id, "hqp_id": hqp_id, "gone": gone_prefixes()})
     # The credit line names ListenBrainz only where its numbers actually
@@ -272,3 +309,10 @@ def get_genre(genre_id: str) -> dict:
                                      for t in genre["popular_tracks"])
 
     return genre
+
+
+@router.get("/{genre_id}/artists")
+def get_genre_artists(genre_id: str, offset: int = Query(ARTISTS_SHOWN, ge=0)) -> dict:
+    """The genre's artists past the page's first ARTISTS_SHOWN, all of them:
+    the grid's "See all"."""
+    return _cohort(genre_id, None, offset)

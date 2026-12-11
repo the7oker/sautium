@@ -220,6 +220,7 @@ The key modules, each with the document that holds its record (that doc's
 | `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` | the console setup of a Linux Docker node; the one tier rule | NODE-RUNTIME |
 | `backend/library_root.py` + `backend/mount_watch.py` | the library's folders and roots; disks plugged in | NODE-RUNTIME |
 | `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` | new music appears by itself; the folder rule of album identity | NODE-RUNTIME |
+| `backend/library_counts.py` | the Library and Streaming library screens' figures as state, counted at the library's word | INFORMATION-ARCHITECTURE |
 | `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` | the host agent of a Linux node, and the node's side | NODE-RUNTIME |
 | `desktop/console_command.py` + `backend/static/auth.js` | every `./sautium …` a sentence says, by what the node is (routers/host.console_place) and with its folder or where to run it (auth.js: consoleCommand) | NODE-RUNTIME |
 | `desktop/node_stop.py` | the backend's stop ceiling every stop path shares (compose grace, console, host agent, launcher) and the words said while it waits for a pass's seam | PROGRESS |

@@ -10,8 +10,9 @@ from typing import Optional
 
 from db_pool import db_query
 
-# Identical rule to the artist + genre detail pages (keep them in sync). The
-# non-alphanumeric strip lets "nu-jazz" resolve to "Nu Jazz".
+# Identical rule to the artist + genre detail pages (keep them in sync). A tag
+# names a genre by name_key, the name with case and everything but a-z0-9
+# dropped: "nu-jazz" resolves to "Nu Jazz".
 _ARTIST_GENRES_SQL = """
     WITH via_tag AS (
         SELECT g.id::text AS genre_id, g.name,
@@ -19,9 +20,7 @@ _ARTIST_GENRES_SQL = """
                0::int AS track_count
         FROM artist_tags at
         JOIN tags tg ON tg.id = at.tag_id
-        JOIN genres g
-          ON regexp_replace(LOWER(g.name), '[^a-z0-9]', '', 'g')
-           = regexp_replace(LOWER(tg.name), '[^a-z0-9]', '', 'g')
+        JOIN genres g ON g.name_key = tg.name_key
         WHERE at.artist_id = %(id)s::uuid
           AND COALESCE(at.weight, 0) >= 10
     ),

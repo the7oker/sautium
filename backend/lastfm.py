@@ -1505,6 +1505,9 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
         try:
             status = fetch(due)
             logger.info("%s: Last.fm %s", what, status)
+            # Settings › Library's Last.fm row counts what it stored
+            import library_counts
+            library_counts.moved()
             if status == "budget_spent":
                 # The share, not the source, refused it: the page's re-read
                 # asks within what is left, or says the text comes later

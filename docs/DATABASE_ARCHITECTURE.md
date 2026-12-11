@@ -1263,6 +1263,7 @@ for an artist it has no ranked row for (§ "Our own similar artists are computed
 ```sql
 tags:
   id, name (UNIQUE)
+  name_key (STORED: regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), indexed)
 
 artist_tags:
   artist_id → artists
@@ -1272,6 +1273,11 @@ artist_tags:
 ```
 
 **Purpose**: Flexible tagging system for artists (can be extended to albums, tracks)
+**A tag names a genre by its key** (since 2026-12-11, UI-READS-1,
+`109_tag_name_key.sql`): `tags.name_key = genres.name_key`, both stored and
+indexed — "Hip Hop", "hip-hop" and "Hip-Hop" are one genre. Computed per row
+in the query, the key made the genre page read every tag (11 s cold on the
+master's copy, QUERY-AUDIT-1).
 **Tag types**: genres, moods, eras, styles, demographics
 **Sources**: Last.fm (285,188 rows over 23,548 tags on 2026-09-18); the `source` column
 leaves room for user tags
