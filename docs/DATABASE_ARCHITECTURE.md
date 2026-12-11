@@ -624,6 +624,25 @@ derives a class from it —
 for vocal/instrumental queries, use `artists.is_vocalist` (classified from
 bio keywords). See `PROGRESS.md` design decisions.
 
+### A bundle's seal counts are derived
+
+**Each embedding's seal state is a row the database keeps** (since
+2026-12-11, ANALYSED-SET-1, migration 108): `embedding_seals` holds, per
+bundle, how many segments it has, how many are unsigned, and how many are
+sealed and stamped. One statement trigger per kind of write on
+`embedding_segments` (insert, update, delete, truncate) moves the counts
+by the statement's own deltas, so no writer carries code for it — the
+analysis pass, an import, the notary, the seal guard's shed, a merge, a
+cascade. The rules stay in Python and read the counts instead of the
+segments: what a node holds (`sync_queries.HELD_EMBEDDING`, and through
+it the announce tail, the holdings filter, the gap sets and the
+importers), what the carry offers (`_FIRST_HAND_SEALED`) and what the
+notary owes (`sign_audio._pending_tracks`). The rows are keyed by the
+bundle and never by its track, so a merge or a rename that re-points
+`embeddings.track_id` leaves them as they are. Counts move only by
+deltas, which commute; a count that would go negative is refused by the
+table's CHECK, loudly.
+
 ### A record version per kind
 
 **A record version per kind** (since 2026-11-10, `record_sig.py`): the

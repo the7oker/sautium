@@ -131,14 +131,16 @@ _SIGNED = "signature IS NOT NULL AND batch_root IS NOT NULL"
 # wherever enrichment.reanalyze_imported is off. A copy that is away counts:
 # away is never gone (ROOT-1), and its pass reads the file once it is back.
 # A track held only at an HQPlayer's library has no file a pass reads. Row-level, over embeddings `e` and
-# a record table `a` (audio_features, track_instruments), each LEFT JOINed to analysis_sources `s`.
+# a record table `a` (audio_features, track_instruments), each LEFT JOINed to analysis_sources `s`. A
+# grid's segments are read as their bundle's counts (embedding_seals, kept by triggers on
+# embedding_segments), never segment by segment: the vectors are the database's largest heap.
 HELD_EMBEDDING = """((s.id IS NOT NULL AND NOT s.imported)
-     OR (EXISTS (SELECT 1 FROM embedding_segments es WHERE es.embedding_id = e.id)
-         AND (NOT EXISTS (SELECT 1 FROM embedding_segments es
-                           WHERE es.embedding_id = e.id AND es.signature IS NULL)
-              OR (s.id IS NULL
-                  AND EXISTS (SELECT 1 FROM media_files f
-                               WHERE f.track_id = e.track_id AND f.is_analysis_source)))))"""
+     OR EXISTS (SELECT 1 FROM embedding_seals z
+                 WHERE z.embedding_id = e.id AND z.segments > 0
+                   AND (z.unsigned = 0
+                        OR (s.id IS NULL
+                            AND EXISTS (SELECT 1 FROM media_files f
+                                         WHERE f.track_id = e.track_id AND f.is_analysis_source)))))"""
 HELD_RECORD = "(a.signature IS NOT NULL OR (s.id IS NOT NULL AND NOT s.imported))"
 # What an import of a record of methodology {v} never replaces: this node's
 # own record, or a sealed one of a methodology no older. So an imported
@@ -272,13 +274,13 @@ def holdings_version(conn) -> str:
     """Moves whenever a contributing table's row count or latest updated_at
     moves, or the seals do — a grid held only while it is sealed (a shed
     unseals segments and touches no embeddings row): the unsealed segments
-    are counted from their partial index; a shed of a record's seal moves
+    are summed from their bundles' counts (embedding_seals); a shed of a record's seal moves
     its row's updated_at. One scan per table, so it is checked on a timer,
     not per request."""
     row = db_query(conn, f"""
         SELECT (SELECT count(*) FROM embeddings) AS e,
                (SELECT count(*) FROM audio_features WHERE {_SIGNED}) AS af,
-               (SELECT count(*) FROM embedding_segments WHERE signature IS NULL) AS unsealed,
+               (SELECT coalesce(sum(unsigned), 0) FROM embedding_seals) AS unsealed,
                (SELECT count(*) FROM track_instruments WHERE {_SIGNED}) AS ti,
                GREATEST((SELECT max(updated_at) FROM embeddings),
                         (SELECT max(updated_at) FROM audio_features),
@@ -621,12 +623,18 @@ def get_enriched_artist_uuids(conn) -> list[str]:
     Used for the LAN-discovery enriched counter, NOT for DHT announcing —
     announcing scales with the node key + a rare tail (see dht_service).
     """
+    # Driven from the analysed tracks (tens of thousands) into track_artists
+    # by its key, never from track_artists' millions of phantom rows: the
+    # OFFSET 0 keeps the probe a probe, where the planner would rather hash
+    # the analysed tracks and scan track_artists whole (the master's copy,
+    # 2026-12-11: 3.9 M rows read for 45 k, 176 ms warm vs 103 ms).
     rows = db_query(
         conn,
         """SELECT DISTINCT ta.artist_id::text AS artist_uuid
-           FROM track_artists ta
-           WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.track_id = ta.track_id)
-              OR EXISTS (SELECT 1 FROM audio_features af WHERE af.track_id = ta.track_id)""",
+           FROM (SELECT track_id FROM embeddings
+                 UNION SELECT track_id FROM audio_features) x
+           CROSS JOIN LATERAL (SELECT t.artist_id FROM track_artists t
+                                WHERE t.track_id = x.track_id OFFSET 0) ta""",
     )
     return [r["artist_uuid"] for r in rows]
 
@@ -644,17 +652,15 @@ def get_enriched_artist_uuids(conn) -> list[str]:
 # record).
 # ---------------------------------------------------------------------------
 
-# The tracks whose first-hand analysis this node holds sealed: what the offer
-# draws from (get_pushable_tracks), and what offer_is_cut counts.
+# The tracks whose first-hand analysis this node holds sealed — a segment
+# signed and stamped, counted in its bundle's embedding_seals row: what the
+# offer draws from (get_pushable_tracks), and what offer_is_cut counts.
 _FIRST_HAND_SEALED = """
     SELECT DISTINCT e.track_id
       FROM embeddings e
       JOIN analysis_sources s ON s.id = e.analysis_source_id
-     WHERE NOT s.imported
-       AND EXISTS (SELECT 1 FROM embedding_segments es
-                    WHERE es.embedding_id = e.id
-                      AND es.signature IS NOT NULL
-                      AND es.batch_root IS NOT NULL)"""
+      JOIN embedding_seals z ON z.embedding_id = e.id
+     WHERE NOT s.imported AND z.stamped > 0"""
 
 
 def offer_is_cut(conn) -> bool:

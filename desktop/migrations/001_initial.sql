@@ -1668,6 +1668,11 @@ CREATE INDEX IF NOT EXISTS idx_emb_segments_unstamped
 CREATE INDEX IF NOT EXISTS idx_audio_features_unstamped
     ON audio_features (id) INCLUDE (signature)
     WHERE signature IS NOT NULL AND batch_root IS NULL;
+-- "Owed a seal" is the notary's every wake (sign_audio._pending_tracks):
+-- partial on that state, as idx_emb_segments_unsigned is for the segments,
+-- so a node whose records are all sealed reads none of them (2026-12-11).
+CREATE INDEX IF NOT EXISTS idx_audio_features_unsigned
+    ON audio_features (track_id) WHERE signature IS NULL;
 
 -- Seal invalidation at the data layer: any UPDATE that changes what a seal
 -- binds without presenting a new signature loses the seal. This is the
@@ -1734,6 +1739,120 @@ CREATE TRIGGER trg_audio_features_seal_guard
 BEFORE UPDATE ON audio_features
 FOR EACH ROW EXECUTE FUNCTION seal_guard_audio_features();
 
+-- Each bundle's seal state (ANALYSED-SET-1, 2026-12-11): how many segments
+-- an embedding holds, how many of them are unsigned, how many sealed and
+-- stamped. Facts, never a rule: what a node HOLDS, what it may carry, what
+-- its notary owes are read off them by the rules in
+-- desktop/p2p/sync_queries.py (HELD_EMBEDDING, _FIRST_HAND_SEALED) and
+-- backend/sign_audio.py, which until then counted the segments themselves —
+-- an index probe and a heap visit per segment, the vectors' 1.1 GB on the
+-- master, on every call. Keyed by the bundle, never by its track: a merge
+-- or a rename re-points embeddings.track_id and these rows ride along
+-- untouched, and the writers of one bundle's segments already serialize on
+-- it, where a per-track row would lock the writers of segments, features
+-- and instruments together. Whatever writes, seals, stamps, sheds or
+-- removes segments — the analysis pass, a stream's enrichment, an import on
+-- either surface, a seed or share file, the notary, the seal guard, a merge
+-- or a cascade from embeddings — moves its bundle's counts here, by the
+-- trigger below and no code of its own. A row with no segments left stays
+-- at zero until its embedding goes (a cascade): counts only ever move by
+-- deltas, which commute, so two writers never lose each other's.
+CREATE TABLE IF NOT EXISTS embedding_seals (
+    embedding_id INTEGER PRIMARY KEY REFERENCES embeddings(id) ON DELETE CASCADE,
+    segments INTEGER NOT NULL,
+    unsigned INTEGER NOT NULL,
+    stamped  INTEGER NOT NULL,
+    -- a count that would go negative or past its bundle is drift: loud
+    CONSTRAINT chk_embedding_seals_counts CHECK (
+        unsigned >= 0 AND stamped >= 0 AND unsigned + stamped <= segments)
+);
+
+-- One recount per statement from its transition tables, never per row: a
+-- seed import or a peer pull writes segments by the hundred thousand. The
+-- rows are made first (a bundle's first segments; a row a delete would miss
+-- is drift, and the CHECK says so), then locked in embedding_id order, so
+-- two statements over overlapping bundles wait for each other and never
+-- deadlock, then moved by their deltas. A bundle whose embedding is gone
+-- (the cascade from embeddings) has no row to move.
+CREATE OR REPLACE FUNCTION embedding_seals_shift() RETURNS trigger AS $$
+DECLARE
+    delta embedding_seals[];
+BEGIN
+    IF TG_OP = 'TRUNCATE' THEN
+        DELETE FROM embedding_seals;
+        RETURN NULL;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        delta := ARRAY(
+            SELECT ROW(n.embedding_id, count(*),
+                       count(*) FILTER (WHERE n.signature IS NULL),
+                       count(*) FILTER (WHERE n.signature IS NOT NULL
+                                          AND n.batch_root IS NOT NULL))::embedding_seals
+              FROM new_rows n GROUP BY n.embedding_id);
+    ELSIF TG_OP = 'DELETE' THEN
+        delta := ARRAY(
+            SELECT ROW(o.embedding_id, -count(*),
+                       -count(*) FILTER (WHERE o.signature IS NULL),
+                       -count(*) FILTER (WHERE o.signature IS NOT NULL
+                                           AND o.batch_root IS NOT NULL))::embedding_seals
+              FROM old_rows o GROUP BY o.embedding_id);
+    ELSE
+        delta := ARRAY(
+            SELECT ROW(x.embedding_id, sum(x.n), sum(x.u), sum(x.s))::embedding_seals
+              FROM (SELECT n.embedding_id, 1 AS n, (n.signature IS NULL)::int AS u,
+                           (n.signature IS NOT NULL AND n.batch_root IS NOT NULL)::int AS s
+                      FROM new_rows n
+                    UNION ALL
+                    SELECT o.embedding_id, -1, -(o.signature IS NULL)::int,
+                           -(o.signature IS NOT NULL AND o.batch_root IS NOT NULL)::int
+                      FROM old_rows o) x
+             GROUP BY x.embedding_id
+            HAVING sum(x.n) <> 0 OR sum(x.u) <> 0 OR sum(x.s) <> 0);
+    END IF;
+    IF cardinality(delta) = 0 THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
+    SELECT d.embedding_id, 0, 0, 0 FROM unnest(delta) d
+     WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.id = d.embedding_id)
+     ORDER BY d.embedding_id
+    ON CONFLICT (embedding_id) DO NOTHING;
+    PERFORM 1 FROM embedding_seals z
+     WHERE z.embedding_id IN (SELECT d.embedding_id FROM unnest(delta) d)
+     ORDER BY z.embedding_id
+       FOR NO KEY UPDATE;
+    UPDATE embedding_seals z
+       SET segments = z.segments + d.segments,
+           unsigned = z.unsigned + d.unsigned,
+           stamped  = z.stamped + d.stamped
+      FROM unnest(delta) d
+     WHERE z.embedding_id = d.embedding_id;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_ins ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_ins
+AFTER INSERT ON embedding_segments
+REFERENCING NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_upd ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_upd
+AFTER UPDATE ON embedding_segments
+REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_del ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_del
+AFTER DELETE ON embedding_segments
+REFERENCING OLD TABLE AS old_rows
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
+DROP TRIGGER IF EXISTS trg_embedding_segments_seals_trunc ON embedding_segments;
+CREATE TRIGGER trg_embedding_segments_seals_trunc
+AFTER TRUNCATE ON embedding_segments
+FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
+
 -- The instruments record (2026-11-10): the instrument tagger's raw score per
 -- label (backend/ensemble_instruments.py), one row per track, signed as a
 -- record of its own (record_sig.instruments_payload) under the same
@@ -1766,6 +1885,8 @@ CREATE INDEX IF NOT EXISTS idx_track_instruments_analysis_source
 CREATE INDEX IF NOT EXISTS idx_track_instruments_unstamped
     ON track_instruments (id) INCLUDE (signature)
     WHERE signature IS NOT NULL AND batch_root IS NULL;
+CREATE INDEX IF NOT EXISTS idx_track_instruments_unsigned
+    ON track_instruments (track_id) WHERE signature IS NULL;
 
 CREATE OR REPLACE FUNCTION seal_guard_track_instruments() RETURNS trigger AS $$
 BEGIN
