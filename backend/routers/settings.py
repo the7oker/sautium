@@ -534,7 +534,8 @@ class _GuidanceTrail:
     """The guidance trail (_guidance_state) as the pages hear it (the Library's words).
 
     One thread computes it, once for every stream, whenever something it
-    reads moved — a Library wake, the node's identity, the notices — and the
+    reads moved — a Library wake, the node's identity, the notices, a
+    listener's stop (db_pool.listen_stopped, said in-process) — and the
     streams are told only when the set of tasks changed. With no page open
     nothing is computed; the first connection after such a gap moves it
     (open_library_stream), and a connect is told what it said last (a
@@ -713,9 +714,11 @@ _sync_listener = Listener("sync-sse-listener",
 
 def _listen_stopped_said() -> None:
     """A listener of this process stopped (db_pool.listen_stopped): This
-    machine reads its state again. Told in-process — the sync listener's own
+    machine reads its state again, and the trail, which leads to its
+    restart, is computed again. Told in-process — the sync listener's own
     stop among them."""
     _tell_library_streams("listeners")
+    _guidance.moved()
 
 
 on_listen_stopped(_listen_stopped_said)
@@ -1966,6 +1969,14 @@ def _guidance_state() -> Dict[str, Any]:
         tasks.append("update")
     if any(n["key"].startswith("support.request.") for n in notices):
         tasks.append("support_request")
+
+    # A listener of this process stopped after an error (B-379): what it
+    # served stays silent until a restart, which nothing on any other page
+    # asks — More tab, the This machine tile, its Restart Sautium (where the
+    # launcher restarts the node, the tile: its line says how). Done by the
+    # restart itself, or the listener made anew: a state, never a visit.
+    if listeners_stopped():
+        tasks.append("listen_stopped")
 
     # An agent the node needs has lost its sign-in (the notices name it):
     # the trail leads to its Sign in button — More tab, the AI assistant

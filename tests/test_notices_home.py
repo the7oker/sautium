@@ -262,8 +262,9 @@ def test_the_trail_names_no_notices_task():
     assert "guidance/notices/seen" not in src and "markSeen" not in src
     settings = (BACKEND / "routers" / "settings.py").read_text(encoding="utf-8")
     assert 'tasks.append("notices")' not in settings
-    # More's tiles: This machine for the update, Support for a request
-    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*'this_node update'\]", src)
+    # More's tiles: This machine for the update and a stopped listener, Support for a request
+    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*"
+                     r"'this_node update listen_stopped'\]", src)
     assert re.search(r"\['support',\s*'more/support',\s*ICON_SUPPORT,\s*'Support',\s*'support_request'\]", src)
     assert 'data-action="host-update" data-guide="update"' in src
     assert 'data-action="review-support" data-guide="support_request"' in src

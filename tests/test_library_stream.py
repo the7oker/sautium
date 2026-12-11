@@ -600,13 +600,17 @@ def test_a_listener_that_stopped_is_said_to_every_page_in_process(trail, monkeyp
     reads its state again. Told in-process, never by a NOTIFY — the sync
     listener, which hears the notices' channel, is one that can stop."""
     import db_pool
+    moved = []
+    monkeypatch.setattr(trail, "moved", lambda: moved.append(True))
 
     async def scenario():
         pages = [await Page().open(), await Page().open()]
         for page in pages:
             await page.named("guidance")
+        before = len(moved)
         await asyncio.to_thread(db_pool.listen_stopped, "sync-sse-listener", ["sautium_notices"],
                                 RuntimeError("a handler's bug"))
+        assert len(moved) == before + 1     # the trail, which leads to the restart, computed again
         for page in pages:
             assert await page.named("listeners") == {}
         for page in pages:

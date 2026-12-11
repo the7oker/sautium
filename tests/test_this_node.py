@@ -890,6 +890,22 @@ def test_a_node_that_picks_its_folder_is_led_to_choose_one(trail, monkeypatch, t
     assert "music_folder" not in trail.router._GUIDANCE_DISMISSIBLE
 
 
+def test_a_stopped_listener_leads_the_trail_to_its_restart_until_the_restart(trail, monkeypatch):
+    """B-379: a listener stopped until a restart asks the restart of the
+    owner, which no page opened later would tell him: the trail leads to it
+    while the process's record holds a stop — a state the restart ends, never
+    a visit."""
+    import db_pool
+    monkeypatch.setattr(db_pool, "_stopped_hooks", [])
+    trail.db.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
+    assert trail.tasks() == []
+    db_pool.listen_stopped("album-credits-listen", ["sautium_album_credits"], RuntimeError("a bug"))
+    assert trail.tasks() == ["listen_stopped"]
+    assert "listen_stopped" not in trail.router._GUIDANCE_DISMISSIBLE
+    monkeypatch.setattr(db_pool, "_stopped", {})        # the restart: a process with none
+    assert trail.tasks() == []
+
+
 def test_a_node_born_with_a_preset_is_shown_its_block_once(trail):
     trail.db.execute("UPDATE user_profile SET email_verified = TRUE WHERE id = 1")
     assert trail.tasks() == []                         # born with none: nothing to show
@@ -936,7 +952,8 @@ process.stdout.write(JSON.stringify(out));
     # The drawer's tiles and the controls carry the marks: Profile the email,
     # This machine the preset's block and the update, Library its folder
     assert re.search(r"\['profile',\s*'more/profile',\s*ICON_PROFILE,\s*'Profile',\s*'verify_email'\]", SOURCE)
-    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*'this_node update'\]", SOURCE)
+    assert re.search(r"\['machine',\s*'more/machine',\s*ICON_MACHINE,\s*'This machine',\s*"
+                     r"'this_node update listen_stopped'\]", SOURCE)
     assert re.search(r"\['library',\s*'more/library',\s*ICON_LIBRARY,\s*'Library',\s*'music_folder analyse_library'\]",
                      SOURCE)
     assert 'data-action="add-folder" data-guide="music_folder"' in SOURCE
@@ -1299,3 +1316,14 @@ def test_this_machine_says_what_stopped_with_the_restart_and_support_beside_it()
     assert set(out["names"]) == _listener_names() and out["empty"] == []
     # Support is the Support screen's own: writing to it, the diagnostics switch
     assert "'machine-support': () => navigate('more/support')" in SOURCE
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_trail_ends_on_the_fix_of_what_stopped():
+    """listen_stopped's trail ends on Restart Sautium; where the launcher
+    restarts the node, on the tile (the drawer's mark): no control on the
+    page ends it, and the line says how. Nothing is marked while every
+    listener runs."""
+    out = _stopped_cases()
+    assert ('data-action="restart-node" data-guide="listen_stopped">Restart Sautium</button>') in out["image"]
+    assert "data-guide" not in out["running"] + out["launcher running"] + out["launcher"]

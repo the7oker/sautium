@@ -10459,7 +10459,7 @@
                 ['gear',     'more/gear',      ICON_GEAR,    'My gear',           ''],
                 ['ai',       'more/ai',        ICON_AI,      'AI assistant',      'ai_signin'],
                 ['network',  'more/network',   ICON_SYNC,    'Network',           ''],
-                ['machine',  'more/machine',   ICON_MACHINE, 'This machine',      'this_node update'],
+                ['machine',  'more/machine',   ICON_MACHINE, 'This machine',      'this_node update listen_stopped'],
                 ['support',  'more/support',   ICON_SUPPORT, 'Support',           'support_request'],
               ].map(([key, go, icon, label, guideIds]) => `
               <button class="more-tile" type="button" data-go="${go}"${guideIds ? ` data-guide="${guideIds}"` : ''}>
@@ -21276,8 +21276,11 @@
   // restart, and what stopped until one
   function machineSautiumGroup(hw, host) {
     const stopped = (hw.listeners_stopped || []).length > 0;
+    // The trail (listen_stopped) ends on the fix, Restart Sautium; where the
+    // launcher restarts the node, on the tile — no control here ends it, and
+    // the line says how. No puck: the group is the page's first
     const restart = hw.restartable ? `<button class="btn ${stopped ? 'btn-primary' : 'btn-secondary'}" type="button" `
-      + 'data-action="restart-node">Restart Sautium</button>' : '';
+      + `data-action="restart-node"${stopped ? ' data-guide="listen_stopped"' : ''}>Restart Sautium</button>` : '';
     const support = stopped ? '<button class="btn btn-secondary" type="button" data-action="machine-support">'
       + 'Support</button>' : '';
     return settingsGroup({ label: 'Sautium', rows: hwSoftwareRow(hw, host) + machineStoppedRows(hw),
