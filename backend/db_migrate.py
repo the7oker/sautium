@@ -1867,6 +1867,36 @@ def recover_maintenance(dsn: str, stop=lambda: False) -> dict:
 
 _maintenance = None
 _maintenance_stop = None
+# A pass is due from the backend's start, and from each reconnect of its
+# listener, until it ends however it ends. ARTIST-KIN-1's rounds wait for it
+# (artist_kin._settled): a round's snapshot held a REINDEX CONCURRENTLY past
+# the lock_timeout at the first start of 0.3.9 (B-405). Its end is their event
+# (on_pass_end).
+_due = threading.Event()
+_on_pass_end: dict = {}
+
+
+def on_pass_end(name: str, fn) -> None:
+    _on_pass_end[name] = fn
+
+
+def maintenance_due() -> bool:
+    return _due.is_set()
+
+
+def _pass(stop) -> None:
+    """The listener's connect: one pass, and the end said whatever ended it
+    — the database away, a bug, the stop — so no party waits on it for good."""
+    _due.set()
+    try:
+        recover_maintenance(settings.database_url, stop=stop)
+    finally:
+        _due.clear()
+        for name, fn in list(_on_pass_end.items()):
+            try:
+                fn()
+            except Exception:
+                logger.exception("database maintenance: on_pass_end %s failed", name)
 
 
 def start_maintenance() -> None:
@@ -1876,13 +1906,16 @@ def start_maintenance() -> None:
     killed past its stop timeout) is one: its listener's connection, which
     listens for nothing, goes with every session, and its reconnect is the
     event. The pass runs on the listener's thread, one at a time; one the
-    database left is a failed sweep, run again on the next connection."""
+    database left is a failed sweep, run again on the next connection. It is
+    due from this call, before the listener's thread connects: a party that
+    waits for it and starts later in the start (artist_kin) never goes
+    first."""
     global _maintenance, _maintenance_stop
     from db_pool import Listener
     stopping = _maintenance_stop = threading.Event()
+    _due.set()
     _maintenance = Listener("database-maintenance", (), lambda notifies: None,
-                            on_connect=lambda: recover_maintenance(settings.database_url,
-                                                                   stop=stopping.is_set))
+                            on_connect=lambda: _pass(stopping.is_set))
     _maintenance.start()
 
 
@@ -1902,3 +1935,5 @@ def stop_maintenance() -> None:
                 logger.warning("database maintenance: the statement under way was not cancelled: %s",
                                str(e).strip())
     _maintenance.stop()
+    # A stop before the listener connected: the pass that was due never runs
+    _due.clear()

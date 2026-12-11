@@ -911,8 +911,11 @@ async def lifespan(app: FastAPI):
     album_credits.start()
     # Our own similar artists (artist_kin): computed again on the word that
     # something they are a function of changed, the first round at its
-    # listener's connect
+    # listener's connect or at the maintenance pass's end, which its rounds
+    # wait for — told before the worker starts, so a pass that ends as its
+    # listener connects still wakes it
     import artist_kin
+    db_migrate.on_pass_end("artist_kin", artist_kin.kin.wake)
     artist_kin.kin.start()
     # ... and on a canon run's end, which binds MBIDs and merges artists
     from canon import on_algo_released
