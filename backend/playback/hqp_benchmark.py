@@ -994,11 +994,16 @@ class _Silenced(_Lost):
     both ends (no database clock, B-272), and a build runs minutes to hours,
     over which a VM's monotonic clock carries its rate error (WSL2 after the
     host slept: 4.9 % slow, ~25 s on a 10-minute build) and the wall's time
-    sync corrects it — right within one step of it (B-285 O1)."""
+    sync corrects it — right within one step of it (B-285 O1). `wait`: the
+    wait's own state at the limit — its start on the monotonic clock, the
+    link's losses then, a connection that dropped under it — which a wait
+    going on past the limit takes up (_outlast's `after`): a restart whose
+    new connection came at the limit's last ask is still read as one."""
 
-    def __init__(self, why: str, began: float):
+    def __init__(self, why: str, began: float, wait: Optional[Tuple[float, int, bool]] = None):
         super().__init__(why)
         self.began = began
+        self.wait = wait
 
 
 class _Ended(_Silenced):
@@ -2127,7 +2132,9 @@ def _play(link: _Link, slot: int, src_rate: Optional[int], entries: int, *,
 
 
 def _outlast(link: _Link, settle: Settle,
-             building: Optional[Callable[[bool], None]] = None) -> TrackStatus:
+             building: Optional[Callable[[bool], None]] = None, *,
+             cancel: Optional[threading.Event] = None,
+             after: Optional[_Silenced] = None) -> TrackStatus:
     """HQPlayer took the point's setting and fell silent building it (or
     stuck while it played): ask for its <Status/> again on each new
     connection until it answers — the build is done then. The silence is
@@ -2142,12 +2149,33 @@ def _outlast(link: _Link, settle: Settle,
     point is not made again on the HQPlayer that sat silent in it; silent, or
     playing, it was the hop flapping (the WSL2 one does, for seconds), and
     the wait goes on. The windows here are the monotonic clock's; the
-    silence's length that is told — the build's (_Silenced) — the wall's."""
-    began = time.monotonic() - ANSWER_WAIT_S          # the ask that met the silence
-    began_at = time.time() - ANSWER_WAIT_S
+    silence's length that is told — the build's (_Silenced) — the wall's.
+
+    The one way a build's silence is waited out: a comparison's speed play
+    waits here too (hqp_ab, AB-5b), on its own link and its own stop
+    (`cancel`). An ask waits as long as the link it is made on does, and
+    never past the limit: the limit is the build's, whatever the link's own
+    wait (a comparison's is 45 s: unbounded, its limit would be 90). A
+    comparison waits on past the limit, the filter left (`after`: the
+    limit's _Silenced, whose wait this one is still)."""
+    cancel = _cancel if cancel is None else cancel
+    answer_s = link.c.timeout
+    if after is None:
+        began = time.monotonic() - answer_s           # the ask that met the silence
+        began_at = time.time() - answer_s
+        losses, dropped = link.c.losses, False        # a silence alone is no loss: a close, reset or refusal is
+    else:
+        began_at, (began, losses, dropped) = after.began, after.wait
+    try:
+        return _outlasted(link, settle, building, cancel, answer_s, began, began_at, losses, dropped)
+    finally:
+        link.c.waits.pop("Status", None)
+
+
+def _outlasted(link: _Link, settle: Settle, building: Optional[Callable[[bool], None]],
+               cancel: threading.Event, answer_s: float, began: float, began_at: float,
+               losses: int, dropped: bool) -> TrackStatus:
     said = False
-    losses = link.c.losses              # a silence alone is no loss: a close, reset or refusal is
-    dropped = False
 
     def long() -> bool:
         return time.monotonic() - began >= LONG_BUILD_S
@@ -2156,15 +2184,16 @@ def _outlast(link: _Link, settle: Settle,
         if said and building is not None:
             building(False)
     while True:
-        if _cancel.is_set():
+        if cancel.is_set():
             raise (_BuildCancelled if long() else _Lost)(
                 "cancelled while HQPlayer was still building a setting")
         if time.monotonic() - began >= settle.build_limit:
             raise _Silenced(f"HQPlayer answered nothing for {settle.build_limit:.0f} s after Play — "
-                            "still preparing it, or stopped", began_at)
+                            "still preparing it, or stopped", began_at, (began, losses, dropped))
+        wait_s = link.c.waits["Status"] = min(answer_s, settle.build_limit - (time.monotonic() - began))
         # Said before the ask whose answer can only come past LONG_BUILD_S: a
-        # silent read waits ANSWER_WAIT_S whole
-        if not said and time.monotonic() - began + ANSWER_WAIT_S >= LONG_BUILD_S:
+        # silent read waits its answer wait whole
+        if not said and time.monotonic() - began + wait_s >= LONG_BUILD_S:
             said = True
             if building is not None:
                 building(True)
@@ -2173,7 +2202,7 @@ def _outlast(link: _Link, settle: Settle,
         except _Silent:
             continue
         except _Reopened:
-            if _cancel.is_set():
+            if cancel.is_set():
                 continue            # the cancel woke the read (interrupt)
             if long():
                 dropped = True      # what HQPlayer answers on the new one says what it was
@@ -2184,7 +2213,7 @@ def _outlast(link: _Link, settle: Settle,
             # Gone past the reconnect pauses out of a long silence: HQPlayer
             # ended in the build (the kernel's out-of-memory end on a 16 GB Pi
             # whose unit does not restart it, 2026-11-25)
-            if _cancel.is_set() or not long():
+            if cancel.is_set() or not long():
                 raise
             unsay()
             heard = time.time() - began_at

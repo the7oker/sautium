@@ -12935,6 +12935,16 @@
 
   // What the sitting does between two steps (Q15): the filters the answers
   // reach next made ready, their speed first where it is read (A3-10)
+  // HQPlayer answers nothing while it builds a heavy filter (AB-5b): said
+  // while that lasts, and once more when the wait passed a minute and the
+  // filter is left out — unnamed, a step's filter is never named mid-test
+  function abBuilding(v) {
+    const b = v.building;
+    if (b === 'own') return 'Your filter took over a minute to start at this setting, so nothing can be compared with it here. The comparison ends as soon as HQPlayer answers.';
+    if (b === 'left') return 'A filter took over a minute to start here, so it is left out. The comparison goes on as soon as HQPlayer answers.';
+    return b === 'long' ? 'HQPlayer is still preparing a filter. Some take a minute or more to start.' : '';
+  }
+
   function abReadying(v) {
     const m = v.measuring, w = v.warm || {};
     if (m && m.of) return `Measuring how fast each runs here · ${abNum(Math.min(m.done + 1, m.of))} of ${abNum(m.of)}`;
@@ -12947,7 +12957,9 @@
   function abStateLine(ab, started) {
     const v = ab.view, s = ab.sound;
     const st = v.step;
-    if (v.ahead) return abReadying(v);
+    const building = abBuilding(v);
+    if (v.ahead) return building || abReadying(v);
+    if (v.phase === 'learning' && building) return building;
     if (v.phase === 'testing' && st && st.answerable && st.replay && ab.local.answered == null) return 'your answer';
     if (s && started) return `<strong>${escapeHtml(s.which === 'yours' ? 'Yours' : s.which)}</strong>`;
     return 'silence';
@@ -13167,7 +13179,7 @@
     // level it plays at is said (B-351: a quiet system hears the signal)
     warming: (ab) => {
       const v = ab.view, w = v.measuring || v.warm || {};
-      const count = abReadying(v);
+      const count = abReadying(v), building = abBuilding(v);
       // what is left of it, as the range said before Start (never one figure)
       const left = v.preparing && v.prep && v.prep.plays ? `${abSpan(v.prep)} left.`.replace(/^./, c => c.toUpperCase()) : '';
       const level = v.mute_db == null ? '' : ` (${abNum(`${String(Math.round(v.mute_db)).replace('-', '−')} dB`)})`;
@@ -13175,6 +13187,7 @@
         <div class="ab-body"><div class="ab-pad is-top">
           <div class="ab-state">${count}</div>
           <div class="ab-progress"><i data-ab-width="${w.of ? w.done / w.of : 0}"></i></div>
+          ${building ? `<p class="ab-line">${building}</p>` : ''}
           ${left ? `<p class="ab-warn">${left}</p>` : ''}
           <p class="ab-warn">${v.fixed ? escapeHtml(AB_W5)
             : `HQPlayer plays at the bottom of its volume range${level} while it measures. On a quiet system you may hear it faintly.`}</p>

@@ -774,7 +774,8 @@ def _settle_here(port: int, facts: Dict[str, Any]) -> List[str]:
 _SPEED_KEY = ("hqp_engine", "cuda", "mode", "rate_out", "filter", "shaper", "matrix_profile", "convolution",
               "src_rate", "src_channels")
 # Every table that names an endpoint (001's REFERENCES hqp_endpoints)
-_ENDPOINT_TABLES = ("hqp_dsp_speed", "hqp_ab_sittings", "hqp_dsp_samples", "hqp_benchmark_runs", "album_variants")
+_ENDPOINT_TABLES = ("hqp_dsp_speed", "hqp_ab_sittings", "hqp_ab_slow_starts", "hqp_dsp_samples",
+                    "hqp_benchmark_runs", "album_variants")
 
 
 def _attached_endpoint_id() -> Optional[int]:
