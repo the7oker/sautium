@@ -1098,11 +1098,9 @@ def move_slots(db, moves: list) -> Dict[str, int]:
                      WHERE album_id = :al AND disc = :d AND position = :p"""),
                            {"new": key["track_id"], "al": album, "d": disc, "p": position})
                 st["repointed"] += 1
-    # each album's tracklist is settled within it, and a track goes by its
-    # own references: a part at a time lands as one statement over all
-    conn = db.connection().connection.driver_connection
-    for part in id_batches(sorted(albums)):
-        settle_slots(conn, part)
+    settle_slots(db.connection().connection.driver_connection, sorted(albums))
+    # a track goes by its own references: a part at a time lands as one
+    # statement over all
     for part in id_batches(sorted(swept)):
         st["tracks_removed"] += db.execute(text(
             f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),

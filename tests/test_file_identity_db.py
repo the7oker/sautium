@@ -811,7 +811,7 @@ def test_the_slots_of_a_settles_tracks_go_a_part_at_a_time_as_one_read_sends_the
 
 def test_a_move_of_slots_settles_and_sweeps_a_part_at_a_time(cur, mb, library, monkeypatch):
     """The slots a settle moves onto their keys: their albums' tracklists are
-    settled, and the tracks they left swept, db_pool.ID_BATCH a statement
+    read, and the tracks they left swept, db_pool.ID_BATCH a statement
     (MEM-BOUND-1) — one a part lands where one statement over all lands."""
     import database
     import db_pool
@@ -828,16 +828,24 @@ def test_a_move_of_slots_settles_and_sweeps_a_part_at_a_time(cur, mb, library, m
         (track,) = _on(cur, t)
         tracks.append(track)
         albums.append(_phantom_slot_on(cur, track, artist, _recording(mb, titles[t], artist)))
-    real = occurrence.settle_slots
+    real = occurrence._settle_slots
     runs = []
     for batch in (10 ** 9, 1):
         monkeypatch.setattr(db_pool, "ID_BATCH", batch)
         settled = []
 
-        def settle(conn, album_ids=None):
-            settled.append(len(album_ids))
-            return real(conn, album_ids)
-        monkeypatch.setattr(occurrence, "settle_slots", settle)
+        class Seen:
+            def __init__(self, cur):
+                self.cur = cur
+
+            def execute(self, sql, params=None):
+                if params and params.get("a") is not None:
+                    settled.append(len(params["a"]))
+                return self.cur.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self.cur, name)
+        monkeypatch.setattr(occurrence, "_settle_slots", lambda cur, ids, st: real(Seen(cur), ids, st))
         with database.SessionLocal() as s:
             with _Arrays() as sent:
                 st = occurrence.slots_off_owned(s, tracks)

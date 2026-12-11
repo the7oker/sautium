@@ -2318,26 +2318,30 @@ def _mark_present(paths: Set[str]) -> int:
         if db.execute(text("SELECT 1 FROM album_variants WHERE absent_since IS NOT NULL "
                            "LIMIT 1")).first() is None:
             return 0
-        back_ids = list(db.execute(text("""
+        # the walk a part at a time (db_pool.ID_BATCH, MEM-BOUND-1): a copy a
+        # part marks present is no longer away for the next
+        back_ids = [vid for part in id_batches(sorted(paths)) for vid in db.execute(text("""
             UPDATE album_variants av SET absent_since = NULL
             WHERE av.absent_since IS NOT NULL
               AND EXISTS (SELECT 1 FROM media_files mf
                           WHERE mf.album_variant_id = av.id
                             AND mf.file_path = ANY(CAST(:p AS text[])))
             RETURNING av.id
-        """), {"p": list(paths)}).scalars())
+        """), {"p": part}).scalars()]
         # The rule picks again now that the copy is readable: a better rip
         # back is an upgrade, as a better rip added is — the passes re-analyse
         # from it; an equal one leaves the analysis where it is.
-        if back_ids:
-            for tid in db.execute(text("""
+        elect = set()
+        for part in id_batches(back_ids):
+            elect.update(db.execute(text("""
                 SELECT DISTINCT mf.track_id FROM media_files mf
                 WHERE mf.album_variant_id = ANY(CAST(:v AS int[]))
                   AND EXISTS (SELECT 1 FROM media_files o
                               WHERE o.track_id = mf.track_id
                                 AND o.album_variant_id <> mf.album_variant_id)
-            """), {"v": back_ids}).scalars():
-                elect_analysis_source(db, tid)
+            """), {"v": part}).scalars())
+        for tid in sorted(elect, key=str):
+            elect_analysis_source(db, tid)
         back = len(back_ids)
     if back:
         logger.info(f"{back} cop(ies) away are present again: the walk saw their files")

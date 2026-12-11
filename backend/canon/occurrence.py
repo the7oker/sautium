@@ -1374,20 +1374,24 @@ _SHARED_SLOTS_SQL = """
 
 
 def _settle_slots(cur, ids, st: dict) -> dict:
-    cur.execute(f"""
-        WITH g AS ({_SHARED_SLOTS_SQL})
-        SELECT at.id, at.album_id::text AS album_id, at.disc, at.position,
-               at.track_id::text AS track_id, t.title,
-               gs.track_id IS NOT NULL AS shared,
-               (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                 WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) AS artist
-          FROM album_tracks at JOIN (SELECT DISTINCT album_id FROM g) ga ON ga.album_id = at.album_id
-          LEFT JOIN g gs ON gs.album_id = at.album_id AND gs.track_id = at.track_id
-          JOIN tracks t ON t.id = at.track_id
-         ORDER BY at.album_id, at.disc, at.position""", {"a": ids})
+    # the albums read a part at a time (db_pool.ID_BATCH, MEM-BOUND-1), in
+    # their order: a slot's group is its album's, and what moves is decided
+    # once over them all
     by_album: Dict[str, list] = defaultdict(list)
-    for r in cur.fetchall():
-        by_album[r["album_id"]].append(r)
+    for part in [None] if ids is None else id_batches(ids):
+        cur.execute(f"""
+            WITH g AS ({_SHARED_SLOTS_SQL})
+            SELECT at.id, at.album_id::text AS album_id, at.disc, at.position,
+                   at.track_id::text AS track_id, t.title,
+                   gs.track_id IS NOT NULL AS shared,
+                   (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                     WHERE ta.track_id = t.id AND ta.role = 'primary' ORDER BY a.id LIMIT 1) AS artist
+              FROM album_tracks at JOIN (SELECT DISTINCT album_id FROM g) ga ON ga.album_id = at.album_id
+              LEFT JOIN g gs ON gs.album_id = at.album_id AND gs.track_id = at.track_id
+              JOIN tracks t ON t.id = at.track_id
+             ORDER BY at.album_id, at.disc, at.position""", {"a": part})
+        for r in cur.fetchall():
+            by_album[r["album_id"]].append(r)
     moves: List[tuple] = []
     new_tracks: Dict[str, tuple] = {}
     for album, slots in by_album.items():

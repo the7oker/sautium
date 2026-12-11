@@ -112,8 +112,9 @@ def test_a_retag_with_its_mtime_kept_is_read_again_and_its_track_follows(cur, li
 def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library, template, monkeypatch):
     """What the catalogue holds of the walked files is read db_pool.ID_BATCH
     paths a statement (PostgreSQL plans an array element by element,
-    MEM-BOUND-1): one path a part, the file whose stat moved is read again
-    and the others are skipped, as one read of the whole walk finds them."""
+    MEM-BOUND-1), and so are the away copies it sees again: one path a part,
+    the file whose stat moved is read again, the others are skipped and the
+    copy is back, as one read of the whole walk finds them."""
     import db_pool
     from tests.test_hqp_library import _Arrays
     _clean(cur)
@@ -125,11 +126,12 @@ def test_a_rescan_reads_what_it_holds_of_the_walk_a_part_at_a_time(cur, library,
     for batch, f in ((1, files[0]), (10 ** 9, files[1])):
         monkeypatch.setattr(db_pool, "ID_BATCH", batch)
         _tag(f, keep_mtime=True, title=f"{f.stem} again")
+        cur.execute("UPDATE album_variants SET absent_since = now()")      # the walk sees it again
         with _Arrays() as sent:
             stats = _scan()
-        found.append((stats["added"], stats["reread"], stats["skipped"],
-                      sent.most(held, where="WITH w(path")))
-    assert found == [(0, 1, 2, 1), (0, 1, 2, 3)]
+        found.append((stats["added"], stats["reread"], stats["skipped"], stats["back"],
+                      sent.most(held, where="WITH w(path"), sent.most(held, where="absent_since = NULL")))
+    assert found == [(0, 1, 2, 1, 1, 1), (0, 1, 2, 1, 3, 3)]
     assert sorted(r[2] for r in _rows(cur)) == ["01 again", "02 again", "T3"]
 
 def test_a_file_of_two_copies_retagged_alone_moves_alone(cur, library, template):
