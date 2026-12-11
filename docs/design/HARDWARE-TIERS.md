@@ -782,8 +782,9 @@ drain, the dump jobs, the walk, the rounds of our own similar artists
 200 seeds; 63 s a whole round on the master's size in a four-CPU
 container's share, DATABASE_ARCHITECTURE § "Our own similar artists are
 computed on the node"), the database's maintenance after a crash recovery
-(`db_migrate.recover_maintenance`, since 2026-12-11: before each table it
-ANALYZEs or VACUUMs; DATABASE_ARCHITECTURE § "Autovacuum per table"). Not
+(`db_migrate.recover_maintenance`, since 2026-12-11: before each index it
+rebuilds and each table it ANALYZEs or VACUUMs; DATABASE_ARCHITECTURE §
+"Autovacuum per table"). Not
 held by them: a stream's analysis (a
 person is listening; it runs in the share), the CLI's analysis (a command
 a person types; its process keeps no hours), the slice cycles, the history

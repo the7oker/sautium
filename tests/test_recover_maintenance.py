@@ -105,6 +105,12 @@ def _unanalyzed(cur) -> int:
                         WHERE last_analyze IS NULL AND last_autoanalyze IS NULL""")
 
 
+def _others(cur) -> int:
+    """The cluster's client sessions other than `cur`'s."""
+    return _one(cur, "SELECT count(*) FROM pg_stat_activity "
+                     "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")
+
+
 def _vacuumed(cur) -> set:
     cur.execute("""SELECT relname FROM pg_stat_user_tables
                    WHERE relname = ANY(%s) AND last_vacuum IS NOT NULL""", (list(AUTOVACUUM),))
@@ -141,28 +147,44 @@ FLAGGED = {"signing_batches_pkey", "sync_refusals_pkey", "idx_slice_index_author
            "idx_slice_index_payload", "uq_slice_evidence_event", "idx_slice_evidence_author",
            "idx_slice_evidence_relay", "slice_tally_pkey", "slice_penalties_pkey", "slice_clashes_pkey",
            "slice_clash_wins_pkey"}
+NONE = {"rebuilt": 0, "analyzed": 0, "vacuumed": 0}
 
 
-def test_every_character_n_btree_is_rebuilt_in_place_and_a_second_rebuild_finds_the_same(dsn):
+def _btrees(cur) -> dict:
+    """The character(n) btree indexes the pass rebuilds, by name: their files."""
+    cur.execute(f"""SELECT b.relname, c.relfilenode FROM ({db_migrate._BPCHAR_BTREES_SQL}) AS b(key, nspname, relname)
+                    JOIN pg_class c ON c.relname = b.relname AND c.relnamespace = 'public'::regnamespace""")
+    return dict(cur.fetchall())
+
+
+def _leftovers(cur) -> list:
+    cur.execute(db_migrate._REINDEX_LEFTOVERS_SQL)
+    return [r[1] for r in cur.fetchall()]
+
+
+def test_every_character_n_btree_is_rebuilt_once_under_a_server_version(dsn, monkeypatch):
+    """In place, by name; a failed rebuild's leftover copy dropped first; then
+    the version's marker, and the next pass rebuilds nothing."""
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: False)
     conn = psycopg2.connect(dsn)
+    conn.autocommit = True
     with conn.cursor() as cur:
-        def files() -> dict:
-            cur.execute(db_migrate._BPCHAR_BTREES_SQL)
-            names = [n for _, n in cur.fetchall()]
-            cur.execute("SELECT c.relname, c.relfilenode FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
-                        "WHERE c.relname = ANY(%s) AND i.indisvalid", (names,))
-            return dict(cur.fetchall())
-
-        before = files()
-        conn.commit()
+        # What a REINDEX CONCURRENTLY that failed leaves: an invalid copy
+        cur.execute("CREATE TABLE dbm_probe (x integer)")
+        cur.execute("INSERT INTO dbm_probe VALUES (1), (1)")
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            cur.execute("CREATE UNIQUE INDEX CONCURRENTLY dbm_probe_x_ccnew ON dbm_probe (x)")
+        assert _leftovers(cur) == ["dbm_probe_x_ccnew"]
+        before = _btrees(cur)
         assert FLAGGED <= set(before)
-        assert db_migrate._rebuild_bpchar_btrees(conn) == len(before)
-        after = files()
+
+        assert db_migrate.recover_maintenance(dsn)["rebuilt"] == len(before)
+        after = _btrees(cur)
         assert set(after) == set(before) and all(after[n] != before[n] for n in before)
-        # Its own transaction state given back: the runner's steps go on in one
-        assert conn.autocommit is False
-        conn.commit()
-        assert db_migrate._rebuild_bpchar_btrees(conn) == len(before) and set(files()) == set(before)
+        assert _leftovers(cur) == []
+        assert _one(cur, "SELECT count(*) FROM _schema_migrations "
+                         "WHERE filename = 'bpchar_btrees_' || current_setting('server_version_num')") == 1
+        assert db_migrate.recover_maintenance(dsn) == NONE and _btrees(cur) == after
     conn.close()
 
 
@@ -179,11 +201,12 @@ def test_every_table_without_an_analysis_on_record_is_analyzed_once(dsn, monkeyp
         assert unrecorded > 0
 
         # No statistics lost: nothing is vacuumed
-        assert db_migrate.recover_maintenance(dsn) == {"analyzed": unrecorded, "vacuumed": 0}
+        assert db_migrate.recover_maintenance(dsn) == {"rebuilt": len(_btrees(cur)), "analyzed": unrecorded,
+                                                       "vacuumed": 0}
 
         assert _one(cur, "SELECT count(*) FROM pg_stats WHERE tablename = 'artists'") > 0
         # Recorded now: the next start — a clean one — has nothing to do.
-        assert db_migrate.recover_maintenance(dsn) == {"analyzed": 0, "vacuumed": 0}
+        assert db_migrate.recover_maintenance(dsn) == NONE
     conn.close()
 
 
@@ -201,7 +224,33 @@ def test_after_lost_statistics_each_churned_table_unvacuumed_since_is_vacuumed_o
         out = db_migrate.recover_maintenance(dsn)
         assert out["vacuumed"] == len(AUTOVACUUM) - 3 and _vacuumed(cur) == set(AUTOVACUUM)
         assert _unanalyzed(cur) == 0
-        assert db_migrate.recover_maintenance(dsn) == {"analyzed": 0, "vacuumed": 0}
+        assert db_migrate.recover_maintenance(dsn) == NONE
+    conn.close()
+
+
+def test_a_failed_table_is_said_and_the_pass_goes_on(dsn, monkeypatch, caplog):
+    """One item's failure never stops the run; the database going away does."""
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: True)
+    caplog.set_level(logging.INFO, logger="db_migrate")
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        # A lock the pass's REINDEX waits for past its lock_timeout
+        monkeypatch.setattr(db_migrate, "_LOCK_TIMEOUT", "200ms")
+        holder = psycopg2.connect(dsn)
+        with holder.cursor() as held:
+            held.execute("LOCK TABLE signing_batches IN SHARE MODE")
+            out = db_migrate.recover_maintenance(dsn)
+        holder.rollback()
+        holder.close()
+        assert out["rebuilt"] == len(_btrees(cur)) - 1 and out["vacuumed"] == len(AUTOVACUUM)
+        said = " ".join(r.getMessage() for r in caplog.records if r.name == "db_migrate")
+        assert "REINDEX of signing_batches_pkey failed" in said and "signing_batches_pkey" in said.split(
+            "left for another pass:")[1]
+        # No marker for the version: the next pass rebuilds them again
+        assert _one(cur, "SELECT count(*) FROM _schema_migrations "
+                         "WHERE filename = 'bpchar_btrees_' || current_setting('server_version_num')") == 0
+        assert db_migrate.recover_maintenance(dsn)["rebuilt"] == len(_btrees(cur))
     conn.close()
 
 
@@ -218,6 +267,7 @@ def test_the_pass_waits_before_every_table_while_hqplayer_plays_and_through_the_
     conn.autocommit = True
     cur = conn.cursor()
     unrecorded = _unanalyzed(cur)
+    btrees = len(_btrees(cur))
     said = []
     result = {}
     pass_ = threading.Thread(target=lambda: result.update(db_migrate.recover_maintenance(dsn)))
@@ -240,14 +290,15 @@ def test_the_pass_waits_before_every_table_while_hqplayer_plays_and_through_the_
         switch.set(False)
         assert told(load_meter.QUIET_WAIT.format(end="08:00")), said
         assert pass_.is_alive()
-        assert _unanalyzed(cur) == unrecorded and _vacuumed(cur) == set()
+        assert _unanalyzed(cur) == unrecorded and _vacuumed(cur) == set() and not _leftovers(cur)
         switch.set_quiet(None)
         pass_.join(WAIT)
         assert not pass_.is_alive()
         # The churned tables are analyzed by their vacuum, not before it
-        assert result == {"analyzed": unrecorded - len(AUTOVACUUM), "vacuumed": len(AUTOVACUUM)}
-        # A wait before every table, and before each stage's ask that found none
-        assert len(holds) == unrecorded + 2
+        assert result == {"rebuilt": btrees, "analyzed": unrecorded - len(AUTOVACUUM),
+                          "vacuumed": len(AUTOVACUUM)}
+        # A wait before every item, none where there was nothing to do
+        assert len(holds) == btrees + unrecorded
     finally:
         switch.close()
         pass_.join(WAIT)
@@ -256,9 +307,9 @@ def test_the_pass_waits_before_every_table_while_hqplayer_plays_and_through_the_
 
 def test_a_stopping_node_ends_the_pass_before_its_next_table(dsn, monkeypatch):
     monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: True)
-    assert db_migrate.recover_maintenance(dsn, stop=lambda: True) == {"analyzed": 0, "vacuumed": 0}
+    assert db_migrate.recover_maintenance(dsn, stop=lambda: True) == NONE
     load_meter.listening.close()
-    assert db_migrate.recover_maintenance(dsn) == {"analyzed": 0, "vacuumed": 0}
+    assert db_migrate.recover_maintenance(dsn) == NONE
 
 
 # ─── the recovery ────────────────────────────────────────────────────────
@@ -283,17 +334,17 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
         cur.execute("SELECT datname FROM pg_database")
         others = [d for (d,) in cur.fetchall() if not THROWAWAY.match(d)]
         superuser = _one(cur, "SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
-        sessions = _one(cur, "SELECT count(*) FROM pg_stat_activity "
-                             "WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()")
+        restarts = _one(cur, "SELECT current_setting('restart_after_crash') = 'on'")
+        sessions = _others(cur)
     admin.close()
-    if others or not superuser or sessions:
+    if others or not superuser or not restarts or sessions:
         pytest.skip(f"not the suite's own cluster to crash now (databases {others}, superuser {superuser}, "
-                    f"{sessions} other sessions)")
+                    f"restart after a crash {restarts}, {sessions} other sessions)")
 
     conn = _connect(DBNAME)
     cur = conn.cursor()
-    if db_migrate.stats_lost(cur):
-        pytest.skip("the cluster's statistics were lost before this test crashed it (an earlier crash)")
+    # A cluster this test crashed before reads as lost until a clean restart
+    lost_before = db_migrate.stats_lost(cur)
     reset_before = _one(cur, "SELECT stats_reset FROM pg_stat_archiver")
     started = _one(cur, "SELECT pg_postmaster_start_time()")
     conn.close()
@@ -307,11 +358,15 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
     try:
         # At the start: the analysis no table had, nothing lost to vacuum for
         first = passes.get(timeout=WAIT)
-        assert first["analyzed"] > 0 and first["vacuumed"] == 0
+        assert first["rebuilt"] > 0 and first["analyzed"] > 0 and first["vacuumed"] == (len(AUTOVACUUM) if lost_before else 0)
         conn = _connect(DBNAME)
         with conn.cursor() as cur:
             cur.execute("VACUUM tracks")
-            assert _vacuumed(cur) == {"tracks"} and _unanalyzed(cur) == 0
+            assert _vacuumed(cur) == (set(AUTOVACUUM) if lost_before else {"tracks"})
+            assert _unanalyzed(cur) == 0
+            # No session came meanwhile but this one and the listener's
+            if _others(cur) != 1:
+                pytest.skip("another session came to the cluster: not crashed")
             # The shell COPY runs is the backend's child: SIGKILL to the
             # backend, and the postmaster ends every session and recovers
             # from the WAL
@@ -320,14 +375,15 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
         conn.close()
 
         again = passes.get(timeout=60)
-        assert again["analyzed"] > 0 and again["vacuumed"] == len(AUTOVACUUM)
+        # The marker survived the crash: nothing rebuilt again
+        assert again["rebuilt"] == 0 and again["analyzed"] > 0 and again["vacuumed"] == len(AUTOVACUUM)
         conn = _connect(DBNAME)
         with conn.cursor() as cur:
             assert db_migrate.stats_lost(cur) is True
             assert _one(cur, "SELECT stats_reset FROM pg_stat_archiver") > max(reset_before, started)
             assert _vacuumed(cur) == set(AUTOVACUUM) and _unanalyzed(cur) == 0
             # The fact holds while this server runs; what was done is each table's
-            assert run(dsn) == {"analyzed": 0, "vacuumed": 0}
+            assert run(dsn) == NONE
         conn.close()
     finally:
         db_migrate.stop_maintenance()
