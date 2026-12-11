@@ -411,8 +411,8 @@ tile, the line saying how; done by the restart, B-379). There is no
 A control that sits past the fold also gets `data-guide-scroll`.
 That attaches the **puck**: a handle that rides the bottom of the
 viewport while the target is out of sight, lands exactly on it as it
-scrolls into view, and slides under it — the control it points at is
-the thing that hides it. Tapping it scrolls the target to the puck's
+scrolls into view, and slides under the block the control stands in —
+the card it points into is the thing that hides it. Tapping it scrolls the target to the puck's
 own resting place, so the button arrives under the finger that asked
 for it. It is `position: sticky`, never a scroll listener: the rail
 is an out-of-flow strip from the top of the screen down to the
@@ -423,8 +423,16 @@ scrollport is whatever scrolls the screen — the document on the phone,
 the section window's body on the tablet — so inside a window the puck
 rests above the window's own edge (`.route-window .guide-puck`) and the
 tap scrolls that body, not the document.
-The guided control needs an opaque background for the tuck to read
-(see `.btn-secondary.is-guided`).
+The tuck is the block's, not the control's (since 2026-12-11, B-409; the
+owner's design): while the control is guided its card — a `.form-group`,
+an `.hqp-section` — or, on no card, its own `.btn-row` rises over the rail
+(`style.css`, beside `.guide-rail`), so the puck and its shadow go under
+the card's opaque ground whatever the control's width; the puck slides
+under the card's top edge as that edge reaches it. A control that takes a
+puck stands in such a block
+(`tests/test_web_ui_rules.py::test_a_control_the_puck_points_at_hides_it`);
+a transparent one on no card needs its own ground
+(`.btn-secondary.is-guided`).
 
 ### What the page may load
 

@@ -526,3 +526,52 @@ def test_the_phone_design_is_one_picture_at_every_width():
                 if rule not in css:
                     found.append(f"{page}: <svg {attr}=\"{size}\"> has no `{rule}`")
     assert not found, "\n".join(found)
+
+
+_PUCK_RAISE = (".form-group:has([data-guide-scroll].is-guided),\n"
+               ".hqp-section:has([data-guide-scroll].is-guided),\n"
+               ".btn-row:has(> [data-guide-scroll].is-guided)")
+
+
+def test_a_control_the_puck_points_at_hides_it():
+    """B-409: the puck lands on the screen's centre line, under the control it
+    points at, and its ring and shadow showed beside a control narrower than
+    the screen (Profile's Update, Support's Review, HQPlayer's Import library).
+    The block the control stands in hides it — its card, or on no card its own
+    row of buttons — raised over the rail while the control is guided, in the
+    one stacking context they share. Every control that takes a puck stands in
+    such a block; a new one fails here until it does."""
+    css, shell = _css(), _shell()
+    raise_ = _rule(css, _PUCK_RAISE)
+    assert raise_["position"] == "relative"
+    assert int(raise_["z-index"]) > int(_rule(css, ".guide-rail")["z-index"])
+    # the blocks own the raise: no control is raised over the rail on its own
+    for control in (".btn.is-guided", ".btn-link.is-guided", ".profile-btn.is-guided", ".hqp-chip-btn.is-guided"):
+        assert not re.search(re.escape(control) + r"\s*(?:,[^{]*)?\{[^}]*z-index", css), control
+
+    def body(start, end):
+        return shell[shell.index(start):shell.index(end)]
+
+    def in_a_button_row(m):
+        return re.search(r'<div class="btn-row[^"]*"[^>]*>\s*$', shell[m.start() - 200:m.start()])
+
+    # where each one's markup puts it in a raised block
+    blocks = {
+        # the rows of a settings card: settingsGroup draws them in a .form-group
+        "update": lambda m: m.group(0) in body("  function hwSoftwareRow(", "  function machineSautiumGroup(")
+        and "rows: hwSoftwareRow(hw, host)" in body("  function machineSautiumGroup(", "  function machinePowerRows("),
+        "support_request": lambda m: m.group(0) in body("  function supportHelpGroup(", "  function supportSeesGroup(")
+        and "return settingsGroup({ label: 'Ask for help', rows: write" in shell,
+        "hqp_library": lambda m: '<section class="hqp-section">' in shell[m.start():m.start() + 600]
+        and '<div class="hqp-fav-strip">${libChips}</div>' in shell[m.start():m.start() + 900],
+        "ai_signin": in_a_button_row,
+        "analyse_library": in_a_button_row,
+    }
+    assert 'const box = rows ? `<div class="form-group"' in body("  function settingsGroup(", "  const _sectionSubs")
+    seen = []
+    for m in re.finditer(r"<button ([^>]*\bdata-guide-scroll\b[^>]*)>", shell):
+        task = re.search(r'data-guide="([^"]+)"', m.group(1)).group(1)
+        seen.append(task)
+        assert task in blocks, f"{task}: a control that takes a puck in no block the rail goes under"
+        assert blocks[task](m), task
+    assert set(seen) == set(blocks)
