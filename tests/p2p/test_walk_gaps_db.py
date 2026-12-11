@@ -175,11 +175,22 @@ def _seed(conn) -> dict:
             "complete_and_stranger": lib.track(complete, stranger, done=True),
             "guest_owned_done": lib.track(guest, complete, owned=True, done=True),
             "no_artist": lib.track(),
+            "owned_no_artist": lib.track(owned=True),                   # engaged, but no artist to ride with
+            # a complete engaged artist's row drops before the split: bulk, by the stranger
+            "guest_and_stranger_done": lib.track(guest, stranger, done=True),
         }
         # a partial state: segments and features held, no instruments
         partial = lib.track(stranger)
         seal_track(cur, AUTHOR, partial, MODEL, recording=str(uuid.uuid4()))
         t["partial"] = partial
+        # an artist whose ONE gap is a missing kind: each kind keeps him out of the complete
+        no_instruments, no_features = lib.artist("NoInstruments"), lib.artist("NoFeatures")
+        t["no_instruments_done"] = lib.track(no_instruments, done=True)
+        t["no_instruments"] = lib.track(no_instruments)
+        seal_track(cur, AUTHOR, t["no_instruments"], MODEL, recording=str(uuid.uuid4()))
+        t["no_features_done"] = lib.track(no_features, done=True)
+        t["no_features"] = lib.track(no_features, done=True)
+        cur.execute("DELETE FROM audio_features WHERE track_id = %s", (t["no_features"],))
     return t
 
 
@@ -200,7 +211,9 @@ def test_the_one_statement_partitions_as_the_reads_it_replaced(conn, phantoms):
             "owned_done", "owned_gap", "owner_phantom", "listened_gap", "listener_phantom",
             "hqp_gap", "both"}
         assert {named[k] for k, c in new.items() if not c} == {
-            "skipped_gap", "stranger_gap", "stranger_done", "complete_and_stranger", "partial"}
+            "skipped_gap", "stranger_gap", "stranger_done", "complete_and_stranger", "partial",
+            "guest_and_stranger_done", "no_instruments_done", "no_instruments", "no_features_done",
+            "no_features"}
         assert t["both"] in old_core & old_bulk                     # it was asked twice
     else:
         assert {named[k] for k in new} == {"owned_done", "owned_gap", "listened_gap", "hqp_gap"}
@@ -278,24 +291,32 @@ async def _yes():
     return True
 
 
-def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scratch_dsn, monkeypatch):
+@pytest.mark.parametrize("phantoms", [True, False])
+def test_the_runs_set_is_held_by_the_server_and_read_a_batch_at_a_time(conn, scratch_dsn, monkeypatch, phantoms):
     t = _seed(conn)
+    if not phantoms:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', 'false')")
     monkeypatch.setattr(sync_walk, "GAP_BATCH", 3)
-    gaps = sync_walk.open_gaps(scratch_dsn)
+    # a planner that keeps no order of its own (no index paths, sorting
+    # last): the rows' order is the statement's
+    unordered = psycopg2.extensions.make_dsn(scratch_dsn, options=(
+        "-c enable_indexscan=off -c enable_indexonlyscan=off -c enable_bitmapscan=off -c enable_sort=off"))
+    gaps = sync_walk.open_gaps(unordered)
     try:
-        assert gaps.total == 12 and gaps.core_n is None
+        assert gaps.total == (17 if phantoms else 4) and gaps.core_n is None
         first = list(gaps.batches())
-        assert max(len(b) for b in first) == 3 and gaps.core_n == 7
+        assert max(len(b) for b in first) == 3 and gaps.core_n == (7 if phantoms else 4)
         # in track-id order, a hash of the music: which tracks share an
         # inventory request (sync_client._chunks) samples no engagement
         tracks = [r[0] for b in first for r in b]
-        assert tracks == sorted(tracks) and {c for b in first for _, c in b} == {True, False}
+        assert tracks == sorted(tracks)
         # nothing open between the reads: no transaction pins what the walk asks
         assert gaps._conn.get_transaction_status() == psycopg2.extensions.TRANSACTION_STATUS_IDLE
         with conn.cursor() as cur:                        # a change after the read is the next run's
-            cur.execute("DELETE FROM tracks WHERE id = %s", (t["stranger_gap"],))
+            cur.execute("DELETE FROM tracks WHERE id = %s", (t["owned_gap"],))
         assert [r for b in gaps.batches() for r in b] == [r for b in first for r in b]
     finally:
         gaps.close()
     assert gaps._conn.closed
-    assert t["stranger_gap"] not in _new(conn, True)
+    assert t["owned_gap"] not in _new(conn, phantoms)
