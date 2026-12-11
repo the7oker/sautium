@@ -18740,7 +18740,7 @@
   }
 
   function _bgEnrichStatusLine(s, enabled) {
-    // Status under the Background enrichment toggle. Four states:
+    // Status under the Background enrichment toggle. Its states:
     //   - toggle off → nothing (the row above already says "off")
     //   - on + idle → "Idle · last batch X min ago", under it "Since Sautium started: 4 lyrics, 16 albums found"
     //   - on + Last.fm cooled down → "Paused · Last.fm is asked again at …"
@@ -21171,8 +21171,8 @@
         <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
       </div>
       ${_bgEnrichStatusLine(sync.background_status, on)}
-      ${_textCoverageRows(sync.background_status, on)}
-      ${_lastfmShareRows(sync.lastfm_share, on)}` });
+      ${_lastfmShareRows(sync.lastfm_share, on)}
+      ${_textCoverageRows(sync.background_status, on)}` });
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
@@ -21189,13 +21189,13 @@
     if (!enabled || !s) return '';
     if (s.text_model !== 'on') {
       const why = s.text_model === 'off' ? 'AI models are off on this machine (AI models, above)'
-        : 'this machine has no AI models';
+        : 'the AI models do not run on this machine (AI models, above)';
       return `<div class="form-row stacked"><div class="row-stack-sub">Text embeddings are not made here: ${why}.</div></div>`;
     }
     if (!s.coverage) return '';
     return `<div class="form-row stacked"><div class="row-stack">
           <span class="row-stack-label">Text embeddings</span><span></span></div>
-        <div class="row-stack-sub">What search by words reads, made on this machine; counted again whenever some are made.</div></div>
+        <div class="row-stack-sub">What search by words reads, made on this machine.</div></div>
       ${TEXT_COVERAGE_KINDS.map(([kind, label]) => `<div class="form-row">
         <span class="form-label">${label}</span>
         <span class="form-value">${_textCoverageValue(s.coverage[kind])}</span>
@@ -21207,26 +21207,29 @@
   // now-playing's, the history import's or the connection's, each a share
   // of its own — as the Worker last said it (backend lastfm.share): said
   // here only, never on an everyday screen; and when room comes back: a
-  // refusal's time; the whole share used, the others' requests ageing out
-  // (moves_at) and the count's start over; the background's part used, the
-  // start over for the background; else the start over. Draft words
-  // (BG-ROWS-1, after LASTFM-WORKER-1's).
+  // refusal's time, said by whose it was; the whole share used, the others'
+  // requests ageing out (moves_at) and the count's start over; the
+  // background's part used, the start over for the background; else the
+  // start over. Draft words (BG-ROWS-1, after LASTFM-WORKER-1's).
   function _lastfmShareRows(m, on) {
     if (!m) return '';
-    // A word that has not started over always names its start over (renews_at)
-    const over = m.spent ? fmtUntil(m.renews_at) : '';
-    const when = m.frees_at ? `Descriptions come again ${fmtUntil(m.frees_at)}.`
+    // A word with something spent and no refusal always names its start over (renews_at)
+    const over = m.spent && !m.refusal ? fmtUntil(m.renews_at) : '';
+    const again = m.frees_at ? `descriptions come again ${fmtUntil(m.frees_at)}.` : '';
+    const when = m.refusal === 'network' ? `All of Sautium's Last.fm requests are used for now: ${again}`
+      : m.refusal === 'first_week' ? `Nodes in their first week share half of Sautium's requests, and that half is used: ${again}`
+      : m.refusal ? `It is all used: ${again}`
       : m.spent_all ? (m.moves_at
-          ? `It is all used: some comes back ${fmtUntil(m.moves_at)}, as other keys' requests age out, and all of it ${over}.`
+          ? `It is all used: some comes back ${fmtUntil(m.moves_at)}, as other nodes' requests age out, and all of it ${over}.`
           : `It is all used: descriptions come again ${over}.`)
-      : on && m.background_spent ? 'The background\'s part of it is used: descriptions now come when you '
-          + `open a page that shows them, and from the background again ${over}.`
+      : on && m.background_spent ? `The background may use ${fmtNum(m.background_share)} of it, and has: descriptions `
+          + `now come when Sautium shows them to you, and from the background again ${over}.`
       : m.spent ? `It starts over ${over}.` : '';
     return `<div class="form-row">
         <span class="form-label">Last.fm allowance</span>
         <span class="form-value">${escapeProfileHtml(`${fmtNum(m.spent)} of ${fmtNum(m.share)} used`)}</span>
       </div>
-      <div class="form-row stacked"><div class="row-stack-sub">Your nodes' share of the requests Sautium's Last.fm key may make in 32 days: artist bios, tags, similar artists and genre texts, fetched in the background or when you open a page that shows them. Scrobbles, now playing, the history import and connecting your account have shares of their own.${when ? ` ${when}` : ''}</div></div>`;
+      <div class="form-row stacked"><div class="row-stack-sub">Your share of the requests Sautium's Last.fm key may make in 32 days: artist bios, tags, similar artists and genre texts, fetched in the background or when Sautium shows them to you. Scrobbles, now playing, the history import and connecting your account have shares of their own.${when ? ` ${when}` : ''}</div></div>`;
   }
 
   function machineDiskGroup(hw) {

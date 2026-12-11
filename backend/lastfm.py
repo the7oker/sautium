@@ -542,19 +542,25 @@ def share() -> Optional[Dict[str, Any]]:
     scrobbles, the now-playing and the connection are lanes of their own —
     None before any. Its count is 0 once its 32 days ended (`renews_at`), as
     the Worker counts it from then. When room comes back, each while it is
-    ahead: a refusal's `frees_at`; `renews_at`, when the count starts over;
-    for a word at the share, `moves_at`, when the others' 32 days ending
-    would carry it further and a page's ask learns by how much
-    (budget_left). `background_spent`: the background's part is used, and
-    `spent`: the whole of it, so a page asks no more either."""
+    ahead: a refusal's `frees_at`, and whose the refusal was (`refusal`: the
+    share's, the first week's — the young keys' half full — or the
+    network's, which may come after the 32 days ended: the word it carries
+    names no new count); `renews_at`, when the count starts over; for a word
+    at the share, `moves_at`, when the others' 32 days ending would carry it
+    further and a page's ask learns by how much (budget_left).
+    `background_spent`: the background's part (`background_share`) is used;
+    `spent_all`: the whole of it, so a page asks no more either."""
     word = _word(BACKGROUND)
     if word is None or word["share"] is None:
         return None
-    if word["started_over"]:
-        return {"spent": 0, "share": word["share"], "frees_at": None, "renews_at": None,
-                "moves_at": None, "background_spent": False, "spent_all": False}
-    return {"spent": word["spent"], "share": word["share"],
-            "frees_at": word["frees_at"].isoformat() if word["refused"] else None,
+    spent = 0 if word["started_over"] else word["spent"]
+    refusal = None
+    if word["refused"]:
+        refusal = ("network" if not word["refused_own"]
+                   else "share" if spent >= word["share"] else "first_week")
+    return {"spent": spent, "share": word["share"],
+            "background_share": int(word["share"] * BACKGROUND.part),
+            "frees_at": word["frees_at"].isoformat() if word["refused"] else None, "refusal": refusal,
             "renews_at": word["starts_over_at"] and word["starts_over_at"].isoformat(),
             "moves_at": word["moves_at"] and word["moves_at"].isoformat(),
             "background_spent": _left(BACKGROUND, word) == 0,

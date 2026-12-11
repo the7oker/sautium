@@ -2184,10 +2184,10 @@ def _scan_loop() -> None:
                     post_import.run(state, state["result"] or {}, burst_started,
                                     take_arriving=take_arriving)
                     state["progress"] = outcome
-                    # The burst's tracks wait for their text, on This
-                    # machine's rows at the worker's last wake
-                    import background_enrichment
-                    background_enrichment.recount()
+                # The burst's tracks, a cancelled one's too, wait for their
+                # text: on This machine's rows at the worker's last wake
+                import background_enrichment
+                background_enrichment.recount()
                 imported = take_arriving = by_person = False
                 continue
             state["cancel_requested"] = False
@@ -3110,9 +3110,6 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
             parts.append(result["note"])
         state["progress"] = " | ".join(parts)
         state["result"] = {"success": not unfinished, "statistics": result}
-        # What the run embedded, on This machine's rows at the wake below
-        import background_enrichment
-        background_enrichment.recount()
         # The passes wake the notary after every batch they commit, so a
         # cancelled or failed run has sealed what it saved.
 
@@ -3121,6 +3118,10 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         state["result"] = {"success": False, "detail": str(e)}
         state["progress"] = f"Error: {str(e)[:100]}"
     finally:
+        # What the run embedded, a failed one's too: on This machine's rows
+        # at the wake below
+        import background_enrichment
+        background_enrichment.recount()
         # The allocator's free blocks went back at the end of each half
         # (device.heavy_pass)
         state["running"] = False

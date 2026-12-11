@@ -246,7 +246,9 @@ def test_a_count_that_fails_keeps_the_figures_and_costs_the_pass_nothing_else(bg
     assert any("Counting the text embeddings failed" in r.getMessage() for r in caplog.records)
 
 
-def test_an_analysis_runs_end_counts_what_it_embedded(bg, db, monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_analysis_runs_end_counts_what_it_embedded(bg, db, monkeypatch, fails):
+    """A run that failed after its lyrics' pass counts what it made too."""
     _seed(db)
     _profile(monkeypatch, "on")
     monkeypatch.chdir(BACKEND)        # main mounts static/ relative to its directory
@@ -256,7 +258,10 @@ def test_an_analysis_runs_end_counts_what_it_embedded(bg, db, monkeypatch):
     assert bg._state["coverage"] == _counts()
 
     def analysis_run(**kw):
-        return {"lyrics_embeddings": _run(db, "lyrics", monkeypatch)}
+        made = _run(db, "lyrics", monkeypatch)
+        if fails:
+            raise RuntimeError("the bios' pass failed")
+        return {"lyrics_embeddings": made}
     monkeypatch.setattr(track_enrichment, "run_parallel_enrichment", analysis_run)
     told = []
     monkeypatch.setattr(main, "_notify_library_subs_safe", lambda: told.append(bg.status()["coverage"]))

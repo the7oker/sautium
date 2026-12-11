@@ -221,8 +221,9 @@ def test_every_call_the_worker_charged_is_counted_in_its_lane_and_the_share_kept
     assert _shares(cur) == {"lookup": (6, 100, False)}
     assert lastfm.budget_left(lastfm.PERSON) == 94
     assert lastfm.budget_left(lastfm.BACKGROUND) == 70 - 6
-    assert lastfm.share() == {"spent": 6, "share": 100, "frees_at": None, "renews_at": None,
-                              "moves_at": None, "background_spent": False, "spent_all": False}
+    assert lastfm.share() == {"spent": 6, "share": 100, "background_share": 70, "frees_at": None,
+                              "refusal": None, "renews_at": None, "moves_at": None,
+                              "background_spent": False, "spent_all": False}
 
 
 def test_the_settings_row_hears_when_room_comes_back_and_never_a_time_gone(cur, worker):
@@ -280,6 +281,7 @@ def test_a_spent_share_is_kept_until_the_time_the_worker_named_and_said_once(cur
     assert lastfm.budget_left(lastfm.PERSON) == 0 and lastfm.budget_left(lastfm.BACKGROUND) == 0
     said = lastfm.share()
     assert said["background_spent"] is True and datetime.fromisoformat(said["frees_at"]) == worker.frees_at
+    assert said["refusal"] == "share" and said["spent_all"] is True
     said_by_lastfm = [r for r in caplog.records if r.name == lastfm.logger.name]
     assert [r.levelname for r in said_by_lastfm] == ["INFO"]
     assert "this node's share of the lookup lane is spent until" in said_by_lastfm[0].getMessage()
@@ -373,6 +375,36 @@ def test_a_refusal_or_a_turn_given_back_leaves_when_the_lane_last_called(cur, wo
     worker.shares["scrobble"] = {"spent": 1, "share": 90}
     lastfm.scrobble(dict(SESSION), play)
     assert called() > first and _ledger(cur) == {"scrobble": 2}
+
+
+def test_the_settings_row_says_whose_refusal_holds_the_lookups(cur, worker):
+    """This machine's row says whose refusal it is (BG-ROWS-1, round 2): the
+    young keys' half full in a key's first week, though its own share is
+    not; the network's lane full — also after the key's 32 days ended, when
+    the refusal carries no new count: the count is 0 and the lookups held
+    until the time it named, never a free row."""
+    worker.next = [(403, {"error": "share_spent", "young": True, "frees_at": _z(worker.frees_at),
+                          "share": {"lane": "lookup", "spent": 3, "share": 100}})]
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.LastFmService(lastfm.PERSON).get_artist_info("Heard Most", ("info",))
+    said = lastfm.share()
+    assert (said["refusal"], said["spent"], said["spent_all"]) == ("first_week", 3, True)
+
+    cur.execute("UPDATE lastfm_shares SET frees_at = NULL, refused_own = NULL, "
+                "renews_at = now() - interval '1 second'")
+    frees = (datetime.now(timezone.utc) + timedelta(days=9)).replace(microsecond=0)
+    worker.next = [(503, {"error": "spent", "lane": "lookup", "frees_at": _z(frees)})]
+    with pytest.raises(lastfm.BudgetSpent):
+        lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Heard Most", ("info",))
+    said = lastfm.share()
+    assert (said["refusal"], said["spent"], said["renews_at"]) == ("network", 0, None)
+    assert datetime.fromisoformat(said["frees_at"]) == frees
+    assert said["spent_all"] is True and said["background_spent"] is True
+    assert lastfm.budget_left(lastfm.PERSON) == 0
+
+
+def _z(at: datetime) -> str:
+    return at.isoformat().replace("+00:00", "Z")
 
 
 def test_whose_limit_holds_a_lane_is_the_last_refusals_word(cur, worker):

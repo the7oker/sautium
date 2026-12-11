@@ -2,12 +2,13 @@
 owner's word of 2026-12-11: the Last.fm row did not say it is a quota, and
 the text embeddings had no figures there).
 
-- The Last.fm row says it is an allowance: the owner's nodes' share of what
-  the network's key may ask in 32 days, what counts against it and what has
-  a share of its own, and when room comes back — a refusal's time; the
-  whole of it used, some back as the others' requests age out and all at
-  the start over; the background's part used and when it asks again; or
-  when the count starts over — from lastfm.share()'s word.
+- The Last.fm row says it is an allowance: the owner's share of what the
+  network's key may ask in 32 days, what counts against it and what has a
+  share of its own, and when room comes back — a refusal's time, by whose
+  refusal it was (the share's, the first week's, the network's); the whole
+  of it used, some back as the others' requests age out and all at the
+  start over; the background's part (its number) used and when it asks
+  again; or when the count starts over — from lastfm.share()'s word.
 - The text embeddings: per kind, what is embedded and what waits, as the
   loop counted them; where the text model does not run here, why — never a
   count that cannot move.
@@ -67,8 +68,8 @@ def _share(cases):
 
 
 def _word(spent, renews_at, **flags):
-    return {"spent": spent, "share": 500, "frees_at": None, "renews_at": renews_at, "moves_at": None,
-            "background_spent": False, "spent_all": False, **flags}
+    return {"spent": spent, "share": 500, "background_share": 350, "frees_at": None, "refusal": None,
+            "renews_at": renews_at, "moves_at": None, "background_spent": False, "spent_all": False, **flags}
 
 
 def test_the_lastfm_row_says_it_is_an_allowance_what_counts_and_when_it_starts_over():
@@ -82,15 +83,15 @@ def test_the_lastfm_row_says_it_is_an_allowance_what_counts_and_when_it_starts_o
     for state in ("fresh", "used", "started_over"):
         line = said[state]
         assert "Last.fm allowance" in line
-        assert ("Your nodes' share of the requests Sautium's Last.fm key may make in 32 days: artist bios, "
-                "tags, similar artists and genre texts, fetched in the background or when you open a page "
-                "that shows them.") in line
+        assert ("Your share of the requests Sautium's Last.fm key may make in 32 days: artist bios, "
+                "tags, similar artists and genre texts, fetched in the background or when Sautium shows "
+                "them to you.") in line
         assert ("Scrobbles, now playing, the history import and connecting your account have shares of "
                 "their own.") in line
     for state in ("fresh", "started_over"):
-        assert said[state].endswith("0 of 500 used Your nodes' share of the requests Sautium's Last.fm key "
+        assert said[state].endswith("0 of 500 used Your share of the requests Sautium's Last.fm key "
                                     "may make in 32 days: artist bios, tags, similar artists and genre texts, "
-                                    "fetched in the background or when you open a page that shows them. "
+                                    "fetched in the background or when Sautium shows them to you. "
                                     "Scrobbles, now playing, the history import and connecting your account "
                                     "have shares of their own.")
     assert "12 of 500 used" in said["used"] and said["used"].endswith("It starts over on 01-03 at 12:00.")
@@ -99,7 +100,11 @@ def test_the_lastfm_row_says_it_is_an_allowance_what_counts_and_when_it_starts_o
 def test_a_spent_share_says_when_room_comes_back():
     renews = "2026-12-20T00:00:00+00:00"
     said = _share({
-        "refused": (_word(500, "2026-12-30T00:00:00+00:00", frees_at="2026-12-14T00:00:00+00:00",
+        "refused": (_word(500, None, frees_at="2026-12-14T00:00:00+00:00", refusal="share",
+                          background_spent=True, spent_all=True), True),
+        "first_week": (_word(3, None, frees_at="2026-12-14T00:00:00+00:00", refusal="first_week",
+                             background_spent=True, spent_all=True), True),
+        "network": (_word(0, None, frees_at="2026-12-14T00:00:00+00:00", refusal="network",
                           background_spent=True, spent_all=True), True),
         "all_used": (_word(500, renews, background_spent=True, spent_all=True), True),
         "all_used_moves": (_word(500, renews, moves_at="2026-12-15T00:00:00+00:00",
@@ -109,20 +114,25 @@ def test_a_spent_share_says_when_room_comes_back():
         "background": (_word(350, renews, background_spent=True), True),
         "switch_off": (_word(350, renews, background_spent=True), False),
     })
-    assert said["refused"].endswith("Descriptions come again on 12-14 at 12:00.")
-    assert "500 of 500 used" in said["refused"] and "background's part" not in said["refused"]
+    assert said["refused"].endswith("It is all used: descriptions come again on 12-14 at 12:00.")
+    assert "500 of 500 used" in said["refused"] and "background may" not in said["refused"]
+    assert said["first_week"].endswith("Nodes in their first week share half of Sautium's requests, and that "
+                                       "half is used: descriptions come again on 12-14 at 12:00.")
+    assert "3 of 500 used" in said["first_week"]
+    assert said["network"].endswith("All of Sautium's Last.fm requests are used for now: descriptions come "
+                                    "again on 12-14 at 12:00.")
     # the whole share used with no refusal: a page asks no more either, whatever the switch
     for state in ("all_used", "all_used_off"):
         assert said[state].endswith("It is all used: descriptions come again on 12-20 at 12:00.")
     assert said["all_used_moves"].endswith("It is all used: some comes back on 12-15 at 12:00, as other "
-                                           "keys' requests age out, and all of it on 12-20 at 12:00.")
+                                           "nodes' requests age out, and all of it on 12-20 at 12:00.")
     # moves_at passed: the next ask learns the new share, and the start over still stands
     assert said["aged_out"].endswith("It starts over on 12-20 at 12:00.")
-    assert said["background"].endswith("The background's part of it is used: descriptions now come when you "
-                                       "open a page that shows them, and from the background again on 12-20 "
-                                       "at 12:00.")
+    assert said["background"].endswith("The background may use 350 of it, and has: descriptions now come "
+                                       "when Sautium shows them to you, and from the background again on "
+                                       "12-20 at 12:00.")
     # the switch off: the background asks nothing, and the count's start over is what the row can say
-    assert "background's part" not in said["switch_off"]
+    assert "background may" not in said["switch_off"]
     assert said["switch_off"].endswith("It starts over on 12-20 at 12:00.")
 
 
@@ -143,8 +153,7 @@ def test_the_text_embeddings_say_per_kind_what_is_embedded_and_what_waits():
         "switch_off": ({"text_model": "on", "coverage": COVERAGE}, False),
     })
     line = said["counted"]
-    assert line.startswith("Text embeddings What search by words reads, made on this machine; "
-                           "counted again whenever some are made.")
+    assert line.startswith("Text embeddings What search by words reads, made on this machine. Track details")
     assert "Track details 38 300 embedded · 19 waiting" in line
     assert "Lyrics All 26 884 embedded" in line
     assert "Artist bios 0 embedded · 32 462 waiting" in line
@@ -159,7 +168,8 @@ def test_where_the_text_model_does_not_run_the_rows_say_so_and_count_nothing():
         "absent": ({"text_model": "absent", "coverage": None}, True),
     })
     assert said["off"] == "Text embeddings are not made here: AI models are off on this machine (AI models, above)."
-    assert said["absent"] == "Text embeddings are not made here: this machine has no AI models."
+    assert said["absent"] == ("Text embeddings are not made here: the AI models do not run on this machine "
+                              "(AI models, above).")
 
 
 def test_the_totals_say_they_are_the_processes_and_leave_the_embeddings_to_their_rows():
