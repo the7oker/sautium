@@ -21259,7 +21259,8 @@
   // restart), in plain words by the listener's name — db_pool.Listener's,
   // main's for the walk and the slice cycles, and on a launcher its own
   // loops' (desktop/backend_serve.LAUNCHER_LOOPS, B-390), stopped in its
-  // process and told to the node. Draft words (LISTEN-NOTICE-1, -2).
+  // process and told to the node. Draft words (LISTEN-NOTICE-1); the
+  // launcher's are the owner's of 2026-12-11 (LISTEN-NOTICE-2).
   const LISTENER_WORDS = {
     'chat-sse-listener': 'new chat messages on open pages',
     'sync-sse-listener': 'live updates on open pages',
@@ -21285,8 +21286,6 @@
     'launcher-p2p-listen': 'sending chat messages and Support reports at once',
     'launcher-sync-listen': 'syncing when asked and pausing background work while you listen',
   };
-  const _wordList = words => words.length < 2 ? words.join('')
-    : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
   // The line while anything is stopped, with its fix beside it: the restart
   // (here, or from the launcher), and Support with the details to paste
   function machineStoppedRows(hw) {
@@ -21294,21 +21293,26 @@
     if (!stopped.length) return '';
     // A name with no words (a test holds every listener to its words) is
     // said as it is rather than leave the page undrawn
-    const what = _wordList(stopped.map(s => LISTENER_WORDS[s.name] || s.name));
+    const parts = stopped.map(s => LISTENER_WORDS[s.name] || s.name)
+      .map(w => escapeHtml(`${w[0].toUpperCase()}${w.slice(1)}`));
+    const one = parts.length === 1, them = one ? 'it' : 'them';
+    // One part leads its own sentence; two or more are a list under one
+    // lead, since parts chained by "and" read as one (B-390, the owner's word)
+    const what = one
+      ? `${parts[0]}: this part of Sautium stopped after an error and stays stopped until Sautium starts again.`
+      : 'These parts of Sautium stopped after an error and stay stopped until Sautium starts again:'
+        + `<ul class="stopped-parts">${parts.map(p => `<li>${p}</li>`).join('')}</ul>`;
     const sw = hw.software || {};
     // Support's facts: the release, then every stop — its channels, error, moment
     const details = [`Sautium ${sw.version || ''} ${sw.commit || sw.build || ''}`.replace(/\s+/g, ' ').trim(),
       ...stopped.flatMap(l => l.stops.map(s => `${l.name}: ${s.channels.join(', ') || 'its connection'}`
                                                + ` stopped (${s.error}) at ${s.at}`))].join('\n');
-    const one = stopped.length === 1, them = one ? 'it' : 'them';
     const fix = hw.restartable ? `Restart Sautium to bring ${them} back`
       : `Quit Sautium from its launcher and start it again to bring ${them} back`;
     return `<div class="form-row"><span class="form-label">Stopped after an error</span>
         <span class="form-value is-fault">Until a restart</span></div>
-      <div class="form-row stacked"><div class="row-stack-sub">${escapeHtml(
-        `${what[0].toUpperCase()}${what.slice(1)}: ${one ? 'this part of Sautium stopped after an error and stays'
-          : 'these parts of Sautium stopped after an error and stay'} stopped until Sautium starts again. `
-        + `${fix}, and tell Support so the error gets fixed: the details say what stopped.`)} ${copyButtonHtml(
+      <div class="form-row stacked"><div class="row-stack-sub">${what} ${escapeHtml(
+        `${fix}, and tell Support so the error gets fixed: the details say what stopped.`)} ${copyButtonHtml(
         `data-copy-text="${escapeHtml(details)}"`, 'Copy the details')}</div></div>`;
   }
 

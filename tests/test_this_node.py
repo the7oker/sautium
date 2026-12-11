@@ -1333,8 +1333,8 @@ def _listener_names() -> set:
 
 
 def _stopped_js(cases: dict) -> dict:
-    fns = "\n".join([_block("const LISTENER_WORDS = {", "\n  };\n"), _block("const _wordList = ", ";\n"),
-                     _block("function copyButtonHtml(attr, label) {"), _block("function machineStoppedRows(hw) {"),
+    fns = "\n".join([_block("const LISTENER_WORDS = {", "\n  };\n"), _block("function copyButtonHtml(attr, label) {"),
+                     _block("function machineStoppedRows(hw) {"),
                      _block("function machineSautiumGroup(hw, host) {")])
     driver = r"""
 'use strict';
@@ -1377,6 +1377,8 @@ def _stopped_cases() -> dict:
         "launcher running": {"restartable": False, "software": _SW, "listeners_stopped": []},
         "launcher loop": {"restartable": False, "software": _SW, "listeners_stopped": [_TRIGGERS]},
         "launcher both": {"restartable": False, "software": _SW, "listeners_stopped": [_CHAT, _TRIGGERS]},
+        "launcher loops": {"restartable": False, "software": _SW,
+                           "listeners_stopped": [_TRIGGERS, {**_TRIGGERS, "name": "launcher-p2p-listen"}]},
     })
 
 
@@ -1393,11 +1395,15 @@ def test_this_machine_says_what_stopped_with_the_restart_and_support_beside_it()
                               '</div></section>')
     assert out["launcher running"] == "<section>Sautium<row>Version</row></section>"
     image, launcher = out["image"], out["launcher"]
+    # Two parts or more are a list under one lead (B-390): chained by "and"
+    # nobody could tell where one ended
     assert _text(image) == (
-        "Sautium Version Stopped after an error Until a restart New chat messages on open pages and live updates "
-        "on open pages: these parts of Sautium stopped after an error and stay stopped until Sautium starts "
-        "again. Restart Sautium to bring them back, and tell Support so the error gets fixed: the details say "
+        "Sautium Version Stopped after an error Until a restart These parts of Sautium stopped after an error and "
+        "stay stopped until Sautium starts again: New chat messages on open pages Live updates on open pages "
+        "Restart Sautium to bring them back, and tell Support so the error gets fixed: the details say "
         "what stopped. Copy the details Restart Sautium Support")
+    assert ('again:<ul class="stopped-parts"><li>New chat messages on open pages</li><li>Live updates on open '
+            'pages</li></ul> Restart Sautium') in image
     assert re.search(r'<div class="btn-row"><button class="btn btn-primary" type="button" data-action="restart-node"'
                      r'[^>]*>Restart Sautium</button><button class="btn btn-secondary" type="button" '
                      r'data-action="machine-support">Support</button></div>', image)
@@ -1423,15 +1429,18 @@ def test_this_machine_says_what_stopped_with_the_restart_and_support_beside_it()
         "Sautium starts again. Quit Sautium from its launcher and start it again to bring it back, and tell "
         "Support so the error gets fixed: the details say what stopped. Copy the details Support")
     assert _text(out["launcher both"]).startswith(
-        "Sautium Version Stopped after an error Until a restart New chat messages on open pages and syncing when "
-        "asked and pausing background work while you listen: these parts of Sautium stopped "
-        "after an error and stay stopped until Sautium starts again. Quit Sautium from its launcher and start it "
-        "again to bring them back")
+        "Sautium Version Stopped after an error Until a restart These parts of Sautium stopped after an error and "
+        "stay stopped until Sautium starts again: New chat messages on open pages Syncing when asked and pausing "
+        "background work while you listen Quit Sautium from its launcher and start it again to bring them back")
+    assert ('<ul class="stopped-parts"><li>Syncing when asked and pausing background work while you listen</li>'
+            '<li>Sending chat messages and Support reports at once</li></ul> Quit Sautium') in out["launcher loops"]
     assert re.search(r'data-copy-text="([^"]*)"', out["launcher both"]).group(1) == (
         "Sautium 0.3.8 abc1234\n"
         "chat-sse-listener: sautium_chat stopped (RuntimeError) at 2026-12-11T10:00:00+00:00\n"
         "launcher-sync-listen: sautium_quiet stopped (KeyError) at 2026-12-11T10:03:00+00:00")
-    assert "restart-node" not in out["launcher loop"] + out["launcher both"]
+    assert "restart-node" not in out["launcher loop"] + out["launcher both"] + out["launcher loops"]
+    # One part stays a sentence
+    assert "<ul" not in out["launcher"] + out["launcher loop"]
     # Every listener the backend runs has its words, and no word stands for a listener gone
     assert set(out["names"]) == _listener_names() and out["empty"] == []
     # Support is the Support screen's own: writing to it, the diagnostics switch
@@ -1447,4 +1456,4 @@ def test_the_trail_ends_on_the_fix_of_what_stopped():
     out = _stopped_cases()
     assert ('data-action="restart-node" data-guide="listen_stopped">Restart Sautium</button>') in out["image"]
     assert "data-guide" not in (out["running"] + out["launcher running"] + out["launcher"]
-                                + out["launcher loop"] + out["launcher both"])
+                                + out["launcher loop"] + out["launcher both"] + out["launcher loops"])
