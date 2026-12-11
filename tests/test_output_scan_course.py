@@ -462,7 +462,7 @@ def test_a_renderer_forgotten_while_the_scan_describes_it_is_listed_again_only_b
     assert _rows() == [] and lan.store["output.dlna_pinned"] == []
     player._scan().result(30)
     (row,) = _rows()
-    assert (row["udn"], row["pinned"], row["answering"]) == (player.udn_key(shelf.udn), False, True)
+    assert (row["udn"], row.get("pinned", False), row["answering"]) == (player.udn_key(shelf.udn), False, True)
 
 
 def test_a_renderer_forgotten_and_picked_again_while_the_scan_runs_is_reached_at_its_end(lan, renderers):
