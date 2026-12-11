@@ -629,10 +629,12 @@ bio keywords). See `PROGRESS.md` design decisions.
 **Each embedding's seal state is a row the database keeps** (since
 2026-12-11, ANALYSED-SET-1, migration 108): `embedding_seals` holds, per
 bundle, how many segments it has, how many are unsigned, and how many are
-sealed and stamped — a row exactly while the bundle has segments, and no
-foreign key of its own: an embedding's delete reaches it only through
-its segments' cascade, so it never waits on a notary holding them in a
-second order. One statement trigger per kind of write on
+sealed and stamped — a row from the bundle's first segment until its
+embedding goes (at zero meanwhile, so no statement's delta ever lands on
+a row taken from under it), and no foreign key of its own: a statement
+trigger on `embeddings` takes the row after the segments' cascade, so an
+embedding's delete never waits on a notary holding them in a second
+order. One statement trigger per kind of write on
 `embedding_segments` (insert, update, delete, truncate) moves the counts
 by the statement's own deltas, so no writer carries code for it — the
 analysis pass, an import, the notary, the seal guard's shed, a merge, a
@@ -643,14 +645,13 @@ importers), what the carry offers (`_FIRST_HAND_SEALED`) and what the
 notary owes (`sign_audio._pending_tracks`). The rows are keyed by the
 bundle and never by its track, so a merge or a rename that re-points
 `embeddings.track_id` leaves them as they are. Counts move only by
-deltas, which commute, each applied to a row its statement holds (made
-again if another's delete took it between); a count that would leave its
+deltas, which commute, each applied to a row its statement holds; a count that would leave its
 segments is refused, loudly, with the recount as the hint, and the table's
 CHECK stands behind that. A write of segments with the triggers off
 (`session_replication_role = replica`, `DISABLE TRIGGER` — a hand
 backfill's speed-up) moves no count and no CHECK sees it: such work ends
-with `SELECT embedding_seals_recount();`, the one recount (108's backfill
-is the same call).
+with `SELECT embedding_seals_recount();` under READ COMMITTED, the one
+recount (108's backfill is the same call).
 
 ### A record version per kind
 

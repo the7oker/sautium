@@ -136,7 +136,7 @@ _SIGNED = "signature IS NOT NULL AND batch_root IS NOT NULL"
 # embedding_segments), never segment by segment: the vectors are the database's largest heap.
 HELD_EMBEDDING = """((s.id IS NOT NULL AND NOT s.imported)
      OR EXISTS (SELECT 1 FROM embedding_seals z
-                 WHERE z.embedding_id = e.id
+                 WHERE z.embedding_id = e.id AND z.segments > 0
                    AND (z.unsigned = 0
                         OR (s.id IS NULL
                             AND EXISTS (SELECT 1 FROM media_files f

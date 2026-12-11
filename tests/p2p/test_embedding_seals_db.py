@@ -160,14 +160,19 @@ def _segments(cur, emb, states: str, first=0) -> None:
 
 
 def _exact(conn) -> None:
-    """The table is the recount, row for row: every bundle holding
-    segments, its three counts, and nothing else."""
+    """The table is the recount: every bundle holding segments, its three
+    counts; a row whose segments all went stays at zero, of an embedding
+    still there, and nothing else."""
     with conn.cursor() as cur:
-        cur.execute("SELECT embedding_id, segments, unsigned, stamped FROM embedding_seals "
-                    "ORDER BY embedding_id")
+        cur.execute("""SELECT embedding_id, segments, unsigned, stamped FROM embedding_seals
+                        WHERE segments > 0 ORDER BY embedding_id""")
         kept = cur.fetchall()
         cur.execute(RECOUNT)
         assert kept == cur.fetchall()
+        cur.execute("""SELECT count(*) FROM embedding_seals z
+                        WHERE z.segments = 0 AND (z.unsigned <> 0 OR z.stamped <> 0
+                              OR NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.id = z.embedding_id))""")
+        assert cur.fetchone() == (0,)
 
 
 def _counts(conn, emb):
@@ -203,7 +208,7 @@ def test_each_kind_of_statement_moves_its_bundles_counts(conn):
                     (ea,))
         assert _counts(conn, ea) == (3, 0, 2)
         cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s", (eb,))
-        assert _counts(conn, eb) is None                       # no segments, no row
+        assert _counts(conn, eb) == (0, 0, 0)                  # stays at zero until its embedding goes
         _exact(conn)
         # what no writer of ours does, and the counts follow anyway
         cur.execute("UPDATE embedding_segments SET embedding_id = %s WHERE embedding_id = %s "
@@ -262,6 +267,15 @@ def test_the_recount_repairs_a_write_made_with_the_triggers_off(conn):
         cur.execute("SELECT embedding_seals_recount()")
     assert _counts(conn, emb) == (2, 2, 0)
     _exact(conn)
+    conn.autocommit = False                      # a snapshot older than its lock: refused
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            with pytest.raises(psycopg2.errors.RaiseException):
+                cur.execute("SELECT embedding_seals_recount()")
+    finally:
+        conn.rollback()
+        conn.autocommit = True
 
 
 def test_an_import_counts_the_bundle_it_writes_and_the_one_it_replaces(conn, scratch_dsn):
@@ -396,11 +410,11 @@ def test_two_writers_over_the_same_bundles_wait_and_never_deadlock(conn, scratch
     _exact(conn)
 
 
-def test_a_row_taken_between_the_insert_and_the_lock_is_made_again(conn, scratch_dsn):
+def test_a_bundle_emptied_between_the_insert_and_the_lock_keeps_its_row(conn, scratch_dsn):
     """A statement adding a segment to a bundle sees its row at the insert;
-    another's delete of the bundle's last segment takes the row and commits
-    before the first locks it. The first makes it again, and its count is
-    kept, never lost to a row no longer there."""
+    another's delete of the bundle's last segment commits before the first
+    locks it. The row stays, at zero, and the first's count lands on it —
+    a row taken there would lose it."""
     with conn.cursor() as cur:
         t = _track(cur)
         emb = _bundle(cur, t, _source(cur, t), "u")
@@ -437,7 +451,7 @@ def test_a_row_taken_between_the_insert_and_the_lock_is_made_again(conn, scratch
         with conn.cursor() as cur:               # the last segment goes, and its row
             cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s AND segment_index = 0",
                         (emb,))
-        assert _counts(conn, emb) is None
+        assert _counts(conn, emb) == (0, 0, 0)
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_unlock(4389)")
         worker.join(30)
