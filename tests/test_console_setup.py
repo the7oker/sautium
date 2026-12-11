@@ -3676,6 +3676,7 @@ def test_the_root_steps_offer_the_rule_where_logind_does_not_let_the_agent(check
 
 
 def test_sautium_power_says_whats_missing_and_tells_the_node(checkout, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)      # the person, wherever the suite runs
     monkeypatch.setattr(setup, "POLKIT_RULES", str(tmp_path))
     (checkout / "run" / "requests").mkdir(parents=True)
     with pytest.raises(setup.Stop):
