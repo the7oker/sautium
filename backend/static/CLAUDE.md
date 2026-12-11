@@ -507,7 +507,10 @@ second activation impossible while the first is in flight — never
 - **Confirm bars stay up until the request settles**, buttons disabled;
   closing the bar first brought the play target back under the second
   tap. Where a confirm replaces the trigger in place (the chat row's
-  trash → Delete/Cancel), the harmless button sits where the trigger was.
+  trash → Delete/Cancel), the harmless button sits where the trigger was:
+  the second tap of a double-tap cancels, and no pause arms the buttons
+  (the owner, 2026-12-11, B-370 — the Output picker's renderer × is the
+  same bar, its question a neutral line that names no item).
 - `html, body { touch-action: manipulation }`: no double-tap zoom. And a
   press selects no words (`style.css` § "A tap is a tap", since
   2026-11-14): everything that takes a tap — the press feedback's own

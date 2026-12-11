@@ -17,6 +17,7 @@ Skipped where Node is not.
 """
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -61,6 +62,8 @@ const renderOutputSettings = () => {
 };
 let lastRoot = null;
 let _outputScan = null, _outputListScan = null, _outputListListed = null;
+let _outputRowWords = null;
+const _outputForgets = new Map();
 
 // The picker's root as _drawOutputScan reads it: the scan's block (its line
 // and bar made when markup names them), the Rescan button, the empty rows
@@ -230,6 +233,24 @@ out.rows = {
                                              { boot: 'b', seq: 1, running: run(1, 'listening', 0, null, 0), last: null })),
   running: outputs([], [], { boot: 'b', seq: 32, running: run(8, 'asking', 3, 256, 0), last: null }),
 };
+// -- a Forget's row, held in the place it had at its × ---------------------------
+const speaker = { udn: 'uuid:speaker', name: 'Speaker', location: 'http://192.0.2.41:49152/d.xml', answering: true };
+const kitchen = { udn: 'uuid:kitchen', name: 'Kitchen', location: 'http://192.0.2.42:49152/d.xml', answering: true };
+_outputForgets.set('uuid:speaker', { udn: 'uuid:speaker', name: 'Speaker <2>', drawn: '<i>as drawn</i>', at: 1,
+                                     state: 'asking' });
+// asked, the node still listing it: its own row is not drawn, the question is in its place
+out.held = { asked: outputs([phone(true), speaker, kitchen], [], last) };
+// sent, and the node's word read before the answer: the place is held all the same
+_outputForgets.get('uuid:speaker').state = 'sending';
+out.held.sending = outputs([phone(true), kitchen], [], last);
+_outputForgets.get('uuid:speaker').state = 'forgotten';
+out.held.forgotten = outputs([phone(true), kitchen], [], last);
+_outputForgets.get('uuid:speaker').output = true;
+out.held.wasOutput = outputs([phone(true), kitchen], [], last);
+// the only renderer, forgotten: its place, not the empty list's words
+_outputForgets.get('uuid:speaker').at = 0;
+out.held.alone = outputs([], [], last);
+_outputForgets.clear();
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -244,6 +265,8 @@ def out() -> dict:
         _function("_outputEmptyWords(kind, scan)"),
         _function("_drawOutputScan(root)"),
         _function("_renderOutputs(data)"),
+        _function("_rendererRow(r)"),
+        _function("_heldRendererRow(held)"),
         _function("settingsGroup({ label = '', rows = '', card = '', line = '', buttons = '', extra = '', attrs = '', cardAttrs = '' } = {})"),
     ])
     proc = subprocess.run([NODE, "-e", _DRIVER % {"code": code}], capture_output=True, timeout=30)
@@ -355,7 +378,7 @@ def test_the_kept_renderers_reach_is_drawn_in_place_while_the_scan_runs(out):
 
 
 def test_a_change_of_the_kept_renderers_reads_the_list_once(out):
-    """A Forget, its Undo or a renderer kept at a pick — on this page or
+    """A Forget or a renderer kept at a pick — on this page or
     another — is told (`listed`), and the picker reads its list once."""
     assert out["listed"] == {"repaints": 1, "listed": 1}
 
@@ -414,73 +437,142 @@ def test_the_live_check_shows_the_line_only_where_nothing_answers():
 _FORGET = r"""
 'use strict';
 const escapeProfileHtml = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const calls = [], toasts = [], reads = [];
-const renderOutputSettings = (root, how) => reads.push(how);
+const _outputForgets = new Map();
+let _outputRenderers = new Map([['uuid:phone', { udn: 'uuid:phone', name: 'Phone <1>' }]]);
+// the drawn read: taken before the Forget, listing it
+let _outputListRead = { boot: 'b', listed: 3 };
+const calls = [], toasts = [], answers = [];
+let redraws = 0;
+const _redrawRendererRow = () => { redraws += 1; };
 const notices = { toast: t => toasts.push(t) };
-const answers = [];
 globalThis.fetch = async (url, init) => {
   calls.push({ url, body: JSON.parse(init.body) });
   const [ok, body] = answers.shift();
   return { ok, json: async () => body };
 };
 %(code)s
+%(again)s
+const row = { dataset: { udn: 'uuid:phone' }, innerHTML: '<i>as drawn</i>' };
+const root = { querySelectorAll: () => [{}, row] };
+const tick = () => new Promise(r => setImmediate(r));
 (async () => {
-  const kept = { udn: 'uuid:phone', name: 'Phone <1>', location: 'http://192.0.2.40:49152/d.xml',
-                 locations: ['http://192.0.2.40:49152/d.xml'] };
-  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: false }],
-               [true, { ok: true }]);
-  await _forgetRenderer('uuid:phone');
-  const forgot = { calls: calls.slice(), reads: reads.slice(), toast: { ...toasts[0], action: toasts[0].action.label } };
-  await toasts[0].action.run();
-  const undone = { calls: calls.slice(1), reads: reads.slice(1) };
+  const out = {};
+  let flow = _forgetRenderer(root, row);
+  const held = _outputForgets.get('uuid:phone');
+  out.asked = { state: held.state, at: held.at, name: held.name, drawn: held.drawn, calls: calls.length };
+  // Forget, refused: said, asked again
   answers.push([false, { detail: 'refused here' }]);
-  await _forgetRenderer('uuid:gone');
-  // an Undo the node refuses (a 422's detail is a list): said in words
-  answers.push([true, { ok: true, removed: true, renderer: kept, pinned: true, chosen: true, output: true }],
-               [false, { detail: [{ loc: ['body'], msg: 'bad' }] }]);
-  await _forgetRenderer('uuid:phone');
-  const chosen = toasts[2].text;
-  await toasts[2].action.run();
-  // forgotten already (another page's Forget): said, not silent
-  answers.push([true, { ok: true, removed: false, renderer: null, pinned: false, chosen: false, output: false }]);
-  await _forgetRenderer('uuid:phone');
-  process.stdout.write(JSON.stringify({ forgot, undone, refused: toasts[1], chosen,
-                                        undoRefused: toasts[3], already: toasts[4], reads }));
+  held.answer(true);
+  await tick(); await tick();
+  out.refused = { state: held.state, toast: toasts[0], asked: typeof held.answer };
+  // Forget again: forgotten, its place held with what the node answered
+  answers.push([true, { ok: true, removed: true, output: true, boot: 'b', listed: 4 }]);
+  held.answer(true);
+  await flow;
+  out.forgotten = { state: held.state, output: held.output, boot: held.boot, listed: held.listed,
+                    kept: _outputForgets.get('uuid:phone') === held, calls: calls.slice(), redraws };
+  // Cancel: no Forget, the row its own again
+  _outputForgets.clear();
+  flow = _forgetRenderer(root, row);
+  _outputForgets.get('uuid:phone').answer(false);
+  await flow;
+  out.cancelled = { held: _outputForgets.size, calls: calls.length };
+  // the screen left with the question up (its `left`): nothing sent, nothing held
+  flow = _forgetRenderer(root, row);
+  for (const h of _outputForgets.values()) if (h.answer) h.answer(false);
+  _outputForgets.clear();
+  await flow;
+  out.left = { held: _outputForgets.size, calls: calls.length };
+  // the screen left while the Forget is out: done, and held nowhere
+  flow = _forgetRenderer(root, row);
+  answers.push([true, { ok: true, removed: false, output: false, boot: 'b', listed: 4 }]);
+  _outputForgets.get('uuid:phone').answer(true);
+  _outputForgets.clear();
+  await flow;
+  out.leftSending = { held: _outputForgets.size, calls: calls.length };
+  // a read after the Forget already lists it again (a pick on another page)
+  // while the Forget was out: at its answer the row is its own again; a read
+  // of another boot (the node restarted under the page) is no such word
+  for (const read of [{ boot: 'b', listed: 5 }, { boot: 'c', listed: 0 }]) {
+    _outputListRead = read;
+    flow = _forgetRenderer(root, row);
+    answers.push([true, { ok: true, removed: true, output: false, boot: 'b', listed: 5 }]);
+    _outputForgets.get('uuid:phone').answer(true);
+    await flow;
+    out.listedAgain = (out.listedAgain || []).concat(_outputForgets.size);
+  }
+  process.stdout.write(JSON.stringify(out));
 })();
 """
 
 
-def test_forget_takes_the_row_at_once_and_its_toast_offers_undo():
-    """A Forget is done at the tap, no dialog — nothing is lost that its
-    Undo cannot give back — and starts no scan; the toast
-    names the renderer and its Undo puts back what the Forget answered it
-    took; the list is read again on the node's word (`listed`), never by
-    the Forget or its Undo. A refusal is said in words, never swallowed, and
-    so is a renderer already gone."""
-    start = SHELL.index("\n  async function _forgetRenderer(udn) {\n") + 1
+def test_forget_asks_and_sends_only_at_its_answer():
+    """The × asks, in its row's place: nothing is sent until a tap answers
+    Forget. A refusal is said in words and
+    asks again. Forgotten, the row is held with the change the node answered
+    (its place stays until a read at or past it lists the renderer again);
+    Cancel, or the screen left, sends nothing and holds nothing. A read
+    after the Forget that lists the renderer, drawn while it was out, gives
+    the row back at its answer."""
+    start = SHELL.index("\n  async function _forgetRenderer(root, row) {\n") + 1
     code = SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
-    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code}], capture_output=True, timeout=30)
+    again = _function("_listedAgain(held)")
+    proc = subprocess.run([NODE, "-e", _FORGET % {"code": code, "again": again}],
+                          capture_output=True, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode()
     said = json.loads(proc.stdout)
-    forgot, undone = said["forgot"], said["undone"]
-    assert forgot["calls"] == [{"url": "/api/player/outputs/dlna/remove", "body": {"udn": "uuid:phone"}}]
-    assert forgot["reads"] == []
-    toast = forgot["toast"]
-    assert toast["action"] == "Undo" and toast["kind"] == "info"
-    assert toast["key"] == "output.forget.uuid:phone"
-    assert "Phone &lt;1>" in toast["title"] and "audio output" not in toast["text"]
-    (restore,) = undone["calls"]
-    assert restore["url"] == "/api/player/outputs/dlna/restore"
-    assert restore["body"] == {"renderer": {"udn": "uuid:phone", "name": "Phone <1>",
-                                            "location": "http://192.0.2.40:49152/d.xml",
-                                            "locations": ["http://192.0.2.40:49152/d.xml"]},
-                               "pinned": True, "chosen": False}
+    assert said["asked"] == {"state": "asking", "at": 1, "name": "Phone <1>", "drawn": "<i>as drawn</i>",
+                             "calls": 0}
     refused = said["refused"]
-    assert refused["kind"] == "error" and "refused here" in refused["text"]
-    assert refused["key"] == "output.forget.uuid:gone"
-    assert "It was the audio output" in said["chosen"]
-    undo_refused = said["undoRefused"]
-    assert undo_refused["kind"] == "error" and "not put back" in undo_refused["title"]
-    assert undo_refused["text"] == "Could not put it back."
-    assert said["already"]["title"] == "Already forgotten"
-    assert said["reads"] == []
+    assert (refused["state"], refused["asked"]) == ("asking", "function")
+    toast = refused["toast"]
+    assert (toast["kind"], toast["key"], toast["title"]) == ("error", "output.forget.uuid:phone",
+                                                             "Renderer not forgotten")
+    assert "refused here" in toast["text"]
+    forgotten = said["forgotten"]
+    assert forgotten["calls"] == [{"url": "/api/player/outputs/dlna/remove", "body": {"udn": "uuid:phone"}}] * 2
+    assert (forgotten["state"], forgotten["output"], forgotten["boot"], forgotten["listed"],
+            forgotten["kept"]) == ("forgotten", True, "b", 4, True)
+    assert forgotten["redraws"] >= 4
+    assert said["cancelled"] == {"held": 0, "calls": 2}
+    assert said["left"] == {"held": 0, "calls": 2}
+    assert said["leftSending"] == {"held": 0, "calls": 3}
+    assert said["listedAgain"] == [0, 1]
+
+
+def test_a_forgets_row_holds_its_place_whatever_the_read_lists(out):
+    """Asked, sent or forgotten, the row is drawn where it was at its × —
+    the node's own row of it not drawn, a read without it no gap: the chat
+    row's confirm bar over it (the same classes, Cancel last, where the ×
+    was), a question that names no device; disabled while the Forget is
+    out; forgotten, still, with no button and nothing to pick. Never the
+    empty list's words in its place."""
+    held = out["held"]
+    asked = held["asked"]
+    assert asked.count('data-dlna-row') == 3
+    assert asked.index('data-udn="uuid:phone"') < asked.index('data-held-udn="uuid:speaker"') \
+        < asked.index('data-udn="uuid:kitchen"')
+    assert 'data-udn="uuid:speaker"' not in asked
+    assert '<div class="output-held-under" inert><i>as drawn</i></div>' in asked
+    bar = asked[asked.index('<div class="ai-confirm-bar">'):]
+    bar = bar[:bar.index("</div>")]
+    chat = SHELL[SHELL.index('<div class="ai-confirm-bar">', SHELL.index("confirmDeleteRow(row, session) {")):]
+    chat = chat[:chat.index("</div>")]
+    shape = lambda markup: re.findall(r'<(span|button)[^>]*class="([^"]+)"', markup)
+    assert shape(bar) == shape(chat) == [("span", "ai-confirm-ask"), ("button", "ai-confirm-btn is-danger"),
+                                         ("button", "ai-confirm-btn")]
+    assert '<span class="ai-confirm-ask">Forget this device?</span>' in bar and "Speaker" not in bar
+    assert bar.index('data-forget-answer="yes"') < bar.index('data-forget-answer="no"')
+    assert " disabled" not in bar
+    sending = held["sending"]
+    assert sending.index('data-udn="uuid:phone"') < sending.index('data-held-udn="uuid:speaker"') \
+        < sending.index('data-udn="uuid:kitchen"')
+    assert sending.count("data-forget-answer") == 2 and sending.count("disabled>") == 2
+    forgotten = held["forgotten"]
+    assert forgotten.index('data-udn="uuid:phone"') < forgotten.index('data-held-udn="uuid:speaker"') \
+        < forgotten.index('data-udn="uuid:kitchen"')
+    still = forgotten[forgotten.index('data-held-udn="uuid:speaker"'):forgotten.index('data-udn="uuid:kitchen"')]
+    assert "data-forget-answer" not in still and "select-renderer" not in still.split("inert>")[0]
+    assert "Forgotten — Rescan or add it by address" in still
+    assert "Forgotten — choose another output" in held["wasOutput"]
+    assert 'data-held-udn="uuid:speaker"' in held["alone"] and 'data-scan-empty="dlna"' not in held["alone"]
