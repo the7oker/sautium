@@ -759,6 +759,107 @@ def test_a_slot_no_file_move_reached_goes_to_its_key_and_one_the_files_cannot_te
     assert [t for t, _, _ in _slot_of(cur, told_nothing)] == [mona[0]]
 
 
+def test_the_slots_of_a_settles_tracks_go_a_part_at_a_time_as_one_read_sends_them(cur, mb, library, monkeypatch):
+    """The slots of other recordings on a settle's tracks are read
+    db_pool.ID_BATCH tracks a statement — PostgreSQL plans an id array
+    element by element, 45 MB above a backend's own for a 35 000-track import in one
+    (MEM-BOUND-1, B-373) — and go where one read of the whole set sends
+    them."""
+    import database
+    import db_pool
+    from sqlalchemy import event, text
+    from sqlalchemy.engine import Engine
+    artist = "Nat King Cole"
+    # each owned track holds a slot of a recording spelt otherwise
+    titles = {"Azure‐té": "Azure‐tè", "Mona Lisa": "Mona Lísa", "Nature Boy": "Nature Bóy",
+              "Too Young": "Tóo Young"}
+    _import(*[_md(library, t, 1, t, artist, 180.0 + i, album=t) for i, t in enumerate(titles)])
+    _settle()
+    tracks = []
+    for t in titles:
+        _bind(cur, t, _recording(mb, t, artist))
+        (track,) = _on(cur, t)
+        tracks.append(track)
+        _phantom_slot_on(cur, track, artist, _recording(mb, titles[t], artist))
+    runs = []
+    for batch in (10 ** 9, 1):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        named = []
+
+        def seen(conn, cursor, statement, params, context, executemany):
+            if "FROM album_tracks atr" in statement:
+                named.append(len(params["tracks"]))
+        event.listen(Engine, "before_cursor_execute", seen)
+        try:
+            with database.SessionLocal() as s:
+                st = occurrence.slots_off_owned(s, tracks)
+                slots = [tuple(r) for r in s.execute(text("""
+                    SELECT at.album_id::text, at.track_id::text, t.title, a.name
+                      FROM album_tracks at JOIN tracks t ON t.id = at.track_id
+                      JOIN track_artists ta ON ta.track_id = t.id JOIN artists a ON a.id = ta.artist_id
+                     ORDER BY 1, 2, 4"""))]
+                s.rollback()
+        finally:
+            event.remove(Engine, "before_cursor_execute", seen)
+        runs.append((st, slots, max(named)))
+    (whole, whole_slots, _), (parted, parted_slots, most) = runs
+    assert whole["slots"] == 4 and whole_slots and not set(tracks) & {t for _a, t, _n, _r in whole_slots}
+    assert (parted, parted_slots) == (whole, whole_slots)
+    assert most == 1
+
+
+
+def test_a_move_of_slots_settles_and_sweeps_a_part_at_a_time(cur, mb, library, monkeypatch):
+    """The slots a settle moves onto their keys: their albums' tracklists are
+    read, and the tracks they left swept, db_pool.ID_BATCH a statement
+    (MEM-BOUND-1) — one a part lands where one statement over all lands."""
+    import database
+    import db_pool
+    from sqlalchemy import text
+    from canon import occurrence
+    from tests.test_hqp_library import _Arrays
+    artist = "Nat King Cole"
+    titles = {"Azure‐té": "Azure‐tè", "Mona Lisa": "Mona Lísa", "Nature Boy": "Nature Bóy"}
+    _import(*[_md(library, t, 1, t, artist, 180.0 + i, album=t) for i, t in enumerate(titles)])
+    _settle()
+    tracks, albums = [], []
+    for t in titles:
+        _bind(cur, t, _recording(mb, t, artist))
+        (track,) = _on(cur, t)
+        tracks.append(track)
+        albums.append(_phantom_slot_on(cur, track, artist, _recording(mb, titles[t], artist)))
+    real = occurrence._settle_slots
+    runs = []
+    for batch in (10 ** 9, 1):
+        monkeypatch.setattr(db_pool, "ID_BATCH", batch)
+        settled = []
+
+        class Seen:
+            def __init__(self, cur):
+                self.cur = cur
+
+            def execute(self, sql, params=None):
+                if params and params.get("a") is not None:
+                    settled.append(len(params["a"]))
+                return self.cur.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self.cur, name)
+        monkeypatch.setattr(occurrence, "_settle_slots", lambda cur, ids, st: real(Seen(cur), ids, st))
+        with database.SessionLocal() as s:
+            with _Arrays() as sent:
+                st = occurrence.slots_off_owned(s, tracks)
+            state = [tuple(r) for r in s.execute(text("""
+                SELECT at.album_id::text, at.position, at.track_id::text, t.title
+                  FROM album_tracks at JOIN tracks t ON t.id = at.track_id ORDER BY 1, 2"""))]
+            kept = sorted(r[0] for r in s.execute(text("SELECT id::text FROM tracks")))
+            s.rollback()
+        runs.append((st, state, kept, max(settled), sent.most(tracks, where="DELETE FROM tracks")))
+    (whole, whole_state, whole_kept, _, _), (parted, parted_state, parted_kept, settled, swept) = runs
+    assert whole["slots"] == 3 and runs[0][3] == 3
+    assert (parted, parted_state, parted_kept) == (whole, whole_state, whole_kept)
+    assert (settled, swept) == (1, 1)
+
 def test_a_slot_a_later_stamp_tells_apart_leaves_at_the_next_settle(cur, mb, library):
     """A carried slot of another recording on a track whose file is bound to
     nothing stays (a collapse nulls the stamps it doubts); the canon's next

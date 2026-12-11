@@ -20,7 +20,7 @@ from psycopg2.extras import RealDictCursor, execute_values
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from db_pool import db_query, transaction
+from db_pool import db_query, id_batches, transaction
 from sql_queries import ARTIST_UNCREDITED
 from transliterate import latinize
 from uuid_utils import artist_uuid, normalize
@@ -281,11 +281,13 @@ def derive_composers(db: Session, track_ids: Iterable, *, sweep: bool = True) ->
     lock_credits(db)
     tids = sorted({str(t) for t in track_ids})
     dropped = _derive_alone(db, tids, sweep) if tids else set()
+    # none of `tids` is among them: each has just left credits_due, or
+    # entered it again at now()
     for (due,) in db.execute(text("""
             SELECT track_id::text FROM credits_due
-             WHERE failed_at < now() - CAST(:after AS interval) AND track_id <> ALL(CAST(:t AS uuid[]))
+             WHERE failed_at < now() - CAST(:after AS interval)
              ORDER BY failed_at LIMIT :n"""),
-            {"after": DUE_RETRY_AFTER, "t": tids, "n": DUE_PER_DERIVE}).fetchall():
+            {"after": DUE_RETRY_AFTER, "n": DUE_PER_DERIVE}).fetchall():
         _derive_alone(db, [due], True)
     return dropped
 
@@ -298,11 +300,22 @@ DUE_PER_DERIVE = 20
 
 
 def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
+    # The tracks are written id_batches at a time and the sweep follows them
+    # all: an artist one part's tracks no longer name, which a later part's
+    # still name before its own write, is judged once every part is written,
+    # as a derive of the whole set judges it.
     try:
         with db.begin_nested():
-            db.execute(text("DELETE FROM credits_due WHERE track_id = ANY(CAST(:t AS uuid[]))"),
-                       {"t": tids})
-            return _derive(db, tids, sweep)
+            before: Set[str] = set()
+            after: Set[str] = set()
+            for part in id_batches(tids):
+                db.execute(text("DELETE FROM credits_due WHERE track_id = ANY(CAST(:t AS uuid[]))"),
+                           {"t": part})
+                _derive(db, part, before, after)
+            dropped = before - after
+            if sweep:
+                _sweep(db, dropped)
+            return dropped
     except Exception:
         logger.error("composer credits: the derive of %d track(s) failed; a later derive takes "
                      "them again: %s", len(tids), tids[:20], exc_info=True)
@@ -310,10 +323,11 @@ def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
     # credits lock deleted meanwhile is skipped, and nothing here can fail
     # the transaction the derive rides
     with db.begin_nested():
-        db.execute(text("""
-            INSERT INTO credits_due (track_id)
-            SELECT id FROM tracks WHERE id = ANY(CAST(:t AS uuid[])) FOR KEY SHARE
-            ON CONFLICT (track_id) DO UPDATE SET failed_at = now()"""), {"t": tids})
+        for part in id_batches(tids):
+            db.execute(text("""
+                INSERT INTO credits_due (track_id)
+                SELECT id FROM tracks WHERE id = ANY(CAST(:t AS uuid[])) FOR KEY SHARE
+                ON CONFLICT (track_id) DO UPDATE SET failed_at = now()"""), {"t": part})
     return set()
 
 
@@ -356,12 +370,14 @@ def _plan(db: Session, tids: List[str]):
     return credits, {ids[n]: n for n in names if n not in held}, named
 
 
-def _derive(db: Session, tids: List[str], sweep: bool) -> Set[str]:
+def _derive(db: Session, tids: List[str], before: Set[str], after: Set[str]) -> None:
+    """The credits of `tids` written again; the artists they named go into
+    `before`, those they name now into `after`."""
     plan = _plan(db, tids)
     if plan is None:
-        return set()
+        return
     credits, mint, _named = plan
-    before = set(db.execute(text("""
+    before.update(db.execute(text("""
         DELETE FROM track_credits
          WHERE track_id = ANY(CAST(:t AS uuid[])) AND role = 'composer' AND source = 'tag'
         RETURNING artist_id::text"""), {"t": list(credits)}).scalars())
@@ -378,19 +394,23 @@ def _derive(db: Session, tids: List[str], sweep: bool) -> Set[str]:
             SELECT t, 'composer', a, 'tag', p
               FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:p AS smallint[])) AS x(t, a, p)"""),
             {"t": [r[0] for r in rows], "a": [r[1] for r in rows], "p": [r[2] for r in rows]})
-    dropped = before - {a for _t, a, _p in rows}
-    if sweep and dropped:
-        # The derive is no confirmed act of the owner — it follows every
-        # re-read: it removes only what its own credit alone made, never a
-        # row an MBID or a Last.fm similar edge names (a stub the tag
-        # happened to name keeps its row, with its bio and its edges).
-        gone = db.execute(text(f"""
+    after.update(a for _t, a, _p in rows)
+
+
+def _sweep(db: Session, dropped: Set[str]) -> None:
+    """The artists of `dropped` nothing names any more, removed. The derive
+    is no confirmed act of the owner — it follows every re-read: it removes
+    only what its own credit alone made, never a row an MBID or a Last.fm
+    similar edge names (a stub the tag happened to name keeps its row, with
+    its bio and its edges). Such a row holds no pair with another artist, so
+    one part's removal never decides another's."""
+    gone = 0
+    for part in id_batches(sorted(dropped)):
+        gone += db.execute(text(f"""
             DELETE FROM artists a WHERE a.id = ANY(CAST(:a AS uuid[])) AND {ARTIST_UNCREDITED.format(a='a')}
-              AND {_KNOWN_BEYOND_CREDITS}"""),
-            {"a": sorted(dropped)}).rowcount
-        if gone:
-            logger.info("composer credits: %d composer(s) no file names any more removed", gone)
-    return dropped
+              AND {_KNOWN_BEYOND_CREDITS}"""), {"a": part}).rowcount
+    if gone:
+        logger.info("composer credits: %d composer(s) no file names any more removed", gone)
 
 
 def rederive_commas(db: Session) -> int:
@@ -413,28 +433,35 @@ def rederive_commas(db: Session) -> int:
             UNION ALL
             SELECT track_id, raw_composers FROM hqp_library_files WHERE raw_composers IS NOT NULL) f
          WHERE EXISTS (SELECT 1 FROM unnest(f.raw_composers) n WHERE n LIKE '%,%')""")).scalars()]
-    plan = _plan(db, sorted(tids)) if tids else None
-    if plan is None:
-        return 0
-    credits, _mint, named = plan
-    stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
-        SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
-               array_agg(a.name ORDER BY tc.position) AS names
-          FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
-         WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
-         GROUP BY tc.track_id"""), {"t": tids})}
-    spelt = sorted(set(named.values()) | {n for row in stored.values() for _i, n in row})
-    folded = {n: normalize(f) for n, f in db.execute(text(
-        "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
-
-    def same(order, row):
-        return len(order) == len(row) and all(
-            a == i or folded[named[a]] == folded[n] for a, (i, n) in zip(order, row))
-
-    changed = sorted(t for t, order in credits.items() if not same(order, stored.get(t, [])))
-    for i in range(0, len(changed), 500):
-        derive_composers(db, changed[i:i + 500])
+    # read part by part, every part before any derive: what each track's
+    # composers would be is read off the node as it stood
+    changed: List[str] = []
+    for part in id_batches(sorted(tids)):
+        plan = _plan(db, part)
+        if plan is None:
+            continue
+        credits, _mint, named = plan
+        stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
+            SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
+                   array_agg(a.name ORDER BY tc.position) AS names
+              FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
+             WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
+             GROUP BY tc.track_id"""), {"t": part})}
+        spelt = sorted(set(named.values()) | {n for row in stored.values() for _i, n in row})
+        folded = {n: normalize(f) for n, f in db.execute(text(
+            "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
+        changed += sorted(t for t, order in credits.items() if not _same(order, stored.get(t, []), named, folded))
+    # one derive: it names its set a part at a time itself, and judges an
+    # artist one part drops and a later one names again once
+    if changed:
+        derive_composers(db, changed)
     return len(changed)
+
+
+def _same(order: List[str], row: List[tuple], named: Dict[str, str], folded: Dict[str, str]) -> bool:
+    """Position by position the same artist, or a name the same folded."""
+    return len(order) == len(row) and all(
+        a == i or folded[named[a]] == folded[n] for a, (i, n) in zip(order, row))
 
 
 # ─── An album's MusicBrainz credit (ALBUM-CREDITS-1, B-278) ──────────────

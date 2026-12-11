@@ -33,7 +33,7 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import db_query, db_query_one
+from db_pool import db_query, db_query_one, id_batches
 import csp
 import device_auth
 import lastfm_auth
@@ -1984,7 +1984,8 @@ def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
     import library_root
     from scanner import prune_counts
     known = library_root.paths()
-    rows = db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (file_ids,)) if file_ids else []
+    rows = [r for part in id_batches(file_ids)
+            for r in db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (part,))]
     folders = sorted({f for f in (library_root.folder_of(r["file_path"], known) for r in rows) if f})
     plan = {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
             "counts": prune_counts(stats), "folders": folders}

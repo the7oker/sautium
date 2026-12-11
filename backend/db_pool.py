@@ -27,7 +27,7 @@ import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 import psycopg2
 import psycopg2.extensions
@@ -55,6 +55,21 @@ PEER_LANES = {"peer": 6, "chat": 4}
 _lane_pools: dict = {}
 _pool_lock = threading.Lock()
 _lane = threading.local()
+
+# The most ids one statement names in an array literal. PostgreSQL parses
+# and plans such an array element by element (a selectivity estimate each),
+# about 1.5 kB of the backend's memory per id until the statement ends: a
+# 35 000-track library's forget took 70 MB above the backend's own in one
+# statement, rising with the library (MEM-BOUND-1). A step that names a
+# library's set names it this many at a time; what a part's rows name in
+# turn (their credits, their names) is that part's, a few per id.
+ID_BATCH = 500
+
+
+def id_batches(items: Sequence) -> Iterator[list]:
+    """`items` in their order, ID_BATCH at a time."""
+    for i in range(0, len(items), ID_BATCH):
+        yield list(items[i:i + ID_BATCH])
 
 
 def _lane_executor(name: str) -> ThreadPoolExecutor:
