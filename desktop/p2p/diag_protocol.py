@@ -74,6 +74,7 @@ EVENT_KINDS = frozenset({
     "lb_slice.refused",
     "slice.penalized",
     "migration.waiting",
+    "listen.stopped",
 })
 # What a report may call an event: `family.name`. EVENT_KINDS is the
 # vocabulary nodes emit today; the master accepts any well-formed kind so a

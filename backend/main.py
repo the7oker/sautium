@@ -33,7 +33,7 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import db_query, db_query_one, id_batches
+from db_pool import db_query, db_query_one, diag_record, id_batches
 import csp
 import device_auth
 import lastfm_auth
@@ -142,21 +142,6 @@ async def _ask_the_host() -> None:
         logger.warning("HQPlayer's state was not asked of the host agent: %s", e)
 
 
-def _diag_record(kind: str, detail: dict) -> None:
-    """A failed walk or slice run as a local incident (support diagnostics).
-    The run loop that reports it goes on whatever the database says: a run
-    fails mostly while it is gone, and the incident then has the log line the
-    run wrote, as the launcher's recorder spools it (diag_events.
-    record_or_spool) — a Docker node has no reader for a spool."""
-    from db_pool import get_conn
-    from desktop.p2p import diag_events
-    try:
-        with get_conn() as conn:
-            diag_events.record(conn, kind, detail)
-    except psycopg2.Error as e:
-        logger.warning("diag: the incident %s was not recorded — the database refused it (%s)", kind, e)
-
-
 async def _after_walk() -> None:
     """What the walk just carried in may name artists canon waits on (MB
     slices) and may have brought new artist MBIDs (LB slices)."""
@@ -230,7 +215,7 @@ def _build_sync_walk():
         sharing_enabled=sharing_enabled,
         passing_on=serving_enabled,
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         after_run=_after_walk,
         on_enriched_count=_lan_discovery.update_enriched_count if _lan_discovery else None,
     )
@@ -252,7 +237,7 @@ def _build_mb_cycle(walk):
         has_identity=walk.has_identity,
         config={"fetch": True, "auto_interval_min": 360},
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         first_source=lambda: walk.first_source,
     )
 
@@ -271,7 +256,7 @@ def _build_lb_cycle(walk):
         has_identity=walk.has_identity,
         config={"fetch": True, "auto_interval_min": 360},
         lan=_lan_discovery,
-        diag_record=_diag_record,
+        diag_record=diag_record,
         first_source=lambda: walk.first_source,
     )
 
@@ -1165,7 +1150,7 @@ async def lifespan(app: FastAPI):
             _host_task(sync_walk.listen_notifications(
                 settings.database_url,
                 {"sautium_sync_request": lambda: _sync_walk.request("request")},
-                lambda: _sync_walk.running)),
+                lambda: _sync_walk.running, diag_record=diag_record)),
             _host_task(_sync_walk.dispatch_loop()),
             _host_task(_sync_walk.interval_loop()),
         ]
@@ -1187,7 +1172,8 @@ async def lifespan(app: FastAPI):
                  "sautium_lb_sources": lambda: asyncio.create_task(_dumps_changed(_lb_cycle))},
                 lambda: _lb_cycle.running,
                 # A page's request made while no LISTEN was up is asked now.
-                on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()))),
+                on_listening=lambda: asyncio.create_task(_lb_cycle.pages_waiting()),
+                diag_record=diag_record)),
             _host_task(_lb_cycle.dispatch_loop()),
             _host_task(_lb_cycle.interval_loop()),
         ]
@@ -1203,7 +1189,8 @@ async def lifespan(app: FastAPI):
         _mb_cycle_tasks = [
             _host_task(sync_walk.listen_notifications(
                 settings.database_url, _mb_cycle_wakes(), lambda: _mb_cycle.running,
-                on_listening=lambda: asyncio.create_task(_dumps_changed()))),
+                on_listening=lambda: asyncio.create_task(_dumps_changed()),
+                diag_record=diag_record)),
             _host_task(_mb_cycle.dispatch_loop()),
             _host_task(_mb_cycle.interval_loop()),
         ]
@@ -1333,7 +1320,7 @@ async def lifespan(app: FastAPI):
             _dht_online_task = asyncio.create_task(_dht_online())
         except Exception as e:
             logger.error(f"DHT startup failed: {e}")
-            _diag_record("p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
+            diag_record("p2p.start_failed", {"step": "dht", "error": str(e)[:500]})
             _dht_service = None
     # The client half of chat (desktop/p2p/chat_client.py): the Support
     # contact, the handshakes, the outbox, the history, the wake streams it
@@ -1350,7 +1337,7 @@ async def lifespan(app: FastAPI):
             await p2p_chat.start_client()
         except Exception as e:
             logger.error(f"chat client start failed: {e}", exc_info=True)
-            _diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
+            diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
         if _upnp is not None:
             _host_tasks.append(_host_task(_map_peer_port()))
 

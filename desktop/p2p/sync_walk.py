@@ -401,26 +401,32 @@ RECONNECT_MAX_S = 30
 async def listen(db_dsn: str, channels: Iterable[str],
                  on_notes: Callable[[object, list], Awaitable[None]],
                  running: Callable[[], bool],
-                 on_listening: Optional[Callable[[], None]] = None) -> None:
+                 on_listening: Optional[Callable[[], None]] = None,
+                 diag_record: Optional[Callable[[str, dict], None]] = None) -> None:
     """LISTEN on `channels` while `running()`, awaiting `on_notes(conn,
-    notes)` with the notifies each read collected — on the event loop, so
-    anything long is a task; `conn` is idle between the waits, free for a
-    query, and the notifies a query collects are taken before the next wait.
-    Waits on the socket until it has something to read (wait_readable), so
-    the task's cancel ends the wait at once. `on_listening` runs each time
-    the LISTENs are in place, the first time and after every reconnect: a
-    state whose change is announced by a notify is read again then, so a
-    change no one was listening for is not lost.
+    notes)` once per channel with that channel's notifies each read
+    collected — on the event loop, so anything long is a task; `conn` is
+    idle between the waits, free for a query, and the notifies a query
+    collects are taken before the next wait. Waits on the socket until it
+    has something to read (wait_readable), so the task's cancel ends the
+    wait at once. `on_listening` runs each time the LISTENs are in place,
+    the first time and after every reconnect: a state whose change is
+    announced by a notify is read again then, so a change no one was
+    listening for is not lost.
 
     The connection's loss — or the wait's own socket refused it, the
     process out of descriptors — is said once, as a warning, and the
     connection made again after RECONNECT_FIRST_S, doubling to
     RECONNECT_MAX_S while it is refused; its return is said at its first
-    wait that worked. A handler that
-    meets the database's trouble on another connection is said as a warning,
-    and this one listens on. Anything else raised here ends the loop:
-    it propagates, a note naming the channels, for the task's owner to say."""
-    channels = tuple(channels)
+    wait that worked. A handler that meets the database's trouble on another
+    connection is said as a warning, and this one listens on. Anything else
+    is a bug, said with its traceback and reported once as a
+    `listen.stopped` incident through `diag_record` (support diagnostics).
+    A handler's bug drops its channel alone: UNLISTENed, the other channels
+    listen on, the loop ends with the last. The loop's own (its connect,
+    `on_listening`) ends it: it propagates, a note naming the channels, for
+    the task's owner to say."""
+    live = list(channels)       # less a channel whose handler failed
     lost = 0                    # connections lost or refused in a row
     while running():
         conn, wait = None, None
@@ -433,7 +439,7 @@ async def listen(db_dsn: str, channels: Iterable[str],
             conn.set_isolation_level(
                 psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
             with conn.cursor() as cur:
-                for channel in channels:
+                for channel in live:
                     cur.execute(f"LISTEN {channel}")
             if on_listening:
                 on_listening()
@@ -449,12 +455,16 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         # Back once a wait has worked, not at the connect:
                         # one that holds while its wait is refused, round
                         # after round, keeps doubling
-                        logger.info("LISTEN %s: listening again", ", ".join(channels))
+                        logger.info("LISTEN %s: listening again", ", ".join(live))
                         lost = 0
                     conn.poll()
-                notes = list(conn.notifies)
+                by_channel: dict = {}
+                for note in conn.notifies:
+                    by_channel.setdefault(note.channel, []).append(note)
                 conn.notifies.clear()
-                if notes:
+                for channel, notes in by_channel.items():
+                    if channel not in live:          # dropped while these were on their way
+                        continue
                     try:
                         await on_notes(conn, notes)
                     except LOST_CONNECTION as e:
@@ -463,19 +473,28 @@ async def listen(db_dsn: str, channels: Iterable[str],
                         # Another connection's: dropped and made again, this
                         # one would lose what comes meanwhile (db_pool.Listener
                         # does the same)
-                        logger.warning("LISTEN %s: a handler failed: %s", ", ".join(channels),
-                                       str(e).strip())
+                        logger.warning("LISTEN %s: a handler failed: %s", channel, str(e).strip())
+                    except Exception as e:
+                        logger.exception("LISTEN %s: its handler failed — that channel dropped, the rest "
+                                         "listen on", channel)
+                        live.remove(channel)
+                        await _stopped(diag_record, [channel], e)
+                        if not live:
+                            return
+                        with conn.cursor() as cur:
+                            cur.execute(f"UNLISTEN {channel}")
         except LOST_CONNECTION as e:
             if not running():
                 return
             wait = min(RECONNECT_FIRST_S * 2 ** lost, RECONNECT_MAX_S)
             if not lost:
                 logger.warning("LISTEN %s: %s — connecting again in %g s, doubling to %g s",
-                               ", ".join(channels), str(e).strip(), wait, RECONNECT_MAX_S)
+                               ", ".join(live), str(e).strip(), wait, RECONNECT_MAX_S)
             lost += 1
         except Exception as e:
-            e.add_note(f"the LISTEN on {', '.join(channels)} ended: nothing said there is heard "
+            e.add_note(f"the LISTEN on {', '.join(live)} ended: nothing said there is heard "
                        f"until a restart")
+            await _stopped(diag_record, live, e)
             raise
         finally:
             if conn is not None:
@@ -484,20 +503,27 @@ async def listen(db_dsn: str, channels: Iterable[str],
             await asyncio.sleep(wait)
 
 
+async def _stopped(diag_record: Optional[Callable[[str, dict], None]], channels: list,
+                   e: Exception) -> None:
+    """The `listen.stopped` incident, on a worker thread: the recorders
+    connect."""
+    if diag_record:
+        await asyncio.to_thread(diag_record, "listen.stopped",
+                                {"channels": list(channels), "error": type(e).__name__})
+
+
 async def listen_notifications(db_dsn: str,
                                handlers: dict[str, Callable[[], None]],
                                running: Callable[[], bool],
-                               on_listening: Optional[Callable[[], None]] = None) -> None:
+                               on_listening: Optional[Callable[[], None]] = None,
+                               diag_record: Optional[Callable[[str, dict], None]] = None) -> None:
     """listen() on every channel in `handlers`, calling a channel's handler
     once per read in which it fired, however many notifies arrived."""
 
     async def on_notes(_conn, notes: list) -> None:
-        for channel in {note.channel for note in notes}:
-            handler = handlers.get(channel)
-            if handler:
-                handler()
+        handlers[notes[0].channel]()
 
-    await listen(db_dsn, handlers, on_notes, running, on_listening)
+    await listen(db_dsn, handlers, on_notes, running, on_listening, diag_record)
 
 
 class DeadAddresses:

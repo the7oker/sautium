@@ -232,12 +232,28 @@ def db_execute(sql: str, params=None) -> Optional[dict]:
             return None
 
 
+def diag_record(kind: str, detail: dict) -> None:
+    """A local incident for support diagnostics (desktop/p2p/diag_events):
+    a failed walk or slice run, a LISTEN that stopped. What reports it goes
+    on whatever the database says: a run fails mostly while it is gone, and
+    the incident then has the log line the run wrote, as the launcher's
+    recorder spools it (diag_events.record_or_spool) — a Docker node has no
+    reader for a spool."""
+    from desktop.p2p import diag_events
+    try:
+        with get_conn() as conn:
+            diag_events.record(conn, kind, detail)
+    except psycopg2.Error as e:
+        logger.warning("diag: the incident %s was not recorded — the database refused it (%s)", kind, e)
+
+
 class Listener:
     """A thread LISTENing on `channels` until stop(). `on_notify(notifies)`
-    runs on it with every NOTIFY that arrived since its last call — a burst
-    that lands during one call is cleared together — and `on_connect()` on
-    each (re)connect, since a NOTIFY reaches only a live listener: what was
-    sent while the connection was down is swept there.
+    runs on it once per channel with that channel's notifies that arrived
+    since its last call — a burst that lands during one call is cleared
+    together — and `on_connect()` on each (re)connect, since a NOTIFY
+    reaches only a live listener: what was sent while the connection was
+    down is swept there.
 
     It blocks on its connection and on a wake socket, never on a timeout:
     stop() closes the socket's other end and the thread ends at once. The
@@ -260,9 +276,12 @@ class Listener:
     notify's handler is a sweep too — it reads the whole state its channel
     announces, never the notifies — and one that fails is made again the
     same way: the move it missed would otherwise wait for the next NOTIFY of
-    its kind. Anything else — a handler's bug, the listener's own — is said
-    with its traceback and ends the listener: said again at each NOTIFY, or
-    retried for ever, it would be the log's noise and still a bug.
+    its kind. Anything else is a bug, said with its traceback and reported
+    once as a `listen.stopped` incident (support diagnostics, diag_record):
+    said again at each NOTIFY, or retried for ever, it would be the log's
+    noise and still a bug. A handler's bug drops its channel alone —
+    UNLISTENed, the other channels listen on, the listener ends with the
+    last; the listener's own (its connect, its sweep) ends it.
     """
 
     RETRY_S = 1
@@ -300,6 +319,7 @@ class Listener:
             logger.warning("%s: still busy %g s after the stop", self.name, self.STOP_WAIT_S)
 
     def _run(self, wake: socket.socket) -> None:
+        live = list(self.channels)  # less a channel whose handler failed
         failing = False             # the trouble said, its end not yet
         lost = 0                    # connections lost or refused, in a row
         swept = 0                   # sweeps failed on connections that held, in a row
@@ -314,7 +334,7 @@ class Listener:
                                                 keepalives_count=3)
                         conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
                         with conn.cursor() as cur:
-                            for channel in self.channels:
+                            for channel in live:
                                 cur.execute(f"LISTEN {channel}")
                         lost = 0
                         if sel.select(0):            # stopped while it connected
@@ -331,8 +351,8 @@ class Listener:
                             if failing:
                                 logger.info("%s: listening again", self.name)
                                 failing = False
-                            trouble = self._heard(conn, sel, wake)
-                            if trouble is None:      # stopped
+                            trouble = self._heard(conn, sel, wake, live)
+                            if trouble is None:      # stopped, or no channel left
                                 return
                         swept += 1
                         wait = self._wait(swept - IDLE_CONNECTIONS + 1)
@@ -349,11 +369,12 @@ class Listener:
                             logger.warning("%s: %s — connecting again in %g s, doubling to %g s", self.name,
                                            str(e).strip(), wait, self.RETRY_MAX_S)
                         failing = True
-                    except Exception:
+                    except Exception as e:
                         if sel.select(0):
                             return
                         logger.exception("%s failed — the LISTEN on %s ended: nothing said there is heard "
-                                         "until a restart", self.name, ", ".join(self.channels))
+                                         "until a restart", self.name, ", ".join(live))
+                        self._stopped(live, e)
                         return
                     finally:
                         if conn is not None:
@@ -363,9 +384,10 @@ class Listener:
             finally:
                 wake.close()
 
-    def _heard(self, conn, sel, wake: socket.socket) -> Optional[Exception]:
-        """`conn`'s notifies handled until the stop (None) or a notify's
-        sweep that met the database away (its error)."""
+    def _heard(self, conn, sel, wake: socket.socket, live: list) -> Optional[Exception]:
+        """`conn`'s notifies handled, a channel's at a time, until the stop
+        or the last channel dropped (None) or a notify's sweep that met the
+        database away (its error)."""
         # By its number: a connection psycopg2 found broken refuses
         # fileno(), and the key would stay behind
         fd = conn.fileno()
@@ -373,10 +395,25 @@ class Listener:
         try:
             while not any(key.fileobj is wake for key, _ in sel.select()):
                 conn.poll()
-                if conn.notifies:
-                    notifies = list(conn.notifies)
-                    conn.notifies.clear()
-                    trouble = self._db_trouble(self.on_notify, notifies)
+                by_channel: dict = {}
+                for note in conn.notifies:
+                    by_channel.setdefault(note.channel, []).append(note)
+                conn.notifies.clear()
+                for channel, notifies in by_channel.items():
+                    if channel not in live:          # dropped while these were on their way
+                        continue
+                    try:
+                        trouble = self._db_trouble(self.on_notify, notifies)
+                    except Exception as e:
+                        logger.exception("%s: its handler failed on %s — that channel dropped, the rest "
+                                         "listen on", self.name, channel)
+                        live.remove(channel)
+                        self._stopped([channel], e)
+                        if not live:
+                            return None
+                        with conn.cursor() as cur:
+                            cur.execute(f"UNLISTEN {channel}")
+                        continue
                     if trouble is not None and self.notify_sweeps:
                         return trouble
                     if trouble is not None:
@@ -384,6 +421,10 @@ class Listener:
             return None
         finally:
             sel.unregister(fd)
+
+    def _stopped(self, channels: list, e: Exception) -> None:
+        diag_record("listen.stopped", {"listener": self.name, "channels": list(channels),
+                                       "error": type(e).__name__})
 
     def _wait(self, failed: int) -> float:
         """The wait after the `failed`th failure in a row: RETRY_S up to the

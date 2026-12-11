@@ -442,13 +442,16 @@ def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
     """B-376: a bare manager with no certificate state — the loop's read of
     it raised AttributeError, said at debug and retried every 5 s, and a
     test file hung 45 minutes. The bug ends the loop, raised to the task's
-    owner, who says it (_said_if_failed)."""
+    owner, who says it (_said_if_failed), and reported."""
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running, manager._diag = True, None
     manager.db_dsn = "postgresql://unused"
+    reported = []
+    manager._diag_record = lambda kind, detail: reported.append((kind, detail["error"]))
     monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn, **kw: _ListenConn())
     with pytest.raises(AttributeError, match="_cert_state"):
         asyncio.run(asyncio.wait_for(manager._listen_for_db_notifications(), 10))
+    assert reported == [("listen.stopped", "AttributeError")]       # for support, as it ends
 
 
 def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):

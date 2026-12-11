@@ -242,26 +242,43 @@ def test_a_handler_s_database_error_is_said_and_its_connection_listens_on(channe
     assert _messages(caplog, logging.ERROR) == []
 
 
-def _ended(caplog, listener, channel) -> logging.LogRecord:
-    """The one error a listener's bug was said with, once its thread ended
+@pytest.fixture
+def incidents(monkeypatch):
+    """The incidents a listener reported (db_pool.diag_record), in order."""
+    import db_pool
+    said = []
+    monkeypatch.setattr(db_pool, "diag_record", lambda kind, detail: said.append((kind, detail)))
+    return said
+
+
+def _ended(caplog, listener, channel, message) -> logging.LogRecord:
+    """The one error a listener's end was said with, once its thread ended
     by itself and its connection closed."""
     thread = listener._thread
     thread.join(10)
     assert not thread.is_alive()
     _until(lambda: not _listening(channel))
     failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno >= logging.WARNING]
-    assert [r.getMessage() for r in failed] == [
-        f"test-listener failed — the LISTEN on {channel} ended: nothing said there is heard until a restart"]
+    assert [r.getMessage() for r in failed] == [message]
     assert failed[0].levelno == logging.ERROR
     return failed[0]
+
+
+def _ran(statement: str) -> list:
+    """The backend pids whose last statement was `statement`."""
+    with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+        cur.execute("SELECT pid FROM pg_stat_activity WHERE query = %s", (statement,))
+        return [pid for (pid,) in cur.fetchall()]
 
 
 @pytest.mark.parametrize("raised", [RuntimeError("a handler's own bug"),
                                     psycopg2.ProgrammingError("a query's own bug")],
                          ids=["a-bug", "a-database-bug"])
-def test_a_handler_s_bug_ends_the_listener_said(channel, notify, caplog, raised):
+def test_a_handler_s_bug_on_the_last_channel_ends_the_listener_said_and_reported(channel, notify, caplog,
+                                                                                incidents, raised):
     """B-376: a bug is no reason to listen on — said at each NOTIFY, it
-    would be said again for ever; the listener ends, said once."""
+    would be said again for ever; its channel is dropped, said once and
+    reported for support, and with the last channel the listener ends."""
     heard = Heard()
 
     def on_notify(notifies):
@@ -273,14 +290,52 @@ def test_a_handler_s_bug_ends_the_listener_said(channel, notify, caplog, raised)
         try:
             _until(lambda: heard.connects == 1)
             notify("first")
-            assert _ended(caplog, listener, channel).exc_info[1] is raised
+            said = _ended(caplog, listener, channel, f"test-listener: its handler failed on {channel} — "
+                                                     f"that channel dropped, the rest listen on")
+            assert said.exc_info[1] is raised
         finally:
             listener.stop()
     assert heard.payloads == ["first"] and heard.connects == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": type(raised).__name__})]
+
+
+def test_a_handler_s_bug_drops_its_channel_alone(channel, notify, caplog, incidents):
+    """One channel's bug does not silence the others on its connection: that
+    channel is UNLISTENed, the rest heard as before (the coordinator's word
+    on O2, 2026-12-11)."""
+    other = f"{channel}_other"
+    heard = Heard()
+    bug = RuntimeError("the first channel's own bug")
+
+    def on_notify(notifies):
+        heard.on_notify(notifies)
+        if notifies[0].channel == channel:
+            raise bug
+    listener = Listener("test-listener", (channel, other), on_notify, heard.on_connect)
+    with caplog.at_level(logging.INFO, logger="db_pool"):
+        listener.start()
+        try:
+            _until(lambda: heard.connects == 1)
+            notify("dropped")
+            _until(lambda: incidents)
+            _until(lambda: _ran(f"UNLISTEN {channel}"))
+            with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                conn.autocommit = True
+                cur.execute("SELECT pg_notify(%s, 'unheard'), pg_notify(%s, 'heard')", (channel, other))
+            _until(lambda: heard.payloads == ["dropped", "heard"])
+            assert listener._thread.is_alive()
+        finally:
+            listener.stop()
+    assert heard.connects == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": "RuntimeError"})]
+    failed = [r for r in caplog.records if r.name == "db_pool" and r.levelno >= logging.WARNING]
+    assert len(failed) == 1 and failed[0].exc_info[1] is bug
 
 
 def test_a_bug_beside_the_connection_and_its_handlers_ends_the_listener_said(channel, monkeypatch,
-                                                                            caplog):
+                                                                            caplog, incidents):
     heard = Heard()
     real_connect, calls = psycopg2.connect, []
 
@@ -294,10 +349,14 @@ def test_a_bug_beside_the_connection_and_its_handlers_ends_the_listener_said(cha
     with caplog.at_level(logging.INFO, logger="db_pool"):
         listener.start()
         try:
-            assert _ended(caplog, listener, channel).exc_info[0] is ValueError
+            said = _ended(caplog, listener, channel, f"test-listener failed — the LISTEN on {channel} ended: "
+                                                     f"nothing said there is heard until a restart")
+            assert said.exc_info[0] is ValueError
         finally:
             listener.stop()
     assert heard.connects == 0 and len(calls) == 1
+    assert incidents == [("listen.stopped", {"listener": "test-listener", "channels": [channel],
+                                             "error": "ValueError"})]
 
 
 def test_a_stop_during_a_connect_runs_no_on_connect(channel, monkeypatch, caplog):
@@ -483,22 +542,23 @@ def _walk_messages(caplog, level):
             if r.name == "desktop.p2p.sync_walk" and r.levelno == level]
 
 
-def test_a_bug_in_a_listen_loop_s_handler_ends_it_naming_its_channels(channel, notify, caplog):
-    """B-376: a bug in the launcher's LISTEN loop was said at debug and
-    retried every 5 s, for ever — every channel it served deaf, nothing in
-    the log for 45 minutes. It ends the loop now, raised to the task's
-    owner, who says it (P2PManager's _said_if_failed, main's _host_task)."""
+def test_a_bug_in_a_listen_loop_s_own_step_ends_it_naming_its_channels(channel, caplog):
+    """B-376: a bug in the launcher's LISTEN loop (its connect's step read a
+    field a bare manager lacked) was said at debug and retried every 5 s,
+    for ever — every channel it served deaf, nothing in the log for 45
+    minutes. It ends the loop now, reported for support and raised to the
+    task's owner, who says it (P2PManager's _said_if_failed, main's
+    _host_task)."""
     bug = AttributeError("'P2PManager' object has no attribute '_cert_state'")
+    reported = []
 
-    def heard():
+    def listening():
         raise bug
 
     async def scene():
-        listening = asyncio.Event()
         task = asyncio.create_task(sync_walk.listen_notifications(
-            _dsn(), {channel: heard}, lambda: True, on_listening=listening.set))
-        await asyncio.wait_for(listening.wait(), 10)
-        await asyncio.to_thread(notify)
+            _dsn(), {channel: lambda: None}, lambda: True, on_listening=listening,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
         with pytest.raises(AttributeError) as raised:
             await asyncio.wait_for(task, 10)
         return raised.value
@@ -507,8 +567,60 @@ def test_a_bug_in_a_listen_loop_s_handler_ends_it_naming_its_channels(channel, n
         raised = asyncio.run(scene())
     assert raised is bug
     assert raised.__notes__ == [f"the LISTEN on {channel} ended: nothing said there is heard until a restart"]
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "AttributeError"})]
     assert [r.getMessage() for r in caplog.records if r.name == "desktop.p2p.sync_walk"] == []
     _until(lambda: not _listening(channel))
+
+
+def test_a_bug_in_a_listen_loop_s_handler_drops_its_channel_alone(channel, caplog):
+    """The launcher's loops carry channels of different owners (chat,
+    support, identity, relay; the walk, the slice cycles, sharing, the load
+    meter): one channel's bug is said, reported and that channel dropped —
+    the rest heard as before; the loop ends with its last channel."""
+    other = f"{channel}_other"
+    heard, reported = [], []
+    bug = RuntimeError("the first channel's own bug")
+
+    def first():
+        heard.append(channel)
+        raise bug
+
+    async def scene():
+        listening, got = asyncio.Event(), asyncio.Event()
+
+        def second():
+            heard.append(other)
+            got.set()
+            if heard.count(other) == 2:
+                raise ValueError("the second channel's own bug, later")
+        task = asyncio.create_task(sync_walk.listen_notifications(
+            _dsn(), {channel: first, other: second}, lambda: True, on_listening=listening.set,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
+        await asyncio.wait_for(listening.wait(), 10)
+
+        def send(*pairs):
+            with psycopg2.connect(dbname="postgres", **PG) as conn, conn.cursor() as cur:
+                conn.autocommit = True
+                for name, payload in pairs:
+                    cur.execute("SELECT pg_notify(%s, %s)", (name, payload))
+        await asyncio.to_thread(send, (channel, "1"))
+        await asyncio.wait_for(asyncio.to_thread(_until, lambda: reported), 15)
+        await asyncio.wait_for(asyncio.to_thread(_until, lambda: _ran(f"UNLISTEN {channel}")), 15)
+        await asyncio.to_thread(send, (channel, "2"), (other, "1"))
+        await asyncio.wait_for(got.wait(), 10)
+        assert not task.done()
+        await asyncio.to_thread(send, (other, "2"))
+        assert await asyncio.wait_for(task, 10) is None      # its last channel gone: ended, said
+
+    with caplog.at_level(logging.INFO, logger="desktop.p2p.sync_walk"):
+        asyncio.run(scene())
+    assert heard == [channel, other, other]
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "RuntimeError"}),
+                        ("listen.stopped", {"channels": [other], "error": "ValueError"})]
+    failed = [r for r in caplog.records if r.name == "desktop.p2p.sync_walk" and r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in failed] == [
+        f"LISTEN {channel}: its handler failed — that channel dropped, the rest listen on",
+        f"LISTEN {other}: its handler failed — that channel dropped, the rest listen on"]
 
 
 def test_a_listen_loop_s_lost_connection_is_said_once_and_listened_again(channel, notify, caplog):
@@ -684,10 +796,11 @@ def test_a_listen_loop_s_wait_refused_its_socket_connects_again_ever_later(chann
     assert _walk_messages(caplog, logging.INFO) == [f"LISTEN {channel}: listening again"]
 
 
-def test_a_listen_loop_s_handler_raising_an_os_error_ends_it(channel, notify):
+def test_a_listen_loop_s_handler_raising_an_os_error_drops_its_channel(channel, notify):
     """A handler's own OSError (a transport's reset) is its bug to say, not
     the connection's loss: only the wait's socket is the environment's."""
     reset = ConnectionResetError("a peer's stream reset")
+    reported = []
 
     async def scene():
         up = asyncio.Event()
@@ -695,11 +808,11 @@ def test_a_listen_loop_s_handler_raising_an_os_error_ends_it(channel, notify):
         async def on_notes(conn, notes):
             raise reset
         task = asyncio.create_task(sync_walk.listen(
-            _dsn(), (channel,), on_notes, lambda: True, on_listening=up.set))
+            _dsn(), (channel,), on_notes, lambda: True, on_listening=up.set,
+            diag_record=lambda kind, detail: reported.append((kind, detail))))
         await asyncio.wait_for(up.wait(), 10)
         await asyncio.to_thread(notify)
-        with pytest.raises(ConnectionResetError) as raised:
-            await asyncio.wait_for(task, 10)
-        return raised.value
+        assert await asyncio.wait_for(task, 10) is None
 
-    assert asyncio.run(scene()) is reset
+    asyncio.run(scene())
+    assert reported == [("listen.stopped", {"channels": [channel], "error": "ConnectionResetError"})]

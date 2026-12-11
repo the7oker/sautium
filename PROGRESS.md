@@ -3096,7 +3096,11 @@ a resync 40 (its jsonb list of the known files' composers).
   one sweep each — the main pool's count, 8), then doubling; a handler's
   database error that left the listening connection open — on the
   listener, the pool all in use too — is a warning, the connection kept;
-  anything else, a handler's bug included, is said with its traceback and
+  anything else is a bug, said with its traceback and reported once as a
+  `listen.stopped` incident (support diagnostics). A handler's bug drops
+  its channel alone — UNLISTENed, the other channels of that loop listen
+  on: the launcher's own loop carries chat, support, identity and relay
+  for different owners — and the loop's own bug (its connect, its sweep)
   ends the loop. Until then the asyncio loops (the launcher's own and
   `sync_walk.listen_notifications`) said every failure at debug and
   retried it every 5 s: a bug in the launcher's hung a test

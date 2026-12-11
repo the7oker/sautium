@@ -1381,7 +1381,8 @@ class P2PManager:
         await sync_walk.listen(self.db_dsn, (
             "sautium_chat", "sautium_diag", "sautium_diag_consent", "sautium_identity_rotated",
             "sautium_identity_cert", "sautium_relay_off",
-        ), self._db_notes, lambda: self._running, on_listening=self._db_listening)
+        ), self._db_notes, lambda: self._running, on_listening=self._db_listening,
+            diag_record=self._diag_record)
 
     def _db_listening(self) -> None:
         if self._diag:
@@ -1392,6 +1393,8 @@ class P2PManager:
             self._cert_wake.set()
 
     async def _db_notes(self, conn, notes: list) -> None:
+        """One channel's notifies (sync_walk.listen: a bug here drops that
+        channel alone)."""
         channels = {note.channel for note in notes}
         if self._chat_client:
             self._chat_client.chat_notes(notes)
@@ -1467,7 +1470,8 @@ class P2PManager:
             load_meter.LISTENING_CHANNEL: self._lock_follower.check,
             # The backend's quiet hours moved, or it started
             load_meter.QUIET_CHANNEL: self._quiet_hours.changed,
-        }, lambda: self._running, on_listening=self._listening_again)
+        }, lambda: self._running, on_listening=self._listening_again,
+            diag_record=self._diag_record)
 
     def _listening_again(self) -> None:
         """The LISTENs are up — the first time, or after a reconnect: what was
