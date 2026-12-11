@@ -105,6 +105,19 @@ def _unanalyzed(cur) -> int:
                         WHERE last_analyze IS NULL AND last_autoanalyze IS NULL""")
 
 
+def _by_hand(cur) -> int:
+    """Tables an ANALYZE or VACUUM (ANALYZE) of a session has analyzed:
+    autovacuum, at work on the same cluster, writes last_autoanalyze alone —
+    and a table it reaches first is not the pass's to do."""
+    return _one(cur, "SELECT count(*) FROM pg_stat_user_tables WHERE last_analyze IS NOT NULL")
+
+
+def _vacuumed_by_autovacuum_alone(cur) -> int:
+    return _one(cur, """SELECT count(*) FROM pg_stat_user_tables
+                        WHERE relname = ANY(%s) AND last_vacuum IS NULL AND last_autovacuum IS NOT NULL""",
+                (list(AUTOVACUUM),))
+
+
 def _others(cur) -> int:
     """The cluster's client sessions other than `cur`'s."""
     return _one(cur, "SELECT count(*) FROM pg_stat_activity "
@@ -197,12 +210,13 @@ def test_every_table_without_an_analysis_on_record_is_analyzed_once(dsn, monkeyp
     with conn.cursor() as cur:
         cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Sade'), (%s, 'Yello')",
                     (str(uuid.uuid4()), str(uuid.uuid4())))
-        unrecorded = _unanalyzed(cur)
+        unrecorded, hand = _unanalyzed(cur), _by_hand(cur)
         assert unrecorded > 0
 
         # No statistics lost: nothing is vacuumed
-        assert db_migrate.recover_maintenance(dsn) == {"rebuilt": len(_btrees(cur)), "analyzed": unrecorded,
-                                                       "vacuumed": 0}
+        out = db_migrate.recover_maintenance(dsn)
+        assert out == {"rebuilt": len(_btrees(cur)), "analyzed": _by_hand(cur) - hand, "vacuumed": 0}
+        assert out["analyzed"] <= unrecorded and _unanalyzed(cur) == 0
 
         assert _one(cur, "SELECT count(*) FROM pg_stats WHERE tablename = 'artists'") > 0
         # Recorded now: the next start — a clean one — has nothing to do.
@@ -266,7 +280,7 @@ def test_the_pass_waits_before_every_table_while_hqplayer_plays_and_through_the_
     conn = psycopg2.connect(dsn)
     conn.autocommit = True
     cur = conn.cursor()
-    unrecorded = _unanalyzed(cur)
+    unrecorded, hand = _unanalyzed(cur), _by_hand(cur)
     btrees = len(_btrees(cur))
     said = []
     result = {}
@@ -284,21 +298,23 @@ def test_the_pass_waits_before_every_table_while_hqplayer_plays_and_through_the_
     pass_.start()
     try:
         assert told(load_meter.LISTENING_WAIT), said
-        assert _unanalyzed(cur) == unrecorded and _vacuumed(cur) == set()
+        assert _by_hand(cur) == hand and _vacuumed(cur) == set()
         # The music stops inside the quiet hours: the pass waits on, and says why
         switch.set_quiet("08:00")
         switch.set(False)
         assert told(load_meter.QUIET_WAIT.format(end="08:00")), said
         assert pass_.is_alive()
-        assert _unanalyzed(cur) == unrecorded and _vacuumed(cur) == set() and not _leftovers(cur)
+        assert _by_hand(cur) == hand and _vacuumed(cur) == set() and not _leftovers(cur)
         switch.set_quiet(None)
         pass_.join(WAIT)
         assert not pass_.is_alive()
-        # The churned tables are analyzed by their vacuum, not before it
-        assert result == {"rebuilt": btrees, "analyzed": unrecorded - len(AUTOVACUUM),
-                          "vacuumed": len(AUTOVACUUM)}
+        # The churned tables are analyzed by their vacuum, not before it;
+        # what autovacuum reached during the waits is left to it
+        vacuumed = len(AUTOVACUUM) - _vacuumed_by_autovacuum_alone(cur)
+        assert result == {"rebuilt": btrees, "analyzed": _by_hand(cur) - hand - vacuumed, "vacuumed": vacuumed}
+        assert result["analyzed"] <= unrecorded - len(AUTOVACUUM) and _unanalyzed(cur) == 0
         # A wait before every item, none where there was nothing to do
-        assert len(holds) == btrees + unrecorded
+        assert len(holds) == btrees + result["analyzed"] + result["vacuumed"]
     finally:
         switch.close()
         pass_.join(WAIT)
