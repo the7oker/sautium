@@ -463,7 +463,7 @@ def test_each_peer_session_ends_by_its_deadline_and_by_the_runs(monkeypatch):
         def __init__(self, api_client, **kwargs):
             self.api, self.peer_capabilities = api_client, set()
 
-        def run_sync(self, core, bulk):
+        def run_sync(self, gaps):
             seen.append(self.api.session_deadline)
             return {}
 
@@ -538,7 +538,7 @@ def test_a_slice_source_whose_session_is_over_keeps_its_place(monkeypatch):
             pass
 
     cycle._publish, cycle.find_sources = publish, sources
-    monkeypatch.setattr(cycle_mod, "local_dump_available", lambda dsn: False)
+    monkeypatch.setattr(cycle_mod, "dump_held", lambda dsn: False)
     monkeypatch.setattr(cycle_mod, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(cycle_mod, "pending_names", lambda dsn, n: ["A", "B"])
     monkeypatch.setattr(cycle_mod, "reopened_authors", lambda dsn, names: {})

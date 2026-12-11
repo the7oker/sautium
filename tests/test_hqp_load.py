@@ -39,7 +39,7 @@ MIGRATIONS = [Path(__file__).resolve().parent.parent / "desktop" / "migrations" 
                            "042_hqp_run_point_onset.sql",
                            "043_hqp_run_point_onset_backfill.sql", "071_hqp_bench_63.sql",
                            "077_hqp_build_end.sql", "096_ab_replays.sql",
-                           "105_ab_slow_starts.sql")]
+                           "107_ab_slow_starts.sql")]
 
 
 def _status(**kw) -> TrackStatus:
@@ -223,7 +223,7 @@ def _ctx(conn, **kw):
 
 
 def _schema(conn):
-    """What 033 to 043, 071, 077, 096 and 105 touch, as the catalogue describes it."""
+    """What 033 to 043, 071, 077, 096 and 107 touch, as the catalogue describes it."""
     tables = ("hqp_endpoints", "hqp_benchmark_runs", "hqp_dsp_samples", "hqp_dsp_speed",
               "hqp_benchmark_points", "hqp_ab_slow_starts")
     return (
@@ -242,7 +242,7 @@ def _schema(conn):
     )
 
 
-def test_033_to_043_071_077_096_and_105_re_apply_and_build_what_001_declares():
+def test_033_to_043_071_077_096_and_107_re_apply_and_build_what_001_declares():
     name = "sautium_hqp_load_mig_test"
     admin, nb = _make_db(name)
     try:
@@ -312,7 +312,7 @@ def test_033_to_043_071_077_096_and_105_re_apply_and_build_what_001_declares():
                            ALTER TABLE hqp_benchmark_points DROP COLUMN build_end, DROP COLUMN build_s;
                            DROP TYPE hqp_build_end""")
             cur.execute(MIGRATIONS[-3].read_text())
-            cur.execute(MIGRATIONS[-1].read_text())    # 105's table is of that type
+            cur.execute(MIGRATIONS[-1].read_text())    # 107's table is of that type
         assert _schema(conn) == declared
         with conn.cursor() as cur:                 # a node that ran 077 before 096 existed
             cur.execute("""ALTER TABLE hqp_dsp_samples DROP CONSTRAINT chk_hqp_dsp_samples_benchmark;

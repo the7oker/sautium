@@ -386,6 +386,11 @@ def test_sign_never_signs_an_imported_twins_record_whose_seal_a_shed_removed(
 
 # -- "Held" is first-hand or sealed ------------------------------------------
 
+def _gaps(conn) -> set:
+    """The walk's gap set: the tracks of the artists with a gap."""
+    return {r["track"] for r in sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True))}
+
+
 class _Peer:
     """A peer that holds the author's sealed analysis of the tracks."""
     base_url = "https://peer:1"
@@ -428,12 +433,12 @@ def test_an_imported_record_a_shed_unsealed_is_a_gap_its_authors_sealed_version_
     for t in (shed, sealed):
         assert _import(scratch_dsn, "segments", payloads[t]["segments"]) == 1
         assert _import(scratch_dsn, "audio_features", payloads[t]["audio_features"]) == 1
-    assert sync_queries.get_incomplete_artist_uuids(conn) == []
+    assert _gaps(conn) == set()
     identity._shed_track_seals(session, shed)
     session.commit()
 
     # the gap sets and the carry see the gap ...
-    assert sync_queries.get_incomplete_artist_uuids(conn) == [artist]
+    assert _gaps(conn) == {shed}
     with conn.cursor() as cur:
         cur.execute(f"""SELECT u::text FROM unnest(%s::uuid[]) u
                          WHERE {sync_queries._LACKS['segments'].format(t='u')}
@@ -442,7 +447,7 @@ def test_an_imported_record_a_shed_unsealed_is_a_gap_its_authors_sealed_version_
         assert cur.fetchall() == [(shed,)]
     # ... the planner asks for it and nothing held ...
     peer = _Peer(payloads)
-    stats = sync_client.SyncClient(peer, scratch_dsn).run_sync([shed, sealed])
+    stats = sync_client.SyncClient(peer, scratch_dsn).run_sync(sync_client.Gaps([shed, sealed]))
     assert peer.pulls == [("segments", [shed]), ("audio-features", [shed])]
     assert stats == {"segments": 1, "audio_features": 1, "instruments": 0}
     # ... and the import replaces it with the author's sealed records
@@ -453,7 +458,7 @@ def test_an_imported_record_a_shed_unsealed_is_a_gap_its_authors_sealed_version_
         assert cur.fetchone() == (0, 3)
         cur.execute("SELECT author_pubkey FROM audio_features WHERE track_id = %s", (shed,))
         assert cur.fetchone() == (pub(AUTHOR),)
-    assert sync_queries.get_incomplete_artist_uuids(conn) == []
+    assert _gaps(conn) == set()
 
 
 def test_first_hand_analysis_stays_held_sealed_or_not(conn, scratch_dsn):
@@ -465,7 +470,7 @@ def test_first_hand_analysis_stays_held_sealed_or_not(conn, scratch_dsn):
         cur.execute("INSERT INTO audio_features (track_id, bpm, analysis_source_id, "
                     "analysis_version) VALUES (%s, 99, %s, 2)", (track, own))
     peer = _Peer(payloads)
-    sync_client.SyncClient(peer, scratch_dsn).run_sync([track])
+    sync_client.SyncClient(peer, scratch_dsn).run_sync(sync_client.Gaps([track]))
     assert peer.pulls == []
 
 

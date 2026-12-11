@@ -101,7 +101,7 @@ level — typically `EXISTS`).
 | Dimension | Level | Notes |
 |---|---|---|
 | `vocalist` | artist | `artists.is_vocalist`. **The only reliable vocal signal** — the zero-shot vocal class read "instrumental" for 35 848 of 37 515 tracks while it was stored; since 2026-11-10 no class is stored, and since 2026-11-11 none is derived either: on a library of ~41 000 tracks the derived vocal score (`zero_shot_scores`) does not separate singing artists' tracks from instrumental ones (AUC 0.67, medians 0.038 against 0.014), so it stays a number. |
-| `gender` | artist | `artists.gender` |
+| `gender` | artist | `artists.gender`: a person's gender, a group's singers' voice (since 2026-12-10; the chip reads "Voice") — `apply_mb_artist_facts`, DATABASE_ARCHITECTURE |
 | `bpm_min/max` | track | `audio_features.bpm` (99.8% populated) |
 | `key`, `mode` | track | 100% populated |
 | `energy` | track | `energy_db` buckets low/mid/high (100%) |

@@ -1300,8 +1300,13 @@ def _job(host: str, port: int, force: bool, rescan: bool) -> None:
             else:
                 if result["added"]:
                     from canon import post_import
+                    from db_pool import db_execute
                     post_import.run(state, result, started)
                     result["covers"] = fill_held_album_covers()
+                    # Files added to the owned set, as a scan's end says it:
+                    # its followers count again (artist kin, This machine's
+                    # text embeddings)
+                    db_execute("NOTIFY sautium_scan_done")
                 state["progress"] = (f"Sync complete: {result['added']} added, "
                                      f"{result['known']} already here")
         state["result"] = result

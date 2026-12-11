@@ -985,8 +985,14 @@ Last.fm's album images are asked no more: its terms forbid storing them
 of its release group (`covers.resolve_cover_for_folder`: embedded, folder
 image, Cover Art Archive, sentinel), fetched through the phantom covers' own
 cache and breaker (`routers/covers._art_lookup`). A share spent is said once
-in the log (info) and on This machine's Background work group ("Last.fm ·
-N of M in 32 days", with when descriptions come again); a page whose text
+in the log (info) and on This machine's Background work group (since
+2026-12-11, BG-ROWS-1: "Last.fm allowance · N of M used", what counts against
+it and what has a share of its own, and when room comes back, from
+`lastfm.share`: a refusal's `frees_at`, said by whose it is — the share's,
+the first week's (the young keys' half), the network's; the whole share used,
+`moves_at` for some and `renews_at` for all of it; the background's part (its
+number) used, `renews_at` for the background; the count 0 once `renews_at`
+passed); a page whose text
 is not there says "Its description comes later.", and the history import's
 status line pauses until the day the Worker named. MusicBrainz's web service: lookups by
 MBID only, one pace per process (`musicbrainz.MIN_INTERVAL`, 1.05 s),
@@ -1025,8 +1031,9 @@ MT entirely.
 with no Last.fm bio and no recent verdict (`sql_queries.ARTIST_BIO_DUE`, the
 same for every on-request ask: "not found", "found, no bio" or an error), or
 with the bio alone (an `info` row in `external_metadata`); the gender and
-vocalist classifiers (`LastFmService._update_artist_gender`,
-`_update_artist_is_vocalist`) run only on a bio just stored, etc.
+vocalist classifiers (`LastFmService._update_artist_gender`, its rule
+`bio_gender_reading` in SQL, and `_update_artist_is_vocalist`) run only on
+a bio just stored, etc.
 
 ### Anything that fans out per artist is gated on human engagement
 
@@ -1037,7 +1044,7 @@ on `track_artists` alone: phantom tracklists made that column meaningless
 as "in catalog". Both signals are linear in user behavior, so a minted
 similar-stub only becomes a seed via a new human listen — no transitive
 expansion. Last.fm similars (`lastfm.backfill_similar`, the background
-`similar` step) and the sync's core pull (`sync_queries.split_engaged`)
+`similar` step) and the sync's core pull (`sync_queries.gap_tracks_sql`)
 carry this gate — an imported Last.fm scrobble or ListenBrainz listen
 placed on a canonical track is such a listen; the DHT announce tail is gated differently — on
 held analysis ("serveability", `ANNOUNCE_TAIL_SQL`), which name-only
@@ -1049,6 +1056,18 @@ an audio gap, never the phantom layer). Tail announces and rare lookups
 share one traversal lane in `dht_service` — one initiation per ≥3 s,
 alternating. Without a gate every hop multiplies by ~50 Last.fm entries
 and the pipeline walks all recorded music.
+
+**A read gated on engagement starts from the engaged set** (since 2026-12-11,
+CANON-READS-1). The planner reads `ARTIST_ENGAGED_SET`'s UNION at about 40
+times its size (189 k for 4 734 artists on the master's copy), so as a filter
+it joins last: the credit heads (`canon.phantom.canonize_engaged_credit_heads`)
+scanned every artist and probed `track_artists` for each, 1.2 s a pass with
+nothing to decide. Its ids as an array (`a.id = ANY(ARRAY(...))`) make every
+other gate an index probe per engaged artist: 157 ms, the set itself ~130 of
+it. The phantom name probe (`canon.phantom.NAME_PROBE_SQL`) compares
+`lower(name)`, served by `idx_mb_artist_name_lower`: MusicBrainz's schema
+holds every artist name to `controlled_for_whitespace`, so trimming its side
+changed nothing and only kept the index out of reach.
 
 **Last.fm is asked ahead for the top set alone** (since 2026-12-09,
 LASTFM-LAZY-1, the owner's word under Last.fm's rewritten terms). It
@@ -1088,20 +1107,53 @@ of an entity runs at a time, whoever asks — a page, playback or the
 background's steps (`lastfm.claim`/`release`); one that finds it in flight
 waits for its end's wake and asks for what is still missing. An artist's
 gender and type come from MusicBrainz where it states them
-(`mb_artist_gender`, `mb_artist_type`: every MBID of the name has a row here
-and they agree). `apply_mb_artist_facts` derives `artists.artist_type` and
-`gender` again from their inputs alone — MusicBrainz's word, the bio's
-reading kept apart in `bio_gender` — where either changes: an MBID bound or
+(`mb_artist_word`, `mb_artist_type`: every MBID of the name has a row here
+and they agree on the type): a Person's gender (`mb_artist_gender`), a
+Group's or a Choir's voice (`mb_artist_voice`, since 2026-12-10,
+VOICE-BUILD; the owner's word: a group's Gender is its singer's voice), none
+for an Orchestra, an Other or a Character. A group's voice is its OWN
+singers' — the group itself and every member MusicBrainz names (past ones
+too), never a guest — on the recordings its credits name: on each, their
+lead credits if any, else their plain vocal credits (background, choir and
+other vocals never count); a recording sung by women only, men only or both
+(half each way); female at two thirds or more of at least 5 recordings, male
+at a third or less, else mixed. Under 5, the members' own "member of band"
+attributes (lead vocals, then vocals) by their number; else `unknown` (an
+instrumental act, a producer act with guest singers). It reads four tables
+the dump loader filters at COPY time (`mb_link` of types 149 "vocal" and 103
+"member of band", `mb_link_attribute`, `mb_l_artist_artist`,
+`mb_l_artist_recording`; ~0.43 GB, the two relation members spooled until
+`link` is in), and the vocal attribute tree (`mb_link_attribute_type`, 18
+rows under 3), which 001 ships and nothing loads or carries: no slice author
+can move a voice type from lead to background on every node. Until the node
+holds a group's voice facts it keeps the bio's word (`mb_artist_voice` NULL,
+the window): on a dump node, until the four tables are loaded (a dump loaded
+before 2026-12-10 lacks them; its next Update — tonight's, with automatic
+update on — fetches the core archive again for them); on a dump-less node,
+until every MBID of the artist is a subject of an answered v4 slice whose
+rows landed (matched, not void, its blob not contested). Then it changes
+once and its `bio_gender` is cleared for good. `apply_mb_artist_facts` derives `artists.artist_type` and
+`gender` again from their inputs alone — MusicBrainz's word, else the word
+a seed or a share carried from its exporter's (`carried_gender`), else the
+bio's reading kept apart in `bio_gender` — where one changes: an MBID bound or
 unbound (`artist_mbids`' triggers, once a statement over the artists whose
 bindings it moved), a dump load or its removal, a slice's `mb_artist` rows,
 a bio read, a split or its undoing. It locks its artists in id order first
 and derives after, so it reads what a writer it waited for committed; it
 writes only the rows whose values move. So a word MusicBrainz withdraws goes with
 it. A Person's
-male or female wins over the bio's pronouns. A group, a Person MB states
-no gender for, a collaboration and a name with no MBID keep the bio's word,
-as `is_vocalist` stays the bio's. The seed carries the bio's reading; each
-node applies its own MusicBrainz rows. An artist Last.fm does not know is asked
+male or female wins over the bio's pronouns. A Person MB states no gender
+for, a collaboration and a name with no MBID keep the bio's word, as
+`is_vocalist` stays the bio's. The bio's word (F1, since 2026-12-10) is she
+or he only — never `mixed` — and none for a page about several artists of
+the name; a Group's or a Choir's story is never read. The seed and the
+share export carry MusicBrainz's word alone — the node's own, else the one a
+bundle carried here; `'unknown'` where there is none and for a
+collaboration — and the bio's reading never travels (D5). A node keeps a
+bundle's word (its row's `mb_gender`) in `carried_gender`, which the Last.fm
+writer never touches, until its own MusicBrainz rows give one; a bundle made
+before 2026-12-10 carries its exporter's bio reading in `gender` alone, kept
+as a bio's word (`bio_gender`). An artist Last.fm does not know is asked
 once in 90 days: the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and

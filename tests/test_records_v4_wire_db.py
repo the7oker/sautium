@@ -42,7 +42,7 @@ import psycopg2.extras  # noqa: E402
 import psycopg2.pool  # noqa: E402
 
 from desktop import sync_client  # noqa: E402
-from desktop.p2p import birth_cert, record_sig as rs, sync_queries, witness  # noqa: E402
+from desktop.p2p import birth_cert, record_sig as rs, sync_queries, sync_walk, witness  # noqa: E402
 from tests import conftest  # noqa: E402
 from tests.p2p.sealed_records import binding_v2, pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
@@ -345,6 +345,60 @@ def test_a_newer_methodology_replaces_an_imported_record_never_a_first_hand_one(
         assert _row(cur, table, twice_held) == (newest, pub(NEWER), True)
 
 
+class _Newer:
+    """A peer that holds a newer methodology's record of `kind` for `track`:
+    it publishes no holdings filter, so it is asked directly."""
+    base_url = "https://peer:1"
+    peer_pubkey = "cd" * 32
+
+    def __init__(self, category, track, payload, version):
+        self.category, self.track, self.payload, self.version = category, track, payload, version
+        self.asked = set()
+
+    def get_health(self):
+        return {"capabilities": ["segments"]}
+
+    def sync_inventory(self, track_uuids):
+        self.asked |= set(track_uuids)
+        held = [t for t in track_uuids if t == self.track]
+        key = "instruments" if self.category == "instruments" else "audio_features"
+        return dict(sync_queries.EMPTY_INVENTORY, tracks=held, **{key: [[t, self.version] for t in held]})
+
+    def sync_pull(self, category, uuids):
+        return {**self.payload, "category": self.category}
+
+
+@pytest.mark.parametrize("category,table,item,newest", _KINDS)
+def test_a_held_track_rides_with_its_artists_gap_and_takes_a_newer_methodology(
+        conn, scratch_dsn, category, table, item, newest):
+    """The walk's gap set names every track of an artist with a gap, a track
+    that holds everything too (WALK-GAPS-1 § 4): an imported record of an
+    older methodology is held — no gap of its own — and a peer's newer one
+    reaches it only because it is asked about."""
+    older = newest - 1
+    with conn.cursor() as cur:
+        artist = str(uuid.uuid4())
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Sibling')", (artist,))
+        held, gap = _track(cur, "held"), _track(cur, "gap")
+        for t in (held, gap):
+            cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                        (t, artist))
+        seal_track(cur, AUTHOR, held, MODEL, recording=str(uuid.uuid4()), instruments=SCORES,
+                   analysis_version=older if table == "audio_features" else newest,
+                   instruments_version=older if table == "track_instruments" else newest)
+    assert _row(conn.cursor(), table, held)[0] == older
+    gaps = sync_walk.open_gaps(scratch_dsn)
+    try:
+        assert {t for b in gaps.batches() for t, _ in b} == {held, gap}
+        peer = _Newer(category, held, item(NEWER, held, newest), newest)
+        stats = sync_client.SyncClient(peer, scratch_dsn).run_sync(gaps)
+    finally:
+        gaps.close()
+    assert peer.asked == {held, gap} and stats[category] == 1
+    with conn.cursor() as cur:
+        assert _row(cur, table, held) == (newest, pub(NEWER), True)
+
+
 @pytest.mark.parametrize("category,table,item,newest", _KINDS)
 def test_a_methodology_no_release_computes_is_refused_and_pins_nothing(
         conn, scratch_dsn, category, table, item, newest):
@@ -500,6 +554,11 @@ def test_the_client_tests_a_gap_of_instruments_alone_against_the_second_filter(c
         later._close_conn()
 
 
+def _gaps(conn) -> set:
+    """The walk's gap set: the tracks of the artists with a gap."""
+    return {r["track"] for r in sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True))}
+
+
 def test_an_instruments_gap_triggers_a_run_and_costs_no_dht_traffic(conn):
     with conn.cursor() as cur:
         artist = str(uuid.uuid4())
@@ -510,11 +569,11 @@ def test_an_instruments_gap_triggers_a_run_and_costs_no_dht_traffic(conn):
         seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()))   # no instruments
         cur.execute("INSERT INTO listening_history (track_id, started_at, completed, skipped) "
                     "VALUES (%s, now(), true, false)", (track,))         # engaged
-    assert artist in sync_queries.get_incomplete_artist_uuids(conn)
+    assert track in _gaps(conn)
     assert artist not in sync_queries.get_rare_search_uuids(conn)
     with conn.cursor() as cur:
         _first_hand(cur, track, "track_instruments", 2)
-    assert artist not in sync_queries.get_incomplete_artist_uuids(conn)
+    assert track not in _gaps(conn)
 
 
 # -- the identity canon ------------------------------------------------------------

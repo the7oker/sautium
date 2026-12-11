@@ -3118,6 +3118,10 @@ def _enrich_worker(limit: Optional[int], local_analysis: bool):
         # (device.heavy_pass)
         state["running"] = False
         state["step"] = "done"
+        # What the run embedded, a failed one's too: on This machine's rows
+        # at the wake below
+        import background_enrichment
+        background_enrichment.recount()
         _notify_library_subs_safe()
 
 

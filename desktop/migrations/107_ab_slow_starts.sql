@@ -1,4 +1,4 @@
--- 105 — AB-5b (2026-12-11): the live sitting of that day met a filter HQPlayer
+-- 107 — AB-5b (2026-12-11): the live sitting of that day met a filter HQPlayer
 -- built in silence for 153 s; the comparison ended, and with no mark left
 -- every later one met it again. A comparison's speed play now waits a build
 -- out as a benchmark point does, and past the limit keeps the answer here.

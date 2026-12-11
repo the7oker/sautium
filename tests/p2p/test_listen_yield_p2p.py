@@ -210,7 +210,7 @@ def test_a_page_opened_while_the_lb_cycle_waits_is_asked_at_once_and_the_rest_at
 
 def test_the_mb_cycle_waits_before_its_names_while_hqplayer_plays_here(monkeypatch):
     read = []
-    monkeypatch.setattr(mb_slice_cycle, "local_dump_available", lambda dsn: None)
+    monkeypatch.setattr(mb_slice_cycle, "dump_held", lambda dsn: None)
     monkeypatch.setattr(mb_slice_cycle, "published_newest", lambda dsn, family: None)
     monkeypatch.setattr(mb_slice_cycle, "pending_names",
                         lambda dsn, n: read.append(time.monotonic()) or [])

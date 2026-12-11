@@ -218,8 +218,16 @@ def test_with_the_phantom_layer_off_the_walk_asks_engaged_tracks_alone(conn, scr
                         (tid, artist))
         cur.execute("""INSERT INTO listening_history (track_id, started_at, completed, skipped)
                        VALUES (%s, now(), true, false)""", (PHANTOM,))
-    assert set(sync_walk.tracks_for_artists(scratch_dsn, [artist])) == {OWNED, PHANTOM, ANALYSED}
-    assert set(sync_walk.tracks_for_artists(scratch_dsn, [artist], engaged_only=True)) == {OWNED, PHANTOM}
+    def walked():
+        gaps = sync_walk.open_gaps(scratch_dsn)
+        try:
+            return {t: c for batch in gaps.batches() for t, c in batch}
+        finally:
+            gaps.close()
+    assert walked() == {OWNED: True, PHANTOM: True, ANALYSED: True}
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', 'false')")
+    assert walked() == {OWNED: True, PHANTOM: True}
 
 
 def test_a_pushed_binding_names_the_recording_on_this_nodes_tracklist(conn):

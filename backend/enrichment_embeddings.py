@@ -27,7 +27,7 @@ from config import settings
 from database import get_db_context
 from lastfm import bio_text, strip_html
 from models import EmbeddingModel
-from text_embeddings import save_vectors
+from text_embeddings import coverage_of, save_vectors
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,37 @@ MAX_TOKENS_PER_CHUNK = 2000
 # A bio whose chunks are of an older rule is embedded again by the pass, its
 # old chunks searched until the new ones are written.
 BIO_TEXT_RULE = 2
+
+
+def bio_pending_sql(force: bool = False) -> str:
+    """The artists the bio step embeds: a bio and, unless `force`, no chunk
+    of this rule (:rule, BIO_TEXT_RULE). A row of Last.fm's page and counts
+    alone holds no text (lastfm.store_artist_metadata)."""
+    fresh = "" if force else """
+          AND NOT EXISTS (SELECT 1 FROM artist_bio_embeddings abe
+                           WHERE abe.artist_id = a.id AND abe.text_rule = :rule)"""
+    return f"""SELECT a.id as artist_id, a.name, ab.content, ab.summary
+          FROM artists a
+          JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
+         WHERE (ab.content IS NOT NULL OR ab.summary IS NOT NULL){fresh}"""
+
+
+def genre_pending_sql(force: bool = False) -> str:
+    """The genres the wiki step embeds, one row each with its fullest text
+    (the caller orders it: `ORDER BY g.id, gd.content IS NOT NULL DESC`): a
+    description and, unless `force`, no chunk yet."""
+    owed = "" if force else " AND g.id NOT IN (SELECT DISTINCT gde.genre_id FROM genre_desc_embeddings gde)"
+    return f"""SELECT DISTINCT ON (g.id) g.id as genre_id, g.name, gd.content, gd.summary
+          FROM genres g
+          JOIN genre_descriptions gd ON gd.genre_id = g.id AND gd.source = 'lastfm'
+         WHERE (gd.content IS NOT NULL OR gd.summary IS NOT NULL){owed}"""
+
+
+def coverage(db: Session) -> Dict[str, Dict[str, int]]:
+    """Artists whose bio has its vectors of this rule and genres whose wiki
+    has its own, and those waiting for them."""
+    return {"bios": coverage_of(db, bio_pending_sql, {"rule": BIO_TEXT_RULE}),
+            "genres": coverage_of(db, genre_pending_sql)}
 
 
 class _BaseEnrichmentGenerator:
@@ -114,18 +145,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
         stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0}
         start = time.time()
 
-        # Artists with a bio and no chunk of this rule; a bio never embedded
-        # before one whose chunks are of an older rule, which stay searched
-        # meanwhile. A row of Last.fm's page and counts alone holds no text
-        # (lastfm.store_artist_metadata).
-        fresh = "" if force else """
-              AND NOT EXISTS (SELECT 1 FROM artist_bio_embeddings abe
-                               WHERE abe.artist_id = a.id AND abe.text_rule = :rule)"""
-        query_sql = f"""
-            SELECT a.id as artist_id, a.name, ab.content, ab.summary
-            FROM artists a
-            JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
-            WHERE (ab.content IS NOT NULL OR ab.summary IS NOT NULL){fresh}
+        # A bio never embedded before one whose chunks are of an older rule,
+        # which stay searched meanwhile
+        query_sql = f"""{bio_pending_sql(force)}
             ORDER BY EXISTS (SELECT 1 FROM artist_bio_embeddings abe
                               WHERE abe.artist_id = a.id), a.id
         """
@@ -257,21 +279,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
         stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0}
         start = time.time()
 
-        where_parts = ["(gd.content IS NOT NULL OR gd.summary IS NOT NULL)"]
-        if not force:
-            where_parts.append(
-                "g.id NOT IN (SELECT DISTINCT gde.genre_id FROM genre_desc_embeddings gde)"
-            )
-        where_clause = "WHERE " + " AND ".join(where_parts)
-
-        query_sql = f"""
-            SELECT DISTINCT ON (g.id) g.id as genre_id, g.name,
-                   gd.content, gd.summary
-            FROM genres g
-            JOIN genre_descriptions gd ON gd.genre_id = g.id AND gd.source = 'lastfm'
-            {where_clause}
-            ORDER BY g.id, gd.content IS NOT NULL DESC
-        """
+        query_sql = f"{genre_pending_sql(force)} ORDER BY g.id, gd.content IS NOT NULL DESC"
         if limit:
             query_sql += f" LIMIT {limit}"
 

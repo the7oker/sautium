@@ -22,6 +22,45 @@ from uuid_utils import embedding_model_uuid
 logger = logging.getLogger(__name__)
 
 
+def coverage_of(db: Session, pending, params: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    """What a text step embedded and what it would take next, counted by the
+    step's own pick, `pending(force)` (its SELECT, no order, no limit): the
+    rows it would take forced are its whole set, those it takes unforced are
+    the waiting ones (This machine's Background work, BG-ROWS-1)."""
+    row = db.execute(sa_text(f"SELECT (SELECT count(*) FROM ({pending(True)}) every_row) AS total, "
+                             f"(SELECT count(*) FROM ({pending(False)}) owed) AS waiting"),
+                     params or {}).one()
+    return {"embedded": row.total - row.waiting, "waiting": row.waiting}
+
+
+def pending_sql(force: bool = False, filtered: bool = False) -> str:
+    """The tracks this step embeds, one row each: owned — phantom tracklist
+    rows (no owned file) have no genre/feature context and must not occupy
+    the GPU batch; a track held at an HQPlayer is owned, the text is
+    metadata and needs no bytes — and, unless `force`, with no vector yet;
+    `filtered`, those of :filter_track_ids alone.
+
+    Driven FROM owned_files — the owned set — never from tracks, the same
+    rule the lyrics planner already carries. tracks now holds millions of
+    trackless phantom rows, so asking it for the owned ~37k walked all of
+    them: 3.4 s per batch against 16 ms (measured). The background loop
+    drains this queue, and pays it every pass. GROUP BY collapses the
+    several files a track can own (CUE slices, duplicate rips, a copy at
+    the HQPlayer) back to one row per track."""
+    where = []
+    if not force:
+        where.append("NOT EXISTS (SELECT 1 FROM text_embeddings te WHERE te.track_id = mf.track_id)")
+    if filtered:
+        where.append("mf.track_id = ANY(:filter_track_ids)")
+    where_clause = ("WHERE " + " AND ".join(where)) if where else ""
+    return f"SELECT mf.track_id FROM owned_files mf {where_clause} GROUP BY mf.track_id"
+
+
+def coverage(db: Session) -> Dict[str, int]:
+    """Owned tracks with their metadata's vector, and those waiting for it."""
+    return coverage_of(db, pending_sql)
+
+
 def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
                  rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]],
                  fixed: Optional[Dict[str, int]] = None) -> List[str]:
@@ -251,41 +290,16 @@ class TextEmbeddingGenerator:
         stats = {"processed": 0, "success": 0, "failed": 0}
         start_time = time.time()
 
-        # Query tracks to process. Owned tracks only: phantom tracklist
-        # rows (no owned file) have no genre/feature context and must not
-        # occupy the GPU batch. A track held at an HQPlayer is owned — the
-        # text is metadata, no bytes needed.
-        #
-        # Driven FROM owned_files — the owned set — never from tracks, the
-        # same rule the lyrics planner already carries. tracks now holds
-        # millions of trackless phantom rows, so asking it for the owned
-        # ~37k walked all of them: 3.4 s per batch against 16 ms (measured).
-        # It was survivable while a human pressed a button once; the
-        # background loop drains this queue now, and pays it every pass.
-        # GROUP BY collapses the several files a track can own (CUE slices,
-        # duplicate rips, a copy at the HQPlayer) back to one row per track.
-        where_parts = []
         params: Dict[str, Any] = {}
-
-        if not force:
-            where_parts.append("""
-                NOT EXISTS (SELECT 1 FROM text_embeddings te
-                             WHERE te.track_id = mf.track_id)
-            """)
-
         if track_ids is not None:
-            where_parts.append("mf.track_id = ANY(:filter_track_ids)")
             params["filter_track_ids"] = track_ids
-
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
         if order_by_date:
             order_clause = "ORDER BY MAX(mf.arrived_at) DESC NULLS LAST"
         else:
             order_clause = "ORDER BY mf.track_id"
 
-        query_sql = (f"SELECT mf.track_id FROM owned_files mf {where_clause} "
-                     f"GROUP BY mf.track_id {order_clause}")
+        query_sql = f"{pending_sql(force, track_ids is not None)} {order_clause}"
         if limit:
             query_sql += f" LIMIT {limit}"
 

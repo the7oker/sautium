@@ -22,7 +22,7 @@ from tqdm import tqdm
 from config import settings
 from database import get_db_context
 from models import EmbeddingModel
-from text_embeddings import save_vectors
+from text_embeddings import coverage_of, save_vectors
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,42 @@ STOP_WORDS = frozenset({
     "will", "with", "won't", "would", "wouldn't", "you", "you'd", "you'll",
     "you're", "you've", "your", "yours", "yourself", "yourselves",
 })
+
+
+def pending_sql(force: bool = False, filtered: bool = False) -> str:
+    """The tracks this step embeds, one row each with its richest lyric (the
+    caller orders it: `ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC`):
+    a lyric that is not instrumental and not past MAX_LYRICS_CHARS — junk
+    (novels, legislation from Genius) filtered here, never transferred —
+    and, unless `force`, no vector yet; `filtered`, those of
+    :filter_track_ids alone.
+
+    Driven from track_lyrics alone. The join to tracks was a pure FK
+    existence check, but `ORDER BY t.id LIMIT n` made the planner walk the
+    tracks pkey — three million phantom rows — probing for the few thousand
+    that have lyrics: 3.9 s per batch against 100 ms (measured). The
+    background loop drains this queue and pays it every pass.
+
+    DISTINCT ON: track_lyrics is unique on (track_id, source), so a track
+    fetched from both lrclib and genius appears twice, and the second copy
+    hit uq_lyrics_embeddings_track_model_chunk — a failure per batch that
+    the background loop reads as "stop draining"."""
+    where = [
+        "tl.plain_lyrics IS NOT NULL",
+        "tl.instrumental = FALSE",
+        f"LENGTH(tl.plain_lyrics) <= {MAX_LYRICS_CHARS}",
+    ]
+    if not force:
+        where.append("NOT EXISTS (SELECT 1 FROM lyrics_embeddings le WHERE le.track_id = tl.track_id)")
+    if filtered:
+        where.append("tl.track_id = ANY(:filter_track_ids)")
+    return (f"SELECT DISTINCT ON (tl.track_id) tl.track_id, tl.plain_lyrics FROM track_lyrics tl "
+            f"WHERE {' AND '.join(where)}")
+
+
+def coverage(db: Session) -> Dict[str, int]:
+    """Tracks whose lyric has its vectors, and those waiting for them."""
+    return coverage_of(db, pending_sql)
 
 
 def prepare_lyrics_text(plain_lyrics: str) -> str:
@@ -190,46 +226,12 @@ class LyricsEmbeddingGenerator:
         stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0}
         start_time = time.time()
 
-        # Find tracks with lyrics that need embedding
-        # Filter out junk lyrics (> MAX_LYRICS_CHARS) at DB level to avoid
-        # transferring megabytes of novels/legislation from Genius API
-        #
-        # Driven from track_lyrics alone. The join to tracks was a pure FK
-        # existence check, but `ORDER BY t.id LIMIT n` made the planner walk
-        # the tracks pkey — three million phantom rows — probing for the few
-        # thousand that have lyrics: 3.9 s per batch against 100 ms
-        # (measured). The background loop drains this queue now and pays it
-        # every pass.
-        where_parts = [
-            "tl.plain_lyrics IS NOT NULL",
-            "tl.instrumental = FALSE",
-            f"LENGTH(tl.plain_lyrics) <= {MAX_LYRICS_CHARS}",
-        ]
         params: Dict[str, Any] = {}
-
-        if not force:
-            where_parts.append("""
-                NOT EXISTS (SELECT 1 FROM lyrics_embeddings le
-                             WHERE le.track_id = tl.track_id)
-            """)
-
         if track_ids is not None:
-            where_parts.append("tl.track_id = ANY(:filter_track_ids)")
             params["filter_track_ids"] = track_ids
-
-        where_clause = "WHERE " + " AND ".join(where_parts)
-
-        # DISTINCT ON: track_lyrics is unique on (track_id, source), so a
-        # track fetched from both lrclib and genius appears twice, and the
-        # second copy hit uq_lyrics_embeddings_track_model_chunk — a failure
-        # per batch that the background loop reads as "stop draining". Same
-        # richest-field preference the artist-bio generator uses.
-        query_sql = f"""
-            SELECT DISTINCT ON (tl.track_id) tl.track_id, tl.plain_lyrics
-            FROM track_lyrics tl
-            {where_clause}
-            ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC
-        """
+        # The richest of a track's lyrics, the artist-bio generator's preference
+        query_sql = (f"{pending_sql(force, track_ids is not None)} "
+                     f"ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC")
         if limit:
             query_sql += f" LIMIT {limit}"
 

@@ -485,7 +485,10 @@ def now_playing(session: Dict[str, str], play: Dict[str, Any]) -> None:
 # key: a word about another — the key it held before a rotation — is none
 _WORD_SQL = """
     SELECT spent, share, frees_at > now() AS refused, frees_at, refused_own,
-           LEAST(renews_at, moves_at) AS renews, LEAST(renews_at, moves_at) <= now() AS renewed
+           LEAST(renews_at, moves_at) AS renews, LEAST(renews_at, moves_at) <= now() AS renewed,
+           renews_at <= now() AS started_over,
+           CASE WHEN renews_at > now() THEN renews_at END AS starts_over_at,
+           CASE WHEN moves_at > now() THEN moves_at END AS moves_at
       FROM lastfm_shares WHERE lane = %(lane)s::lastfm_share_lane AND node_pubkey = %(key)s"""
 
 
@@ -534,17 +537,34 @@ def held_back(lane: Lane) -> Optional[BudgetSpent]:
 
 
 def share() -> Optional[Dict[str, Any]]:
-    """The Worker's last word on this node's share of the lookups, for the
-    settings' row: None before any."""
-    from db_pool import db_query_one
-    row = db_query_one("""
-        SELECT spent, share, CASE WHEN frees_at > now() THEN frees_at END AS frees_at
-          FROM lastfm_shares WHERE lane = 'lookup' AND node_pubkey = %(key)s""", {"key": node_pubkey()})
-    if row is None or row["share"] is None:
+    """The Worker's last word on this key's share of the lookups, for the
+    settings' row — a page's and the background's asks; the history, the
+    scrobbles, the now-playing and the connection are lanes of their own —
+    None before any. Its count is 0 once its 32 days ended (`renews_at`), as
+    the Worker counts it from then. When room comes back, each while it is
+    ahead: a refusal's `frees_at`, and whose the refusal was (`refusal`: the
+    share's, the first week's — the young keys' half full — or the
+    network's, which may come after the 32 days ended: the word it carries
+    names no new count); `renews_at`, when the count starts over; for a word
+    at the share, `moves_at`, when the others' 32 days ending would carry it
+    further and a page's ask learns by how much (budget_left).
+    `background_spent`: the background's part (`background_share`) is used;
+    `spent_all`: the whole of it, so a page asks no more either."""
+    word = _word(BACKGROUND)
+    if word is None or word["share"] is None:
         return None
-    return {"spent": row["spent"], "share": row["share"],
-            "frees_at": row["frees_at"].isoformat() if row["frees_at"] else None,
-            "background_spent": budget_left(BACKGROUND) == 0}
+    spent = 0 if word["started_over"] else word["spent"]
+    refusal = None
+    if word["refused"]:
+        refusal = ("network" if not word["refused_own"]
+                   else "share" if spent >= word["share"] else "first_week")
+    return {"spent": spent, "share": word["share"],
+            "background_share": int(word["share"] * BACKGROUND.part),
+            "frees_at": word["frees_at"].isoformat() if word["refused"] else None, "refusal": refusal,
+            "renews_at": word["starts_over_at"] and word["starts_over_at"].isoformat(),
+            "moves_at": word["moves_at"] and word["moves_at"].isoformat(),
+            "background_spent": _left(BACKGROUND, word) == 0,
+            "spent_all": _left(PERSON, word) == 0}
 
 
 def month_spent() -> int:
@@ -850,29 +870,15 @@ class LastFmService:
 
     @staticmethod
     def _update_artist_gender(db: Session, artist_id, bio_content: str) -> None:
-        """Classify artist gender from bio pronouns and update the artists row."""
-        if not bio_content or len(bio_content) < 200:
-            return
-        text_lower = bio_content.lower()
-        female_score = len(re.findall(r'\bshe\b', text_lower)) + len(re.findall(r'\bher\b', text_lower))
-        male_score = len(re.findall(r'\bhe\b', text_lower)) + len(re.findall(r'\bhis\b', text_lower))
-        group_score = len(re.findall(r'\bthey\b', text_lower))
-
-        if female_score >= 2 and female_score > male_score * 2 and (male_score == 0 or (female_score - male_score) >= 4):
-            gender = 'female'
-        elif male_score >= 2 and male_score > female_score * 2 and (female_score == 0 or (male_score - female_score) >= 4):
-            gender = 'male'
-        elif group_score > max(female_score, male_score) and group_score >= 3:
-            gender = 'mixed'
-        else:
-            gender = 'unknown'
-
-        # The bio's reading is kept apart (bio_gender); the gender shown is
-        # MusicBrainz's word for a Person where it gives one, else this one
-        # (apply_mb_artist_facts, LASTFM-LAZY-1)
+        """The bio's reading of the artist's gender (bio_gender_reading, the
+        one rule), kept apart in bio_gender; the gender shown is
+        MusicBrainz's word where it gives one, else the one a bundle carried
+        (carried_gender), else this one (apply_mb_artist_facts). A Group's or a Choir's story is never read:
+        its gender is its singers' voice (VOICE-BUILD)."""
         db.execute(
-            text("UPDATE artists SET bio_gender = CAST(:gender AS artist_gender) WHERE id = :id"),
-            {"gender": gender, "id": artist_id},
+            text("UPDATE artists SET bio_gender = bio_gender_reading(:content) "
+                 "WHERE id = :id AND coalesce(mb_artist_type_id(id), 0) NOT IN (2, 6)"),
+            {"content": bio_content, "id": artist_id},
         )
         db.execute(text("SELECT apply_mb_artist_facts(ARRAY[CAST(:id AS uuid)])"),
                    {"id": str(artist_id)})

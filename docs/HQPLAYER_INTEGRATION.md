@@ -1638,7 +1638,7 @@ the owner's design.
   — one HQPlayer built and then stopped has its speed play made again,
   once, as a point is; one still silent past it leaves as a start over the
   limit ("Over a minute to start here") and its answer is kept at the
-  sitting's key (`hqp_ab_slow_starts`, its delta; a measurement the
+  sitting's key (`hqp_ab_slow_starts`, delta 107; a measurement the
   assistant's role reads as it reads the points, moved with its endpoint
   when two rows of one HQPlayer are folded). That is this build's measured
   start at this key, not a prediction: "no filter dropped on a guess"

@@ -316,9 +316,11 @@ def available() -> bool:
     interactive search over a slice-partial world answers "not found" for
     every name it never saw — observed live ('sade' on a slice-holding
     dump-less node searched locally instead of asking a dump peer). The
-    predicate is the loader's in-DB completion marker."""
-    from routers.sync import mb_dump_version
-    return bool(mb_dump_version())
+    predicate is the loader's in-DB completion marker alone: a dump that
+    lacks a table the wire format gained since still holds the catalogue,
+    and asking a peer would mint that peer's rows into it."""
+    from desktop.p2p import mb_asks
+    return db_query_one(mb_asks.DUMP_HELD_SQL) is not None
 
 
 def search(q: str, limit: int = 20) -> dict:
