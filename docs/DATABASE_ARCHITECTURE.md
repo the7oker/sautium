@@ -492,7 +492,8 @@ opening their page (`artist_kin_seeds.asked`).
   (`sautium_sync_done`, `sautium_scan_done`, `sautium_files_removed`,
   `sautium_mb_dump`, and its listener's every connect), the accelerator
   falling idle (`device.on_idle`: an analysis run ended), the last
-  algorithmic canon run letting go (`canon.on_algo_released`), album credits
+  algorithmic canon run letting go (`canon.on_algo_released`), the
+  maintenance pass's rebuild over (`db_migrate.on_rebuild_over`), album credits
   derived again, MusicBrainz's genre list stored. A
   round reads two digests of everything the rows are a function of (the
   formula's constants among it: `artist_kin._formula`, `RULES` for a rule
@@ -508,8 +509,12 @@ opening their page (`artist_kin_seeds.asked`).
   another input brings; MusicBrainz's genre vocabulary (`mb_genre`, asked
   after a load, in no dump's version) is in it. The rows are read in one
   snapshot and the arithmetic done after its end. A round does not start
-  while a heavy pass holds the accelerator or an algorithmic canon run binds
-  and merges (`_settled`): the end of each is its event. It does not wait
+  while a heavy pass holds the accelerator, an algorithmic canon run binds
+  and merges, or the database maintenance pass's rebuild is due or under way
+  (`_settled`; the last since 2026-12-11, MAINT-ORDER-1, B-405: the round's
+  snapshot is the start's longest, and held the pass's `REINDEX …
+  CONCURRENTLY` past its lock timeout on 0.3.9's first start): the end of
+  each is its event. It does not wait
   out the background loop's drain, whose other steps write nothing the
   lists read. A round with nothing due is the two digests, about
   a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
@@ -959,6 +964,15 @@ when every one was rebuilt): a node on a minor from before the rescission
 builds them as it did, and its move to a later one needs them built again.
 A failed rebuild's invalid copy (`…_ccnew`) is dropped in the same pass
 (a transaction older than the lock timeout fails one after its build).
+The rebuild is due from the backend's start and each reconnect until its
+stage ends, however it ends — done, failed, nothing to rebuild, the pass or
+its listener ended (`db_migrate.rebuild_due`) —, and our own similar
+artists' rounds wait for it, its end their event (since 2026-12-11,
+MAINT-ORDER-1, B-405): a round's snapshot, the start's longest, had failed
+one rebuild at 0.3.9's first start. The analyses and vacuums after it wait
+on no snapshot and hold no round. Another long snapshot — a backup's dump,
+an import — can still fail one; it waits for the next start or reconnect.
+The version's marker is written at the rebuild stage's end.
 Their hex values have one image each, so no answer had been wrong.
 
 ---

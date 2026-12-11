@@ -594,10 +594,11 @@ def test_the_worker_runs_a_round_at_its_listeners_connect_and_at_each_word_and_n
     assert not ran.acquire(timeout=0.5)
 
 
-def test_a_round_waits_for_an_analysis_run_and_a_canon_run_and_for_no_drain(monkeypatch):
+def test_a_round_waits_for_an_analysis_run_a_canon_run_and_a_maintenance_pass_and_for_no_drain(monkeypatch):
     import artist_kin
     import background_enrichment
     import canon
+    import db_migrate
     import device
     monkeypatch.setattr(device, "_lane", device._Lane())
     # the background loop's network steps write nothing the lists read
@@ -607,6 +608,13 @@ def test_a_round_waits_for_an_analysis_run_and_a_canon_run_and_for_no_drain(monk
     assert artist_kin._settled() is False
     monkeypatch.setattr(canon, "_algo_wants", 0)
     monkeypatch.setattr(device._lane, "holder", "analysis")
+    assert artist_kin._settled() is False
+    monkeypatch.setattr(device._lane, "holder", None)
+    assert artist_kin._settled() is True
+    # the database's maintenance pass due or under way (B-405)
+    due = threading.Event()
+    due.set()
+    monkeypatch.setattr(db_migrate, "_due", due)
     assert artist_kin._settled() is False
 
 

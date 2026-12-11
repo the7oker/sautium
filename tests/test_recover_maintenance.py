@@ -481,3 +481,278 @@ def test_a_crash_recovery_the_backend_lives_through_is_read_and_given_back_at_th
         conn.close()
     finally:
         db_migrate.stop_maintenance()
+
+
+# ─── the order with ARTIST-KIN-1's rounds (B-405) ────────────────────────
+
+class _Kin:
+    """ARTIST-KIN-1's worker on the test's database, wired as the backend's
+    start wires it — after start_maintenance, its wake told the rebuild's
+    end. Its round is a snapshot of the database, as the real one's read;
+    each is recorded with whether the rebuild was due when it began."""
+
+    def __init__(self, dsn, monkeypatch, hold_until=None):
+        artist_kin = pytest.importorskip("artist_kin")
+        import device
+        self.rounds = queue.Queue()
+        # The worker consulted its gate: refused (a pass due) or let through
+        self.refused = threading.Event()
+        self.moved = threading.Event()
+        self.snapshot_open = threading.Event()
+        self.ran = threading.Event()
+
+        def round_(**kw):
+            due = db_migrate.rebuild_due()
+            snapshot = psycopg2.connect(dsn)
+            try:
+                snapshot.set_session(isolation_level="REPEATABLE READ")
+                with snapshot.cursor() as cur:
+                    cur.execute("SELECT count(*) FROM artists")
+                self.snapshot_open.set()
+                self.moved.set()
+                if hold_until is not None:
+                    hold_until.wait(WAIT)
+            finally:
+                snapshot.close()
+            self.rounds.put(due)
+            self.ran.set()
+            return artist_kin.Round()
+
+        settled = artist_kin._settled
+
+        def settled_():
+            answer = settled()
+            if not answer:
+                self.refused.set()
+                self.moved.set()
+            return answer
+
+        monkeypatch.setattr(artist_kin, "run_round", round_)
+        monkeypatch.setattr(artist_kin, "_settled", settled_)
+        monkeypatch.setattr(device, "_lane", device._Lane())
+        self.worker = artist_kin.ArtistKin()
+        monkeypatch.setitem(db_migrate._on_rebuild_over, "artist_kin", self.worker.wake)
+
+    def start(self):
+        self.worker.start()
+
+    def stop(self):
+        self.worker.stop()
+        self.worker._thread.join(WAIT)
+
+
+def _first_start(monkeypatch):
+    """The backend's start, against the test's database."""
+    from config import settings
+    monkeypatch.setattr(settings, "postgres_db", DBNAME)
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: False)
+
+
+def test_a_kin_round_waits_while_the_rebuild_is_under_way_and_starts_at_its_end(dsn, monkeypatch):
+    _first_start(monkeypatch)
+    passes = queue.Queue()
+    monkeypatch.setattr(db_migrate, "_LOCK_TIMEOUT", "120s")
+    run = db_migrate.recover_maintenance
+    monkeypatch.setattr(db_migrate, "recover_maintenance", lambda dsn, stop: passes.put(run(dsn, stop=stop)))
+    kin = _Kin(dsn, monkeypatch)
+    holder = _connect(DBNAME)
+    holder.autocommit = False
+    conn = _connect(DBNAME)
+    cur = conn.cursor()
+    total = len(_btrees(cur))
+    with holder.cursor() as held:
+        held.execute("LOCK TABLE signing_batches IN SHARE MODE")
+    db_migrate.start_maintenance()
+    kin.start()
+    try:
+        # The pass's REINDEX waits on a lock; the worker's first word (its
+        # listener's connect) finds the pass under way and runs nothing
+        assert _until(lambda: _one(cur, "SELECT count(*) FROM pg_stat_activity WHERE application_name = %s "
+                                        "AND wait_event_type = 'Lock'", (db_migrate.MAINTENANCE_APP,)) == 1)
+        assert kin.refused.wait(WAIT)
+        assert db_migrate.rebuild_due() and kin.rounds.empty()
+        # The lock goes, the rebuild ends — and its end is the round's word
+        holder.rollback()
+        assert passes.get(timeout=WAIT)["rebuilt"] == total
+        assert kin.rounds.get(timeout=WAIT) is False
+        assert not db_migrate.rebuild_due()
+    finally:
+        kin.stop()
+        db_migrate.stop_maintenance()
+        holder.close()
+        conn.close()
+
+
+def test_a_pass_a_bug_ends_still_lets_the_kin_round_go(dsn, monkeypatch):
+    """The listener ends with the bug, said as its own; the rebuild is no
+    longer due and its end wakes the worker."""
+    import db_pool
+    _first_start(monkeypatch)
+    stopped = []
+    monkeypatch.setattr(db_pool, "listen_stopped", lambda name, channels, e: stopped.append((name, type(e))))
+    monkeypatch.setattr(db_pool, "diag_record", lambda kind, detail: None)
+    kin = _Kin(dsn, monkeypatch)
+    refused = queue.Queue()
+
+    def broken(dsn, stop):
+        # The worker's first word comes while the pass is under way
+        refused.put(kin.refused.wait(WAIT))
+        raise RuntimeError("a bug in the pass")
+
+    monkeypatch.setattr(db_migrate, "recover_maintenance", broken)
+    db_migrate.start_maintenance()
+    kin.start()
+    try:
+        assert refused.get(timeout=WAIT) is True
+        assert kin.rounds.get(timeout=WAIT) is False
+        assert not db_migrate.rebuild_due()
+        assert _until(lambda: stopped == [("database-maintenance", RuntimeError)])
+    finally:
+        kin.stop()
+        db_migrate.stop_maintenance()
+
+
+def test_a_pass_the_database_ends_lets_the_rebuild_go_and_its_error_goes_to_the_listener(monkeypatch):
+    """The database away: the listener makes the pass again on a new
+    connection (its sweep's retry), and meanwhile nothing waits on it."""
+    woken = []
+    monkeypatch.setitem(db_migrate._on_rebuild_over, "probe", lambda: woken.append(db_migrate.rebuild_due()))
+
+    def away(dsn, stop):
+        assert db_migrate.rebuild_due()
+        raise psycopg2.OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(db_migrate, "recover_maintenance", away)
+    with pytest.raises(psycopg2.OperationalError):
+        db_migrate._pass(lambda: False)
+    assert woken == [False] and not db_migrate.rebuild_due()
+
+
+@pytest.mark.parametrize("ordered", [True, False], ids=["kin-waits", "unordered"])
+def test_every_rebuild_completes_on_a_first_start_where_kin_would_open_its_snapshot_first(
+        dsn, monkeypatch, ordered):
+    """REL-039 F1: the kin round's snapshot is open before the pass reaches
+    its REINDEXes. Unordered (the gate taken away), each REINDEX CONCURRENTLY
+    waits for that snapshot past the lock_timeout and no marker is written;
+    ordered, the round waits for the pass and every rebuild completes."""
+    _first_start(monkeypatch)
+    passes = queue.Queue()
+    monkeypatch.setattr(db_migrate, "_LOCK_TIMEOUT", "1s")
+    ended = threading.Event()
+    kin = _Kin(dsn, monkeypatch, hold_until=ended)
+    if not ordered:
+        monkeypatch.setattr(db_migrate, "rebuild_due", lambda: False)
+    run = db_migrate.recover_maintenance
+
+    def after_kin(dsn, stop):
+        # The pass's connect is late: the worker has moved first — opened
+        # its round's snapshot, or found the pass due
+        assert kin.moved.wait(WAIT)
+        try:
+            passes.put(run(dsn, stop=stop))
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(db_migrate, "recover_maintenance", after_kin)
+    conn = _connect(DBNAME)
+    cur = conn.cursor()
+    total = len(_btrees(cur))
+    assert total == len(FLAGGED)
+    db_migrate.start_maintenance()
+    kin.start()
+    try:
+        done = passes.get(timeout=WAIT + total * 5)
+        marked = _one(cur, "SELECT count(*) FROM _schema_migrations "
+                           "WHERE filename = 'bpchar_btrees_' || current_setting('server_version_num')")
+        if ordered:
+            assert done["rebuilt"] == total and marked == 1
+            assert kin.refused.is_set() and kin.rounds.get(timeout=WAIT) is False
+        else:
+            assert kin.snapshot_open.is_set() and done["rebuilt"] < total and marked == 0
+    finally:
+        ended.set()
+        kin.stop()
+        db_migrate.stop_maintenance()
+        conn.close()
+
+
+def test_a_listener_that_dies_in_its_connect_before_any_pass_lets_the_kin_round_go(dsn, monkeypatch):
+    """Whatever ends the maintenance listener lets the rebuild's due go —
+    here a bug in its connect, of no database's kind, before a pass ran."""
+    import db_pool
+    _first_start(monkeypatch)
+    stopped = []
+    monkeypatch.setattr(db_pool, "listen_stopped", lambda name, channels, e: stopped.append((name, type(e))))
+    monkeypatch.setattr(db_pool, "diag_record", lambda kind, detail: None)
+    passes = []
+    monkeypatch.setattr(db_migrate, "recover_maintenance", lambda dsn, stop: passes.append(dsn))
+    connect = psycopg2.connect
+
+    def connect_(*args, **kw):
+        if threading.current_thread().name == "database-maintenance":
+            raise KeyError("a bug in the connect")
+        return connect(*args, **kw)
+
+    monkeypatch.setattr(psycopg2, "connect", connect_)
+    kin = _Kin(dsn, monkeypatch)
+    db_migrate.start_maintenance()
+    kin.start()
+    try:
+        assert kin.rounds.get(timeout=WAIT) is False
+        assert not db_migrate.rebuild_due() and passes == []
+        assert _until(lambda: stopped == [("database-maintenance", KeyError)])
+        assert not any(t.name == "database-maintenance" for t in threading.enumerate())
+    finally:
+        kin.stop()
+        db_migrate.stop_maintenance()
+
+
+def test_the_kin_round_goes_once_the_rebuild_is_over_not_after_a_crash_recoverys_vacuums(dsn, monkeypatch):
+    """The analyses and vacuums after the rebuild wait on no snapshot: a
+    round runs while they do, its word the rebuild stage's end."""
+    _first_start(monkeypatch)
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: True)
+    kin = _Kin(dsn, monkeypatch)
+    held = db_migrate._held
+    seen = []
+
+    def held_(stop):
+        # Before each table after the rebuild: the round has run by now
+        if not db_migrate.rebuild_due() and not seen:
+            seen.append(kin.ran.wait(WAIT))
+        return held(stop)
+
+    monkeypatch.setattr(db_migrate, "_held", held_)
+    passes = queue.Queue()
+    run = db_migrate.recover_maintenance
+    monkeypatch.setattr(db_migrate, "recover_maintenance", lambda dsn, stop: passes.put(run(dsn, stop=stop)))
+    conn = _connect(DBNAME)
+    cur = conn.cursor()
+    total = len(_btrees(cur))
+    db_migrate.start_maintenance()
+    kin.start()
+    try:
+        done = passes.get(timeout=WAIT * 2)
+        assert done["rebuilt"] == total and done["vacuumed"] > 0
+        assert seen == [True]
+        assert _one(cur, "SELECT count(*) FROM _schema_migrations "
+                         "WHERE filename = 'bpchar_btrees_' || current_setting('server_version_num')") == 1
+    finally:
+        kin.stop()
+        db_migrate.stop_maintenance()
+        conn.close()
+
+
+def test_a_pass_with_nothing_to_rebuild_lets_the_round_go_before_its_first_table(dsn, monkeypatch):
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: False)
+    assert db_migrate.recover_maintenance(dsn)["rebuilt"] > 0
+    monkeypatch.setattr(db_migrate, "stats_lost", lambda cur: True)
+    woken, due = [], []
+    monkeypatch.setitem(db_migrate._on_rebuild_over, "probe", lambda: woken.append(1))
+    held = db_migrate._held
+    monkeypatch.setattr(db_migrate, "_held", lambda stop: due.append(db_migrate.rebuild_due()) or held(stop))
+    monkeypatch.setattr(db_migrate, "_due", threading.Event())
+    db_migrate._due.set()
+    done = db_migrate.recover_maintenance(dsn)
+    assert done["rebuilt"] == 0 and done["vacuumed"] > 0
+    assert woken == [1] and due and not any(due)

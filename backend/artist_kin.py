@@ -1480,10 +1480,17 @@ def _settled() -> bool:
     is an event of this worker's, so a round asked for meanwhile starts
     then, once, on what they wrote. The background loop's other steps write
     nothing the lists read: a round does not wait out its drain, which on a
-    new library is hours."""
+    new library is hours. Nor does a round start while the database
+    maintenance pass's rebuild is due or under way: the round's snapshot is
+    the start's longest, and a REINDEX CONCURRENTLY waits for every snapshot
+    older than it, past the pass's lock_timeout (B-405). The rebuild is
+    seconds, and its stage's end is this worker's event too; the pass's
+    analyses and vacuums after it wait on no snapshot, and are not waited
+    for."""
     import canon
+    import db_migrate
     import device
-    return device.idle() and not canon.ai_should_yield()
+    return device.idle() and not canon.ai_should_yield() and not db_migrate.rebuild_due()
 
 
 class ArtistKin:
@@ -1492,7 +1499,8 @@ class ArtistKin:
     the database's word (_CHANNELS, and every (re)connect of its listener:
     what was said while nobody listened, the first round after the delta),
     the accelerator falling idle (an analysis run ended), the last
-    algorithmic canon run letting go (canon.on_algo_released), album
+    algorithmic canon run letting go (canon.on_algo_released), the
+    maintenance pass's rebuild over (db_migrate.on_rebuild_over), album
     credits derived again, MusicBrainz's genre list stored. Nothing polls. A round with every seed's mark current is the seeds'
     sync and the two digests, about a second.
     Background work (HARDWARE-TIERS § 7): in the share on a CPU node, held

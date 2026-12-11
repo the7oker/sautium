@@ -332,7 +332,9 @@ class Listener:
     said again at each NOTIFY, or retried for ever, it would be the log's
     noise and still a bug. A handler's bug drops its channel alone —
     UNLISTENed, the other channels listen on, the listener ends with the
-    last; the listener's own (its connect, its sweep) ends it.
+    last; the listener's own (its connect, its sweep) ends it. `on_end()`
+    runs on its thread as it ends, whatever ended it (the stop included): a
+    state its owner keeps for the listener's life is let go there.
     """
 
     RETRY_S = 1
@@ -342,11 +344,13 @@ class Listener:
     STOP_WAIT_S = 2
 
     def __init__(self, name: str, channels: tuple, on_notify: Callable[[list], None],
-                 on_connect: Optional[Callable[[], None]] = None, notify_sweeps: bool = False) -> None:
+                 on_connect: Optional[Callable[[], None]] = None, notify_sweeps: bool = False,
+                 on_end: Optional[Callable[[], None]] = None) -> None:
         self.name = name
         self.channels = channels
         self.on_notify = on_notify
         self.on_connect = on_connect
+        self.on_end = on_end
         self.notify_sweeps = notify_sweeps
         self._thread: Optional[threading.Thread] = None
         self._wake: Optional[socket.socket] = None
@@ -435,6 +439,8 @@ class Listener:
                         return
             finally:
                 wake.close()
+                if self.on_end is not None:
+                    self.on_end()
 
     def _heard(self, conn, sel, wake: socket.socket, live: list) -> Optional[Exception]:
         """`conn`'s notifies handled, a channel's at a time, until the stop
