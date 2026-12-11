@@ -98,7 +98,8 @@ Sautium node
 ├── Desktop launcher       CustomTkinter; owns UPnP + DHT for P2P
 │   └── p2p/               sync server, DHT, chat, NAT traversal, account identity,
 │                          the shared sync walk both surfaces import
-└── Cloudflare Worker      email-verification CA, signed invites, notary timestamps
+└── Cloudflare Workers     email-verification CA, signed invites, notary timestamps;
+                           the network's one road to Last.fm (its key, its budget)
 ```
 
 The backend serves plain HTTP on `0.0.0.0:8800` (LAN access from phones is
@@ -147,8 +148,9 @@ sautium/
 │   ├── discovery_engine.py         # the search engine (tools, sources, bridges)
 │   ├── track_similarity.py         # the one "similar tracks" scorer (radio, Now Playing, Discovery)
 │   ├── artist_kin.py               # our own similar artists, computed on the node (artist_kin)
-│   ├── lastfm.py / covers.py       # enrichment + artist/album artwork
+│   ├── lastfm.py / covers.py       # enrichment (through the Last.fm Worker) + artist/album artwork
 │   ├── lastfm_history.py           # the owner's Last.fm scrobble history import
+│   ├── lastfm_scrobbles.py         # the listens' outbox to Last.fm, sent in batches at its lane's pace
 │   ├── lb_dump_load.py             # ListenBrainz statistics dump loader
 │   ├── audio_analysis.py           # librosa features + the instruments record
 │   ├── ensemble_instruments.py     # AST + PaSST instrument tagger
@@ -181,7 +183,8 @@ sautium/
 │   ├── support_act_server.py       # support desk, acting tools — a server of their own
 │   └── support_desk.py             # what the two share: signed HTTP, node_text
 ├── worker/
-│   └── verify.js                   # Cloudflare Worker (email CA, invites, notary)
+│   ├── verify.js                   # Cloudflare Worker (email CA, invites, notary)
+│   └── lastfm.js                   # Cloudflare Worker: the network's Last.fm proxy
 ├── docs/
 │   ├── design/                     # POSITIONING, INFORMATION-ARCHITECTURE, BACKUP,
 │   │                               # P2P-SYNC-INTEGRITY, HARDWARE-TIERS, GEAR-ADVISOR…
@@ -227,6 +230,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/lb_dump_load.py` + `backend/dump_common.py` + `backend/dump_job.py` | the ListenBrainz dump loader; the dumps' shared mechanics and job | DATABASE_ARCHITECTURE |
 | `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
 | `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |
+| `backend/lastfm.py` + `backend/lastfm_scrobbles.py` + `worker/lastfm.js` | the node's one road to Last.fm, its outbox, and the network's Worker that holds the key | DATABASE_ARCHITECTURE § External services |
 | `backend/track_similarity.py` | the one "similar tracks" scorer | DATABASE_ARCHITECTURE; PROGRESS § Radio and track similarity |
 | `backend/artist_kin.py` | our own similar artists: the formula, the round, the readers' fragment | DATABASE_ARCHITECTURE § Our own similar artists |
 | `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |

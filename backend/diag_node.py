@@ -34,6 +34,7 @@ from typing import Optional, Tuple
 import psycopg2
 
 import host_channel
+import lastfm_auth
 import library_root
 import providers
 import serving
@@ -84,7 +85,7 @@ def config_view() -> dict:
         "claude_code_available": providers.get_provider("claude_code") is not None,
         "codex_available": providers.get_provider("codex") is not None,
         "p2p": {"listen_port": settings.p2p_sync_port},
-        "lastfm": {"username": settings.lastfm_username},
+        "lastfm": {"username": lastfm_auth.username()},
     }
 
 

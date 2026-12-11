@@ -11,14 +11,13 @@ no bio" waits out its window like a "not found". The data step
 (`db_migrate._clear_bio_stubs`, `lastfm_bio_stubs_v1`) takes the stored
 stubs' text and chunks once, and each such artist is due again.
 
-Last.fm is a fake at pylast's one door to the network
-(`_Request._download_response`); the database is real — the module's scratch
+Last.fm's road is a fake Worker at the node's one door to it
+(tests/lastfm_fakes.py); the database is real — the module's scratch
 database (conftest.scratch_dsn)."""
 
 import sys
 import uuid
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 import pytest
 
@@ -26,32 +25,18 @@ BACKEND = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-pylast = pytest.importorskip("pylast")
-
 import background_enrichment  # noqa: E402
 import database  # noqa: E402
+from tests.lastfm_fakes import FakeWorker, artist_info  # noqa: E402
 
 LINK = '<a href="https://www.last.fm/music/{name}">Read more on Last.fm</a>'
 TAIL = (". User-contributed text is available under the Creative Commons By-SA License; "
         "additional terms may apply.")
 
 
-def _info(name: str, summary=None, content=None, listeners=12) -> str:
-    """artist.getInfo as Last.fm answers it."""
-    def field(tag, value):
-        return f"<{tag}>{escape(value)}</{tag}>" if value is not None else f"<{tag}></{tag}>"
-    return ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="ok"><artist>'
-            f"<name>{escape(name)}</name><mbid></mbid>"
-            f"<url>https://www.last.fm/music/{escape(name)}</url>"
-            f"<stats><listeners>{listeners}</listeners><playcount>40</playcount></stats>"
-            f"<bio>{field('summary', summary)}{field('content', content)}</bio>"
-            "</artist></lfm>")
-
-
-_EMPTY = {"artist.getTopTags": '<lfm status="ok"><toptags artist="x"></toptags></lfm>',
-          "artist.getSimilar": '<lfm status="ok"><similarartists artist="x"></similarartists></lfm>'}
-_NOT_FOUND = ('<?xml version="1.0" encoding="UTF-8"?>\n<lfm status="failed">'
-              '<error code="6">The artist you supplied could not be found</error></lfm>')
+def _info(name: str, summary=None, content=None, listeners=12) -> dict:
+    """artist.getInfo as the Worker gives it: a text not given is empty."""
+    return artist_info(name, summary=summary or "", content=content or "", listeners=listeners)
 
 
 @pytest.fixture
@@ -63,13 +48,14 @@ def cur(scratch_dsn, monkeypatch):
     engine = database.make_engine(scratch_dsn)
     monkeypatch.setattr(database, "SessionLocal",
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
-    # the node's Last.fm budget is read through db_pool (lastfm.budget_left)
+    # the node's Last.fm share is read through db_pool (lastfm.budget_left)
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as c:
-        c.execute("TRUNCATE artists, tracks, albums, external_metadata, embedding_models CASCADE")
+        c.execute("TRUNCATE artists, tracks, albums, external_metadata, embedding_models, "
+                  "lastfm_shares CASCADE")
         yield c
     conn.close()
     pool.closeall()
@@ -78,18 +64,12 @@ def cur(scratch_dsn, monkeypatch):
 
 @pytest.fixture
 def lastfm(monkeypatch):
-    """The answers by artist name (getInfo's XML, or None for "not found"),
-    and every request sent, (method, artist)."""
-    answers, sent = {}, []
-
-    def download(request):
-        method, artist = request.params.get("method"), request.params.get("artist")
-        sent.append((method, artist))
-        body = _EMPTY.get(method) or answers.get(artist) or _NOT_FOUND
-        request._check_response_for_errors(body)
-        return body
-    monkeypatch.setattr(pylast._Request, "_download_response", download)
-    return answers, sent
+    """The answers by artist name (getInfo's, "not found" for a name not
+    there; no tags, no similar artists), and every request that reached
+    Last.fm, (method, artist)."""
+    fake = FakeWorker().install(monkeypatch)
+    fake.top_tags = []
+    return fake.artists, fake.log
 
 
 def _owned_artist(cur, name: str) -> str:
@@ -114,7 +94,8 @@ def _bio(cur, artist: str):
 
 
 def _page(row) -> tuple:
-    """A bio row with its page as a page (pylast spells the URL itself)."""
+    """A bio row with its page as a page (Last.fm's own url, as the Worker
+    passes it on)."""
     summary, content, url, listeners = row
     return summary, content, url.startswith("https://www.last.fm/music/"), listeners
 

@@ -954,8 +954,8 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
         # A card generated from the owner's Last.fm history credits it (the
         # Last.fm API terms, 2.7) by linking the library it came from.
         from urllib.parse import quote
-        from config import settings
-        user = settings.lastfm_username
+        import lastfm_auth
+        user = lastfm_auth.username()
         session["lastfm_url"] = f"https://www.last.fm/user/{quote(user)}/library" if user else None
     elif session["source"] == "listenbrainz":
         # ... and one from the ListenBrainz history its account's listens

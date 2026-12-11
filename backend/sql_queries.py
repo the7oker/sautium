@@ -589,8 +589,8 @@ GENRE_TEXT_DUE = """NOT EXISTS (SELECT 1 FROM genre_descriptions gd
 # ---------------------------------------------------------------------------
 # The top set: the artists Last.fm is asked about AHEAD (LASTFM-LAZY-1)
 # ---------------------------------------------------------------------------
-# The node's own budget (lastfm.MONTHLY_BUDGET) cannot fetch every engaged
-# artist ahead, and a person reads few of them: the background fetches the
+# The node's share of the network's lookups (the Worker's word, lastfm.share)
+# cannot fetch every engaged artist ahead, and a person reads few of them: the background fetches the
 # artists of the person's own listening, the rest are asked when shown
 # (lastfm.ask_page / ask_shown). Ranked by the listening time of the last
 # LASTFM_TOP_DAYS (completed, unskipped listens, native and imported) of each

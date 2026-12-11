@@ -147,9 +147,11 @@ B. Listening ports and bind addresses. From backend/config.py, backend/main.py,
 C. Credentials in the tree. Run `gitleaks git -c .gitleaks.toml .` (or
    `gitleaks detect` on older versions; without gitleaks, grep for
    key/token/secret/password literals). Read every allowlist in
-   .gitleaks.toml and say what it hides. The maintainer declares exactly one
-   set of shipped credentials — the Last.fm desktop-application keys in
-   backend/app_keys.py — plus public identity pins (backend/master_node.py,
+   .gitleaks.toml and say what it hides. The maintainer declares no shipped
+   credentials: the Last.fm key and secret the releases carried in
+   backend/app_keys.py until LASTFM-WORKER-1 live only in the history (their
+   allowlist says so) and in the Last.fm Worker's secrets. What the tree
+   holds are public identity pins (backend/master_node.py,
    desktop/p2p/master_node.py, and the birth-authority key in
    backend/birth_authority.py / desktop/p2p/birth_cert.py). Check that each
    backend↔desktop mirror pair is identical. Anything else is a finding.
@@ -258,17 +260,27 @@ and by design; the report should list them as matches, not discrepancies:
   by a device on the same network — accepted in `SECURITY.md` § Threat model.
 - Sync pulls on the peer surface are **unauthenticated by design** (gated by
   the `sync.p2p_enabled` setting); chat, relay and diagnostics are not.
-- The **Last.fm keys ship in source** (`backend/app_keys.py`), as in every
-  desktop scrobbler; `.gitleaks.toml` allowlists those, the master node's
-  public pins, the test vectors and fixtures, npm's public registry signing
-  keys (a test fixture), and one type annotation.
+- **No Last.fm key ships**: a node asks the network's Last.fm Worker
+  (`worker/lastfm.js`), which holds it as its secret. `.gitleaks.toml`
+  allowlists the key the releases carried until then (history only), the
+  master node's public pins, the test vectors and fixtures, npm's public
+  registry signing keys (a test fixture), and one type annotation.
 - The **output scan** sends two datagrams (SSDP to UDP 1900, HQPlayer's
   `<discover/>` to UDP 4321) to every address of the node's own subnets when
   the Output picker opens; nothing listens for it and nothing in it
   identifies the node (`SECURITY.md` § Surfaces).
 - The **owner's Last.fm history** is read through `user.getRecentTracks`
-  once Last.fm is connected: the username goes to Last.fm, the scrobbles
-  stay on the node.
+  once Last.fm is connected, its newest listens up to the Worker's bound
+  (5 000 at the start): the username goes through the Last.fm Worker to
+  Last.fm, the scrobbles stay on the node.
+- The **Last.fm Worker** (`worker/lastfm.js`, the maintainer's, on
+  Cloudflare) receives every Last.fm request a node makes, signed by the
+  node's key with its birth certificate: the artist or tag asked, and for a
+  connected account its session key, the Worker's ticket for it and the
+  plays scrobbled. It keeps counts per key and lane, the stops Last.fm
+  caused, and Last.fm's catalogue answers for up to 30 days, tied to no
+  node; never a session, a play or who asked for what. Workers Logs are off
+  for it.
 - Support diagnostics are **on by default**, with the switch "Share
   diagnostics with support" in Settings; the reports are content-free events,
   and a bundle answers only a warrant the node received from the pinned

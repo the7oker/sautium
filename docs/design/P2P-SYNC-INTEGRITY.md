@@ -772,12 +772,12 @@ the ceiling and collapsed the planned tiers into one task.
 - **Certificate v2 wire format (shipped 2026-08-17;** as of 2026-12-05 the
   certificate is v4, `CERT_VERSION` 4, over an eleven-field payload that adds
   the email domain token and the predecessor key — `canonical_payload` in
-  `desktop/p2p/birth_cert.py`, mirrored in `worker/verify.js`**):**
+  `desktop/p2p/birth_cert.py`, mirrored in `worker/birth.js`**):**
   `{v: 2, pubkey, issued_at, method: pow|email, difficulty,
   params_version, email_token, email_class, issuer, sig}` over the
   fixed nine-field payload
   `sautium-birth:v2:{pubkey}:{issued_at}:{method}:{difficulty}:{params_version}:{email_token|""}:{email_class|""}`
-  (three mirrors: `worker/verify.js`, `desktop/p2p/birth_cert.py`,
+  (three mirrors: `worker/birth.js`, `desktop/p2p/birth_cert.py`,
   `backend/birth_authority.py`). Decisions taken: the cert is **free**
   (no issuance deposit — the Worker stays a notary on the free plan;
   peer verification + T_min + witnessed age carry the cost, the per-IP

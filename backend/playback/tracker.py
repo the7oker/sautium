@@ -23,8 +23,6 @@ from typing import Callable, Optional, Union
 
 from psycopg2.extras import RealDictCursor
 
-from api_cooldown import refusing
-from config import settings
 from db_pool import transaction as _transaction
 from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
 
@@ -55,7 +53,6 @@ _saving: "list[Union[_PlaySession, Callable[[], None]]]" = []
 _writer: "Optional[threading.Thread]" = None
 # Told as the writer goes: everything handed to it is written (written)
 _settled = threading.Condition(_lock)
-_scrobbler = None
 # The last queue item that sounded, the second it was at and its length —
 # kept across a Stop, a pause and the listen's end: where a listen stopped
 # (stop_in) is what was last heard, not where the output rests after it. The
@@ -169,65 +166,25 @@ class _PlaySession:
             self.track_length = length
 
 
-def _get_scrobbler():
-    """The Last.fm network scrobbles go through, built from the session the
-    node holds NOW. `settings` carries what the authorization flow persisted
-    (lastfm_auth — the DB row overlays .env at startup, the flow updates it
-    at runtime), so a session earned while the backend runs scrobbles the
-    next play: no restart, no environment variable. None while there is no
-    session."""
-    global _scrobbler
-    session_key = settings.lastfm_session_key
-    if not (settings.lastfm_api_key and settings.lastfm_api_secret and session_key):
-        _scrobbler = None
-        return None
-    if _scrobbler is None or _scrobbler.session_key != session_key:
-        from lastfm import SCROBBLE, lastfm_network
-        _scrobbler = lastfm_network(SCROBBLE, session_key, settings.lastfm_username or "")
-        logger.info("Last.fm scrobbler initialized")
-    return _scrobbler
-
-
-def _scrobble_async(method: str, *, track_id: Optional[str], **kwargs) -> bool:
-    """Fire a Last.fm play report (scrobble / update_now_playing) off the
-    poller thread — the network round-trip must never stall status polling.
-
-    The one gate of the Scrobbling switch: every report passes here, so the
-    live now-playing obeys it as the scrobble does. False when the switch held
-    the report back — the caller keeps the listen unscrobbled, and a switch
-    turned on before the listen's threshold still scrobbles it. A node with no
-    Last.fm session has nothing to send and reads no switch.
-
-    Only Last.fm's own refusal holds a report back (api_cooldown.refusing),
-    never the window an outage armed: a report that may not reach Last.fm
-    costs it nothing, and that window outlasts the outage (LASTFM-LEDGER-1).
-    One held back is lost to Last.fm — no queue keeps it — so it is said."""
-    net = _get_scrobbler()
-    if net is None:
+def _lastfm_report(method: str, *, track_id: Optional[str], **kwargs) -> bool:
+    """The one way a listen reaches Last.fm: a "scrobble" into the durable
+    outbox (lastfm_scrobbles.queue, which reads the Scrobbling switch in the
+    statement that queues), an "update_now_playing" off this thread where
+    the person turned it on (lastfm_scrobbles.playing_now). False when the
+    switch held the scrobble back — the caller keeps the listen unscrobbled,
+    and a switch turned on before the listen's end still scrobbles it. A node
+    no Last.fm account was connected on has nothing to report and reads no
+    switch. `track_id`: the listen's track, for this seam's observers."""
+    import lastfm_auth
+    if not lastfm_auth.username():
         return True
-    if not _scrobbling_enabled():
-        return False
-    refused = refusing('lastfm')
-    if refused:
-        # The track by its id: its title stays out of every line from INFO up.
-        logger.warning("Last.fm %s of track %s not sent: Last.fm asked us to stop until %s UTC",
-                       method, track_id, refused.strftime("%H:%M"))
-        return True
-
-    def _work():
-        try:
-            getattr(net, method)(**kwargs)
-            # What was played is the listener's, not the log's (INFO lines
-            # travel in support bundles' log excerpts).
-            logger.debug("Last.fm %s: %s — %s", method,
-                         kwargs.get("artist"), kwargs.get("title"))
-        except Exception as e:
-            logger.error("Last.fm %s failed: %s", method, e)
-            import lastfm_auth
-            if lastfm_auth.rejects_session(e):
-                lastfm_auth.session_rejected()
-
-    threading.Thread(target=_work, daemon=True, name="lastfm").start()
+    import lastfm_scrobbles
+    if method == "scrobble":
+        return lastfm_scrobbles.queue(started_at=kwargs["started_at"], artist=kwargs["artist"],
+                                      title=kwargs["title"], album=kwargs.get("album"),
+                                      duration=kwargs.get("duration"))
+    lastfm_scrobbles.playing_now(artist=kwargs["artist"], title=kwargs["title"],
+                                 album=kwargs.get("album"), duration=kwargs.get("duration"))
     return True
 
 
@@ -245,18 +202,6 @@ def _submit(s: "_PlaySession") -> None:
             artist=s.artist, title=s.title, album=s.album, duration=s.duration)
     except Exception as e:
         logger.error("ListenBrainz: the listen was not queued: %s", e)
-
-
-def _scrobbling_enabled() -> bool:
-    """The Scrobbling switch. One that cannot be read holds every report back:
-    the owner may have turned it off, and Last.fm shows plays publicly."""
-    import psycopg2
-    from routers.profile import _read_scrobbling
-    try:
-        return _read_scrobbling()
-    except psycopg2.Error as e:
-        logger.error("Scrobbling switch unreadable — nothing sent to Last.fm: %s", e)
-        return False
 
 
 def carry_listen(carried: bool) -> None:
@@ -405,10 +350,9 @@ def _save_play_session(s: "_PlaySession") -> None:
                        "comp": completed, "skip": skipped})
         if completed:
             _submit(s)
-            if not s.scrobbled and _scrobble_async(
+            if not s.scrobbled and _lastfm_report(
                     "scrobble", track_id=s.track_id, artist=s.artist, title=s.title,
-                    timestamp=int(s.started_at.timestamp()), album=s.album,
-                    duration=int(s.duration) if s.duration else None):
+                    started_at=s.started_at, album=s.album, duration=s.duration):
                 s.scrobbled = True
             logger.debug("play: %s — %s (%.0f%%) track=%s",
                          s.artist, s.title, s.percent_listened, s.track_id)
@@ -577,6 +521,19 @@ def hand_over(write: Callable[[], None]) -> None:
         _hand_over(write)
 
 
+def behind_writes(fn: Callable[[], None]) -> None:
+    """`fn` once everything handed to the writer so far is written: last in
+    the writer's line while a write waits, at once on the caller's thread
+    when none does — never a writer started for it. For what must follow the
+    write of a listen a tick ended and costs nothing to run: the Last.fm
+    scrobbles' flush (lastfm_scrobbles.flush), on every pause."""
+    with _lock:
+        if _saving:
+            _saving.append(fn)
+            return
+    fn()
+
+
 def _hand_over(write: "Union[_PlaySession, Callable[[], None]]") -> None:
     global _writer
     _saving.append(write)
@@ -709,10 +666,13 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
         # Aware UTC: a naive local clock written through the UTC session put
         # every launcher listen hours off (play_stats.repaired_start).
         _play_session = _PlaySession(ident, datetime.now(timezone.utc), length)
-        _scrobble_async(
-            "update_now_playing", track_id=ident["track_id"], artist=ident["artist"] or "",
-            title=ident["title"] or "", album=ident.get("album"),
-            duration=int(ident["duration"]) if ident.get("duration") else None)
+        try:
+            _lastfm_report(
+                "update_now_playing", track_id=ident["track_id"], artist=ident["artist"] or "",
+                title=ident["title"] or "", album=ident.get("album"), duration=ident.get("duration"))
+        except Exception as e:
+            # Never the status push's end: the listen goes on being tracked
+            logger.error("Last.fm: now-playing not sent: %s", e)
         try:
             import listenbrainz_submit
             listenbrainz_submit.playing_now(artist=ident["artist"] or "", title=ident["title"] or "",
@@ -725,12 +685,15 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
     _play_session.update(position, length)
     if _play_session.scrobble_ready:
         _submit(_play_session)
-    if (not _play_session.scrobbled and _play_session.scrobble_ready
-            and _scrobble_async(
+    if not _play_session.scrobbled and _play_session.scrobble_ready:
+        try:
+            _play_session.scrobbled = _lastfm_report(
                 "scrobble", track_id=_play_session.track_id,
                 artist=_play_session.artist, title=_play_session.title,
-                timestamp=int(_play_session.started_at.timestamp()),
-                album=_play_session.album,
-                duration=int(_play_session.duration) if _play_session.duration else None)):
-        _play_session.scrobbled = True
+                started_at=_play_session.started_at, album=_play_session.album,
+                duration=_play_session.duration)
+        except Exception as e:
+            # Never the status push's end: the listen goes on being tracked,
+            # and the next tick, or its end, queues it
+            logger.error("Last.fm: the listen was not queued: %s", e)
     return ended

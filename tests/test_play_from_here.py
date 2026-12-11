@@ -37,7 +37,7 @@ def mgr(monkeypatch):
     monkeypatch.setattr(settings_router, "_read", lambda key: None)
     monkeypatch.setattr(substitute, "native_plays", lambda items, output, endpoint: [None] * len(items))
     monkeypatch.setattr(tracker, "_save_play_session", lambda s: None)
-    monkeypatch.setattr(tracker, "_scrobble_async", lambda *a, **k: True)
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda *a, **k: True)
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_last_heard", None, raising=False)
     m = PlaybackManager()

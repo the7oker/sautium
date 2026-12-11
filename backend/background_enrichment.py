@@ -16,10 +16,12 @@ Each pass, in order:
   8. Missing-album reconcile for canonized artists (local MB dump, DB-only)
   9. name_latin backfill for pre-0a phantom rows (pure Python)
 
-Last.fm is asked within the node's own monthly budget (lastfm.MONTHLY_BUDGET,
-since 2026-12-09, LASTFM-LAZY-1): the steps here stop at the background's
-share of it, and every artist or genre outside the top set is asked when a
-person is shown it (lastfm.ask_page / ask_shown / ask_genre).
+Last.fm is asked through the network's Worker within this node's share of
+its lookups (since LASTFM-WORKER-1; a fixed monthly budget of the node's own
+from 2026-12-09, LASTFM-LAZY-1): the steps here stop at the background's
+part of it (lastfm.BACKGROUND_SHARE), and every artist or genre outside the
+top set is asked when a person is shown it (lastfm.ask_page / ask_shown /
+ask_genre).
 
 Listening statistics are not fetched here any more: since 2026-09-20 they
 come from the ListenBrainz statistics dump (lb_dump_load) or arrive as
@@ -253,8 +255,8 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     own recent listening, then of the owned duration — whose bio is due, or
     of whom a passive show fetched only the bio (the `info` row).
     Everyone else is asked when a person is shown him (lastfm.ask_page,
-    ask_shown): the node's monthly budget cannot fetch every engaged artist
-    ahead, and the 2026-08-28 rule that every page of the discovery graph
+    ask_shown): the node's share of the network's lookups cannot fetch
+    every engaged artist ahead, and the 2026-08-28 rule that every page of the discovery graph
     has a bio before anyone opens it is gone (the owner's word, 2026-12-09).
     In the top set's order; a history import's artists enter it only by
     their recent listening.
@@ -262,8 +264,8 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     Every row counted in `processed` left the queue: a bio row, a marker,
     or — for a failure in our own code — this process's exclusion list
     (lastfm.internal_failures). An unavailable source, or the background's
-    share of the month spent, ends the batch with the row unmarked, for the
-    next pass.
+    part of the node's share spent, ends the batch with the row unmarked,
+    for the next pass.
     """
     from lastfm import (ARTIST_PARTS, BACKGROUND, LastFmService, budget_left, claim,
                         internal_failures, note_internal_failure, release)
@@ -310,7 +312,8 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
                 if not parts:
                     continue    # a page fetched him, or a sweep removed him, since the batch was read
                 # An artist's lacking calls are begun only whole
-                if budget_left(BACKGROUND) < len(parts):
+                left = budget_left(BACKGROUND)
+                if left is not None and left < len(parts):
                     stats["unavailable"] = True
                     break
                 try:
@@ -549,8 +552,14 @@ def _wants_more(stats: Dict[str, int], limit: int,
 
 
 def _background_spent() -> bool:
-    from lastfm import BACKGROUND, budget_left
-    return budget_left(BACKGROUND) < 1
+    """Nothing for the background to ask Last.fm by: the node has no birth
+    certificate for the Worker, or the background's part of its share is
+    spent."""
+    from lastfm import BACKGROUND, available, budget_left
+    if not available():
+        return True
+    left = budget_left(BACKGROUND)
+    return left is not None and left < 1
 
 
 def _run_network_steps() -> Tuple[Dict[str, Any], bool]:
@@ -563,8 +572,9 @@ def _run_network_steps() -> Tuple[Dict[str, Any], bool]:
         if _seam():
             break
         # One verdict on Last.fm per pass: a step that found it unavailable
-        # spares the steps behind it their own retries, and a month whose
-        # background share is spent begins none (lastfm.BACKGROUND_CEILING).
+        # spares the steps behind it their own retries, and a background
+        # whose part of the node's share is spent begins none
+        # (lastfm.BACKGROUND_SHARE).
         if lastfm_gated and (lastfm_down or cooling_down('lastfm') or _background_spent()):
             summary[key] = {}
             continue

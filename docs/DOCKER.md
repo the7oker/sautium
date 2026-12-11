@@ -48,7 +48,6 @@ Edit `.env`:
 - `MUSIC_HOST_PATH` — native OS path stored in the DB so HQPlayer can open
   files directly (e.g. `E:/Music`).
 - `POSTGRES_PASSWORD` — database password.
-- `LASTFM_API_KEY` / `LASTFM_API_SECRET` — for enrichment + scrobbling (optional).
 - `SAUTIUM_HOST_IPS` — your host's LAN IP, so the backend accepts requests
   addressed to it (the Host guard) and phones can open
   `http://<lan-ip>:8800` (Docker can't auto-detect it from inside the

@@ -19,6 +19,20 @@ pages are slow and unstable), and its position lives in `lastfm_import`, so a
 restart resumes where it committed. A later sync re-reads from the last
 watermark minus two weeks: Last.fm takes a late scrobble for that long.
 
+A walk reads at most the newest `bound` listens (LASTFM-WORKER-1, the owner's
+word of 2026-12-10): the bound is the Worker's answer on every page, so the
+owner changes it without a release — 5 000 at the start. A walk that reaches
+it ends there, as one that read everything does, and the listens it left on
+Last.fm are counted (`older_left`): the import screen says how many, and
+where they can come from — ListenBrainz's own Last.fm importer, then this
+node's ListenBrainz import (listenbrainz_history). A first walk leaves the
+older years; a later one the bound stops leaves the listens between the last
+sync's top and its own last page, which no later walk reads (_left_above).
+It bounds the two whole-history re-reads too: Remove followed by Sync, and
+the reopen after a ListenBrainz removal. The pages are read unsigned, for
+the connected account alone (the Worker signs only what scrobbles): a
+profile that hides its recent listening answers 17.
+
 No timer: Last.fm pushes nothing, and polling is not a design. The triggers
 are events — the connection (lastfm_auth), the Sync button, and a restart that
 finds a walk half done.
@@ -29,13 +43,13 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import pylast
-from config import settings
 from db_pool import db_execute, db_query_one, transaction
 from play_stats import LISTENS_LOCK_KEY
 
 logger = logging.getLogger(__name__)
 
+# The Worker's page (worker/lastfm.js HISTORY_PAGE): one with fewer dated
+# listens is the range's last
 PAGE_SIZE = 200
 # Last.fm accepts a scrobble up to two weeks after it was played (offline
 # scrobblers submit late), so a later sync reads that far behind its watermark.
@@ -45,7 +59,7 @@ LATE_SCROBBLE_WINDOW = timedelta(days=14)
 # many (~250 B each) the walk pauses until the canon has bound enough of them.
 PENDING_ROW_BUDGET = 250_000
 RESUME_BELOW = int(PENDING_ROW_BUDGET * 0.8)
-_PRIVATE_PROFILE = "17"
+_PRIVATE_PROFILE = 17
 
 _state: Dict[str, Any] = {"running": False, "phase": "idle", "progress": "",
                           "pct": None, "error": None, "paused": None, "budget": False}
@@ -81,9 +95,9 @@ def name_key(artist: str) -> str:
 
 
 def _account() -> Optional[str]:
-    if not (settings.lastfm_session_key and settings.lastfm_username):
-        return None
-    return settings.lastfm_username.strip().lower()
+    import lastfm_auth
+    session = lastfm_auth.held()
+    return session["username"].strip().lower() if session else None
 
 
 def status() -> Dict[str, Any]:
@@ -94,7 +108,8 @@ def status() -> Dict[str, Any]:
         SELECT (SELECT count(*) FROM listening_history WHERE source = 'lastfm') AS imported,
                (SELECT count(*) FROM pending_scrobbles WHERE source = 'lastfm') AS waiting,
                (SELECT last_sync_at FROM lastfm_import WHERE username = %(u)s) AS last_sync_at,
-               (SELECT last_error FROM lastfm_import WHERE username = %(u)s) AS last_error
+               (SELECT last_error FROM lastfm_import WHERE username = %(u)s) AS last_error,
+               (SELECT older_left FROM lastfm_import WHERE username = %(u)s) AS older_left
     """, {"u": user})
     waiting = None
     if row["waiting"]:
@@ -112,6 +127,9 @@ def status() -> Dict[str, Any]:
         "imported": int(row["imported"]),
         "waiting": int(row["waiting"]),
         "last_sync_at": row["last_sync_at"].isoformat() if row["last_sync_at"] else None,
+        # The listens the bound left on Last.fm, for the screen's pointer
+        # to ListenBrainz
+        "older_left": row["older_left"],
     }
 
 
@@ -189,10 +207,12 @@ def opened() -> None:
 
 
 def resume() -> None:
-    """At startup: continue a walk a restart interrupted."""
+    """At startup: continue a walk a restart interrupted — not one Last.fm's
+    verdict stopped (a hidden profile): asked again at every start, it was a
+    call each restart that could only be refused again; Sync asks."""
     user = _account()
-    if user and db_query_one("SELECT 1 AS x FROM lastfm_import "
-                             "WHERE username = %(u)s AND walk_top_at IS NOT NULL", {"u": user}):
+    if user and db_query_one("SELECT 1 AS x FROM lastfm_import WHERE username = %(u)s "
+                             "AND walk_top_at IS NOT NULL AND last_error IS NULL", {"u": user}):
         start("resume")
 
 
@@ -223,7 +243,11 @@ def _open_walk(cur, user: str) -> Dict[str, Any]:
      RETURNING watermark_at, walk_top_at, walk_cursor_at, walk_total, walk_fetched
     """, {"top": top, "u": user})
     watermark, top, cursor, total, fetched = cur.fetchone()
+    # A walk resumed re-reads the second its last page ended on, as the next
+    # page would have (_store_page): those listens are no new reads, for the
+    # count and the bound
     return {"watermark": watermark, "top": top, "cursor": cursor,
+            "reread": cursor - timedelta(seconds=1) if cursor else None,
             "total": total, "fetched": fetched}
 
 
@@ -245,11 +269,45 @@ def _store_page(cur, user: str, items: List[Dict[str, Any]], walk: Dict[str, Any
     return touched
 
 
-def _close_walk(cur, user: str) -> None:
+def _within(items: List[Dict[str, Any]], walk: Dict[str, Any], bound: int) -> "tuple[List[Dict[str, Any]], bool]":
+    """The page's listens the walk's bound still has room for, newest first,
+    and whether the bound ends the walk with them. The re-read second's
+    listens are no new reads (_store_page)."""
+    if not bound:
+        return items, False
+    room, kept, new = bound - walk["fetched"], [], 0
+    for item in items:
+        fresh = item["played_at"] != walk.get("reread")
+        if fresh and new >= room:
+            return kept, True
+        kept.append(item)
+        new += fresh
+    return kept, new >= room
+
+
+def _left_above(svc, session: Dict[str, str], watermark: datetime, below: datetime) -> int:
+    """The listens a later walk the bound stopped leaves for good: those
+    between the last sync's top and the walk's last page — each later walk
+    starts LATE_SCROBBLE_WINDOW behind the top it takes. Last.fm's own count
+    of them, one request; what the walk left behind the watermark is the
+    last sync's own, read or counted then."""
+    above = watermark + timedelta(seconds=1)
+    if below <= above:
+        return 0
+    return svc.recent_tracks_page(session, below, above)["total"]
+
+
+def _close_walk(cur, user: str, left: int) -> None:
+    """The walk is over — read to its end, or to the bound with `left`
+    listens still on Last.fm that no walk reads: a first walk's (no
+    watermark yet) are the older years, counted anew; a later walk's join
+    them."""
     cur.execute("""UPDATE lastfm_import
-                      SET watermark_at = walk_top_at, walk_top_at = NULL, walk_cursor_at = NULL,
+                      SET older_left = NULLIF(CASE WHEN watermark_at IS NULL THEN %(left)s
+                                                   ELSE COALESCE(older_left, 0) + %(left)s END, 0),
+                          watermark_at = walk_top_at, walk_top_at = NULL, walk_cursor_at = NULL,
                           last_sync_at = now(), last_error = NULL
-                    WHERE username = %s""", (user,))
+                    WHERE username = %(u)s""", {"left": left, "u": user})
 
 
 def _pending_rows() -> int:
@@ -258,16 +316,28 @@ def _pending_rows() -> int:
     return int(db_query_one("SELECT count(*) AS n FROM pending_scrobbles WHERE source = 'lastfm'")["n"])
 
 
-# The node's own Last.fm budget (lastfm.MONTHLY_BUDGET) counts the import's
-# pages within the background's share (lastfm.HISTORY, LASTFM-LAZY-1)
-_MONTH_SPENT = ("The import's share of this month's Last.fm requests is used up — Sync again "
-                "after the 1st; it goes on where it stopped.")
+def _share_spent(spent) -> str:
+    """The Worker's history lane holds the import back (lastfm.BudgetSpent,
+    lastfm.HISTORY): this node's share of it, or the network's lane. Draft
+    words (WORDS-SITTING)."""
+    when = f"after {spent.frees_at.day} {spent.frees_at:%B}" if spent.frees_at else "later"
+    whose = ("The import's share of Last.fm requests is used up" if spent.own
+             else "Sautium's Last.fm requests for imports are used up across the network")
+    return f"{whose} — Sync again {when}; it goes on where it stopped."
+
+
+# Draft words (WORDS-SITTING): the older years' road, after the bound
+_HIDDEN_PROFILE = ("Your Last.fm profile hides its recent listening — allow it in Last.fm's "
+                   "privacy settings, then Sync again. Or bring your history in through "
+                   "ListenBrainz: connect Last.fm on listenbrainz.org (Settings › Connect services), "
+                   "then connect ListenBrainz here.")
 
 
 def _run(user: str, reason: str) -> None:
     from api_cooldown import cooling_down
     from canon import scrobbles
-    from lastfm import HISTORY, BudgetSpent, LastFmService, SourceUnavailable, budget_left
+    import lastfm_auth
+    from lastfm import HISTORY, BudgetSpent, LastFmError, LastFmService, SourceUnavailable, held_back
     pages = 0
     try:
         # A pass of the scrobble canon under way ends before this session reads
@@ -279,8 +349,12 @@ def _run(user: str, reason: str) -> None:
             # words name neither. Draft words (WORDS-SITTING Group 4).
             _set(paused="Last.fm is paused for this node — Sync again later.")
             return
-        if budget_left(HISTORY) < 1:
-            _set(paused=_MONTH_SPENT)
+        spent = held_back(HISTORY)
+        if spent is not None:
+            _set(paused=_share_spent(spent))
+            return
+        session = lastfm_auth.held()
+        if session is None:
             return
         with transaction() as cur:
             # Every write of the walk happens under the listens lock — the one
@@ -299,10 +373,11 @@ def _run(user: str, reason: str) -> None:
             # join when the session stops — done, paused or failed —, at the
             # stream's pace; the import wakes no cycle of its own.
             cur.execute("UPDATE lastfm_import SET reading_since = now() WHERE username = %s", (user,))
-        svc = LastFmService(HISTORY, session_key=settings.lastfm_session_key)
+        svc = LastFmService(HISTORY)
         after = walk["watermark"] - LATE_SCROBBLE_WINDOW if walk["watermark"] else None
-        logger.info("Last.fm history: walk for %s (%s) from %s", user, reason,
-                    (walk["cursor"] or walk["top"]).isoformat())
+        # The account's name stays out of every line from INFO up: whose
+        # history it is is the listener's, not the log's
+        logger.info("Last.fm history: walk (%s) from %s", reason, (walk["cursor"] or walk["top"]).isoformat())
         _set(phase="fetching")
         from desktop.p2p import load_meter
         while not _cancel.is_set():
@@ -316,55 +391,62 @@ def _run(user: str, reason: str) -> None:
                      budget=True)
                 break
             before = walk["cursor"] or walk["top"] + timedelta(seconds=1)
-            page = svc.recent_tracks_page(settings.lastfm_username, before, after)
+            page = svc.recent_tracks_page(session, before, after)
             if walk["total"] is None:
                 walk["total"] = page["total"]
             items = [i for i in page["items"] if i["played_at"] <= walk["top"]]
+            items, bounded = _within(items, walk, page["bound"])
+            # Asked before the page is kept: the page and the count land
+            # together, or neither (a pause reads the page again)
+            gap = (_left_above(svc, session, walk["watermark"],
+                               min((i["played_at"] for i in items), default=before))
+                   if bounded and walk["watermark"] else 0)
             oldest = page["oldest"] or before
             with transaction() as cur:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (LISTENS_LOCK_KEY,))
                 if _cancel.is_set():
                     break
                 touched = _store_page(cur, user, items, walk, before, oldest)
-                done = page["dated"] < PAGE_SIZE
+                done = bounded or page["dated"] < PAGE_SIZE
                 if done:
-                    _close_walk(cur, user)
+                    left = gap if walk["watermark"] else max(0, (walk["total"] or 0) - walk["fetched"])
+                    _close_walk(cur, user, left if bounded else 0)
             pages += 1
             if touched:
                 # The names a pass takes once the session stops.
                 scrobbles.wake(names=touched)
-            total = max(walk["total"] or 0, walk["fetched"])
+            total = max(min(walk["total"] or 0, page["bound"] or walk["total"] or 0), walk["fetched"])
             _set(progress=f"{walk['fetched']:,} of {total:,} scrobbles read",
                  pct=int(walk["fetched"] * 100 / total) if total else None)
             if done:
-                logger.info("Last.fm history: walk for %s complete — %d scrobbles read in %d pages",
-                            user, walk["fetched"], pages)
+                logger.info("Last.fm history: walk complete — %d scrobbles read in %d pages%s",
+                            walk["fetched"], pages,
+                            f", the newest {page['bound']:,} of {walk['total']:,}" if bounded else "")
                 _set(phase="done")
                 break
-    except BudgetSpent:
-        logger.info("Last.fm history: the month's share of requests is spent after %d pages — "
-                    "the walk resumes on a sync after the 1st", pages)
-        _set(paused=_MONTH_SPENT)
+    except BudgetSpent as e:
+        logger.info("Last.fm history: %s after %d pages — the walk resumes on a sync once it frees",
+                    e, pages)
+        _set(paused=_share_spent(e))
     except SourceUnavailable as e:
         logger.info("Last.fm history: source unavailable after %d pages (%s) — the walk resumes "
                     "on the next sync", pages, e)
         _set(paused="Last.fm is not answering — Sync again later; the import resumes where it stopped.")
-    except pylast.WSError as e:
-        import lastfm_auth
+    except Exception as e:
+        if not (lastfm_auth.rejects_session(e) or isinstance(e, LastFmError)):
+            logger.error("Last.fm history walk failed: %s", e, exc_info=True)
+            _set(error=f"The import failed: {e}")
+            return
         if lastfm_auth.rejects_session(e):
             lastfm_auth.session_rejected()
             message = "Last.fm no longer accepts this node's connection — connect it again, then Sync."
-        elif str(e.status) == _PRIVATE_PROFILE:
-            message = ("Your Last.fm profile hides its recent listening — allow it in Last.fm's "
-                       "privacy settings, then Sync again.")
+        elif e.code == _PRIVATE_PROFILE:
+            message = _HIDDEN_PROFILE
         else:
             message = f"Last.fm refused the history: {e}"
         logger.warning("Last.fm history: %s", message)
         db_execute("UPDATE lastfm_import SET last_error = %s WHERE username = %s", (message, user))
         _set(error=message)
-    except Exception as e:
-        logger.error("Last.fm history walk failed: %s", e, exc_info=True)
-        _set(error=f"The import failed: {e}")
     finally:
         with _lock:
             _state["running"] = False

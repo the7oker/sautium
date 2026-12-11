@@ -230,9 +230,12 @@ nothing else.
 ## Secrets
 
 The node's Ed25519 identity and the API signing secret live in the identity
-directory with owner-only permissions. The repository ships no credentials
-except the Last.fm desktop-application keys, which are semi-public by design;
-`.gitleaks.toml` allowlists those, the master's public token id, the test
+directory with owner-only permissions. The repository ships no credentials —
+since 2026-12-10 (LASTFM-WORKER-1) not Last.fm's key either: the network's
+Worker (`worker/lastfm.js`) holds it as its own secret, and a node reaches
+Last.fm only through it, by its birth certificate and its key's signature;
+`.gitleaks.toml` allowlists the key the releases before shipped, in the
+history alone, the master's public token id, the test
 vectors and fixtures, npm's registry signing keys (public by design; a test
 fixture of the agent pins' check), and one type annotation — none of them a
 secret.

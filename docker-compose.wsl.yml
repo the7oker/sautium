@@ -119,10 +119,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       MUSIC_LIBRARY_PATH: /music
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      LASTFM_API_KEY: ${LASTFM_API_KEY}
-      LASTFM_API_SECRET: ${LASTFM_API_SECRET:-}
-      LASTFM_USERNAME: ${LASTFM_USERNAME:-}
-      LASTFM_SESSION_KEY: ${LASTFM_SESSION_KEY:-}
       CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-0}
       # Expandable segments cut VRAM fragmentation (peak reserved 6.94→5.22 GB,
       # frag gap −71% measured) — keeps small cards from OOMing in Phase 1.

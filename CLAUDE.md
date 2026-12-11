@@ -125,7 +125,8 @@ design records live in their area's doc:
   for lifecycle events, `logger.warning` for recoverable anomalies,
   `logger.error` for actual failures. Don't log stack traces at `info`.
 - **Rate-limit external APIs: one pace per process, never a sleep in a
-  caller's loop.** Last.fm 0.6 s, the backend process alone;
+  caller's loop.** Last.fm 0.6 s, the backend process alone, and the
+  network's Worker (`worker/lastfm.js`) once more for every node;
   MusicBrainz's web service by MBID only,
   1.05 s, through the one queue (`mb_answers`), only on a node without the
   dump (its one other item, the genre list, a node with the dump asks too); ListenBrainz 1.05 s and its own word. ASCII queries bypass MT
@@ -428,11 +429,8 @@ below bind with or without it.
    (CryptoAPI's chain engine on Windows, the Security framework on macOS,
    the system store on Linux), certifi's bundle where it cannot run — a
    fresh context per client (truststore holds its lock across a
-   handshake; pylast's one module-wide context is the exception, two of
-   its overlapping requests waiting for each other's handshake), passed to
-   each: `context=`,
-   `verify=`, `TCPConnector(ssl=)`, an SDK's `http_client`, pylast's
-   `SSL_CONTEXT`. Peer TLS keeps its pin (`peer_auth`), the loopback its
+   handshake), passed to each: `context=`,
+   `verify=`, `TCPConnector(ssl=)`, an SDK's `http_client`. Peer TLS keeps its pin (`peer_auth`), the loopback its
    plain HTTP. No new `verify=False`, `CERT_NONE` or fallback to an
    unverified call: `tests/test_tls_trust.py` holds every client to the
    policy and names the few that are not, each with its reason — among

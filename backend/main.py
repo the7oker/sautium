@@ -878,8 +878,8 @@ async def lifespan(app: FastAPI):
     import provenance
     await asyncio.to_thread(provenance.fingerprinter)
 
-    # Overlay Last.fm credentials from user_settings (Pydantic Settings
-    # only reads .env at startup; the OAuth callback persists to DB).
+    # The Last.fm account from user_settings (the authorization flow's one
+    # road: no environment variable names a session).
     lastfm_auth.load_from_db()
     import listenbrainz_auth
     listenbrainz_auth.load_from_db()
@@ -907,6 +907,9 @@ async def lifespan(app: FastAPI):
     listenbrainz_history.reset_reading()
     listenbrainz_history.resume()
     listenbrainz_submit.start()
+    # ...and those waiting for the person's Last.fm profile (lastfm_scrobbles)
+    import lastfm_scrobbles
+    lastfm_scrobbles.start()
     from canon import scrobbles as scrobble_canon
     scrobble_canon.start()
 
@@ -1796,8 +1799,8 @@ async def get_config() -> Dict[str, Any]:
         "hqplayer_enabled": settings.hqplayer_enabled,
         "hqplayer_host": settings.hqplayer_host,
         "hqplayer_port": settings.hqplayer_port,
-        "lastfm_username": settings.lastfm_username or "",
-        "lastfm_authorized": bool(settings.lastfm_session_key),
+        "lastfm_username": lastfm_auth.username() or "",
+        "lastfm_authorized": lastfm_auth.held() is not None,
         "postgres_port": settings.postgres_port,
         "p2p_enabled": settings.p2p_enabled,
     }

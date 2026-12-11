@@ -56,12 +56,8 @@ class Settings(BaseSettings):
     default_search_limit: int = 20
     min_similarity_threshold: float = 0.5
 
-    # External APIs (Phase 2)
-    # Last.fm keys default to built-in app keys (semi-public, standard for desktop apps)
-    lastfm_api_key: Optional[str] = None
-    lastfm_api_secret: Optional[str] = None
-    lastfm_username: Optional[str] = None
-    lastfm_session_key: Optional[str] = None
+    # External APIs. Last.fm has no key here: the network's Worker holds it
+    # (backend/lastfm.py, LASTFM-WORKER-1).
 
     # Genius API (lyrics source)
     genius_access_token: Optional[str] = None
@@ -217,13 +213,6 @@ class Settings(BaseSettings):
     )
 
     def model_post_init(self, __context) -> None:
-        """Fill in the built-in Last.fm keys when not provided via env. Genius
-        is bring-your-own (GENIUS_ACCESS_TOKEN) and stays off when unset."""
-        from app_keys import LASTFM_API_KEY, LASTFM_API_SECRET
-        if not self.lastfm_api_key:
-            self.lastfm_api_key = LASTFM_API_KEY
-        if not self.lastfm_api_secret:
-            self.lastfm_api_secret = LASTFM_API_SECRET
         self._env_openai_api_key = self.openai_api_key
 
     @property
@@ -321,8 +310,10 @@ settings = Settings()
 # The variables the settings read the node's credentials and the owner's
 # accounts from. A process that starts agent CLIs drops them from its
 # environment once the settings hold them (serving.hold_secrets). P2P_*:
-# read by nothing since SEC-S5 §18, and still dropped — a .env written before
-# it holds a password there.
+# read by nothing since SEC-S5 §18, and LASTFM_* since LASTFM-WORKER-1 (the
+# key is the network Worker's, the session the authorization flow's), and
+# still dropped — a .env written before holds a password, a key or a
+# session there.
 SECRET_ENV = frozenset({
     "POSTGRES_USER", "POSTGRES_PASSWORD", "DATABASE_URL",
     "P2P_USERNAME", "P2P_PASSWORD", "P2P_EMAIL",
@@ -465,12 +456,10 @@ LOGGING_CONFIG = {
         # httpx names every request's whole URL at INFO: an address being
         # verified, a search, a lookup's artist and title. So do the clients
         # under other lookups: lyricsgenius the title and artist it searches
-        # (INFO, WARNING), urllib3 a retried request's URL (WARNING), pylast
-        # each method it calls — a scrobble's moment — (INFO).
+        # (INFO, WARNING), urllib3 a retried request's URL (WARNING).
         "httpx": {"level": "WARNING"},
         "httpcore": {"level": "WARNING"},
         "lyricsgenius": {"level": "ERROR"},
         "urllib3": {"level": "ERROR"},
-        "pylast": {"level": "WARNING"},
     },
 }

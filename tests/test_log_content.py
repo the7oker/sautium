@@ -40,7 +40,6 @@ logging.getLogger("lyricsgenius.genius").info('Searching for "A Private Title" b
 logging.getLogger("lyricsgenius.genius").warning("No results found for: 'A Private Title'")
 logging.getLogger("urllib3.connectionpool").warning(
     "Retrying (%%r) after connection broken by '%%r': %%s", 2, "reset", "/search?q=A+Private+Title")
-logging.getLogger("pylast").info("track.scrobble")
 """
 
 
@@ -52,7 +51,7 @@ def test_the_access_line_keeps_no_query_and_no_client_names_a_lookup():
     assert '"GET /api/discovery/search HTTP/1.1" 200' in out
     assert "private" not in out and "abc123" not in out
     assert "someone" not in out and "httpx warns: kept" in out
-    assert "Private" not in out and "track.scrobble" not in out
+    assert "Private" not in out
 
 
 _LOGGING_SETUP = {"basicConfig", "dictConfig", "fileConfig"}
@@ -104,7 +103,7 @@ def test_a_listen_logs_no_title_at_info(monkeypatch, caplog):
     from playback import tracker
     from playback.queue import QueueItem
     monkeypatch.setattr(tracker, "_write_listen", lambda p: None)
-    monkeypatch.setattr(tracker, "_scrobble_async", lambda method, **kw: True)
+    monkeypatch.setattr(tracker, "_lastfm_report", lambda method, **kw: True)
     monkeypatch.setattr(tracker, "_play_session", None)
     item = QueueItem(track_id="0f0e0d0c-0b0a-4908-8706-050403020100", media_file_id=None,
                      source={"kind": "proxy", "token": "t"}, title="A Private Title",

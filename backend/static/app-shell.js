@@ -5614,17 +5614,18 @@
     return `<p class="bio-notice">${html}</p>`;
   }
 
-  /* Clause 2.7 of the Last.fm API terms: where Last.fm data is displayed,
-     credit Last.fm and link back to the catalog page it came from. The clause
-     asks for a "powered by AudioScrobbler" button off last.fm/resources — that
-     page is 404, and the phrase never says "Last.fm", which is the name
-     clause 4.2.2 actually requires crediting. The url is artist_bios.url /
+  /* Clause 2.5 of the Last.fm API terms (4.2.2 asks it wherever Last.fm
+     data is shown): "powered by AudioScrobbler and Last.fm", linked back to
+     Last.fm — here to the catalogue page the data came from, which 2.5 asks
+     of every link from an artist's page. Its logo is a Mark that needs
+     Last.fm's approval (7.1), so the words stand as text
+     (LASTFM-PROXY-LEGAL-1 § 6). The url is artist_bios.url /
      genre_descriptions.url, stored at enrichment time. ListenBrainz asks for
      nothing (CC0) — naming the source is the project's practice, and the
      page sets `listenbrainz` only where its numbers ranked something. */
   function sourceCreditHtml({ lastfm, listenbrainz } = {}) {
     const parts = [];
-    if (lastfm) parts.push(`<a href="${escapeHtml(lastfm)}" target="_blank" rel="noopener">data from Last.fm</a>`);
+    if (lastfm) parts.push(`<a href="${escapeHtml(lastfm)}" target="_blank" rel="noopener">powered by AudioScrobbler and Last.fm</a>`);
     if (listenbrainz) parts.push(`<a href="https://listenbrainz.org/" target="_blank" rel="noopener">listening statistics from ListenBrainz</a>`);
     if (!parts.length) return '';
     // One divider, one line per source: joined with a separator the pair
@@ -5693,11 +5694,12 @@
     return `${tagsHtml ? `<div class="tag-row">${tagsHtml}</div>` : ''}${bioHtml}`;
   }
 
-  // An artist's or a genre's description the node's monthly Last.fm budget
-  // (backend lastfm.MONTHLY_BUDGET) has no request left for: the first page
-  // of the next month asks
-  function nextMonthNoteHtml() {
-    return '<p class="card-note" data-next-month>Its description comes next month.</p>';
+  // An artist's or a genre's description the node's share of the network's
+  // Last.fm lookups (the Worker's word, backend lastfm.budget_left) has no
+  // request left for: a page opened once the share frees asks. Draft words
+  // (WORDS-SITTING, LASTFM-WORKER-1).
+  function laterNoteHtml() {
+    return '<p class="card-note" data-later>Its description comes later.</p>';
   }
 
   function proseBlockHtml(summary, full, notice = '') {
@@ -6087,10 +6089,10 @@
 
     const bioSummary = trimLastFmTail(stripHtml(d.bio_summary || ''));
     const bioFull = trimLastFmTail(stripHtml(d.bio || ''));
-    // The node's Last.fm budget for the month is spent and the bio was never
-    // fetched (routers/artists.py bio_next_month): said where it goes
+    // The node's share of the Last.fm lookups is spent and the bio was never
+    // fetched (routers/artists.py bio_later): said where it goes
     const bioHtml = proseBlockHtml(bioSummary, bioFull, lastFmNoticeHtml(d.bio_notice, d.lastfm_url))
-      || (d.bio_next_month ? nextMonthNoteHtml() : '');
+      || (d.bio_later ? laterNoteHtml() : '');
 
     // Albums header differs by mode: the dominant/normal page carries the sort
     // picker; the lean page just states the owned count.
@@ -6209,7 +6211,7 @@
           const full = trimLastFmTail(stripHtml(fresh.bio || ''));
           about.innerHTML = aboutHtml(artistTagsHtml(fresh.tags),
             proseBlockHtml(summary, full, lastFmNoticeHtml(fresh.bio_notice, fresh.lastfm_url))
-            || (fresh.bio_next_month ? nextMonthNoteHtml() : ''));
+            || (fresh.bio_later ? laterNoteHtml() : ''));
           wireProseBlock(about, summary, full);
           wireDetailHandlers(about);
         }
@@ -8767,9 +8769,9 @@
     // Genre descriptions from Last.fm carry the same notices and HTML as a
     // bio: the text as the artist page cuts it, the notices under it.
     const cleanDesc = trimLastFmTail(stripHtml(desc));
-    const genreAboutHtml = (text, nextMonth, notice) => text
+    const genreAboutHtml = (text, later, notice) => text
       ? `<p class="bio">${escapeHtml(text)}</p>${notice}`
-      : (nextMonth ? nextMonthNoteHtml() : '');
+      : (later ? laterNoteHtml() : '');
 
     const artistsHtml = (d.artists || []).map(a => {
       const ph = avatarPlaceholder(a.name || '?');
@@ -8803,7 +8805,7 @@
       </div>
       <div style="height: calc(14 * var(--px));"></div>
       ${stats ? `<div class="genre-stats">${escapeHtml(stats)}</div>` : ''}
-      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_next_month,
+      <div data-genre-about>${genreAboutHtml(cleanDesc, d.text_later,
         lastFmNoticeHtml(d.text_notice, d.lastfm_url))}</div>
       ${tracksHtml ? `
         <div class="section-sep"></div>
@@ -8840,7 +8842,7 @@
         detach();
         const about = screen.querySelector('[data-genre-about]');
         if (about) about.innerHTML = genreAboutHtml(
-          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_next_month,
+          trimLastFmTail(stripHtml((fresh.description || '').trim())), fresh.text_later,
           lastFmNoticeHtml(fresh.text_notice, fresh.lastfm_url));
         const credit = screen.querySelector('[data-source-credit]');
         if (credit) credit.innerHTML = sourceCreditHtml(
@@ -14950,6 +14952,19 @@
             const lfmUser = (config && config.lastfm_username) || '';
             const lfmOn   = !!(config && config.lastfm_authorized);
             const scrobOn = !!(scrobbling && scrobbling.enabled);
+            const nowOn   = !!(scrobbling && scrobbling.now_playing);
+            // The switches: Scrobbling on unless turned off, the now-playing
+            // off unless turned on (backend lastfm_scrobbles). Draft words
+            // (WORDS-SITTING, LASTFM-WORKER-1).
+            const switches = `
+                <div class="form-row">
+                  <span class="form-label">Scrobbling</span>
+                  <button class="toggle ${scrobOn ? 'on' : ''}" data-action="scrobble-toggle"><span class="knob"></span></button>
+                </div>
+                <div class="form-row">
+                  <span class="form-label">Now playing</span>
+                  <button class="toggle ${nowOn ? 'on' : ''}" data-action="now-playing-toggle"><span class="knob"></span></button>
+                </div>`;
             if (lfmOn) {
               return `
                 <div class="form-row">
@@ -14962,11 +14977,22 @@
                       : 'connected'}</span>
                     <span class="verified">${PROFILE_ICONS.check}connected</span>
                   </span>
-                </div>
-                <div class="form-row">
-                  <span class="form-label">Scrobbling</span>
-                  <button class="toggle ${scrobOn ? 'on' : ''}" data-action="scrobble-toggle"><span class="knob"></span></button>
-                </div>`;
+                </div>${switches}`;
+            }
+            if (lfmUser) {
+              // An account Last.fm or the Worker stopped taking, or one
+              // connected before the Worker: it waits for the person to
+              // connect it again, its listens queued meanwhile (backend
+              // lastfm_auth.username) — the sheet says why
+              return `
+                <div class="form-row is-clickable" data-action="lastfm">
+                  <span class="form-label">Last.fm</span>
+                  <span class="form-actions">
+                    <span class="form-value">${escapeProfileHtml(lfmUser)}</span>
+                    <span class="form-value action">Connect again</span>
+                    <span class="link-chev">${PROFILE_ICONS.chev}</span>
+                  </span>
+                </div>${switches}`;
             }
             return `
               <div class="form-row is-clickable" data-action="lastfm">
@@ -14978,6 +15004,10 @@
               </div>
               <div class="form-row">
                 <span class="form-label">Scrobbling</span>
+                <button class="toggle disabled" disabled><span class="knob"></span></button>
+              </div>
+              <div class="form-row">
+                <span class="form-label">Now playing</span>
                 <button class="toggle disabled" disabled><span class="knob"></span></button>
               </div>`;
           })()}
@@ -15037,7 +15067,7 @@
     });
 
     const lfmRow = root.querySelector('[data-action="lastfm"]');
-    if (lfmRow) lfmRow.addEventListener('click', () => openLastfmAuthFlow());
+    if (lfmRow) lfmRow.addEventListener('click', () => openLastfmAuthFlow(scrobbling));
     const lbRow = root.querySelector('[data-action="listenbrainz"]');
     if (lbRow) lbRow.addEventListener('click', () => openListenBrainzSheet(lb));
 
@@ -15082,6 +15112,26 @@
             if (!r.ok) scrobBtn.classList.toggle('on', !next); // rollback
           } catch (_) {
             scrobBtn.classList.toggle('on', !next);
+          }
+        });
+      });
+    }
+
+    const nowBtn = root.querySelector('[data-action="now-playing-toggle"]');
+    if (nowBtn) {
+      nowBtn.addEventListener('click', () => {
+        const next = !nowBtn.classList.contains('on');
+        nowBtn.classList.toggle('on', next); // optimistic
+        serialized('profile.now_playing', async () => {
+          try {
+            const r = await fetch('/api/profile/scrobbling/now-playing', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: next }),
+            });
+            if (!r.ok) nowBtn.classList.toggle('on', !next); // rollback
+          } catch (_) {
+            nowBtn.classList.toggle('on', !next);
           }
         });
       });
@@ -16815,7 +16865,13 @@
     }
   }
 
-  async function openLastfmAuthFlow() {
+  async function openLastfmAuthFlow(scrobbling) {
+    // When a play reaches the profile: a partial batch waits for a pause or
+    // stop and the node's turn in the Worker's scrobble lane (backend
+    // lastfm_scrobbles.pace)
+    const paceH = scrobbling && scrobbling.pace_s ? Math.max(1, Math.round(scrobbling.pace_s / 3600)) : null;
+    const after = paceH === null ? 'after a pause or stop'
+      : `within about ${paceH === 1 ? 'an hour' : `${paceH} hours`} of a pause or stop`;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay';
     overlay.innerHTML = `
@@ -16827,7 +16883,16 @@
         </div>
         <div class="add-gear-row">
           <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
-            Sautium uses your Last.fm account to fetch artist bios, similar artists and tags, to scrobble what you play, and to import your listening history — kept on this node only — so Home knows your taste. The next step opens last.fm in a new tab — allow access there, and Last.fm sends the browser back to finish here.
+            Connecting gives Sautium's Last.fm application permission to scrobble what you play to your profile, and reads your most recent listens into this node's history — kept on this node only — so Home knows your taste.
+          </p>
+          <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
+            Your plays reach your Last.fm profile in batches — at once when 50 wait, otherwise ${after}; a play Last.fm refuses waits longer, set aside so the plays after it go, and one it refuses on its own is dropped. Once this node has spent its share of the network's scrobbles over 32 days — or the network has spent all of them — they wait until more are free. With Scrobbling off in Profile, nothing is sent from that moment; what waits goes once you turn it on again. A play still unsent after 14 days, the longest Last.fm takes one, is dropped.
+          </p>
+          <p style="margin:0;color:var(--color-text-dim);font-size:calc(12*var(--px));line-height:1.45;">
+            Sautium reaches Last.fm through its maintainer's server on Cloudflare: each play you scrobble, the now-playing if you turn it on, your listens as Last.fm reads them back, and your account's session key pass through it on their way, and it stores and logs none of them. Last.fm's own privacy policy governs what Last.fm keeps. <a href="https://www.last.fm/settings/applications" target="_blank" rel="noopener" style="color:var(--color-amber);">last.fm/settings/applications</a> takes the access back. <a href="${siteLink(SITE_PATHS.privacy)}" target="_blank" rel="noopener" style="color:var(--color-amber);">What leaves your machine</a>
+          </p>
+          <p style="margin:0;color:var(--color-text-muted);font-size:calc(13*var(--px));line-height:1.5;">
+            The next step opens last.fm in a new tab — allow access there, and Last.fm sends the browser back to finish here.
           </p>
           <div id="lfmStartRow">
             <button class="profile-btn primary" data-start>Open Last.fm authorisation</button>
@@ -21104,19 +21169,23 @@
         <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
       </div>
       ${_bgEnrichStatusLine(sync.background_status, on)}
-      ${_lastfmMonthRows(sync.lastfm_month, on)}` });
+      ${_lastfmShareRows(sync.lastfm_share, on)}` });
   }
 
-  // The node's own Last.fm budget this month (backend lastfm.MONTHLY_BUDGET,
-  // routers/settings._lastfm_month): said here only, never on an everyday
-  // screen; once the background's share is spent, what that means
-  function _lastfmMonthRows(m, on) {
+  // The node's share of the network's Last.fm lookups over 32 days, as the
+  // Worker last said it (backend lastfm.share): said here only, never on an
+  // everyday screen; once the background's part of it is spent, or the
+  // Worker refused until a time, what that means. Draft words
+  // (WORDS-SITTING, LASTFM-WORKER-1).
+  function _lastfmShareRows(m, on) {
     if (!m) return '';
+    const note = m.frees_at ? `Descriptions come again ${fmtUntil(m.frees_at)}.`
+      : on && m.background_spent ? 'Descriptions now come when you open an artist.' : '';
     return `<div class="form-row">
         <span class="form-label">Last.fm</span>
-        <span class="form-value">${escapeProfileHtml(`${m.spent} of ${m.budget} this month`)}</span>
-      </div>${on && m.background_spent ? `
-      <div class="form-row stacked"><div class="row-stack-sub">Descriptions now come when you open an artist.</div></div>` : ''}`;
+        <span class="form-value">${escapeProfileHtml(`${fmtNum(m.spent)} of ${fmtNum(m.share)} in 32 days`)}</span>
+      </div>${note ? `
+      <div class="form-row stacked"><div class="row-stack-sub">${note}</div></div>` : ''}`;
   }
 
   function machineDiskGroup(hw) {
@@ -21383,6 +21452,14 @@
       },
       reading: 'Reading your scrobbles…',
       about: 'Your scrobbles become listens on the tracks they name, so Home knows your taste. They stay on this node.',
+      // The listens the import's bound left on Last.fm (backend
+      // lastfm_history, `older_left`), and the road to them: ListenBrainz's
+      // own Last.fm importer, then this node's ListenBrainz import. Draft
+      // words (WORDS-SITTING, LASTFM-WORKER-1).
+      older: h => h.older_left ? `${fmtNum(h.older_left)} listens stay on Last.fm: an import reads only `
+        + 'the newest. To bring them here, connect Last.fm on <a href="https://listenbrainz.org/settings/" target="_blank" '
+        + 'rel="noopener" style="color:var(--color-amber);">listenbrainz.org</a> (Settings › Connect '
+        + 'services), then connect ListenBrainz above.' : '',
       removal: 'Every listen and Listening-history card brought in from Last.fm is removed from '
              + 'this node, with the scrobbles still waiting. Plays on this node stay. '
              + 'Sync brings the history back.',
@@ -21426,6 +21503,7 @@
     const running = !!h.running;
     const pct = typeof h.pct === 'number' ? h.pct : null;
     const waitingText = _historyWaitingText(h);
+    const older = src.older ? src.older(h) : '';
     const note = h.error || h.paused || '';
     const name = user
       ? `<a class="form-value-link" target="_blank" rel="noopener" href="${src.page(user)}">${src.name}</a>`
@@ -21444,6 +21522,7 @@
         <div class="form-row"><span class="form-label">From ${name}</span><span class="form-value" data-hist-counts>${_historyCounts(h)}</span></div>
         <div class="form-row stacked"><div class="row-stack-sub">${src.about}${h.last_sync_at ? ` Last sync ${escapeProfileHtml(fmtRelative(h.last_sync_at))}.` : ''}</div></div>
         <div class="form-row stacked" data-hist-waiting${waitingText ? '' : ' hidden'}><div class="row-stack-sub">${waitingText}</div></div>
+        ${older ? `<div class="form-row stacked" data-hist-older><div class="row-stack-sub">${older}</div></div>` : ''}
       </div>
       <div data-hist-actions>${actions}</div>`;
   }

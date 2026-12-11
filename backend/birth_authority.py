@@ -26,8 +26,8 @@ network access.
 
 TRUSTED_AUTHORITIES and the payload format have THREE mirrors — this file,
 desktop/p2p/birth_cert.py (launcher build cannot import backend modules) and
-worker/verify.js. Update all three together; authority key rotation also
-means redeploying the Worker.
+worker/birth.js. Update all three together; authority key rotation also
+means redeploying both Workers that import it (verify.js, lastfm.js).
 """
 
 import re
@@ -65,7 +65,7 @@ _EMAIL_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def canonical_payload(cert: dict) -> bytes:
     """Fixed eleven-field payload; the three email fields and the predecessor
-    are empty for pow. Mirrors birthPayload() in worker/verify.js."""
+    are empty for pow. Mirrors birthPayload() in worker/birth.js."""
     return (
         f"sautium-birth:v{CERT_VERSION}:{cert['pubkey']}:{cert['issued_at']}:"
         f"{cert['method']}:{int(cert['difficulty'])}:{int(cert['params_version'])}:"
