@@ -57,6 +57,12 @@ _STUB_DUE_SQL = """(a.last_mb_sync IS NULL
                                           WHERE key = 'musicbrainz.db_version'))"""
 
 
+# A phantom's whole name against MusicBrainz's artists, as the canon keys
+# names: idx_mb_artist_name_key serves it.
+NAME_PROBE_SQL = ("SELECT lower(btrim(name)) AS ln, gid::text AS gid "
+                  "FROM mb_artist WHERE lower(btrim(name)) = ANY(%(n)s)")
+
+
 def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False,
                               artist_ids: Optional[list] = None) -> dict:
     """`artist_ids` narrows the pass to those stubs, due or not — the ones
@@ -110,9 +116,7 @@ def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False
     # form as their NAME, so name-match is both the safe and the sufficient signal.
     gid_acc = defaultdict(set)              # phantom_lower_name -> {gid}
     if variant_orig:
-        for r in db_query("SELECT lower(btrim(name)) AS ln, gid::text AS gid "
-                          "FROM mb_artist WHERE lower(btrim(name)) = ANY(%(n)s)",
-                          {"n": list(variant_orig)}):
+        for r in db_query(NAME_PROBE_SQL, {"n": list(variant_orig)}):
             for orig in variant_orig.get(r["ln"], ()):
                 gid_acc[orig].add(r["gid"])
     name_gids = {k: list(v) for k, v in gid_acc.items()}
@@ -487,12 +491,18 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     # its size, joined it last and probed track_artists for every artist —
     # 308 k heads with credits, ~1.2 s a pass (CANON-READS-1). The set as an
     # array makes each gate an index probe per engaged artist. MATERIALIZED:
-    # the digest is computed for the heads the gates leave, not pushed down as
-    # a filter into the scan of every engaged artist. A head that waits for
-    # MusicBrainz's answers is taken again when they wake it.
+    # the digest is computed once per head the gates leave, in the CTE's own
+    # projection, not pushed down as a filter into the scan of every engaged
+    # artist. A head that waits for MusicBrainz's answers is taken again when
+    # they wake it.
     cand_sql = f"""
         WITH heads AS MATERIALIZED (
-            SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked
+            SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked,
+                   md5(concat_ws('|', %(rule)s, %(mb)s, (SELECT last_value || ':' || is_called FROM mbid_releases),
+                                 lower(btrim(a.name)),
+                                 (SELECT string_agg(DISTINCT r.recording_mbid::text, ','
+                                                    ORDER BY r.recording_mbid::text)
+                                    FROM ({slots}) r){answers})) AS asked
             FROM artists a
             WHERE a.id = ANY(ARRAY({ARTIST_ENGAGED_SET}))
               AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
@@ -501,14 +511,7 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                               WHERE ta.artist_id = a.id)
               AND NOT {mb_answers.WAITING_SQL.format(subject='credit_head', key='a.id::text')}
         ), cand AS (
-            SELECT id, name, asked FROM (
-                SELECT a.id, a.name, a.last_mb_sync, a.credit_head_asked,
-                       md5(concat_ws('|', %(rule)s, %(mb)s, (SELECT last_value || ':' || is_called FROM mbid_releases),
-                                     lower(btrim(a.name)),
-                                     (SELECT string_agg(DISTINCT r.recording_mbid::text, ','
-                                                        ORDER BY r.recording_mbid::text)
-                                        FROM ({slots}) r){answers})) AS asked
-                FROM heads a) h
+            SELECT id, name, last_mb_sync, asked FROM heads
             WHERE credit_head_asked IS DISTINCT FROM asked
             ORDER BY last_mb_sync NULLS FIRST, name
             {lim}
@@ -517,9 +520,11 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
     # Each candidate's slots read by its own index probes: as one join, a
     # misestimated candidate count hashed all of track_artists, album_tracks,
     # mb_recording and mb_artist (11–14 s for 37 heads on the master's copy).
-    # By id: the anchors' ON CONFLICT keeps the first of a batch.
+    # In the queue's order, id last: MusicBrainz is asked in it, and the
+    # anchors' ON CONFLICT keeps the first of a batch.
+    order = "ORDER BY c.last_mb_sync NULLS FIRST, c.name, c.id"
     if checked:
-        rows = db_query(cand_sql + """
+        rows = db_query(cand_sql + f"""
             SELECT c.id::text AS artist_id, c.name, c.asked,
                    ARRAY(SELECT DISTINCT at2.recording_mbid::text
                            FROM track_artists ta
@@ -527,10 +532,10 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                           WHERE ta.artist_id = c.id AND at2.recording_mbid IS NOT NULL
                           ORDER BY 1) AS recs
             FROM cand c
-            ORDER BY c.id
+            {order}
         """, params)
     else:
-        rows = db_query(cand_sql + """
+        rows = db_query(cand_sql + f"""
             SELECT c.id::text AS artist_id, c.asked,
                    ARRAY(SELECT DISTINCT ma.gid::text
                            FROM track_artists ta
@@ -540,10 +545,10 @@ def canonize_engaged_credit_heads(limit: Optional[int] = None) -> dict:
                            JOIN mb_artist ma ON ma.id = acn.artist
                                             AND (lower(btrim(acn.name)) = lower(btrim(c.name))
                                                  OR lower(btrim(ma.name)) = lower(btrim(c.name)))
-                          WHERE ta.artist_id = c.id
+                          WHERE ta.artist_id = c.id AND ma.gid IS NOT NULL
                           ORDER BY 1) AS gids
             FROM cand c
-            ORDER BY c.id
+            {order}
         """, params)
     stats["candidates"] = len(rows)
     anchors = []

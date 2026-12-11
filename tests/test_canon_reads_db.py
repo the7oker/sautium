@@ -265,8 +265,8 @@ def test_without_the_dump_the_answers_decide_and_a_new_one_asks_again(slice_node
 # ------------------------------------------------------------- the name probe
 
 def _probe_plan(cur) -> str:
-    cur.execute("EXPLAIN (COSTS OFF) SELECT lower(btrim(name)) AS ln, gid::text AS gid "
-                "FROM mb_artist WHERE lower(btrim(name)) = ANY(%(n)s)", {"n": ["luna", "the band"]})
+    from canon.phantom import NAME_PROBE_SQL
+    cur.execute("EXPLAIN (COSTS OFF) " + NAME_PROBE_SQL, {"n": ["luna", "the band"]})
     return "\n".join(r[0] for r in cur.fetchall())
 
 
@@ -282,10 +282,20 @@ def test_the_name_probe_reads_the_index(node):
     assert "Seq Scan" not in plan, plan
 
 
-def test_the_dump_loader_keeps_the_name_index(node, tmp_path):
+def test_the_dump_loader_drops_and_rebuilds_the_name_index(node, tmp_path):
     import dump_common
-    ddl = dump_common.collect_index_ddl(node, ["mb_artist"], str(tmp_path / "ddl.json"))
-    assert ddl["mb_artist"]["idx_mb_artist_name_key"].endswith("USING btree (lower(btrim(name)))")
+    conn = node
+    ddl = dump_common.collect_index_ddl(conn, ["mb_artist"], str(tmp_path / "ddl.json"))
+    made = ddl["mb_artist"]["idx_mb_artist_name_key"]
+    assert made.endswith("USING btree (lower(btrim(name)))")
+    with conn.cursor() as cur:
+        dump_common.drop_indexes(cur, "mb_artist", ddl["mb_artist"])
+        cur.execute("SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
+        assert cur.fetchone()[0] == 0
+    dump_common.rebuild_indexes(conn, ddl["mb_artist"], lambda _frac: None)
+    with conn.cursor() as cur:
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_mb_artist_name_key'")
+        assert cur.fetchone()[0] == made
 
 
 def test_delta_106_is_a_no_op_on_001_and_builds_on_a_table_that_holds_rows(node):

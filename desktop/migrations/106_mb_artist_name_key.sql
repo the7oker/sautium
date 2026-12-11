@@ -2,7 +2,7 @@
 -- 001_initial.sql's mb_artist index block, for nodes that ran the earlier
 -- files. Idempotent: a no-op on the schema 001 just created.
 --
--- A phantom's name probe (canon.phantom.distill_uncanonized) compares names as
+-- A phantom's name probe (canon.phantom.canonize_phantom_similars) compares names as
 -- the canon keys them, trimmed: without this index it scans every artist of
 -- the dump (3.05 M rows, 0.34–0.44 s a canon pass on the master). 001 creates
 -- mb_artist on every node, so the index is built here whether the table holds
