@@ -426,11 +426,6 @@ ARTIST_ENGAGED_SET = """\
           JOIN listening_history lh ON lh.track_id = ta.track_id
          WHERE lh.completed AND NOT lh.skipped"""
 
-# WHERE-clause form, for candidate queries that select FROM artists a.
-ARTIST_ENGAGED = f"""a.id IN (
-{ARTIST_ENGAGED_SET}
-    )"""
-
 # ---------------------------------------------------------------------------
 # Owned vs phantom (correlates against an `artists` row aliased `a`)
 # ---------------------------------------------------------------------------
