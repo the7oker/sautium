@@ -1625,12 +1625,50 @@ the owner's design.
   is named on the row (`left_on`) and in one report, whose "Put mine back"
   writes his own on his tap alone; a put-back HQPlayer refuses twice alike is
   left to the person, the filter, the volume and Auto's rate named in a notice.
+- **Since 2026-12-11 (AB-5b; the live sitting on the lab's HQPlayer 6.4.2
+  that day).** *A build's silence is waited out one way.* HQPlayer answers
+  nothing while it builds a heavy filter (48 s for one, 153 s for another,
+  44.1 kHz to DSD256 there), and the speed play took the link's 45 s of
+  silence for a failure: the sitting ended, and with no mark left every
+  later one met the same filter. A speed play now waits as a benchmark's
+  point does, by the benchmark's own wait and limit
+  (`hqp_benchmark._outlast`, `BUILD_LIMIT_S`, on the sitting's link, each
+  ask bounded by what is left of the limit so that it is the same minute
+  on a 45 s link): a filter that starts inside the limit is read and stays
+  — one HQPlayer built and then stopped has its speed play made again,
+  once, as a point is; one
+  still silent past it leaves as a start over the limit ("Over a minute to
+  start here") and its answer is kept at the sitting's key
+  (`hqp_ab_slow_starts`, delta 105; read by `hqp_load.headroom`'s `refused`
+  beside the benchmark's points, the newest answer at a key deciding), so
+  no later sitting asks it again. That is this build's measured start at
+  this key, not a prediction: "no filter dropped on a guess" (AB-4) stands,
+  a filter never played here is still played. The sitting goes on as soon
+  as HQPlayer answers again (the mark keeps the silence's whole length,
+  `build_end` as a point's), the sheet saying meanwhile that HQPlayer is
+  still preparing a filter, unnamed. A Stop tapped in that silence waits
+  for HQPlayer's answer, as it does in a timing play's build — a put-back
+  sent into the silence would be owed; only the app's stop cuts the wait.
+  HQPlayer gone or restarted in that build ends the sitting, the mark
+  reading "too heavy here" as a point's. *Their own filter HQPlayer does
+  not play* at the
+  sitting's setting — its Play refused, or stopped twice without playing
+  (a modulator that takes no 44.1 kHz source: "No suitable output rate" in
+  HQPlayer's log) — ends the sitting at once with that reason, where it
+  used to go on to a timing play and end 90 s later on a meter that showed
+  nothing; their own silent past the limit ends it too, once HQPlayer
+  answers, so that the put-back reaches an HQPlayer that takes it. *A phase
+  left is not gone back to*: a warm-up that failed set the first screen
+  again before the sitting was ended, and the sheet showed it, Start and
+  all, for as long as the put-back waited.
 - **What is kept**: `hqp_ab_sittings`, `hqp_ab_duels` and `hqp_ab_slips`, the person's own
   record under the track's context (mode, slot, a conversion across rate
   families) — in the node backup and its life-data merge, never in the
   sync, carry, the share export, the seed or a support bundle; "Forget
   this library" removes its sittings. The filter picker shows "your pick ·
   N" from them, in the current track's context only, never re-sorting.
+  `hqp_ab_slow_starts` is a measurement of this computer's HQPlayer, kept
+  as the benchmark's points are: in the node backup, never merged.
 
 ## Usage
 

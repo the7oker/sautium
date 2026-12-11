@@ -146,6 +146,7 @@ class TimedHqp(FakeHqp):
         self.refuse_volume = False     # Volume refused (a fixed volume)
         self.refuse_pause = False      # Pause refused
         self.balk = {}                 # filter -> Plays answered OK that start nothing
+        self.refuse_play = {}          # filter -> the error its Play is refused with
         self.adds = []                 # times of each cut's PlaylistAdd
         self.stream0 = None            # when the meter's stream of the entry began
         # The passage's own head: ('z', s) seconds of digital silence or
@@ -357,6 +358,8 @@ class TimedHqp(FakeHqp):
                         'version="6" platform="Linux" engine="6.3.3"/>')
             if cmd == "Play":
                 name = self.FILTERS[self.slots["x1"]]
+                if name in self.refuse_play:
+                    return f'<Play result="Error">{self.refuse_play[name]}</Play>'
                 if self.balk.get(name):
                     self.balk[name] -= 1
                     return '<Play result="OK"/>'
@@ -3600,3 +3603,218 @@ def test_hqplayer_going_quiet_in_a_speed_play_ends_the_sitting_and_blames_no_can
     assert quiet["left"] == 0 and v["dropped"] == [] and not s._gone
     assert ab.wait(lambda: ab.mgr.held is None, 20)
     assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla"
+
+
+# -- the live sitting of 2026-12-11 (AB-5b) ---------------------------------------------------------
+
+class _Building:
+    """The sitting's link while HQPlayer builds a filter in silence for
+    `seconds` from its Play's answer, as the lab's HQPlayer 6.4.2 did: each
+    ask waits the link's whole answer wait and ends as the link's own
+    _Silent (its connection replaced) — or is answered inside that wait,
+    once the build is over. What was sent into the silence HQPlayer carries
+    out when it is free. `name`: the filter that builds so, or the first
+    that is not their own."""
+
+    def __init__(self, ab, name=None, seconds=48.0):
+        self.ab, self.name, self.seconds = ab, name, seconds
+        self.real = hqp_ab._sitting.link
+        self.until, self.late, self.silent = None, [], []
+        hqp_ab._sitting.link = self
+
+    def __call__(self, method, *args, **kw):
+        from playback import hqp_benchmark as bench
+        fake, clock = self.ab.fake, self.ab.clock
+        if self.until is not None and clock.monotonic() < self.until:
+            wait = self.real.c.waits.get("Status", self.real.c.timeout) if method == "get_status" \
+                else self.real.c.timeout
+            clock.sleep(min(wait, self.until - clock.monotonic()))
+            if clock.monotonic() < self.until:
+                self.silent.append((method, round(wait)))
+                if method != "get_status":
+                    self.late.append((method, args, kw))
+                raise bench._Silent(f"{method}: no answer within {wait:.0f} s")
+        for late in self.late:
+            self.real(late[0], *late[1], **late[2])
+        self.late = []
+        playing = fake.FILTERS[fake.slots["x1"]]
+        builds = (method == "play" and self.until is None
+                  and (playing == self.name or (self.name is None and playing != "xla")))
+        if builds:
+            self.name = playing
+            fake.params[playing].b = self.seconds
+        out = self.real(method, *args, **kw)
+        if builds:
+            self.until = clock.monotonic() + self.seconds
+            fake.params[playing].b = 0.05       # built once, it starts at once the next time
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+def _one_silent_build(ab, monkeypatch, name=None, seconds=48.0):
+    """A sitting at its first screen whose link meets one silent build; the
+    benchmark's wait reads the sitting's clock."""
+    from playback import hqp_benchmark
+    monkeypatch.setattr(hqp_benchmark, "time", ab.clock)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    return _Building(ab, name, seconds)
+
+
+def test_a_filter_hqplayer_builds_in_silence_is_waited_for_and_read(ab, monkeypatch):
+    """The live sitting of 2026-12-11: poly-sinc-mp built for 48 s with
+    HQPlayer answering nothing, the link's 45 s ran out and the sitting
+    ended "Status: no answer within 45 s". A build's silence is waited out
+    as a benchmark point's is; the filter is read and stays."""
+    _marks(monkeypatch, {})
+    link = _one_silent_build(ab, monkeypatch, seconds=48.0)
+    v = ab.begin(go=False, timeout=900)
+    assert v["phase"] == "testing" and v["dropped"] == [], v
+    assert link.silent == [("get_status", 45)]
+    assert link.name in hqp_ab._sitting.pool
+    assert link.name in {f for f, in ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")}
+    assert ab.q("SELECT count(*) FROM hqp_ab_slow_starts") == [(0,)]
+
+
+def test_a_filter_silent_past_the_build_limit_leaves_with_its_mark_and_is_not_asked_again(ab, monkeypatch):
+    """The same sitting's third try: poly-sinc-long-mp built for 153 s, the
+    sitting ended, and with no mark left every later one met it again. Past
+    the benchmark's build limit the filter leaves as a start over that
+    limit — measured, this build's own answer at this key — the sitting
+    goes on once HQPlayer answers, and a later sitting reads the mark."""
+    from playback import hqp_load
+    monkeypatch.setattr(hqp_load, "headroom", _REAL_HEADROOM)
+    link = _one_silent_build(ab, monkeypatch, seconds=153.0)
+    told = []
+    publish = hqp_ab.Sitting._publish
+
+    def published(self):
+        told.append(dict(self.measuring or {}))
+        publish(self)
+    monkeypatch.setattr(hqp_ab.Sitting, "_publish", published)
+    v = ab.begin(go=False, timeout=1800)
+    slow = link.name
+    # the limit is the benchmark's minute on the sitting's 45 s link too: the
+    # ask after the one that met the silence waits what is left of it
+    assert link.silent[:3] == [("get_status", 45), ("get_status", 15), ("get_status", 45)]
+    assert v["phase"] == "dropped", v
+    assert [(d["name"], d["why"]) for d in v["dropped"]] == [(slow, hqp_ab.WORDS["slow_start"])]
+    assert any(m.get("long") and not m.get("left") for m in told) and any(m.get("left") for m in told)
+    (name, end, build_s), = ab.q("SELECT filter, build_end::text, build_s FROM hqp_ab_slow_starts")
+    assert (name, end) == (slow, "answered") and 150 <= build_s <= 154
+    assert slow not in {f for f, in ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")}
+    hqp_ab.command("go")
+    ab.wait_phase("testing")
+    hqp_ab.command("stop")
+    ab.wait_phase("result", "ended")
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    hqp_ab.close()
+    sets = len(ab.fake.sets)
+    v = hqp_ab.open_sitting("chain")
+    assert {"name": slow, "why": hqp_ab.WORDS["slow_start"], "try": False} in v["chain"]["left_out"]
+    ab.wait_phase("ready")
+    ab.begin(timeout=900)
+    index = TimedHqp.FILTERS.index(slow)
+    assert all(x1 != index for _, _, x1 in ab.fake.sets[sets:])
+    assert ab.q("SELECT count(*) FROM hqp_ab_slow_starts") == [(1,)]
+
+
+def test_a_stop_in_a_builds_silence_waits_for_hqplayer_and_their_filter_goes_back(ab, monkeypatch):
+    """A put-back sent into the silence would be owed (the live sitting's
+    third try ended on "Stop: no answer within 45 s"): a Stop waits for
+    HQPlayer's answer there, as it does in a timing play's build."""
+    _marks(monkeypatch, {})
+    link = _one_silent_build(ab, monkeypatch, seconds=153.0)
+    hqp_ab.command("begin")
+    assert ab.wait(lambda: link.silent, 600)
+    t0 = ab.clock.monotonic()
+    hqp_ab.command("stop")
+    v = ab.wait_phase("result", "ended", timeout=1800)
+    assert v["ended"] == "stopped" and ab.clock.monotonic() - t0 > 100, v
+    assert ab.q("SELECT filter, build_end::text FROM hqp_ab_slow_starts") == [(link.name, "answered")]
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla" and ab.fake.volume == -10.0
+    assert ab.q("SELECT put_back FROM hqp_ab_sittings") == [(True,)]
+
+
+def test_a_build_that_ends_stopped_has_its_speed_play_made_again(ab, monkeypatch):
+    """HQPlayer out of a build's silence stopped — built, and its Play gone
+    with the wait: the speed play is made again from its start, once, as
+    the benchmark makes its point again; the filter is read and stays."""
+    _marks(monkeypatch, {})
+    link = _one_silent_build(ab, monkeypatch, name="ext2", seconds=48.0)
+    ab.fake.balk = {"ext2": 1}
+    v = ab.begin(go=False, timeout=900)
+    assert v["phase"] == "testing" and v["dropped"] == [], v
+    assert link.silent == [("get_status", 45)] and "ext2" in hqp_ab._sitting.pool
+    assert "ext2" in {f for f, in ab.q("SELECT filter FROM hqp_dsp_samples WHERE source = 'sitting'")}
+
+
+def test_their_own_filter_silent_past_the_build_limit_ends_the_sitting_saying_so(ab, monkeypatch):
+    """Nothing can be compared with a filter that does not start within the
+    limit. The sitting ends once HQPlayer answers again — a put-back sent
+    into that silence would be owed, and its failure would be the note."""
+    _marks(monkeypatch, {})
+    _one_silent_build(ab, monkeypatch, name="xla", seconds=153.0)
+    hqp_ab.command("begin")
+    assert ab.wait(lambda: (hqp_ab.view().get("measuring") or {}).get("own"), 600), hqp_ab.view()
+    assert hqp_ab.view()["phase"] == "warming"
+    v = ab.wait_phase("ended", timeout=600)
+    assert (v["ended"], v["note"]) == ("failed", hqp_ab.OWN_SLOW_START.format(name="xla"))
+    assert ab.q("SELECT filter, build_end::text FROM hqp_ab_slow_starts") == [("xla", "answered")]
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla" and ab.fake.volume == -10.0
+
+
+@pytest.mark.parametrize("how, why", [
+    ("stops", "it stopped without playing — its log says why"),
+    ("refuses", "it refused to play it (No suitable output rate)"),
+])
+def test_their_own_filter_hqplayer_does_not_play_ends_the_sitting_at_once_with_its_reason(ab, monkeypatch, how, why):
+    """The live sitting's first try: on a modulator with which HQPlayer plays
+    no 44.1 kHz source ("No suitable output rate for 44100" in its log) every
+    speed play stopped without playing, their own first — and the sitting
+    went on to their filter's timing play and ended 90 s later on "HQPlayer's
+    meter showed no frame of the passage"."""
+    _marks(monkeypatch, {})
+    if how == "stops":
+        ab.fake.balk = {"xla": 2}
+    else:
+        ab.fake.refuse_play = {"xla": "No suitable output rate"}
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    t0, adds = ab.clock.monotonic(), len(ab.fake.adds)
+    hqp_ab.command("begin")
+    v = ab.wait_phase("ended", "testing", "dropped", timeout=600)
+    assert (v["phase"], v["ended"]) == ("ended", "failed"), v
+    assert v["note"] == hqp_ab.OWN_NOT_PLAYED.format(name="xla", why=why)
+    assert ab.clock.monotonic() - t0 < 30 and len(ab.fake.adds) <= adds + 1      # no timing play of it
+    assert ab.wait(lambda: ab.mgr.held is None, 20)
+    assert ab.fake.FILTERS[ab.fake.slots["x1"]] == "xla" and ab.fake.volume == -10.0
+
+
+def test_a_warm_up_that_fails_never_shows_the_first_screen_again(ab, monkeypatch):
+    """The live sitting of 2026-12-11: while the put-back waited for a
+    silent HQPlayer the sheet showed the first screen for a minute, Start
+    and all — the warm-up's own end set the phase back before the sitting
+    was ended. A phase left is not gone back to."""
+    _marks(monkeypatch, {})
+    real, put_back, seen = hqp_ab.Sitting._speed, hqp_ab.Sitting._put_back, []
+
+    def speed(self, name, uri, token):
+        v = real(self, name, uri, token)
+        return v if name == self.yours else {"failed": "it stopped at 3.50× — not the DSP falling behind"}
+
+    def putting(self):
+        seen.append(hqp_ab.view()["phase"])
+        return put_back(self)
+    monkeypatch.setattr(hqp_ab.Sitting, "_speed", speed)
+    monkeypatch.setattr(hqp_ab.Sitting, "_put_back", putting)
+    hqp_ab.open_sitting("chain")
+    ab.wait_phase("ready")
+    hqp_ab.command("begin")
+    ab.wait_phase("ended", timeout=600)
+    assert seen == ["warming"]
+

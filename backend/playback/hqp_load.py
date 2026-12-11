@@ -316,6 +316,38 @@ def _prune() -> None:
             logger.info("DSP samples: %d older than %d days removed", cur.rowcount, RETENTION_DAYS)
 
 
+def slow_start(endpoint_id: int, *, mode: str, matrix_profile: Optional[str], convolution: bool,
+               rate_out: int, filter: str, shaper: str, src_rate: int, src_channels: int) -> Optional[int]:
+    """A start a comparison's speed play waited out past the benchmark's
+    build limit, kept as a point's 'slow_start' is — outside any run, a
+    comparison has none: headroom's `refused` reads it beside the points.
+    Its id; None when the endpoint is gone or has no build on record."""
+    with transaction() as cur:
+        cur.execute("""
+            INSERT INTO hqp_ab_slow_starts
+                (hqp_endpoint_id, hqp_engine, cuda, mode, matrix_profile, convolution, rate_hz,
+                 filter, shaper, src_rate, src_channels)
+            SELECT e.id, e.hqp_engine, e.cuda, %(mode)s, %(matrix_profile)s, %(convolution)s,
+                   %(rate_out)s, %(filter)s, %(shaper)s, %(src_rate)s, %(src_channels)s
+              FROM hqp_endpoints e
+             WHERE e.id = %(endpoint_id)s AND e.hqp_engine IS NOT NULL
+            RETURNING id
+        """, {"endpoint_id": endpoint_id, "mode": mode, "matrix_profile": matrix_profile,
+              "convolution": convolution, "rate_out": rate_out, "filter": filter, "shaper": shaper,
+              "src_rate": src_rate, "src_channels": src_channels})
+        row = cur.fetchone()
+    return None if row is None else row[0]
+
+
+def slow_start_ended(mark: int, end: str, seconds: float) -> None:
+    """How the silence of that start ended, as a point's build_end:
+    'answered' once HQPlayer answered again, 'ended' when it went away or
+    was restarted in the build (read as "too heavy here")."""
+    with transaction() as cur:
+        cur.execute("""UPDATE hqp_ab_slow_starts SET build_end = %s::hqp_build_end, build_s = %s
+                        WHERE id = %s""", (end, round(seconds, 1), mark))
+
+
 def context(endpoint: dict, *, mode: str, state: dict) -> Dict[str, Any]:
     """What a key holds besides the setting itself: the endpoint, its build
     and CUDA offload, the mode, the matrix profile and convolution."""
@@ -543,17 +575,28 @@ def headroom(ctx: Dict[str, Any], *, rate_out: int, filter: str, shaper: str,
     # mark by the rate that plays.
     asked = db_query(f"""
         SELECT * FROM (
-            SELECT DISTINCT ON (p.rate_hz, p.filter, p.shaper)
-                   p.rate_hz, p.filter, p.shaper, {_shown("p")} AS result, p.implied_from,
-                   p.implied_ok, p.at, p.id, {_IMPLIED_HOLDS} AS holds
-              FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
-             WHERE {_RUN_KEY} AND p.result <> 'failed'
-               AND p.src_rate = %(src_rate)s AND p.src_channels = %(src_channels)s
-               AND ((p.rate_hz IN (%(rate_out)s, %(asked)s)
-                     AND (p.shaper = %(shaper)s OR p.filter = %(filter)s))
-                    OR (p.filter = %(filter)s AND p.shaper = %(shaper)s))
-               AND {_lives("p")}
-             ORDER BY p.rate_hz, p.filter, p.shaper, p.at DESC, p.id DESC) newest
+            SELECT DISTINCT ON (rate_hz, filter, shaper) * FROM (
+                SELECT p.rate_hz, p.filter, p.shaper, {_shown("p")} AS result, p.implied_from,
+                       p.implied_ok, p.at, p.id, {_IMPLIED_HOLDS} AS holds
+                  FROM hqp_benchmark_points p JOIN hqp_benchmark_runs r ON r.id = p.run_id
+                 WHERE {_RUN_KEY} AND p.result <> 'failed'
+                   AND p.src_rate = %(src_rate)s AND p.src_channels = %(src_channels)s
+                   AND ((p.rate_hz IN (%(rate_out)s, %(asked)s)
+                         AND (p.shaper = %(shaper)s OR p.filter = %(filter)s))
+                        OR (p.filter = %(filter)s AND p.shaper = %(shaper)s))
+                   AND {_lives("p")}
+                UNION ALL
+                -- a comparison's own speed play, waited out past the build
+                -- limit (slow_start): the engine's answer at this key as a
+                -- point's is, for as long as the key holds
+                SELECT rate_hz, filter, shaper,
+                       CASE WHEN build_end = 'ended' THEN 'too_heavy' ELSE 'slow_start' END,
+                       NULL::integer, NULL::boolean, at, id, TRUE
+                  FROM hqp_ab_slow_starts
+                 WHERE {_KEY}
+                   AND src_rate = %(src_rate)s AND src_channels = %(src_channels)s
+                   AND rate_hz = %(rate_out)s AND shaper = %(shaper)s) answers
+             ORDER BY rate_hz, filter, shaper, at DESC, id DESC) newest
          WHERE result IN ('refused', 'unstarted', 'slow_start', 'too_heavy', 'implied') AND holds
          ORDER BY at DESC, id DESC
     """, {**ctx, **th, "rate_out": rate_out, "filter": filter, "shaper": shaper,

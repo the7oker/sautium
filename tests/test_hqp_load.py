@@ -38,7 +38,8 @@ MIGRATIONS = [Path(__file__).resolve().parent.parent / "desktop" / "migrations" 
                            "041_hqp_run_return_point.sql",
                            "042_hqp_run_point_onset.sql",
                            "043_hqp_run_point_onset_backfill.sql", "071_hqp_bench_63.sql",
-                           "077_hqp_build_end.sql", "096_ab_replays.sql")]
+                           "077_hqp_build_end.sql", "096_ab_replays.sql",
+                           "105_ab_slow_starts.sql")]
 
 
 def _status(**kw) -> TrackStatus:
@@ -222,9 +223,9 @@ def _ctx(conn, **kw):
 
 
 def _schema(conn):
-    """What 033 to 043, 071, 077 and 096 touch, as the catalogue describes it."""
+    """What 033 to 043, 071, 077, 096 and 105 touch, as the catalogue describes it."""
     tables = ("hqp_endpoints", "hqp_benchmark_runs", "hqp_dsp_samples", "hqp_dsp_speed",
-              "hqp_benchmark_points")
+              "hqp_benchmark_points", "hqp_ab_slow_starts")
     return (
         _q(conn, """SELECT table_name, column_name, data_type, udt_name, is_nullable, column_default
                       FROM information_schema.columns WHERE table_name = ANY(%s)
@@ -241,7 +242,7 @@ def _schema(conn):
     )
 
 
-def test_033_to_043_071_077_and_096_re_apply_and_build_what_001_declares():
+def test_033_to_043_071_077_096_and_105_re_apply_and_build_what_001_declares():
     name = "sautium_hqp_load_mig_test"
     admin, nb = _make_db(name)
     try:
@@ -253,8 +254,8 @@ def test_033_to_043_071_077_and_096_re_apply_and_build_what_001_declares():
                 cur.execute(m.read_text())         # a no-op on 001's schema
         assert _schema(conn) == declared
         with conn.cursor() as cur:                 # a node that ran neither
-            cur.execute("""DROP TABLE hqp_benchmark_points, hqp_dsp_speed, hqp_dsp_samples,
-                                      hqp_benchmark_runs;
+            cur.execute("""DROP TABLE hqp_ab_slow_starts, hqp_benchmark_points, hqp_dsp_speed,
+                                      hqp_dsp_samples, hqp_benchmark_runs;
                            ALTER TABLE hqp_endpoints DROP COLUMN hqp_version, DROP COLUMN hqp_engine,
                              DROP COLUMN hqp_platform, DROP COLUMN cuda, DROP COLUMN host_cpu,
                              DROP COLUMN host_cores, DROP COLUMN host_gpu, DROP COLUMN host_ram_gb;
@@ -307,20 +308,60 @@ def test_033_to_043_071_077_and_096_re_apply_and_build_what_001_declares():
             cur.execute(MIGRATIONS[9].read_text())
         assert _schema(conn) == declared
         with conn.cursor() as cur:                 # a node that ran 071 before 077 existed
-            cur.execute("""ALTER TABLE hqp_benchmark_points DROP COLUMN build_end, DROP COLUMN build_s;
+            cur.execute("""DROP TABLE hqp_ab_slow_starts;
+                           ALTER TABLE hqp_benchmark_points DROP COLUMN build_end, DROP COLUMN build_s;
                            DROP TYPE hqp_build_end""")
-            cur.execute(MIGRATIONS[-2].read_text())
+            cur.execute(MIGRATIONS[-3].read_text())
+            cur.execute(MIGRATIONS[-1].read_text())    # 105's table is of that type
         assert _schema(conn) == declared
         with conn.cursor() as cur:                 # a node that ran 077 before 096 existed
             cur.execute("""ALTER TABLE hqp_dsp_samples DROP CONSTRAINT chk_hqp_dsp_samples_benchmark;
                            ALTER TABLE hqp_dsp_samples ADD CONSTRAINT chk_hqp_dsp_samples_benchmark
                              CHECK (source = 'benchmark' OR (run_id IS NULL AND dropout IS NULL))""")
-            cur.execute(MIGRATIONS[-1].read_text())
+            cur.execute(MIGRATIONS[-2].read_text())
         assert _schema(conn) == declared
         conn.close()
     finally:
         nb._drop_database(admin, name)
         admin.close()
+
+
+def test_a_comparisons_slow_start_is_read_beside_the_points_at_its_own_key(db):
+    """AB-5b (the live sitting of 2026-12-11): a start a comparison's speed
+    play waited out past the build limit is kept outside any run — a
+    comparison has none — and headroom's `refused` reads it as a point's
+    slow_start, at its own key alone, the newest answer there deciding."""
+    ctx = _ctx(db)
+    key = dict(mode="SDM (DSD)", matrix_profile=None, convolution=False, rate_out=11289600,
+               shaper="ASDM7ECv3", src_rate=44100, src_channels=2)
+
+    def refused(**kw):
+        ask = dict(rate_out=11289600, filter="poly-sinc-gauss-xla", shaper="ASDM7ECv3", src_rate=44100,
+                   src_channels=2)
+        ask.update(kw)
+        return hqp_load.headroom(ctx, **ask)["refused"]
+    mark = hqp_load.slow_start(db.endpoint_id, filter="poly-sinc-long-mp", **key)
+    assert refused() == {"filters": {"poly-sinc-long-mp": "slow_start"}, "shapers": {}}
+    hqp_load.slow_start_ended(mark, "answered", 153.04)
+    assert _q(db, "SELECT build_end::text, build_s FROM hqp_ab_slow_starts") == [("answered", 153.0)]
+    assert refused()["filters"] == {"poly-sinc-long-mp": "slow_start"}
+    # another shaper, output rate, source or matrix: another key, never asked there
+    assert refused(shaper="DSD7") == refused(rate_out=5644800) == refused(src_rate=96000) \
+        == refused(src_channels=6) == {"filters": {}, "shapers": {}}
+    assert hqp_load.headroom(_ctx(db, convolution=True), rate_out=11289600, filter="poly-sinc-gauss-xla",
+                             shaper="ASDM7ECv3", src_rate=44100, src_channels=2)["refused"]["filters"] == {}
+    # HQPlayer went away or was restarted in that build: too heavy here, as a point's
+    ended = hqp_load.slow_start(db.endpoint_id, filter="sinc-L", **key)
+    hqp_load.slow_start_ended(ended, "ended", 71.0)
+    assert refused()["filters"] == {"poly-sinc-long-mp": "slow_start", "sinc-L": "too_heavy"}
+    # the newest answer at the key decides: a benchmark that measured it since
+    run = _run_row(db)
+    _asked(db, run, "measured", filter="poly-sinc-long-mp", at="now() + interval '1 second'")
+    assert refused()["filters"] == {"sinc-L": "too_heavy"}
+    # an endpoint whose build was never read has no key to keep it at
+    with db.cursor() as cur:
+        cur.execute("UPDATE hqp_endpoints SET hqp_engine = NULL WHERE id = %s", (db.endpoint_id,))
+    assert hqp_load.slow_start(db.endpoint_id, filter="x", **key) is None
 
 
 def test_043_dates_a_return_point_kept_before_its_onset(db):
