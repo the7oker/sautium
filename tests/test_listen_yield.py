@@ -135,6 +135,8 @@ def bg(monkeypatch):
                                        "total": dict(bg._state["total"])})
     told = []
     monkeypatch.setattr(settings_router, "notify_library_subscribers", lambda: told.append(1))
+    # No database here: the text half's coverage is tests/test_bg_coverage_db.py's
+    monkeypatch.setattr(bg, "_count_coverage", lambda: None)
     bg.told = told
     return bg
 

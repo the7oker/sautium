@@ -133,8 +133,8 @@ _state: Dict[str, Any] = {
         "artists": 0,
         "similar": 0,
         "discography": 0,
-        "embeddings": 0,
     },
+    "coverage": None,            # the text half's, by kind: {embedded, waiting} (_count_coverage)
 }
 _thread: Optional[threading.Thread] = None
 
@@ -637,7 +637,6 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
             _set(current_step=key)
             stats = step(limit)
             summary[key] = stats
-            _bump("embeddings", stats.get("success", 0))
             backlog = backlog or _wants_more(stats, limit, ("failed",))
         if device.heavy_pass_wanted():
             device.call_when_idle(_wake_on_idle)
@@ -651,6 +650,68 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
 # bios it fetched, and a give-back per pass would load BGE-M3 again at each
 # (MODELS-ON-DEMAND-1 Q6). The loop's thread alone touches it.
 _drain_hold = None
+
+
+def _count_coverage() -> Dict[str, Dict[str, int]]:
+    """The text half's coverage, by kind: what is embedded and what its step
+    would take next — counted by each step's own pick (`pending_sql`), so
+    "waiting" is the step's queue and never a second guess of it."""
+    import enrichment_embeddings
+    import lyrics_embeddings
+    import text_embeddings
+    with get_db_context() as db:
+        return {"tracks": text_embeddings.coverage(db), "lyrics": lyrics_embeddings.coverage(db),
+                **enrichment_embeddings.coverage(db)}
+
+
+_recount_lock = threading.Lock()
+
+
+def recount() -> None:
+    """Count the text half's coverage again for This machine's rows, where
+    the text model runs here; the caller's Library wake says it. About 0.2 s
+    on a library of 38k tracks (BG-ROWS-1), so it is counted where vectors
+    are made (a pass's end, an analysis run's end) and when the owned set
+    changes (_LIBRARY_CHANGED) — never at a page's read, which a
+    scan asks for several times a second. A read for the page, as the page's
+    own: it does not wait for the music. Two at once count in turn, so the
+    later count's figures are the ones kept. A count that fails leaves the
+    figures it would have replaced and the work of its caller, the loop's DB
+    steps above all, as they were."""
+    import hardware_profile
+    if not hardware_profile.resolve().ml_available:
+        return
+    try:
+        _count_now()
+    except Exception as e:
+        logger.error(f"Counting the text embeddings failed: {e}", exc_info=True)
+
+
+def _count_now() -> None:
+    with _recount_lock:
+        _set(coverage=_count_coverage())
+
+
+# The library's own word that its owned set changed: a scan's end (every exit
+# of the scan queue — an import, a prune, a copy set aside as away — and an
+# HQPlayer library's import that added files) and files removed (the
+# media_files and hqp_library_files delete triggers, a copy set aside, a
+# track's id the canon rewrote); and each (re)connect, which sweeps what was
+# said while nobody listened — the loop's first figures among them, before a
+# first pass a listen may hold for hours.
+_LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
+
+
+def _recount_and_say(_notifies: Optional[list] = None) -> None:
+    """The listener's count: the database's trouble is the listener's to
+    outlive — said once, and the sweep made again on a new connection — so
+    it is not caught here (db_pool.Listener)."""
+    from routers.settings import notify_library_subscribers
+    _count_now()
+    notify_library_subscribers()
+
+
+_library_listener = None
 
 
 def _hold_text_for_the_drain() -> None:
@@ -769,6 +830,7 @@ def _loop() -> None:
     behind is followed by the next one at once (drain); otherwise the loop
     idles until the interval elapses or a wake lands. Exits when cancel is
     set."""
+    global _library_listener
     logger.info("Background enrichment loop started")
     from desktop.p2p import load_meter
     db_due_at = 0.0        # the first pass runs the DB steps too
@@ -778,6 +840,13 @@ def _loop() -> None:
         # Inside the try: a loop that cannot begin ends as one that stopped
         import hardware_profile
         hardware_profile.into_the_share()
+        # A stopped loop's figures are not this one's
+        _set(coverage=None)
+        if hardware_profile.resolve().ml_available:
+            from db_pool import Listener
+            _library_listener = Listener("coverage-listen", _LIBRARY_CHANGED,
+                                         on_notify=_recount_and_say, on_connect=_recount_and_say)
+            _library_listener.start()
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
         while not _cancel_flag():
@@ -808,6 +877,10 @@ def _loop() -> None:
                         _DB_RETRY_S if batch.get("retry_soon")
                         else _BATCH_INTERVAL_MIN * 60)
                     db_ran = True
+                # What the text half embedded and what the steps fetched for
+                # it, said at the pass's end below
+                if not _cancel_flag():
+                    recount()
             except Exception as e:
                 logger.error(f"Background batch failed: {e}", exc_info=True)
                 batch = {"error": str(e)}
@@ -869,6 +942,8 @@ def _loop() -> None:
             _set(current_step="idle")
             _sleep_until(_BATCH_INTERVAL_MIN * 60)
     finally:
+        if _library_listener is not None:
+            _library_listener.stop()
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)
@@ -937,6 +1012,8 @@ def is_running() -> bool:
 
 def status() -> Dict[str, Any]:
     """Snapshot of loop state for the UI."""
+    import hardware_profile
+    text_model = hardware_profile.resolve().models
     with _state_lock:
         return {
             "running":      _state["running"],
@@ -948,4 +1025,8 @@ def status() -> Dict[str, Any]:
             "last_batch":   _state["last_batch"],
             "totals":       dict(_state["total"]),
             "interval_min": _BATCH_INTERVAL_MIN,
+            # The text half: whether its model runs here (on, or the owner's
+            # switch off, or absent), and its coverage at the last pass
+            "text_model":   text_model,
+            "coverage":     _state["coverage"],
         }
