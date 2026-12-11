@@ -361,6 +361,7 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
     manager._chat_client = None
     manager._sync_server = None
     manager._on_identity_rotated_cb = None
+    manager._cert_state = None                  # born: no waiter for the certificate
     manager.db_dsn = "postgresql://unused"
 
     class _Diag:
@@ -414,6 +415,7 @@ def test_the_relay_off_notice_ends_the_slots_and_the_capability(monkeypatch):
     closed, withdrawn = [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running, manager._chat_client, manager._on_identity_rotated_cb = True, None, None
+    manager._cert_state = None
     manager.db_dsn = "postgresql://unused"
     manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
     manager._dht_service = SimpleNamespace(withdraw_capability=withdrawn.append)
