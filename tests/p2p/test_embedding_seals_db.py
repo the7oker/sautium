@@ -11,11 +11,12 @@ the migrations — skipped without a cluster.
 - 108's backfill counts a node's bundles once, and again is a no-op.
 - The readers that moved onto the counts answer, row for row, what their
   SQL before the move answered — the earlier SQL is kept here as the
-  oracle, verbatim from dev main 97c3cbb8: HELD_EMBEDDING (every reader of
-  "held": the announce tail, the holdings filter, the gap sets, the
-  importers), the carry's first-hand sealed set (its offer and
-  offer_is_cut), the enriched artists, the holdings version and the
-  notary's pending tracks."""
+  oracle, verbatim from dev main 97c3cbb8: HELD_EMBEDDING row by row (the
+  rule the gap sets and the importers compose too; the announce tail and
+  the holdings filter run whole), the carry's first-hand sealed set (its
+  offer and offer_is_cut), the enriched artists, the holdings version and
+  the notary's pending tracks.
+- A write with the triggers off is put right by embedding_seals_recount()."""
 
 import sys
 import threading
@@ -159,17 +160,14 @@ def _segments(cur, emb, states: str, first=0) -> None:
 
 
 def _exact(conn) -> None:
-    """The table is the recount: every bundle holding segments, its three
-    counts; a row whose segments all went stays at zero, nothing else."""
+    """The table is the recount, row for row: every bundle holding
+    segments, its three counts, and nothing else."""
     with conn.cursor() as cur:
-        cur.execute("""SELECT embedding_id, segments, unsigned, stamped FROM embedding_seals
-                        WHERE segments > 0 ORDER BY embedding_id""")
+        cur.execute("SELECT embedding_id, segments, unsigned, stamped FROM embedding_seals "
+                    "ORDER BY embedding_id")
         kept = cur.fetchall()
         cur.execute(RECOUNT)
         assert kept == cur.fetchall()
-        cur.execute("SELECT count(*) FROM embedding_seals WHERE segments = 0 "
-                    "AND (unsigned <> 0 OR stamped <> 0)")
-        assert cur.fetchone() == (0,)
 
 
 def _counts(conn, emb):
@@ -205,7 +203,18 @@ def test_each_kind_of_statement_moves_its_bundles_counts(conn):
                     (ea,))
         assert _counts(conn, ea) == (3, 0, 2)
         cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s", (eb,))
-        assert _counts(conn, eb) == (0, 0, 0)                  # stays at zero until its embedding goes
+        assert _counts(conn, eb) is None                       # no segments, no row
+        _exact(conn)
+        # what no writer of ours does, and the counts follow anyway
+        cur.execute("UPDATE embedding_segments SET embedding_id = %s WHERE embedding_id = %s "
+                    "AND segment_index = 2", (eb, ea))
+        assert (_counts(conn, ea), _counts(conn, eb)) == ((2, 0, 2), (1, 0, 0))
+        cur.execute("""INSERT INTO embedding_segments (embedding_id, segment_index, vector)
+                       VALUES (%s, 0, %s::vector), (%s, 5, %s::vector)
+                       ON CONFLICT (embedding_id, segment_index) DO UPDATE
+                       SET signature = NULL, author_pubkey = NULL, batch_root = NULL""",
+                    (ea, _vec(3), ea, _vec(4)))
+        assert _counts(conn, ea) == (3, 2, 1)
         _exact(conn)
         cur.execute("DELETE FROM embeddings WHERE id = %s", (eb,))   # the cascade
         assert _counts(conn, eb) is None
@@ -234,6 +243,24 @@ def test_a_drifted_count_is_loud(conn):
         cur.execute("DELETE FROM embedding_seals WHERE embedding_id = %s", (emb,))
         with pytest.raises(psycopg2.errors.CheckViolation):
             cur.execute("DELETE FROM embedding_segments WHERE embedding_id = %s", (emb,))
+
+
+def test_the_recount_repairs_a_write_made_with_the_triggers_off(conn):
+    """A hand backfill that turns the triggers off for speed moves no count
+    (an undercount no CHECK sees); the one recount puts them right."""
+    with conn.cursor() as cur:
+        t = _track(cur)
+        emb = _bundle(cur, t, _source(cur, t), "ss")
+        cur.execute("ALTER TABLE embedding_segments DISABLE TRIGGER USER")
+        try:
+            cur.execute("UPDATE embedding_segments SET signature = NULL, author_pubkey = NULL, "
+                        "batch_root = NULL WHERE embedding_id = %s", (emb,))
+        finally:
+            cur.execute("ALTER TABLE embedding_segments ENABLE TRIGGER USER")
+        assert _counts(conn, emb) == (2, 0, 2)                  # drifted, silently
+        cur.execute("SELECT embedding_seals_recount()")
+    assert _counts(conn, emb) == (2, 2, 0)
+    _exact(conn)
 
 
 def test_an_import_counts_the_bundle_it_writes_and_the_one_it_replaces(conn, scratch_dsn):

@@ -629,7 +629,10 @@ bio keywords). See `PROGRESS.md` design decisions.
 **Each embedding's seal state is a row the database keeps** (since
 2026-12-11, ANALYSED-SET-1, migration 108): `embedding_seals` holds, per
 bundle, how many segments it has, how many are unsigned, and how many are
-sealed and stamped. One statement trigger per kind of write on
+sealed and stamped — a row exactly while the bundle has segments, and no
+foreign key of its own: an embedding's delete reaches it only through
+its segments' cascade, so it never waits on a notary holding them in a
+second order. One statement trigger per kind of write on
 `embedding_segments` (insert, update, delete, truncate) moves the counts
 by the statement's own deltas, so no writer carries code for it — the
 analysis pass, an import, the notary, the seal guard's shed, a merge, a
@@ -641,7 +644,11 @@ notary owes (`sign_audio._pending_tracks`). The rows are keyed by the
 bundle and never by its track, so a merge or a rename that re-points
 `embeddings.track_id` leaves them as they are. Counts move only by
 deltas, which commute; a count that would go negative is refused by the
-table's CHECK, loudly.
+table's CHECK, loudly. A write of segments with the triggers off
+(`session_replication_role = replica`, `DISABLE TRIGGER` — a hand
+backfill's speed-up) moves no count and no CHECK sees it: such work ends
+with `SELECT embedding_seals_recount();`, the one recount (108's backfill
+is the same call).
 
 ### A record version per kind
 

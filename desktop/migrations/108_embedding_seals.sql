@@ -5,12 +5,15 @@
 -- "Each bundle's seal state" block, whose comment says why; idempotent: a
 -- no-op on the schema 001 just created.
 --
--- The backfill counts every bundle once, in this file's transaction: the
--- triggers exist before it and CREATE TRIGGER holds embedding_segments
--- against writers until the commit, so no segment is written between the
--- count and the triggers. One sequential read of embedding_segments (the
--- master's copy of 2026-12-11: 510 k segments, 138 k pages, 1.1 GB; 0.86 s
--- warm on Legion, a few seconds on the Pi) and ~42 k small rows.
+-- The backfill (embedding_seals_recount) counts every bundle once, in this
+-- file's transaction: the triggers exist before it, and DROP TRIGGER holds
+-- embedding_segments ACCESS EXCLUSIVE until the commit — readers and
+-- writers both wait, at the backend's start before anything serves, and
+-- the file waits for a reader already open. No segment is written between
+-- the count and the triggers. One sequential read of embedding_segments
+-- (the master's copy of 2026-12-11: 510 k segments, 138 k pages, 1.1 GB;
+-- 0.86 s warm on Legion, a few seconds on the Pi) and ~42 k small rows,
+-- analysed at once so the readers' first plans have their statistics.
 
 -- The notary's records owed a seal, by their partial indexes (001 beside
 -- idx_audio_features_unstamped and idx_track_instruments_unstamped).
@@ -20,7 +23,13 @@ CREATE INDEX IF NOT EXISTS idx_track_instruments_unsigned
     ON track_instruments (track_id) WHERE signature IS NULL;
 
 CREATE TABLE IF NOT EXISTS embedding_seals (
-    embedding_id INTEGER PRIMARY KEY REFERENCES embeddings(id) ON DELETE CASCADE,
+    -- no foreign key, on purpose: a row lives exactly while its bundle holds
+    -- segments, and those name their embedding. A cascade from embeddings of
+    -- its own would race the one through embedding_segments, in whichever
+    -- order a restore re-created them, and could deadlock a notary's
+    -- statement against an embedding's delete; through the segments alone,
+    -- the delete waits at the notary's rows and holds none of these.
+    embedding_id INTEGER PRIMARY KEY,
     segments INTEGER NOT NULL,
     unsigned INTEGER NOT NULL,
     stamped  INTEGER NOT NULL,
@@ -32,10 +41,12 @@ CREATE TABLE IF NOT EXISTS embedding_seals (
 -- One recount per statement from its transition tables, never per row: a
 -- seed import or a peer pull writes segments by the hundred thousand. The
 -- rows are made first (a bundle's first segments; a row a delete would miss
--- is drift, and the CHECK says so), then locked in embedding_id order, so
--- two statements over overlapping bundles wait for each other and never
--- deadlock, then moved by their deltas. A bundle whose embedding is gone
--- (the cascade from embeddings) has no row to move.
+-- is drift, and the CHECK says so) — and making one waits at a row another
+-- open statement moved while holding none of this table — then locked in
+-- embedding_id order, so two statements over overlapping bundles wait for
+-- each other rather than deadlock; then moved by their deltas, and a row
+-- left with no segments goes. (Two transactions of several statements each
+-- can still meet in opposite orders, as their segment rows always could.)
 CREATE OR REPLACE FUNCTION embedding_seals_shift() RETURNS trigger AS $$
 DECLARE
     delta embedding_seals[];
@@ -76,7 +87,6 @@ BEGIN
     END IF;
     INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
     SELECT d.embedding_id, 0, 0, 0 FROM unnest(delta) d
-     WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.id = d.embedding_id)
      ORDER BY d.embedding_id
     ON CONFLICT (embedding_id) DO NOTHING;
     PERFORM 1 FROM embedding_seals z
@@ -89,6 +99,9 @@ BEGIN
            stamped  = z.stamped + d.stamped
       FROM unnest(delta) d
      WHERE z.embedding_id = d.embedding_id;
+    DELETE FROM embedding_seals z
+     WHERE z.embedding_id IN (SELECT d.embedding_id FROM unnest(delta) d WHERE d.segments < 0)
+       AND z.segments = 0;
     RETURN NULL;
 END $$ LANGUAGE plpgsql;
 
@@ -115,10 +128,25 @@ CREATE TRIGGER trg_embedding_segments_seals_trunc
 AFTER TRUNCATE ON embedding_segments
 FOR EACH STATEMENT EXECUTE FUNCTION embedding_seals_shift();
 
-INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
-SELECT embedding_id, count(*),
-       count(*) FILTER (WHERE signature IS NULL),
-       count(*) FILTER (WHERE signature IS NOT NULL AND batch_root IS NOT NULL)
-  FROM embedding_segments
- GROUP BY embedding_id
-ON CONFLICT (embedding_id) DO NOTHING;
+-- The one recount: the delta's backfill, and the repair after anything
+-- that wrote segments with the triggers off (session_replication_role =
+-- replica, ALTER TABLE … DISABLE TRIGGER — a hand backfill's speed-up):
+-- such a write moves no count, and only this puts them right. Writers wait
+-- for it (SHARE), readers do not.
+CREATE OR REPLACE FUNCTION embedding_seals_recount() RETURNS void AS $$
+    LOCK TABLE embedding_segments IN SHARE MODE;
+    DELETE FROM embedding_seals;
+    INSERT INTO embedding_seals (embedding_id, segments, unsigned, stamped)
+    SELECT embedding_id, count(*),
+           count(*) FILTER (WHERE signature IS NULL),
+           count(*) FILTER (WHERE signature IS NOT NULL AND batch_root IS NOT NULL)
+      FROM embedding_segments
+     GROUP BY embedding_id;
+$$ LANGUAGE sql;
+
+-- The notary's wake reads the bundles owing a seal, and none of the rest.
+CREATE INDEX IF NOT EXISTS idx_embedding_seals_unsigned
+    ON embedding_seals (embedding_id) WHERE unsigned > 0;
+
+SELECT embedding_seals_recount();
+ANALYZE embedding_seals;
