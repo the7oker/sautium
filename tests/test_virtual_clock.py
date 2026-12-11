@@ -231,8 +231,10 @@ WALL_READS = {
     # clock ran 4.9 % slow there (its own comment)
     "playback.dlna_backend": {"DlnaBackend._clock"},
     "playback.hqp_backend": {"HqpBackend._rate_notice_now"},   # the rate notice's `since`
-    # build_s: the silence's start and HQPlayer's answer after it (span)
-    "playback.hqp_benchmark": {"_outlast", "_watch_build", "_end_read"},
+    # build_s: the silence's start and HQPlayer's answer after it (span) —
+    # a comparison's too, whose timing play dates the silence from its Play
+    "playback.hqp_ab": {"Sitting._outwait", "Sitting._not_started"},
+    "playback.hqp_benchmark": {"_outlast", "_outlasted", "_watch_build", "_end_read"},
     "playback.hqp_diagnostics": {"Attempt",              # Attempt.at: when it began, for a person
                                  "note_refused",          # the notice's `since`
                                  "read_log"},             # when HQPlayer's log was read

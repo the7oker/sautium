@@ -354,6 +354,9 @@ def test_this_machines_two_rows_are_folded_the_newer_speed_kept_nothing_dropped(
     cur.execute("INSERT INTO hqp_dsp_samples (hqp_endpoint_id, hqp_engine, source, mode, rate_out, filter, shaper, "
                 "convolution, adaptive, src_rate, src_channels, src_sdm, process_speed) VALUES "
                 "(%s, '6.3.3', 'listen', 'PCM', 705600, 'sinc-L', 'none', false, false, 44100, 2, false, 2.0)", (old,))
+    cur.execute("INSERT INTO hqp_ab_slow_starts (hqp_endpoint_id, hqp_engine, mode, convolution, rate_hz, filter, "
+                "shaper, src_rate, src_channels) VALUES (%s, '6.3.3', 'PCM', false, 705600, 'sinc-L', 'none', "
+                "44100, 2)", (old,))
     album = "6f1c2a3e-0000-4000-8000-0000000000b1"
     cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Fold')", (album,))
     cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
@@ -363,8 +366,9 @@ def test_this_machines_two_rows_are_folded_the_newer_speed_kept_nothing_dropped(
                 "WHERE s.started_at = '2026-12-03 20:00+00'")
     assert cur.fetchall() == [("first",)]
     cur.execute("SELECT hqp_endpoint_id FROM hqp_dsp_samples UNION ALL "
+                "SELECT hqp_endpoint_id FROM hqp_ab_slow_starts UNION ALL "
                 "SELECT hqp_endpoint_id FROM album_variants WHERE album_id = %s", (album,))
-    assert cur.fetchall() == [(keep,), (keep,)]
+    assert cur.fetchall() == [(keep,), (keep,), (keep,)]
     cur.execute("SELECT filter, last_seen::date::text FROM hqp_dsp_speed WHERE hqp_endpoint_id = %s ORDER BY filter",
                 (keep,))
     assert cur.fetchall() == [("poly-sinc-gauss", "2026-11-20"), ("sinc-L", "2026-12-05"), ("sinc-M", "2026-12-02")]
@@ -375,6 +379,14 @@ def test_this_machines_two_rows_are_folded_the_newer_speed_kept_nothing_dropped(
     assert cur.fetchall() == [(keep,)]
     cur.execute("SELECT id, host FROM hqp_endpoints ORDER BY id")
     assert cur.fetchall() == [(keep, "127.0.0.1")]
+
+
+def test_a_fold_moves_every_table_that_names_an_endpoint(cur):
+    """A table missing from the fold's list loses its rows with the row
+    that goes (ON DELETE CASCADE): the list is the catalogue's."""
+    cur.execute("SELECT conrelid::regclass::text FROM pg_constraint "
+                "WHERE contype = 'f' AND confrelid = 'hqp_endpoints'::regclass")
+    assert {name for name, in cur.fetchall()} == set(hqp_library._ENDPOINT_TABLES)
 
 
 @pytest.mark.parametrize("facts", ["another machine's", "another HQPlayer's", "none"])
