@@ -174,7 +174,8 @@ def test_the_launcher_s_writers_keep_another_key_s_documents(launcher, tmp_path,
     kept = _write(tmp_path, CERT, theirs)
     other = _key()
     from desktop.p2p import email_verify
-    monkeypatch.setattr(email_verify, "_post_worker", lambda path, body: certificate(other))
+    monkeypatch.setattr(email_verify, "post_worker",
+                        lambda path, body: email_verify.WorkerAnswer(certificate(other), True))
     assert birth_cert.request_certificate(other, lambda message: b"\0" * 64) is not None
     assert _aside(tmp_path) == {CERT: kept}
     assert _moved_said(caplog, CERT, theirs["pubkey"], other)

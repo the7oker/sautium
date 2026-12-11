@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +53,12 @@ EMAIL_CLASSES = ("major", "other", "disposable")
 
 # A node with an account whose certificate the authority did not give (not
 # reached, or not answering yet) asks again at its failure's deadline: the
-# first RETRY_FIRST_S on, each next one twice as far, up to RETRY_LAST_S — on
-# both runtimes. The launcher also asks at an event that says the internet
-# answers again (P2PManager._authority_may_answer), never sooner than
-# REACH_FLOOR_S after its last ask: a stream that reconnects again and again
-# costs the authority one ask a minute at most.
+# first RETRY_FIRST_S on, each next one twice as far, up to RETRY_LAST_S, and
+# never before the wait a 429 named — on both runtimes. The launcher also asks
+# at an event that says the internet answers again, when its last ask did not
+# reach the authority (P2PManager._authority_may_answer), never sooner than
+# REACH_FLOOR_S after it: a stream that reconnects again and again costs the
+# authority one ask a minute at most, and one that refused nothing more.
 RETRY_FIRST_S = 300
 RETRY_LAST_S = 3600
 REACH_FLOOR_S = 60
@@ -215,30 +216,55 @@ def request_certificate(pubkey_hex: Optional[str] = None,
     derived-but-not-yet-saved identity (wizard flows). The verified result
     is persisted next to the identity either way — the derivation is
     deterministic, so the file stays valid after create_account()."""
-    if pubkey_hex is None:
+    return ask_certificate(pubkey_hex, sign_fn).cert
+
+
+class Asked(NamedTuple):
+    """An ask's outcome: the certificate stored, else whether the authority
+    answered (a refusal: an event that says the internet answers says
+    nothing new of it) and the wait its 429 named."""
+    cert: Optional[dict]
+    answered: bool
+    retry_after: Optional[int] = None
+
+
+def ask_certificate(pubkey_hex: Optional[str] = None, sign_fn=None) -> Asked:
+    """request_certificate, with what the authority's answer said. For this
+    node's saved identity, the certificate is stored only while that identity
+    is still this node's: an ask signed before a rotation that answers after
+    it is the old key's, and its file would push the new key's aside."""
+    own = pubkey_hex is None
+    if own:
         from desktop.node_identity import get_account_info, sign_message
         info = get_account_info()
         if not info:
-            return None
+            return Asked(None, False)
         pubkey_hex = info["public_key_hex"]
         sign_fn = sign_message
 
     pubkey = pubkey_hex.lower()
     signature = sign_fn(f"birth:{pubkey}".encode("utf-8")).hex()
 
-    from desktop.p2p.email_verify import _post_worker
-    cert = _post_worker("/birth-certificate", {
+    from desktop.p2p.email_verify import post_worker
+    answer = post_worker("/birth-certificate", {
         "pubkey_hex": pubkey,
         "signature": signature,
     })
-    if not cert or cert.get("pubkey") != pubkey or not verify_certificate(cert):
-        logger.warning("birth cert request failed or returned invalid cert")
-        return None
+    cert = answer.body
+    if (not isinstance(cert, dict) or cert.get("pubkey") != pubkey
+            or not verify_certificate(cert)):
+        if answer.answered:
+            logger.warning("birth cert request refused or returned an invalid cert")
+        return Asked(None, answer.answered, answer.retry_after)
+    if own and (_own_pubkey_hex() or "").lower() != pubkey:
+        logger.info("birth cert for %s… not stored: the identity changed while it was asked",
+                    pubkey[:8])
+        return Asked(None, True)
 
     _write(cert)
     logger.info("identity cert obtained (issued_at=%s method=%s)",
                 cert["issued_at"], cert["method"])
-    return cert
+    return Asked(cert, True)
 
 
 def ensure_certificate() -> Optional[dict]:

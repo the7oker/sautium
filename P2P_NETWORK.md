@@ -811,15 +811,16 @@ catalogue (§ "Carry", the carry filters).
   only for its own account. DATABASE_ARCHITECTURE § External services.
 - A node whose certificate the authority did not give (not reached, or not
   answering) asks again at the failure's own deadline, 5 minutes on and
-  twice as far each time up to an hour (`birth_cert.RETRY_FIRST_S`), on both
-  runtimes; a certificate a route stored meanwhile is taken at once. Since
-  2026-12-11 (CERT-ON-REACH-1) the launcher, whose start until then was its
-  only ask in a session, also asks at an event that says the internet
-  answers again — the DHT filled from nodes that answered, the master's
-  wake stream connected, the verdict turned reachable — never sooner than a
-  minute after its last ask; at the certificate's arrival its identity
-  worker starts, the wizard's Last.fm request opens its page and the
-  start's pickup runs.
+  twice as far each time up to an hour (`birth_cert.RETRY_FIRST_S`), never
+  before the wait a 429 named, on both runtimes; a certificate a route
+  stored meanwhile is taken at once. Since 2026-12-11 (CERT-ON-REACH-1) the
+  launcher, whose start until then was its only ask in a session, also asks
+  at an event that says the internet answers again — the DHT filled from
+  nodes that answered, the master's wake stream connected, the verdict
+  turned reachable — when its last ask did not reach the authority, never
+  sooner than a minute after it (an ask the authority refused waits out its
+  deadline); at the certificate's arrival its identity worker starts, the
+  wizard's Last.fm request opens its page and the start's pickup runs.
 
 ### Witness records — SHIPPED 2026-11-02 (BIRTH-SYNC slice 1)
 - Every node keeps a local record of the identities it meets: for each

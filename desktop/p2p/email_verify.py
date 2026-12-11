@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from desktop import tls_trust
 from desktop.p2p import chat_wire
@@ -38,26 +38,46 @@ _HEADERS = {
 }
 
 
-def _post_worker(path: str, payload: dict) -> Optional[dict]:
-    """POST to the Worker API. Returns response dict or None on failure."""
+class WorkerAnswer(NamedTuple):
+    """A POST's outcome: the JSON body of a success; whether the Worker
+    answered at all (a refusal included) — False when no answer came back
+    (no network, no route, a connection lost); and the wait a 429 named."""
+    body: Optional[dict]
+    answered: bool
+    retry_after: Optional[int] = None
+
+
+def post_worker(path: str, payload: dict) -> WorkerAnswer:
+    """POST to the Worker API."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{VERIFY_WORKER_URL}{path}",
+        method="POST",
+        data=data,
+        headers=_HEADERS,
+    )
     try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"{VERIFY_WORKER_URL}{path}",
-            method="POST",
-            data=data,
-            headers=_HEADERS,
-        )
         resp = urllib.request.urlopen(req, timeout=15, context=tls_trust.context())
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read()
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
         # A busy Worker is an anomaly the next try recovers from, not a failure.
         (logger.warning if e.code == 429 else logger.error)(f"Worker {path} failed ({e.code}): {body}")
-        return None
+        retry = (e.headers or {}).get("Retry-After", "")
+        return WorkerAnswer(None, True, int(retry) if retry.isdigit() else None)
     except Exception as e:
         logger.error(f"Worker {path} failed: {e}")
-        return None
+        return WorkerAnswer(None, False)
+    try:
+        return WorkerAnswer(json.loads(raw.decode("utf-8")), True)
+    except ValueError as e:
+        logger.error(f"Worker {path} answered no JSON: {e}")
+        return WorkerAnswer(None, True)
+
+
+def _post_worker(path: str, payload: dict) -> Optional[dict]:
+    """POST to the Worker API. Returns response dict or None on failure."""
+    return post_worker(path, payload).body
 
 
 # -------------------------------------------------------------------
