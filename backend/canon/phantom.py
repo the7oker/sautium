@@ -61,7 +61,8 @@ _STUB_DUE_SQL = """(a.last_mb_sync IS NULL
 # trimmed and lowered here. MusicBrainz's schema holds every artist name to
 # controlled_for_whitespace (no space at either end), so lower(name) is the
 # canon's key on its side and idx_mb_artist_name_lower serves the probe —
-# lower(btrim(name)) read no index and scanned the whole dump.
+# lower(btrim(name)) read no index and scanned the whole dump. A slice is cut
+# from a dump: a padded row one carried is not found, as no MB name is padded.
 NAME_PROBE_SQL = ("SELECT lower(name) AS ln, gid::text AS gid "
                   "FROM mb_artist WHERE lower(name) = ANY(%(n)s)")
 
