@@ -10317,8 +10317,8 @@
       if (key !== 'machine') return null;
       // the most urgent first (MORE-IA-2 § 4.1): the supply, HQPlayer here, an update, else the board.
       // HQPlayer's DAC before its state: the notice stands only while the output is HQPlayer here
-      // and its unit runs (hqp_here.dac_gone, B-415), so it never meets "HQPlayer off", and a DAC
-      // gone is the cause of the HQPlayer stuck it leaves
+      // and the host's word has its unit running (hqp_here.dac_gone, B-415) — the word "HQPlayer
+      // off" reads too — and a DAC gone is the cause of the HQPlayer stuck it leaves
       if (notices.get('power.undervoltage') || supplyWeak(_hardware && _hardware.power)) return ['bad', 'Weak supply'];
       if (notices.get('hqplayer.dac_gone')) return ['bad', "HQPlayer's DAC gone"];
       const here = this._here;

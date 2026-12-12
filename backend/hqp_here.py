@@ -178,11 +178,12 @@ def follow() -> None:
         if link is not None and _watching is None:
             _watching = link.watch(_heard)
     # The DAC's notice stands only while the output is HQPlayer here
-    # (dac_gone): a DAC away is said again at every event that moves that
+    # (dac_gone): a DAC away is said again at every event that moves that —
+    # to the notices alone: the HQPlayer screen's DAC row is not the output's
     with _dac.lock:
         away = _dac.gone_since is not None
     if away:
-        _said()
+        _notify_notices()
 
 
 def _wanted():
@@ -284,7 +285,8 @@ def dac_gone() -> Optional[str]:
     `hqplayer.dac_gone` — or None. Said only where that DAC is the node's
     way to sound (B-415): the saved output is HQPlayer, the one this node
     drives is on this machine, HQPlayer plays to that card now, and the
-    host's word does not have it stopped. With the output a renderer, the
+    host's word does not have it stopped (its last word: a unit stopped
+    outside Sautium is heard at the host's next answer). With the output a renderer, the
     browser or another HQPlayer, or HQPlayer here not running, a card gone
     is the DAC row of HQPlayer on this machine alone: Sautium has no output
     of its own to a DAC. Every event that moves the output or the pick says
@@ -395,14 +397,18 @@ def _read_cards() -> None:
             _present(card, present)
 
 
-def _said() -> None:
-    """The notices and the HQPlayer screen hear it."""
+def _notify_notices() -> None:
     from db_pool import db_execute
-    from routers.settings import _tell_library_streams
     try:
         db_execute("NOTIFY sautium_notices")
     except Exception:
         logger.exception("the DAC's notice was not raised")
+
+
+def _said() -> None:
+    """The notices and the HQPlayer screen hear it."""
+    from routers.settings import _tell_library_streams
+    _notify_notices()
     _tell_library_streams("hqplayer_here")
 
 

@@ -197,7 +197,6 @@ def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_chang
     assert out["elsewhere"]["machine"] == ["Raspberry Pi 5", "", 7] and out["elsewhere"]["support"] == ["", "", 4]
 
 
-
 DAC_COPY_DRIVER = r"""
 'use strict';
 const escapeHtml = s => String(s).replace(/</g, '&lt;');
@@ -229,6 +228,7 @@ def test_the_dac_gone_notice_names_hqplayers_dac():
     assert out["bare"][0] == "HQPlayer's DAC is disconnected"
     assert out["bare"][2:] == ["HQPlayer on this machine", "more/machine-hqplayer"]
     assert "the DAC is back" not in src and "'DAC gone'" not in src
+
 
 def test_mores_sections_have_their_addresses_and_the_ways_in_lead_there():
     """MORE-IA-2 § 7: Network, This machine (its HQPlayer page under it),
