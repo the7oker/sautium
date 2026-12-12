@@ -2635,10 +2635,11 @@ CREATE TABLE IF NOT EXISTS lastfm_outbox (
 -- never stored. One pair holds at most one scored row and any number of edge
 -- rows. Derived and
 -- node-local: never signed, synced, carried, in a share file or in the seed;
--- no Last.fm row is read to make it. artist_kin_seeds holds, per seed, the
--- digest of the inputs its rows were computed from (a seed whose mark is the
--- node's current one is skipped) and whether a person asked for a not-owned
--- seed by opening its page.
+-- no Last.fm row is read to make it. artist_kin_seeds holds, per seed and
+-- per part of its rows (the library list, the outward list, the links, the
+-- sittings), the digest of the inputs that part was computed from (a part
+-- whose mark is the node's current one is skipped; KIN-IDLE-1, 2026-12-12)
+-- and whether a person asked for a not-owned seed by opening its page.
 DO $$ BEGIN
     CREATE TYPE artist_kin_side AS ENUM ('library', 'outward');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -2669,11 +2670,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_artist_kin_scored
 CREATE INDEX IF NOT EXISTS idx_artist_kin_kin ON artist_kin (kin_artist_id);
 
 CREATE TABLE IF NOT EXISTS artist_kin_seeds (
-    artist_id   UUID PRIMARY KEY REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
-    scored_mark BYTEA,
-    edges_mark  BYTEA,
-    asked       BOOLEAN NOT NULL DEFAULT FALSE,
-    computed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    artist_id     UUID PRIMARY KEY REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    asked         BOOLEAN NOT NULL DEFAULT FALSE,
+    computed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    library_mark  BYTEA,
+    outward_mark  BYTEA,
+    links_mark    BYTEA,
+    sittings_mark BYTEA
 );
 
 -- One row per artist name the pending scrobbles carry: the canon decision is

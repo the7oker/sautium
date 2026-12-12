@@ -442,7 +442,8 @@ class AudioEmbeddingGenerator:
             ON CONFLICT (track_id, model_id) DO UPDATE
                SET vector = EXCLUDED.vector,
                    analysis_source_id = EXCLUDED.analysis_source_id,
-                   analysis_version = EXCLUDED.analysis_version
+                   analysis_version = EXCLUDED.analysis_version,
+                   updated_at = CURRENT_TIMESTAMP
             RETURNING id
         """), {"tid": str(track_id), "mid": str(model.id),
                "vec": str(mean), "sid": analysis_source_id,
