@@ -21393,7 +21393,7 @@
   // act asked or going, an update, a backup being made, another program's
   // hold on the shutdown, the agent's floor after the machine's start. The
   // times are this page's clock's to write (machineClock). An answer that
-  // refused or failed is the card's line. Draft words (PI-POWER-1, level C).
+  // refused or failed is the card's line. The owner's words, 2026-12-12 (PI-POWER-1).
   const machineSince = '<span class="mono" data-machine-since></span>';
   const MACHINE_GOING = {
     stop: { asked: `Stop asked ${machineSince} ago: waiting for the host agent to take it.`,
@@ -21932,7 +21932,7 @@
   // unplugged after it): a dialog; a restart's page reconnects by itself: a
   // toast. `wait`: an
   // analysis finishes the track it is on first, where the models run on
-  // the CPU (the hardware answer's stop_wait). Draft words (PI-POWER-1).
+  // the CPU (the hardware answer's stop_wait). The owner's words, 2026-12-12 (PI-POWER-1).
   async function machineAct(verb, wait) {
     const first = wait ? ` ${escapeHtml(wait)}` : '';
     // A node with a host agent: its console step is ./sautium, with its folder or where
@@ -21947,7 +21947,7 @@
     } : verb === 'reboot' ? {
       title: 'Restart this machine?',
       message: 'Music stops and Sautium stops, then the whole machine restarts: HQPlayer, the disks and '
-             + `everything else on it. Sautium is back in a few minutes.${first}`,
+             + `everything else on it. Sautium is back in a minute or two.${first}`,
       confirmText: 'Restart',
     } : {
       title: 'Turn off this machine?',

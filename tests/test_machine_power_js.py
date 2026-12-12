@@ -7,7 +7,7 @@ missing, the one command that prints the missing step, the floor's countdown
 under the machine's two, what goes and what the agent refused; nothing where the node has no agent but on the Linux file's node,
 which is told the agent brings them. The question, the node's refusal and
 what follows a request (the report on every other page:
-test_change_reports). Words are drafts (level C)."""
+test_change_reports). The owner's words, 2026-12-12."""
 
 import json
 import re
@@ -417,7 +417,7 @@ const fetch = async (url, init) => { posted.push([url, init.method]); return ans
     assert out["asked"][:2] == [
         {"title": "Restart this machine?",
          "message": "Music stops and Sautium stops, then the whole machine restarts: HQPlayer, the disks and "
-                    "everything else on it. Sautium is back in a few minutes.",
+                    "everything else on it. Sautium is back in a minute or two.",
          "confirmText": "Restart"},
         {"title": "Turn off this machine?",
          "message": "Music stops and Sautium stops, then the machine turns off. Sautium comes back when the machine "

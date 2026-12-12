@@ -462,7 +462,7 @@ _MAKER_SQL = """
      LIMIT 1"""
 
 
-# Draft words (PI-POWER-1, level C)
+# The owner's words, 2026-12-12 (PI-POWER-1)
 MACHINE_WORDS = {"stop": "stop Sautium", "reboot": "restart this machine", "poweroff": "turn off this machine"}
 MACHINE_GOING = {"stop": "Sautium is already stopping.", "reboot": "This machine is already restarting.",
                  "poweroff": "This machine is already turning off."}
