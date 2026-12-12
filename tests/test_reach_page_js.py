@@ -409,12 +409,15 @@ const draw = item => { const t = renderAlbumTile(item); t.on.click();
   if (t.dataset.albumId !== item.id) throw new Error('a tile without its album id');
   return { marked: t.classes.includes('is-not-here'),
            word: (t.innerHTML.match(/album-tile-out">([^<]*)</) || [])[1] || null,
-           held: t.innerHTML.includes('album-tile-held') }; };
+           held: t.innerHTML.includes('album-tile-held'),
+           phantom: t.classes.includes('is-phantom') }; };
 console.log(JSON.stringify({
   here: draw({ id: 'a', title: 'Here', artist: 'A', not_here: null }),
   disk: draw({ id: 'b', title: 'Out', artist: 'A', not_here: 'disk' }),
   away: draw({ id: 'c', title: 'Away', artist: 'A', not_here: 'away' }),
   held: draw({ id: 'd', title: 'Held', artist: 'A', location: 'hqplayer' }),
+  owned: draw({ id: 'e', title: 'His', artist: 'A', is_owned: true, not_here: null }),
+  phantom: draw({ id: 'f', title: 'Not His', artist: 'A', is_owned: false, not_here: null }),
   opened,
 }));
 """
@@ -425,11 +428,25 @@ def test_a_tile_of_an_album_that_is_out_keeps_its_place_dimmed_with_the_one_word
     Recommendations rows an album whose disk is out, or whose copy is away,
     stays, marked; the tap opens its page as any tile's does."""
     out = _node(TILE_DRIVER)
-    assert out["here"] == {"marked": False, "word": None, "held": False}
-    assert out["disk"] == {"marked": True, "word": "not connected", "held": False}
-    assert out["away"] == {"marked": True, "word": "away", "held": False}
-    assert out["held"] == {"marked": False, "word": None, "held": True}
-    assert out["opened"] == [["album", "a"], ["album", "b"], ["album", "c"], ["album", "d"]]
+    assert out["here"] == {"marked": False, "word": None, "held": False, "phantom": False}
+    assert out["disk"] == {"marked": True, "word": "not connected", "held": False, "phantom": False}
+    assert out["away"] == {"marked": True, "word": "away", "held": False, "phantom": False}
+    assert out["held"] == {"marked": False, "word": None, "held": True, "phantom": False}
+    assert out["opened"][:4] == [["album", "a"], ["album", "b"], ["album", "c"], ["album", "d"]]
+
+
+def test_a_recommended_album_none_of_whose_files_is_his_is_dimmed_as_a_phantom():
+    """B-416: the Recommendations and seed-pick rows hold albums with no
+    owned file; the tile takes .is-phantom (the 0.55 dim every phantom tile
+    has) by `is_owned` false alone — an owned album, or a row that does not
+    say, stays solid — and never also the not-here mark, which is of his
+    files. It opens its page as any tile does."""
+    out = _node(TILE_DRIVER)
+    assert out["owned"] == {"marked": False, "word": None, "held": False, "phantom": False}
+    assert out["phantom"] == {"marked": False, "word": None, "held": False, "phantom": True}
+    assert out["opened"][4:] == [["album", "e"], ["album", "f"]]
+    css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
+    assert ".album-tile.is-phantom .album-cover { opacity: 0.55; }" in css
 
 
 SHELF_DRIVER = WORDS + "\n" + "\n".join([

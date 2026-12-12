@@ -3646,6 +3646,10 @@
     const tile = document.createElement('button');
     tile.type = 'button';
     tile.className = 'album-tile';
+    // An album none of whose files is his (a Recommendations or seed pick):
+    // dimmed as every phantom tile is. Never also is-not-here — that mark
+    // is of an owned album's files (album_away is NULL for one with none).
+    if (item.is_owned === false) tile.classList.add('is-phantom');
     const c = coverPlaceholderColors(title || artist || 'x');
     const url = coverUrl(item);
     // onerror hides the <img>, revealing the parent's gradient + label.

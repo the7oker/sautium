@@ -2024,6 +2024,16 @@ body.sautium-base {
   color: var(--color-text-dim);
 }
 
+/* Phantom album on a Home shelf (Recommendations, its seed picks) — the same
+   dim, beside the owned albums the shelf ranks it among (B-416). */
+.album-tile.is-phantom .album-cover { opacity: 0.55; }
+.album-tile.is-phantom .album-title {
+  color: var(--color-text-muted);
+}
+.album-tile.is-phantom .album-artist {
+  color: var(--color-text-dim);
+}
+
 /* Phantom (out-of-library) match in the Now Playing 'Similar tracks' list —
    dimmed like a phantom mosaic tile so it reads as "not in your library" beside
    owned rows; it streams on tap rather than playing a local file. */

@@ -267,3 +267,42 @@ def test_every_history_write_wakes_the_ranking_listener(cur):
     cur.connection.poll()
 
     assert [n.channel for n in cur.connection.notifies] == ["sautium_listens"] * 3
+
+
+def _hqp_album(cur, title):
+    """An album whose one copy is in an HQPlayer's library: owned, no
+    media_files row."""
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title) VALUES (%s, %s)", (album, title))
+    cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('Box') RETURNING id")
+    endpoint = cur.fetchone()[0]
+    cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                "VALUES (%s, %s, 'hqplayer', %s) RETURNING id",
+                (album, f"/smb/{album}", endpoint))
+    variant = cur.fetchone()[0]
+    cur.execute("INSERT INTO hqp_library_files (track_id, album_variant_id, hqp_path) "
+                "VALUES (%s, %s, %s)", (_track(cur), variant, f"/smb/{album}/01.flac"))
+    return album
+
+
+def test_a_recommended_album_says_whether_a_file_of_it_is_his(cur):
+    """The tile dims a phantom by `is_owned` (B-416): false for a tracklist
+    with no file, true for a copy here or one only an HQPlayer's library
+    holds (owned_files, never media_files alone) — on the organic ranking
+    and on the seed picks that fill its shortfall."""
+    model = _clap(cur)
+    (seed,) = _phantom_album(cur, "Heard Last", model, (1.0,))
+    _owned_album(cur, "Owned", model, (1.0, 0.1))
+    _phantom_album(cur, "Phantom", model, (1.0, 0.2))
+    picks = [_hqp_album(cur, "At the HQPlayer"), _album(cur, "Phantom Pick", _artist(cur, "Aurora"))]
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, position) VALUES (%s, %s, 1)",
+                (picks[1], _track(cur)))
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) "
+                "SELECT a, 1, n FROM unnest(%s::uuid[]) WITH ORDINALITY AS p(a, n)", (picks,))
+    _listen(cur, seed, datetime.now(timezone.utc) - timedelta(hours=2), 300)
+    home._ranking.rebuild()
+
+    shelf = home.get_recommendations(limit=4)["albums"]
+
+    assert {a["title"]: a["is_owned"] for a in shelf} == {
+        "Owned": True, "Phantom": False, "At the HQPlayer": True, "Phantom Pick": False}
