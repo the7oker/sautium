@@ -986,7 +986,10 @@ def _loop() -> None:
                     logger.debug(f"enrich notify failed: {e}")
                 minted = grew = False
 
-            if backlog:
+            # A text half the wait after the music held, and the wait ended
+            # while the DB steps ran (minutes on a Pi): its pass now, never
+            # at the next interval
+            if backlog or (_state["after_music"] and _text_half_line() is None):
                 continue
 
             _end_the_drain()

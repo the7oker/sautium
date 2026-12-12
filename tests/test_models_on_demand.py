@@ -436,7 +436,7 @@ def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_in_the_quiet_hours_an
     quiet = loop.index(night)
     assert quiet < loop.index("_run_local_model_steps()")
     tail = loop[quiet + len(night):]
-    assert tail.index("if backlog:\n                continue") < tail.index("_end_the_drain()")
+    assert tail.index("if backlog or ") < tail.index("_end_the_drain()")
     assert loop.count("_end_the_drain()") == 3      # the night's, the drain's end, and the loop's finally
 
 

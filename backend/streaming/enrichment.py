@@ -152,17 +152,19 @@ class _StreamWorker:
         if hold is not None:
             hold.end()
 
-    def _finished(self, track_id: str) -> None:
+    def _finished(self, track_id: str, again=None) -> None:
         """A job's end — run, or cancelled by a stop before it ran: the last
-        one is the queue's drain, which ends the models' hold."""
+        one is the queue's drain, which ends the models' hold. `again`: what
+        the job's work is, should the job be queued again in the same step
+        (_job_ended)."""
         with self._lock:
-            self._job_ended(track_id)
             self._jobs.pop(track_id, None)
+            self._job_ended(track_id, again)
             drained = not self._jobs
         if drained:
             self._drained()
 
-    def _job_ended(self, track_id: str) -> None:
+    def _job_ended(self, track_id: str, again) -> None:
         """Under _lock, in one step with the job's leaving the queue."""
 
     def _drained(self) -> None:
@@ -416,29 +418,26 @@ class PreviewEnricher(_StreamWorker):
         except Exception:
             logger.exception("preview enrichment failed for %s", track_id)
         finally:
-            self._finished(track_id)
-        if cut:
-            self._again(track_id, cut)
+            if cut:
+                logger.info("stream spool: %s's analysis stopped for the music; it goes again "
+                            "after it", track_id)
+            self._finished(track_id, cut)
 
-    def _again(self, track_id: str, spooled: tuple) -> None:
-        """A job the music cut: its pair, still in the spool, queued again —
-        unless a stream of the track spooled since its end has a job of its
-        own, or the worker stopped (the next start reads the spool)."""
-        logger.info("stream spool: %s's analysis stopped for the music; it goes again after it",
-                    track_id)
-        with self._lock:
-            if track_id in self._spooled or self._stopped:
-                return
-            self._spooled[track_id] = spooled
-            self._spool_bytes += spooled[1]
-            self._jobs[track_id] = self._pool.submit(self._run, track_id)
-
-    def _job_ended(self, track_id: str) -> None:
+    def _job_ended(self, track_id: str, again) -> None:
         # One step with the job's leaving the queue: a stream of the track
-        # written meanwhile is a new pair with a job of its own (_write)
+        # written meanwhile is a new pair with a job of its own (_write). A
+        # job the music cut (`again`: its spool entry) is queued again in the
+        # same step, its pair still in the spool and its bytes still counted
+        # — no stream of the track can take its place unranked meanwhile —,
+        # unless the worker stopped (the next start reads the spool) or a
+        # stream of the track spooled while it ran has its own job
         if self._running == track_id:
             self._running = None
-            self._spool_bytes -= self._running_size
+            if again is not None and not self._stopped and track_id not in self._spooled:
+                self._spooled[track_id] = again
+                self._jobs[track_id] = self._pool.submit(self._run, track_id)
+            else:
+                self._spool_bytes -= self._running_size
 
     def _analyse(self, track_id: str) -> None:
         audio = self._path(track_id, _AUDIO)

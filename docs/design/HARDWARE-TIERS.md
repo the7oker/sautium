@@ -859,8 +859,10 @@ a row or a track failed takes it. The stop is the call's, never the
 model's: a person's search, the assistant, or a forward on any other thread
 reads none. Where it is caught: the text passes (track texts, lyrics, bios,
 genre texts) at their encode (`text_embedder.encode_at_seams`: nothing of
-the batch written, the seam asked — the background's ends the pass, a
-person's run waits and encodes the batch again); the sonic and instrument
+the batch written, the batch put back to be taken first at the loop's next
+turn, `text_embedder.Batches` — after the seam, which ends the background's
+pass or waits a person's run through the music, and after the load there,
+outside the batch's try; a pass with no seam, a stream's lyrics, ends); the sonic and instrument
 passes at the track (the batch ends there as at `end_batch`, the cut track
 first after the seam); a stream's analysis at its job (its spool pair kept,
 the job queued again; its stop is the music alone). The stops: the
@@ -890,13 +892,15 @@ Play ends it, the next stop starts it again). One deadline, `wait_for`'s
 timeout on the switch's condition, no poll; its line "Waits 30 min after
 HQPlayer stopped · resumes at 16:23" (in the quiet hours' zone). Held by it:
 the background loop's text half (its network and DB steps go on; the loop's
-idle wait ends at the wait's end), the analysis run's seams and turns, the
+idle wait ends at the wait's end, and a wait that ends while its DB steps
+run sends it round again at once), the analysis run's seams and turns, the
 similar artists' rounds; `tests/test_quiet_hours.py` classifies them
 "tail". Its length is the person's — This machine › Background work › "Wait
 after the music": at once, 10, 30 or 60 min (`enrichment.after_music_min`,
 in `PERSON_SETTINGS` and the life merge's allowlist); never set, the
 profile's (`HardwareProfile.after_music_by_default`: 30 min where the
-models run on the CPU or not at all, at once with an accelerator). A change
+models run on the CPU or not at all, at once with an accelerator); once
+chosen it stays the person's, no choice gives it back to the profile. A change
 reaches the switch at once (`settings.tail_changed` → `set_tail`, which
 wakes every hold and the background loop); a life merge's, at its `NOTIFY
 sautium_hours` (`quiet_changed`).

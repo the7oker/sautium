@@ -257,6 +257,21 @@ def test_in_the_wait_after_the_music_a_pass_leaves_the_text_half_and_the_waits_e
         t.join(WAIT)
 
 
+def test_a_wait_after_the_music_that_ends_during_the_db_steps_runs_the_text_half_at_once(
+        bg, passes, monkeypatch):
+    """The DB steps take minutes on a Pi: a wait that ended under them is
+    no reason for the text half to wait for the next interval."""
+    monkeypatch.setattr(bg, "_run_db_steps", lambda: (passes.append("db"), time.sleep(0.5), {})[2])
+    _after_the_music(0.2)
+    t, _ = _thread(bg._loop)
+    try:
+        assert _until(lambda: passes == ["network", "db", "network", "text"])
+        assert _until(lambda: bg.status()["current_step"] == "idle") and bg.status()["waiting"] is None
+    finally:
+        bg.stop()
+        t.join(WAIT)
+
+
 def test_the_text_halfs_stop_reads_the_wait_after_the_music_and_the_other_steps_do_not(bg):
     _after_the_music(3600)
     assert bg._model_cancel() and not bg._seam() and not bg._heavy_seam()
