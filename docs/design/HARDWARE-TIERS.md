@@ -593,7 +593,12 @@ caps); it never decides what the node stores. The model axis is the
 owner's switch since 2026-11-19 (`compute.models`, "AI models on this
 machine": `hardware_profile.models` is `on`, `off` or `absent`, read once
 a process before anything imports torch; lite with no model is "Nano") —
-off, nothing stored is removed. How long a loaded model stays is the
+off, nothing stored is removed. A node with no model starts and stops
+without the model stack: `device.py` imports torch only in the functions
+that ask it, since its heavy-pass lane is every node's (2026-12-12, B-414:
+0.3.9's `artist_kin` start reached torch through it and an m0 image did
+not come up), held by `tests/test_nano_node.py`'s start of the lifespan
+with the stack absent. How long a loaded model stays is the
 owner's too since 2026-11-28 (`compute.models_kept`, "Models in memory",
 MODELS-ON-DEMAND-1; no restart): kept — the profile's pre-warm and
 whatever loads stays — or loaded when needed, held by each piece of work

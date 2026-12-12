@@ -16,7 +16,13 @@ Tiers:
   Engine and GPU; PyTorch MPS supports bf16 autocast since 2.0. Eager
   attention (attn_implementation).
 - CPU: fp32. fp16 is software-emulated and slower than fp32 on x86/ARM.
+
+torch is imported by the functions that ask it, never at this module's top:
+the heavy-pass lane below is every node's, a models-off image's included,
+which has no torch (artist_kin waits on it from the node's start, B-414).
 """
+
+from __future__ import annotations
 
 import collections
 import contextlib
@@ -25,15 +31,17 @@ import logging
 import functools
 import os
 import threading
-from typing import Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, List, Optional
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 logger = logging.getLogger(__name__)
 
 
 def get_device() -> str:
     """Pick the best available accelerator: CUDA > MPS > CPU."""
+    import torch
     if torch.cuda.is_available():
         return "cuda"
     if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
@@ -44,6 +52,7 @@ def get_device() -> str:
 @functools.lru_cache(maxsize=4)
 def get_model_dtype(device: str) -> torch.dtype:
     """Best inference dtype for the device. See module docstring for tiers."""
+    import torch
     if device == "cuda":
         major, _ = torch.cuda.get_device_capability()
         if major >= 8:
@@ -88,6 +97,7 @@ def attn_implementation(device: str) -> Optional[str]:
 def autocast(device: str):
     """Forward-pass safety wrapper matching the model dtype tier."""
     if device in ("cuda", "mps"):
+        import torch
         return torch.autocast(device_type=device, dtype=get_model_dtype(device))
     return contextlib.nullcontext()
 
@@ -102,6 +112,7 @@ def cast_inputs(inputs: dict, dtype: torch.dtype) -> dict:
     audio/spectrogram inputs with model weights while preserving integer
     token IDs / attention masks.
     """
+    import torch
     out = {}
     for k, v in inputs.items():
         if torch.is_tensor(v) and v.is_floating_point():
@@ -124,6 +135,7 @@ def empty_cache(device: Optional[str] = None) -> None:
     what the MPS graphs of past shapes hold, on the Metal side or the host's,
     is not in that pool (see attn_implementation). No-op on CPU; `device`
     defaults to the detected accelerator."""
+    import torch
     dev = device or get_device()
     if dev == "cuda":
         torch.cuda.empty_cache()
@@ -148,6 +160,7 @@ def out_of_memory(exc: Optional[BaseException]) -> Optional[str]:
     whose words are of no memory. The words only: an error kept past its
     handler keeps the failed try's frames and tensors, which a retry needs
     freed."""
+    import torch
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -184,6 +197,7 @@ def available_accel_memory_gb() -> float:
     override = os.environ.get("SAUTIUM_ACCEL_MEMORY_GB")
     if override:
         return float(override)
+    import torch
     if torch.cuda.is_available():
         free, _total = torch.cuda.mem_get_info()
         return free / 1e9
