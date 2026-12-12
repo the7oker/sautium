@@ -9,6 +9,7 @@ functions, run as written against stand-ins for the DOM; skipped where Node
 is not. No browser renders the page here."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -446,7 +447,7 @@ def test_a_recommended_album_none_of_whose_files_is_his_is_dimmed_as_a_phantom()
     assert out["phantom"] == {"marked": False, "word": None, "held": False, "phantom": True}
     assert out["opened"][4:] == [["album", "e"], ["album", "f"]]
     css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
-    assert ".album-tile.is-phantom .album-cover { opacity: 0.55; }" in css
+    assert re.search(r"\.album-tile\.is-phantom \.album-cover\s*\{\s*opacity:\s*0\.55;", css)
 
 
 SHELF_DRIVER = WORDS + "\n" + "\n".join([
