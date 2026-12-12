@@ -15830,14 +15830,20 @@
       action: { label: 'Invite links', run: () => openInviteTokensSheet() },
     };
   };
-  // The machine restarted or turned off from a page (PI-POWER-1): nothing
-  // undoes it, so the words name who may have asked. Draft words.
+  // The machine restarted or turned off, or Sautium stopped, from a page
+  // (PI-POWER-1): nothing undoes it, so the words name who may have asked.
+  // Draft words.
+  const MACHINE_CHANGED = {
+    stop: ['Sautium was stopped', 'A stop of Sautium'],
+    reboot: ['This machine was restarted', 'A restart of this machine'],
+    poweroff: ['This machine was turned off', 'A turn-off of this machine'],
+  };
   NOTICE_COPY['change.machine'] = n => {
     const d = n.data || {};
+    const [title, what] = MACHINE_CHANGED[d.change];
     return {
-      title: d.change === 'reboot' ? 'This machine was restarted' : 'This machine was turned off',
-      text: `${d.change === 'reboot' ? 'A restart' : 'A turn-off'} of this machine was asked ${changeWhen(d)}. `
-          + 'Not you? Sign out every other device in Profile.',
+      title,
+      text: `${what} was asked ${changeWhen(d)}. Not you? Sign out every other device in Profile.`,
       action: { label: 'Profile', run: () => navigate('more/profile') },
     };
   };
@@ -21364,44 +21370,60 @@
       <div class="form-row stacked"><div class="row-stack-sub" data-power-line>${[offers, dip, narrowed].filter(Boolean).join(' ')}</div></div>`;
   }
 
-  // Restart and Turn off the machine itself (PI-POWER-1, B-361): the host
-  // agent stops the node first, each container within its grace, then asks
-  // the machine. Only where the node has an agent (`host.machine`); the Linux
-  // file's node without one is told the agent brings them; a launcher's node
-  // (the person's own computer) and one set up by hand have none. Where the
-  // agent's last read says the machine would not let it, the one command
-  // that prints the step, and Check again (a new read; its answer redraws).
-  // Draft words (PI-POWER-1, level C).
+  // Restart and Turn off the machine itself, and Stop Sautium for a person
+  // to power it by hand (PI-POWER-1, B-361): the host agent stops the node
+  // first, each container within its grace, then asks the machine — or, for
+  // the stop, leaves it on. Only where the node has an agent
+  // (`host.machine`); the Linux file's node without one is told the agent
+  // brings them; a launcher's node (the person's own computer) and one set
+  // up by hand have none. Where the agent's last read says the machine would
+  // not let them, the one command that prints the step, and Check again (a
+  // new read; its answer redraws) — Stop Sautium beside it where only
+  // logind's right is missing, the stop needing none. The three read in the
+  // page's order, Sautium before the machine: from the act that ends least
+  // to the one that ends most. Draft words (PI-POWER-1, level C).
   const MACHINE_GOING = {
+    stop: { asked: 'Stop asked…', stopping: 'Stopping: music first, then Sautium. This page loses it once it '
+                                            + 'has stopped.' },
     reboot: { asked: 'Restart asked…', stopping: 'Restarting: Sautium is stopping, then this machine restarts.' },
     poweroff: { asked: 'Turn off asked…', stopping: 'Turning off: Sautium is stopping, then this machine turns off.' },
   };
+  const MACHINE_NOT = { stop: 'Not stopped', reboot: 'Not restarted', poweroff: 'Not turned off' };
+  const machineStopButton = off => '<button class="btn btn-secondary" type="button" data-action="machine-stop"'
+    + `${off}>Stop Sautium</button>`;
+  const machineCheckButton = '<button class="btn btn-secondary" type="button" data-action="machine-power-check">'
+    + 'Check again</button>';
   function machinePowerParts(host) {
     const m = host.machine;
     if (!m) {
       const install = window.Sautium.console && window.Sautium.console.kind === 'linux'
         && consoleCommandHtml('');
-      return { rows: install ? `<div class="form-row stacked"><div class="row-stack-sub">Restarting or turning off `
-        + `this machine from here comes with the host agent: install it with ${install}</div></div>` : '', buttons: '' };
+      return { rows: install ? `<div class="form-row stacked"><div class="row-stack-sub">Stopping Sautium, restarting `
+        + `or turning off this machine from here comes with the host agent: install it with ${install}</div></div>` : '',
+               buttons: '' };
     }
     if (!m.read) return { rows: '', buttons: '' };
     const said = m.going ? escapeProfileHtml(MACHINE_GOING[m.going.act][m.going.stage])
-      : m.said ? escapeProfileHtml(`${m.said.act === 'reboot' ? 'Not restarted' : 'Not turned off'}: `
-                                   + `${m.said.detail || m.said.outcome}`) : '';
+      : m.said ? escapeProfileHtml(`${MACHINE_NOT[m.said.act]}: ${m.said.detail || m.said.outcome}`) : '';
     const sub = html => `<div class="form-row stacked"><div class="row-stack-sub" data-machine-power>${html}</div></div>`;
+    const off = m.going ? ' disabled' : '';
     if (m.missing) {
       const why = m.missing === 'held'
         ? `Restarting or turning off this machine from here waits: another program holds its shutdown (${
             escapeProfileHtml(m.held.map(h => `${h.who}: ${h.why}`).join('; '))}).`
+        : m.missing === 'linger'
+        ? `Stopping Sautium, restarting or turning off this machine from here needs one step on it, by its `
+          + `administrator, so that Sautium starts again with the machine: run ${consoleCommandHtml('power')}, `
+          + 'then Check again.'
         : `Restarting or turning off this machine from here needs one step on it, by its administrator: run ${
             consoleCommandHtml('power')}, then Check again.`;
       return { rows: sub(said ? `${said} ${why}` : why),
-               buttons: '<div class="btn-row single"><button class="btn btn-secondary" type="button" '
-                 + 'data-action="machine-power-check">Check again</button></div>' };
+               buttons: m.acts.stop ? `<div class="btn-row">${machineStopButton(off)}${machineCheckButton}</div>`
+                 : `<div class="btn-row single">${machineCheckButton}</div>` };
     }
-    const off = m.going ? ' disabled' : '';
     return { rows: said ? sub(said) : '',
-             buttons: `<div class="btn-row"><button class="btn btn-secondary" type="button" data-action="machine-reboot"${off}>`
+             buttons: `<div class="btn-row single">${machineStopButton(off)}</div>`
+               + `<div class="btn-row"><button class="btn btn-secondary" type="button" data-action="machine-reboot"${off}>`
                + `Restart machine</button><button class="btn btn-secondary" type="button" data-action="machine-poweroff"${off}>`
                + 'Turn off machine</button></div>' };
   }
@@ -21709,6 +21731,7 @@
       'restart-node': async () => {
         if (await confirmDestructive(restartQuestion(hw.stop_wait))) await restartNode(hw.stop_wait);
       },
+      'machine-stop': () => machineAct('stop', hw.stop_wait),
       'machine-reboot': () => machineAct('reboot', hw.stop_wait),
       'machine-poweroff': () => machineAct('poweroff', hw.stop_wait),
       // A new read of what the machine lets Sautium do: its answer is the
@@ -21785,16 +21808,26 @@
     }
   }
 
-  // The machine restarted or turned off (PI-POWER-1): the question names
-  // what stops and what comes back; the node refuses with its reason (a
-  // backup being made, an update) before anything stops. A turn-off's
-  // instruction must not be missed (the machine is unplugged after it): a
-  // dialog; a restart's page reconnects by itself: a toast. `wait`: an
+  // The machine restarted or turned off, or Sautium stopped (PI-POWER-1):
+  // the question names what stops and what comes back; the node refuses with
+  // its reason (a backup being made, an update) before anything stops. A
+  // turn-off's or a stop's instruction must not be missed (the machine is
+  // unplugged after it): a dialog; a restart's page reconnects by itself: a
+  // toast. `wait`: an
   // analysis finishes the track it is on first, where the models run on
   // the CPU (the hardware answer's stop_wait). Draft words (PI-POWER-1).
   async function machineAct(verb, wait) {
     const first = wait ? ` ${escapeHtml(wait)}` : '';
-    const ok = await confirmDestructive(verb === 'reboot' ? {
+    // A node with a host agent: its console step is ./sautium, with its folder or where
+    const start = window.Sautium.consoleCommand('');
+    const again = 'Sautium starts again with this machine\'s next start, or on the machine run '
+      + `<code>${escapeHtml(start.line)}</code>${start.where ? ` ${escapeHtml(start.where)}` : ''}.`;
+    const ok = await confirmDestructive(verb === 'stop' ? {
+      title: 'Stop Sautium?',
+      message: `Music stops and Sautium stops; this machine stays on.${first} Once Sautium has stopped it is safe `
+             + `to turn this machine off at its button or to unplug it. ${again}`,
+      confirmText: 'Stop Sautium',
+    } : verb === 'reboot' ? {
       title: 'Restart this machine?',
       message: 'Music stops and Sautium stops, then the whole machine restarts: HQPlayer, the disks and '
              + `everything else on it. Sautium is back in a few minutes.${first}`,
@@ -21809,8 +21842,14 @@
     const r = await fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' });
     if (!r.ok) {
       const data = await r.json().catch(() => ({}));
-      notices.toast({ kind: 'error', title: verb === 'reboot' ? 'Not restarted' : 'Not turned off',
-                      text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+      notices.toast({ kind: 'error', title: MACHINE_NOT[verb], text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+      return;
+    }
+    if (verb === 'stop') {
+      await notifyDialog({ title: 'Stopping Sautium', kind: 'info',
+        message: `Music stops first, then Sautium.${first} This page loses it once it has stopped: give it a `
+               + 'minute more, then it is safe to turn this machine off at its button or to unplug it. '
+               + again });
       return;
     }
     if (verb === 'reboot') {

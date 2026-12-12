@@ -438,13 +438,16 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
     def returned(name):
         return set(re.findall(r'return \(?"([a-z]+)"', source[source.index(f"def {name}("):].split("\ndef ", 1)[0]))
 
-    assert ha.POWER_VERBS == host_channel.POWER_VERBS and ha.ORDER[-2:] == ha.POWER_VERBS
+    assert ha.POWER_VERBS == host_channel.POWER_VERBS and ha.MACHINE_ACTS == host_channel.MACHINE_ACTS
+    assert ha.ORDER[-3:] == ha.MACHINE_ACTS
     for verb, allowed in host_channel.OUTCOMES.items():
         said = returned(f"verb_{verb.replace('-', '_')}")
         if verb in ("hqplayer-start", "hqplayer-stop", "hqplayer-restart"):
             said |= returned("_hqp_act")        # the three acts' one body
         if verb in ha.POWER_VERBS:
-            said |= returned("_power_ready") | returned("park_and_go")
+            said |= returned("_power_ready")
+        if verb in ha.MACHINE_ACTS:
+            said |= returned("park_and_go")
         assert said <= allowed | {"current", "refused"}, verb
 
 
@@ -2453,8 +2456,9 @@ def test_what_refuses_the_machines_act_is_said_with_its_one_command(checkout, ma
 def test_neither_act_while_an_update_is_unfinished_nor_within_ten_minutes_of_the_machines_start(
         checkout, monkeypatch):
     """The floor is the machine's own uptime — a Pi with no clock battery may
-    set its clock back at a boot — and holds both acts: a node taken over
-    that asks one at every start loops the machine no faster than that."""
+    set its clock back at a boot — and holds both acts: the net under a
+    request stuck or replayed at every start, which would otherwise loop a
+    headless machine out of everyone's reach."""
     monkeypatch.setattr(ha, "machine_power", lambda: {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []})
     monkeypatch.setattr(ha, "machine_up", lambda: 3600.0)
     assert ha.verb_reboot({"moving": {"name": "v0.4.0"}}, 1000.0, checkout)[0] == "refused"
@@ -2582,6 +2586,84 @@ def test_an_act_asked_with_an_update_or_with_the_other_act(checkout, machine):
     assert [entry[:3] for entry in line if entry[0] == "answer"] == [
         ("answer", "update", "current"), ("answer", "poweroff", "refused")]
     assert not any(entry[0] in ("systemctl", "stop") for entry in line)
+
+
+def test_stop_sautium_stops_the_node_as_the_machines_acts_do_and_leaves_the_machine_on(checkout, machine, monkeypatch):
+    """The same stop — the node told, the backend, then PostgreSQL by its
+    fast shutdown and its exit read — and nothing asked of logind: neither
+    its right nor its act, nor the floor (stopped, the node asks nothing
+    more: no loop to break). Parked, so the machine's next start starts it."""
+    line, _ = machine
+
+    def not_asked():
+        raise AssertionError("Stop Sautium asks nothing of logind")
+    monkeypatch.setattr(ha, "machine_power", not_asked)
+    monkeypatch.setattr(ha, "machine_up", lambda: 30.0)
+    monkeypatch.setattr(ha, "lingers", lambda: True)
+    (checkout / "run" / "requests" / "stop").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line == [("answer", "stop", "done", "Sautium stops; this machine stays on"),
+                    ("stop", "backend"), ("compose", "kill", "-s", "SIGINT", "postgres"),
+                    ("compose", "stop", "postgres")]
+    state = ha.load_state(checkout)
+    assert state["parked"] == {"act": "stop", "at": 50.0, "boot": "boot-1"} and "unsent" not in state
+
+
+def test_stop_sautium_is_refused_while_an_update_runs_or_where_the_node_would_not_start_with_the_machine(
+        checkout, monkeypatch):
+    monkeypatch.setattr(ha, "lingers", lambda: True)
+    assert ha.verb_stop({"moving": {"name": "v0.4.0"}}, 1.0, checkout) == (
+        "refused", "an update has not finished: nothing is stopped until it has", None, None)
+    monkeypatch.setattr(ha, "lingers", lambda: False)
+    assert ha.verb_stop({}, 1.0, checkout) == (
+        "refused", f"after the machine's next start Sautium would stay stopped until you sign in to it: let its "
+                   f"services run while you are signed out — run cd {checkout} && ./sautium power", None, None)
+
+
+def test_stop_sautium_asked_with_an_update_or_with_a_machines_act(checkout, machine, monkeypatch):
+    """One act a run, the one that ends most; an update first, and then none."""
+    line, _ = machine
+    monkeypatch.setattr(ha, "lingers", lambda: True)
+    for name in ("stop", "reboot"):
+        (checkout / "run" / "requests" / name).write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line[0] == ("answer", "stop", "refused", "asked together with a restart, which this run took")
+    assert line[1][:3] == ("answer", "reboot", "done") and line[-1] == ("systemctl", "--no-ask-password", "reboot")
+    line.clear()
+    (checkout / "run" / "requests" / "stop").write_text("")
+    (checkout / "run" / "requests" / "update").write_text("")
+    ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None,
+           verbs={**ha.VERB, "update": lambda s, n, r: ("current", "nothing newer", None, None)})
+    assert [entry for entry in line if entry[0] == "answer"] == [
+        ("answer", "update", "current", "nothing newer"),
+        ("answer", "stop", "refused", "asked together with an update: the update went first, and Sautium is "
+                                      "left running")]
+    assert not any(entry[0] in ("compose", "stop") for entry in line)
+
+
+def test_a_stop_whose_database_did_not_stop_cleanly_starts_the_node_again(checkout, machine, monkeypatch):
+    line, systemctl = machine
+    monkeypatch.setattr(ha, "lingers", lambda: True)
+    systemctl["database_exit"] = b"137\n"
+    (checkout / "run" / "requests" / "stop").write_text("")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=50.0, start_probe=lambda: None) == 0
+    assert line[-2][:5] == ("compose", "up", "-d", "--no-build", "--no-recreate")
+    assert line[-1] == ("answer", "stop", "failed",
+                        "the database did not stop cleanly (exit 137). Sautium was started again.")
+    assert "parked" not in ha.load_state(checkout)
+
+
+def test_the_node_stopped_by_stop_sautium_starts_with_the_machines_next_start(checkout, machine, monkeypatch):
+    """Turned off at its button or unplugged after the stop: the boot unit's
+    run starts it; in the same boot it stays stopped (./sautium starts it)."""
+    line, _ = machine
+    ha.save_state({"parked": {"act": "stop", "at": 1.0, "boot": "boot-1"}}, checkout)
+    assert ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None) == 0
+    assert line == []
+    monkeypatch.setattr(ha, "boot_id", lambda: "boot-2")
+    assert ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None) == 0
+    assert line == [("compose", "up", "-d", "--no-build", "--no-recreate")]
+    assert "parked" not in ha.load_state(checkout)
 
 
 def test_the_machines_answers_are_never_said_again_at_a_later_run(checkout, monkeypatch):

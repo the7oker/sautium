@@ -23,14 +23,17 @@
   request and answer.
 - GET /api/host/diagnostics/report — the last report as text for the page,
   and when it was made.
-- POST /api/host/reboot, /api/host/poweroff — the machine restarted or
-  turned off (PI-POWER-1, B-361): refused while a backup is made or an
-  update runs, or where the agent's last power read says the machine does
-  not let it; else the backups' making lock is held from then on (no
+- POST /api/host/reboot, /api/host/poweroff, /api/host/stop — the machine
+  restarted or turned off, or Sautium alone stopped with the machine left on
+  for a person to power by hand (PI-POWER-1, B-361): refused while a backup
+  is made or an update runs, or where the agent's last power read says the
+  machine does not let it (Stop Sautium asks only the lingering that starts
+  the node at the machine's next start); else the backups' making lock is held from then on (no
   backup starts to be cut), the request left and the act said as a report
   (`change.machine`). The agent's `done` answer stops what sounds where
   its stop is kept before it is taken; the agent then stops the node
-  within each container's grace and asks logind for the act; its refusal
+  within each container's grace and asks logind for the act (Stop Sautium:
+  nothing more); its refusal
   lets the lock go. GET /api/host carries `machine` (machine_state).
 - HQPlayer on this machine (HQP-SERVICE-1): POST /api/host/hqplayer (a look),
   /hqplayer-start, /hqplayer-stop, /hqplayer-restart — the one unit the host
@@ -275,7 +278,7 @@ async def answer(body: Answer, request: Request) -> dict:
         with get_conn() as conn:
             diag_events.record(conn, "update.failed", {
                 "step": "host agent", "outcome": body.outcome, "error": body.detail[:500]})
-    if body.verb in host_channel.POWER_VERBS and not body.replayed:
+    if body.verb in host_channel.MACHINE_ACTS and not body.replayed:
         if body.outcome == "done":
             # The agent stops the backend once this answer is taken: what
             # sounds is stopped first, its stop settled (machine_stop)
@@ -379,13 +382,14 @@ MACHINE_STOP_WAIT = 8.0
 
 
 def machine_state() -> Optional[dict]:
-    """Turn off and Restart as This machine draws them, from the agent's
-    last power read (asked at every start, and by the page's Check again):
-    `acts` — whether each would go; `missing` — why not, the same for both
-    (the one rule ./sautium power prints grants both): `right` (logind does
-    not let this user), `linger` (the node would not come back after the
-    machine's start), `held` (another user's program holds the shutdown,
-    `held` naming it); `going` — an act asked in this run and not refused,
+    """Restart, Turn off and Stop Sautium as This machine draws them, from
+    the agent's last power read (asked at every start, and by the page's
+    Check again): `acts` — whether each would go; `missing` — why not:
+    `linger` (the node would not come back after the machine's start: none
+    goes), else for Restart and Turn off alone — the one rule ./sautium
+    power prints grants both, and Stop Sautium needs no right of logind's —
+    `right` (logind does not let this user), `held` (another user's program
+    holds the shutdown, `held` naming it); `going` — an act asked in this run and not refused,
     `asked` until the agent answers, `stopping` once it took it; `said` — the
     agent's refusal or failure, answered in this run. None where the node has
     no agent; `acts` all False until a read that carries the machine comes."""
@@ -393,18 +397,18 @@ def machine_state() -> Optional[dict]:
         return None
     rows = {row["verb"]: row for row in db_query(
         "SELECT verb::text, asked_at, outcome::text, detail, answered_at, report FROM host_requests "
-        "WHERE verb IN ('power', 'reboot', 'poweroff')")}
+        "WHERE verb IN ('power', 'stop', 'reboot', 'poweroff')")}
     read = host_channel.read_power((rows.get("power") or {}).get("report"))
     machine = (read or {}).get("machine")
     held = machine["held"] if machine else []
-    acts = {verb: bool(machine and machine[verb] == "yes" and machine["linger"])
-            for verb in host_channel.POWER_VERBS}
+    acts = {"stop": bool(machine and machine["linger"]),
+            **{verb: bool(machine and machine[verb] == "yes" and machine["linger"])
+               for verb in host_channel.POWER_VERBS}}
     missing = None
     if machine and not all(acts.values()):
-        missing = ("linger" if any(machine[v] == "yes" for v in host_channel.POWER_VERBS)
-                   else "held" if held else "right")
+        missing = ("linger" if not machine["linger"] else "held" if held else "right")
     going = said = None
-    latest = max((rows[v] for v in host_channel.POWER_VERBS if v in rows and rows[v]["asked_at"]),
+    latest = max((rows[v] for v in host_channel.MACHINE_ACTS if v in rows and rows[v]["asked_at"]),
                  key=lambda row: row["asked_at"], default=None)
     if latest is not None:
         answered = latest["answered_at"] is not None and latest["answered_at"] >= latest["asked_at"]
@@ -420,7 +424,9 @@ def machine_state() -> Optional[dict]:
 
 
 # Draft words (PI-POWER-1, level C)
-MACHINE_WORDS = {"reboot": "restart", "poweroff": "turn off"}
+MACHINE_WORDS = {"stop": "stop Sautium", "reboot": "restart this machine", "poweroff": "turn off this machine"}
+MACHINE_GOING = {"stop": "Sautium is already stopping.", "reboot": "This machine is already restarting.",
+                 "poweroff": "This machine is already turning off."}
 
 # The backups' making lock (backup.MAKING_LOCK_KEY), held on a session of its
 # own from the machine's act until the agent refuses it or this process ends
@@ -472,20 +478,19 @@ def machine_refusal(verb: str) -> Optional[str]:
     it, and an act already under way. Under _machine_lock."""
     if db_query("SELECT 1 FROM host_requests WHERE verb = 'update' AND asked_at >= %(started)s "
                 "AND (answered_at IS NULL OR answered_at < asked_at)", {"started": _STARTED}):
-        return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]} this machine."
+        return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]}."
     state = machine_state()
     if state["going"] or _making_hold is not None:
-        act = state["going"]["act"] if state["going"] else verb
-        return "This machine is already restarting." if act == "reboot" else "This machine is already turning off."
+        return MACHINE_GOING[state["going"]["act"] if state["going"] else verb]
     if not state["acts"][verb]:
         return {"linger": "Sautium would not start again after this machine starts: run ./sautium power on it.",
                 "held": "Another program on this machine holds its shutdown: "
                         + "; ".join(f"{h['who']} ({h['why']})" for h in state["held"]),
-                }.get(state["missing"], f"This machine does not let Sautium {MACHINE_WORDS[verb]} it: "
+                }.get(state["missing"], f"This machine does not let Sautium "
+                                        f"{MACHINE_WORDS[verb].removesuffix(' this machine')} it: "
                                         "run ./sautium power on it.")
     if not _hold_the_making():
-        return (f"A backup is being made. Wait until it has finished, or cancel it, then "
-                f"{MACHINE_WORDS[verb]} this machine.")
+        return f"A backup is being made. Wait until it has finished, or cancel it, then {MACHINE_WORDS[verb]}."
     return None
 
 
@@ -515,7 +520,8 @@ def machine_stop() -> None:
 async def _machine_act(verb: str, request: Request, act: str) -> dict:
     """Refused with the reason before anything is touched; else the request
     left and the act said. Nothing stops here: the agent may still refuse
-    (its floor, logind's word now), and the music stops at its `done`."""
+    (a restart's or turn-off's floor, logind's word now), and the music
+    stops at its `done`."""
     if not host_channel.available():
         raise HTTPException(status_code=409, detail="This node has no host agent")
     try:
@@ -528,6 +534,11 @@ async def _machine_act(verb: str, request: Request, act: str) -> dict:
     report_change("change.machine", _said_address(request), act=act[:64], change=verb)
     logger.info("the machine's %s asked from the Web UI", verb)
     return {"asked": verb}
+
+
+@router.post("/stop")
+async def machine_stop_sautium(request: Request, act: str = Query("", max_length=64)) -> dict:
+    return await _machine_act("stop", request, act)
 
 
 @router.post("/reboot")
@@ -543,7 +554,7 @@ async def machine_poweroff(request: Request, act: str = Query("", max_length=64)
 @router.post("/{verb}")
 async def ask(verb: str) -> dict:
     # The machine's acts are their own routes above: they park the node first
-    if verb not in host_channel.VERBS or verb == "hqplayer-set" or verb in host_channel.POWER_VERBS:
+    if verb not in host_channel.VERBS or verb == "hqplayer-set" or verb in host_channel.MACHINE_ACTS:
         raise HTTPException(status_code=404, detail="no such request")
     try:
         if verb == "hqplayer-restart":

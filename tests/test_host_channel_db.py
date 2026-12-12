@@ -423,19 +423,21 @@ def _power_read(conn, machine=None, at="now()"):
 ALLOWED = {"poweroff": "yes", "reboot": "yes", "linger": True, "held": []}
 
 
-@pytest.mark.parametrize("machine, acts, missing", [
-    (None, False, None),                                          # no read of the machine yet: nothing offered
-    (ALLOWED, True, None),
-    ({**ALLOWED, "linger": False}, False, "linger"),
-    ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge"}, False, "right"),
+@pytest.mark.parametrize("machine, acts, stop, missing", [
+    (None, False, False, None),                                   # no read of the machine yet: nothing offered
+    (ALLOWED, True, True, None),
+    ({**ALLOWED, "linger": False}, False, False, "linger"),
+    # Stop Sautium needs no right of logind's: lingering alone
+    ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge"}, False, True, "right"),
     ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge",
-      "held": [{"who": "apt", "why": "upgrading"}]}, False, "held"),
+      "held": [{"who": "apt", "why": "upgrading"}]}, False, True, "held"),
+    ({**ALLOWED, "poweroff": "challenge", "reboot": "challenge", "linger": False}, False, False, "linger"),
 ])
-def test_the_machines_acts_are_offered_by_the_agents_last_read(node, machine, acts, missing):
+def test_the_machines_acts_are_offered_by_the_agents_last_read(node, machine, acts, stop, missing):
     client, _, conn, _ = node
     _power_read(conn, machine)
     said = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
-    assert said["acts"] == {"reboot": acts, "poweroff": acts}
+    assert said["acts"] == {"stop": stop, "reboot": acts, "poweroff": acts}
     assert (said["read"], said["missing"], said["going"], said["said"]) == (machine is not None, missing, None, None)
 
 
@@ -572,3 +574,58 @@ def test_what_the_agent_said_is_this_runs_and_an_earlier_runs_act_is_history(par
     monkeypatch.setattr(host_router, "_STARTED", datetime.now(timezone.utc) + timedelta(seconds=5))
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
     assert (machine["going"], machine["said"], machine["acts"]["reboot"]) == (None, None, True)
+
+
+def test_stop_sautium_parks_as_the_machines_acts_do_with_no_right_of_loginds(parking, scratch_dsn):
+    """Its own route, said as a report as the others; where logind's right is
+    missing it still goes; the music stops at the agent's `done`."""
+    client, requests, conn, order = parking
+    _power_read(conn, {**ALLOWED, "poweroff": "challenge", "reboot": "challenge"})
+    response = _signed(client, "/api/host/stop?act=page-1", {}, TOKEN.encode())
+    assert response.status_code == 200, response.text
+    assert order == [("report", "change.machine", {"change": "stop"}, ["stop"])]
+    assert not _a_backup_starts(scratch_dsn)
+    again = _signed(client, "/api/host/stop", {}, TOKEN.encode())
+    assert (again.status_code, again.json()["detail"]) == (409, "Sautium is already stopping.")
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "stop", "outcome": "done",
+                                                      "detail": "Sautium stops; this machine stays on"},
+                   KEY.encode()).status_code == 200
+    assert order[1] == ("stop", 8.0, ["stop"])
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert machine["going"] == {"act": "stop", "stage": "stopping"}
+
+
+def test_stop_sautium_is_refused_by_a_backup_an_update_or_a_node_that_would_not_start_with_the_machine(
+        parking, scratch_dsn):
+    client, requests, conn, order = parking
+    import backup
+    maker = psycopg2.connect(scratch_dsn)
+    try:
+        maker.cursor().execute("SELECT pg_advisory_lock(%s)", (backup.MAKING_LOCK_KEY,))
+        response = _signed(client, "/api/host/stop", {}, TOKEN.encode())
+        assert (response.status_code, response.json()["detail"]) == (
+            409, "A backup is being made. Wait until it has finished, or cancel it, then stop Sautium.")
+    finally:
+        maker.close()
+    _power_read(conn, {**ALLOWED, "linger": False})
+    response = _signed(client, "/api/host/stop", {}, TOKEN.encode())
+    assert (response.status_code, response.json()["detail"]) == (
+        409, "Sautium would not start again after this machine starts: run ./sautium power on it.")
+    _power_read(conn, ALLOWED)
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")
+    response = _signed(client, "/api/host/stop", {}, TOKEN.encode())
+    assert (response.status_code, response.json()["detail"]) == (
+        409, "Sautium is updating. Wait until it is back, then stop Sautium.")
+    assert order == [] and list(requests.iterdir()) == []
+    # its failure past the stop lets the backups go, said as this run's
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM host_requests WHERE verb = 'update'")
+    assert _signed(client, "/api/host/stop", {}, TOKEN.encode()).status_code == 200
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "stop", "outcome": "failed",
+                                                      "detail": "the database did not stop cleanly (exit 137). "
+                                                                "Sautium was started again."},
+                   KEY.encode()).status_code == 200
+    assert _a_backup_starts(scratch_dsn)
+    machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+    assert machine["said"]["act"] == "stop" and machine["going"] is None

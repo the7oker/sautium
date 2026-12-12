@@ -41,10 +41,12 @@ logger = logging.getLogger(__name__)
 
 VERBS = ("check", "update", "diagnostics",
          "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power",
-         "reboot", "poweroff")
-# The machine restarted or turned off (PI-POWER-1): asked by their own route,
-# which parks the node first (routers/host.machine_act), never by the bare name
+         "stop", "reboot", "poweroff")
+# The machine restarted or turned off — logind's acts — and Sautium alone
+# stopped for a person to power the machine by hand (PI-POWER-1): asked by
+# their own routes (routers/host._machine_act), never by the bare name
 POWER_VERBS = ("reboot", "poweroff")
+MACHINE_ACTS = ("stop", *POWER_VERBS)
 # HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
 # unit the HOST recorded, and its settings — asked by one name of their own a
 # batch, `hqplayer-set.<key>.<value>[.<key>.<value>…]` (HQP_SETTINGS, HQP_START),
@@ -61,6 +63,7 @@ OUTCOMES = {
     # done: the node stops now and the machine's act follows; failed: past
     # the stop, the node started again
     **{verb: {"done", "refused", "floor", "failed"} for verb in POWER_VERBS},
+    "stop": {"done", "refused", "failed"},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
 # The settings of HQPlayer's the agent writes to its files: the one list the

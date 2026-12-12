@@ -10,8 +10,8 @@
     ./sautium pair       a code and its QR to sign another device in
     ./sautium identity   export this node's identity to a file, or import one
                          (export [--no-passphrase] [--out FILE], import FILE)
-    ./sautium power      let the Web UI restart and turn off this machine (prints
-                         the one root step, checks it, tells the node)
+    ./sautium power      let the Web UI restart and turn off this machine, and stop
+                         Sautium (prints the root steps, checks them, tells the node)
     ./sautium update     ask the host agent for the newest signed release
     ./sautium remove     take Sautium off this machine
 
@@ -2465,15 +2465,17 @@ def power_block() -> None:
 
 
 def cmd_power(args) -> int:
-    """The step that lets the Web UI restart and turn off this machine: said
-    where it is missing, checked after, and the node told (a power read)."""
+    """The steps that let the Web UI restart and turn off this machine, and
+    stop Sautium — lingering alone for that, so the node starts with the
+    machine: said where missing, checked after, and the node told (a power
+    read)."""
     refuse_root()
     if not agent_installed():
         raise Stop("this node has no host agent: run ./sautium to install it first")
     user = os.environ.get("USER") or str(os.getuid())
     read = power_read()
     if power_allowed(read) and lingering():
-        say("Restart and Turn off are allowed on this machine: nothing to install.")
+        say("Restart, Turn off and Stop Sautium are allowed on this machine: nothing to install.")
         hqp_leave("power")
         return 0
     if not power_allowed(read):
@@ -2493,8 +2495,9 @@ def cmd_power(args) -> int:
         except EOFError:
             pass
     read = power_read()
-    say("Restart and Turn off: " + ("allowed." if power_allowed(read) and lingering() else
-                                    "not yet allowed — the Web UI says what is missing."))
+    said = {True: "allowed.", False: "not yet allowed — the Web UI says what is missing."}
+    say("Restart and Turn off: " + said[power_allowed(read) and lingering()])
+    say("Stop Sautium: " + said[lingering()])
     # The node's page reads it again from the agent's answer
     hqp_leave("power")
     return 0
@@ -3544,7 +3547,8 @@ def main(argv: List[str]) -> int:
     hqp.add_argument("--forget", action="store_true",
                      help="Sautium no longer starts or stops HQPlayer (a unit it made is removed; yours is untouched)")
     hqp.add_argument("--yes", action="store_true", help="take every question's default")
-    sub.add_parser("power", help="let the Web UI restart and turn off this machine (prints the root step)")
+    sub.add_parser("power", help="let the Web UI restart and turn off this machine, and stop Sautium "
+                                 "(prints the root steps)")
     sub.add_parser("update", help="move to the newest signed release")
     remove = sub.add_parser("remove", help="take Sautium off this machine")
     remove.add_argument("--data", action="store_true", help="the database, the identity and the backups too")

@@ -84,16 +84,18 @@ BODY_VERSION = 1
 STARTER_API = 1
 VERBS = ("check", "update", "diagnostics",
          "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power",
-         "reboot", "poweroff")
-# The machine itself restarted or turned off (PI-POWER-1, B-361): the node
-# stopped first, each container within its own grace
+         "stop", "reboot", "poweroff")
+# The machine itself restarted or turned off (PI-POWER-1, B-361) — logind's
+# acts — and the node alone stopped for a person to power the machine by
+# hand: each stops the node first, each container within its own grace
 POWER_VERBS = ("reboot", "poweroff")
+MACHINE_ACTS = ("stop", *POWER_VERBS)
 # The order a run takes them in: the update after the rest, since it restarts
 # the node, and the machine's own acts last, since they end it.
 # A stop before a setting, a setting before a start: what each leaves is the
 # next one's ground (_hqplayer_asked says which of them one run answers)
 ORDER = ("check", "diagnostics", "power", "hqplayer", "hqplayer-stop", "hqplayer-set", "hqplayer-start",
-         "hqplayer-restart", "update", "reboot", "poweroff")
+         "hqplayer-restart", "update", "stop", "reboot", "poweroff")
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = "docker-compose.pi.yml"
@@ -2162,11 +2164,21 @@ def verb_power(state: dict, now: float, root: Path = None) -> Tuple[str, str, Op
 # an inhibitor: what another user's program holds — a system upgrade — is
 # waited for, and said. A node an attacker controls can now turn the machine
 # off: what that costs is a person at the machine's button, the same order as
-# what it could do before (stop itself, refuse to start). Neither act is made
-# within POWER_FLOOR of the machine's start (/proc/uptime: a Pi with no clock
-# battery may set its clock back at a boot), so a node that asks one at every
-# start loops the machine no faster than that, with time between to sign in
-# and stop it.
+# what it could do before and still can (stop itself — the Stop Sautium act —
+# or refuse to start).
+#
+# Neither logind act is made within POWER_FLOOR of the machine's start
+# (/proc/uptime: a Pi with no clock battery may set its clock back at a
+# boot). Not a security bound — a node taken over can stop itself anyway —
+# but the net under a boot loop: a request stuck or replayed that restarted
+# the machine at each start would leave a headless Pi no one can reach; ten
+# minutes is the owner's time to sign in and stop it. The guard before it is
+# the request spent once (the requests folder emptied by the run that reads
+# it, the parked stop keyed by the boot's id, an answer never said again).
+# Stop Sautium has no floor — stopped, the node asks nothing more — and is
+# the way around it when the machine must go down at once: a person then
+# turns it off at its button or unplugs it, and the boot unit starts the node
+# at the machine's next start.
 #
 # The polkit rule names the user, and the backend's container runs as that
 # user's uid (node_user.py): it is safe while no compose file mounts the
@@ -2184,6 +2196,8 @@ POLKIT_USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}")
 DATABASE_STOP_TIMEOUT = 720              # PostgreSQL's grace (660 s, every compose file) and the kill's own
 UPTIME = Path("/proc/uptime")
 POWER_DOES = {"poweroff": "turns it off", "reboot": "restarts it"}
+UPDATE_UNFINISHED = "an update has not finished: nothing is stopped until it has"
+ACT_NAME = {"stop": "a stop of Sautium", "reboot": "a restart", "poweroff": "a turn-off"}
 
 
 def _logind(method: str):
@@ -2260,7 +2274,7 @@ def _power_ready(act: str, state: dict, now: float, root: Path) -> Tuple[str, st
     hears nothing after: the act follows in `park_and_go`."""
     root = root or ROOT
     if state.get("moving"):
-        return "refused", "an update has not finished: the machine is left as it is until it has", None, None
+        return "refused", UPDATE_UNFINISHED, None, None
     up = machine_up()
     if up < POWER_FLOOR:
         return "floor", (f"this machine started {int(up) // 60} min ago: Sautium {POWER_DOES[act]} only "
@@ -2270,6 +2284,20 @@ def _power_ready(act: str, state: dict, now: float, root: Path) -> Tuple[str, st
         return "refused", why, None, None
     return "done", ("Sautium stops, then this machine " +
                     ("restarts" if act == "reboot" else "turns off")), None, None
+
+
+def verb_stop(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
+    """Stop Sautium, as _power_ready asks the machine's acts, but no right
+    of logind's and no floor: only the lingering that starts the node at the
+    machine's next start."""
+    root = root or ROOT
+    if state.get("moving"):
+        return "refused", UPDATE_UNFINISHED, None, None
+    if not lingers():
+        return "refused", (f"after the machine's next start Sautium would stay stopped until you sign in to it: "
+                           f"let its services run while you are signed out — run {console_command('power', root)}"
+                           ), None, None
+    return "done", "Sautium stops; this machine stays on", None, None
 
 
 def verb_reboot(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
@@ -2284,8 +2312,10 @@ def park_and_go(act: str, state: dict, now: float, root: Path = None
                 ) -> Optional[Tuple[str, str, Optional[str], Optional[str]]]:
     """The node stopped — the backend within its grace (its stop keeps the
     queue and where it stopped, and lets a pass finish the track it is on),
-    then PostgreSQL within its own — and the machine's act asked of logind.
-    None once asked: the machine goes down. A failure past the stop starts
+    then PostgreSQL within its own — and the machine's act asked of logind,
+    or for Stop Sautium nothing more: the machine is the person's to turn
+    off or restart by hand. None once done: the machine goes down, or the
+    node stays stopped. A failure past the stop starts
     the node again and is the answer. The stop is remembered with the boot
     it was made in: compose's stop leaves the containers stopped for good
     (restart: unless-stopped), and the agent's start after the machine's —
@@ -2301,8 +2331,11 @@ def park_and_go(act: str, state: dict, now: float, root: Path = None
         ended = compose("ps", "--all", "--format", "{{.ExitCode}}", "postgres", root=root, timeout=60)
         code = (ended.stdout or b"").decode("utf-8", "replace").strip()
         if code != "0":
-            raise Refusal("failed", f"the database did not stop cleanly (exit {code or 'unknown'}): "
-                          "the machine is left as it is")
+            raise Refusal("failed", f"the database did not stop cleanly (exit {code or 'unknown'})"
+                          + ("" if act == "stop" else ": the machine is left as it is"))
+        if act == "stop":
+            log("the node is stopped: the machine is the person's to turn off, and its next start starts the node")
+            return None
         done = _run(["systemctl", "--no-ask-password", act], cwd=root, timeout=60, check=False)
         if done.returncode == 0:
             log(f"the node is stopped and logind took the {act}")
@@ -2340,8 +2373,10 @@ def _healthy_unchanged(root: Path) -> Optional[str]:
 def start_parked(state: dict, root: Path = None) -> Optional[str]:
     """The node the agent stopped for the machine's act, started again once
     the machine has started anew (another boot than the stop's): what was
-    done, or None. In the same boot the machine is going down — or its
-    act was taken back on the machine — and the node stays as it is.
+    done, or None. In the same boot the machine is going down — or its act
+    was taken back on the machine, or Sautium alone was stopped and the
+    machine left on for a person to power by hand (./sautium starts it
+    sooner) — and the node stays as it is.
     Docker not up yet is NotReady: the boot unit starts the agent again."""
     parked = state.get("parked")
     if not parked or parked.get("boot") == boot_id():
@@ -2350,16 +2385,16 @@ def start_parked(state: dict, root: Path = None) -> Optional[str]:
     result = compose("up", "-d", "--no-build", "--no-recreate", root=root, timeout=2500, check=False)
     if result.returncode != 0:
         said = (result.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        raise NotReady(f"the node did not start after the machine's {parked['act']}: "
+        raise NotReady(f"the node did not start at the machine's start ({ACT_NAME[parked['act']]} stopped it): "
                        f"{said[-1] if said else 'exit ' + str(result.returncode)}")
     state.pop("parked")
-    return f"the node is started again after the machine's {parked['act']}"
+    return f"the node is started again at the machine's start ({ACT_NAME[parked['act']]} stopped it)"
 
 
 VERB = {"check": verb_check, "update": verb_update, "diagnostics": verb_diagnostics,
         "hqplayer": verb_hqplayer, "hqplayer-start": verb_hqplayer_start, "hqplayer-stop": verb_hqplayer_stop,
         "hqplayer-restart": verb_hqplayer_restart, "hqplayer-set": verb_hqplayer_set, "power": verb_power,
-        "reboot": verb_reboot, "poweroff": verb_poweroff}
+        "stop": verb_stop, "reboot": verb_reboot, "poweroff": verb_poweroff}
 
 
 # -- the answer ----------------------------------------------------------------
@@ -2487,14 +2522,14 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             # HQPlayer verb fails for HQPlayer's reasons — a node can make one
             # fail at will — never for the body's; nor a machine's act that
             # logind refused (its right is the person's to install)
-            failed = failed or (outcome == "failed" and not verb.startswith("hqplayer") and verb not in POWER_VERBS)
+            failed = failed or (outcome == "failed" and not verb.startswith("hqplayer") and verb not in MACHINE_ACTS)
             # A support bundle carries this log (diagnostics' "log: the host
             # agent"): the checkout a refusal says the command in stays out
             log(f"{verb}: {outcome} — {detail.replace(str(root), '<checkout>')}")
             unsent = state.setdefault("unsent", {})
             if answer(verb, outcome, detail, release, report, key, api, replayed, root):
                 unsent.pop(verb, None)
-            elif verb != "power" and verb not in POWER_VERBS:
+            elif verb != "power" and verb not in MACHINE_ACTS:
                 # The node was down (an update that could not start it): the
                 # next run, whatever its request, says it first. The last
                 # answer of each verb only. Never a power read: it is of its
@@ -2533,7 +2568,7 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
         hqplayer = _hqplayer_asked(asked)
         acted: Dict[str, tuple] = {}
         for verb in asked:
-            if verb in POWER_VERBS:
+            if verb in MACHINE_ACTS:
                 continue                    # last, below: it ends the node
             lead = hqplayer.get(verb)
             if lead is not None and lead != verb:
@@ -2584,17 +2619,19 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             said(verb, *result)
             acted[verb] = result
             hqplayer = {**hqplayer, **{v: verb for v in rest}}
-        acts = [v for v in asked if v in POWER_VERBS]
+        acts = [v for v in asked if v in MACHINE_ACTS]
         if acts:
-            # One act a run: a turn-off asked with a restart is the last word
-            act = "poweroff" if "poweroff" in acts else acts[0]
+            # One act a run, the one that ends the most: a turn-off asked with
+            # a restart or a stop is the last word, a restart a stop's
+            act = max(acts, key=MACHINE_ACTS.index)
             for verb in acts:
                 if verb != act:
-                    said(verb, "refused", "asked together with a turn-off, which this run took", None, None)
+                    said(verb, "refused", f"asked together with {ACT_NAME[act]}, which this run took", None, None)
             moment = time.time() if now is None else now
             if "update" in asked:
-                result = ("refused", "asked together with an update: the update went first, and the machine "
-                                     "is left as it is", None, None)
+                result = ("refused", "asked together with an update: the update went first, and "
+                                     + ("Sautium is left running" if act == "stop" else "the machine is left as it is"),
+                          None, None)
             else:
                 try:
                     result = (verbs or VERB)[act](state, moment, root)
@@ -2605,7 +2642,7 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             if result[0] == "done":
                 after = park_and_go(act, state, moment, root)
                 if after is None:
-                    # The machine goes down: nothing more of this run
+                    # The machine goes down, or the node stays stopped: nothing more of this run
                     return 0
                 said(act, *after)
         installed = state.get("installed")

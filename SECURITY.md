@@ -31,7 +31,7 @@ that does not is an ordinary issue.
 | Peer surface (launcher: a random port in 20000–29999, UPnP-mapped; Docker: 8801, UPnP-mapped by a host-networked node, else forwarded by hand) | internet, TLS pinned to the node's Ed25519 key | per-IP limits (a Docker Desktop node's: § Threat model); sync pulls are open by design; chat, relay and diagnostics need an invite-code↔pubkey binding plus timestamp-bound Ed25519 signatures |
 | Peer discovery (DHT `19001`, UDP and libtorrent's TCP on the same port; launcher: peer port + 1; LAN discovery `19002/udp`, the launcher and a host-networked Docker node) | all interfaces | none — public DHT announces and a LAN JSON broadcast carry no secrets; everything that follows goes through the peer surface |
 | PostgreSQL (5432; launcher 15432) | loopback only | — |
-| Host agent (a Docker node on Linux, `scripts/host_agent.py`) | no port | the node asks by the name of an empty file — `check`, `update`, `diagnostics`, and for HQPlayer Desktop on the machine `hqplayer`, `hqplayer-start|stop|restart` (the one unit the host recorded, never one a request names) and `hqplayer-set.<key>.<value>[.<key>.<value>…]` (one name a batch, at most 240 bytes; each value of the agent's own allowlist, no volume key, written to HQPlayer's files with it stopped), and since 2026-12-12 `reboot` and `poweroff` (the node's stack stopped first, then logind's act under a polkit rule the person installs, granting this user the two acts alone and never one past another user's inhibitor) — in the one folder of the agent's it can write; the agent reads no content, opens nothing there but by handles, and answers through the Web UI port on loopback, signed with a key of the channel's own that signs nothing else |
+| Host agent (a Docker node on Linux, `scripts/host_agent.py`) | no port | the node asks by the name of an empty file — `check`, `update`, `diagnostics`, and for HQPlayer Desktop on the machine `hqplayer`, `hqplayer-start|stop|restart` (the one unit the host recorded, never one a request names) and `hqplayer-set.<key>.<value>[.<key>.<value>…]` (one name a batch, at most 240 bytes; each value of the agent's own allowlist, no volume key, written to HQPlayer's files with it stopped), and since 2026-12-12 `reboot` and `poweroff` (the node's stack stopped first, then logind's act under a polkit rule the person installs, granting this user the two acts alone and never one past another user's inhibitor) and `stop` (the node's stack stopped the same way, the machine left on; no rule) — in the one folder of the agent's it can write; the agent reads no content, opens nothing there but by handles, and answers through the Web UI port on loopback, signed with a key of the channel's own that signs nothing else |
 
 A Docker node runs its code read-only (since 2026-11-15): a node that could
 write the tree it runs from could stop an update, outlive it, or choose the
@@ -60,9 +60,11 @@ A node that was fully controlled can turn its machine off, on a Linux host
 where the person installed the rule for More › This machine's Turn off
 (since 2026-12-12): the machine stays off until someone turns it on — an
 accepted limit, the same as stopping the node, which such a node can do
-anyway. The agent makes neither act within 10 minutes of the machine's
-start, so such a node can loop the machine no faster than that, with time
-in between to sign in and stop it. The Compose files for macOS and WSL publish the Web UI and the
+anyway (More › This machine's Stop Sautium is that act, and needs no rule).
+The agent makes neither machine act within 10 minutes of the machine's
+start: not a bound on such a node, which can stop itself anyway, but a net
+under a request stuck or replayed — each is spent once, by the boot's id —
+that would otherwise restart a headless machine at every start. The Compose files for macOS and WSL publish the Web UI and the
 media ports on IPv4 alone — published with no address, Docker answers on
 IPv6 as well, which a router passing IPv6 would put on the internet. On a
 Windows host with Docker Desktop the LAN reaches them through the host's own

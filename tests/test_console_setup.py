@@ -3684,7 +3684,7 @@ def test_sautium_power_says_whats_missing_and_tells_the_node(checkout, tmp_path,
     (checkout / "host" / "agent.env").write_text("SAUTIUM_HOST_CHANNEL_KEY=" + "ab" * 32 + "\n")
     monkeypatch.setattr(setup, "lingering", lambda: True)
     assert setup.cmd_power(types.SimpleNamespace()) == 0
-    assert capsys.readouterr().out == "Restart and Turn off are allowed on this machine: nothing to install.\n"
+    assert capsys.readouterr().out == "Restart, Turn off and Stop Sautium are allowed on this machine: nothing to install.\n"
     assert [p.name for p in (checkout / "run" / "requests").iterdir()] == ["power"]   # the node reads it again
     (checkout / "run" / "requests" / "power").unlink()
     monkeypatch.setattr(setup, "lingering", lambda: False)
@@ -3697,5 +3697,12 @@ def test_sautium_power_says_whats_missing_and_tells_the_node(checkout, tmp_path,
     assert "Another program holds this machine's shutdown now: apt (upgrading)" in said
     assert "── Restart and Turn off from the Web UI (optional)" in said
     assert f"    sudo loginctl enable-linger {user}" in said
-    assert said.endswith("Restart and Turn off: not yet allowed — the Web UI says what is missing.\n")
+    assert said.endswith("Restart and Turn off: not yet allowed — the Web UI says what is missing.\n"
+                         "Stop Sautium: not yet allowed — the Web UI says what is missing.\n")
     assert [p.name for p in (checkout / "run" / "requests").iterdir()] == ["power"]
+    (checkout / "run" / "requests" / "power").unlink()
+    # Stop Sautium needs no right of logind's: lingering alone lets it
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    assert setup.cmd_power(types.SimpleNamespace()) == 0
+    assert capsys.readouterr().out.endswith("Restart and Turn off: not yet allowed — the Web UI says what is "
+                                            "missing.\nStop Sautium: allowed.\n")

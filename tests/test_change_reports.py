@@ -130,6 +130,7 @@ process.stdout.write(JSON.stringify({
   lbOff: say('change.listenbrainz', { change: 'disconnected', user: 'z' }),
   reboot: say('change.machine', { change: 'reboot', address: '192.0.2.7' }),
   poweroff: say('change.machine', { change: 'poweroff' }),
+  stop: say('change.machine', { change: 'stop' }),
   went,
 }));
 """
@@ -163,9 +164,11 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
         '</span>). Not you? Sign out every other device in Profile.')}
     assert out["poweroff"] == {"title": "This machine was turned off", "label": "Profile", "text": (
         f"A turn-off of this machine was asked {when}. Not you? Sign out every other device in Profile.")}
+    assert out["stop"] == {"title": "Sautium was stopped", "label": "Profile", "text": (
+        f"A stop of Sautium was asked {when}. Not you? Sign out every other device in Profile.")}
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
                            "invite-links", "invite-links", "invite-links", "more/profile", "more/profile",
-                           "more/profile", "more/profile"]
+                           "more/profile", "more/profile", "more/profile"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():
