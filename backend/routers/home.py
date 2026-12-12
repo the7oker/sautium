@@ -98,14 +98,19 @@ FAVOURITE_WINDOW_DAYS = 730
 
 
 # Subqueries shared by the album shelves to fetch the album-tile-row
-# contract: {artist, cover_url, cover_id, media_file_id, not_here}. A phantom
-# album has no files, so the artist falls back to the album credit and its
-# art is the CAA cover_url (the frontend's coverUrl() prefers it).
+# contract: {is_owned, artist, cover_url, cover_id, media_file_id, not_here}.
+# A phantom album has no files, so the artist falls back to the album credit
+# and its art is the CAA cover_url (the frontend's coverUrl() prefers it).
+# `is_owned`: a file of it is the owner's (owned_files: here or in an
+# HQPlayer's library) — false draws the tile dimmed as a phantom (B-416).
 # `not_here`: why none of the owner's files of the album opens here now —
 # 'disk' | 'away', the album payload's own definition (sql_queries.
 # album_away; param `gone`) — NULL while one does, and for an album not
 # owned: such an album stays on its shelf, marked.
 _ALBUM_TILE_SUBQUERIES = f"""
+    EXISTS (SELECT 1 FROM album_variants avo
+              JOIN owned_files fo ON fo.album_variant_id = avo.id
+             WHERE avo.album_id = al.id) AS is_owned,
     {album_away('al.id')} AS not_here,
     COALESCE(
         (SELECT a.name
