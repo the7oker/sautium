@@ -237,12 +237,13 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   online, reachable, identity, market), Learn more
 - This machine (`#more/machine`, since 2026-12-08) — keeping the box well:
   Sautium (the version and Check / Update through the host agent, Restart
-  where the image holds the node), Hardware (Machine, the hardware profile
-  and its line, Headroom where sharing is on; since 2026-12-12, PI-POWER-1,
-  Stop Sautium, Restart machine and Turn off machine where the host agent
-  can act on the machine, in that order — the act that ends least first —
-  else the one command that allows them, Stop Sautium beside Check again
-  where only logind's right is missing), HQPlayer on this machine
+  where the image holds the node; since 2026-12-12, PI-POWER-1, Stop Sautium
+  beside it where the host agent runs and its user lingers), Hardware
+  (Machine, the hardware profile and its line, Headroom where sharing is on;
+  since 2026-12-12, PI-POWER-1, Restart machine and Turn off machine where
+  the host agent can act on the machine — disabled, with a live countdown
+  under them, within 10 minutes of the machine's start — else the one
+  command that allows them), HQPlayer on this machine
   (where the HQPlayer the node drives is here and a host agent can act on
   it: a row to its page), AI models (the switch, Models in memory), Quiet
   hours (and the databases' night window, named and linked), Background

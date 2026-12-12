@@ -48,6 +48,7 @@
 
 import asyncio
 import logging
+import math
 import secrets
 import threading
 from datetime import datetime, timezone
@@ -391,8 +392,11 @@ def machine_state() -> Optional[dict]:
     `right` (logind does not let this user), `held` (another user's program
     holds the shutdown, `held` naming it); `going` — an act asked in this run and not refused,
     `asked` until the agent answers, `stopping` once it took it; `said` — the
-    agent's refusal or failure, answered in this run. None where the node has
-    no agent; `acts` all False until a read that carries the machine comes."""
+    agent's refusal or failure, answered in this run; `floor_left` — the
+    seconds until Restart and Turn off may go (the agent's floor after the
+    machine's start), at this answer's moment: the page counts them down by
+    its own clock, whatever its time of day. None where the node has no
+    agent; `acts` all False until a read that carries the machine comes."""
     if not host_channel.available():
         return None
     rows = {row["verb"]: row for row in db_query(
@@ -419,8 +423,9 @@ def machine_state() -> Optional[dict]:
                 going = {"act": latest["verb"], "stage": "stopping"}
             else:
                 said = {"act": latest["verb"], "outcome": latest["outcome"], "detail": latest["detail"]}
+    up = float(host_channel.UPTIME.read_text().split()[0])
     return {"read": machine is not None, "acts": acts, "missing": missing, "held": held,
-            "going": going, "said": said}
+            "going": going, "said": said, "floor_left": max(0, math.ceil(host_channel.POWER_FLOOR - up))}
 
 
 # Draft words (PI-POWER-1, level C)

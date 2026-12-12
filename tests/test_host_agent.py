@@ -439,6 +439,7 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
         return set(re.findall(r'return \(?"([a-z]+)"', source[source.index(f"def {name}("):].split("\ndef ", 1)[0]))
 
     assert ha.POWER_VERBS == host_channel.POWER_VERBS and ha.MACHINE_ACTS == host_channel.MACHINE_ACTS
+    assert ha.POWER_FLOOR == host_channel.POWER_FLOOR and ha.UPTIME == host_channel.UPTIME   # the page's countdown
     assert ha.ORDER[-3:] == ha.MACHINE_ACTS
     for verb, allowed in host_channel.OUTCOMES.items():
         said = returned(f"verb_{verb.replace('-', '_')}")

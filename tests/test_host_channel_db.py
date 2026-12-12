@@ -441,6 +441,20 @@ def test_the_machines_acts_are_offered_by_the_agents_last_read(node, machine, ac
     assert (said["read"], said["missing"], said["going"], said["said"]) == (machine is not None, missing, None, None)
 
 
+def test_the_floors_time_left_is_the_kernels_count_at_the_answers_moment(node, monkeypatch, tmp_path):
+    """The seconds until Restart and Turn off may go, by the uptime the agent
+    reads too: the page counts them down by its own clock."""
+    client, _, conn, _ = node
+    _power_read(conn, ALLOWED)
+    uptime = tmp_path / "uptime"
+    monkeypatch.setattr(host_channel, "UPTIME", uptime)
+    for up, left in (("137.42 900.1\n", 463), ("599.5 1.0\n", 1), ("600.0 1.0\n", 0), ("86400.0 1.0\n", 0)):
+        uptime.write_text(up)
+        said = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
+        assert said["floor_left"] == left, up
+        assert said["acts"]["reboot"] is True                  # the floor is the agent's; the page only counts it
+
+
 @pytest.fixture
 def parking(node, scratch_dsn, monkeypatch):
     """The node's act with its playback's stop watched — what is on disk when

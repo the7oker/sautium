@@ -218,8 +218,9 @@ read carries `machine` — logind's `CanPowerOff`/`CanReboot`, the user's
 lingering, the block inhibitors of other users — read where the agent runs
 (the setup reads it the same way, `systemd-run --user … host_agent.py
 power-check`); the page offers Restart and Turn off only where both say `yes` and
-the user lingers, and Stop Sautium wherever the user lingers — it needs no
-right of logind's, so it shows with or without the rule. The stack the agent stopped (`parked`, with the boot's
+the user lingers, and Stop Sautium (in the Sautium group, beside Restart
+Sautium) wherever the user lingers — it needs no right of logind's, so it
+shows with or without the rule. The stack the agent stopped (`parked`, with the boot's
 id) it starts at the machine's next boot by the boot unit — `restart:
 unless-stopped` keeps a container Compose stopped down across a boot — and
 the boot unit runs only for a lingering user: without it the act is
@@ -234,7 +235,12 @@ request that restarted the machine at each start would leave a headless Pi
 nobody can reach; ten minutes is the owner's time to sign in and stop it.
 Stop Sautium has no floor (stopped, the node asks nothing more, so it
 cannot loop) and is the way around it when the machine must go down at
-once. No answer of the three is ever said again at a later run: a `done` said
+once. Within the floor the page shows Restart and Turn off disabled, the
+time left counted down under them: `GET /api/host`'s `machine.floor_left`
+is the seconds left at the answer's moment, by the same kernel's uptime the
+agent reads (a container shares its host's `/proc/uptime`), and the page
+counts it down by its own monotonic clock, reading nothing more — a press
+that races the end is the agent's to refuse. No answer of the three is ever said again at a later run: a `done` said
 after the boot would read as a stop still to come. The three are absent on a launcher's node and on one set
 up by hand; the Linux file's node without the agent is told the agent
 brings them. A start's asks —

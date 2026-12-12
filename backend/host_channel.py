@@ -47,6 +47,12 @@ VERBS = ("check", "update", "diagnostics",
 # their own routes (routers/host._machine_act), never by the bare name
 POWER_VERBS = ("reboot", "poweroff")
 MACHINE_ACTS = ("stop", *POWER_VERBS)
+# The agent makes neither of POWER_VERBS within this many seconds of the
+# machine's start (host_agent.POWER_FLOOR, a test holds them together), by
+# the kernel's count: a container reads its host's /proc/uptime, so the
+# page's countdown and the agent's refusal end at the same moment
+POWER_FLOOR = 600
+UPTIME = Path("/proc/uptime")
 # HQPlayer on this machine (HQP-SERVICE-1): a look, the three acts on the one
 # unit the HOST recorded, and its settings — asked by one name of their own a
 # batch, `hqplayer-set.<key>.<value>[.<key>.<value>…]` (HQP_SETTINGS, HQP_START),
