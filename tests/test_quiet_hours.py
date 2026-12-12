@@ -407,8 +407,8 @@ def test_a_change_of_the_wait_is_read_at_once_by_every_hold_and_heard_once():
 # Every reference to the switch's holds and its `active` in the tree, by file,
 # function and name: "quiet" a hold of the heavy class (QUIET-PI-1 § 0.4,
 # the design session's answer Q3), "tail" one of them that waits through the
-# wait after the music too (the model passes and the similar artists' round,
-# LISTEN-YIELD-2), "music" one that waits for the music
+# wait after the music too (the background's model passes and the similar
+# artists' round — never a person's analysis run, LISTEN-YIELD-2), "music" one that waits for the music
 # alone, or a reader of the music, "ref" the hold handed on as a callable
 # (a music hold). What never waits — playback, the queue, the tracker and
 # scrobbles, the Web UI, the assistant, a person's scan or backup, an artist
@@ -451,14 +451,15 @@ HOLD_SITES = {
     ("backend/streaming/enrichment.py", "_StreamWorker._turn", "hold"): {"music"},
     # ...and its forwards are cut for the music alone (B-417)
     ("backend/streaming/enrichment.py", "_music_plays", "active"): {"music"},
-    # The music's wait inside the lane; the hours' and the wait after the
-    # music's outside it (device.step_out)
-    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "tail"},
-    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"tail"},
-    ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"tail"},
-    # Before each track of a pass's batch (B-295) and each layer of a
+    # The music's wait inside the lane, the hours' outside it (device.step_out);
+    # never the wait after the music: a person pressed Analyse, which is
+    # "now" (LISTEN-YIELD-2)
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "quiet"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"quiet"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"quiet"},
+    # Before each track of a pass's batch (B-295) and each module of a
     # forward (B-417): asks, never waits
-    ("backend/track_enrichment.py", "run_parallel_enrichment._must_stop", "holds"): {"tail"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._must_stop", "holds"): {"quiet"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "active"): {"music"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "hold_async"): {"music"},
     ("desktop/p2p/lb_slice_cycle.py", "LbSliceCycle.run", "hold_async"): {"music"},

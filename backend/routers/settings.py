@@ -784,8 +784,8 @@ _DEFAULTS: Dict[str, Any] = {
     # opened (lrclib.ask; the owner's decision of 2026-12-11, LYRICS-2):
     # LRCLIB learns what is played, not the library.
     "enrichment.lyrics_whole_library": False,
-    # "Wait after the music": the model passes and the similar artists'
-    # round begin this many minutes after HQPlayer here last stopped or
+    # "Wait after the music": the background's model passes and the similar
+    # artists' round (never a person's analysis run) begin this many minutes after HQPlayer here last stopped or
     # paused — one of AFTER_MUSIC_CHOICES, 0 at once; None = the profile's
     # (after_music_by_default: 30 with no accelerator, at once with one).
     # The person's (B-417, his word of 2026-12-12): read through

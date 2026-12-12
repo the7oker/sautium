@@ -21428,8 +21428,8 @@
   // waits after HQPlayer on this machine pauses or stops — the person's,
   // by default 30 min on a machine with no graphics card, at once with one
   // (routers/settings.after_music_min). Shown whatever the switch above
-  // says: an analysis run and the similar artists wait for it too. Draft
-  // words, level C.
+  // says: the similar artists' rounds wait for it too (a person's
+  // "Analyse library" does not: it is "now"). Draft words, level C.
   const AFTER_MUSIC_OPTIONS = [
     { id: 0,  label: 'At once' },
     { id: 10, label: '10 min' },

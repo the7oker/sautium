@@ -868,8 +868,7 @@ first after the seam); a stream's analysis at its job (its spool pair kept,
 the job queued again; its stop is the music alone). The stops: the
 background loop's text half, `_forward_stop` (its stop, the music, the
 quiet hours, the wait below); the analysis run's audio half and its text
-phase, `_must_stop` (its Stop, the music, the hours, the wait, the node
-stopping — what its seam waits out or ends on, so a cut never spins); a
+phase, `_must_stop` (its Stop, the music, the hours, the node stopping — what its seam waits out or ends on, so a cut never spins); a
 stream's job and its lyrics' embed, the music. A pass waiting for the
 accelerator's lane cuts no forward: it is given the lane at the seam, so a
 stream's analysis every few minutes never keeps a CPU node's batch from its
@@ -893,9 +892,11 @@ timeout on the switch's condition, no poll; its line "Waits 30 min after
 HQPlayer stopped · resumes at 16:23" (in the quiet hours' zone). Held by it:
 the background loop's text half (its network and DB steps go on; the loop's
 idle wait ends at the wait's end, and a wait that ends while its DB steps
-run sends it round again at once), the analysis run's seams and turns, the
-similar artists' rounds; `tests/test_quiet_hours.py` classifies them
-"tail". Its length is the person's — This machine › Background work › "Wait
+run sends it round again at once) and the similar artists' rounds;
+`tests/test_quiet_hours.py` classifies them "tail". Not held by it: a
+person's analysis run — the wait spares a short pause a model's load, and a
+person who pressed Analyse chose "now" (the design session, 2026-12-12); it
+waits for the music and the hours as before, and Play cuts its forward. Its length is the person's — This machine › Background work › "Wait
 after the music": at once, 10, 30 or 60 min (`enrichment.after_music_min`,
 in `PERSON_SETTINGS` and the life merge's allowlist); never set, the
 profile's (`HardwareProfile.after_music_by_default`: 30 min where the

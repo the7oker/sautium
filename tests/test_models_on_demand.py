@@ -805,6 +805,29 @@ def test_a_run_a_person_starts_in_the_quiet_hours_waits_for_their_end_and_says_u
         listening.set_quiet(None)
 
 
+def test_a_run_a_person_starts_in_the_wait_after_the_music_runs_at_once(
+        mc, weights, a_run, listening):
+    """LISTEN-YIELD-2 (the design session, 2026-12-12): the wait after the
+    music spares a pause a model's load, and a person who pressed Analyse
+    chose "now": the run takes its turn at once inside that wait, and goes
+    on at each stop of the music, whose new wait holds it neither."""
+    listening.set_tail(3600)
+    listening.set(True)
+    listening.set(False)
+    assert listening.holds(quiet=True, tail=True)
+    try:
+        a_run.thread.start()
+        for name in ("sonic", "instruments", "titles"):
+            assert a_run.waits.get(timeout=10) == name
+            listening.set(False)
+        a_run.thread.join(10)
+        assert not a_run.thread.is_alive()
+        assert a_run.result["gpu"] == {"sonic": {"success": 2}, "instruments": {"success": 2}}
+        assert not any(line.startswith("Waits 60 min") for line in a_run.lines)
+    finally:
+        listening.set_tail(0)
+
+
 @pytest.mark.parametrize("mode", ["when needed", "kept",
                                   "kept, then when needed during the wait",
                                   "when needed, then kept during the wait"])

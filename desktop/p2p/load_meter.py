@@ -24,7 +24,7 @@ and the background passes wait on it at their item boundaries
 heavy passes hold on the same switch for a second reason, the quiet hours
 (`QuietHours`, one thread that sleeps to the hours' next boundary): the
 person sleeps beside the machine. Since 2026-12-12 (LISTEN-YIELD-2) the
-model passes and the similar artists' rounds hold for a third: the wait
+background's model passes and the similar artists' rounds hold for a third: the wait
 after the music, a person's setting (`set_tail`) — a pause is often a
 short one, and on a CPU a pass begun in it costs the music its next
 minutes. The meter and every other reader of `active` still read the
@@ -140,7 +140,8 @@ class Listening:
     its subscribers stay the music's alone.
 
     The wait after the music is the third (LISTEN-YIELD-2): a hold that
-    passes `tail=True` — a model pass, the similar artists' round — waits
+    passes `tail=True` — a background model pass, the similar artists'
+    round, never a person's analysis run — waits
     until `set_tail`'s length after the music's last falling edge, a pause
     or a stop; the next play ends it, and its stop begins another. Its end
     is a deadline, not an edge: a held thread waits on the condition with

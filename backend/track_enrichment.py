@@ -178,10 +178,9 @@ def run_parallel_enrichment(
         # analysis does not wait for them (Q2), and the run asks for its turn
         # again at their end. A Stop while it waits for a turn ends the run there
         load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said)
-        if (not left_the_lane and load_meter.listening.holds(quiet=True, tail=True)
+        if (not left_the_lane and load_meter.listening.holds(quiet=True)
                 and not step_out(lambda: load_meter.listening.hold(
-                    stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True, tail=True),
-                    stop=cancel_flag)):
+                    stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True), stop=cancel_flag)):
             left_the_lane.append(True)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
@@ -198,8 +197,7 @@ def run_parallel_enrichment(
         analysis at most. A Stop ends either wait (/enrich/cancel wakes
         both): False inside, as when the node stops."""
         from device import heavy_pass
-        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True,
-                                  tail=True)
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
         return heavy_pass(name, stop=cancel_flag)
 
     def _halted():
@@ -223,9 +221,11 @@ def run_parallel_enrichment(
         a forward (device.cut_forwards) — on a Pi's CPU one track's forward
         is minutes, and the music would wait for it (B-417). A forward cut
         so leaves its track to the batch's rest, which the seam's other
-        side computes again."""
+        side computes again. Never the wait after the music: a person
+        pressed Analyse, and that is "now" (the design session, 2026-12-12)
+        — the music and the hours alone hold the run."""
         from device import heavy_passes_closed
-        return (cancel_flag() or load_meter.listening.holds(quiet=True, tail=True)
+        return (cancel_flag() or load_meter.listening.holds(quiet=True)
                 or heavy_passes_closed())
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
