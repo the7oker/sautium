@@ -208,15 +208,16 @@ def update_plan() -> dict:
                ceil(pg_database_size(current_database()) / coalesce(
                    nullif(h.copied_bytes / nullif(h.copy_seconds, 0), 0), %(rate)s))::bigint AS copy_s,
                ceil(coalesce(h.restart_seconds, %(restart)s))::int AS restart_s,
-               h.copy_seconds IS NOT NULL AS measured
+               coalesce(h.copied_bytes / nullif(h.copy_seconds, 0) > 0, false) AS measured
           FROM (SELECT 1) AS one LEFT JOIN host_requests h ON h.verb = 'update'""",
                     {"rate": COPY_BYTES_PER_S, "restart": RESTART_S})[0]
 
 
 def update_running() -> Optional[dict]:
     """The update under way, as the notices say it (`update.running`,
-    B-412): asked in this run and not yet answered, with the stage the agent
-    last told (None before the first, and from an agent that tells none) —
+    B-412): asked in this run and not yet answered, from the first stage
+    the agent told (an agent that tells none — one older than the stages —
+    leaves the words the page always had), with the last one —
     or, in the run the update's own start began, `finishing` until the
     agent's answer: the stop it told came before this run. An update asked
     before this run with no stop told is none this node knows to be under
@@ -229,7 +230,8 @@ def update_running() -> Optional[dict]:
                stage_bytes, floor(extract(epoch FROM now() - asked_at))::int AS since_s,
                floor(extract(epoch FROM now() - stage_at))::int AS stage_s
           FROM host_requests
-         WHERE verb = 'update' AND asked_at IS NOT NULL AND (answered_at IS NULL OR answered_at < asked_at)
+         WHERE verb = 'update' AND stage IS NOT NULL
+           AND asked_at IS NOT NULL AND (answered_at IS NULL OR answered_at < asked_at)
            AND (asked_at >= %(started)s OR stage = 'stop')""", {"started": _STARTED})
     if not row:
         return None
@@ -304,10 +306,13 @@ def leave_request(verb: str) -> None:
 
 
 def _asked(verb: str) -> None:
-    # A new ask: the stages an update before it told are no longer its
+    # A new ask: the stages an update before it told are no longer its —
+    # but one asked again while it waits (another page's press) is the same
+    # update, its stage kept
+    kept = "CASE WHEN host_requests.answered_at >= host_requests.asked_at THEN NULL ELSE host_requests.{0} END"
     db_execute("INSERT INTO host_requests (verb, asked_at) VALUES (%s, now()) "
                "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at, "
-               "stage = NULL, stage_at = NULL, stage_bytes = NULL", (verb,))
+               + ", ".join(f"{c} = {kept.format(c)}" for c in ("stage", "stage_at", "stage_bytes")), (verb,))
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
     _tell_library_streams("host")

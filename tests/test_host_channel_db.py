@@ -750,7 +750,7 @@ def test_a_stage_is_kept_on_the_updates_row_and_is_no_answer(node):
     from routers import host
     client, _, conn, woken = node
     assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
-    assert host.update_running()["stage"] is None            # asked: no stage told yet (an older agent tells none)
+    assert host.update_running() is None     # asked, no stage told yet: the page's own words (an older agent tells none)
     woken.clear()
     assert _stage(client, "download", 2_700_000_000).status_code == 200
     assert _update_row(conn) == ("download", True, 2_700_000_000, None, None, None, None)
@@ -775,9 +775,13 @@ def test_a_stage_is_kept_on_the_updates_row_and_is_no_answer(node):
     assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "outcome": "floor", "detail": "a day"},
                    KEY.encode()).status_code == 200
     assert _update_row(conn)[4:] == (32_000_000_000, 185.6, 81.5)
-    # a new ask clears the stages the one before told
+    # a new ask clears the stages the one before told; asked again while it waits (another page), it is the
+    # same update: its stage stays
     assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
     assert _update_row(conn)[:3] == (None, False, None)
+    assert _stage(client, "verify").status_code == 200
+    assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
+    assert _update_row(conn)[:3] == ("verify", True, None) and host.update_running()["stage"] == "verify"
 
 
 def test_an_update_asked_before_this_run_is_under_way_only_past_its_stop(node, monkeypatch):

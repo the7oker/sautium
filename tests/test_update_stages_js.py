@@ -121,7 +121,7 @@ for (const [name, stage, size] of [['none', null], ['verify', 'verify'], ['downl
                  "hour. Music plays on.",
         "stop": "Sautium is updating to 0.3.12. Music stops, and Sautium is away for about 6 min: it copies its "
                 "database, then starts again.",
-        "finishing": "The update is finishing. Sautium is back on 0.3.11; the update finishes in a moment.",
+        "finishing": "The update is finishing. Sautium is back; the update finishes in a moment.",
     }
     # the row says when it began, in the page's own time of day; the toast, its words alone
     assert SINCE.search(out["verify"]["row"]) and not SINCE.search(out["verify"]["toast"]["title"])

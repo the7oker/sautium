@@ -15923,7 +15923,8 @@
     }
     if (away) return { title, text: 'This page reconnects by itself when it is back.' };
     if (d.stage === 'finishing') {
-      return { title: 'The update is finishing', text: `Sautium is back on ${back}; the update finishes in a moment.` };
+      // No release named: one that did not come up healthy may answer a moment before the way back
+      return { title: 'The update is finishing', text: 'Sautium is back; the update finishes in a moment.' };
     }
     const size = d.size ? ` (up to ${fmtBytes(d.size)})` : '';
     return { title, text: {
@@ -15937,6 +15938,7 @@
     heard: null,      // { n: the last update.running, at: the page's clock at its snapshot, wall: Date.now() then }
     down: null,       // the page's clock when the link went down; null while it is up
     timer: null,
+    said: null,       // the strip's words as last put: a snapshot that changes none redraws none
     // A snapshot: the update as the node says it now (none: no update, or it ended)
     take() {
       const n = notices.get('update.running');
@@ -15987,12 +15989,14 @@
         const w = updateWords(this.heard.n.data || {}, away, this.since());
         strip = `${w.title}. ${w.text}`;
         if (!away.over && away.left !== null && !document.hidden) {
-          this.timer = setTimeout(() => this.paint(), away.left);
+          // A browser fires a longer delay at once (2^31 − 1 ms)
+          this.timer = setTimeout(() => this.paint(), Math.min(away.left, 2 ** 31 - 1));
         }
       } else if (this.down !== null) {
         strip = LINK_LOST;
       }
-      notices.strip('link', strip);
+      if (strip !== this.said) notices.strip('link', strip);
+      this.said = strip;
       document.querySelectorAll('[data-notice-state="update"]').forEach(el => {
         const html = NOTICE_STATES.update();
         if (el.dataset.drawn !== html) { el.innerHTML = html; el.dataset.drawn = html; }

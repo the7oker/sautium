@@ -1497,6 +1497,29 @@ def test_the_stages_reach_the_node_signed_and_one_it_did_not_take_is_never_said_
     assert [json.loads(body).get("stage") for _, _, body in handler.seen] == [None]
 
 
+def test_a_node_that_answers_a_stage_with_no_http_never_fails_the_update(tmp_path):
+    """Review round 1 (M1): the node may be hostile — a status line
+    http.client cannot parse is no OSError, and a stage it garbles is lost,
+    never raised into the update."""
+    import socket
+    import threading
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+
+    def garble():
+        conn, _ = server.accept()
+        conn.recv(65536)
+        conn.sendall(b"NOT-HTTP garbage\r\n\r\n")
+        conn.close()
+    threading.Thread(target=garble, daemon=True).start()
+    try:
+        assert ha.tell_stage("stop", None, KEY.encode(), f"http://127.0.0.1:{server.getsockname()[1]}",
+                             tmp_path) is False
+    finally:
+        server.close()
+
+
 @pytest.mark.parametrize("fail_at", ["copy", "move"])
 def test_a_failure_after_the_stop_always_ends_on_the_way_back_with_the_node_started(checkout, monkeypatch, fail_at):
     up = _Update(checkout, monkeypatch, fail_at=fail_at)

@@ -293,7 +293,8 @@ of either). While the node runs, the agent tells each stage as it enters
 it — `verify` (the release's signature), `download` (with the image's
 size at most) or `build`, `stop` (said before the node stops) — on the
 answer's path, signed with the channel's key, kept on the update's row
-(`stage`, `stage_at`, `stage_bytes`; an ask clears them), told once and
+(`stage`, `stage_at`, `stage_bytes`; a new ask clears them, one again
+while the update waits keeps them), told once and
 never replayed nor the update's failure. With every update answer it says
 what the last update measured here (`state["update_times"]`: the
 database's copy, its bytes and seconds, and the rest of the node's time
@@ -301,9 +302,10 @@ away, its stop and start), which the node keeps until one measures it
 again. The expected time away is this database's size at that rate plus
 that rest (`routers/host.update_plan`; before a measurement 50 MB/s and
 150 s, so a first estimate errs long — the master's Pi 5 copied ~32 GB in
-3 min 05 s, UPDATE-TIMES-1). The question before an update says it; the
-notice `update.running` (domain `node`) carries the stage and it to every
-page, `finishing` in the run the update's own start began until the
+3 min 05 s, UPDATE-TIMES-1); every measure errs long, never short (the copy's
+fixed cost rides in its rate, the last release's delta in the start). The question before an update says it; the
+notice `update.running` (domain `node`), from the first stage told,
+carries the stage and it to every page, `finishing` in the run the update's own start began until the
 answer. While the node is away no word can come: the page keeps the last
 one and its own monotonic clock, and the link's strip names the update and
 its length instead of a lost connection (`updateWatch`, `app-shell.js`), one

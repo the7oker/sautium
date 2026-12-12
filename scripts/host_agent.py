@@ -59,6 +59,7 @@ import errno
 import fcntl
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import json
 import os
@@ -2487,8 +2488,10 @@ def _post(said: dict, key: bytes, api: str, what: str) -> bool:
     try:
         with opener.open(request, timeout=10) as response:
             return 200 <= response.status < 300
-    except (urllib.error.URLError, OSError) as e:
-        log(f"the node did not take {what}: {e}")
+    # A status line http.client cannot parse (BadStatusLine) is no OSError:
+    # a hostile node must not fail an update by a stage's answer
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        log(f"the node did not take {what}: {e!r}")
         return False
     finally:
         signal.alarm(0)

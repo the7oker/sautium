@@ -518,9 +518,11 @@ def test_an_update_under_way_is_a_notice_with_its_stage_and_expected_length(agen
         return {n["key"]: n for n in settings_router._notices_state()["items"] if n["key"].startswith("update.")}
     _answered(c, "check", "offered", "v0.3.1")
     c.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")
+    assert "update.running" not in notices()                 # an agent that tells no stage: the page's old words
+    c.execute("UPDATE host_requests SET stage = 'verify', stage_at = now() WHERE verb = 'update'")
     running = notices()["update.running"]
     assert (running["domain"], running["kind"], running["until"]) == ("node", "info", None)
-    assert running["data"]["stage"] is None                  # an agent that tells no stage: the page's old words
+    assert running["data"]["stage"] == "verify"
     c.execute("UPDATE host_requests SET stage = 'stop', stage_at = now() WHERE verb = 'update'")
     again = notices()["update.running"]
     assert again["since"] == running["since"]                # one onset while it lasts: its toast is amended
