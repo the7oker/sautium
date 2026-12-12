@@ -17,7 +17,7 @@ from uuid import UUID
 
 import psycopg2.extras
 
-from desktop.p2p import record_sig, slice_trust, wire
+from desktop.p2p import record_sig, slice_trust, terms, wire
 from desktop.p2p.bloom import BloomFilter
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 # analysis travels: the unsealed mean-vector pull is gone (2026-11-03), so a
 # peer without the capability is asked for no audio at all. Mirrored by the
 # FastAPI backend (backend/routers/sync.py SYNC_CAPABILITIES) — keep in step.
-CAPABILITIES = ["segments", "carry", "holdings", "carry-filters"]
+CAPABILITIES = ["segments", "carry", "holdings", "carry-filters", "lyrics-vectors"]
 
 # A track bundle is K=12..24 vectors, each ~2.7KB base64 + ~1.3KB proof —
 # segments pulls get a tighter per-request cap than plain-row categories.
@@ -107,7 +107,8 @@ def _parse_vector(vec_text: str) -> list[float]:
 # Inventory
 # ---------------------------------------------------------------------------
 
-EMPTY_INVENTORY = {"tracks": [], "embeddings": [], "audio_features": [], "instruments": []}
+EMPTY_INVENTORY = {"tracks": [], "embeddings": [], "audio_features": [], "instruments": [],
+                   "lyrics": []}
 
 
 # Rows the sync protocol will hand out: sealed ones. The inventory and the
@@ -160,6 +161,31 @@ HOLDS_INSTRUMENTS = f"""EXISTS (SELECT 1 FROM track_instruments a
                         LEFT JOIN analysis_sources s ON s.id = a.analysis_source_id
                         WHERE a.track_id = {{t}} AND {HELD_RECORD})"""
 
+# A track's lyric vectors as this node holds them (LYRICS-VEC-1): its own,
+# or an author's sealed set. A set whose seal a shed removed (a rename, a
+# merge) is held by nobody, as the analysis records are, and an author's
+# sealed set replaces it. Row-level over lyrics_embeddings `l`; per track
+# with {t}.
+HELD_LYRICS = "(NOT l.imported OR l.signature IS NOT NULL)"
+HOLDS_LYRICS = f"""EXISTS (SELECT 1 FROM lyrics_embeddings l
+                     WHERE l.track_id = {{t}} AND {HELD_LYRICS})"""
+# The lyric sets this node serves: an author's whole set, every chunk sealed
+# and stamped, of the pinned model and the current text rule, of an LRCLIB
+# text (an imported set's by its author's declaration), its terms version
+# no newer than {v}. One row a track: (track_id, author_pubkey, its newest
+# stamp, its terms version).
+SERVED_LYRICS = f"""
+    SELECT l.track_id, l.author_pubkey, max(b.worker_date) AS sealed_at,
+           max(l.terms_version) AS terms_version
+      FROM lyrics_embeddings l
+      JOIN signing_batches b ON b.batch_root = l.batch_root
+     WHERE l.signature IS NOT NULL AND l.text_source = 'lrclib'
+       AND l.model_id = '{record_sig.LYRICS_MODEL_UUID}'::uuid
+       AND l.text_rule = {record_sig.LYRICS_TEXT_RULE} AND l.terms_version <= {{v}}
+       {{where}}
+     GROUP BY l.track_id, l.author_pubkey
+    HAVING count(*) = max(l.chunks) AND min(l.chunks) = max(l.chunks)"""
+
 
 # A served segment bundle's identity as an asker can hold it before pulling
 # it: md5 over each sealed segment's signature and batch root, in segment
@@ -200,9 +226,12 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     gate refused that bundle asks for it no more (an asker older than that
     reads the leading fields alone).
 
-    Lyrics are deliberately NOT part of the protocol (2026-07-11): the one
-    category that is verbatim copyrighted text — every node fetches its own
-    from the public sources. The Last.fm-fetched layer (bios, tags,
+    `lyrics` (since 2026-12-12, LYRICS-VEC-1) are [uuid, author, the unix
+    time of its newest stamp, terms version] rows of the whole sealed lyric
+    vector sets this node serves (SERVED_LYRICS), none before its owner
+    accepted the terms. A lyric's TEXT is no part of the protocol
+    (2026-07-11): verbatim copyrighted text — every node fetches its own
+    from the public source. The Last.fm-fetched layer (bios, tags,
     similars, track stats, genre descriptions) left it 2026-09-19 for the
     same kind of reason: Last.fm's API terms do not allow redistributing
     its answers, so every node fetches its own by name.
@@ -231,8 +260,17 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
                   FROM {table} WHERE track_id = ANY(%s::uuid[])
                     AND {_SIGNED}""")
         ]
-    served = {row[0] for rows in (embeddings, *records.values()) for row in rows}
-    return {"tracks": sorted(served), "embeddings": embeddings, **records}
+    # [uuid, author, its newest stamp (unix), terms version]: what the
+    # asker's precedence reads (sync_client._compute_needed). None while this
+    # node's owner accepted no terms: it serves no lyric vector.
+    accepted = terms.accepted_version(conn)
+    lyrics = [] if accepted is None else [
+        [r["track_id"], r["author_pubkey"], int(r["sealed_at"].timestamp()), r["terms_version"]]
+        for r in q(f"""SELECT track_id::text AS track_id, author_pubkey, sealed_at, terms_version
+                         FROM ({SERVED_LYRICS.format(v=accepted,
+                                                     where="AND l.track_id = ANY(%s::uuid[])")}) x""")]
+    served = {row[0] for rows in (embeddings, *records.values(), lyrics) for row in rows}
+    return {"tracks": sorted(served), "embeddings": embeddings, **records, "lyrics": lyrics}
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +297,7 @@ _HOLDINGS_RECHECK_S = 300
 
 _holdings_lock = threading.Lock()
 _holdings: dict = {"checked_at": 0.0, "version": None, "payload": None,
-                   "tracks_n": 0, "instruments_n": 0}
+                   "tracks_n": 0, "instruments_n": 0, "lyrics_n": 0}
 
 _HOLDINGS_TRACKS_SQL = f"""
     SELECT e.track_id::text FROM embeddings e
@@ -268,6 +306,10 @@ _HOLDINGS_TRACKS_SQL = f"""
     UNION SELECT track_id::text FROM audio_features WHERE {_SIGNED}"""
 _HOLDINGS_INSTRUMENTS_SQL = f"""
     SELECT track_id::text FROM track_instruments WHERE {_SIGNED}"""
+
+
+def _holdings_lyrics_sql(accepted: int) -> str:
+    return f"SELECT track_id::text FROM ({SERVED_LYRICS.format(v=accepted, where='')}) x"
 
 
 def holdings_version(conn) -> str:
@@ -282,11 +324,14 @@ def holdings_version(conn) -> str:
                (SELECT count(*) FROM audio_features WHERE {_SIGNED}) AS af,
                (SELECT coalesce(sum(unsigned), 0) FROM embedding_seals WHERE unsigned > 0) AS unsealed,
                (SELECT count(*) FROM track_instruments WHERE {_SIGNED}) AS ti,
+               (SELECT count(*) FROM lyrics_embeddings WHERE {_SIGNED}) AS le,
+               (SELECT coalesce(max(version), 0) FROM terms_accepted) AS terms,
                GREATEST((SELECT max(updated_at) FROM embeddings),
                         (SELECT max(updated_at) FROM audio_features),
-                        (SELECT max(updated_at) FROM track_instruments)) AS latest
+                        (SELECT max(updated_at) FROM track_instruments),
+                        (SELECT max(updated_at) FROM lyrics_embeddings)) AS latest
     """)[0]
-    counts = [int(row[k]) for k in ("e", "af", "unsealed", "ti")]
+    counts = [int(row[k]) for k in ("e", "af", "unsealed", "ti", "le", "terms")]
     latest = int(row["latest"].timestamp()) if row["latest"] else 0
     return ".".join(str(n) for n in counts) + f".{latest}"
 
@@ -315,7 +360,9 @@ def _build_filter(conn, sql: str) -> BloomFilter:
 
 def get_holdings(conn, have: Optional[str] = None) -> dict:
     """The holdings payload: {"version", "tracks": filter, "instruments":
-    filter}. `have` is the version the caller already holds — an unchanged
+    filter, "lyrics": filter} — `lyrics` the tracks whose lyric vectors it
+    serves (SERVED_LYRICS), published only once its owner accepted the
+    terms. `have` is the version the caller already holds — an unchanged
     one answers {"version", "unchanged": true}."""
     with _holdings_lock:
         now = time.monotonic()
@@ -326,15 +373,22 @@ def get_holdings(conn, have: Optional[str] = None) -> dict:
                 t0 = time.monotonic()
                 tracks = _build_filter(conn, _HOLDINGS_TRACKS_SQL)
                 instruments = _build_filter(conn, _HOLDINGS_INSTRUMENTS_SQL)
+                accepted = terms.accepted_version(conn)
+                lyrics = (_build_filter(conn, _holdings_lyrics_sql(accepted))
+                          if accepted is not None else None)
+                payload = {"version": version, "tracks": tracks.to_dict(),
+                           "instruments": instruments.to_dict()}
+                if lyrics is not None:
+                    payload["lyrics"] = lyrics.to_dict()
                 _holdings.update(
                     version=version, tracks_n=tracks.n, instruments_n=instruments.n,
-                    payload={"version": version, "tracks": tracks.to_dict(),
-                             "instruments": instruments.to_dict()},
+                    lyrics_n=lyrics.n if lyrics is not None else 0, payload=payload,
                 )
                 logger.info(
                     f"Holdings filter rebuilt: {tracks.n} tracks + "
-                    f"{instruments.n} with instruments, "
-                    f"{(len(tracks.bits) + len(instruments.bits)) // 1024} KB, "
+                    f"{instruments.n} with instruments + "
+                    f"{lyrics.n if lyrics is not None else 0} with lyric vectors, "
+                    f"{sum(len(f.bits) for f in (tracks, instruments, lyrics) if f) // 1024} KB, "
                     f"{time.monotonic() - t0:.1f}s"
                 )
             _holdings["checked_at"] = now
@@ -350,7 +404,7 @@ def holdings_summary() -> Optional[dict]:
     if _holdings["payload"] is None:
         return None
     return {"version": _holdings["version"], "tracks": _holdings["tracks_n"],
-            "instruments": _holdings["instruments_n"]}
+            "instruments": _holdings["instruments_n"], "lyrics": _holdings["lyrics_n"]}
 
 
 # ---------------------------------------------------------------------------
@@ -602,6 +656,82 @@ def pull_track_mbids(conn, track_uuids: list[str], own=None) -> dict:
     )
 
 
+# One writer of a track's lyric set at a time: the importer of a peer's
+# set and the node's own lyrics pass each take it, by track in one order,
+# before they read what the track holds — under READ COMMITTED neither sees
+# the other's uncommitted rows, and the two would leave a set of both
+# (LYRICS-VEC-1). A transaction's lock; `{tracks}` is the uuids' text array.
+LYRIC_SET_LOCK = 0x4C59
+LOCK_LYRIC_SETS = (f"SELECT count(pg_advisory_xact_lock({LYRIC_SET_LOCK}, hashtext(t))) "
+                   "FROM (SELECT t FROM unnest({tracks}) t ORDER BY t) x")
+
+
+# Whether this node searches lyrics, as the backend's profile resolved it at
+# its start (a launcher's process runs no profile of its own, as for the
+# quiet hours: load_meter.QUIET_SETTING): the launcher's walk reads it.
+SEARCHES_LYRICS_SETTING = "lyrics.searches"
+
+
+def pulls_lyrics(conn, searches: bool) -> bool:
+    """Whether this node asks peers for lyric vectors: it searches them
+    (`searches`, its profile runs the text model — a Nano never asks) and
+    its owner accepted the network's terms (LEGAL-TERMS-1 § 4), whose
+    statement the pull carries."""
+    return searches and terms.accepted_version(conn) is not None
+
+
+# A lyric vector set is three chunks at most: a page of them is 2.7 KB of
+# vector and ~1.5 KB of seal a chunk.
+LYRICS_MAX_UUIDS = 500
+
+
+def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optional[int] = None) -> dict:
+    """Per-track lyric vector sets with their seals (record_sig
+    .lyrics_vector_payload) — the vector as base64 of its half-precision
+    bytes, the text's hash and nothing of the text. Only for an asker whose
+    terms statement checked out (`terms_version`, the newest it accepted,
+    terms.verified_version) and only from a node whose own owner accepted
+    the terms: the sets SERVED_LYRICS names, none sealed under a version
+    newer than the asker's. `batches` and `authors` as every sealed pull."""
+    empty = {"category": "lyrics_vectors", "items": [], "batches": {}, "authors": {}}
+    if not uuids or terms_version is None or terms.accepted_version(conn) is None:
+        return empty
+    if len(uuids) > LYRICS_MAX_UUIDS:
+        raise ValueError(f"a lyric vectors pull is capped at {LYRICS_MAX_UUIDS} tracks per request")
+    rows = db_query(
+        conn,
+        f"""SELECT l.track_id::text AS track_uuid, l.author_pubkey, l.chunk_index, l.chunks,
+                   l.vector::text AS vec, l.text_sha256, l.text_rule,
+                   l.precision::text AS precision, l.terms_version,
+                   l.signature, l.batch_root, l.merkle_proof
+              FROM ({SERVED_LYRICS.format(v=int(terms_version),
+                                          where="AND l.track_id = ANY(%s::uuid[])")}) x
+              JOIN lyrics_embeddings l ON l.track_id = x.track_id
+                                      AND l.author_pubkey = x.author_pubkey
+             ORDER BY l.track_id, l.author_pubkey, l.chunk_index""",
+        [uuids],
+    )
+    items: dict = {}                       # one set an author: a track may hold two
+    for r in rows:
+        item = items.get((r["track_uuid"], r["author_pubkey"]))
+        if item is None:
+            item = items[(r["track_uuid"], r["author_pubkey"])] = {
+                "track_uuid": r["track_uuid"], "author_pubkey": r["author_pubkey"],
+                "model_uuid": record_sig.LYRICS_MODEL_UUID,
+                "text_sha256": r["text_sha256"], "text_rule": r["text_rule"],
+                "precision": r["precision"], "chunks": r["chunks"],
+                "terms_version": r["terms_version"], "vectors": []}
+        item["vectors"].append({
+            "i": r["chunk_index"],
+            "v": base64.b64encode(record_sig.halfvec_to_bytes(_parse_vector(r["vec"]))).decode("ascii"),
+            "signature": r["signature"], "batch_root": r["batch_root"],
+            "proof": r["merkle_proof"]})
+    roots = {r["batch_root"] for r in rows}
+    return {"category": "lyrics_vectors", "items": list(items.values()),
+            "batches": _batches_map(conn, roots),
+            "authors": slice_trust.author_entries(conn, {r["author_pubkey"] for r in rows}, own)}
+
+
 # Map category name -> pull function
 PULL_HANDLERS = {
     "segments": pull_segments,
@@ -610,7 +740,11 @@ PULL_HANDLERS = {
     "instruments": pull_instruments,
     "track-mbids": pull_track_mbids,
     "track_mbids": pull_track_mbids,
+    "lyrics-vectors": pull_lyrics_vectors,
 }
+# The categories whose pull carries the asker's terms statement (terms.HEADER):
+# a route answers them only to a signed request whose statement checks out.
+TERMS_GATED = frozenset({"lyrics-vectors"})
 
 
 # ---------------------------------------------------------------------------
@@ -1459,12 +1593,16 @@ _ENGAGED_CTES = """engaged_track AS MATERIALIZED (
 # HOLDS_FEATURES, HOLDS_INSTRUMENTS) — the gap sets' complement, driven from
 # embeddings: tens of thousands of rows where the gaps are millions. Their
 # artists are the only ones who can have no gap.
-_DONE_CTE = f"""done AS MATERIALIZED (
+# A walk that pulls lyric vectors (lyrics) counts a track without them as a
+# gap too.
+def _done_cte(lyrics: bool) -> str:
+    lyric = f"\n           AND {HOLDS_LYRICS.format(t='e.track_id')}" if lyrics else ""
+    return f"""done AS MATERIALIZED (
         SELECT DISTINCT e.track_id FROM embeddings e
           LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
          WHERE {HELD_EMBEDDING}
            AND {HOLDS_FEATURES.format(t="e.track_id")}
-           AND {HOLDS_INSTRUMENTS.format(t="e.track_id")})"""
+           AND {HOLDS_INSTRUMENTS.format(t="e.track_id")}{lyric})"""
 
 
 # "Has an artist a track that …", asked of a few thousand artists, is a probe
@@ -1502,7 +1640,7 @@ def get_rare_search_uuids(conn) -> list[str]:
     return [r["artist_uuid"] for r in db_query(conn, RARE_SEARCH_SQL)]
 
 
-def gap_tracks_sql(phantoms: bool) -> str:
+def gap_tracks_sql(phantoms: bool, lyrics: bool = False) -> str:
     """The walk's gap set, partitioned, as one statement: every track of an
     artist with a track missing analysis in ANY category — segments,
     features, instruments, partial states too (embeddings landed but
@@ -1531,6 +1669,13 @@ def gap_tracks_sql(phantoms: bool) -> str:
     artists were read first and sent back as a literal array, 310 611 of
     them on the master (QUERY-AUDIT-1 § 3.1).
 
+    A walk that pulls lyric vectors (`lyrics`, LYRICS-VEC-1) counts a track
+    with none as a gap too: on the master's copy the set grows by 1 936
+    tracks of 3.36 M (1 868 of 42 k with the phantom layer off), and its read
+    costs no more (1.4–1.6 s either way, measured 2026-12-12). A track whose
+    one want is its lyric vectors is tested against a peer's lyrics filter
+    alone (SyncClient._holdings_inventory, `_audio_kept`).
+
     The walk reads it through a server-side cursor (sync_walk.open_gaps):
     millions of rows on a node with the phantom layer."""
     if phantoms:
@@ -1550,8 +1695,9 @@ def gap_tracks_sql(phantoms: bool) -> str:
                AND ta.artist_id NOT IN (SELECT artist_id FROM complete)
              LIMIT 1)
      ORDER BY x.track_id"""
+    lyric = f"\n                                AND {HOLDS_LYRICS.format(t='x.track_id')}" if lyrics else ""
     return f"""
-    WITH {_DONE_CTE},
+    WITH {_done_cte(lyrics)},
          {_ENGAGED_CTES},
          complete AS MATERIALIZED (
             SELECT h.artist_id
@@ -1561,7 +1707,7 @@ def gap_tracks_sql(phantoms: bool) -> str:
                      WHERE x.artist_id = h.artist_id
                        AND NOT ({HOLDS_SEGMENTS.format(t="x.track_id")}
                                 AND {HOLDS_FEATURES.format(t="x.track_id")}
-                                AND {HOLDS_INSTRUMENTS.format(t="x.track_id")})
+                                AND {HOLDS_INSTRUMENTS.format(t="x.track_id")}{lyric})
                      LIMIT 1) IS NULL){rows}"""
 
 
@@ -1597,7 +1743,7 @@ def gaps_at(conn):
     return db_query(conn, GAPS_AT_SQL)[0]["at"]
 
 
-def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
+def get_incomplete_since(conn, since, phantoms: bool, lyrics: bool = False) -> list[dict]:
     """The tracks written here at or after `since` (gaps_at's instant: a mint,
     the canon's re-key of an id, any change of the row) that miss analysis in
     any category, as (track, core) rows — gap_tracks_sql's split read off those
@@ -1605,7 +1751,8 @@ def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
     layer off, only one an owned file or a completed listen engages itself),
     the rest the bulk. What a peer that had nothing new for us at `since`, and
     still holds the same, was never asked about (sync_walk's note,
-    BACKGROUND-COST-1 R2)."""
+    BACKGROUND-COST-1 R2). `lyrics` as gap_tracks_sql's."""
+    lyric = f" OR NOT {HOLDS_LYRICS.format(t='ta.track_id')}" if lyrics else ""
     return db_query(
         conn,
         f"""WITH gap AS MATERIALIZED (
@@ -1613,7 +1760,7 @@ def get_incomplete_since(conn, since, phantoms: bool) -> list[dict]:
                   FROM tracks t
                   JOIN track_artists ta ON ta.track_id = t.id
                  WHERE t.updated_at >= %(since)s
-                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED})),
+                   AND (NOT {_ANALYSED} OR NOT {_FEATURED} OR NOT {_INSTRUMENTED}{lyric})),
             engaged AS (                                -- once an artist, not once a track
                 SELECT d.artist_id FROM (SELECT DISTINCT artist_id FROM gap) d
                  WHERE EXISTS (SELECT 1 FROM track_artists x

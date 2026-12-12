@@ -27,7 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import BYTEA, ENUM, JSONB, UUID
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
-from pgvector.sqlalchemy import Vector
+from pgvector.sqlalchemy import HALFVEC, Vector
 
 Base = declarative_base()
 
@@ -860,15 +860,26 @@ class TextEmbedding(Base):
 
 
 class LyricsEmbedding(Base):
-    """Lyrics embeddings (384-dimensional, multiple chunks per track for long lyrics)."""
+    """A lyric's vectors, one a chunk (1024-d halfvec); first-hand or an
+    author's sealed record (001_initial.sql)."""
     __tablename__ = "lyrics_embeddings"
 
     id = Column(Integer, primary_key=True)
     track_id = Column(UUID(as_uuid=True), ForeignKey("tracks.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
     model_id = Column(UUID(as_uuid=True), ForeignKey("embedding_models.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
-    vector = Column(Vector(1024), nullable=False)
+    vector = Column(HALFVEC(1024), nullable=False)
     chunk_index = Column(Integer, nullable=False, default=0)
-    chunk_text = Column(Text)
+    chunks = Column(SmallInteger, nullable=False)
+    text_source = Column(String(50))
+    text_sha256 = Column(CHAR(64))
+    text_rule = Column(SmallInteger, nullable=False)
+    precision = Column(ENUM("fp32", "bf16", "fp16", name="lyrics_precision", create_type=False))
+    terms_version = Column(SmallInteger)
+    imported = Column(Boolean, nullable=False, default=False)
+    author_pubkey = Column(CHAR(64))
+    signature = Column(CHAR(128))
+    batch_root = Column(CHAR(64), ForeignKey("signing_batches.batch_root"))
+    merkle_proof = Column(JSONB)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -881,7 +892,7 @@ class LyricsEmbedding(Base):
         Index("idx_lyrics_embeddings_vector", "vector",
               postgresql_using="hnsw",
               postgresql_with={"m": 16, "ef_construction": 64},
-              postgresql_ops={"vector": "vector_cosine_ops"}),
+              postgresql_ops={"vector": "halfvec_cosine_ops"}),
         Index("idx_lyrics_embeddings_model_id", "model_id"),
     )
 

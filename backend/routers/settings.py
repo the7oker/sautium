@@ -1131,6 +1131,15 @@ def quiet_changed() -> None:
     tail_changed()
 
 
+def write_searches_lyrics(profile) -> None:
+    """Whether this node searches lyrics — its profile runs the text model —
+    said at the backend's start to a launcher's walk, which runs no profile
+    (sync_queries.SEARCHES_LYRICS_SETTING): only such a node pulls lyric
+    vectors. The models' switch applies at the next start, and so does this."""
+    from desktop.p2p.sync_queries import SEARCHES_LYRICS_SETTING
+    _write(SEARCHES_LYRICS_SETTING, profile.ml_available)
+
+
 def start_quiet_hours() -> None:
     """At the backend's start, before any pass that holds for them: the
     hours set now, their boundary's thread, the pages told at each edge (the

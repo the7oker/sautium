@@ -949,6 +949,43 @@ def test_a_cold_query_says_what_it_waits_for_and_wait_loads_it_first(mc, db, on_
     assert (answer["warming"], answer["warming_for"], answer["failed"]) == (False, [], False)
 
 
+def test_a_cold_lyrics_query_waits_for_its_model_and_finds_a_peers_vector(mc, db, on_node,
+                                                                            monkeypatch, scratch_dsn):
+    """S9 of LYRICS-1: the first lyrics search on a cold model is never an
+    empty answer — it says what it waits for (the page runs it again on the
+    model's event), and run once the model is in it finds a lyric vector a
+    peer sealed, with no text on this node, over the halfvec index."""
+    discovery = pytest.importorskip("routers.discovery")
+    import discovery_engine
+    import psycopg2
+    from desktop.p2p import record_sig as rs
+    monkeypatch.setattr(discovery_engine, "_kick_model", lambda key: None)
+    monkeypatch.setattr(discovery_engine, "_encode_lyrics", lambda q: _VECTOR)
+    track = str(uuid.uuid4())
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    try:
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'sung elsewhere')", (track,))
+            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 1024) "
+                        "ON CONFLICT DO NOTHING", (rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_NAME))
+            cur.execute("""INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
+                                                          text_source, text_sha256, text_rule,
+                                                          terms_version, imported)
+                           VALUES (%s, %s, %s::halfvec, 0, 1, 'lrclib', %s, 1, 1, true)""",
+                        (track, rs.LYRICS_MODEL_UUID, _VECTOR, "cd" * 32))
+        answer = discovery.run_search("track", lyrics="a line I half remember")
+        assert (answer["warming"], answer["warming_for"]) == (True, ["lyrics"])
+        monkeypatch.setitem(mc.LOADERS, "lyrics", lambda: Big())
+        answer = discovery.run_search("track", lyrics="a line I half remember", wait=True)
+        assert not answer["warming"]
+        assert [r["track_id"] for r in answer["results"]] == [track]
+    finally:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM tracks WHERE id = %s", (track,))
+        conn.close()
+
+
 def test_a_load_that_fails_is_said_not_waited_for_again(mc, db, on_node, monkeypatch, caplog):
     discovery = pytest.importorskip("routers.discovery")
     import discovery_engine

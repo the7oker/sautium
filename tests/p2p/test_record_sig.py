@@ -32,8 +32,8 @@ def test_copies_are_byte_identical():
 
 def test_each_kind_has_a_version_of_its_own():
     assert (rs.SEGMENT_RECORD_VERSION, rs.FEATURES_RECORD_VERSION,
-            rs.INSTRUMENTS_RECORD_VERSION,
-            rs.TRACK_MBID_RECORD_VERSION, rs.MATCHER_VERSION) == (3, 4, 1, 3, 3)
+            rs.INSTRUMENTS_RECORD_VERSION, rs.LYRICS_VECTOR_RECORD_VERSION,
+            rs.TRACK_MBID_RECORD_VERSION, rs.MATCHER_VERSION) == (3, 4, 1, 1, 3, 3)
     assert not hasattr(rs, "AUDIO_RECORD_VERSION")
     assert not hasattr(rs, "ENRICHMENT_RECORD_VERSION")
 
@@ -59,6 +59,59 @@ def test_instruments_payload_v1_bytes():
     assert payload == (
         f"sautium-record:v1:instruments:{AUTHOR}:{TRACK.lower()}:{FINGERPRINT}:241:2:"
         f"{INSTRUMENTS_HASH}").encode()
+
+
+def test_lyrics_vector_payload_v1_bytes():
+    """The segments' grammar, keyed by the track and the text's hash — no
+    text, no chunk of it, no site's id: the chunk with its track's count, the
+    precision ('-' where none was recorded), the terms version last."""
+    payload = rs.lyrics_vector_payload(AUTHOR.upper(), TRACK, VECTOR_HASH, 1, MODEL.upper(),
+                                       rs.LYRICS_MODEL_REVISION, "bf16", 1, 3,
+                                       FEATURES_HASH.upper(), 2)
+    assert payload == (
+        f"sautium-record:v1:lyrics_vector:{AUTHOR}:{TRACK.lower()}:{VECTOR_HASH}:1:{MODEL}:"
+        f"{rs.LYRICS_MODEL_REVISION}:bf16:1/3:{FEATURES_HASH}:2").encode()
+    unknown = rs.lyrics_vector_payload(AUTHOR, TRACK, VECTOR_HASH, 1, MODEL,
+                                       rs.LYRICS_MODEL_REVISION, None, 0, 1, FEATURES_HASH, 1)
+    assert b":-:0/1:" in unknown
+
+
+@pytest.mark.parametrize("field, value", [
+    ("text_sha256_hex", "CD" * 32),            # the hash is stored and compared in one spelling
+    ("text_sha256_hex", "cd" * 31),
+    ("precision", "int8"),
+    ("chunk_index", 3),
+    ("chunks", 4),
+    ("chunks", 0),
+    ("terms_version", 0),
+])
+def test_a_lyric_record_this_format_cannot_express_is_refused(field, value):
+    fields = dict(author_pubkey_hex=AUTHOR, track_uuid=TRACK, text_sha256_hex=VECTOR_HASH,
+                  text_rule=1, model_uuid=MODEL, model_revision=rs.LYRICS_MODEL_REVISION,
+                  precision="fp32", chunk_index=0, chunks=3, vector_hash_hex=FEATURES_HASH,
+                  terms_version=1)
+    fields[field] = value
+    with pytest.raises(ValueError):
+        rs.lyrics_vector_payload(**fields)
+
+
+def test_a_lyric_vector_packs_as_half_precision_and_back_exactly():
+    values = [0.1, -0.25, 1.0, 0.0001]
+    raw = rs.halfvec_to_bytes(values)
+    assert len(raw) == 2 * len(values)
+    halves = rs.halfvec_from_bytes(raw)
+    assert rs.halfvec_to_bytes(halves) == raw and halves[1] == -0.25
+
+
+def test_the_lyric_model_is_the_pinned_one():
+    """The model a lyric vector is of, at the revision this build loads, by
+    the id the backend gives its name; the chunk cap is the step's own."""
+    import model_cache
+    import uuid_utils
+    from lyrics_embeddings import MAX_CHUNKS_PER_TRACK
+    assert model_cache.HUB_REVISIONS[rs.LYRICS_MODEL_NAME] == rs.LYRICS_MODEL_REVISION
+    assert str(uuid_utils.embedding_model_uuid(rs.LYRICS_MODEL_NAME)) == rs.LYRICS_MODEL_UUID
+    assert MAX_CHUNKS_PER_TRACK == rs.LYRICS_MAX_CHUNKS
 
 
 def test_the_features_blob_is_the_nine_fields_in_their_order():

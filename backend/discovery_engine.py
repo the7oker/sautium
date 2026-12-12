@@ -403,10 +403,16 @@ TOOLS: dict[str, Tool] = {
         Source("genre_desc", "genre_desc_embeddings", "1-(gde.vector <=> CAST(:qgdesc AS vector))",
                targets=("genre",), level="genre", floor=0.47, ceil=0.57, weight=0.7,
                model="enrichment"),)),
+    # Lyrics: a chunk's BGE-M3 vector, the node's own or a peer's sealed one
+    # (LYRICS-VEC-1) — read alone, so a row with no text here searches the
+    # same. Retrieve = chunk KNN over the halfvec HNSW (knn=): 30 ms against
+    # a 133 ms scan of the master's 26k on Legion (2026-12-12), and the scan
+    # grows with every vector the network brings.
     "lyrics": Tool("lyrics", sources=(
-        Source("lyrics", "lyrics_embeddings", "1-(le.vector <=> CAST(:qlyr AS vector))",
+        Source("lyrics", "lyrics_embeddings", "1-(le.vector <=> CAST(:qlyr AS halfvec(1024)))",
                targets=("track", "album", "artist", "genre"),
-               floor=0.47, ceil=0.62, weight=1.0, model="lyrics"),)),
+               floor=0.47, ceil=0.62, weight=1.0, model="lyrics",
+               knn="le.vector <=> CAST(:qlyr AS halfvec(1024))"),)),
 }
 
 

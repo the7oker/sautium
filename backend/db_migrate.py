@@ -244,6 +244,11 @@ be made of them, and puts each track whose lyrics were Genius's alone back
 to "no lyrics yet" for LRCLIB (_remove_genius_lyrics): the owner's yes for
 that named step, the day Genius left the code.
 
+The lyric text step (`lyrics_text_hashes_v1`, 2026-12-12, LYRICS-VEC-1)
+sets once the text's source and hash of every lyric vector made before
+either was kept, from the text the lyrics step would choose
+(_lyrics_text_hashes): what a vector's sealed record names it by.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -269,6 +274,7 @@ import threading
 import time
 
 import psycopg2
+import psycopg2.extras
 from psycopg2 import errors, sql
 
 from config import settings
@@ -762,6 +768,31 @@ def _repair_naive_listen_times(conn) -> int:
         refresh_play_stats(cur, tracks)
     conn.commit()
     return len(tracks)
+
+
+def _lyrics_text_hashes(conn) -> int:
+    """The text's source and hash of each lyric vector made before either
+    was kept (`lyrics_text_hashes_v1`, 2026-12-12, LYRICS-VEC-1): recomputed
+    from the text the lyrics step would choose for its track now
+    (lyrics_embeddings.pending_sql, CHOSEN_ORDER) — on the master's copy the
+    one text each held (no track had two sources). A vector whose text is
+    gone keeps neither, and is never signed nor served. Returns the tracks
+    set."""
+    from lyrics_embeddings import CHOSEN_ORDER, pending_sql, text_sha256
+    with conn.cursor() as cur:
+        cur.execute(f"""SELECT x.track_id::text, x.source, x.plain_lyrics
+                          FROM ({pending_sql(force=True)} {CHOSEN_ORDER}) x
+                         WHERE EXISTS (SELECT 1 FROM lyrics_embeddings le
+                                        WHERE le.track_id = x.track_id
+                                          AND le.text_sha256 IS NULL)""")
+        chosen = [(t, source, text_sha256(plain)) for t, source, plain in cur.fetchall()]
+        psycopg2.extras.execute_values(cur, """
+            UPDATE lyrics_embeddings le SET text_source = v.source, text_sha256 = v.sha
+              FROM (VALUES %s) AS v(track_id, source, sha)
+             WHERE le.track_id = v.track_id::uuid AND le.text_sha256 IS NULL""",
+            chosen, page_size=500)
+    conn.commit()
+    return len(chosen)
 
 
 def _reopen_waiting_scrobble_names(conn) -> int:
@@ -1586,6 +1617,13 @@ def apply_pending() -> dict:
             logger.info("Genius's lyrics and the vectors that may be made of them, taken "
                         "once: %s", out["genius_lyrics_removed"])
             _mark(conn, "genius_lyrics_removed_v1")
+
+        # After Genius's: a vector of its text is gone, never hashed
+        if not _marked(conn, "lyrics_text_hashes_v1"):
+            out["lyrics_text_hashes"] = _lyrics_text_hashes(conn)
+            logger.info("the text's source and hash of the lyric vectors made before either was "
+                        "kept, once: %s tracks", out["lyrics_text_hashes"])
+            _mark(conn, "lyrics_text_hashes_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):

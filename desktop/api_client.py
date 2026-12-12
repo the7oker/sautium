@@ -560,8 +560,9 @@ class BackendAPIClient:
                 exchange.close()
 
     def _post_json(self, path: str, body: dict = None, timeout: int = 600,
-                   _paid: bool = False) -> Optional[dict]:
-        """POST request returning parsed JSON, or None on failure."""
+                   _paid: bool = False, headers: Optional[dict] = None) -> Optional[dict]:
+        """POST request returning parsed JSON, or None on failure; `headers`
+        ride beside the signature's (a lyric pull's terms statements)."""
         url = f"{self.base_url}{path}"
         exchange = None
         try:
@@ -576,7 +577,7 @@ class BackendAPIClient:
                 data = b""
                 req = urllib.request.Request(url, method="POST", data=data)
             req.add_header("Accept-Encoding", "gzip")
-            for k, v in self._auth_headers("POST", path, data).items():
+            for k, v in {**self._auth_headers("POST", path, data), **(headers or {})}.items():
                 req.add_header(k, v)
             resp = self._open(req, timeout, exchange)
             self._note_peer_response(resp.headers)
@@ -584,7 +585,7 @@ class BackendAPIClient:
         except urllib.error.HTTPError as e:
             self._note_peer_response(e.headers)
             if e.code == 402 and self.peer is not None and not _paid and self.gate_prepay(endpoint_family(path)):
-                return self._post_json(path, body, timeout, _paid=True)   # priced: pay once and retry
+                return self._post_json(path, body, timeout, _paid=True, headers=headers)   # priced: pay once and retry
             try:
                 body_resp = self._error_body(e)
             except Exception:
@@ -733,12 +734,15 @@ class BackendAPIClient:
             return {"detail": f"HTTP {self.last_http_error}", "retry_after": self.last_retry_after}
         return answer
 
-    def sync_pull(self, category: str, uuids: list[str]) -> Optional[dict]:
-        """Pull enrichment data for a category and list of UUIDs."""
+    def sync_pull(self, category: str, uuids: list[str],
+                  headers: Optional[dict] = None) -> Optional[dict]:
+        """Pull enrichment data for a category and list of UUIDs; `headers`,
+        the terms statements a lyric pull carries (desktop/p2p/terms.py)."""
         return self._post_json(
             f"/api/sync/pull/{category}",
             body={"uuids": uuids},
             timeout=300,
+            headers=headers,
         )
 
     def carry_filters(self, known: Optional[str] = None,

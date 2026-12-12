@@ -9,9 +9,12 @@ Protocol:
   2. POST /api/sync/pull/{category} — retrieve enrichment data by UUIDs (batched)
   3. POST /api/mb/slice — raw mb_* rows for artist names (dump holders only)
 
-Lyrics are deliberately NOT part of the protocol (2026-07-11): the one
-category that is verbatim copyrighted text — every node fetches its own from
-the public sources. Neither is anything Last.fm answered — bios, tags,
+A lyric's TEXT is deliberately NOT part of the protocol (2026-07-11):
+verbatim copyrighted text — every node fetches its own from the public
+source. Its vectors are, since 2026-12-12 (LYRICS-VEC-1, pull category
+`lyrics-vectors`): sealed sets keyed by the text's hash, answered only to a
+signed request carrying its owner's terms statements (desktop/p2p/terms.py)
+and only by a node whose own owner accepted the terms. Neither is anything Last.fm answered — bios, tags,
 similars, track stats, genre descriptions (since 2026-09-19): its API terms
 do not allow redistribution, so that layer is node-local and every node
 fetches its own by name. Audio analysis travels as SEGMENTS with their seals
@@ -23,6 +26,7 @@ serves too — one copy of what the two surfaces answer.
 
 import logging
 import os
+from functools import partial
 import threading
 from pathlib import Path
 from typing import Optional
@@ -277,6 +281,9 @@ if carry_queries is not None:
 if carry_importer is not None and carry_queries is not None:
     # What its answer to an offer would name, published (CARRY-OFFER-1)
     SYNC_CAPABILITIES.append("carry-filters")
+if carry_queries is not None:
+    # The lyric vector sets, behind the asker's terms statement (LYRICS-VEC-1)
+    SYNC_CAPABILITIES.append("lyrics-vectors")
 
 
 def _carry_budget() -> int:
@@ -721,6 +728,20 @@ async def pull(category: str, req: PullRequest, request: Request) -> Response:
         raise HTTPException(
             status_code=400,
             detail=f"segments pull is capped at {carry_queries.SEGMENTS_MAX_UUIDS} tracks per request")
+    if category in carry_queries.TERMS_GATED:
+        # Answered only to a signed request whose terms statement checks out
+        # against its key — one signature, no state (LEGAL-TERMS-1 § 4)
+        from desktop.p2p import terms
+        version = terms.verified_version(request.headers.get(terms.HEADER),
+                                         getattr(request.state, "peer_pubkey", None))
+        if version is None:
+            raise HTTPException(status_code=403,
+                                detail="a lyric vectors pull carries its asker's signed terms statement")
+        if len(req.uuids) > carry_queries.LYRICS_MAX_UUIDS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"a lyric vectors pull is capped at {carry_queries.LYRICS_MAX_UUIDS} tracks per request")
+        handler = partial(handler, terms_version=version)
 
     def _run():
         # Its `authors` map carries this node's own certificate for the

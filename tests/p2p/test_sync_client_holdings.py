@@ -159,7 +159,7 @@ def test_merged_inventory_never_aliases_the_shared_empty_constant():
     inv = _client(api)._fetch_inventory(Gaps(tracks))
     assert sorted(inv["tracks"]) == sorted(tracks)
     assert EMPTY_INVENTORY == {"tracks": [], "embeddings": [], "audio_features": [],
-                               "instruments": []}
+                               "instruments": [], "lyrics": []}
 
 
 def test_the_core_and_the_bulk_ride_one_list_in_random_order():

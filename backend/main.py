@@ -207,6 +207,7 @@ def _build_sync_walk():
     LAN tier but a host-networked node's — a container on a bridge cannot hear
     the beacon — and no address skip list: the walk recognises its own
     address by the key /health returns."""
+    import hardware_profile
     from desktop.p2p.sync_walk import SyncWalk
     from p2p_identity import peer_identity
     from routers.sync import serving_enabled, sharing_enabled
@@ -220,6 +221,7 @@ def _build_sync_walk():
         diag_record=diag_record,
         after_run=_after_walk,
         on_enriched_count=_lan_discovery.update_enriched_count if _lan_discovery else None,
+        searches_lyrics=lambda: hardware_profile.resolve().ml_available,
     )
 
 
@@ -848,8 +850,9 @@ async def lifespan(app: FastAPI):
         logger.info(f"torch CPU threads capped at {capped}")
     # The quiet hours (QUIET-PI-1), set before any pass that holds for them
     # starts: one inside them holds from its first seam
-    from routers.settings import start_quiet_hours
+    from routers.settings import start_quiet_hours, write_searches_lyrics
     start_quiet_hours()
+    write_searches_lyrics(_profile)
     # What a crash recovery took from autovacuum, given back in the
     # background — now and whenever the database comes back — held from its
     # first table by the music and the hours

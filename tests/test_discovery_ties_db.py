@@ -143,8 +143,8 @@ def library(scratch_dsn):
         for i, (cos, owned) in enumerate(tracks):
             tid = track(aid, f"{name} {i}", owned)
             if cos is not None:
-                cur.execute("INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_text) "
-                            "VALUES (%s, %s, %s, %s)", (tid, model, _vec(cos), name))
+                cur.execute("INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, "
+                            "chunks, text_rule) VALUES (%s, %s, %s, 0, 1, 1)", (tid, model, _vec(cos)))
     for title, name, owned in INTROS:
         track(artist(name), title, owned)
     conn.close()

@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _cache: dict[Tuple[str, str], object] = {}
+# The precision each loaded copy computes at, by its key, as its load chose
+# it (device.get_model_dtype): a lyric vector's sealed record names it
+# (record_sig.LYRICS_PRECISIONS). Set by the load, dropped with the copy.
+_precision: dict[Tuple[str, str], str] = {}
+_PRECISION_NAMES = {"torch.float32": "fp32", "torch.bfloat16": "bf16", "torch.float16": "fp16"}
 
 
 def get_text_embedder(model_name: str, device: str):
@@ -62,11 +67,20 @@ def get_text_embedder(model_name: str, device: str):
         with _lock:
             model = _cache.get(key)
         if model is None:
+            from device import get_model_dtype
             model = _load(model_name, device)
             with _lock:
                 _cache[key] = model
+                _precision[key] = _PRECISION_NAMES[str(get_model_dtype(device))]
             model_cache.after_load("text")
     return model
+
+
+def precision(model_name: str, device: str) -> Optional[str]:
+    """The precision the copy loaded for (`model_name`, `device`) computes
+    at; None for one this module did not load."""
+    with _lock:
+        return _precision.get((model_name, device))
 
 
 def release() -> list:
@@ -75,6 +89,7 @@ def release() -> list:
     with _lock:
         dropped = list(_cache.values())
         _cache.clear()
+        _precision.clear()
     for model in dropped:
         _part_from_card(model)
     return dropped

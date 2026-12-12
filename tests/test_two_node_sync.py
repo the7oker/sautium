@@ -65,7 +65,9 @@ from desktop.api_client import BackendAPIClient  # noqa: E402
 from desktop.p2p import (birth_cert, identity_proof, identity_registry,  # noqa: E402
                          sync_queries, sync_walk, witness)
 from desktop.p2p.sync_server import SyncServer  # noqa: E402
-from tests.p2p.sealed_records import pub, seal_track, vector  # noqa: E402
+from desktop.p2p import terms  # noqa: E402
+from tests.p2p.sealed_records import (TERMS_TEXT, hold_lyric_set, lyric_set, pub,  # noqa: E402
+                                      seal_track, vector)
 from tests.p2p.test_witness import ISSUER, certificate  # noqa: E402
 from tests.p2p.pinned_peer import DockerSurface, Served, tls_context  # noqa: E402
 from tests.walk_plans import fixed_plan  # noqa: E402
@@ -314,13 +316,14 @@ def world(scratch_dsn, launcher_dsn, monkeypatch, tmp_path):
         db_pool.close_pool()
 
 
-def _walk(dsn, identity, monkeypatch) -> sync_walk.SyncWalk:
+def _walk(dsn, identity, monkeypatch, searches_lyrics=False) -> sync_walk.SyncWalk:
     """A node's walk, the process's holdings filter emptied first: the node
     it asks builds its own (the module doc)."""
     monkeypatch.setattr(sync_queries, "_holdings",
                         {"checked_at": 0.0, "version": None, "payload": None, "tracks_n": 0,
-                         "instruments_n": 0})
-    return sync_walk.SyncWalk(dsn, identity=identity, sharing_enabled=lambda: True)
+                         "instruments_n": 0, "lyrics_n": 0})
+    return sync_walk.SyncWalk(dsn, identity=identity, sharing_enabled=lambda: True,
+                              searches_lyrics=lambda: searches_lyrics)
 
 
 def _push_by_hand(api: BackendAPIClient, conn, category: str, track: str) -> int:
@@ -402,6 +405,69 @@ def test_two_nodes_witness_the_authors_of_what_they_pull_and_carry(world, scratc
         assert identity_proof.proof_binds(from_launcher["authors"][E.pub]["author_proof"], E.cert)
         assert "mined_at" not in json.dumps(from_launcher)
     assert w["evaluations"] == [], "the sync evaluated a proof"
+
+
+def _lyric_sets(conn, track) -> list:
+    with conn.cursor() as cur:
+        cur.execute("""SELECT author_pubkey, imported, count(*) FROM lyrics_embeddings
+                        WHERE track_id = %s GROUP BY 1, 2""", (track,))
+        return cur.fetchall()
+
+
+def test_lyric_vectors_travel_only_to_a_node_that_searches_them(world, scratch_dsn, launcher_dsn,
+                                                                  monkeypatch):
+    """LYRICS-VEC-1: both owners accepted the test terms; the Docker node
+    holds C's sealed lyric set, the launcher E's. The launcher searches
+    lyrics: its walk takes C's set beside the analysis, its pull carrying its
+    owner's signed statement. The Docker node is a Nano: its walk never asks
+    for one. A pull with no statement, or one another key signed, is refused
+    by both surfaces."""
+    w = world
+    C, E, t = w["C"], w["E"], w["tracks"]
+    say = lambda msg: None                                      # noqa: E731
+    monkeypatch.setattr(terms, "TEXTS", {1: TERMS_TEXT})
+    ldb, ddb = w["launcher_db"], w["docker_db"]
+    for conn, author in ((ddb, C), (ldb, E)):
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)",
+                        (TERMS_TEXT,))
+            item, batches = lyric_set(author.key, t[author.name], chunks=2)
+            hold_lyric_set(cur, item, batches)
+    asked = []
+    pull = BackendAPIClient.sync_pull
+
+    def spy(api, category, uuids, headers=None):
+        asked.append((category, bool(headers)))
+        return pull(api, category, uuids, headers)
+    monkeypatch.setattr(BackendAPIClient, "sync_pull", spy)
+
+    launcher_walk = _walk(launcher_dsn, w["manager"]._peer_identity, monkeypatch, searches_lyrics=True)
+    stats = asyncio.run(launcher_walk._sync_from_peer(
+        w["docker"].url, fixed_plan(launcher_walk, [t["C"]], []), say, None))
+    assert stats == {"segments": 1, "audio_features": 1, "instruments": 1, "lyrics": 1}, stats
+    assert ("lyrics-vectors", True) in asked
+    assert _lyric_sets(ldb, t["C"]) == [(C.pub, True, 2)]
+
+    asked.clear()
+    docker_walk = _walk(scratch_dsn, lambda: p2p_identity.peer_identity(settings), monkeypatch)
+    stats = asyncio.run(docker_walk._sync_from_peer(
+        w["launcher"].url, fixed_plan(docker_walk, [t["E"]], []), say, None))
+    assert "lyrics" not in stats, stats
+    assert asked and all(category != "lyrics-vectors" for category, _ in asked)
+    assert _lyric_sets(ddb, t["E"]) == []
+
+    monkeypatch.setattr(BackendAPIClient, "sync_pull", pull)
+    to_docker = BackendAPIClient(w["docker"].url, peer=w["manager"]._peer_identity())
+    to_launcher = BackendAPIClient(w["launcher"].url, peer=p2p_identity.peer_identity(settings))
+    stranger = Ed25519PrivateKey.generate()
+    forged = {terms.HEADER: terms.header_value(stranger.sign, [(1, TERMS_TEXT, 1765500000)])}
+    for api, track in ((to_docker, t["C"]), (to_launcher, t["E"])):
+        for headers in (None, forged):
+            answer = api.sync_pull("lyrics-vectors", [track], headers)
+            assert "items" not in (answer or {}), (api.base_url, headers)
+    own = {terms.HEADER: terms.header_value(w["manager"]._peer_identity().sign,
+                                            [(1, TERMS_TEXT, 1765500000)])}
+    assert len(to_docker.sync_pull("lyrics-vectors", [t["C"]], own)["items"]) == 1
 
 
 def test_each_surface_serves_its_carry_filters(world, monkeypatch):

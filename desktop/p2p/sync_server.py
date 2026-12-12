@@ -29,7 +29,8 @@ import psycopg2.pool
 from aiohttp import web
 
 from desktop.p2p import (addrs, admission, chat_wire, contact_log, lb_slice_queries,
-                         mb_slice_queries, peer_auth, relay_admit, sync_queries, wire, witness)
+                         mb_slice_queries, peer_auth, relay_admit, sync_queries, terms, wire,
+                         witness)
 from desktop.p2p.chat_wire import (FORWARD_ACK_TIMEOUT, RELAY_HEADER, delivery_payload,
                                  voucher_payload)
 from desktop.p2p.wake_registry import WakeRegistry, valid_instance
@@ -869,6 +870,7 @@ class SyncServer:
             )
 
         limit = (sync_queries.SEGMENTS_MAX_UUIDS if category == "segments"
+                 else sync_queries.LYRICS_MAX_UUIDS if category in sync_queries.TERMS_GATED
                  else MAX_UUIDS_PER_REQUEST)
         if not isinstance(uuids, list) or len(uuids) > limit:
             return self._json_response(
@@ -878,6 +880,16 @@ class SyncServer:
         # Its `authors` map carries this node's own certificate for the
         # records it authored.
         handler = partial(handler, own=self._own_slice_cert())
+        if category in sync_queries.TERMS_GATED:
+            # Answered only to a signed request whose terms statement checks
+            # out against its key — one signature, no state (LEGAL-TERMS-1 § 4)
+            version = terms.verified_version(request.headers.get(terms.HEADER),
+                                             request.get("peer_pubkey"))
+            if version is None:
+                return self._json_response(
+                    request, {"error": "a lyric vectors pull carries its asker's signed terms statement"},
+                    status=403)
+            handler = partial(handler, terms_version=version)
 
         try:
             return await self._answer(request, handler, uuids)

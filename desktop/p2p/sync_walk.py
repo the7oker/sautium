@@ -259,14 +259,16 @@ def gaps_at(dsn: str):
         conn.close()
 
 
-def gaps_since(dsn: str, since) -> Gaps:
+def gaps_since(dsn: str, since, searches: bool = False) -> Gaps:
     """The core and the bulk among the tracks written here at or after
     `since` that miss analysis (sync_queries.get_incomplete_since); no bulk
-    while the owner keeps the phantom layer off, as open_gaps."""
+    while the owner keeps the phantom layer off, as open_gaps; lyric vectors
+    too where the walk pulls them (`searches`, sync_queries.pulls_lyrics)."""
     conn = _connect(dsn)
     try:
         phantoms = sync_queries.phantom_layer_on(conn)
-        rows = sync_queries.get_incomplete_since(conn, since, phantoms)
+        rows = sync_queries.get_incomplete_since(conn, since, phantoms,
+                                                 sync_queries.pulls_lyrics(conn, searches))
     finally:
         conn.close()
     return Gaps([r["track"] for r in rows if r["core"]],
@@ -303,19 +305,21 @@ class HeldGaps(Gaps):
         self._conn.close()
 
 
-def open_gaps(dsn: str) -> Gaps:
+def open_gaps(dsn: str, searches: bool = False) -> Gaps:
     """The full gap set, read now: every track of an artist with a track
     missing analysis, core and bulk (sync_queries.gap_tracks_sql) — the
     engaged tracks alone, all core, while the owner keeps the phantom layer
-    off, as the carry offer does."""
+    off, as the carry offer does; missing lyric vectors too where the walk
+    pulls them (`searches`, sync_queries.pulls_lyrics)."""
     conn = _connect(dsn)
     try:
         phantoms = sync_queries.phantom_layer_on(conn)
+        lyrics = sync_queries.pulls_lyrics(conn, searches)
         with conn.cursor() as cur:
             cur.execute(sync_queries.GAP_SET_SESSION)
         cursor = conn.cursor("walk_gaps", scrollable=True, withhold=True)
         cursor.itersize = GAP_BATCH
-        cursor.execute(sync_queries.gap_tracks_sql(phantoms))
+        cursor.execute(sync_queries.gap_tracks_sql(phantoms, lyrics))
         with conn.cursor() as cur:
             cur.execute('MOVE FORWARD ALL IN "walk_gaps"')
             total = cur.rowcount
@@ -612,7 +616,7 @@ class _Plan:
                 return Gaps()                    # let go by the process's stop
             self.at = await self._walk.db(gaps_at)
             self._progress("Finding tracks needing sync...")
-            self._gaps = await self._walk.db(open_gaps)
+            self._gaps = await self._walk.db(open_gaps, self._walk.searches_lyrics())
             self._progress(f"Need analysis for {self._gaps.total} tracks")
         return self._gaps
 
@@ -645,6 +649,7 @@ class SyncWalk:
         diag_record: Optional[Callable[[str, dict], None]] = None,
         after_run: Optional[Callable[[], Awaitable[None]]] = None,
         on_enriched_count: Optional[Callable[[int], None]] = None,
+        searches_lyrics: Callable[[], bool] = lambda: False,
     ):
         """
         identity: () -> peer_auth.PeerIdentity | None — this node as a peer
@@ -670,6 +675,10 @@ class SyncWalk:
             MB slices for what the run minted).
         on_enriched_count: told the enriched-artist count after a run that
             imported (the launcher's LAN beacon advertises it).
+        searches_lyrics: () -> whether this node searches lyrics — its
+            profile runs the text model (a Nano runs none): only such a node
+            asks peers for lyric vectors, and only once its owner accepted
+            the network's terms (sync_queries.pulls_lyrics). Unset, none.
         """
         self.db_dsn = db_dsn
         self.dht = dht
@@ -682,6 +691,7 @@ class SyncWalk:
         self._diag_record = diag_record
         self._after_run = after_run
         self._on_enriched_count = on_enriched_count
+        self.searches_lyrics = searches_lyrics
         self.dead = DeadAddresses()                            # shared with the slice finders
         self._holdings_cache: dict = {}                        # peer pubkey -> published holdings filters
         self._carry_filters: OrderedDict = OrderedDict()        # carriers' published carry filters, the last few
@@ -1255,7 +1265,7 @@ class SyncWalk:
                 # next run — not the whole gap set on a busy peer's account
                 return {"error": "holdings_unanswered"}
         if same:
-            gaps = await self.db(gaps_since, note.since)
+            gaps = await self.db(gaps_since, note.since, self.searches_lyrics())
         else:
             gaps = await plan.full()
             if load_meter.listening.closed:
@@ -1284,6 +1294,7 @@ class SyncWalk:
                 run_cache=self._run_cache,
                 sharing_enabled=self._sharing_enabled,
                 hold=lambda: self._hold_for_music(peer_api),
+                searches_lyrics=self.searches_lyrics,
             )
 
             try:

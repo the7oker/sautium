@@ -15,12 +15,14 @@ server (public bootstrap resources only).
 
 **Shared** (the pull categories — `sync_queries.PULL_HANDLERS`): sealed CLAP
 segment bundles with their provenance, audio features, instruments (a record
-of their own since 2026-11-10), track↔recording bindings, with the birth certificates of their authors (the `authors` map,
+of their own since 2026-11-10), track↔recording bindings, lyric vectors without
+their text (since 2026-12-12, LYRICS-VEC-1 — § "Lyric vectors"), with the birth certificates of their authors (the `authors` map,
 § "Segment bundle"), chat (P4). Carry — the push channel — is narrower on
 purpose: audio analysis only (§ "Only audio analysis travels").
 
-**Never shared**: audio files; lyrics (the one category that is verbatim
-copyrighted text — every node fetches its own from the public sources);
+**Never shared**: audio files; lyrics' text (the one category that is verbatim
+copyrighted text — every node fetches its own from the public sources; its
+vectors travel, § "Lyric vectors");
 anything Last.fm answered — artist bios/tags/similars, track stats, genre
 descriptions (§ "Last.fm data is node-local"); local paths; player state;
 private notes; listening history.
@@ -731,6 +733,49 @@ which refuses them at the gate as a pull's would be.
 The Docker peer surface serves the inventory and every pull category from
 the same shared handlers as the launcher's sync server.
 
+### Lyric vectors (per track — `POST /api/sync/pull/lyrics-vectors`, since 2026-12-12)
+
+LYRICS-VEC-1 (B-401; the owner's D1–D3 of 2026-12-11, LYRICS-1 Option 1):
+a lyric's BGE-M3 vectors travel as one sealed set per track, never its text.
+Each chunk (at most 3) is a record of its own, `lyrics_vector` v1
+(`record_sig.lyrics_vector_payload`): author, track, the sha256 of the
+prepared text, the text rule, the model's id and hub revision, the precision
+it was computed at (`-` when not recorded), `i/n`, the hash of the vector's
+half-precision bytes, and the terms version its author accepted. The item
+carries the vectors as base64 of those bytes; no text, no chunk of it, no
+LRCLIB id. A release seals and serves only a vector of an LRCLIB text with
+its hash; the seal does not name the source, so an imported set is kept as
+LRCLIB's on the word of the release that sealed it — a modified node could
+misstate it as it could any field; no length threshold (D2); no carry, seed or share file (D3) — the
+walk alone moves them.
+
+The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
+once its owner accepted the network's terms (`terms_accepted`; the texts a
+release holds, `desktop/p2p/terms.TEXTS`, empty until the terms slice). A
+pull carries the asker's statements in `X-Sautium-Terms` — per accepted
+version `sautium-terms:v1:<version>:<sha256 of the text>:<time>` signed by
+its node key, beside the wire v1 signature; the holder checks the newest it
+holds the text of against the request's key, keeps no state, answers 403
+without one, and serves only sets sealed under a version no newer. The
+inventory and holdings say only that a set exists (author, newest stamp,
+terms version).
+
+Who pulls: only a node whose profile runs the text model (Nano never; the
+backend says it to a launcher's walk in `user_settings`
+`lyrics.searches`). The gate takes a set whole (every chunk, each 1024-d on
+the unit sphere, each seal end to end, terms no newer than its owner
+accepted). Precedence: a first-hand set is never replaced; an imported one
+by the master's (another author's), or by its own author's newer; else the
+first kept stays. A first-hand vector made where a peer's of the same text
+differs past the precision's threshold (cosine 0.9999 when both are fp32,
+else 0.998) logs it, with the author, for its author to recompute; the
+node's own replaces it either way. A whole-library LRCLIB drain skips a
+track a peer's sealed vectors cover (a set whose seal was shed covers
+nothing); its text is asked when it plays or is opened, and the node's own
+vector then replaces the peer's. A version of the terms accepted keeps every
+older one (LEGAL-TERMS-1): an asker of version n is served sets sealed under
+any version up to n.
+
 The unsealed mean-vector pull (`embeddings`, for peers without `segments`)
 was removed 2026-11-03: its rows carried no seal, so the peer chose a
 track's vectors and nothing named who. A peer without `segments` is asked
@@ -739,9 +784,9 @@ left behind — counts as a gap that sealed segments replace.
 
 ### Exchange
 ```
-GET  /api/sync/holdings          Bloom filters: the tracks a peer holds segments or sealed features for, and sealed instruments for
-POST /api/sync/inventory         track uuids → the sealed analysis the peer serves for them
-POST /api/sync/pull/{category}   segments | audio-features | instruments | track-mbids
+GET  /api/sync/holdings          Bloom filters: the tracks a peer holds segments or sealed features for, sealed instruments for, and sealed lyric vectors for
+POST /api/sync/inventory         track uuids → the sealed analysis (and lyric vector sets) the peer serves for them
+POST /api/sync/pull/{category}   segments | audio-features | instruments | track-mbids | lyrics-vectors (with X-Sautium-Terms)
 POST /api/sync/offer, /push/{…}  carry: segments, audio_features, instruments, track_mbids
 GET  /api/sync/carry-filters     carry: Bloom filters of what the answer to an offer would name (known (track, recording) pairs, held per category)
 ```

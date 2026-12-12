@@ -81,7 +81,7 @@ import birth_authority
 import record_sig as rs
 from config import settings
 from desktop import tls_trust
-from desktop.p2p import sync_queries, witness
+from desktop.p2p import sync_queries, terms, witness
 from p2p_identity import load_signing_key
 from record_sig import FEATURE_ORDER, canonical_features_blob, canonical_instruments_blob
 
@@ -108,6 +108,22 @@ def _pubkey_hex(key) -> str:
 def _vector_bytes(text: str) -> bytes:
     """pgvector text → the canonical float32-LE bytes vector_hash covers."""
     return rs.vector_to_bytes([float(x) for x in text.strip("[]").split(",")])
+
+
+def _halfvec_hash(text: str) -> str:
+    """A lyric vector's hash (halfvec text → its half-precision bytes, which
+    the text's values pack back to exactly)."""
+    return rs.vector_hash(rs.halfvec_to_bytes([float(x) for x in text.strip("[]").split(",")]))
+
+
+# A lyric vector signs when it is this node's own, of an LRCLIB text (the
+# one source that travels, LYRICS-1 § 5.2) whose hash it keeps, of the
+# pinned model and the current text rule — and only once the owner accepted
+# the network's terms (desktop/p2p/terms.py), whose version its seal names.
+_LYRICS_MODEL = rs.LYRICS_MODEL_UUID
+_SIGNABLE_LYRICS = f"""(NOT l.imported AND l.text_source = 'lrclib' AND l.text_sha256 IS NOT NULL
+                       AND l.model_id = '{_LYRICS_MODEL}'::uuid
+                       AND l.text_rule = {rs.LYRICS_TEXT_RULE})"""
 
 
 # The /timestamp request carries the node's identity (Ф20): the Worker prices
@@ -199,11 +215,16 @@ def connect():
 _OFF_GRID = sync_queries.off_grid_sql("e", "src")
 
 
-def _pending_tracks(cur) -> list:
+def _pending_tracks(cur, lyrics: bool) -> list:
     """Tracks with an unsigned analysis row under a first-hand signable
-    source. Driven from the unsigned rows — a bundle's by its count of them
-    (embedding_seals), a record's by its partial index — not from the tens
-    of thousands of signable tracks: this runs on every wake."""
+    source, or (`lyrics`: the owner accepted the terms) an unsigned lyric
+    vector of its own. Driven from the unsigned rows — a bundle's by its
+    count of them (embedding_seals), a record's by its partial index — not
+    from the tens of thousands of signable tracks: this runs on every wake."""
+    lyric = f"""
+        UNION
+        SELECT l.track_id::text FROM lyrics_embeddings l
+         WHERE l.signature IS NULL AND {_SIGNABLE_LYRICS}""" if lyrics else ""
     cur.execute(f"""
         SELECT DISTINCT e.track_id::text AS tid
           FROM embedding_seals z
@@ -219,7 +240,7 @@ def _pending_tracks(cur) -> list:
         SELECT i.track_id::text
           FROM track_instruments i
           JOIN analysis_sources src ON src.id = i.analysis_source_id
-         WHERE i.signature IS NULL AND {_SIGNABLE_SRC}""")
+         WHERE i.signature IS NULL AND {_SIGNABLE_SRC}{lyric}""")
     return [r["tid"] for r in cur.fetchall()]
 
 
@@ -265,7 +286,7 @@ _TABLE_PK = {"track_mbids": ("recording_mbid", "uuid")}
 # stays unsigned for the next pass, which signs it as it is.
 _TABLE_ENTITY = {"embedding_segments": None,       # via embeddings.track_id, see below
                  "audio_features": "track_id", "track_instruments": "track_id",
-                 "track_mbids": "track_id"}
+                 "lyrics_embeddings": "track_id", "track_mbids": "track_id"}
 
 
 def _collect_enrichment(cur, author, key, pending, chunk=20000, budget=None) -> int:
@@ -366,7 +387,8 @@ def sign(conn, limit=None, dry_run=False,
     witnessed = _sign_witness(conn, key, author, dry_run=dry_run, max_records=max_records)
     cur = conn.cursor()
 
-    track_ids = sorted(_pending_tracks(cur))
+    accepted = terms.accepted_version(conn)
+    track_ids = sorted(_pending_tracks(cur, accepted is not None))
     if limit:
         track_ids = track_ids[:limit]
     if track_ids:
@@ -432,6 +454,21 @@ def sign(conn, limit=None, dry_run=False,
             pending.append(("track_instruments", inst["id"], rs.sign(payload, key), tid,
                             inst["read_as"]))
 
+        if accepted is not None:
+            cur.execute(f"""
+                SELECT l.id, l.xmin::text AS read_as, l.vector::text AS vec, l.chunk_index,
+                       l.chunks, l.text_sha256, l.precision::text AS precision
+                FROM lyrics_embeddings l
+                WHERE l.track_id = %(tid)s AND l.signature IS NULL AND {_SIGNABLE_LYRICS}
+                ORDER BY l.chunk_index""", params)
+            for lyr in cur.fetchall():
+                payload = rs.lyrics_vector_payload(
+                    author, tid, lyr["text_sha256"], rs.LYRICS_TEXT_RULE, _LYRICS_MODEL,
+                    rs.LYRICS_MODEL_REVISION, lyr["precision"], lyr["chunk_index"],
+                    lyr["chunks"], _halfvec_hash(lyr["vec"]), accepted)
+                pending.append(("lyrics_embeddings", lyr["id"], rs.sign(payload, key), tid,
+                                lyr["read_as"]))
+
     budget = max(0, max_records - len(pending)) if max_records else None
     enriched = _collect_enrichment(cur, author, key, pending, budget=budget)
     if enriched:
@@ -475,10 +512,12 @@ def sign(conn, limit=None, dry_run=False,
         signed = 0
         for i in range(0, len(rows), 500):
             page = rows[i:i + 500]
+            # a lyric vector's seal names the terms version it was signed under
+            named = f", terms_version = {int(accepted)}" if table == "lyrics_embeddings" else ""
             psycopg2.extras.execute_values(
                 cur,
                 f"""UPDATE {table} AS t
-                       SET author_pubkey = v.author, signature = v.sig
+                       SET author_pubkey = v.author, signature = v.sig{named}
                     {entity_sql} AND t.signature IS NULL""",
                 page,
                 template=f"(%s::{pk_cast}, %s, %s, %s::uuid, %s::xid)",
@@ -508,7 +547,7 @@ def sign(conn, limit=None, dry_run=False,
 # pass only to wait again.
 _WITNESS_TABLE = "p2p_witness"
 _STAMP_TABLES = ("embedding_segments", "audio_features", "track_instruments",
-                 "track_mbids", _WITNESS_TABLE)
+                 "lyrics_embeddings", "track_mbids", _WITNESS_TABLE)
 _TABLE_PK[_WITNESS_TABLE] = ("id", "bigint")
 
 
@@ -756,7 +795,7 @@ def run(stage="both", limit=None, dry_run=False, until_done=False,
 def verify_all() -> bool:
     """Re-verify the seal of every signed record against the stored content.
 
-    For each signed segment / audio_features / track_instruments row it
+    For each signed segment / audio_features / track_instruments / lyric row it
     rebuilds the exact signed payload FROM the stored data — the content
     hashes are recomputed from the actual vector / feature / instrument
     values, so this also proves the stored data is what was sealed — then
@@ -882,6 +921,30 @@ def verify_all() -> bool:
             if len(bad_samples) < 5:
                 bad_samples.append(f"instruments {r['tid'][:8]}")
     inst_cur.close()
+
+    lyr_cur = conn.cursor(name="verify_lyrics",
+                          cursor_factory=psycopg2.extras.RealDictCursor)
+    lyr_cur.itersize = 2000
+    lyr_cur.execute("""SELECT l.author_pubkey, l.signature, l.merkle_proof, l.batch_root,
+                              l.track_id::text tid, l.model_id::text model, l.vector::text vec,
+                              l.chunk_index, l.chunks, l.text_sha256, l.text_rule,
+                              l.precision::text AS precision, l.terms_version
+                         FROM lyrics_embeddings l WHERE l.signature IS NOT NULL""")
+    for r in lyr_cur:
+        try:
+            payload = rs.lyrics_vector_payload(
+                r["author_pubkey"], r["tid"], r["text_sha256"], r["text_rule"], r["model"],
+                rs.LYRICS_MODEL_REVISION, r["precision"], r["chunk_index"], r["chunks"],
+                _halfvec_hash(r["vec"]), r["terms_version"])
+        except (ValueError, TypeError):
+            payload = None
+        if payload and _seal_ok(payload, r):
+            ok += 1
+        else:
+            bad += 1
+            if len(bad_samples) < 5:
+                bad_samples.append(f"lyrics {r['tid'][:8]}/{r['chunk_index']}")
+    lyr_cur.close()
 
     # Witness records carry their own copy of the stamp (signing_batches is
     # not theirs to rely on), and a signed row without one is waiting for an

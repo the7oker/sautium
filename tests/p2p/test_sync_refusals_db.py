@@ -104,7 +104,7 @@ class _Peer:
     def sync_inventory(self, track_uuids):
         return self.inventory
 
-    def sync_pull(self, category, uuids):
+    def sync_pull(self, category, uuids, headers=None):
         self.pulls.append(category)
         return self.payloads[category]
 

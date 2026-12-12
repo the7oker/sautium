@@ -536,6 +536,13 @@ def _fetch_lyrics_batch(
             WHERE NOT EXISTS (
                 SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.id
             )
+            -- a track a peer's sealed lyric vectors cover is searched already:
+            -- its text is asked only when it plays or is opened (LYRICS-1 R3);
+            -- a set whose seal was shed covers nothing
+            AND NOT EXISTS (
+                SELECT 1 FROM lyrics_embeddings le
+                 WHERE le.track_id = t.id AND (NOT le.imported OR le.signature IS NOT NULL)
+            )
             AND NOT EXISTS (
                 SELECT 1 FROM external_metadata em
                 WHERE em.entity_type = 'track'

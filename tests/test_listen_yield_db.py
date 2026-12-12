@@ -199,7 +199,7 @@ def test_a_pull_waits_for_the_music_in_no_transaction(scratch_dsn):
     assert client._conn.get_transaction_status() == psycopg2.extensions.TRANSACTION_STATUS_INTRANS
 
     class _Api:
-        def sync_pull(self, endpoint, uuids):
+        def sync_pull(self, endpoint, uuids, headers=None):
             return {"items": []}
 
     client.api = _Api()

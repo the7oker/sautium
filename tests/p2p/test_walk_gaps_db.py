@@ -303,7 +303,8 @@ def test_no_statement_carries_the_artist_set(conn, scratch_dsn, monkeypatch):
         return c
 
     monkeypatch.setattr(psycopg2, "connect", logged)
-    walk = SimpleNamespace(db=lambda fn, *a: _now(fn(scratch_dsn, *a)), hold_for_reads=_yes)
+    walk = SimpleNamespace(db=lambda fn, *a: _now(fn(scratch_dsn, *a)), hold_for_reads=_yes,
+                           searches_lyrics=lambda: False)
     plan = sync_walk._Plan(walk, lambda m: None)
     gaps = asyncio.run(plan.full())
     rare = sync_walk.rare_search_uuids(scratch_dsn)

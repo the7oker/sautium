@@ -2771,16 +2771,97 @@ CREATE TABLE IF NOT EXISTS track_lyrics (
     UNIQUE(track_id, source)
 );
 
+-- The precision a lyric vector was computed at, as its sealed record names
+-- it (record_sig.LYRICS_PRECISIONS): the recompute check's threshold
+-- depends on it. NULL on a row: not recorded (a vector made before
+-- 2026-12-12).
+DO $$ BEGIN
+    CREATE TYPE lyrics_precision AS ENUM ('fp32', 'bf16', 'fp16');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- A lyric's vectors, one a chunk of its prepared text
+-- (lyrics_embeddings.prepare_lyrics_text). Made here from a text this node
+-- holds (first-hand), or an author's sealed record the walk pulled
+-- (`imported`; LYRICS-VEC-1, 2026-12-12, record_sig.lyrics_vector_payload):
+-- what travels is the vector and the text's hash, never the text, a chunk of
+-- it or the site's id for it. One author's set a track: a first-hand set
+-- beats any imported one, the master's an imported one of another author's,
+-- else the first kept stays; an author's newer set replaces its own.
+-- halfvec: the record's precision on the wire; a cosine moves by under
+-- 1e-4 against vector(1024) over the master's 26k (measured 2026-12-12).
 CREATE TABLE IF NOT EXISTS lyrics_embeddings (
     id SERIAL PRIMARY KEY,
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
     model_id UUID NOT NULL REFERENCES embedding_models(id) ON DELETE CASCADE ON UPDATE CASCADE,
-    vector vector(1024) NOT NULL,
+    vector halfvec(1024) NOT NULL,
     chunk_index INTEGER NOT NULL DEFAULT 0,
-    chunk_text TEXT,
+    -- How many chunks the track's text made: a record names it, so a set
+    -- missing one is none
+    chunks SMALLINT NOT NULL,
+    -- The text's source (track_lyrics.source) and the sha256 of its
+    -- prepared form. An imported set's source is LRCLIB by its author's
+    -- declaration: no other travels. NULL on a vector of before 2026-12-12
+    -- whose text was gone: never signed nor served
+    text_source VARCHAR(50),
+    text_sha256 CHAR(64),
+    -- record_sig.LYRICS_TEXT_RULE the chunks were cut by
+    text_rule SMALLINT NOT NULL,
+    precision lyrics_precision,
+    -- The terms version the seal names (LEGAL-TERMS-1 § 4), set with it
+    terms_version SMALLINT,
+    imported BOOLEAN NOT NULL DEFAULT false,
+    author_pubkey CHAR(64),
+    signature     CHAR(128),
+    batch_root    CHAR(64) REFERENCES signing_batches(batch_root),
+    merkle_proof  JSONB,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(track_id, model_id, chunk_index)
+    UNIQUE(track_id, model_id, chunk_index),
+    CONSTRAINT chk_le_chunk CHECK (chunk_index >= 0 AND chunk_index < chunks),
+    CONSTRAINT chk_le_text_sha256 CHECK (text_sha256 ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT chk_le_imported CHECK (NOT imported OR (text_sha256 IS NOT NULL
+                                                       AND terms_version IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_lyrics_embeddings_unstamped
+    ON lyrics_embeddings (id) INCLUDE (signature)
+    WHERE signature IS NOT NULL AND batch_root IS NULL;
+CREATE INDEX IF NOT EXISTS idx_lyrics_embeddings_unsigned
+    ON lyrics_embeddings (track_id) WHERE signature IS NULL AND NOT imported;
+
+CREATE OR REPLACE FUNCTION seal_guard_lyrics_embeddings() RETURNS trigger AS $$
+BEGIN
+    -- the track uuid is in the payload: a canon rename or merge sheds it too
+    IF (NEW.vector IS DISTINCT FROM OLD.vector
+        OR NEW.track_id IS DISTINCT FROM OLD.track_id
+        OR NEW.model_id IS DISTINCT FROM OLD.model_id
+        OR NEW.chunk_index IS DISTINCT FROM OLD.chunk_index
+        OR NEW.chunks IS DISTINCT FROM OLD.chunks
+        OR NEW.text_sha256 IS DISTINCT FROM OLD.text_sha256
+        OR NEW.text_rule IS DISTINCT FROM OLD.text_rule
+        OR NEW.precision IS DISTINCT FROM OLD.precision
+        OR NEW.terms_version IS DISTINCT FROM OLD.terms_version)
+       AND NEW.signature IS NOT DISTINCT FROM OLD.signature THEN
+        NEW.author_pubkey := NULL;
+        NEW.signature     := NULL;
+        NEW.batch_root    := NULL;
+        NEW.merkle_proof  := NULL;
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_lyrics_embeddings_seal_guard ON lyrics_embeddings;
+CREATE TRIGGER trg_lyrics_embeddings_seal_guard
+BEFORE UPDATE ON lyrics_embeddings
+FOR EACH ROW EXECUTE FUNCTION seal_guard_lyrics_embeddings();
+
+-- The versions of the network's terms this node's owner accepted
+-- (LEGAL-TERMS-1 § 4; desktop/p2p/terms.py): until one is, the node neither
+-- signs, serves nor pulls a lyric vector. Written by the terms slice;
+-- empty until then.
+CREATE TABLE IF NOT EXISTS terms_accepted (
+    version SMALLINT PRIMARY KEY CHECK (version > 0),
+    text_sha256 CHAR(64) NOT NULL CHECK (text_sha256 ~ '^[0-9a-f]{64}$'),
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS artist_bio_embeddings (
@@ -2831,7 +2912,7 @@ CREATE INDEX IF NOT EXISTS idx_text_embeddings_vector ON text_embeddings
 -- Lyrics embedding indexes
 CREATE INDEX IF NOT EXISTS idx_lyrics_embeddings_model_id ON lyrics_embeddings(model_id);
 CREATE INDEX IF NOT EXISTS idx_lyrics_embeddings_vector ON lyrics_embeddings
-    USING hnsw (vector vector_cosine_ops)
+    USING hnsw (vector halfvec_cosine_ops)
     WITH (m = 16, ef_construction = 64);
 
 -- Artist bio embedding indexes

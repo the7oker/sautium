@@ -372,12 +372,14 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             WHERE te.track_id = :old
               AND NOT EXISTS (SELECT 1 FROM text_embeddings x
                                WHERE x.track_id = :new AND x.model_id = te.model_id)"""), p)
+        # A lyric's vectors are one set a track (a sealed record names its
+        # chunk count): the old track's moves whole, or not at all; the
+        # guard sheds its seals on the new uuid
         db.execute(text("""
             UPDATE lyrics_embeddings le SET track_id = :new
             WHERE le.track_id = :old
               AND NOT EXISTS (SELECT 1 FROM lyrics_embeddings x
-                               WHERE x.track_id = :new AND x.model_id = le.model_id
-                                 AND x.chunk_index = le.chunk_index)"""), p)
+                               WHERE x.track_id = :new AND x.model_id = le.model_id)"""), p)
         db.execute(text("UPDATE session_tracks SET track_id = :new WHERE track_id = :old"), p)
         # an A/B sitting's passage, and the gate's word on a peer's seal of
         # the old track (a re-offer is read under the new one)
@@ -676,6 +678,7 @@ ORPHAN_TRACK_SQL = """
     AND NOT EXISTS (SELECT 1 FROM listening_sessions o_ls WHERE o_ls.seed_track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM demo_plays o_dp WHERE o_dp.track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM track_lyrics o_tl WHERE o_tl.track_id = {t}.id)
+    AND NOT EXISTS (SELECT 1 FROM lyrics_embeddings o_le WHERE o_le.track_id = {t}.id)
 """
 
 

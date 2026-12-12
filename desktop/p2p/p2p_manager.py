@@ -20,7 +20,7 @@ import psycopg2
 
 from desktop.api_client import BackendAPIClient
 from desktop.backend_serve import ASK_CHANNEL, P2P_LOOP, SYNC_LOOP, LoopsStopped
-from desktop.p2p import load_meter, master_node, sync_walk
+from desktop.p2p import load_meter, master_node, sync_queries, sync_walk
 from desktop.p2p.chat_client import (ChatClient, ClientIdentity,
                                      public_addresses, replied_friends, upnp_heuristic)
 from desktop.p2p.chat_service import ChatService
@@ -304,6 +304,7 @@ class P2PManager:
             diag_record=self._diag_record,
             after_run=self._after_walk,
             on_enriched_count=self._lan_discovery.update_enriched_count,
+            searches_lyrics=self._searches_lyrics,
         )
         # The ListenBrainz slice cycle — the same shape, its own family
         # (desktop/p2p/lb_slice_cycle.py, shared with the Docker backend).
@@ -1182,6 +1183,19 @@ class P2PManager:
                 cur.execute("SELECT pg_notify(%s, %s)", (channel, payload))
         finally:
             conn.close()
+
+    def _searches_lyrics(self) -> bool:
+        """Whether this node searches lyrics, as its backend's profile said
+        at its start (sync_queries.SEARCHES_LYRICS_SETTING); no word, none."""
+        conn = psycopg2.connect(self.db_dsn)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT value FROM user_settings WHERE key = %s",
+                            (sync_queries.SEARCHES_LYRICS_SETTING,))
+                row = cur.fetchone()
+        finally:
+            conn.close()
+        return bool(row and row[0] is True)
 
     def _kept_quiet_hours(self) -> Optional[load_meter.Window]:
         """The quiet hours as the backend keeps them (load_meter.QUIET_SETTING),

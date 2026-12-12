@@ -528,7 +528,7 @@ def _same_readers(conn, monkeypatch=None) -> None:
         cur.execute(f"SELECT {OLD_UNSEALED}")
         assert version.split(".")[2] == str(cur.fetchone()[0])
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        assert sorted(sign_audio._pending_tracks(cur)) == sorted(r[0] for r in _rows(conn, OLD_PENDING))
+        assert sorted(sign_audio._pending_tracks(cur, False)) == sorted(r[0] for r in _rows(conn, OLD_PENDING))
     old_sets = {
         "_FIRST_HAND_SEALED": OLD_FIRST_HAND_SEALED,
         "ANNOUNCE_TAIL_SQL": sync_queries.ANNOUNCE_TAIL_SQL.replace(

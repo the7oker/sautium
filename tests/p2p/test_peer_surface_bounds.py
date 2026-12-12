@@ -249,7 +249,7 @@ def test_a_peers_sql_and_its_answer_run_on_the_peer_lane_never_on_the_loop(monke
         track_uuids=["00000000-0000-0000-0000-000000000001"]), _request()))
     assert len(threads) == 2 and all(t.startswith("peer-lane") for t in threads)
     assert json.loads(answer.body) == {"tracks": [], "embeddings": [], "audio_features": [],
-                                       "instruments": []}
+                                       "instruments": [], "lyrics": []}
 
 
 def test_a_lane_takes_its_connections_from_its_own_pool(monkeypatch):

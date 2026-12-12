@@ -61,6 +61,8 @@ from typing import Optional
 #   track_mbid v3 (2026-11-18, CANON-CLASSICAL): the matcher's methodology
 #   that made the binding (matcher_version) is inside the signed bytes, so a
 #   binding of a newer matcher replaces an imported one of an older.
+#   lyrics_vector v1 (2026-12-12, LYRICS-VEC-1): one chunk's BGE-M3 vector
+#   of a track's lyric, keyed by the text's hash, never the text.
 #   album and album_track (enrichment v2) were sealed until 2026-12-08 and
 #   are no kinds since (CARRY-BY-ID-1): no node verified them, and their one
 #   reader, the carry's album condition, is gone.
@@ -68,6 +70,7 @@ SEGMENT_RECORD_VERSION = 3
 FEATURES_RECORD_VERSION = 4
 INSTRUMENTS_RECORD_VERSION = 1
 TRACK_MBID_RECORD_VERSION = 3
+LYRICS_VECTOR_RECORD_VERSION = 1
 _ENRICHMENT_VERSION = {"track_mbid": TRACK_MBID_RECORD_VERSION}
 
 # The newest analysis methodology of each per-track record kind this release
@@ -209,6 +212,87 @@ def instruments_payload(
         author_pubkey_hex.lower(), track_uuid.lower(), _guard_chromaprint(chromaprint),
         _fmt_duration(duration_seconds),
         str(analysis_version), instruments_hash_hex.lower(),
+    ]).encode("utf-8")
+
+
+# -- Lyric vectors (LYRICS-VEC-1) ---------------------------------------------
+#
+# What travels of a lyric is its vector and nothing that reads back as the
+# text: no text, no chunk of it, no id of the site it came from (LYRICS-1
+# § 5.2). The text is named by the sha256 of its prepared form — what a node
+# that fetched the same text for itself compares, never what one without it
+# can use. The record is per chunk, and says how many chunks its track's
+# text made, so a bundle missing one is no bundle. It names the precision
+# the vector was computed at (the recompute check's threshold depends on it;
+# '-' for a vector made before anyone recorded it) and the terms version its
+# author accepted (LEGAL-TERMS-1 § 4): notice to every holder, and the gate
+# takes no version newer than its own owner accepted.
+
+# The rule of the text a vector is computed from: lyrics_embeddings
+# .prepare_lyrics_text and its chunker (MAX_TOKENS_PER_CHUNK,
+# MAX_CHUNKS_PER_TRACK), as GRID_VERSION is the segments' windowing. Bumped
+# with any change to either; the gate takes this rule alone.
+LYRICS_TEXT_RULE = 1
+# The one model a lyric vector is of, at its pinned revision (model_cache
+# .HUB_REVISIONS, pinned to it by test): a query is embedded by the asker's
+# own copy, and no other space ranks with it.
+LYRICS_MODEL_NAME = "BAAI/bge-m3"
+LYRICS_MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
+# Its id (uuid_utils.embedding_model_uuid of the name, pinned by test)
+LYRICS_MODEL_UUID = "d75e5810-c090-573a-a55c-2e3282a98896"
+LYRICS_DIM = 1024
+# The precisions an encoder computes at (device.get_model_dtype), as the
+# record names them; None is the row's "not recorded".
+LYRICS_PRECISIONS = ("fp32", "bf16", "fp16")
+# A track's text makes at most this many chunks (lyrics_embeddings
+# .MAX_CHUNKS_PER_TRACK, pinned to it by test).
+LYRICS_MAX_CHUNKS = 3
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def halfvec_to_bytes(values) -> bytes:
+    """A lyric vector's canonical bytes: IEEE half precision, little-endian
+    — what pgvector's halfvec stores, so a stored vector's values pack back
+    exactly and vector_hash covers what the wire carries."""
+    return struct.pack(f"<{len(values)}e", *values)
+
+
+def halfvec_from_bytes(raw: bytes) -> list:
+    """Inverse of halfvec_to_bytes."""
+    return list(struct.unpack(f"<{len(raw) // 2}e", raw))
+
+
+def lyrics_vector_payload(
+    author_pubkey_hex: str,
+    track_uuid: str,
+    text_sha256_hex: str,
+    text_rule: int,
+    model_uuid: str,
+    model_revision: str,
+    precision: Optional[str],
+    chunk_index: int,
+    chunks: int,
+    vector_hash_hex: str,
+    terms_version: int,
+) -> bytes:
+    """The bytes the author signs for one chunk's lyric vector (the
+    segments' grammar). ValueError for a field this format cannot express:
+    the caller drops the record instead of signing or verifying it."""
+    if not _SHA256_RE.fullmatch(text_sha256_hex or ""):
+        raise ValueError("a text hash is 64 lower-case hex digits")
+    if precision is not None and precision not in LYRICS_PRECISIONS:
+        raise ValueError("a precision this format does not name")
+    if not (0 < chunks <= LYRICS_MAX_CHUNKS and 0 <= chunk_index < chunks):
+        raise ValueError("a chunk outside its track's chunks")
+    if not (isinstance(terms_version, int) and terms_version > 0):
+        raise ValueError("a terms version is a positive whole number")
+    return ":".join([
+        "sautium-record", f"v{LYRICS_VECTOR_RECORD_VERSION}", "lyrics_vector",
+        author_pubkey_hex.lower(), track_uuid.lower(), text_sha256_hex,
+        str(int(text_rule)), model_uuid.lower(), model_revision.lower(),
+        precision or "-", f"{int(chunk_index)}/{int(chunks)}",
+        vector_hash_hex.lower(), str(terms_version),
     ]).encode("utf-8")
 
 

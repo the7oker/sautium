@@ -201,7 +201,9 @@ Your files and their paths stay on the node, and so do your listening history an
 as a line below says. What leaves, and where:
 
 - **Other collectors' nodes** — the signed audio analysis of tracks your node holds, the catalogue facts that
-  say which tracks those are, and the MusicBrainz and ListenBrainz slices it passes on. What your node asks for
+  say which tracks those are, and the MusicBrainz and ListenBrainz slices it passes on; once you accept the
+  network's terms, the signed lyric vectors of its tracks too — numbers a search compares, never the words, which
+  every node fetches for itself. What your node asks for
   and passes on tells peers which artists it holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**. Whatever that switch says, a reachable node's address is announced on the public BitTorrent DHT,
   under the network's key and one derived from its invite code, so friends and peers find it.
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
