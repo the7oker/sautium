@@ -128,6 +128,9 @@ process.stdout.write(JSON.stringify({
   several: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message'], count: 3 }),
   lbOn: say('change.listenbrainz', { change: 'connected', user: 'x<y', submit: true }),
   lbOff: say('change.listenbrainz', { change: 'disconnected', user: 'z' }),
+  reboot: say('change.machine', { change: 'reboot', address: '192.0.2.7' }),
+  poweroff: say('change.machine', { change: 'poweroff' }),
+  stop: say('change.machine', { change: 'stop' }),
   went,
 }));
 """
@@ -155,8 +158,17 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
     assert out["lbOn"]["title"] == "ListenBrainz connected" and "<b>x&lt;y</b>" in out["lbOn"]["text"]
     assert "what you play is submitted to it" in out["lbOn"]["text"] and when in out["lbOn"]["text"]
     assert out["lbOff"]["title"] == "ListenBrainz disconnected" and out["lbOff"]["label"] == "Profile"
+    # the machine restarted or turned off (PI-POWER-1): nothing undoes it, so the words say who may have
+    assert out["reboot"] == {"title": "This machine was restarted", "label": "Profile", "text": (
+        'A restart of this machine was asked on [2026-12-01T10:00:00+00:00] (from <span class="num">192.0.2.7'
+        '</span>). Not you? Sign out every other device in Profile.')}
+    assert out["poweroff"] == {"title": "This machine was turned off", "label": "Profile", "text": (
+        f"A turn-off of this machine was asked {when}. Not you? Sign out every other device in Profile.")}
+    assert out["stop"] == {"title": "Sautium was stopped", "label": "Profile", "text": (
+        f"A stop of Sautium was asked {when}. Not you? Sign out every other device in Profile.")}
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
-                           "invite-links", "invite-links", "invite-links", "more/profile", "more/profile"]
+                           "invite-links", "invite-links", "invite-links", "more/profile", "more/profile",
+                           "more/profile", "more/profile", "more/profile"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():
@@ -167,7 +179,8 @@ def test_each_change_the_web_ui_makes_carries_its_pages_act():
                  "boxed(`/api/settings/ai/${agent}/signin`, { ...payload, act: notices.ownChange() })",
                  "act: notices.ownChange(),\n      };",                       # the invite link's body
                  "boxed('/api/profile/listenbrainz', {\n          token, act: notices.ownChange(),",
-                 "'/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange())"):
+                 "'/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange())",
+                 "fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' })"):
         assert call in js, call
     for gone in ("askStepUp", "stepUpField", "_signinGrants", "code_elsewhere", "email_grant"):
         assert gone not in js, gone

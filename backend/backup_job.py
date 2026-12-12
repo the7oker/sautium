@@ -122,6 +122,10 @@ def _follow(proc: subprocess.Popen) -> None:
                 logger.warning("backup failed: %s", message)
             _state.update(running=False, phase=None, bytes=None, total=None)
         _wake()
+        # A child killed before it said its end (backup.MAKING_CHANNEL) let
+        # the making's lock go with its process: This machine reads again
+        from routers.settings import _tell_library_streams
+        _tell_library_streams("backup")
 
 
 def cancel() -> bool:

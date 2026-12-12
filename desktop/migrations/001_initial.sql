@@ -2216,9 +2216,12 @@ CREATE TABLE IF NOT EXISTS user_settings (
 DO $$ BEGIN
     -- hqplayer*: HQPlayer on this machine (HQP-SERVICE-1) — a look, the acts on
     -- the one unit the host recorded, and its settings written to its files;
-    -- power: the supply's negotiated current, read by the host (MORE-BUILD-1)
+    -- power: the supply's negotiated current, read by the host (MORE-BUILD-1);
+    -- reboot, poweroff: the machine restarted or turned off, the node stopped
+    -- first; stop: the node alone stopped, the machine left on (PI-POWER-1)
     CREATE TYPE host_verb AS ENUM ('check', 'update', 'diagnostics', 'hqplayer', 'hqplayer-start',
-                                   'hqplayer-stop', 'hqplayer-restart', 'hqplayer-set', 'power');
+                                   'hqplayer-stop', 'hqplayer-restart', 'hqplayer-set', 'power',
+                                   'reboot', 'poweroff', 'stop');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DO $$ BEGIN

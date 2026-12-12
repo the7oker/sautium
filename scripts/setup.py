@@ -10,6 +10,8 @@
     ./sautium pair       a code and its QR to sign another device in
     ./sautium identity   export this node's identity to a file, or import one
                          (export [--no-passphrase] [--out FILE], import FILE)
+    ./sautium power      let the Web UI restart and turn off this machine, and stop
+                         Sautium (prints the root steps, checks them, tells the node)
     ./sautium update     ask the host agent for the newest signed release
     ./sautium remove     take Sautium off this machine
 
@@ -43,6 +45,7 @@ import ipaddress
 import json
 import os
 import platform
+import pwd
 import re
 import secrets
 import shlex
@@ -2330,6 +2333,9 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
         if not disk["desktop"]:
             follows(disk["real"], disk)
         shown.append("music disk")
+    if not power_allowed(power_read()):
+        power_block()
+        shown.append("power")
     gen3 = pcie_gen3()
     if gen3:
         pcie_block(gen3)
@@ -2357,11 +2363,144 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     if "ntfs-3g" in shown:
         say("Windows-formatted disks: " + ("ntfs-3g is installed." if ntfs_3g() else
                                            "not set — this system's own NTFS driver opens what it can."))
+    if "power" in shown:
+        say("Restart and Turn off from the Web UI: " + ("allowed." if power_allowed(power_read()) else
+                                                       "not set — run ./sautium power to see the step again."))
     if "pcie" in shown:
         say("PCIe: " + ("Gen 2 from the machine's next start." if pcie_gen3() is None else
                         "not changed — Gen 3."))
     if "journal" in shown:
         say("Journal: " + ("kept on disk." if journal_in_memory() is None else "not set — kept in memory only."))
+
+
+# -- Restart and Turn off from the Web UI (PI-POWER-1, B-361) -------------------------
+# The host agent stops the node itself, within each container's grace, then asks logind
+# to restart or turn the machine off. Logind asks polkit whether this user may: one rule,
+# written here into ./host/power for the person to read and install as root. A rule and
+# not a sudoers line: the agent's units run with NoNewPrivileges, under which sudo can
+# raise nothing — and they keep it. Lingering beside it: the agent starts the node again
+# after the machine's start only from the user's own manager, which runs at boot only so.
+
+POLKIT_RULES = "/etc/polkit-1/rules.d"
+POWER_RULE_NAME = "50-sautium-power.rules"
+POWER_RULE = """\
+// Sautium (written by ./sautium power; installed by the person, as root).
+// The user {user} may turn this machine off and restart it with no password:
+// the Web UI's More > This machine > Restart machine and Turn off machine, which
+// Sautium's host agent asks once it has stopped Sautium itself. Nothing else:
+// no suspend, and never past another user's program that holds the shutdown
+// (a system upgrade) - the actions that ignore one are not granted.
+polkit.addRule(function(action, subject) {{
+    if (subject.user == "{user}" &&
+        ({actions})) {{
+        return polkit.Result.YES;
+    }}
+}});
+"""
+
+
+def power_rule_text(user: str) -> str:
+    if not agent.POLKIT_USER.fullmatch(user):
+        raise Stop(f"the user name {user!r} cannot be named in a polkit rule as it is")
+    actions = " ||\n         ".join(f'action.id == "{a}"' for a in agent.POLKIT_ACTIONS)
+    return POWER_RULE.format(user=user, actions=actions)
+
+
+def power_rule_file(user: str) -> Path:
+    """The rule, written into ./host/power for the person to read and install."""
+    folder = agent.host_dir(ROOT) / "power"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / POWER_RULE_NAME
+    agent._write_private(path, power_rule_text(user).encode(), 0o644)
+    return path
+
+
+POWER_UNDO = [f"sudo rm -f {POLKIT_RULES}/{POWER_RULE_NAME}"]
+
+
+def power_read() -> Optional[dict]:
+    """What logind lets this user do to the machine, asked where the agent
+    asks it — a unit of this user's own manager, in no session: a terminal on
+    the machine's own screen may be allowed what the agent is not. None where
+    it could not be asked."""
+    result = run(["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--",
+                  sys.executable, "-I", str(ROOT / "scripts" / "host_agent.py"), "power-check"], timeout=90)
+    try:
+        read = json.loads(out(result)) if result.returncode == 0 else None
+    except ValueError:
+        return None
+    return read if isinstance(read, dict) else None
+
+
+def power_allowed(read: Optional[dict]) -> bool:
+    return bool(read) and all(read.get(act) == "yes" for act in agent.POWER_VERBS)
+
+
+def power_block() -> None:
+    """The rule's root step, polkit's own package first where the system has
+    none (logind then lets no user but root power the machine). The rule
+    names this user as polkit knows it: by name, never a number."""
+    user = pwd.getpwuid(os.getuid()).pw_name
+    if not agent.POLKIT_USER.fullmatch(user):
+        say()
+        say(f"Restart and Turn off from the Web UI: the user name {printable(user)} cannot be named in a polkit")
+        say("rule as it is, so this optional step is left out.")
+        return
+    rule = power_rule_file(user)
+    commands = []
+    if not os.path.isdir(POLKIT_RULES):
+        if not shutil.which("apt-get"):
+            say()
+            say("Restart and Turn off from the Web UI need polkit: install it with this system's package")
+            say("manager, then run ./sautium power again.")
+            return
+        commands.append("sudo apt-get install -y polkitd")
+    commands += [f"A={shlex.quote(str(rule.parent))}",
+                 f'sudo install -m 0644 "$A/{POWER_RULE_NAME}" {POLKIT_RULES}/']
+    block("Restart and Turn off from the Web UI (optional)",
+          "So that More › This machine can restart this machine or turn it off — Sautium stops itself\n"
+          f"first, cleanly — one small rule lets {user} do that with no password, and nothing else.\n"
+          f"Read it first: {rule}",
+          commands, POWER_UNDO)
+
+
+def cmd_power(args) -> int:
+    """The steps that let the Web UI restart and turn off this machine, and
+    stop Sautium — lingering alone for that, so the node starts with the
+    machine: said where missing, checked after, and the node told (a power
+    read)."""
+    refuse_root()
+    if not agent_installed():
+        raise Stop("this node has no host agent: run ./sautium to install it first")
+    user = os.environ.get("USER") or str(os.getuid())
+    read = power_read()
+    if power_allowed(read) and lingering():
+        say("Restart, Turn off and Stop Sautium are allowed on this machine: nothing to install.")
+        hqp_leave("power")
+        return 0
+    if not power_allowed(read):
+        if read and read.get("held"):
+            say("Another program holds this machine's shutdown now: "
+                + "; ".join(printable(f"{h.get('who')} ({h.get('why')})") for h in read["held"]))
+        power_block()
+    if not lingering():
+        block("Sautium back after the machine's start",
+              "After a restart Sautium starts again from your own user's services. Without this they run\n"
+              "only once you sign in to this machine.",
+              [f"sudo loginctl enable-linger {shlex.quote(user)}"],
+              [f"sudo loginctl disable-linger {shlex.quote(user)}"])
+    if sys.stdin.isatty():
+        try:
+            input("Paste each block into a terminal that may use sudo, let it finish there, then press Enter here: ")
+        except EOFError:
+            pass
+    read = power_read()
+    said = {True: "allowed.", False: "not yet allowed — the Web UI says what is missing."}
+    say("Restart and Turn off: " + said[power_allowed(read) and lingering()])
+    say("Stop Sautium: " + said[lingering()])
+    # The node's page reads it again from the agent's answer
+    hqp_leave("power")
+    return 0
 
 
 def automount_renewed(state: dict) -> bool:
@@ -2818,7 +2957,8 @@ def cmd_remove(args) -> int:
     if (agent.host_dir(ROOT) / "agent.env").exists() or (agent.unit_dir() / "sautium-host-agent.path").exists():
         agent.uninstall(ROOT)
         done.append("the host agent's units and starter removed")
-    for path in (agent.host_dir(ROOT) / "bin", agent.host_dir(ROOT) / "automount"):
+    power_rule_written = (agent.host_dir(ROOT) / "power").exists()
+    for path in (agent.host_dir(ROOT) / "bin", agent.host_dir(ROOT) / "automount", agent.host_dir(ROOT) / "power"):
         shutil.rmtree(path, ignore_errors=True)
     for name in ("host/setup.state", "host/setup-build.log", "host/setup-build.exit"):
         (ROOT / name).unlink(missing_ok=True)
@@ -2843,6 +2983,11 @@ def cmd_remove(args) -> int:
         say(f"    sudo loginctl disable-linger {shlex.quote(user)}")
     if automount_installed() or os.path.exists("/usr/local/lib/sautium/automount"):
         for line in AUTOMOUNT_UNDO:
+            say("    " + line)
+    if power_rule_written:
+        # Its folder cannot be read by this user: the rule is taken back
+        # wherever this setup wrote it for the person
+        for line in POWER_UNDO:
             say("    " + line)
     for point in boot_mounts(out(run(["findmnt", "--fstab", "-n", "-o", "TARGET"]))):
         for line in boot_mount_undo(point):
@@ -3402,13 +3547,15 @@ def main(argv: List[str]) -> int:
     hqp.add_argument("--forget", action="store_true",
                      help="Sautium no longer starts or stops HQPlayer (a unit it made is removed; yours is untouched)")
     hqp.add_argument("--yes", action="store_true", help="take every question's default")
+    sub.add_parser("power", help="let the Web UI restart and turn off this machine, and stop Sautium "
+                                 "(prints the root steps)")
     sub.add_parser("update", help="move to the newest signed release")
     remove = sub.add_parser("remove", help="take Sautium off this machine")
     remove.add_argument("--data", action="store_true", help="the database, the identity and the backups too")
     args = parser.parse_args(argv)
     command = {None: cmd_setup, "setup": cmd_setup, "status": cmd_status, "roots": cmd_roots,
                "pair": cmd_pair, "identity": cmd_identity, "update": cmd_update,
-               "remove": cmd_remove, "hqplayer": cmd_hqplayer}[args.command]
+               "remove": cmd_remove, "hqplayer": cmd_hqplayer, "power": cmd_power}[args.command]
     try:
         return command(args)
     except Stop as e:

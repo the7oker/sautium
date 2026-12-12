@@ -184,7 +184,76 @@ firmware writes to `/proc/device-tree/chosen/power` (4-byte big-endian
 cells; Docker masks the device tree in every container), asked once a
 start with no floor, its answer said on This machine's Power supply row
 (until it comes, the last start's kept read, said as such) and never sent
-again if the node missed it (a read is of its moment). A start's asks —
+again if the node missed it (a read is of its moment); since 2026-12-12
+(PI-POWER-1, B-361) `reboot` and `poweroff`: More › This machine's Restart
+machine and Turn off machine, and `stop`, its Stop Sautium — the same stop
+of the node with the machine left on, for a person to turn it off at its
+button or unplug it. The node refuses them while a backup is made
+or an update asked in its run is unanswered; else it holds the backups'
+making lock from then on (a backup the weekly task or a console starts
+later is refused at its start, never cut by the stop; the agent's refusal
+lets it go), leaves the request and says the act as a report
+(`change.machine`, nothing undoes it). The agent's `done` is taken only
+once the node has stopped what sounds by its own Stop and heard the
+output's word that it fell silent (`tracker.silent`, at most 8 s — a stop
+let go while HQPlayer still sounded would stay open and be dropped by the
+HQPlayer that starts with the machine), so a refusal of the agent's stops
+nothing. The agent then stops the backend within its grace, then
+PostgreSQL by its fast shutdown (SIGINT: the compose files' SIGTERM is the
+smart one, which waits for every client and ends in a kill at the grace's
+end — the crash recovery this avoids) within its own, reads its exit (not
+0: the machine is left up, the node started again, the failure said), and
+asks logind (`systemctl --no-ask-password poweroff|reboot`; Stop Sautium
+asks nothing more); any failure
+past the node's stop starts the node again and is said. The right is a
+polkit rule the person installs as root (`./sautium power` and the setup's
+root steps print it; `./host/power/50-sautium-power.rules`): the user may
+`power-off`, `reboot` and their `-multiple-sessions` forms — never an
+`-ignore-inhibit` one, so another user's block on the shutdown (a system
+upgrade) holds, and is said. A rule, not a sudoers line: the agent's units
+run with `NoNewPrivileges=yes`, which no setuid helper passes. The rule
+names the user, whose uid the backend's container runs as: it is safe
+while no compose file mounts the system bus (`/run/dbus`). The `power`
+read carries `machine` — logind's `CanPowerOff`/`CanReboot`, the user's
+lingering, the block inhibitors of other users — read where the agent runs
+(the setup reads it the same way, `systemd-run --user … host_agent.py
+power-check`); the page offers Restart and Turn off only where both say `yes` and
+the user lingers, and Stop Sautium (in the Sautium group, beside Restart
+Sautium) wherever the user lingers — it needs no right of logind's, so it
+shows with or without the rule. The stack the agent stopped (`parked`, with the boot's
+id) it starts at the machine's next boot by the boot unit — `restart:
+unless-stopped` keeps a container Compose stopped down across a boot — and
+the boot unit runs only for a lingering user: without it the act is
+refused; after Stop Sautium the node stays stopped in the same boot
+(`./sautium` on the machine starts it sooner). Restart and Turn off are
+not made within 10 min of the machine's start (`/proc/uptime`). The floor
+is no security bound — a node taken over can stop itself, which denies no
+less — but the net under a boot loop: the request is spent once (the
+requests folder emptied by the run that reads it, the parked stop keyed by
+the boot's id, the answer never said again), and should that fail, a
+request that restarted the machine at each start would leave a headless Pi
+nobody can reach; ten minutes is the owner's time to sign in and stop it.
+Stop Sautium has no floor (stopped, the node asks nothing more, so it
+cannot loop) and is the way around it when the machine must go down at
+once. Within the floor the page shows Restart and Turn off disabled, the
+time left counted down under them: `GET /api/host`'s `machine.floor_left`
+is the seconds left at the answer's moment, by the same kernel's uptime the
+agent reads (a container shares its host's `/proc/uptime`), and the page
+counts it down by its own monotonic clock, reading nothing more — a press
+that races the end is the agent's to refuse. Whatever else disables one of
+the three is said the same way, under the disabled buttons in each group
+they stand in (the owner's word, 2026-12-12): an act asked or under way
+(`machine.going`), an update asked in this run and not yet answered, a
+backup being made by any maker (`machine.busy`), another user's program
+holding the shutdown (`machine.held`, with Check again) — each with how
+long so far, `since_s` at the answer's moment counted on by the same clock
+(no estimate: none measured on a real machine yet). A backup's maker says
+its taking and letting go of the making's lock on `sautium_backup_making`
+(`backup.PlaybackHold`; the Web UI's job also at its child's end), the
+pages' word `backup`, which reads the answer again. No answer of the three is ever said again at a later run: a `done` said
+after the boot would read as a stop still to come. The three are absent on a launcher's node and on one set
+up by hand; the Linux file's node without the agent is told the agent
+brings them. A start's asks —
 `check`, `power`, `hqplayer` — wait for the Web UI's server to listen
 (`main._ask_the_host`): the agent answers within a second over it, and an
 answer refused while the lifespan still ran lost its report; the background

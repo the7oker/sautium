@@ -1082,7 +1082,9 @@ const body = { querySelector: sel => {
 } };
 const html = () => Object.values(holders).map(h => h.html).join('|');
 const sectionFrame = () => body, paintBody = () => {};
-const document = { contains: () => true };
+const document = { contains: () => true, addEventListener() {}, removeEventListener() {} };
+// the captions' clocks are test_machine_power_js's
+const machineClock = () => ({ set() {}, holds: () => false, follow() {}, stop() {} });
 let wake = null;
 const words = {};
 const libraryWake = { on(fn) { wake = fn; return { abort() {} }; },
@@ -1340,6 +1342,7 @@ def _stopped_js(cases: dict) -> dict:
 'use strict';
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const hwSoftwareRow = () => '<row>Version</row>';
+const machineStopParts = () => ({ row: '', button: '' });     // Stop Sautium: test_machine_power_js
 const settingsGroup = ({ label, rows = '', buttons = '', cardAttrs = '' }) =>
   `<section${cardAttrs ? ' ' + cardAttrs : ''}>${label}${rows}${buttons}</section>`;
 %s

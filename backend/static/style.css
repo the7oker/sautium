@@ -7559,6 +7559,8 @@ html { -webkit-tap-highlight-color: transparent; }
   color: var(--color-text-dim);
   line-height: 1.4;
 }
+/* a numeric readout in a helper line: This machine's floor countdown */
+.helper-line .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
 /* select-trigger — used as the visual surface for dropdowns whose
    real <select> is wrapped or replaced by a custom picker sheet

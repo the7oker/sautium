@@ -2190,6 +2190,34 @@ class PlaybackManager:
             self._persist_timer = t
             t.start()
 
+    def stop_for_the_machine(self, within: float) -> bool:
+        """The machine this node runs on is turned off or restarted from here
+        (PI-POWER-1): what sounds is stopped by the node's own Stop, and its
+        stop settles — the output's word that it fell silent
+        (tracker.silent) — before the node's own stop lets the output go.
+        Let go while it sounded, HQPlayer's stop would be kept open, and the
+        HQPlayer that starts again with the machine, stopped, drops an open
+        stop (B-353). False where the output did not take the Stop or say it
+        fell silent within `within` seconds (gone out of reach): the stop is
+        then what was heard last, and the machine's act goes on. An output
+        lent to a job (a benchmark) is the job's: the node's stop cancels it
+        and lets it put HQPlayer back."""
+        b = self._active
+        if b is None or self._hold is not None or not tracker.sounding():
+            return True
+        try:
+            took = b.stop()
+        except Exception as e:      # the output's own error (out of reach): said, and the act goes on
+            logger.warning("the machine's stop: the output did not take its Stop: %s", e)
+            return False
+        if not took:
+            logger.warning("the machine's stop: the output refused its Stop: %s", b.refusal())
+            return False
+        if not tracker.silent(within):
+            logger.warning("the machine's stop: the output did not say it stopped within %.0f s", within)
+            return False
+        return True
+
     def persist_owed(self) -> None:
         """At the node's stop: the persist the debounce still holds is
         written now — its timer would go with the process."""
