@@ -335,7 +335,7 @@ RUN if [ "${ASSISTANT_CLI}" = 1 ] && [ "${CLAUDE_CODE}" = 1 ]; then \
 # release whose package moves the folder fails here, never silently.
 FROM node AS codex
 ARG ASSISTANT_CLI=1
-ARG CODEX_RELEASE_TAG=rust-v0.173.0
+ARG CODEX_RELEASE_TAG=rust-v0.174.0
 ARG CODEX_LICENSE_SHA256=d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
 ARG CODEX_NOTICE_SHA256=9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915
 COPY --chown=0:0 agents/codex/ /opt/agents/codex/
@@ -395,8 +395,8 @@ RUN mkdir /deno && if [ "${STREAMING}" = 1 ]; then \
 FROM system AS licences
 RUN mkdir /licences && cd /licences \
     && fetch() { curl -fsSLo "$2" --retry 3 "$3" && echo "$1  $2" | sha256sum -c -; } \
-    && fetch d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc codex-rust-v0.173.0-LICENSE \
-        https://raw.githubusercontent.com/openai/codex/rust-v0.173.0/LICENSE \
+    && fetch d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc codex-rust-v0.174.0-LICENSE \
+        https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/LICENSE \
     && fetch e7fe7952750b32b747b199b009ebe4c02377f19fc22c3a14c9aefeea1fadc67f computelibrary-24.09-LICENSE \
         https://raw.githubusercontent.com/ARM-software/ComputeLibrary/v24.09/LICENSE \
     && fetch 54aa79d9fe3c09e67a16dcd95b9e88676405a6ec174efda31036983cf7672ecb ctranslate2-4.9.1-LICENSE \
@@ -439,12 +439,12 @@ RUN mkdir /licences && cd /licences \
         https://sources.debian.org/data/main/p/pcre3/2:8.39-15/LICENCE \
     && fetch c4a8b89cd38d6a7501d5b11a472fa15e71a051b66d6331c6cda364101389d6ee pcre2-10.32-LICENCE \
         https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.32/LICENCE \
-    && fetch 9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a pcre2-10.45-LICENCE.md \
-        https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.45/LICENCE.md \
+    && fetch 9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a pcre2-10.46-LICENCE.md \
+        https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.46/LICENCE.md \
     && fetch 9bf20ee493926a7e17a74bc7f05089fbc014269667b1540bc35a6b194a40c9de postgresql-17.0-COPYRIGHT \
         https://raw.githubusercontent.com/postgres/postgres/REL_17_0/COPYRIGHT \
-    && fetch 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f ripgrep-15.2.0-LICENSE-MIT \
-        https://raw.githubusercontent.com/BurntSushi/ripgrep/15.2.0/LICENSE-MIT \
+    && fetch 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f ripgrep-16.0.0-LICENSE-MIT \
+        https://raw.githubusercontent.com/BurntSushi/ripgrep/16.0.0/LICENSE-MIT \
     && fetch 845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243 zlib-1.3.1-LICENSE \
         https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE
 

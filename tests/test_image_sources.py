@@ -425,8 +425,8 @@ def test_the_codex_rows_are_the_pinned_releases():
     """The Codex CLI's platform package carries its own programs (static on
     musl), bubblewrap
     (LGPL-2.0-or-later, built from the Codex tree's vendored copy with libcap
-    and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.173.0's
-    linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09). bubblewrap's
+    and musl linked in) and ripgrep (PCRE2 linked in; musl in the x86_64 build), measured on rust-v0.174.0's
+    linux-x64 and linux-arm64 packages (LGPL-NPM-1, 2026-12-09; rust-v0.174.0's read 2026-12-12). bubblewrap's
     rows name builds by their bytes, so a Codex bump that moves the pin
     without them stops here, before images build would."""
     rows = {row["name"]: row for row in sources.load_table(TABLE) if row.get("of") == ["@openai/codex"]}
@@ -443,8 +443,8 @@ def test_the_codex_rows_are_the_pinned_releases():
     # ripgrep: the x86_64 build static on musl, the aarch64 one ripgrep's own glibc build
     x86_64, aarch64 = rows["rg"]["static"]
     assert all(CODEX_TAG in build["build"] and len(build["digests"]) == 1 for build in (x86_64, aarch64))
-    assert [(p["project"], p["version"]) for p in x86_64["linked"]] == [("PCRE2", "10.45"), ("musl", "1.2.5")]
-    assert [(p["project"], p["version"]) for p in aarch64["linked"]] == [("PCRE2", "10.45")]
+    assert [(p["project"], p["version"]) for p in x86_64["linked"]] == [("PCRE2", "10.46"), ("musl", "1.2.5")]
+    assert [(p["project"], p["version"]) for p in aarch64["linked"]] == [("PCRE2", "10.46")]
     own = rows["codex|codex-code-mode-host"]
     assert CODEX_TAG in own["text"]["url"] and CODEX_TAG in own["text"]["file"]
     (build,) = own["static"]

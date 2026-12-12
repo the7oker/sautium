@@ -436,14 +436,14 @@ from the tree, and the setup and the host agent say so.
   LGPL-NPM-1, B-322). An npm package's declared licence says as little: the
   Codex CLI's platform package (Apache-2.0) carries its own programs (musl
   1.2.5 linked in), bubblewrap (LGPL-2.0-or-later, built from the copy its source tree
-  vendors, libcap 2.75 and musl 1.2.5 linked in) and ripgrep (PCRE2 10.45
+  vendors, libcap 2.75 and musl 1.2.5 linked in) and ripgrep (PCRE2 10.46
   linked in, and musl in its x86_64 build). The list reads every ELF file
   under each package's folder — a nested
   package's are its own — through the same table, its rows named `of` the
   package; a package has no extension modules, so each file needs a row. A
   package's NOTICE and `licenses/` are licence files the rows' texts are
   searched in. bubblewrap's source is the Codex release's tag tarball. Codex
-  (0.172.0 and 0.173.0 at least) also carries `codex-resources/voice/`
+  (0.172.0 to 0.174.0 at least) also carries `codex-resources/voice/`
   (GStreamer, GLib and their kin, LGPL-2.1 among them, for the TUI's
   realtime voice): the images
   remove it in the step that installs Codex, `codex exec` — the node's
