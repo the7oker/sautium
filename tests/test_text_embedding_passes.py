@@ -245,7 +245,7 @@ PASSES = {
                     "Artist bio embeddings done: ",
                     "Artist bio embeddings done: 10 artists, 10 chunks, 0 failed"),
     "lyrics": (_lyrics, _lyrics_pass, "SELECT DISTINCT track_id FROM lyrics_embeddings",
-               "SELECT chunk_text, (vector::real[])[1] FROM lyrics_embeddings",
+               None,                     # a lyric's vector keeps its text's hash, never a chunk
                "lyrics_embeddings", "Lyrics embedding generation stopped: ",
                "Lyrics embedding generation complete: ",
                "Lyrics embedding generation complete: 10 tracks, 10 chunks, 0 failed, 0 skipped"),

@@ -74,7 +74,7 @@ class _Peer:
                 "embeddings": [[TRACK, 2, self.segments], [OTHER, 2, 12]],
                 "audio_features": [[TRACK, 2]] if self.features else []}
 
-    def sync_pull(self, category, uuids):
+    def sync_pull(self, category, uuids, headers=None):
         self.pulls.append(category)
         self.asked = getattr(self, "asked", []) + list(uuids)
         return {"category": category, "items": [], "batches": {}}

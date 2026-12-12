@@ -142,7 +142,7 @@ def test_turned_off_during_a_peer_s_pull_nothing_more_is_asked_and_nothing_carri
         def sync_inventory(self, tracks):
             return dict(sc.EMPTY_INVENTORY, tracks=list(tracks), audio_features=list(tracks))
 
-        def sync_pull(self, endpoint, uuids):
+        def sync_pull(self, endpoint, uuids, headers=None):
             pulled.append(list(uuids))
             sharing[0] = False            # the owner turns sharing off after the first batch
             return {"items": [{"track_uuid": uuids[0]}]}

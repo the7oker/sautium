@@ -78,7 +78,7 @@ def test_a_pull_waits_between_two_batches_while_hqplayer_plays_here(monkeypatch)
         def sync_inventory(self, tracks):
             return dict(sc.EMPTY_INVENTORY, tracks=list(tracks), audio_features=list(tracks))
 
-        def sync_pull(self, endpoint, uuids):
+        def sync_pull(self, endpoint, uuids, headers=None):
             pulled.append(time.monotonic())
             if len(pulled) == 1:
                 load_meter.listening.set(True)        # a play after the first batch

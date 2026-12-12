@@ -14,9 +14,12 @@ Protocol:
 Audio analysis arrives as SEGMENTS with their seals (author signature →
 Merkle proof → Worker timestamp, verified here before any write); the
 track-level mean is derived locally — it is a local aggregate, never wire
-data (see desktop/p2p/record_sig.py). Lyrics are deliberately NOT synced
-(2026-07-11): the one category that is verbatim copyrighted text — every
-node fetches its own from the public sources. Nor is anything Last.fm
+data (see desktop/p2p/record_sig.py). A lyric's TEXT is deliberately NOT
+synced (2026-07-11): verbatim copyrighted text — every node fetches its own
+from the public source; its vectors are, since 2026-12-12 (LYRICS-VEC-1):
+sealed sets keyed by the text's hash, pulled only by a node that searches
+them and whose owner accepted the network's terms, the statement of which
+the pull carries (desktop/p2p/terms.py). Nor is anything Last.fm
 answered — bios, tags, similars, track stats, genre descriptions (since
 2026-09-19): its API terms do not allow redistribution, so that layer is
 node-local and every node fetches its own by name.
@@ -30,6 +33,7 @@ import struct
 import time
 import unicodedata
 import uuid
+from datetime import datetime
 from functools import partial
 from typing import Callable, Iterable, Iterator, Optional
 
@@ -37,8 +41,9 @@ import psycopg2
 import psycopg2.extras
 
 from desktop.api_client import BackendAPIClient
-from desktop.p2p import load_meter, material
+from desktop.p2p import load_meter, material, terms
 from desktop.p2p import record_sig as rs
+from desktop.p2p.master_node import MASTER_PUBKEY_HEX
 from desktop.p2p.birth_cert import TRUSTED_AUTHORITIES
 from desktop.p2p.bloom import BloomFilter
 from desktop.p2p import sync_queries
@@ -58,6 +63,9 @@ CATEGORIES = [
     ("segments", "segments", "track"),
     ("audio_features", "audio-features", "track"),
     ("instruments", "instruments", "track"),
+    # only where the walk pulls them (sync_queries.pulls_lyrics) from a peer
+    # that serves them (`lyrics-vectors`)
+    ("lyrics", "lyrics-vectors", "track"),
 ]
 
 # Pull category -> record kind. Membership in this map is what makes a category
@@ -330,6 +338,82 @@ def _authored(item: dict, batch_ok) -> bool:
     return True
 
 
+def lyric_set_replaces(held, author: str, sealed_at: int) -> bool:
+    """Whether an author's sealed lyric set of a track replaces what this
+    node holds of it — `held` None (nothing held) or (first-hand, author,
+    the unix time of its newest stamp; None when unstamped): a first-hand
+    set is never replaced; an imported one by its own author's newer set, or
+    by the master's where it is another author's; else the first kept stays
+    (LYRICS-1 § 5.2, no churn)."""
+    if held is None:
+        return True
+    first_hand, held_author, held_at = held
+    if first_hand:
+        return False
+    if author == held_author:
+        return held_at is None or sealed_at > held_at
+    master = MASTER_PUBKEY_HEX.lower()
+    return author == master and held_author != master
+
+
+def _unix(worker_date: str) -> int:
+    return int(datetime.fromisoformat(worker_date.replace("Z", "+00:00")).timestamp())
+
+
+def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[str]:
+    """Why a lyric vector set is not one this node takes, or None: its
+    track, its author, the model it was made by (the revision and the record
+    version are in every seal), the text's hash and rule, the precision, the
+    chunks — all of them, each its dimension and on the unit sphere —, a
+    terms version no newer than this node's owner accepted (`accepted`), and
+    every chunk's seal end to end. A field of another type drops the set."""
+    if not _is_uuid(item.get("track_uuid")):
+        return "no track uuid"
+    author = item.get("author_pubkey")
+    if not (isinstance(author, str) and len(author) == 64
+            and all(c in "0123456789abcdef" for c in author)):
+        return "no author"
+    if item.get("model_uuid") != rs.LYRICS_MODEL_UUID:
+        return "a model this node does not search with"
+    sha = item.get("text_sha256")
+    if not (isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)):
+        return "no text hash"
+    if not (_is_int(item.get("text_rule")) and item["text_rule"] == rs.LYRICS_TEXT_RULE):
+        return "a text rule this build does not cut"
+    if item.get("precision") is not None and item.get("precision") not in rs.LYRICS_PRECISIONS:
+        return "a precision the record does not name"
+    chunks, version = item.get("chunks"), item.get("terms_version")
+    if not (_is_int(chunks) and 0 < chunks <= rs.LYRICS_MAX_CHUNKS):
+        return "a chunk count that is not one"
+    if not (_is_int(version) and version > 0):
+        return "no terms version"
+    if version > accepted:
+        return "terms newer than this node's owner accepted"
+    vectors = item.get("vectors")
+    if not (isinstance(vectors, list) and len(vectors) == chunks
+            and all(isinstance(v, dict) for v in vectors)
+            and sorted(v.get("i") for v in vectors if _is_int(v.get("i"))) == list(range(chunks))):
+        return "not every chunk of its set"
+    try:
+        for v in vectors:
+            raw = base64.b64decode(v["v"], validate=True)
+            if len(raw) != 2 * rs.LYRICS_DIM:
+                return "a vector of another dimension"
+            values = rs.halfvec_from_bytes(raw)
+            if not (all(math.isfinite(x) for x in values) and is_unit(values)):
+                return "a vector off the unit sphere"
+            payload = rs.lyrics_vector_payload(
+                author, item["track_uuid"], sha, rs.LYRICS_TEXT_RULE, rs.LYRICS_MODEL_UUID,
+                rs.LYRICS_MODEL_REVISION, item.get("precision"), v["i"], chunks,
+                rs.vector_hash(raw), version)
+            if not _sealed(payload, v.get("signature"), author, v.get("proof"),
+                           v.get("batch_root"), batch_ok):
+                return "seal invalid"
+    except (KeyError, ValueError, TypeError, struct.error):
+        return "a vector that is not one"
+    return None
+
+
 def _item_write(cur, what: str, track: str, write: Callable[[], None]) -> bool:
     """Run one item's writes under a savepoint: a value the database refuses
     (an enum, a check, a range) drops that item, logged, never its batch."""
@@ -366,10 +450,11 @@ def _page_write(cur, what: str, items: list, page: Callable[[], None],
 
 
 def batch_roots(item: dict) -> set:
-    """The Merkle roots an item's seals name — a bundle's per segment."""
-    segments = item.get("segments")
-    named = ([s.get("batch_root") for s in segments if isinstance(s, dict)]
-             if isinstance(segments, list) else [item.get("batch_root")])
+    """The Merkle roots an item's seals name — a bundle's per segment, a
+    lyric set's per chunk."""
+    pieces = item.get("segments", item.get("vectors"))      # a bundle's, a lyric set's
+    named = ([s.get("batch_root") for s in pieces if isinstance(s, dict)]
+             if isinstance(pieces, list) else [item.get("batch_root")])
     return {r for r in named if isinstance(r, str)}
 
 
@@ -481,13 +566,15 @@ def holdings_key(api) -> tuple:
 def holdings_filters(payload: dict) -> dict:
     """A peer's /api/sync/holdings answer (not the "unchanged" stub) as the
     cached form `holdings_cache` keeps: its version, when it was fetched, the
-    tracks filter and the instruments filter (None when it publishes none).
+    tracks filter, the instruments filter and the lyrics filter (each None
+    when it publishes none).
     ValueError for a filter that does not parse."""
     held = BloomFilter.from_dict(payload.get("tracks"))
     instruments = (BloomFilter.from_dict(payload["instruments"])
                    if "instruments" in payload else None)
+    lyrics = BloomFilter.from_dict(payload["lyrics"]) if "lyrics" in payload else None
     return {"version": payload["version"], "fetched_at": time.time(),
-            "tracks": held, "instruments": instruments}
+            "tracks": held, "instruments": instruments, "lyrics": lyrics}
 
 
 class SyncClient:
@@ -505,6 +592,7 @@ class SyncClient:
         run_cache: Optional[dict] = None,
         sharing_enabled: Callable[[], bool] = lambda: True,
         hold: Optional[Callable[[], None]] = None,
+        searches_lyrics: Callable[[], bool] = lambda: False,
     ):
         # api_client is None on the receiving side of a push: the payload
         # arrives instead of being fetched, but it goes through the same
@@ -539,6 +627,12 @@ class SyncClient:
         # where nothing is asked — a push or a bundle arriving.
         self._sharing_enabled = sharing_enabled
         self._pulled: dict = {}        # what the pull under way imported, per category
+        # Whether this node searches lyrics (sync_walk.SyncWalk's
+        # searches_lyrics); run_sync reads with it whether this pull asks for
+        # lyric vectors (sync_queries.pulls_lyrics) — and of a peer that
+        # serves them
+        self._searches_lyrics = searches_lyrics
+        self.lyrics = False
         # Filled by run_sync's capability probe; the caller reads it to
         # decide whether this peer can also be pushed to.
         self.peer_capabilities: set[str] = set()
@@ -606,6 +700,47 @@ class SyncClient:
                 self.run_cache["lacking_only_instruments"] = {row[0] for row in cur.fetchall()}
         return self.run_cache["lacking_only_instruments"]
 
+    def _audio_kept(self) -> set:
+        """The tracks whose audio analysis no pull would add to or replace:
+        segments held (a held grid is never replaced), features and
+        instruments this node's own or sealed at the newest methodology
+        (sync_queries.KEPT_RECORD). Once per walk run (run_cache)."""
+        if "audio_kept" not in self.run_cache:
+            conn = self._get_conn()
+            with conn.cursor() as cur:
+                features = sync_queries.KEPT_RECORD.format(v=_NEWEST_ANALYSIS["features"])
+                instruments = sync_queries.KEPT_RECORD.format(v=_NEWEST_ANALYSIS["instruments"])
+                # each EXISTS names its own `a` and `s`: the track is read
+                # from the CTE, as _lacking_only_instruments reads it
+                cur.execute(f"""WITH sonic AS (
+                                    SELECT a.track_id FROM audio_features a
+                                      LEFT JOIN analysis_sources s ON s.id = a.analysis_source_id
+                                     WHERE {features}
+                                       AND {sync_queries.HOLDS_SEGMENTS.format(t="a.track_id")})
+                                SELECT x.track_id::text FROM sonic x
+                                 WHERE EXISTS (SELECT 1 FROM track_instruments a
+                                                 LEFT JOIN analysis_sources s
+                                                        ON s.id = a.analysis_source_id
+                                                WHERE a.track_id = x.track_id AND {instruments})""")
+                self.run_cache["audio_kept"] = {row[0] for row in cur.fetchall()}
+        return self.run_cache["audio_kept"]
+
+    def _lyrics_kept(self) -> set:
+        """The tracks whose lyric vectors no pull would replace short of an
+        inventory's word: this node's own, or an imported set of the
+        master's (sync_queries.HELD_LYRICS). An imported set of another
+        author is still the master's to replace, so its track stays wanted.
+        Once per walk run (run_cache)."""
+        if "lyrics_kept" not in self.run_cache:
+            conn = self._get_conn()
+            with conn.cursor() as cur:
+                cur.execute(f"""SELECT DISTINCT l.track_id::text FROM lyrics_embeddings l
+                                 WHERE {sync_queries.HELD_LYRICS}
+                                   AND (NOT l.imported OR l.author_pubkey = %s)""",
+                            (MASTER_PUBKEY_HEX,))
+                self.run_cache["lyrics_kept"] = {row[0] for row in cur.fetchall()}
+        return self.run_cache["lyrics_kept"]
+
     def run_sync(self, gaps: Gaps) -> dict:
         """
         Run full synchronization of `gaps` (Gaps: the core — tracks of
@@ -642,6 +777,8 @@ class SyncClient:
         if not use_segments:
             self._progress(
                 "  peer has no `segments` capability — no embeddings from it")
+        self.lyrics = ("lyrics-vectors" in self.peer_capabilities
+                       and sync_queries.pulls_lyrics(self._get_conn(), self._searches_lyrics()))
 
         # Step 3: Inventory — what the peer holds of our gaps, core and bulk
         # alike: the exact inventory when our ask weighs less than the
@@ -664,7 +801,7 @@ class SyncClient:
         # Step 5: Pull and import each category in batches
         stats = {}
         for cat_key, pull_endpoint, _ in CATEGORIES:
-            if cat_key == "segments" and not use_segments:
+            if (cat_key == "segments" and not use_segments) or (cat_key == "lyrics" and not self.lyrics):
                 continue
             uuids_to_pull = needed.get(cat_key, [])
             if not uuids_to_pull:
@@ -750,7 +887,7 @@ class SyncClient:
         cached = self.holdings_cache.get(key)
         summary = health.get("holdings")
         if not (isinstance(summary, dict)
-                and all(_is_int(summary.get(k, 0)) for k in ("tracks", "instruments"))):
+                and all(_is_int(summary.get(k, 0)) for k in ("tracks", "instruments", "lyrics"))):
             summary = None
         fresh = cached and time.time() - cached["fetched_at"] < HOLDINGS_MAX_AGE_S
         if fresh or (cached and summary
@@ -761,7 +898,8 @@ class SyncClient:
             # against ~1.2 bytes per held element in the filter.
             ask_cost = gaps.total * 40
             if summary:
-                fetch_cost = (summary.get("tracks", 0) + summary.get("instruments", 0)) * 1.2
+                fetch_cost = (summary.get("tracks", 0) + summary.get("instruments", 0)
+                              + summary.get("lyrics", 0)) * 1.2
                 if fetch_cost > ask_cost:
                     self._progress(
                         f"  {gaps.total} track gaps weigh less than the "
@@ -783,18 +921,34 @@ class SyncClient:
                     self._progress(f"  holdings filter refused: {e}")
                     return None
                 self.holdings_cache[key] = filters
-                instruments = filters["instruments"]
+                instruments, lyrics = filters["instruments"], filters["lyrics"]
                 self._progress(
                     f"  holdings filter fetched: {filters['tracks'].n} tracks "
                     f"held by the peer"
-                    + (f", {instruments.n} with instruments" if instruments else ""))
+                    + (f", {instruments.n} with instruments" if instruments else "")
+                    + (f", {lyrics.n} with lyric vectors" if lyrics else ""))
 
         self.tested_version = filters["version"]
         only_instruments = self._lacking_only_instruments()
         held, instruments = filters["tracks"], filters.get("instruments")
-        hits = [t for t in gaps.tracks()
-                if (instruments is not None and t in instruments
-                    if t in only_instruments else t in held)]
+        lyrics = filters.get("lyrics") if self.lyrics else None
+        if lyrics is None:
+            hits = [t for t in gaps.tracks()
+                    if (instruments is not None and t in instruments
+                        if t in only_instruments else t in held)]
+        else:
+            # A track lacking lyric vectors is a hit of the lyrics filter
+            # too; one whose audio this node keeps whole at the newest
+            # methodology (no pull replaces any of it) is tested against
+            # that filter alone — a fully analysed owned track rides with
+            # its artist, and asking a peer that holds its audio about it
+            # would be an inventory request every run (LYRICS-VEC-1)
+            kept, audio_kept = self._lyrics_kept(), self._audio_kept()
+            hits = [t for t in gaps.tracks()
+                    if (t not in kept and t in lyrics)
+                    or (t not in audio_kept
+                        and (instruments is not None and t in instruments
+                             if t in only_instruments else t in held))]
         self._progress(
             f"  holdings filter: {len(hits)} of {gaps.said()} worth asking")
         if not hits:
@@ -901,7 +1055,44 @@ class SyncClient:
                     f"/ {len(available_versions)} available"
                 )
             self._note_slow(cat_key, t0)
+        if self.lyrics:
+            t0 = time.monotonic()
+            lyrics = self._needed_lyrics(inventory.get("lyrics") or [])
+            if lyrics:
+                needed["lyrics"] = lyrics
+                self._progress(f"  lyrics: {len(lyrics)} sets to take")
+            self._note_slow("lyrics", t0)
         return needed
+
+    def _held_lyrics(self, cur, tracks: list) -> dict:
+        """Of `tracks`, uuid -> (first-hand, author, the unix time of its
+        newest stamp) of the lyric set this node holds
+        (sync_queries.HELD_LYRICS)."""
+        cur.execute(f"""SELECT l.track_id::text, bool_or(NOT l.imported), max(l.author_pubkey),
+                               max(extract(epoch FROM b.worker_date))::bigint
+                          FROM lyrics_embeddings l
+                          LEFT JOIN signing_batches b ON b.batch_root = l.batch_root
+                         WHERE l.track_id = ANY(%s::uuid[]) AND {sync_queries.HELD_LYRICS}
+                         GROUP BY l.track_id""", [tracks])
+        return {r[0]: (r[1], r[2], r[3]) for r in cur.fetchall()}
+
+    def _needed_lyrics(self, rows: list) -> list:
+        """The tracks whose lyric set the inventory's [uuid, author, newest
+        stamp, terms version] rows offer and this node would keep
+        (lyric_set_replaces), of a terms version no newer than its owner
+        accepted — the gate refuses any other."""
+        conn = self._get_conn()
+        accepted = terms.accepted_version(conn) or 0
+        offered = {row[0]: (row[1].lower(), row[2]) for row in rows
+                   if isinstance(row, list) and len(row) >= 4 and _is_uuid(row[0])
+                   and isinstance(row[1], str) and _is_int(row[2]) and _is_int(row[3])
+                   and 0 < row[3] <= accepted}
+        if not offered:
+            return []
+        with conn.cursor() as cur:
+            held = self._held_lyrics(cur, list(offered))
+        return [t for t, (author, at) in offered.items()
+                if lyric_set_replaces(held.get(t), author, at)]
 
     def _refused(self, rows: list) -> set:
         """Of the inventory's embeddings rows, the tracks whose segment
@@ -962,7 +1153,9 @@ class SyncClient:
                 f"({len(batch_uuids)} items)..."
             )
 
-            result = self._ask(lambda: self.api.sync_pull(pull_endpoint, batch_uuids),
+            # a lyric pull carries the owner's terms statements (terms.HEADER)
+            headers = self._terms_headers() if cat_key == "lyrics" else None
+            result = self._ask(lambda: self.api.sync_pull(pull_endpoint, batch_uuids, headers),
                                "items", f"Pull {cat_key} batch {batch_idx}")
             if result is None:
                 logger.warning(
@@ -981,6 +1174,14 @@ class SyncClient:
             self._pulled[cat_key] = total_imported
 
         return total_imported
+
+    def _terms_headers(self) -> dict:
+        """The terms header this node's pull of lyric vectors carries: each
+        version its owner accepted, signed by its key; none without a key."""
+        peer = getattr(self.api, "peer", None)
+        value = (terms.header_value(peer.sign, terms.accepted(self._get_conn()))
+                 if peer is not None else None)
+        return {terms.HEADER: value} if value else {}
 
     def _import_items(self, category: str, result: dict) -> int:
         """Import a pull response into the local database — a category of
@@ -1005,7 +1206,7 @@ class SyncClient:
         try:
             # Sealed categories also need the response-level Worker-timestamp
             # map to verify (and re-serve) the full chain.
-            if category in ("segments", "audio_features", "instruments"):
+            if category in ("segments", "audio_features", "instruments", "lyrics"):
                 count = importer(conn, result["items"],
                                  result.get("batches") or {}, authors)
             else:
@@ -1712,11 +1913,82 @@ class SyncClient:
 
     # The categories an import takes, and their importers. Every one of them
     # verifies seals; nothing outside this map is imported.
+    def _import_lyrics(self, conn, items: list[dict], batches: dict, authors: set) -> int:
+        """Import the lyric vector sets whose every seal verifies and whose
+        fields the gate takes (_lyric_set_refused), each where it replaces
+        what this node holds of its track (lyric_set_replaces): a first-hand
+        set is never replaced, an imported one by the master's or by its own
+        author's newer; else the first kept stays. `authors` gains the
+        author of each. None while this node's owner accepted no terms."""
+        accepted = terms.accepted_version(conn)
+        if accepted is None:
+            logger.warning("sync import: %d lyric vector set(s) refused — this node's owner "
+                           "accepted no terms", len(items))
+            return 0
+        batch_ok = self._batch_verifier(batches)
+        taken: dict = {}
+        for item in items:
+            why = _lyric_set_refused(item, accepted, batch_ok)
+            if why:
+                logger.warning("sync import: dropping lyric vectors %s — %s",
+                               str(item.get("track_uuid", "?"))[:8], why)
+                continue
+            at = max(_unix(batches[v["batch_root"]]["worker_date"]) for v in item["vectors"])
+            first = taken.get(item["track_uuid"])
+            if first is None or lyric_set_replaces((False, first[0]["author_pubkey"], first[1]),
+                                                   item["author_pubkey"], at):
+                taken[item["track_uuid"]] = (item, at)
+            authors.add(item["author_pubkey"])
+        if not taken:
+            return 0
+        with conn.cursor() as cur:
+            held = self._held_lyrics(cur, list(taken))
+            sets = [item for t, (item, at) in taken.items()
+                    if lyric_set_replaces(held.get(t), item["author_pubkey"], at)]
+            if not sets:
+                return 0
+            cur.execute("""INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, %s)
+                           ON CONFLICT DO NOTHING""",
+                        (rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_NAME, rs.LYRICS_DIM))
+            self._insert_batches(cur, batches, {v["batch_root"] for it in sets for v in it["vectors"]})
+            # a track the canon merged or removed meanwhile is not there to
+            # take; those taken stay until the commit
+            cur.execute("SELECT id::text FROM tracks WHERE id = ANY(%s::uuid[]) FOR KEY SHARE",
+                        ([it["track_uuid"] for it in sets],))
+            present = {r[0] for r in cur.fetchall()}
+            sets = [it for it in sets if it["track_uuid"] in present]
+            if not sets:
+                return 0
+            # what a set replaces is an imported one: never this node's own
+            cur.execute("""DELETE FROM lyrics_embeddings
+                            WHERE imported AND track_id = ANY(%s::uuid[])""",
+                        ([it["track_uuid"] for it in sets],))
+            rows = [(it["track_uuid"], self._vec_text(rs.halfvec_from_bytes(base64.b64decode(v["v"]))),
+                     v["i"], it["chunks"], it["text_sha256"], it["text_rule"], it["precision"],
+                     it["terms_version"], it["author_pubkey"], v["signature"], v["batch_root"],
+                     psycopg2.extras.Json(v["proof"]))
+                    for it in sets for v in it["vectors"]]
+            written = psycopg2.extras.execute_values(cur, f"""
+                INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
+                                               text_source, text_sha256, text_rule, precision,
+                                               terms_version, imported, author_pubkey, signature,
+                                               batch_root, merkle_proof)
+                SELECT v.track_id::uuid, '{rs.LYRICS_MODEL_UUID}'::uuid, v.vector::halfvec(1024),
+                       v.chunk_index, v.chunks, 'lrclib', v.sha, v.rule, v.precision::lyrics_precision,
+                       v.terms, true, v.author, v.sig, v.root, v.proof::jsonb
+                  FROM (VALUES %s) AS v(track_id, vector, chunk_index, chunks, sha, rule, precision,
+                                        terms, author, sig, root, proof)
+                 WHERE NOT EXISTS (SELECT 1 FROM lyrics_embeddings x
+                                    WHERE x.track_id = v.track_id::uuid AND NOT x.imported)
+                RETURNING track_id::text""", rows, page_size=500, fetch=True)
+        return len({w[0] for w in written})
+
     _IMPORTERS = {
         "segments": _import_segments,
         "audio_features": _import_audio_features,
         "instruments": _import_instruments,
         "track_mbids": _import_track_mbids,
+        "lyrics": _import_lyrics,
     }
 
 

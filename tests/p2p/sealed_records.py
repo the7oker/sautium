@@ -5,6 +5,7 @@ Merkle batch, its root stamped by the test authority
 (tests/p2p/test_witness.AUTHORITY) — what the import gate verifies end to
 end. Not a test module."""
 
+import base64
 import math
 import struct
 import uuid
@@ -140,3 +141,75 @@ def binding_v2(author_key, track: str, recording: str, confidence: str = "overla
             "fetched_at": BOUND_AT.isoformat(), "author_pubkey": author, "signature": sig,
             "batch_root": root, "merkle_proof": proofs[0]}
     return {"category": "track_mbids", "items": [item], "batches": {root: batch}, "authors": {}}
+
+
+# -- Lyric vectors (LYRICS-VEC-1) ---------------------------------------------
+
+TERMS_TEXT = "ab" * 32           # the test terms version's text hash (terms.TEXTS)
+LYRIC_TEXT = "cd" * 32           # a prepared lyric's sha256
+
+
+def lyric_vector(seed: int) -> list:
+    """A unit vector in values half precision keeps exactly — what a halfvec
+    column hands back, so its hash survives the database and the wire."""
+    dim = rs.LYRICS_DIM
+    raw = [((seed * 31 + i) % 89 + 1) for i in range(dim)]
+    norm = math.sqrt(sum(x * x for x in raw))
+    return rs.halfvec_from_bytes(rs.halfvec_to_bytes([x / norm for x in raw]))
+
+
+def lyric_set(author_key, track: str, *, chunks: int = 1, seed: int = 1,
+              text_sha256: str = LYRIC_TEXT, precision="fp32", terms_version: int = 1,
+              stamped_at: str = STAMPED_AT) -> tuple:
+    """An author's sealed lyric vector set of `track` as a pull answers it:
+    (item, batches) — its chunks in one Merkle batch stamped by the test
+    authority."""
+    author = pub(author_key)
+    vectors = []
+    for i in range(chunks):
+        values = lyric_vector(seed * 10 + i)
+        raw = rs.halfvec_to_bytes(values)
+        payload = rs.lyrics_vector_payload(author, track, text_sha256, rs.LYRICS_TEXT_RULE,
+                                           rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_REVISION,
+                                           precision, i, chunks, rs.vector_hash(raw),
+                                           terms_version)
+        vectors.append({"i": i, "v": base64.b64encode(raw).decode("ascii"),
+                        "signature": rs.sign(payload, author_key)})
+    root, proofs = rs.merkle_tree([rs.record_leaf(v["signature"]) for v in vectors])
+    for v, proof in zip(vectors, proofs):
+        v.update(batch_root=root, proof=proof)
+    ip_hash = str(uuid.uuid4())
+    batches = {root: {"author_pubkey": author, "worker_date": stamped_at, "ip_hash": ip_hash,
+                      "worker_sig": AUTHORITY.sign(rs.timestamp_payload(root, stamped_at,
+                                                                         ip_hash)).hex(),
+                      "authority": ISSUER, "timestamp_version": 2}}
+    item = {"track_uuid": track, "author_pubkey": author, "model_uuid": rs.LYRICS_MODEL_UUID,
+            "text_sha256": text_sha256, "text_rule": rs.LYRICS_TEXT_RULE,
+            "precision": precision, "chunks": chunks, "terms_version": terms_version,
+            "vectors": vectors}
+    return item, batches
+
+
+def hold_lyric_set(cur, item: dict, batches: dict, *, first_hand: bool = False) -> None:
+    """A lyric set held as the importer stores one (or as this node's own,
+    `first_hand`, sealed by its author all the same)."""
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, %s) "
+                "ON CONFLICT DO NOTHING", (rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_NAME, rs.LYRICS_DIM))
+    for root, b in batches.items():
+        cur.execute("""INSERT INTO signing_batches (batch_root, author_pubkey, worker_date, ip_hash,
+                                                    worker_sig, authority, timestamp_version)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                    (root, b["author_pubkey"], b["worker_date"], b["ip_hash"], b["worker_sig"],
+                     b["authority"], b["timestamp_version"]))
+    for v in item["vectors"]:
+        values = rs.halfvec_from_bytes(base64.b64decode(v["v"]))
+        cur.execute("""INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
+                                                      text_source, text_sha256, text_rule, precision,
+                                                      terms_version, imported, author_pubkey,
+                                                      signature, batch_root, merkle_proof)
+                       VALUES (%s, %s, %s::halfvec, %s, %s, 'lrclib', %s, %s, %s, %s, %s, %s, %s,
+                               %s, %s)""",
+                    (item["track_uuid"], rs.LYRICS_MODEL_UUID, _vec(values), v["i"], item["chunks"],
+                     item["text_sha256"], item["text_rule"], item["precision"],
+                     item["terms_version"], not first_hand, item["author_pubkey"],
+                     v["signature"], v["batch_root"], psycopg2.extras.Json(v["proof"])))

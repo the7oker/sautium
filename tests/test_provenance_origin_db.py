@@ -407,7 +407,7 @@ class _Peer:
         return {"tracks": held, "embeddings": [[t, 2, 3] for t in held],
                 "audio_features": [[t, 2] for t in held]}
 
-    def sync_pull(self, category, uuids):
+    def sync_pull(self, category, uuids, headers=None):
         self.pulls.append((category, sorted(uuids)))
         key = "segments" if category == "segments" else "audio_features"
         items = [it for t in uuids for it in self.payloads[t][key]["items"]]
@@ -2021,7 +2021,7 @@ def test_a_save_racing_sign_leaves_no_seal_over_what_the_record_no_longer_is(
         _save(scratch_dsn, sql, params)
     assert sealed() == (None, None)
     dict_cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-    assert track in sign_audio._pending_tracks(dict_cur)
+    assert track in sign_audio._pending_tracks(dict_cur, False)
     assert _sign(scratch_dsn) == 1
     author, signed = sealed()
     assert rs.verify(_record_payload(kind, track, duration, now), signed, author)

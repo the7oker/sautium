@@ -11,6 +11,7 @@ Pipeline:
   5. Encode each chunk → store in lyrics_embeddings with chunk_index
 """
 
+import hashlib
 import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -20,8 +21,9 @@ from sqlalchemy.orm import Session
 
 from config import settings
 from database import get_db_context
+import record_sig as rs
 from models import EmbeddingModel
-from text_embeddings import coverage_of, save_vectors
+from text_embeddings import coverage_of
 from uuid_utils import embedding_model_uuid
 
 logger = logging.getLogger(__name__)
@@ -70,11 +72,13 @@ STOP_WORDS = frozenset({
 
 
 def pending_sql(force: bool = False, filtered: bool = False) -> str:
-    """The tracks this step embeds, one row each with its richest lyric (the
-    caller orders it: `ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC`):
-    a lyric that is not instrumental and not past MAX_LYRICS_CHARS — junk
-    filtered here, never transferred —
-    and, unless `force`, no vector yet; `filtered`, those of
+    """The tracks this step embeds, one row each with its chosen lyric — the
+    richest (the caller orders it: `ORDER BY tl.track_id,
+    LENGTH(tl.plain_lyrics) DESC`, CHOSEN_ORDER) of those not instrumental
+    and not past MAX_LYRICS_CHARS, junk filtered here, never transferred —
+    and its source; unless `force`, a track with no vector of its own yet: a
+    peer's sealed vector (imported) is replaced by this node's own embedding
+    of the text it holds (LYRICS-1 § 5.3); `filtered`, those of
     :filter_track_ids alone.
 
     Driven from track_lyrics alone. The join to tracks was a pure FK
@@ -94,11 +98,16 @@ def pending_sql(force: bool = False, filtered: bool = False) -> str:
         f"LENGTH(tl.plain_lyrics) <= {MAX_LYRICS_CHARS}",
     ]
     if not force:
-        where.append("NOT EXISTS (SELECT 1 FROM lyrics_embeddings le WHERE le.track_id = tl.track_id)")
+        where.append("NOT EXISTS (SELECT 1 FROM lyrics_embeddings le "
+                     "WHERE le.track_id = tl.track_id AND NOT le.imported)")
     if filtered:
         where.append("tl.track_id = ANY(:filter_track_ids)")
-    return (f"SELECT DISTINCT ON (tl.track_id) tl.track_id, tl.plain_lyrics FROM track_lyrics tl "
-            f"WHERE {' AND '.join(where)}")
+    return (f"SELECT DISTINCT ON (tl.track_id) tl.track_id, tl.source, tl.plain_lyrics "
+            f"FROM track_lyrics tl WHERE {' AND '.join(where)}")
+
+
+# The text a track's vectors are made from, of the rows pending_sql selects
+CHOSEN_ORDER = "ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC"
 
 
 def coverage(db: Session) -> Dict[str, int]:
@@ -133,6 +142,99 @@ def prepare_lyrics_text(plain_lyrics: str) -> str:
     words = [w for w in words if w.lower() not in STOP_WORDS]
 
     return " ".join(words)
+
+
+def text_sha256(plain_lyrics: str) -> str:
+    """The hash a lyric vector's record names its text by: sha256 of the
+    prepared text (record_sig.LYRICS_TEXT_RULE), so a node that holds the
+    same lyric can tell its own embedding is of the same text."""
+    return hashlib.sha256(prepare_lyrics_text(plain_lyrics).encode("utf-8")).hexdigest()
+
+
+# The cosine a node's own vector of a text keeps with a peer's sealed one of
+# the same text and rule (LYRICS-1 § 5.6): both computed in fp32, and
+# anything else — a half-precision encoder, or a precision not recorded.
+# Below, the peer's vector is "to be recomputed", never "forged": a text
+# edited at LRCLIB since, or another match of it, makes the same. Stored as
+# halfvec, a cosine moves by under 1e-4 (measured 2026-12-12 over the
+# master's 26k); bf16 against fp32 by up to 1.24e-3 (B-329).
+SAME_PRECISION_COSINE = 0.9999
+ACROSS_PRECISION_COSINE = 0.998
+
+
+def recompute_threshold(mine: Optional[str], theirs: Optional[str]) -> float:
+    return (SAME_PRECISION_COSINE if mine == theirs == "fp32"
+            else ACROSS_PRECISION_COSINE)
+
+
+def precision_of(device: str) -> str:
+    """The record's name for the precision the encoder computes at on
+    `device` (device.get_model_dtype, the one rule its load follows)."""
+    import torch
+    from device import get_model_dtype
+    return {torch.float32: "fp32", torch.bfloat16: "bf16",
+            torch.float16: "fp16"}[get_model_dtype(device)]
+
+
+def save_lyric_vectors(db: Session, model_id, precision: str, rows: list) -> Dict[str, int]:
+    """Write a batch of this node's own lyric vectors — `rows` are (track
+    id, text source, text sha256, chunk index, chunks, vector) — in one
+    statement that takes each track's row FOR KEY SHARE, as
+    text_embeddings.save_vectors does: a track the canon merged or removed
+    while the batch was encoded is skipped, and so is one that holds a vector
+    of its own already. A peer's sealed vectors of the track go first: its
+    own embedding replaces them (LYRICS-1 § 5.3). Where they were of the
+    same text by the same rule, each chunk's cosine with the new one is
+    compared against the two precisions' threshold, and a peer's vector that
+    misses it is said as one to recompute. Returns {"written": tracks,
+    "chunks": rows, "replaced": tracks, "differs": tracks}."""
+    if not rows:
+        return {"written": 0, "chunks": 0, "replaced": 0, "differs": 0}
+    params = {"model": str(model_id), "precision": precision,
+              "rule": rs.LYRICS_TEXT_RULE,
+              "tracks": [str(r[0]) for r in rows], "sources": [r[1] for r in rows],
+              "hashes": [r[2] for r in rows], "chunk": [r[3] for r in rows],
+              "chunks": [r[4] for r in rows],
+              "vectors": ["[" + ",".join(str(float(x)) for x in r[5]) + "]" for r in rows]}
+    new = """SELECT r.* FROM unnest(CAST(:tracks AS uuid[]), CAST(:sources AS text[]),
+                                   CAST(:hashes AS text[]), CAST(:chunk AS int[]),
+                                   CAST(:chunks AS int[]), CAST(:vectors AS text[]))
+                          AS r(track_id, source, sha, chunk_index, chunks, vector)"""
+    compared = db.execute(sa_text(f"""
+        SELECT le.track_id::text, le.precision::text,
+               1 - (le.vector <=> CAST(n.vector AS halfvec(1024))) AS cosine
+          FROM ({new}) n
+          JOIN lyrics_embeddings le ON le.track_id = n.track_id
+                                   AND le.chunk_index = n.chunk_index
+         WHERE le.imported AND le.model_id = CAST(:model AS uuid)
+           AND le.text_sha256 = n.sha AND le.text_rule = :rule
+           AND le.chunks = n.chunks"""), params).fetchall()
+    differs = {t for t, theirs, cosine in compared
+               if cosine < recompute_threshold(precision, theirs)}
+    for t in sorted(differs):
+        logger.warning("lyrics: a peer's sealed vector of track %s misses its own embedding of "
+                       "the same text — to be recomputed by its author", t[:8])
+    replaced = db.execute(sa_text("""
+        WITH gone AS (
+            DELETE FROM lyrics_embeddings
+             WHERE imported AND model_id = CAST(:model AS uuid)
+               AND track_id = ANY(CAST(:tracks AS uuid[]))
+            RETURNING track_id)
+        SELECT count(DISTINCT track_id) FROM gone"""), params).scalar()
+    written = db.execute(sa_text(f"""
+        INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
+                                       text_source, text_sha256, text_rule, precision)
+        SELECT n.track_id, CAST(:model AS uuid), CAST(n.vector AS halfvec(1024)), n.chunk_index,
+               n.chunks, n.source, n.sha, :rule, CAST(:precision AS lyrics_precision)
+          FROM ({new}) n
+         WHERE n.track_id IN (SELECT id FROM tracks
+                               WHERE id = ANY(CAST(:tracks AS uuid[])) FOR KEY SHARE)
+           AND NOT EXISTS (SELECT 1 FROM lyrics_embeddings x
+                            WHERE x.track_id = n.track_id AND x.model_id = CAST(:model AS uuid))
+        ON CONFLICT DO NOTHING
+        RETURNING track_id::text"""), params).fetchall()
+    return {"written": len({w[0] for w in written}), "chunks": len(written),
+            "replaced": int(replaced or 0), "differs": len(differs)}
 
 
 class LyricsEmbeddingGenerator:
@@ -224,15 +326,15 @@ class LyricsEmbeddingGenerator:
         """
         import time
 
-        stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0}
+        stats = {"processed": 0, "success": 0, "skipped": 0, "failed": 0, "chunks": 0,
+                 "replaced": 0, "differs": 0}
         start_time = time.time()
 
         params: Dict[str, Any] = {}
         if track_ids is not None:
             params["filter_track_ids"] = track_ids
         # The richest of a track's lyrics, the artist-bio generator's preference
-        query_sql = (f"{pending_sql(force, track_ids is not None)} "
-                     f"ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC")
+        query_sql = f"{pending_sql(force, track_ids is not None)} {CHOSEN_ORDER}"
         if limit:
             query_sql += f" LIMIT {limit}"
 
@@ -323,7 +425,8 @@ class LyricsEmbeddingGenerator:
             batch_rows = rows[batch_start : batch_start + batch_size]
 
             # Prepare all chunks for this batch
-            all_chunks = []  # list of (track_id, chunk_index, chunk_text)
+            all_chunks = []  # (track_id, chunk_index, chunk_text)
+            texts = {}       # track_id -> (its source, its text's hash, its chunk count)
             for row in batch_rows:
                 # Skip junk lyrics (novels, legislation, etc.)
                 if len(row.plain_lyrics) > MAX_LYRICS_CHARS:
@@ -336,6 +439,7 @@ class LyricsEmbeddingGenerator:
                     continue
 
                 chunks = chunked(self.model, prepared, MAX_TOKENS_PER_CHUNK)[:MAX_CHUNKS_PER_TRACK]
+                texts[row.track_id] = (row.source, text_sha256(row.plain_lyrics), len(chunks))
                 for ci, chunk in enumerate(chunks):
                     all_chunks.append((row.track_id, ci, chunk))
 
@@ -363,19 +467,19 @@ class LyricsEmbeddingGenerator:
             # A track a chunk of which did not fit on the device even alone
             # fails whole, the rest of the batch is written
             batch_failed_tracks = {all_chunks[i][0] for i in left_out}
-            batch_vectors = [(track_id, chunk_index, chunk_text[:500], vector)  # truncated for debug storage
-                    for (track_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
-                    if track_id not in batch_failed_tracks]
-            rows_written = save_vectors(db, "lyrics_embeddings", "track_id", "tracks",
-                                        model_record.id, batch_vectors)
-            stats["chunks"] += len(rows_written)
-            written = set(rows_written)
+            batch_vectors = [(track_id, *texts[track_id][:2], chunk_index, texts[track_id][2], vector)
+                             for (track_id, chunk_index, _text), vector in zip(all_chunks, embeddings)
+                             if track_id not in batch_failed_tracks]
+            saved = save_lyric_vectors(db, model_record.id, precision_of(self.device), batch_vectors)
+            stats["chunks"] += saved["chunks"]
+            stats["replaced"] += saved["replaced"]
+            stats["differs"] += saved["differs"]
             stats["failed"] += len(batch_failed_tracks)
-            stats["success"] += len(written)
-            unwritten = {str(r[0]) for r in batch_vectors} - written
+            stats["success"] += saved["written"]
+            unwritten = len({str(r[0]) for r in batch_vectors}) - saved["written"]
             if unwritten:
                 # one the canon merged meanwhile: its survivor is selected next pass
-                logger.info(f"{len(unwritten)} track(s) merged, removed or embedded while "
+                logger.info(f"{unwritten} track(s) merged, removed or embedded while "
                             f"the batch's lyrics were encoded — not written")
             stats["processed"] += len(batch_rows)
 
@@ -427,10 +531,16 @@ def generate_lyrics_embeddings(
     """
     generator = LyricsEmbeddingGenerator(batch_size=batch_size)
     with get_db_context() as db:
-        return generator.generate_all(
+        stats = generator.generate_all(
             db, limit=limit, force=force, track_ids=track_ids,
             max_duration_seconds=max_duration_seconds,
             worker_id=worker_id, worker_count=worker_count,
             progress_cb=progress_cb,
             cancel_flag=cancel_flag,
         )
+    # A vector of its own is a record to seal (sign_audio), once the owner
+    # accepted the terms: the notary signs on a producer's wake
+    if stats["success"]:
+        import notary
+        notary.wake("lyrics pass")
+    return stats

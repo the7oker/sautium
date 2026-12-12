@@ -364,7 +364,7 @@ class _Newer:
         key = "instruments" if self.category == "instruments" else "audio_features"
         return dict(sync_queries.EMPTY_INVENTORY, tracks=held, **{key: [[t, self.version] for t in held]})
 
-    def sync_pull(self, category, uuids):
+    def sync_pull(self, category, uuids, headers=None):
         return {**self.payload, "category": self.category}
 
 
@@ -500,7 +500,7 @@ def test_the_holdings_name_the_tracks_with_instruments_in_a_filter_of_their_own(
     from desktop.p2p.bloom import BloomFilter
     monkeypatch.setattr(sync_queries, "_holdings", {"checked_at": 0.0, "version": None,
                                                     "payload": None, "tracks_n": 0,
-                                                    "instruments_n": 0})
+                                                    "instruments_n": 0, "lyrics_n": 0})
     with conn.cursor() as cur:
         tagged, sonic, only_tagged, unsealed = (_track(cur) for _ in range(4))
         seal_track(cur, AUTHOR, tagged, MODEL, recording=str(uuid.uuid4()), instruments=SCORES)

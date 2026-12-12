@@ -108,8 +108,8 @@ def _verdict(cur, track: str, source: str, status: str):
 
 
 def _vector(cur, track: str, model: str):
-    cur.execute("INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index) "
-                "VALUES (%s, %s, %s, 0)", (track, model, VECTOR))
+    cur.execute("INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks, "
+                "text_rule) VALUES (%s, %s, %s, 0, 1, 1)", (track, model, VECTOR))
 
 
 def _model(cur) -> str:

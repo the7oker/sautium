@@ -230,7 +230,7 @@ as a GIN-index retrieve branch only). A much higher score (0.3+) = high-confiden
 
 **embeddings** (id, track_id UUID, vector[512]) - one audio embedding per track
 **text_embeddings** (id, track_id UUID, vector[1024]) - one text embedding per track (metadata: title, artist, album, genres, tags)
-**lyrics_embeddings** (id, track_id UUID, vector[1024], chunk_index) - lyrics content embeddings (multiple chunks per track)
+**lyrics_embeddings** (id, track_id UUID, vector halfvec(1024), chunk_index, chunks, imported) - lyrics content embeddings (up to 3 chunks per track; imported = a peer's, whose text this node may not hold)
 **artist_bio_embeddings** (id, artist_id UUID, vector[1024], chunk_index) - artist biography embeddings (chunked)
 **genre_desc_embeddings** (id, genre_id UUID, vector[1024], chunk_index) - genre description embeddings (chunked)
 
