@@ -141,3 +141,51 @@ def test_the_migration_step_gives_each_vector_its_texts_hash(conn, scratch_dsn):
         cur.execute("SELECT text_source, text_sha256 FROM lyrics_embeddings WHERE track_id = %s",
                     (track,))
         assert cur.fetchall() == [("lrclib", text_sha256(TEXT))]
+
+
+def test_delta_113_brings_an_older_database_to_001s_and_runs_twice(conn):
+    """A node that ran 001..112 holds lyrics_embeddings as vector(1024) with
+    each chunk's text and none of the record's columns; 113 brings it to
+    001's — halfvec, the set's size counted from its rows, the rule, the
+    seal and its guard, the terms table — and a second run changes nothing."""
+    track = str(uuid.uuid4())
+    delta = (REPO / "desktop" / "migrations" / "113_lyrics_vectors.sql").read_text(encoding="utf-8")
+    with conn.cursor() as cur:
+        cur.execute("DROP TABLE lyrics_embeddings, terms_accepted")
+        cur.execute("DROP FUNCTION seal_guard_lyrics_embeddings()")
+        cur.execute("DROP TYPE lyrics_precision")
+        cur.execute("""CREATE TABLE lyrics_embeddings (
+                           id SERIAL PRIMARY KEY,
+                           track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
+                           model_id UUID NOT NULL REFERENCES embedding_models(id)
+                               ON DELETE CASCADE ON UPDATE CASCADE,
+                           vector vector(1024) NOT NULL,
+                           chunk_index INTEGER NOT NULL DEFAULT 0,
+                           chunk_text TEXT,
+                           created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                           updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                           UNIQUE(track_id, model_id, chunk_index))""")
+        cur.execute("CREATE INDEX idx_lyrics_embeddings_vector ON lyrics_embeddings "
+                    "USING hnsw (vector vector_cosine_ops) WITH (m = 16, ef_construction = 64)")
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'sung')", (track,))
+        for i in range(2):
+            cur.execute("INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunk_text) "
+                        "VALUES (%s, %s, %s, %s, 'a line')",
+                        (track, rs.LYRICS_MODEL_UUID, "[" + ",".join(["0.03125"] * 1024) + "]", i))
+        for _ in range(2):
+            cur.execute(delta)
+        cur.execute("""SELECT column_name, udt_name, is_nullable, column_default
+                         FROM information_schema.columns WHERE table_name = 'lyrics_embeddings'
+                          AND column_name IN ('vector', 'chunks', 'text_rule', 'chunk_text', 'imported')
+                        ORDER BY column_name""")
+        assert cur.fetchall() == [("chunks", "int2", "NO", None), ("imported", "bool", "NO", "false"),
+                                  ("text_rule", "int2", "NO", None), ("vector", "halfvec", "NO", None)]
+        cur.execute("SELECT chunk_index, chunks, text_rule FROM lyrics_embeddings ORDER BY chunk_index")
+        assert cur.fetchall() == [(0, 2, 1), (1, 2, 1)]
+        cur.execute("SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_lyrics_embeddings_vector'")
+        assert "halfvec_cosine_ops" in cur.fetchone()[0]
+        cur.execute("SELECT tgname FROM pg_trigger WHERE tgrelid = 'lyrics_embeddings'::regclass "
+                    "AND NOT tgisinternal")
+        assert cur.fetchall() == [("trg_lyrics_embeddings_seal_guard",)]
+        cur.execute("SELECT count(*) FROM terms_accepted")
+        assert cur.fetchone() == (0,)

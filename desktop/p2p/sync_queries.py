@@ -656,6 +656,16 @@ def pull_track_mbids(conn, track_uuids: list[str], own=None) -> dict:
     )
 
 
+# One writer of a track's lyric set at a time: the importer of a peer's
+# set and the node's own lyrics pass each take it, by track in one order,
+# before they read what the track holds — under READ COMMITTED neither sees
+# the other's uncommitted rows, and the two would leave a set of both
+# (LYRICS-VEC-1). A transaction's lock; `{tracks}` is the uuids' text array.
+LYRIC_SET_LOCK = 0x4C59
+LOCK_LYRIC_SETS = (f"SELECT count(pg_advisory_xact_lock({LYRIC_SET_LOCK}, hashtext(t))) "
+                   "FROM (SELECT t FROM unnest({tracks}) t ORDER BY t) x")
+
+
 # Whether this node searches lyrics, as the backend's profile resolved it at
 # its start (a launcher's process runs no profile of its own, as for the
 # quiet hours: load_meter.QUIET_SETTING): the launcher's walk reads it.
@@ -698,14 +708,14 @@ def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optiona
                                           where="AND l.track_id = ANY(%s::uuid[])")}) x
               JOIN lyrics_embeddings l ON l.track_id = x.track_id
                                       AND l.author_pubkey = x.author_pubkey
-             ORDER BY l.track_id, l.chunk_index""",
+             ORDER BY l.track_id, l.author_pubkey, l.chunk_index""",
         [uuids],
     )
-    items: dict = {}
+    items: dict = {}                       # one set an author: a track may hold two
     for r in rows:
-        item = items.get(r["track_uuid"])
+        item = items.get((r["track_uuid"], r["author_pubkey"]))
         if item is None:
-            item = items[r["track_uuid"]] = {
+            item = items[(r["track_uuid"], r["author_pubkey"])] = {
                 "track_uuid": r["track_uuid"], "author_pubkey": r["author_pubkey"],
                 "model_uuid": record_sig.LYRICS_MODEL_UUID,
                 "text_sha256": r["text_sha256"], "text_rule": r["text_rule"],

@@ -678,6 +678,7 @@ ORPHAN_TRACK_SQL = """
     AND NOT EXISTS (SELECT 1 FROM listening_sessions o_ls WHERE o_ls.seed_track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM demo_plays o_dp WHERE o_dp.track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM track_lyrics o_tl WHERE o_tl.track_id = {t}.id)
+    AND NOT EXISTS (SELECT 1 FROM lyrics_embeddings o_le WHERE o_le.track_id = {t}.id)
 """
 
 

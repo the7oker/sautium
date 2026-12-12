@@ -191,6 +191,8 @@ def save_lyric_vectors(db: Session, model_id, precision: Optional[str], rows: li
                                    CAST(:hashes AS text[]), CAST(:chunk AS int[]),
                                    CAST(:chunks AS int[]), CAST(:vectors AS text[]))
                           AS r(track_id, source, sha, chunk_index, chunks, vector)"""
+    from desktop.p2p.sync_queries import LOCK_LYRIC_SETS
+    db.execute(sa_text(LOCK_LYRIC_SETS.format(tracks="CAST(:tracks AS text[])")), params)
     compared = db.execute(sa_text(f"""
         SELECT le.track_id::text, le.precision::text, le.author_pubkey,
                1 - (le.vector <=> CAST(n.vector AS halfvec(1024))) AS cosine

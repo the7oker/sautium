@@ -737,20 +737,23 @@ class SyncClient:
         return self.run_cache["audio_kept"]
 
     def _lyrics_kept(self) -> set:
-        """The tracks whose lyric vectors no pull would replace short of an
-        inventory's word: this node's own, or an imported set of the
-        master's (sync_queries.HELD_LYRICS). An imported set of another
-        author is still the master's to replace, so its track stays wanted.
-        Once per walk run (run_cache)."""
-        if "lyrics_kept" not in self.run_cache:
+        """The tracks whose lyric set this peer would not replace short of an
+        inventory's word (sync_queries.HELD_LYRICS): asking the master, this
+        node's own and the master's — another author's set is the master's
+        to replace; asking anyone else, every set held — another author
+        replaces none, and an author's own newer set the walk does not hunt
+        (it fills gaps). Once per walk run for each (run_cache)."""
+        master = (self.api.peer_pubkey or "").lower() == MASTER_PUBKEY_HEX.lower()
+        key = "lyrics_kept_by_master" if master else "lyrics_kept"
+        if key not in self.run_cache:
             conn = self._get_conn()
             with conn.cursor() as cur:
                 cur.execute(f"""SELECT DISTINCT l.track_id::text FROM lyrics_embeddings l
                                  WHERE {sync_queries.HELD_LYRICS}
-                                   AND (NOT l.imported OR l.author_pubkey = %s)""",
-                            (MASTER_PUBKEY_HEX,))
-                self.run_cache["lyrics_kept"] = {row[0] for row in cur.fetchall()}
-        return self.run_cache["lyrics_kept"]
+                                   AND (NOT %s OR NOT l.imported OR l.author_pubkey = %s)""",
+                            (master, MASTER_PUBKEY_HEX.lower()))
+                self.run_cache[key] = {row[0] for row in cur.fetchall()}
+        return self.run_cache[key]
 
     def run_sync(self, gaps: Gaps) -> dict:
         """
@@ -1953,6 +1956,7 @@ class SyncClient:
         if not taken:
             return 0
         with conn.cursor() as cur:
+            cur.execute(sync_queries.LOCK_LYRIC_SETS.format(tracks="%s::text[]"), (list(taken),))
             held = self._held_lyrics(cur, list(taken))
             sets = [item for t, (item, at) in taken.items()
                     if lyric_set_replaces(held.get(t), item["author_pubkey"], at)]
@@ -1994,10 +1998,12 @@ class SyncClient:
                      it["terms_version"], it["author_pubkey"], v["signature"], v["batch_root"],
                      psycopg2.extras.Json(v["proof"]))
                     for it in items for v in it["vectors"]], page_size=500)
-            # a set this node's own pass wrote meanwhile meets the unique key:
-            # that set drops, never the page (_page_write)
-            return _page_write(cur, "lyric vectors", sets, lambda: write(sets),
-                               lambda it: write([it]))
+            # a value the database refuses drops its set, never the page
+            _page_write(cur, "lyric vectors", sets, lambda: write(sets), lambda it: write([it]))
+            cur.execute("""SELECT count(DISTINCT track_id) FROM lyrics_embeddings
+                            WHERE imported AND track_id = ANY(%s::uuid[])""",
+                        ([it["track_uuid"] for it in sets],))
+            return cur.fetchone()[0]
 
     _IMPORTERS = {
         "segments": _import_segments,
