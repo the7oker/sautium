@@ -1664,7 +1664,7 @@ def gap_tracks_sql(phantoms: bool, lyrics: bool = False) -> str:
     tracks of 3.36 M (1 868 of 42 k with the phantom layer off), and its read
     costs no more (1.4–1.6 s either way, measured 2026-12-12). A track whose
     one want is its lyric vectors is tested against a peer's lyrics filter
-    alone (SyncClient._lacking_only_lyrics).
+    alone (SyncClient._holdings_inventory, `_audio_kept`).
 
     The walk reads it through a server-side cursor (sync_walk.open_gaps):
     millions of rows on a node with the phantom layer."""

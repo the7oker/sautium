@@ -519,7 +519,8 @@ def test_the_holdings_name_the_tracks_with_instruments_in_a_filter_of_their_own(
     assert set(instruments.hits(every)) == {tagged, only_tagged}
     assert {r[0] for r in sync_queries.get_inventory(conn, every)["instruments"]} == {
         tagged, only_tagged}                                 # the filter's population
-    assert sync_queries.holdings_summary() == {"version": version, "tracks": 2, "instruments": 2}
+    assert sync_queries.holdings_summary() == {"version": version, "tracks": 2, "instruments": 2,
+                                               "lyrics": 0}
     with conn.cursor() as cur:
         seal_track(cur, AUTHOR, _track(cur), MODEL, recording=str(uuid.uuid4()),
                    instruments=SCORES)

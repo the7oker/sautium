@@ -27,7 +27,7 @@ from desktop import sync_client  # noqa: E402
 from desktop.p2p import record_sig as rs  # noqa: E402
 from desktop.p2p import sync_queries, terms  # noqa: E402
 from tests.p2p.sealed_records import (ISSUER, LYRIC_TEXT, TERMS_TEXT, hold_lyric_set,  # noqa: E402
-                                      lyric_set, pub)
+                                      lyric_set, pub, seal_track)
 
 TRACK = str(uuid.UUID(int=1101))
 SECOND = str(uuid.UUID(int=1102))
@@ -43,7 +43,7 @@ def conn(scratch_dsn, monkeypatch):
     c = psycopg2.connect(scratch_dsn)
     c.autocommit = True
     with c.cursor() as cur:
-        cur.execute("TRUNCATE tracks, embedding_models, signing_batches, terms_accepted CASCADE")
+        cur.execute("TRUNCATE tracks, artists, embedding_models, signing_batches, terms_accepted CASCADE")
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'sung'), (%s, 'sung too')",
                     (TRACK, SECOND))
     yield c
@@ -261,10 +261,28 @@ def test_lyric_set_precedence(monkeypatch, held, author, at, replaces):
 # -- the walk's gap set -----------------------------------------------------------
 
 def test_a_track_with_no_lyric_set_is_a_gap_only_for_a_node_that_searches_lyrics(conn):
+    """A track whose analysis is all held is no gap — until the walk pulls
+    lyric vectors and it holds none; a set of its own or a sealed peer's
+    closes it again."""
+    model = sync_client.model_uuid("clap")
+    artist = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (model,))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'sung by')", (artist,))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (TRACK, artist))
+        seal_track(cur, AUTHOR, TRACK, model, recording=str(uuid.uuid4()), first_hand=True,
+                   instruments={"piano": 0.5})
+
+    def gaps(lyrics):
+        return {r["track"] for r in sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True, lyrics))}
+    assert TRACK not in gaps(False)
+    assert TRACK in gaps(True)
+    item, batches = lyric_set(OTHER, TRACK)
+    with conn.cursor() as cur:
+        hold_lyric_set(cur, item, batches)
+    assert TRACK not in gaps(True)
     _accept(conn)
-    no_lyrics = {r["track"] for r in sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True))}
-    lyrics = {r["track"] for r in sync_queries.db_query(conn, sync_queries.gap_tracks_sql(True, True))}
-    assert TRACK in no_lyrics and TRACK in lyrics       # no analysis either: a gap both ways
     assert sync_queries.pulls_lyrics(conn, True) and not sync_queries.pulls_lyrics(conn, False)
     with conn.cursor() as cur:
         cur.execute("DELETE FROM terms_accepted")

@@ -121,7 +121,7 @@ def test_a_sealed_own_set_is_served_and_a_peers_gate_takes_it(conn, scratch_dsn)
     assert sync_queries.pull_lyrics_vectors(conn, [track], terms_version=1)["items"] == []
 
 
-def test_the_migration_step_gives_each_vector_its_texts_hash(conn):
+def test_the_migration_step_gives_each_vector_its_texts_hash(conn, scratch_dsn):
     import db_migrate
     from lyrics_embeddings import text_sha256
     track = str(uuid.uuid4())
@@ -129,7 +129,7 @@ def test_the_migration_step_gives_each_vector_its_texts_hash(conn):
         _own_set(cur, track, source=None, sha=None, chunks=1)
         cur.execute("INSERT INTO track_lyrics (track_id, source, plain_lyrics) VALUES (%s, 'lrclib', %s)",
                     (track, TEXT))
-    step = psycopg2.connect(conn.dsn)
+    step = psycopg2.connect(scratch_dsn)
     try:
         assert db_migrate._lyrics_text_hashes(step) == 1
         assert db_migrate._lyrics_text_hashes(step) == 0          # a second run finds nothing

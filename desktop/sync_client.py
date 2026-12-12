@@ -338,6 +338,11 @@ def _authored(item: dict, batch_ok) -> bool:
     return True
 
 
+def _is_pubkey(value) -> bool:
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
 def lyric_set_replaces(held, author: str, sealed_at: int) -> bool:
     """Whether an author's sealed lyric set of a track replaces what this
     node holds of it — `held` None (nothing held) or (first-hand, author,
@@ -370,8 +375,7 @@ def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[str]:
     if not _is_uuid(item.get("track_uuid")):
         return "no track uuid"
     author = item.get("author_pubkey")
-    if not (isinstance(author, str) and len(author) == 64
-            and all(c in "0123456789abcdef" for c in author)):
+    if not _is_pubkey(author):
         return "no author"
     if item.get("model_uuid") != rs.LYRICS_MODEL_UUID:
         return "a model this node does not search with"
@@ -1083,9 +1087,9 @@ class SyncClient:
         accepted — the gate refuses any other."""
         conn = self._get_conn()
         accepted = terms.accepted_version(conn) or 0
-        offered = {row[0]: (row[1].lower(), row[2]) for row in rows
+        offered = {row[0]: (row[1], row[2]) for row in rows
                    if isinstance(row, list) and len(row) >= 4 and _is_uuid(row[0])
-                   and isinstance(row[1], str) and _is_int(row[2]) and _is_int(row[3])
+                   and _is_pubkey(row[1]) and _is_int(row[2]) and _is_int(row[3])
                    and 0 < row[3] <= accepted}
         if not offered:
             return []

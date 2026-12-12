@@ -167,16 +167,7 @@ def recompute_threshold(mine: Optional[str], theirs: Optional[str]) -> float:
             else ACROSS_PRECISION_COSINE)
 
 
-def precision_of(device: str) -> str:
-    """The record's name for the precision the encoder computes at on
-    `device` (device.get_model_dtype, the one rule its load follows)."""
-    import torch
-    from device import get_model_dtype
-    return {torch.float32: "fp32", torch.bfloat16: "bf16",
-            torch.float16: "fp16"}[get_model_dtype(device)]
-
-
-def save_lyric_vectors(db: Session, model_id, precision: str, rows: list) -> Dict[str, int]:
+def save_lyric_vectors(db: Session, model_id, precision: Optional[str], rows: list) -> Dict[str, int]:
     """Write a batch of this node's own lyric vectors — `rows` are (track
     id, text source, text sha256, chunk index, chunks, vector) — in one
     statement that takes each track's row FOR KEY SHARE, as
@@ -383,6 +374,7 @@ class LyricsEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
+        import text_embedder
         from text_embedder import Batches, OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
@@ -470,7 +462,9 @@ class LyricsEmbeddingGenerator:
             batch_vectors = [(track_id, *texts[track_id][:2], chunk_index, texts[track_id][2], vector)
                              for (track_id, chunk_index, _text), vector in zip(all_chunks, embeddings)
                              if track_id not in batch_failed_tracks]
-            saved = save_lyric_vectors(db, model_record.id, precision_of(self.device), batch_vectors)
+            saved = save_lyric_vectors(db, model_record.id,
+                                       text_embedder.precision(self.model_name, self.device),
+                                       batch_vectors)
             stats["chunks"] += saved["chunks"]
             stats["replaced"] += saved["replaced"]
             stats["differs"] += saved["differs"]
