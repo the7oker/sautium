@@ -1410,17 +1410,17 @@ def bench(tracks):
 def artist_kin_cmd(force):
     """Bring our own similar artists (artist_kin) to the node's data.
 
-    One round of the background pass, here and now: the seeds whose inputs
-    changed since their rows were computed get their lists again; the rest
-    are skipped. In the background's share on a node whose models run on
-    the CPU."""
+    One round of the background pass, here and now: in each part, the seeds
+    whose inputs changed since their rows were computed get it again; the
+    rest are skipped. In the background's share on a node whose models run
+    on the CPU."""
     import hardware_profile
     hardware_profile.supply_from_kept()
     hardware_profile.into_the_share()
     import artist_kin
     began = time.monotonic()
     done = artist_kin.run_round(force=force)
-    click.echo(f"{done.seeds} seed(s) computed{', the edges read again' if done.edges else ''} "
+    click.echo(f"{done.said() or 'artist kin: nothing changed, nothing to do'} "
                f"in {time.monotonic() - began:.0f} s")
 
 

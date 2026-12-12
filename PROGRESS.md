@@ -604,7 +604,11 @@ implementation details live in the code, DB and git history.
   so one new artist moves every list, and a round is cheap enough to be
   whole (63 s in a four-CPU container's share on the master's size) — what
   is current is decided by a digest of the inputs, and a row that stayed is
-  not rewritten. The stated links (recorded with, plays songs by, played
+  not rewritten. Since 2026-12-12 (KIN-IDLE-1, B-419) a digest per part —
+  library lists, outward lists, links, sittings — each of that part's own
+  inputs: the lists' one digest moved with any input of either side — an
+  MBID the phantom canon bound for an artist nobody owns among them — and
+  background cycles computed every list again. The stated links (recorded with, plays songs by, played
   together) are rows of their own, never a term of a score. The arm
   takes a seed's first 20 of each side and of each link reason
   (`KIN_ARM_NEIGHBOURS`: Last.fm's width, so the source changed and the
