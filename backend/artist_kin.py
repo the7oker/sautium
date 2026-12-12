@@ -25,8 +25,11 @@ only whether a line may say "sung in", never a score.
 
 The table is a function of the node's data and the constants (D1 of the
 slice's record): a round computes the whole pool, so two rounds over the same
-data write the same rows, and a seed whose stored mark — a digest of every
-input and constant — is the node's current one is skipped. The numeric core
+data write the same rows. It is four parts — the library lists, the outward
+lists, the links, the sittings — and a seed holds a mark for each, a digest
+of that part's own inputs and the constants (PARTS): a part is computed for
+the seeds whose mark is not the node's current one, and a round with every
+mark current computes nothing (KIN-IDLE-1, 2026-12-12). The numeric core
 (`build_library`, `library_list`, `build_outward`, `outward_list`) takes
 arrays and returns indices, so the research's harness runs it as it is.
 """
@@ -617,14 +620,14 @@ def _outward_line(out: Outward, reason: str, i: int, k: int) -> Optional[List[st
 # MBID, or holding the id the identity rule gives one of their names (a
 # compilation's tracks filed under "Various Artists"): nobody's neighbour and
 # nobody's link, on either side.
+_NOBODY_SQL = """CREATE TEMP TABLE kin_nobody ON COMMIT DROP AS
+                  SELECT artist_id FROM artist_mbids WHERE mbid = ANY(%(special)s::uuid[])
+                  UNION
+                  SELECT id FROM artists WHERE id = ANY(%(named)s::uuid[])"""
 _SPACES_SQL = (
     f"CREATE TEMP TABLE kin_owned ON COMMIT DROP AS SELECT o.artist_id FROM ({ARTIST_OWNED_SET}) o",
     "CREATE UNIQUE INDEX ON kin_owned (artist_id)",
     "ANALYZE kin_owned",
-    """CREATE TEMP TABLE kin_nobody ON COMMIT DROP AS
-       SELECT artist_id FROM artist_mbids WHERE mbid = ANY(%(special)s::uuid[])
-       UNION
-       SELECT id FROM artists WHERE id = ANY(%(named)s::uuid[])""",
     # the library side's artists: the owned ones that are somebody
     """CREATE TEMP TABLE kin_library ON COMMIT DROP AS
        SELECT artist_id FROM kin_owned EXCEPT SELECT artist_id FROM kin_nobody""",
@@ -841,12 +844,16 @@ _NOBODY_NAMES = ("Various Artists", "[anonymous]", "[data]", "[dialogue]", "[no 
                  "[unknown]")
 
 
-def _spaces(cur) -> None:
+def _spaces(cur, nobody_only: bool = False) -> None:
+    """The round's temp tables: `kin_nobody` alone for the sittings, whose
+    one statement reads no profile."""
     from canon.positional import SPECIAL_PURPOSE_ARTISTS
     from uuid_utils import artist_uuid
     params = {"special": list(SPECIAL_PURPOSE_ARTISTS), "named": [str(artist_uuid(n)) for n in _NOBODY_NAMES]}
-    for sql in _SPACES_SQL:
-        cur.execute(sql, params)
+    cur.execute(_NOBODY_SQL, params)
+    if not nobody_only:
+        for sql in _SPACES_SQL:
+            cur.execute(sql, params)
 
 
 @dataclass
@@ -872,18 +879,21 @@ def load_facts(cur, ids: Optional[Iterable[str]] = None) -> Facts:
     return Facts(years, langs)
 
 
-def load_library(cur, facts: Facts) -> tuple:
+def load_library(cur, facts: Optional[Facts]) -> tuple:
     """The library side's rows as the transaction's snapshot holds them
-    (`_spaces` and load_facts made): what build_library takes. Read here and
-    built after the transaction's end — the vote graph is a minute and more
-    of arithmetic on a small machine, and a snapshot held open through it
-    holds every table it read against a TRUNCATE or a load's DDL."""
+    (`_spaces` made; `facts` every artist's from load_facts, or None to read
+    the library's own): what build_library takes. Read here and built after
+    the transaction's end — the vote graph is a minute and more of
+    arithmetic on a small machine, and a snapshot held open through it holds
+    every table it read against a TRUNCATE or a load's DDL."""
     from ensemble_instruments import DEFAULT_THRESHOLD, INSTRUMENT_THRESHOLDS
     from psycopg2.extras import Json
     cur.execute(_LIBRARY_ARTISTS_SQL)
     artists = cur.fetchall()
     ids = [r["id"] for r in artists]
     index = {a: i for i, a in enumerate(ids)}
+    if facts is None:
+        facts = load_facts(cur, ids)
 
     cur.execute(f"SELECT count(*) AS n {_LIBRARY_TRACKS_FROM}")
     sink = _VectorSink(cur.fetchone()["n"])
@@ -946,71 +956,146 @@ def _digest(sql: str) -> str:
     return f"coalesce(({sql}), '')"
 
 
-# A digest of everything the scored rows are a function of: the formula; the
-# library's analysed tracks — an OWNED artist's (an embedding, when it was
-# written, its track's primary artists: a merge that moves a track moves
-# it), their instrument rows, the zero-shot labels as they read today; who
-# is owned and which of them sing; the MBIDs; MusicBrainz's rows here. An
-# analysis of a track by an artist nobody owns (a stream's, a peer's) is no
-# input and moves nothing. One input is left out on purpose: whether an artist NOT
-# owned sings decides only if a line may say "sung in" of it, and a bio that
-# arrives for one opened page is no reason to compute every seed again — the
-# line follows at the next round another input asks for.
-_SCORED_MARK_SQL = "SELECT decode(md5(" + " || '|' || ".join((
-    "%(formula)s",
-    _digest(f"""SELECT md5(string_agg(e.id || ':' || extract(epoch FROM e.updated_at) || ':' || ta.artist_id,
-                                      ',' ORDER BY e.id, ta.artist_id))
-                  {_TRACKS_FROM} JOIN owned o ON o.artist_id = ta.artist_id"""),
-    _digest(f"""SELECT count(*) || ':' || coalesce(max(ti.updated_at)::text, '')
-                  FROM track_instruments ti
-                 WHERE ti.track_id IN (SELECT e.track_id {_TRACKS_FROM} JOIN owned o ON o.artist_id = ta.artist_id)"""),
-    _digest("""SELECT md5(string_agg(id || ':' || key || ':' || label_set || ':' || md5(prompt) || ':'
-                                     || md5(vector::text), ',' ORDER BY id)) FROM zero_shot_labels"""),
-    _digest("SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM owned o"),
-    _digest("""SELECT md5(string_agg(a.id::text, ',' ORDER BY a.id)) FROM artists a
-                 JOIN owned o ON o.artist_id = a.id WHERE a.is_vocalist = 'vocal'"""),
-    _digest("SELECT md5(string_agg(mbid || ':' || artist_id, ',' ORDER BY mbid)) FROM artist_mbids"),
+# Each input of the table as a digest of its own, read in one statement. An
+# input is what a part's rows are computed from, and no more (KIN-IDLE-1,
+# 2026-12-12): a whole-table digest moved with every MBID the phantom canon
+# bound for an artist nobody owns and computed every library list again,
+# minutes of a small machine's pause in every background cycle.
+_INPUTS = {
+    # the library's analysed tracks — an OWNED artist's (an embedding, when it
+    # was written, its track's primary artists: a merge that moves a track
+    # moves it). An analysis of a track by an artist nobody owns (a stream's,
+    # a peer's) is no input.
+    "analysis": f"""SELECT md5(string_agg(e.id || ':' || extract(epoch FROM e.updated_at) || ':' || ta.artist_id,
+                                          ',' ORDER BY e.id, ta.artist_id))
+                      {_TRACKS_FROM} JOIN owned o ON o.artist_id = ta.artist_id""",
+    "instruments": f"""SELECT count(*) || ':' || coalesce(max(ti.updated_at)::text, '')
+                         FROM track_instruments ti
+                        WHERE ti.track_id IN (SELECT e.track_id {_TRACKS_FROM}
+                                                JOIN owned o ON o.artist_id = ta.artist_id)""",
+    "labels": """SELECT md5(string_agg(id || ':' || key || ':' || label_set || ':' || md5(prompt) || ':'
+                                       || md5(vector::text), ',' ORDER BY id)) FROM zero_shot_labels""",
+    # Whether an artist NOT owned sings is left out on purpose: it decides only
+    # if a line may say "sung in" of it, and a bio that arrives for one opened
+    # page is no reason to compute every seed again — the line follows at the
+    # next round another input asks for.
+    "singers": """SELECT md5(string_agg(a.id::text, ',' ORDER BY a.id)) FROM artists a
+                    JOIN owned o ON o.artist_id = a.id WHERE a.is_vocalist = 'vocal'""",
+    # the owned artists' MBIDs (the library side's MusicBrainz profiles, and
+    # which owned rows are nobody), and every MBID (who the outward side and
+    # the credits know). Who is owned is in no part as a set: an owned artist
+    # with no analysis and no MBID is a seed of its own and nobody's input.
+    "owned_mbids": """SELECT md5(string_agg(am.mbid || ':' || am.artist_id, ',' ORDER BY am.mbid))
+                        FROM artist_mbids am JOIN owned o ON o.artist_id = am.artist_id""",
+    "mbids": "SELECT md5(string_agg(mbid || ':' || artist_id, ',' ORDER BY mbid)) FROM artist_mbids",
+    "nobody": """SELECT md5(string_agg(artist_id::text, ',' ORDER BY artist_id)) FROM artist_mbids
+                  WHERE mbid = ANY(%(special)s::uuid[])""",
     # the vocabulary that says which tags are genres: asked of MusicBrainz
     # after a load, in no dump and no slice, so in no version of theirs
-    _digest("SELECT md5(string_agg(lower(name), ',' ORDER BY lower(name))) FROM mb_genre"),
-    "(SELECT v FROM mb) ",
-)) + "), 'hex') AS mark"
+    "genre_names": "SELECT md5(string_agg(name, ',' ORDER BY name)) FROM mb_genre",
+    "musicbrainz": "SELECT v FROM mb",
+    # MusicBrainz's rows as the library side reads them: the owned artists'
+    # own, their credits, the groups and releases on those (a year, a
+    # language), the groups' secondary types, countries and tags. A dump's
+    # rows are its version's (a dump node takes no slices); a node with no
+    # dump holds only slices, whose rows are never updated (ON CONFLICT DO
+    # NOTHING) and go only all at once (delete_dump), so each table's count
+    # and id sum say what it holds of these. A slice for an artist nobody
+    # owns moves the outward side and the links, never this.
+    "owned_musicbrainz": """
+        SELECT CASE WHEN d.v <> '' THEN d.v ELSE (
+            WITH a AS (SELECT DISTINCT ma.id, ma.begin_date_year FROM artist_mbids am
+                         JOIN owned o ON o.artist_id = am.artist_id
+                         JOIN mb_artist ma ON ma.gid = am.mbid),
+                 c AS (SELECT DISTINCT artist_credit FROM mb_artist_credit_name
+                        WHERE artist IN (SELECT id FROM a)),
+                 g AS (SELECT id FROM mb_release_group WHERE artist_credit IN (SELECT artist_credit FROM c)),
+                 r AS (SELECT id FROM mb_release WHERE release_group IN (SELECT id FROM g)
+                                                    OR artist_credit IN (SELECT artist_credit FROM c))
+            SELECT concat_ws('|',
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) || ':' || coalesce(sum(begin_date_year), 0) FROM a),
+                (SELECT count(*) || ':' || coalesce(sum(artist_credit), 0) FROM c),
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) FROM g),
+                (SELECT count(*) || ':' || coalesce(sum(secondary_type), 0)
+                   FROM mb_release_group_secondary_type_join WHERE release_group IN (SELECT id FROM g)),
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) FROM r),
+                (SELECT count(*) || ':' || coalesce(sum(country), 0)
+                   FROM mb_release_country WHERE release IN (SELECT id FROM r)),
+                (SELECT count(*) FROM mb_release_unknown_country WHERE release IN (SELECT id FROM r)),
+                (SELECT count(*) || ':' || coalesce(sum(t.id), 0)
+                   FROM mb_release_group_tag rgt JOIN mb_tag t ON t.id = rgt.tag
+                  WHERE rgt.release_group IN (SELECT id FROM g)))) END
+          FROM (SELECT coalesce((SELECT value::text FROM user_settings
+                                  WHERE key = 'musicbrainz.db_version'), '') AS v) d""",
+    "file_credits": """SELECT md5(string_agg(f.track_id || ':' || ta.role || ':' || ta.artist_id, ','
+                                             ORDER BY f.track_id, ta.role, ta.artist_id))
+                         FROM (SELECT DISTINCT track_id FROM owned_files) f
+                         JOIN track_artists ta ON ta.track_id = f.track_id""",
+    # Left to the next move of any input of the links: a composer's first
+    # track as a performer where no file of it is owned, a compound credit
+    # renamed. A composer's credit with its track's performers: the links
+    # read both.
+    "composers": """SELECT md5(string_agg(tc.track_id || ':' || tc.artist_id || ':' || coalesce(p.artist_id::text, ''),
+                                          ',' ORDER BY tc.track_id, tc.artist_id, p.artist_id))
+                      FROM track_credits tc
+                      LEFT JOIN track_artists p ON p.track_id = tc.track_id AND p.role = 'primary'
+                     WHERE tc.role = 'composer'""",
+    # an album's credits of its current group, the ones the link reads (a
+    # former group's wait for MusicBrainz's answer, read by nobody)
+    "album_credits": """SELECT md5(string_agg(x.album_id || ':' || x.position || ':' || x.release_group || ':'
+                                              || coalesce(x.artist_id::text, '') || ':' || x.join_phrase, ','
+                                              ORDER BY x.album_id, x.position))
+                          FROM album_credits x
+                          JOIN albums al ON al.id = x.album_id AND al.musicbrainz_id = x.release_group""",
+    "compounds": """SELECT md5(string_agg(compound_artist_id || ':' || member_artist_id, ','
+                                          ORDER BY compound_artist_id, member_artist_id)) FROM artist_members""",
+    "members": """SELECT md5(string_agg(group_mbid || ':' || member_mbid, ',' ORDER BY group_mbid, member_mbid))
+                    FROM mbws_artist_members""",
+    # the owner's own listens as the sittings read them (their times, their
+    # tracks' primary artists), and the radio and mix sessions that take
+    # listens out of them
+    "listens": """SELECT md5(string_agg(lh.id || ':' || extract(epoch FROM lh.started_at) || ':'
+                                        || coalesce(extract(epoch FROM lh.ended_at)::text, '') || ':' || ta.artist_id,
+                                        ',' ORDER BY lh.id, ta.artist_id))
+                    FROM listening_history lh
+                    JOIN track_artists ta ON ta.track_id = lh.track_id AND ta.role = 'primary'
+                   WHERE lh.source = 'sautium' AND lh.completed AND NOT lh.skipped""",
+    "sessions": """SELECT md5(string_agg(id || ':' || extract(epoch FROM started_at) || ':'
+                                         || extract(epoch FROM ended_at), ',' ORDER BY id))
+                     FROM listening_sessions
+                    WHERE origin IN ('radio', 'mix') AND source = 'sautium' AND ended_at IS NOT NULL""",
+}
 
-# The edges' digest: the credits and members they are read from, the files
-# owned, MusicBrainz's rows, the owner's own listens and the radio and mix
-# sessions that take listens out of them. Left to the next move of any of
-# these: a composer's first track as a performer where no file of it is
-# owned.
-_EDGES_MARK_SQL = "SELECT decode(md5(" + " || '|' || ".join((
-    "%(formula)s",
-    _digest("SELECT md5(string_agg(o.artist_id::text, ',' ORDER BY o.artist_id)) FROM owned o"),
-    _digest("""SELECT md5(string_agg(f.track_id || ':' || ta.role || ':' || ta.artist_id, ','
-                                     ORDER BY f.track_id, ta.role, ta.artist_id))
-                 FROM (SELECT DISTINCT track_id FROM owned_files) f
-                 JOIN track_artists ta ON ta.track_id = f.track_id"""),
-    _digest("""SELECT md5(string_agg(track_id || ':' || artist_id, ',' ORDER BY track_id, artist_id))
-                 FROM track_credits WHERE role = 'composer'"""),
-    _digest("""SELECT md5(string_agg(album_id || ':' || position || ':' || release_group || ':'
-                                     || coalesce(artist_id::text, '') || ':' || join_phrase, ','
-                                     ORDER BY album_id, position)) FROM album_credits"""),
-    _digest("""SELECT md5(string_agg(compound_artist_id || ':' || member_artist_id, ','
-                                     ORDER BY compound_artist_id, member_artist_id)) FROM artist_members"""),
-    _digest("""SELECT md5(string_agg(group_mbid || ':' || member_mbid, ',' ORDER BY group_mbid, member_mbid))
-                 FROM mbws_artist_members"""),
-    _digest("SELECT md5(string_agg(mbid || ':' || artist_id, ',' ORDER BY mbid)) FROM artist_mbids"),
-    _digest("""SELECT count(*) || ':' || coalesce(max(id), 0) FROM listening_history
-                WHERE source = 'sautium' AND completed AND NOT skipped"""),
-    _digest("""SELECT count(*) || ':' || coalesce(max(ended_at)::text, '') FROM listening_sessions
-                WHERE origin IN ('radio', 'mix') AND source = 'sautium' AND ended_at IS NOT NULL"""),
-    "(SELECT v FROM mb) ",
-)) + "), 'hex') AS mark"
+# The table's four parts, each a mark of its own on every seed and the
+# inputs it is a function of besides the formula. A part is a whole-pool
+# function (the library's z-scores are over the owned pool, the outward
+# genre idf over every artist with MusicBrainz rows, a sitting's
+# expectation over all of them): an input that moved computes the part for
+# every seed, and a seed whose mark is still the part's — new, asked, or
+# left by a round the music cut — is computed alone.
+PARTS = {
+    "library": ("analysis", "instruments", "labels", "singers", "owned_mbids", "genre_names", "owned_musicbrainz"),
+    "outward": ("mbids", "owned_mbids", "singers", "genre_names", "musicbrainz"),
+    "links": ("file_credits", "composers", "album_credits", "compounds", "members", "mbids", "musicbrainz"),
+    "sittings": ("listens", "sessions", "nobody"),
+}
 
 
-def _mark(cur, sql: str) -> bytes:
+def _read_inputs(cur, parts: Iterable[str] = PARTS) -> Dict[str, str]:
+    """The digests of the inputs of `parts`, and the formula's."""
     import mb_backend
-    cur.execute(f"WITH mb AS ({mb_backend.MB_DATA_MARK_SQL}), owned AS MATERIALIZED ({ARTIST_OWNED_SET}) " + sql,
-                {"formula": _formula()})
-    return bytes(cur.fetchone()["mark"])
+    from canon.positional import SPECIAL_PURPOSE_ARTISTS
+    names = sorted({name for part in parts for name in PARTS[part]})
+    cur.execute(f"WITH mb AS ({mb_backend.MB_DATA_MARK_SQL}), owned AS MATERIALIZED ({ARTIST_OWNED_SET}) SELECT "
+                + ", ".join(f"{_digest(_INPUTS[name])} AS {name}" for name in names),
+                {"special": list(SPECIAL_PURPOSE_ARTISTS)})
+    return {"formula": _formula(), **cur.fetchone()}
+
+
+def _marks(inputs: Dict[str, str], parts: Iterable[str] = PARTS) -> Dict[str, bytes]:
+    import hashlib
+    return {part: hashlib.md5("|".join(inputs[name] for name in ("formula",) + PARTS[part]).encode()).digest()
+            for part in parts}
 
 
 # ── the writes ──────────────────────────────────────────────────────────────
@@ -1047,15 +1132,22 @@ _NEW_ROWS_DDL = """CREATE TEMP TABLE kin_new (
     artist_id uuid, kin_artist_id uuid, reason artist_kin_reason, side artist_kin_side,
     score real, position smallint, detail text[]) ON COMMIT DROP"""
 
-# A seed's scored rows become the computed ones: what is no longer a row
-# goes, what differs is rewritten, what is the same is not touched. An
-# artist merged away since the snapshot is in no row (the join).
+# A seed's scored rows of the sides computed become the computed ones: what
+# is no longer a row goes, what differs is rewritten, what is the same is
+# not touched. An artist merged away since the snapshot is in no row (the
+# join). A pair holds one scored row (uq_artist_kin_scored), and the two
+# sides' lists never share an artist (the library's are owned, an owned
+# seed's outward ones are not, and a seed not owned has no library list): a
+# row of the other side naming a new row's artist is one an ownership that
+# changed left, whose side is due too, and it goes.
 _REPLACE_SCORED_SQL = (
     """DELETE FROM artist_kin k
         WHERE k.artist_id = ANY(%(seeds)s::uuid[]) AND k.side = ANY(%(sides)s::artist_kin_side[])
           AND NOT EXISTS (SELECT 1 FROM kin_new n
                            WHERE n.artist_id = k.artist_id AND n.kin_artist_id = k.kin_artist_id
                              AND n.reason = k.reason)""",
+    """DELETE FROM artist_kin k USING kin_new n
+        WHERE k.artist_id = n.artist_id AND k.kin_artist_id = n.kin_artist_id AND k.side <> n.side""",
     """INSERT INTO artist_kin (artist_id, kin_artist_id, reason, side, score, position, detail)
        SELECT n.artist_id, n.kin_artist_id, n.reason, n.side, n.score, n.position, n.detail
          FROM kin_new n
@@ -1066,14 +1158,18 @@ _REPLACE_SCORED_SQL = (
               detail = EXCLUDED.detail
         WHERE (artist_kin.side, artist_kin.score, artist_kin.position, artist_kin.detail)
               IS DISTINCT FROM (EXCLUDED.side, EXCLUDED.score, EXCLUDED.position, EXCLUDED.detail)""",
-    """INSERT INTO artist_kin_seeds (artist_id, scored_mark, computed_at)
-       SELECT a.id, %(mark)s, now() FROM artists a WHERE a.id = ANY(%(seeds)s::uuid[])
-           ON CONFLICT (artist_id) DO UPDATE SET scored_mark = EXCLUDED.scored_mark, computed_at = now()""",
 )
 
+# A part's mark on the seeds it was computed for (the column is a part's
+# name, never a caller's text)
+_STAMP_SQL = """INSERT INTO artist_kin_seeds (artist_id, {part}_mark, computed_at)
+                SELECT a.id, %(mark)s, now() FROM artists a WHERE a.id = ANY(%(seeds)s::uuid[])
+                    ON CONFLICT (artist_id) DO UPDATE SET {part}_mark = EXCLUDED.{part}_mark, computed_at = now()"""
 
-def _write_scored(seeds: List[str], rows: list, sides: List[str], mark: bytes) -> None:
-    """`rows`: (seed, neighbour, reason, side, score, position, detail)."""
+
+def _write_scored(seeds: List[str], rows: list, marks: Dict[str, bytes]) -> None:
+    """`rows`: (seed, neighbour, reason, side, score, position, detail) of
+    the sides `marks` names, each stamped with its mark."""
     from db_pool import transaction
     from psycopg2.extras import execute_values
     with transaction() as cur:
@@ -1082,13 +1178,16 @@ def _write_scored(seeds: List[str], rows: list, sides: List[str], mark: bytes) -
                        template="(%s::uuid, %s::uuid, %s, %s, %s, %s, %s::text[])", page_size=500)
         _alone(cur)
         for sql in _REPLACE_SCORED_SQL:
-            cur.execute(sql, {"seeds": seeds, "sides": sides, "mark": mark})
+            cur.execute(sql, {"seeds": seeds, "sides": list(marks)})
+        for side, mark in marks.items():
+            cur.execute(_STAMP_SQL.format(part=side), {"seeds": seeds, "mark": mark})
 
 
-# The edges, each a SELECT of (artist_id, kin_artist_id, reason, the times
-# the link is attested there) for the seeds in `kin_seeds_now`; kin_mb as
-# _spaces makes it.
-_EDGE_SQL = (
+# The edges of each part, each a SELECT of (artist_id, kin_artist_id,
+# reason, the times the link is attested there) for the seeds in
+# `kin_seeds_now`; kin_mb as _spaces makes it. The links: what credits,
+# memberships and composers state.
+_LINKS_SQL = (
     # A MusicBrainz credit of two or more names that both artists are in:
     # they recorded together. A credit one of whose join phrases is "/", "vs"
     # or "vs." sets two acts side by side on a split, a mix or a mashup
@@ -1169,6 +1268,8 @@ _EDGE_SQL = (
                              AND p.artist_id <> tc.artist_id
         WHERE EXISTS (SELECT 1 FROM track_artists q WHERE q.artist_id = s.artist_id AND q.role = 'primary')
         GROUP BY s.artist_id, p.artist_id""",
+)
+_SITTINGS_SQL = (
     # The owner's own listens (never an imported history), split into
     # sittings at a gap between one's end and the next's start; those inside
     # a radio or mix session left out (the kin arm drew them itself); over
@@ -1207,9 +1308,12 @@ _EDGE_SQL = (
                 WHERE p.n * (SELECT count(*) FROM sized) > oa.n * ob.n) p ON p.a = s.artist_id""",
 )
 
+_EDGES = {"links": (_LINKS_SQL, ["recorded_with", "member", "member_of", "plays_songs_by", "songs_played_by"]),
+          "sittings": (_SITTINGS_SQL, ["played_together"])}
+
 _REPLACE_EDGES_SQL = (
     """DELETE FROM artist_kin k USING kin_seeds_now s
-        WHERE k.artist_id = s.artist_id AND k.score IS NULL
+        WHERE k.artist_id = s.artist_id AND k.score IS NULL AND k.reason = ANY(%(reasons)s::artist_kin_reason[])
           AND NOT EXISTS (SELECT 1 FROM kin_edges e
                            WHERE e.artist_id = k.artist_id AND e.kin_artist_id = k.kin_artist_id
                              AND e.reason = k.reason)""",
@@ -1220,19 +1324,21 @@ _REPLACE_EDGES_SQL = (
          JOIN artists b ON b.id = e.kin_artist_id
            ON CONFLICT (artist_id, kin_artist_id, reason) DO UPDATE SET position = EXCLUDED.position
         WHERE artist_kin.position IS DISTINCT FROM EXCLUDED.position""",
-    """UPDATE artist_kin_seeds k SET edges_mark = %(mark)s
-          FROM kin_seeds_now s WHERE s.artist_id = k.artist_id AND k.edges_mark IS DISTINCT FROM %(mark)s""",
+    """UPDATE artist_kin_seeds k SET {part}_mark = %(mark)s
+          FROM kin_seeds_now s WHERE s.artist_id = k.artist_id AND k.{part}_mark IS DISTINCT FROM %(mark)s""",
 )
 
 
-def _write_edges(cur, mark: bytes) -> None:
-    """The edges of the seeds in `kin_seeds_now`, as a diff (`_spaces`
-    made, in the transaction that read them)."""
+def _write_edges(cur, part: str, mark: bytes) -> None:
+    """The `part` edges ("links" or "sittings") of the seeds in
+    `kin_seeds_now`, as a diff (`_spaces` made, in the transaction that read
+    them)."""
+    statements, reasons = _EDGES[part]
     cur.execute("CREATE TEMP TABLE kin_attested (artist_id uuid, kin_artist_id uuid, reason artist_kin_reason, "
                 "n bigint) ON COMMIT DROP")
     params = {"gap": SITTING_GAP_S, "pair": SITTING_PAIR_MIN, "most": SITTING_MAX_ARTISTS,
-              "uses": CREDIT_USES_MIN, "kept": LINKS_KEPT, "mark": mark}
-    for sql in _EDGE_SQL:
+              "uses": CREDIT_USES_MIN, "kept": LINKS_KEPT, "mark": mark, "reasons": reasons}
+    for sql in statements:
         cur.execute(f"INSERT INTO kin_attested {sql}", params)
     # A pair's link of a reason once, whatever says it; a seed's LINKS_KEPT
     # most attested of each reason, in that order
@@ -1248,37 +1354,52 @@ def _write_edges(cur, mark: bytes) -> None:
                     WHERE position <= %(kept)s""", params)
     _alone(cur)
     for sql in _REPLACE_EDGES_SQL:
-        cur.execute(sql, params)
+        cur.execute(sql.format(part=part), params)
 
 
 # ── a round ─────────────────────────────────────────────────────────────────
 
-_SIDES = ["library", "outward"]
+_SIDES = ("library", "outward")
 
 
 @dataclass
 class Round:
-    """What a round did: the seeds whose lists it computed, whether it read
-    the edges again, and whether it ended at a seam for the music or the
-    hours (the rest is the next round's)."""
-    seeds: int = 0
-    edges: bool = False
+    """What a round did: the seeds it computed in each part; the inputs it
+    read and those of them that moved since the round it was told of (None
+    when it was told of none); whether it ended at a seam for the music or
+    the hours (the rest is the next round's)."""
+    computed: Dict[str, int] = field(default_factory=lambda: dict.fromkeys(PARTS, 0))
+    inputs: Dict[str, str] = field(default_factory=dict)
+    moved: Optional[List[str]] = None
     held: bool = False
 
+    def said(self) -> Optional[str]:
+        """The log's line, None when nothing was computed."""
+        parts = [f"{part} {n}" for part, n in self.computed.items() if n]
+        if not parts:
+            return None
+        why = ("their marks are not the current ones" if self.moved is None
+               else f"moved: {', '.join(self.moved)}" if self.moved
+               else "seeds new, asked or left by a round cut short")
+        return (f"artist kin: {', '.join(parts)} seed(s) computed ({why})"
+                + ("; held, the rest follows" if self.held else ""))
 
-def _seed_rows(seed: str, lib: Library, lib_index: Dict[str, int],
-               out: Outward, out_index: Dict[str, int]) -> list:
-    rows = []
-    i = lib_index.get(seed)
-    if i is not None:
-        rows += [(seed, lib.ids[k], reason, "library", round(score, 3), position, detail)
-                 for position, (k, score, reason, detail) in enumerate(library_list(lib, i), start=1)]
-    j = out_index.get(seed)
-    if j is not None:
-        rows += [(seed, out.ids[k], reason, "outward", round(score, 3), position, detail)
-                 for position, (k, score, reason, detail)
-                 in enumerate(outward_list(out, j, *outward_shortlist(out, j)), start=1)]
-    return rows
+
+def _library_rows(seed: str, lib: Library, index: Dict[str, int]) -> list:
+    i = index.get(seed)
+    if i is None:
+        return []
+    return [(seed, lib.ids[k], reason, "library", round(score, 3), position, detail)
+            for position, (k, score, reason, detail) in enumerate(library_list(lib, i), start=1)]
+
+
+def _outward_rows(seed: str, out: Outward, index: Dict[str, int]) -> list:
+    j = index.get(seed)
+    if j is None:
+        return []
+    return [(seed, out.ids[k], reason, "outward", round(score, 3), position, detail)
+            for position, (k, score, reason, detail)
+            in enumerate(outward_list(out, j, *outward_shortlist(out, j)), start=1)]
 
 
 def _snapshot():
@@ -1296,71 +1417,91 @@ def _snapshot():
     return cursor()
 
 
-def run_round(force: bool = False, ends=lambda: False) -> Round:
+def _stale(cur, part: str, mark: bytes) -> List[str]:
+    cur.execute(f"""SELECT artist_id::text AS id FROM artist_kin_seeds
+                     WHERE {part}_mark IS DISTINCT FROM %(mark)s ORDER BY artist_id""", {"mark": mark})
+    return [r["id"] for r in cur.fetchall()]
+
+
+def run_round(force: bool = False, ends=lambda: False, since: Optional[Dict[str, str]] = None) -> Round:
     """Bring the table to the node's data: the seeds are those owned or
-    asked for; the ones whose mark is not the current one get their lists
-    computed again, in chunks, each written as a diff with its mark; the
-    edges are read again when their mark moved. `ends()` is asked between
-    chunks: True ends the round there, its arrays given back. `force`: every
-    seed again, whatever its mark."""
+    asked for; in each part (PARTS), the seeds whose mark is not the part's
+    current one get it computed again — the lists in chunks, each written as
+    a diff with its mark, the links in one statement each. A round with
+    every mark current reads the inputs' digests and computes nothing.
+    `ends()` is asked between chunks and parts: True ends the round there,
+    its arrays given back. `force`: every seed again, whatever its marks.
+    `since`: the inputs of an earlier round, to name what moved."""
     from db_pool import transaction
     from psycopg2.extras import RealDictCursor
-    done = Round()
     with transaction() as cur:
         _alone(cur)
         for sql in _SYNC_SEEDS_SQL:
             cur.execute(sql)
         if force:
-            cur.execute("UPDATE artist_kin_seeds SET scored_mark = NULL, edges_mark = NULL")
+            cur.execute("UPDATE artist_kin_seeds SET " + ", ".join(f"{part}_mark = NULL" for part in PARTS))
     with transaction(RealDictCursor) as cur:
-        scored, edges = _mark(cur, _SCORED_MARK_SQL), _mark(cur, _EDGES_MARK_SQL)
-        cur.execute("""SELECT count(*) FILTER (WHERE scored_mark IS DISTINCT FROM %(scored)s) AS scored,
-                              count(*) FILTER (WHERE edges_mark IS DISTINCT FROM %(edges)s) AS edges
-                         FROM artist_kin_seeds""", {"scored": scored, "edges": edges})
+        inputs = _read_inputs(cur)
+        marks = _marks(inputs)
+        cur.execute("SELECT " + ", ".join(f"count(*) FILTER (WHERE {part}_mark IS DISTINCT FROM %({part})s) AS {part}"
+                                          for part in PARTS) + " FROM artist_kin_seeds", marks)
         due = cur.fetchone()
+    done = Round(inputs=inputs, moved=None if since is None else [n for n in inputs if inputs[n] != since.get(n)])
 
-    if due["scored"]:
+    sides = [side for side in _SIDES if due[side]]
+    if sides:
         with _snapshot() as cur:
-            # The mark is the snapshot's own: rows are never stamped with a
+            # The marks are the snapshot's own: rows are never stamped with a
             # mark newer than the data they were computed from
-            scored = _mark(cur, _SCORED_MARK_SQL)
-            cur.execute("""SELECT artist_id::text AS id FROM artist_kin_seeds
-                            WHERE scored_mark IS DISTINCT FROM %(scored)s ORDER BY artist_id""",
-                        {"scored": scored})
-            stale = [r["id"] for r in cur.fetchall()]
-            if stale:
+            marks = _marks(_read_inputs(cur, sides), sides)
+            stale = {side: _stale(cur, side, marks[side]) for side in sides}
+            sides = [side for side in sides if stale[side]]
+            if sides:
                 _spaces(cur)
-                facts = load_facts(cur)
-                library, outward = load_library(cur, facts), load_outward(cur)
-        if stale:
-            lib, out = build_library(*library), build_outward(*outward)
-            give_facts(out, facts)
-            del facts, library, outward
-            lib_index = {a: i for i, a in enumerate(lib.ids)}
-            out_index = {a: i for i, a in enumerate(out.ids)}
-            for lo in range(0, len(stale), SEEDS_PER_WRITE):
+                # every artist's facts for the outward side; the library's
+                # own when it is computed alone
+                facts = load_facts(cur) if "outward" in sides else None
+                library = load_library(cur, facts) if "library" in sides else None
+                outward = load_outward(cur) if "outward" in sides else None
+        for side in sides:
+            if side == "library":
+                built = build_library(*library)
+                del library
+                rows = _library_rows
+            else:
+                built = build_outward(*outward)
+                give_facts(built, facts)
+                del outward, facts
+                rows = _outward_rows
+            index = {a: i for i, a in enumerate(built.ids)}
+            for lo in range(0, len(stale[side]), SEEDS_PER_WRITE):
                 if ends():
                     done.held = True
                     return done
-                chunk = stale[lo:lo + SEEDS_PER_WRITE]
-                rows = [row for seed in chunk for row in _seed_rows(seed, lib, lib_index, out, out_index)]
-                _write_scored(chunk, rows, _SIDES, scored)
-                done.seeds += len(chunk)
-            del lib, out
+                chunk = stale[side][lo:lo + SEEDS_PER_WRITE]
+                _write_scored(chunk, [row for seed in chunk for row in rows(seed, built, index)],
+                              {side: marks[side]})
+                done.computed[side] += len(chunk)
+            del built
 
-    if due["edges"]:
+    for part in ("links", "sittings"):
+        if not due[part]:
+            continue
         if ends():
             done.held = True
             return done
         with transaction(RealDictCursor) as cur:
             # Read before the edges are: at worst a mark older than its rows,
             # which the next round reads again
-            edges = _mark(cur, _EDGES_MARK_SQL)
-            _spaces(cur)
-            cur.execute("CREATE TEMP TABLE kin_seeds_now ON COMMIT DROP AS SELECT artist_id FROM artist_kin_seeds")
-            cur.execute("ANALYZE kin_seeds_now")
-            _write_edges(cur, edges)
-        done.edges = True
+            mark = _marks(_read_inputs(cur, [part]), [part])[part]
+            cur.execute(f"""CREATE TEMP TABLE kin_seeds_now ON COMMIT DROP AS
+                            SELECT artist_id FROM artist_kin_seeds WHERE {part}_mark IS DISTINCT FROM %(mark)s""",
+                        {"mark": mark})
+            done.computed[part] = cur.rowcount
+            if done.computed[part]:
+                cur.execute("ANALYZE kin_seeds_now")
+                _spaces(cur, nobody_only=part == "sittings")
+                _write_edges(cur, part, mark)
     return done
 
 
@@ -1432,7 +1573,7 @@ def _answer_page(artist_id: str) -> None:
     from db_pool import transaction
     from psycopg2.extras import RealDictCursor
     with _snapshot() as cur:
-        scored = _mark(cur, _SCORED_MARK_SQL)
+        marks = _marks(_read_inputs(cur, _SIDES), _SIDES)
         _spaces(cur)
         cur.execute("SELECT 1 FROM kin_owned WHERE artist_id = %(a)s::uuid", {"a": artist_id})
         if cur.fetchone():
@@ -1453,13 +1594,14 @@ def _answer_page(artist_id: str) -> None:
     # both sides: a seed owned until lately still holds its library rows (its
     # files went, the next round has not run), and a neighbour of both lists
     # is one ranked row (uq_artist_kin_scored)
-    _write_scored([artist_id], rows, _SIDES, scored)
-    with transaction(RealDictCursor) as cur:
-        edges = _mark(cur, _EDGES_MARK_SQL)
-        _spaces(cur)
-        cur.execute("CREATE TEMP TABLE kin_seeds_now ON COMMIT DROP AS SELECT %(a)s::uuid AS artist_id",
-                    {"a": artist_id})
-        _write_edges(cur, edges)
+    _write_scored([artist_id], rows, marks)
+    for part in ("links", "sittings"):
+        with transaction(RealDictCursor) as cur:
+            mark = _marks(_read_inputs(cur, [part]), [part])[part]
+            _spaces(cur, nobody_only=part == "sittings")
+            cur.execute("CREATE TEMP TABLE kin_seeds_now ON COMMIT DROP AS SELECT %(a)s::uuid AS artist_id",
+                        {"a": artist_id})
+            _write_edges(cur, part, mark)
     logger.info("artist kin: opened page %s, %d neighbour(s)", artist_id, len(rows))
 
 
@@ -1501,8 +1643,11 @@ class ArtistKin:
     the accelerator falling idle (an analysis run ended), the last
     algorithmic canon run letting go (canon.on_algo_released), the
     maintenance pass's rebuild over (db_migrate.on_rebuild_over), album
-    credits derived again, MusicBrainz's genre list stored. Nothing polls. A round with every seed's mark current is the seeds'
-    sync and the two digests, about a second.
+    credits derived again, MusicBrainz's genre list stored. Nothing polls.
+    A word is no round: a round with every seed's marks current is the
+    seeds' sync and the inputs' digests, about a second, and computes
+    nothing; one that does says which inputs moved since the last whole
+    round of this worker's.
     Background work (HARDWARE-TIERS § 7): in the share on a CPU node, held
     while HQPlayer plays here, in the quiet hours and through the wait after
     the music (since 2026-12-12, LISTEN-YIELD-2) — before a round and
@@ -1515,6 +1660,9 @@ class ArtistKin:
         self._thread: Optional[threading.Thread] = None
         self._listener = None
         self._off_idle = None
+        # the inputs of the last round that was not cut: what a round names
+        # as moved
+        self._inputs: Optional[Dict[str, str]] = None
 
     def start(self) -> None:
         import device
@@ -1561,11 +1709,14 @@ class ArtistKin:
                 load_meter.listening.hold(quiet=True, tail=True, stop=lambda: self._stopped)
                 if self._stopped or not _settled():
                     continue
-                done = run_round(ends=self._ends)
-                if done.seeds or done.edges:
-                    logger.info("artist kin: %d seed(s) computed%s%s", done.seeds,
-                                ", the edges read again" if done.edges else "",
-                                "; held, the rest follows" if done.held else "")
+                done = run_round(ends=self._ends, since=self._inputs)
+                if not done.held:
+                    self._inputs = done.inputs
+                said = done.said()
+                if said is None:
+                    logger.debug("artist kin: nothing changed, nothing to do")
+                else:
+                    logger.info(said)
                     # a round answers no one page: every open page that
                     # waits reads again
                     from routers.artists import EVERY_PAGE, wake_artist_clients

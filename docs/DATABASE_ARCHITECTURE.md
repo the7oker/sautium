@@ -495,19 +495,42 @@ opening their page (`artist_kin_seeds.asked`).
   algorithmic canon run letting go (`canon.on_algo_released`), the
   maintenance pass's rebuild over (`db_migrate.on_rebuild_over`), album credits
   derived again, MusicBrainz's genre list stored. A
-  round reads two digests of everything the rows are a function of (the
-  formula's constants among it: `artist_kin._formula`, `RULES` for a rule
-  the constants do not show) and computes the seeds whose mark is not the
-  current one — every seed when an input moved, since each score is a
-  z-score over the pool — in chunks of 200, each written as a diff with its
-  mark; the links are read again when their own mark moved (a listen moves
-  that one alone). The scored digest holds the library's inputs: an analysis
-  of a track by an artist nobody owns (a stream's, a peer's) moves nothing,
-  one of an owned artist's track is that artist's sound and brings a round,
-  and whether
-  an artist not owned sings — a line's matter — is left to the next round
-  another input brings; MusicBrainz's genre vocabulary (`mb_genre`, asked
-  after a load, in no dump's version) is in it. The rows are read in one
+  word is no round's reason by itself: the rows are four parts — the
+  library lists, the outward lists, the links, the sittings
+  (`played_together`) — and every seed holds a mark for each
+  (`artist_kin_seeds.library_mark`, `outward_mark`, `links_mark`,
+  `sittings_mark`; since 2026-12-12, KIN-IDLE-1, delta 112), the digest of
+  that part's own inputs (`artist_kin.PARTS`, read in one statement) and
+  the formula's constants (`artist_kin._formula`, `RULES` for a rule the
+  constants do not show). A round computes, in each part, the seeds whose
+  mark is not the current one — every seed when one of the part's inputs
+  moved, since each part is a whole-pool function (a score is a z-score
+  over the pool, the outward genre idf counts every artist with MusicBrainz
+  rows, a sitting's expectation all of them); a seed new, asked or left by
+  a cut round alone — the lists in chunks of 200, each written as a diff
+  with its mark. The library's inputs are the owned artists' analysis,
+  instruments, singers and MBIDs, the zero-shot labels, the genre
+  vocabulary and MusicBrainz's rows of the owned artists (their credits,
+  groups, releases, tags — the dump's version on a dump node, the rows' own
+  counts on a node of slices, so a slice for an artist nobody owns moves no
+  library list); the outward side's every MBID, the
+  owned ones, the singers, the vocabulary and MusicBrainz's rows; the links'
+  the owned files' artists, the composers, the album credits, the compound
+  credits, the memberships, every MBID and MusicBrainz's rows; the
+  sittings' the owner's listens (their times and artists), the radio and
+  mix sessions and the rows that are nobody. So an MBID the phantom canon
+  binds for an artist nobody owns computes the outward lists and the links,
+  never a library list (before 2026-12-12 there were two digests, the
+  lists' and the links', each moving with any input of either side, and a
+  launcher's log showed all its 5 488 seeds computed after background
+  cycles, B-419); a listen computes the sittings alone. An analysis of a track by
+  an artist nobody owns (a stream's, a peer's) moves nothing, one of an
+  owned artist's track is that artist's sound and computes the library
+  lists, and whether an artist not owned sings — a line's matter — is left
+  to the next round another input brings; MusicBrainz's genre vocabulary
+  (`mb_genre`, asked after a load, in no dump's version) is an input. The
+  worker's log names the parts computed and the inputs that moved since
+  its last whole round; a round that computes nothing says so at debug. The rows are read in one
   snapshot and the arithmetic done after its end. A round does not start
   while a heavy pass holds the accelerator, an algorithmic canon run binds
   and merges, or the database maintenance pass's rebuild is due or under way
@@ -516,7 +539,7 @@ opening their page (`artist_kin_seeds.asked`).
   CONCURRENTLY` past its lock timeout on 0.3.9's first start): the end of
   each is its event. It does not wait
   out the background loop's drain, whose other steps write nothing the
-  lists read. A round with nothing due is the two digests, about
+  lists read. A round with nothing due is the inputs' digests, about
   a second. Every write of rows takes the derives' lock (`credits.CREDITS_LOCK_KEY`)
   after its reads, so no artist is merged or deleted under it and the CLI's
   round (`cli.py artist-kin`) and a page's ask write in turn. It waits while
