@@ -1329,11 +1329,16 @@
   //   moves, nor pulls to refresh. SHEET_CLAIM sits under the browsers' own
   //   pan slop (Chrome's 8 dp, WebKit's 10 pt): the claim comes on the move a
   //   pan would start on, never after it.
+  // - A drag the sheet took is no tap, as a native sheet's pan cancels the
+  //   touches under it: the click the browser still makes of it — a finger's
+  //   under the tap slop, on the control it landed on; a pen's, on the sheet
+  //   that held it — reaches nothing.
   const SHEET_CLAIM = 6, SHEET_SHARE = 0.25, SHEET_FLING = 0.5, SHEET_FLING_MS = 100;
 
   function sheetDrag(root, { card, zone, close }) {
     const cardEl = root.matches(card) ? root : root.querySelector(card);
     let drag = null;        // the touch under way: where it landed, whether the sheet took it
+    let dragged = false;    // the last touch was the sheet's: the click it ends in is no tap
     let settling = null;    // the box a settle moves and what its end does
     const offset = y => root.style.setProperty('--sheet-drag', `${y}px`);
     const rest = () => {
@@ -1354,6 +1359,15 @@
     // closed another way meanwhile: a hidden sheet's transition is cancelled
     root.addEventListener('transitioncancel', e => { if (ends(e)) rest(); });
 
+    // Capture phase, so neither a control's own handler nor the sheet's runs
+    // first; a click from the keyboard (detail 0) is a click
+    root.addEventListener('pointerdown', () => { dragged = false; }, true);
+    root.addEventListener('click', e => {
+      if (!dragged || !e.detail) return;
+      dragged = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
     root.addEventListener('pointerdown', e => {
       if (e.pointerType === 'mouse' || !e.isPrimary || settling) return;
       const at = e.target;
@@ -1386,6 +1400,7 @@
       const { taken, y, moves } = drag;
       drag = null;
       if (!taken) return;
+      dragged = true;
       moves.push([e.timeStamp, e.clientY]);
       const [t1, y1] = moves[moves.length - 1];
       const [t0, y0] = moves.find(([t]) => t1 - t <= SHEET_FLING_MS);
@@ -1477,9 +1492,10 @@
       this.similarList = document.getElementById('npSimilarList');
       this.similarCount = document.getElementById('npSimilarCount');
 
+      // first: the click a drag ends in goes no further (sheetDrag)
+      this.drag = sheetDrag(this.el, { card: '.np-screen', zone: '.np-control-bar', close: () => this.hide() });
       this.close.addEventListener('click', () => this.hide());
       this.el.addEventListener('click', e => { if (e.target === this.el) this.hide(); });
-      this.drag = sheetDrag(this.el, { card: '.np-screen', zone: '.np-control-bar', close: () => this.hide() });
       this.playPause.addEventListener('click', e => {
         e.stopPropagation();
         if (this.playPause.classList.contains('is-loading')) return;    // a start in flight

@@ -8446,8 +8446,9 @@ html { -webkit-tap-highlight-color: transparent; }
   }
   .ai-sheet > .ai-view { height: 100%; }
   /* Now Playing's drag moves the card, never its scrim, and a drag on the
-     scrim moves nothing beneath */
-  .np-sheet { touch-action: none; }
+     scrim moves nothing beneath; a pinch still zooms (Chrome gives back at
+     the card, its scroller, the pans alone) */
+  .np-sheet { touch-action: pinch-zoom; }
   .np-sheet.is-dragged { transform: none; }
   .np-sheet.is-dragged > .np-screen { transform: translateY(var(--sheet-drag)); }
   .np-sheet.is-settling > .np-screen { transition: transform var(--sheet-settle) var(--ease-standard); }

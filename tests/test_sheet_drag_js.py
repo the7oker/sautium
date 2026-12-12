@@ -77,8 +77,12 @@ def _rules(css: str, media: str | None = None) -> dict:
     return out
 
 
-def _touch_none(media: str | None = None) -> list:
-    return [s for s, d in _rules(CSS, media).items() if d.get("touch-action") == "none"]
+def _no_pan(media: str | None = None) -> list:
+    """The selectors that give the browser no pan: the phone's, or with a media block's rules over them."""
+    rules = _rules(CSS)
+    for selector, decls in (_rules(CSS, media) if media else {}).items():
+        rules.setdefault(selector, {}).update(decls)
+    return [s for s, d in rules.items() if d.get("touch-action") in ("none", "pinch-zoom")]
 
 
 TABLET = "(min-width: 600px)"
@@ -173,6 +177,7 @@ const out = {};
     'slow to 96, rested': { y1: 96, steps: 24, hold: 200 },
     'slow to 104, rested': { y1: 104, steps: 26, hold: 200 },
     'a flick of 40': { y1: 40, steps: 3, ms: 16 },
+    'a flick of 40, rested': { y1: 40, steps: 3, ms: 16, hold: 200 },
     'a slow 40': { y1: 40, steps: 12, ms: 33 },
     'to 160, then flung back up': null,
     'on the header to 104': { y1: 104, steps: 26, hold: 200, on: 'title' },
@@ -329,6 +334,78 @@ const out = {};
   out.settle = { back, leave, reopened, closedMeanwhile };
 }
 
+// -- a drag the sheet took is no tap; a tap is, and a click from the keyboard
+{
+  const p = page();
+  const m = more(p);
+  const go = m.tile.getAttribute('data-go');
+  const f = p.finger(m.tile, 100, 420);
+  f.move(100, 424, 16);
+  f.move(100, 427, 16);                                 // 7 px: past the claim, under the browser's tap slop
+  const mid = m.drawn();
+  f.up(16);
+  const drift = { mid, ...m.drawn(), isOpen: p.more.isOpen, navigated: p.navigated.slice() };
+  p.finger(m.tile, 100, 420).up(80);
+  const tap = { isOpen: p.more.isOpen, navigated: p.navigated.slice() };
+
+  // after a drag the browser made no click of (it went past the slop): the next tap's click, and a keyboard's
+  const after = click => {
+    const q = page();
+    const n = more(q);
+    drag(q, n.tile, 420, 470, { steps: 10, ms: 33 });   // springs back
+    const sprang = n.drawn();
+    click(q, n.tile);
+    return { sprang, isOpen: q.more.isOpen, navigated: q.navigated.slice() };
+  };
+  out.tap = { go, drift, tap,
+              tapAfter: after((q, el) => q.finger(el, 100, 420).up(80)),
+              keyboard: after((q, el) => el.dispatchEvent(new Ev('click', { bubbles: true, cancelable: true, detail: 0 }))) };
+}
+
+// -- a pen's drag: its click lands on the sheet that held it
+{
+  const p = page();
+  const npEl = p.document.getElementById('npSheet');
+  p.np.init();
+  p.np.show();
+  npEl._scrollMax = 650;
+  p.document.querySelector('.np-screen')._rect = { height: 1450 };
+  let hides = 0;
+  const hide = p.np.hide;
+  p.np.hide = function () { hides++; return hide.call(this); };
+  const cover = p.document.querySelector('.np-cover-wrap');
+  drag(p, cover, 200, 260, { steps: 10, type: 'pen' });
+  const back = { ...drawn(npEl), isOpen: p.np.isOpen, hides };
+  drag(p, cover, 200, 420, { steps: 22, hold: 150, type: 'pen' });
+  out.pen = { back, leave: { ...drawn(npEl), isOpen: p.np.isOpen, hides } };
+}
+
+// -- the tablet: Now Playing's card scrolls and leaves, its scrim takes no drag
+{
+  const p = page({ width: 950, height: 700, panNone: input.panNoneTablet });
+  const npEl = p.document.getElementById('npSheet');
+  const card = p.document.querySelector('.np-screen');
+  p.np.init();
+  p.np.show();
+  card._scrollMax = 700;                                // the card is the scroller, the sheet its scrim
+  card._rect = { y: 40, height: 620 };                  // a quarter: 155
+  p.document.animations = (el, opts) => (opts.subtree && el === npEl && npEl.classList.contains('is-settling')
+    ? [{ transitionProperty: 'transform', effect: { target: card } }] : []);
+  const cover = p.document.querySelector('.np-cover-wrap');
+  card.scrollTop = 300;
+  const scrolled = drag(p, cover, 200, 400, { steps: 20 });
+  const scrolledOut = { panned: scrolled.panning, scrollTop: card.scrollTop, ...drawn(npEl), isOpen: p.np.isOpen };
+  const scrim = drag(p, npEl, 100, 500, { steps: 20 });
+  const scrimOut = { panned: scrim.panning, ...drawn(npEl), isOpen: p.np.isOpen };
+  card.scrollTop = 0;
+  drag(p, cover, 200, 400, { steps: 20, hold: 150 });
+  const released = { ...drawn(npEl), isOpen: p.np.isOpen };
+  npEl.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));   // the scrim's: not it
+  const scrimEnd = { isOpen: p.np.isOpen };
+  card.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));
+  out.tablet = { scrolled: scrolledOut, scrim: scrimOut, released, scrimEnd, ended: { ...drawn(npEl), isOpen: p.np.isOpen } };
+}
+
 console.log(JSON.stringify(out));
 """
 
@@ -343,7 +420,7 @@ def _run() -> dict:
         _object("moreDrawer"),
     ])
     markup = _between(INDEX, '  <div id="npSheet"', "  <!-- Queue sheet")
-    payload = json.dumps({"code": code, "npMarkup": markup, "panNone": _touch_none()})
+    payload = json.dumps({"code": code, "npMarkup": markup, "panNone": _no_pan(), "panNoneTablet": _no_pan(TABLET)})
     result = subprocess.run([NODE, "-e", DRIVER, str(REPO_ROOT / "tests" / "dom_page.js")],
                             input=payload, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -382,6 +459,7 @@ def test_a_drag_leaves_past_a_quarter_or_at_a_fling_and_springs_back_otherwise(r
     assert t["slow to 96, rested"] == {"open": True, "dismissed": False, **REST}
     assert t["slow to 104, rested"] == {"open": False, "dismissed": True, **REST}
     assert t["a flick of 40"]["dismissed"] is True          # 40 px in three frames, lifted at the next
+    assert t["a flick of 40, rested"]["dismissed"] is False  # the same, lifted 200 ms after
     assert t["a slow 40"]["dismissed"] is False             # the same 40 px over 400 ms
     assert t["to 160, then flung back up"] == {"open": True, "dismissed": False, **REST}
     assert t["on the header to 104"]["dismissed"] is True
@@ -456,9 +534,47 @@ def test_a_settle_ends_at_its_transitionend(run):
     assert s["closedMeanwhile"] == {"open": False, **REST, "isOpen": False}
 
 
+def test_a_drag_the_sheet_took_is_no_tap(run):
+    """A finger that lands on a tile and drifts 7 px — past the sheet's claim,
+    under the browser's tap slop — moved the drawer, so the click the browser
+    still makes of it reaches nothing, as a native sheet's pan cancels the
+    touches under it: the drawer springs back and stays, the tile goes
+    nowhere. The next tap is a tap, and after a drag the browser made no
+    click of so are the next tap and a click from the keyboard. A pen's drag, whose click lands on
+    the sheet that held it — Now Playing's scrim tap — closes nothing by it:
+    it springs back, or leaves once, by the sheet's own close."""
+    t = run["tap"]
+    assert t["drift"]["mid"] == {"open": True, "classes": "drawer is-dragged", "offset": "7px"}
+    assert {k: v for k, v in t["drift"].items() if k != "mid"} == {"open": True, "isOpen": True, "navigated": [],
+                                                                   **REST}
+    assert t["tap"] == {"isOpen": False, "navigated": [t["go"]]}
+    for after in ("tapAfter", "keyboard"):
+        assert t[after] == {"sprang": {"open": True, **REST}, "isOpen": False, "navigated": [t["go"]]}, after
+    assert run["pen"]["back"] == {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True, "hides": 0}
+    assert run["pen"]["leave"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False, "hides": 1}
+
+
+def test_on_the_tablet_now_playing_moves_its_card_and_its_scrim_takes_no_drag(run):
+    """With the tablet's rules the sheet is the card's scrim and gives the
+    browser no pan, yet the card it holds still scrolls: a drag in the card
+    scrolled down pans it, the pan rule stopping at the nearest scroller as
+    Chrome's does. A drag on the scrim moves nothing. At the card's top a
+    drag leaves through the card's own transition, the screen's height away;
+    the scrim's end is not it."""
+    tb = run["tablet"]
+    at_rest = {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True}
+    assert tb["scrolled"] == {"panned": True, "scrollTop": 100, **at_rest}
+    assert tb["scrim"] == {"panned": False, **at_rest}
+    assert tb["released"] == {"open": True, "classes": "np-sheet is-dragged is-settling", "offset": "700px",
+                              "isOpen": True}
+    assert tb["scrimEnd"] == {"isOpen": True}
+    assert tb["ended"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False}
+
+
 def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag():
     """The zones the script names are the stylesheet's touch-action: none,
-    and so is the drawer's scrim and, on the tablet, Now Playing's; every
+    and so is the drawer's scrim; on the tablet Now Playing's is pinch-zoom
+    (no pan either, a pinch still the card's); every
     scroller of the two sheets contains its overscroll, and the page beneath
     an open sheet does not overscroll at all — no pull to refresh. The finger
     moves the sheet by --sheet-drag alone (a transform: no layout), mapped onto
@@ -466,15 +582,15 @@ def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag(
     reduced motion. The seek bar owns its drag in the markup."""
     zones = set(re.findall(r"zone: '([^']+)'", SHELL))
     assert zones == {".np-control-bar", ".drawer-handle, .drawer-title-row"}
-    phone = set(_touch_none())
+    phone = set(_no_pan())
     for zone in zones:
         assert set(s.strip() for s in zone.split(",")) <= phone, zone
     assert {".more-scrim", ".np-progress-track"} <= phone
     assert ".np-sheet" not in phone                          # the phone's sheet is its own scroller
-    assert ".np-sheet" in _touch_none(TABLET)                # the tablet's is the card's scrim
-
     rules = _rules(CSS)
     tablet = _rules(CSS, TABLET)
+    assert tablet[".np-sheet"]["touch-action"] == "pinch-zoom"  # the tablet's is the card's scrim, a pinch still its
+
     assert rules[".np-sheet"]["overscroll-behavior-y"] == "contain"
     assert tablet[".np-sheet > .np-screen"]["overscroll-behavior-y"] == "contain"
     assert rules[".more-list"]["overscroll-behavior"] == "contain"

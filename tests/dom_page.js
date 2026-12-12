@@ -61,7 +61,8 @@ class Target {
     const path = [];
     for (let n = this.parentNode; n; n = n.parentNode || (n === n.ownerDocument ? n.defaultView : null)) path.push(n);
     for (const n of path.slice().reverse()) { n._fire(ev, 'capture'); if (ev._stopped) return !ev.defaultPrevented; }
-    this._fire(ev, 'target');
+    this._fire(ev, 'capture');                       // at the target its capturing listeners first, as browsers do
+    if (!ev._now) this._fire(ev, 'bubble');
     if (ev.bubbles) for (const n of path) { if (ev._stopped) break; n._fire(ev, 'bubble'); }
     return !ev.defaultPrevented;
   }
@@ -297,7 +298,7 @@ class Window extends Target {
  *   `panNone`: the selectors with touch-action none; `slop`: px. */
 function finger(window, target, x, y, { id = 1, type = 'touch', t = 0, panNone = [], slop = 8 } = {}) {
   const doc = window.document;
-  const state = { capture: target, x0: x, y0: y, x, y, t, panning: false, ended: false };
+  const state = { capture: target, x0: x, y0: y, x, y, t, far: 0, panning: false, ended: false };
   doc._fingers.set(id, state);
   const pointer = (kind, at) => {
     const ev = new Ev(kind, { bubbles: true, cancelable: kind !== 'pointercancel', pointerId: id, pointerType: type,
@@ -321,20 +322,21 @@ function finger(window, target, x, y, { id = 1, type = 'touch', t = 0, panNone =
   };
   const scroller = () => { for (let n = target; n instanceof Element; n = n.parentElement) if (n._scrollMax !== undefined) return n; return null; };
   pointer('pointerdown', target);
-  if (type !== 'mouse') touch('touchstart');
+  if (type === 'touch') touch('touchstart');
   return {
     get panning() { return state.panning; },
     move(nx, ny, dt = 16) {
       const dy = ny - state.y;
       state.x = nx; state.y = ny; state.t += dt;
+      state.far = Math.max(state.far, Math.abs(nx - state.x0), Math.abs(ny - state.y0));
       if (state.panning) {
         const s = scroller();
         if (s) s.scrollTop = Math.max(0, Math.min(s._scrollMax, s.scrollTop - dy));
-        if (type !== 'mouse') touch('touchmove');
+        if (type === 'touch') touch('touchmove');
         return;
       }
       pointer('pointermove');
-      if (type === 'mouse') return;
+      if (type !== 'touch') return;
       const tm = touch('touchmove');
       const far = Math.max(Math.abs(nx - state.x0), Math.abs(ny - state.y0)) >= slop;
       if (!tm.defaultPrevented && far && panAllowed()) {
@@ -344,12 +346,18 @@ function finger(window, target, x, y, { id = 1, type = 'touch', t = 0, panNone =
         if (s) s.scrollTop = Math.max(0, Math.min(s._scrollMax, s.scrollTop - (ny - state.y0)));
       }
     },
+    // A tap's click, as Chrome makes it: a finger's where it stayed under the slop, unless its touchend was
+    // refused, on what it landed on; a pen's or a mouse's whatever it moved, on the box that held it (the
+    // common ancestor of where it went down and where it came up)
     up(dt = 16) {
       state.t += dt;
+      const holder = state.capture || target;
       if (!state.panning) pointer('pointerup');
-      if (type !== 'mouse') touch('touchend');
+      const te = type === 'touch' ? touch('touchend') : null;
       doc._fingers.delete(id);
       state.ended = true;
+      if (state.panning || (te && (te.defaultPrevented || state.far >= slop))) return;
+      (te ? target : holder).dispatchEvent(new Ev('click', { bubbles: true, cancelable: true, detail: 1 }));
     },
     cancel() { state.t += 16; pointer('pointercancel'); doc._fingers.delete(id); },
   };
