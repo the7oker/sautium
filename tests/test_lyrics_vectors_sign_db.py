@@ -45,6 +45,8 @@ def conn(scratch_dsn, monkeypatch):
     monkeypatch.setattr(terms, "TEXTS", {1: TERMS_TEXT})
     monkeypatch.setattr(sign_audio, "_signer", lambda: (NODE, pub(NODE)))
     monkeypatch.setattr(sync_client, "TRUSTED_AUTHORITIES", [ISSUER])
+    import birth_authority
+    monkeypatch.setattr(birth_authority, "TRUSTED_AUTHORITIES", [ISSUER])
 
     def stamp(root, key, author):
         date, ip_hash = "2026-12-12T10:00:00Z", str(uuid.uuid4())
