@@ -707,44 +707,58 @@ def test_a_word_with_nothing_changed_computes_nothing_and_one_after_a_change_nam
     moved: the round reads the digests and computes nothing, said at
     debug. After a binding, the round says what it computed and why."""
     import logging
+    import queue
     import artist_kin
     import db_pool
     import device
     from routers import artists
     monkeypatch.setattr(type(db_pool.settings), "database_url", property(lambda self: scratch_dsn))
     lib.scenes()
-    rounds, ran = [], threading.Semaphore(0)
+    rounds = []
     whole = artist_kin.run_round
 
     def round_(**kw):
         rounds.append(whole(**kw))
-        ran.release()
         return rounds[-1]
+
+    # The worker says a round after run_round returns, on its own thread:
+    # the record itself is what the test waits for, never the return.
+    said: "queue.Queue[logging.LogRecord]" = queue.Queue()
+
+    class Said(logging.Handler):
+        def emit(self, record):
+            said.put(record)
+
+    def next_said():
+        r = said.get(timeout=60)
+        return r.levelname, r.getMessage()
 
     monkeypatch.setattr(artist_kin, "run_round", round_)
     monkeypatch.setattr(artist_kin, "_settled", lambda: True)
     monkeypatch.setattr(artists, "wake_artist_clients", lambda ids: None)
     monkeypatch.setattr(device, "_lane", device._Lane())
     caplog.set_level(logging.DEBUG, logger="artist_kin")
+    handler = Said()
+    artist_kin.logger.addHandler(handler)
     worker = artist_kin.ArtistKin()
     worker.start()
     try:
         # the listener's connect: every part of every seed, never computed
-        assert ran.acquire(timeout=60) and rounds[-1].computed == _every(24)
-        assert "artist kin: library 24, outward 24, links 24, sittings 24 seed(s) computed (their marks are " \
-               "not the current ones)" in caplog.messages
-        caplog.clear()
+        assert next_said() == ("INFO", "artist kin: library 24, outward 24, links 24, sittings 24 seed(s) computed "
+                                       "(their marks are not the current ones)")
+        assert rounds[-1].computed == _every(24)
         lib.cur.execute("SELECT pg_notify('sautium_sync_done', '')")
-        assert ran.acquire(timeout=60) and rounds[-1].computed == _parts()
-        assert [(r.levelname, r.message) for r in caplog.records if r.name == "artist_kin"] == [
-            ("DEBUG", "artist kin: nothing changed, nothing to do")]
+        assert next_said() == ("DEBUG", "artist kin: nothing changed, nothing to do")
+        assert rounds[-1].computed == _parts()
         lib.artist("Far Dub", "dub", owned=False)
         lib.cur.execute("SELECT pg_notify('sautium_sync_done', '')")
-        assert ran.acquire(timeout=60) and rounds[-1].computed == _parts(outward=24, links=24)
-        assert "artist kin: outward 24, links 24 seed(s) computed (moved: mbids)" in caplog.messages
+        assert next_said() == ("INFO", "artist kin: outward 24, links 24 seed(s) computed (moved: mbids)")
+        assert rounds[-1].computed == _parts(outward=24, links=24)
     finally:
         worker.stop()
+        artist_kin.logger.removeHandler(handler)
     worker._thread.join(60)
+    assert said.empty()
 
 
 def test_a_round_waits_for_an_analysis_run_a_canon_run_and_a_maintenance_pass_and_for_no_drain(monkeypatch):
