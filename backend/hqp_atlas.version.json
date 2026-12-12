@@ -1,9 +1,9 @@
 {
  "dataset": "hqp-atlas",
  "schema": "v1",
- "manifest_sha256": "973607ac3bd9ecdfb32d11d36496e73ae98507f5bd7e24f388106e75bfefea95",
- "app_sha256": "57524c7bcbbfcb679d685f709e68fc788dd3c9eae4f74aa72250ba16b8b7e90c",
- "code": "01a15aca967cd00a2bd374c1d685b2a9e76c9ee9",
+ "manifest_sha256": "0ef18fb58157c413875f4e0248aaac23504bea7447a5d244337da587c916974b",
+ "app_sha256": "271ed3432f333e9a36c562d8b97e8eb65d45980181d29b05859a1763748a48fe",
+ "code": "08fab5177b656694e689e6c368d3fd688740e46d",
  "releases": [
   {
    "engine": "6.2.3",
