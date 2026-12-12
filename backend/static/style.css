@@ -542,8 +542,28 @@ body.sautium-base {
   flex-direction: column;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 .np-sheet[hidden] { display: none !important; }
+
+/* Dragged down to dismiss (sheetDrag in app-shell.js, B-418): the finger's
+   travel rides --sheet-drag onto the box that moves — this sheet on the
+   phone, its card on the tablet, the More drawer in both — and a settle
+   back or away is a transition the script waits on; with reduced motion
+   it runs none. Its header zone (.np-control-bar, the drawer's handle and
+   title row) takes no pan of the browser's. */
+.np-sheet,
+.more-overlay .drawer { --sheet-settle: var(--dur-base); }
+@media (prefers-reduced-motion: reduce) {
+  .np-sheet,
+  .more-overlay .drawer { --sheet-settle: 0s; }
+}
+.np-sheet.is-dragged,
+.more-overlay .drawer.is-dragged { transform: translateY(var(--sheet-drag)); }
+.np-sheet.is-settling,
+.more-overlay .drawer.is-settling { transition: transform var(--sheet-settle) var(--ease-standard); }
+/* Under an open sheet the page never overscrolls: no pull to refresh */
+:root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden])) { overscroll-behavior-y: contain; }
 
 /* =====================================================================
  * AI assistant sheet
@@ -1340,6 +1360,7 @@ body.sautium-base {
   flex-shrink: 0;
   position: relative;
   z-index: 3;
+  touch-action: none;   /* the sheet's drag zone */
 }
 .np-icon-btn {
   width: calc(44 * var(--px));
@@ -4365,6 +4386,7 @@ a.am-kind { text-decoration: none; }
   background: rgba(0, 0, 0, 0.55);
   cursor: pointer;
   pointer-events: auto;
+  touch-action: none;   /* a drag on it moves nothing beneath */
 }
 .more-overlay .drawer {
   position: absolute;
@@ -4388,6 +4410,7 @@ a.am-kind { text-decoration: none; }
   margin: calc(8 * var(--px)) auto 0;
   background: rgba(237, 226, 212, 0.4);
   border-radius: calc(2 * var(--px));
+  touch-action: none;   /* the drawer's drag zone, with the title row */
 }
 .drawer-title-row {
   display: flex;
@@ -4395,6 +4418,7 @@ a.am-kind { text-decoration: none; }
   justify-content: space-between;
   gap: var(--space-4);
   padding: calc(14 * var(--px)) calc(20 * var(--px)) calc(10 * var(--px));
+  touch-action: none;
 }
 /* The website, on the title's baseline, set like the Last.fm username
    (.form-value-link). The padding widens the tap target to a finger's
@@ -8418,8 +8442,15 @@ html { -webkit-tap-highlight-color: transparent; }
   .np-sheet > .np-screen {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
   }
   .ai-sheet > .ai-view { height: 100%; }
+  /* Now Playing's drag moves the card, never its scrim, and a drag on the
+     scrim moves nothing beneath */
+  .np-sheet { touch-action: none; }
+  .np-sheet.is-dragged { transform: none; }
+  .np-sheet.is-dragged > .np-screen { transform: translateY(var(--sheet-drag)); }
+  .np-sheet.is-settling > .np-screen { transition: transform var(--sheet-settle) var(--ease-standard); }
 
   /* More: the drawer becomes a content-height centred card with the
      card header (title, close); the handle is a phone gesture. */
@@ -8440,6 +8471,7 @@ html { -webkit-tap-highlight-color: transparent; }
     box-shadow: var(--shadow-4);
     overflow: hidden;
   }
+  .more-overlay .drawer.is-dragged { transform: translate(-50%, calc(-50% + var(--sheet-drag))); }
   .drawer-handle { display: none; }
   /* Title centred, the site link in the left cell, the close in the
      right. The title's line box is the close's height, so the row keeps

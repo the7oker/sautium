@@ -576,6 +576,19 @@ control has a press look of its own: no tint, colour or scale on
   for touches: the passive no-op `touchstart` listener in `app-shell.js`
   `init()` is what makes the dip show on an iPhone.
 
+### A sheet drags down
+
+Now Playing and the More drawer leave by a drag down on a touch screen
+(since 2026-12-13, B-418): `sheetDrag(root, { card, zone, close })` in
+`app-shell.js` — one pointer stream, the sheet's own close, a settle that is
+a CSS transition ended by its `transitionend` (none under reduced motion).
+The script sets `--sheet-drag` alone; the stylesheet maps it onto the box
+that moves in each layout. A control inside a sheet that drags (a scrubber,
+a slider) carries `data-own-drag` — a field needs none — or a drag that
+lands on it moves the sheet; a sheet's header zone is `touch-action: none`.
+`tests/test_sheet_drag_js.py` runs the two sheets as written on
+`tests/dom_page.js`, a page under Node for app-shell's sheets (B-242).
+
 ### Notices — messages that need no decision
 
 A dialog is for a decision, or for an instruction that must not be
