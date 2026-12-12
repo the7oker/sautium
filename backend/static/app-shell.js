@@ -15917,7 +15917,7 @@
     const title = `Sautium is updating${release ? ` to ${release}` : ''}${at}`;
     if (away && d.stage === 'stop') {
       return { title, text: away.over
-        ? `This takes longer than the ${length} expected — a change to its database can. If `
+        ? `It was expected back in ${length}; a change to its database can take longer. If `
           + `${release || 'the new release'} does not start, Sautium goes back to ${back} by itself.`
         : `It is away for ${length}: it copies its database, then starts again.` };
     }
@@ -15976,7 +15976,7 @@
     row() {
       if (!this.heard) return '';
       const w = updateWords(this.heard.n.data || {}, this.away(), this.since());
-      return `${w.title}: ${w.text}`;
+      return `${w.title}. ${w.text}`;
     },
     paint() {
       clearTimeout(this.timer);

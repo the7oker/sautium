@@ -114,14 +114,14 @@ for (const [name, stage, size] of [['none', null], ['verify', 'verify'], ['downl
 """ % {"n": json.dumps(_running(None))})
     rows = {name: SINCE.sub("", out[name]["row"]) for name in out}
     assert rows == {
-        "none": "Sautium is updating to 0.3.12: Sautium will stop and come back.",
-        "verify": "Sautium is updating to 0.3.12: Checking the release's signature. Music plays on.",
-        "download": "Sautium is updating to 0.3.12: Downloading the update (up to 2.7 GB). Music plays on.",
-        "build": "Sautium is updating to 0.3.12: Building the update on this machine: this can take most of an "
+        "none": "Sautium is updating to 0.3.12. Sautium will stop and come back.",
+        "verify": "Sautium is updating to 0.3.12. Checking the release's signature. Music plays on.",
+        "download": "Sautium is updating to 0.3.12. Downloading the update (up to 2.7 GB). Music plays on.",
+        "build": "Sautium is updating to 0.3.12. Building the update on this machine: this can take most of an "
                  "hour. Music plays on.",
-        "stop": "Sautium is updating to 0.3.12: Music stops, and Sautium is away for about 6 min: it copies its "
+        "stop": "Sautium is updating to 0.3.12. Music stops, and Sautium is away for about 6 min: it copies its "
                 "database, then starts again.",
-        "finishing": "The update is finishing: Sautium is back on 0.3.11; the update finishes in a moment.",
+        "finishing": "The update is finishing. Sautium is back on 0.3.11; the update finishes in a moment.",
     }
     # the row says when it began, in the page's own time of day; the toast, its words alone
     assert SINCE.search(out["verify"]["row"]) and not SINCE.search(out["verify"]["toast"]["title"])
@@ -155,13 +155,13 @@ out.ended = state();
     assert SINCE.search(out["away"]["strip"])
     # the toast stepped aside for the strip; the row says the same as the strip
     assert out["resolved"] == [["update.running", "2026-12-12T19:08:00+00:00"]]
-    assert SINCE.sub("", out["away"]["row"]) == away.replace("0.3.12. It", "0.3.12: It")
+    assert SINCE.sub("", out["away"]["row"]) == away
     # one timer, at the end of the expected length; nothing redrawn meanwhile, nothing read
     assert out["away"]["timers"] == [335000 - 2000 - 8000]
     assert out["minute"]["strip"] == out["away"]["strip"] and out["minute"]["timers"] == [335000 - 2000 - 68000]
     assert SINCE.sub("", out["over"]["strip"]) == (
-        "Sautium is updating to 0.3.12. This takes longer than the about 6 min expected — a change to its database "
-        "can. If 0.3.12 does not start, Sautium goes back to 0.3.11 by itself.")
+        "Sautium is updating to 0.3.12. It was expected back in about 6 min; a change to its database can take "
+        "longer. If 0.3.12 does not start, Sautium goes back to 0.3.11 by itself.")
     assert out["over"]["timers"] == [] and out["later"] == out["over"]
     assert all(out[k]["fetched"] == 0 for k in out if k != "resolved")
     assert out["back"]["strip"] is None and out["back"]["timers"] == []
@@ -181,7 +181,7 @@ out.shown = state();
 """ % {"stop": json.dumps(_running("stop"))})
     assert out["hidden"]["timers"] == [] and out["slept"]["timers"] == []
     assert "It is away for about 6 min" in out["slept"]["strip"]       # nothing ran while hidden
-    assert "takes longer than" in out["shown"]["strip"] and out["shown"]["timers"] == []
+    assert "expected back in" in out["shown"]["strip"] and out["shown"]["timers"] == []
 
 
 def test_the_row_is_drawn_only_where_it_is_shown_and_the_timer_is_the_strips():
@@ -198,7 +198,7 @@ out.left = state();
 fire('sautium:link', { up: true });
 out.back = state();
 """ % {"stop": json.dumps(_running("stop"))})
-    assert out["left"]["row"] == "left" and "takes longer than" in out["left"]["strip"]
+    assert out["left"]["row"] == "left" and "expected back in" in out["left"]["strip"]
     assert out["back"]["timers"] == [] and out["back"]["strip"] is None
 
 
@@ -217,7 +217,7 @@ fire('sautium:link', { up: false });
 out.away = state();
 """ % {"none": json.dumps(_running(None))})
     assert out["nothing"]["strip"] == "Connection to the node lost — reconnecting…"
-    assert SINCE.sub("", out["up"]["row"]) == "Sautium is updating to 0.3.12: Sautium will stop and come back."
+    assert SINCE.sub("", out["up"]["row"]) == "Sautium is updating to 0.3.12. Sautium will stop and come back."
     assert SINCE.sub("", out["away"]["strip"]) == (
         "Sautium is updating to 0.3.12. This page reconnects by itself when it is back.")
     assert out["away"]["timers"] == []
