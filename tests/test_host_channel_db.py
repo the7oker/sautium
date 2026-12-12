@@ -684,6 +684,11 @@ def test_what_holds_the_three_back_is_said_with_its_time_so_far(parking, scratch
     finally:
         maker.close()
     assert read()["busy"] is None
+    # an update the console ran (`./sautium update`): its answer with no ask here holds nothing back
+    with conn.cursor() as cur:
+        cur.execute("UPDATE host_requests SET asked_at = NULL, answered_at = now(), outcome = 'done' "
+                    "WHERE verb = 'update'")
+    assert read()["busy"] is None
     # an update asked before this run is the agent's: it holds nothing back here
     with conn.cursor() as cur:
         cur.execute("UPDATE host_requests SET answered_at = NULL, asked_at = %s - interval '1 min' "

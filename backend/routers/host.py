@@ -434,8 +434,9 @@ def machine_state() -> Optional[dict]:
                 said = {"act": latest["verb"], "outcome": latest["outcome"], "detail": latest["detail"]}
     update = rows.get("update")
     busy = None
-    if update and update["asked_at"] >= _STARTED and (update["answered_at"] is None
-                                                      or update["answered_at"] < update["asked_at"]):
+    # An update the console ran was never asked here: its row has an answer and no ask
+    if update and update["asked_at"] is not None and update["asked_at"] >= _STARTED and (
+            update["answered_at"] is None or update["answered_at"] < update["asked_at"]):
         busy = {"why": "update", "since_s": update["since_asked"]}
     else:
         from backup import MAKING_LOCK_KEY
