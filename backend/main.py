@@ -1441,10 +1441,8 @@ async def lifespan(app: FastAPI):
     # The accelerator's heavy passes as well (device.heavy_pass): none goes
     # from now on, a stream's analysis waiting for the run is told so, the
     # run ends at its next track, and the queued streams go with the process.
-    # (the module is loaded only where a model ran: it imports torch)
-    device = sys.modules.get("device")
-    if device is not None:
-        device.close_heavy_passes()
+    import device
+    device.close_heavy_passes()
     # The passes that run a model are told to stop now, and waited for at
     # their seam once the other stops have ended (_join_passes, B-293)
     background_enrichment = sys.modules.get("background_enrichment")
@@ -3038,9 +3036,8 @@ def _cancel_analysis_run() -> bool:
     # another pass, ends there
     from desktop.p2p import load_meter
     load_meter.listening.interrupt()
-    device = sys.modules.get("device")      # never imported: no pass waits in its lane
-    if device is not None:
-        device.interrupt_waits()
+    import device
+    device.interrupt_waits()
     return True
 
 

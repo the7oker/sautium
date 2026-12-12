@@ -48,7 +48,6 @@ import json
 import logging
 import os
 import threading
-import sys
 import time
 import uuid
 import weakref
@@ -176,9 +175,8 @@ class _StreamWorker:
         with self._lock:
             self._stopped = True
         load_meter.listening.interrupt()
-        device = sys.modules.get("device")      # never imported: no pass waits in its lane
-        if device is not None:
-            device.interrupt_waits()
+        import device
+        device.interrupt_waits()
         self._pool.shutdown(wait=False, cancel_futures=True)
         _end_cancelled(self)
 

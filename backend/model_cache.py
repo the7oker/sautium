@@ -629,9 +629,8 @@ def _give_back(model: str) -> None:
         if any(r() is not None for r in survivors):
             import gc
             gc.collect()
-        device = sys.modules.get("device")
-        if device is not None:
-            device.empty_cache()
+        import device
+        device.empty_cache()
         trim()
         alive = sum(r() is not None for r in survivors)
     if alive:
@@ -664,9 +663,8 @@ def prewarm(keys: Iterable[str]) -> None:
     # also contains host apps (HQPlayer's CUDA DSP) and WSL can't attribute
     # per-process, so this is the only ground truth for "what does Sautium
     # itself hold".
-    device = sys.modules.get("device")
-    if device is not None:
-        device.empty_cache()
+    import device
+    device.empty_cache()
     torch = sys.modules.get("torch")
     if torch is not None and torch.cuda.is_available():
         logger.info("Pre-warm chain complete — backend VRAM: %.2f GB allocated, %.2f GB reserved",
