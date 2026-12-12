@@ -15832,7 +15832,7 @@
   };
   // The machine restarted or turned off, or Sautium stopped, from a page
   // (PI-POWER-1): nothing undoes it, so the words name who may have asked.
-  // Draft words.
+  // The owner's words, 2026-12-12.
   const MACHINE_CHANGED = {
     stop: ['Sautium was stopped', 'A stop of Sautium'],
     reboot: ['This machine was restarted', 'A restart of this machine'],
