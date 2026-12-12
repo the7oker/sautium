@@ -279,6 +279,9 @@ class InstrumentEnsembleTagger:
         if dtype in (torch.float16, torch.bfloat16):
             self.passt.net = self.passt.net.to(dtype)
         self.passt = self.passt.to(self.device).eval()
+        # A pass that runs them stops at a module once its stop is set (B-417)
+        from device import watch_forwards
+        watch_forwards()
 
         if self.device == "cuda":
             mem = torch.cuda.memory_allocated() / 1e9

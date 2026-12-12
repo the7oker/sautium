@@ -186,3 +186,19 @@ def test_the_totals_say_they_are_the_processes_and_leave_the_embeddings_to_their
     assert said["none"] == "Idle · last batch 9 min ago Nothing new since Sautium started"
     src = SHELL.read_text(encoding="utf-8")
     assert "totals.embeddings" not in src
+
+
+def test_the_wait_after_the_music_says_its_choice_and_what_it_delays():
+    """LISTEN-YIELD-2 (B-417): the row under the status line names the
+    person's choice (the profile's until set), the line under it what waits
+    and what does not."""
+    body = "process.stdout.write(JSON.stringify({%s}));" % ", ".join(
+        f"m{m}: _afterMusicRows({{after_music_min: {m}}})" for m in (0, 10, 30, 60))
+    said = _run("const PROFILE_ICONS = { chev: '' };\n" + body,
+                "AFTER_MUSIC_OPTIONS", "AFTER_MUSIC_LINE", "_afterMusicRows")
+    assert [said[f"m{m}"].split(" Background AI work")[0] for m in (0, 10, 30, 60)] == [
+        "Wait after the music At once", "Wait after the music 10 min",
+        "Wait after the music 30 min", "Wait after the music 1 hour"]
+    assert said["m30"].endswith(
+        "Background AI work on this machine starts this long after HQPlayer here pauses or stops, so a "
+        "short pause starts nothing heavy. Downloads and signing are not delayed.")

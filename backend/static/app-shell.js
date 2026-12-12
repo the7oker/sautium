@@ -18792,8 +18792,9 @@
     //   - on + Last.fm cooled down → "Paused · Last.fm is asked again at …"
     //   - on + busy → "Working · fetching lyrics"
     //   - on + draining a backlog → "Catching up · fetching lyrics"
-    //   - on + held while HQPlayer plays here or in the quiet hours → the node's line
-    //     ("Waiting while HQPlayer plays · resumes when it stops", "Waits for the quiet hours to end at 08:00")
+    //   - on + held while HQPlayer plays here, in the quiet hours or the wait after the music → the node's line
+    //     ("Waiting while HQPlayer plays · resumes when it stops", "Waits for the quiet hours to end at 08:00",
+    //      "Waits 30 min after HQPlayer stopped · resumes at 16:23")
     // and under it, whatever the switch, every other service's pause.
     if (!enabled || !s) return _bgPauseLines(enabled, false);
     const totals = s.totals || {};
@@ -21418,8 +21419,36 @@
         <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
       </div>
       ${_bgEnrichStatusLine(sync.background_status, on)}
+      ${_afterMusicRows(sync)}
       ${_lastfmShareRows(sync.lastfm_share, on)}
       ${_textCoverageRows(sync.background_status, on)}` });
+  }
+
+  // "Wait after the music" (LISTEN-YIELD-2, B-417): how long the AI work
+  // waits after HQPlayer on this machine pauses or stops — the person's,
+  // by default 30 min on a machine with no graphics card, at once with one
+  // (routers/settings.after_music_min). Shown whatever the switch above
+  // says: the similar artists' rounds wait for it too (a person's
+  // "Analyse library" does not: it is "now"). The owner's words, 2026-12-12.
+  const AFTER_MUSIC_OPTIONS = [
+    { id: 0,  label: 'At once' },
+    { id: 10, label: '10 min' },
+    { id: 30, label: '30 min' },
+    { id: 60, label: '1 hour' },
+  ];
+  const AFTER_MUSIC_LINE = 'Background AI work on this machine starts this long after HQPlayer here pauses or '
+    + 'stops, so a short pause starts nothing heavy. Downloads and signing are not delayed.';
+  function _afterMusicRows(sync) {
+    const min = sync.after_music_min;
+    const label = (AFTER_MUSIC_OPTIONS.find(o => o.id === min) || { label: `${min} min` }).label;
+    return `<div class="form-row is-clickable" data-action="after-music">
+        <span class="form-label">Wait after the music</span>
+        <span class="form-actions">
+          <span class="form-value">${escapeProfileHtml(label)}</span>
+          <span class="link-chev">${PROFILE_ICONS.chev}</span>
+        </span>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">${AFTER_MUSIC_LINE}</div></div>`;
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
@@ -21579,6 +21608,20 @@
       'machine-hqplayer': () => navigate('more/machine-hqplayer'),
       'machine-support': () => navigate('more/support'),
       'dump-window': () => navigate('more/databases'),
+      'after-music': async () => {
+        const id = await openSettingsPicker({ title: 'Wait after the music', options: AFTER_MUSIC_OPTIONS,
+                                              currentId: sync.after_music_min });
+        if (id == null) return;
+        await serialized('sync.settings', async () => {
+          const r = await fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type': 'application/json'},
+                                                        body: JSON.stringify({ after_music_min: Number(id) }) });
+          if (!r.ok) {
+            const data = await r.json().catch(() => ({}));
+            notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+          }
+          await readSync();
+        });
+      },
       'models-switch': async el => {
         const on = el.dataset.on === '1';
         const ok = await confirmDestructive(on ? {

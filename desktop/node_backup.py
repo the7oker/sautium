@@ -183,6 +183,9 @@ PERSON_SETTINGS = frozenset({
     # What LRCLIB sees of the person's library (LYRICS-2), not what the
     # machine computes
     "enrichment.lyrics_whole_library",
+    # How long the background waits after the music: the person's patience
+    # with a pause, his word (B-417)
+    "enrichment.after_music_min",
     "discovery.phantom_layer", "radio.streamed",
     "ai.provider", "ai.model", "ai.api_key", "ai.canonization_enabled",
     "albums.sort", "ui.language",

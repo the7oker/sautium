@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
-from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
@@ -282,7 +281,7 @@ class LyricsEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import Batches, OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
         batch_size = self.rows
@@ -290,11 +289,9 @@ class LyricsEmbeddingGenerator:
         total_rows = len(rows)
         total_batches = (total_rows + batch_size - 1) // batch_size
 
-        for batch_idx, batch_start in enumerate(tqdm(
-            range(0, total_rows, batch_size),
-            desc="Generating lyrics embeddings",
-            unit="batch",
-        )):
+        batches = Batches(total_rows, batch_size, cancel_flag, "Generating lyrics embeddings")
+        for batch_start in batches:
+            batch_idx = batch_start // batch_size
             # The seam holds no transaction: the flag may wait there while
             # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
             db.commit()
@@ -349,7 +346,7 @@ class LyricsEmbeddingGenerator:
             # Encode all chunks at once
             chunk_texts = [c[2] for c in all_chunks]
             try:
-                embeddings, left_out = self.encode(chunk_texts)
+                encoded = encode_at_seams(self.encode, chunk_texts, db, batches, batch_start)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -359,6 +356,9 @@ class LyricsEmbeddingGenerator:
                 logger.error(f"Encoding failed for batch at {batch_start}: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                continue    # cut: the seam, then the batch again (Batches)
+            embeddings, left_out = encoded
 
             # A track a chunk of which did not fit on the device even alone
             # fails whole, the rest of the batch is written

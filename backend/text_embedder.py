@@ -24,6 +24,7 @@ import logging
 import math
 import threading
 from bisect import bisect_left
+from collections import deque
 from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -97,6 +98,9 @@ def _load(model_name: str, device: str):
     model = model_cache.from_hub(SentenceTransformer, model_name, device=device,
                                  model_kwargs=_model_kwargs(device, dtype))
     logger.info(f"Text embedding model loaded ({dtype})")
+    # A pass that runs it stops at a module once its stop is set (B-417)
+    from device import watch_forwards
+    watch_forwards()
     return model
 
 
@@ -220,6 +224,53 @@ def encode(model, texts: List[str], *, batch_size: int,
             out[i] = vectors[j]
         left_out.update(group[j] for j in left)
     return out, left_out
+
+
+class Batches:
+    """The starts of a text pass's batches, in order (a console's progress
+    bar beside them). A batch whose forward was cut (encode_at_seams) is
+    taken again first, at the loop's next turn: after the pass's seam —
+    which ends the pass, or waits the music out, a person's run — and after
+    its load there, never inside the batch's own try. A pass with no seam
+    (cancel_flag None: a stream's lyrics) ends at a cut: nothing would wait
+    for the music, and its next forward would be cut at once."""
+
+    def __init__(self, total: int, size: int, cancel_flag, desc: str):
+        from tqdm import tqdm
+        self._starts = deque(range(0, total, size))
+        self._seamed = cancel_flag is not None
+        self._bar = tqdm(total=len(self._starts), desc=desc, unit="batch")
+
+    def __iter__(self):
+        try:
+            while self._starts:
+                start = self._starts.popleft()
+                self._bar.update(1)
+                yield start
+        finally:
+            self._bar.close()
+
+    def again(self, start: int) -> None:
+        if not self._seamed:
+            self._starts.clear()
+            return
+        self._starts.appendleft(start)
+        self._bar.update(-1)
+
+
+def encode_at_seams(encode, texts: List[str], db, batches: Batches, start: int):
+    """`encode(texts)` for the batch at `start`, or None where the pass's
+    stop cut its forward (device.ForwardCut: the music, the quiet hours, a
+    Stop — whatever its `cut_forwards` reads): nothing of the batch encoded,
+    the transaction ended as at every seam, and the batch put back to be
+    taken again after the seam (Batches.again)."""
+    from device import ForwardCut
+    try:
+        return encode(texts)
+    except ForwardCut:
+        db.commit()
+        batches.again(start)
+        return None
 
 
 def encode_query(model, text: str, *, device: str, max_tokens: int) -> np.ndarray:

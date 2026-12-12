@@ -53,6 +53,9 @@ def get_clap_model(model_name: str, device: str):
         model = model_cache.from_hub(ClapModel.from_pretrained, model_name,
                                      torch_dtype=dtype).to(device)
         model.eval()
+        # A pass that runs it stops at a module once its stop is set (B-417)
+        from device import watch_forwards
+        watch_forwards()
         if device == "cuda":
             import torch
             mem = torch.cuda.memory_allocated() / 1e9

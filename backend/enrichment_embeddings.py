@@ -21,7 +21,6 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import numpy as np
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
-from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
@@ -173,14 +172,11 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import Batches, OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
-        for batch_start in tqdm(
-            range(0, len(rows), self.rows),
-            desc="Artist bio embeddings",
-            unit="batch",
-        ):
+        batches = Batches(len(rows), self.rows, cancel_flag, "Artist bio embeddings")
+        for batch_start in batches:
             # The seam holds no transaction: the flag may wait there while
             # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
             db.commit()
@@ -210,7 +206,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
                 continue
 
             try:
-                embeddings, left_out = self.encode([c[2] for c in all_chunks])
+                encoded = encode_at_seams(self.encode, [c[2] for c in all_chunks], db, batches, batch_start)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -220,6 +216,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
                 logger.error(f"Encoding failed: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                continue    # cut: the seam, then the batch again (Batches)
+            embeddings, left_out = encoded
 
             # An artist a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
@@ -302,13 +301,10 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import Batches, OutOfMemory, chunked, encode_at_seams
         stopped = None
-        for batch_start in tqdm(
-            range(0, len(rows), self.rows),
-            desc="Genre desc embeddings",
-            unit="batch",
-        ):
+        batches = Batches(len(rows), self.rows, cancel_flag, "Genre desc embeddings")
+        for batch_start in batches:
             # The seam holds no transaction: the flag may wait there while
             # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
             db.commit()
@@ -338,7 +334,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                 continue
 
             try:
-                embeddings, left_out = self.encode([c[2] for c in all_chunks])
+                encoded = encode_at_seams(self.encode, [c[2] for c in all_chunks], db, batches, batch_start)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -348,6 +344,9 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                 logger.error(f"Encoding failed: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                continue    # cut: the seam, then the batch again (Batches)
+            embeddings, left_out = encoded
 
             # A genre a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written

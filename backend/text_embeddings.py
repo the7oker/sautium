@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
-from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
@@ -330,15 +329,13 @@ class TextEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory
+        from text_embedder import Batches, OutOfMemory, encode_at_seams
         stopped = None
         # Process in batches
         batch_size = self.batch_size
-        for batch_start in tqdm(
-            range(0, len(pending_track_ids), batch_size),
-            desc="Generating text embeddings",
-            unit="batch",
-        ):
+        batches = Batches(len(pending_track_ids), batch_size, cancel_flag,
+                          "Generating text embeddings")
+        for batch_start in batches:
             # The seam holds no transaction: the flag may wait there while
             # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
             db.commit()
@@ -381,7 +378,7 @@ class TextEmbeddingGenerator:
 
             # Encode batch
             try:
-                embeddings, left_out = self.encode(ordered_texts)
+                encoded = encode_at_seams(self.encode, ordered_texts, db, batches, batch_start)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(ordered_ids)
@@ -391,6 +388,9 @@ class TextEmbeddingGenerator:
                 logger.error(f"Encoding failed for batch starting at {batch_start}: {e}")
                 stats["failed"] += len(ordered_ids)
                 continue
+            if encoded is None:
+                continue    # cut: the seam, then the batch again (Batches)
+            embeddings, left_out = encoded
 
             # Create text embeddings linked to tracks
             batch_vectors = []

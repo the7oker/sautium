@@ -650,7 +650,7 @@ class AudioAnalyzer:
             # Schulze-length pieces at once would be ~14GB.
             # The tagger loads at the first batch that has something to tag;
             # the batches are cut before that, so the budget leaves room for it
-            from device import DeviceFull, audio_batch_budget_seconds, empty_cache
+            from device import DeviceFull, ForwardCut, audio_batch_budget_seconds, empty_cache
             from ensemble_instruments import RESIDENT_GB
             batch_budget_seconds = audio_batch_budget_seconds(
                 reserve_gb=0.0 if analysis_pace.resident("tagger") else RESIDENT_GB)
@@ -738,6 +738,12 @@ class AudioAnalyzer:
                         except DeviceFull as e:
                             stats["stopped"] = str(e)
                             stats["processed"] -= len(todo) - worked
+                            break
+                        except ForwardCut:
+                            # The run's stop came inside the tagger's forward
+                            # (device.cut_forwards, B-417): the batch ends at
+                            # this track, as at end_batch, nothing of it saved
+                            rest = [r for r, _ in todo[worked:]]
                             break
                         stats[outcome] += 1
                         wrote = wrote or outcome == "success"

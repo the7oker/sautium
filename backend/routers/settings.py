@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -662,8 +662,8 @@ codex_cli.auth.on_version_refused(_version_refused("codex"))
 #   sautium_load — the load meter's band change, with its snapshot
 #     (desktop/p2p/load_meter.message): the Library's word `load`, to the
 #     connections whose page shows the load.
-#   sautium_hours — the person's quiet hours moved outside this process (a
-#     life merge): they are resolved again (quiet_changed).
+#   sautium_hours — the person's quiet hours or wait after the music moved
+#     outside this process (a life merge): resolved again (quiet_changed).
 #
 # The guidance trail reads the identity state and the notices, so those two
 # also have it computed again; a page hears of it only when its set changed.
@@ -784,6 +784,13 @@ _DEFAULTS: Dict[str, Any] = {
     # opened (lrclib.ask; the owner's decision of 2026-12-11, LYRICS-2):
     # LRCLIB learns what is played, not the library.
     "enrichment.lyrics_whole_library": False,
+    # "Wait after the music": the background's model passes and the similar
+    # artists' round (never a person's analysis run) begin this many minutes after HQPlayer here last stopped or
+    # paused — one of AFTER_MUSIC_CHOICES, 0 at once; None = the profile's
+    # (after_music_by_default: 30 with no accelerator, at once with one).
+    # The person's (B-417, his word of 2026-12-12): read through
+    # after_music_min(), said to the switch by tail_changed()
+    "enrichment.after_music_min": None,
     # "Recognise instruments": the instrument pass (the AST+PaSST tagger,
     # after the sonic pass) and the tagging of streams. None = never set,
     # so the profile answers (HardwareProfile.instruments_by_default: on for
@@ -938,6 +945,27 @@ def lyrics_whole_library_on() -> bool:
     return bool(_read("enrichment.lyrics_whole_library"))
 
 
+AFTER_MUSIC_CHOICES = (0, 10, 30, 60)
+
+
+def after_music_min() -> int:
+    """The wait after the music, in minutes: the person's choice, or the
+    profile's while it was never set."""
+    value = _read("enrichment.after_music_min")
+    if value is None:
+        import hardware_profile
+        return hardware_profile.resolve().after_music_by_default
+    return int(value)
+
+
+def tail_changed() -> None:
+    """The wait after the music as this node keeps it now, said to the
+    switch (load_meter.Listening.set_tail): every hold that waits for it
+    reads it at once, and the background loop hears it. Its line says the
+    end in the person's zone, the quiet hours' (none: the machine's)."""
+    load_meter.listening.set_tail(after_music_min() * 60, _read("quiet.window_zone"))
+
+
 def quiet_on() -> bool:
     """Whether this machine keeps quiet hours: the owner's switch, or the
     profile's value while it was never moved."""
@@ -1090,6 +1118,9 @@ def quiet_changed() -> None:
     db_execute(f"NOTIFY {load_meter.QUIET_CHANNEL}")
     quiet_hours.changed()
     nightly.changed()
+    # The wait after the music says its end in the hours' zone, and a life
+    # merge (HOURS_CHANNEL) may have moved its length too
+    tail_changed()
 
 
 def start_quiet_hours() -> None:
@@ -1708,6 +1739,8 @@ def _sync_state() -> Dict[str, Any]:
         "announce_limit":          _read("sync.announce_limit"),
         "carry_limit":             _read("sync.carry_limit"),
         "background_enrichment":   bool(_read("enrichment.background_enabled")),
+        # This machine › Background work's "Wait after the music", minutes
+        "after_music_min":         after_music_min(),
         "reanalyze_imported":      bool(_read("enrichment.reanalyze_imported")),
         "relay_enabled":           bool(_read("p2p.relay_enabled")),
         "relay_clients":           _relay_client_count(),
@@ -3969,6 +4002,7 @@ class SyncPrefs(BaseModel):
     announce_limit:          Optional[int]  = None  # rare-artist tail size
     carry_limit:             Optional[int]  = None  # foreign tracks carried
     background_enrichment:   Optional[bool] = None
+    after_music_min:         Optional[Literal[AFTER_MUSIC_CHOICES]] = None
     reanalyze_imported:      Optional[bool] = None
     relay_enabled:           Optional[bool] = None
     diagnostics_enabled:     Optional[bool] = None
@@ -4003,6 +4037,9 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
     if req.carry_limit is not None:
         _write("sync.carry_limit",
                int(req.carry_limit) if req.carry_limit > 0 else None)
+    if req.after_music_min is not None:
+        _write("enrichment.after_music_min", int(req.after_music_min))
+        tail_changed()
     if req.reanalyze_imported is not None:
         # What the analysis rows count as done follows it (provenance.pending_sql)
         if _write("enrichment.reanalyze_imported", bool(req.reanalyze_imported)):
