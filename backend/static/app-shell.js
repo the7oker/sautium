@@ -15693,7 +15693,7 @@
   // The restart is promised only where the node makes it (`restarts`: a
   // host agent and the unit it recorded — B-235).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
-    title: `HQP DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
+    title: `HQPlayer's DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
     text: n.data && n.data.restarts
       ? 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.'
       : 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering until it is restarted.',

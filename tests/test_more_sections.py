@@ -221,11 +221,11 @@ def test_the_dac_gone_notice_names_hqplayers_dac():
     copy = src[at:src.index("\n  });\n", at) + len("\n  });")]
     out = json.loads(subprocess.run([NODE, "-e", DAC_COPY_DRIVER % {"copy": copy}],
                                     capture_output=True, check=True, text=True).stdout)
-    assert out["restarts"][0] == "HQP DAC is disconnected (Standa)"
+    assert out["restarts"][0] == "HQPlayer's DAC is disconnected (Standa)"
     assert out["restarts"][1].endswith("Sautium restarts it when the DAC returns.")
-    assert out["manual"][0] == "HQP DAC is disconnected (&lt;b>)"
+    assert out["manual"][0] == "HQPlayer's DAC is disconnected (&lt;b>)"
     assert out["manual"][1].endswith("HQPlayer stops answering until it is restarted.")
-    assert out["bare"][0] == "HQP DAC is disconnected"
+    assert out["bare"][0] == "HQPlayer's DAC is disconnected"
     assert out["bare"][2:] == ["HQPlayer on this machine", "more/machine-hqplayer"]
     assert "the DAC is back" not in src and "'DAC gone'" not in src
 
