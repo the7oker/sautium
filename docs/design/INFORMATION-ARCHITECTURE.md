@@ -132,7 +132,7 @@ widen, a line of tiles takes its tallest tile's height), and a capped list
 scrolls without shrinking its rows or tiles. The tiles: Library, Streaming
 library, Offline databases (not drawn on a Nano node holding none: eight
 tiles), Profile, My gear, AI assistant, Network, This machine, Support.
-This machine says the most urgent of a weak supply, HQPlayer's DAC gone
+This machine says the most urgent of a weak supply, "HQP DAC gone"
 (only while the output is HQPlayer on this machine and it runs, since
 2026-12-12, B-415), HQPlayer on it stopped or stuck, an update offered
 ("Update 0.3.6"), else the board ("Raspberry Pi 5"); Support says a

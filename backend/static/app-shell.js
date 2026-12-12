@@ -10320,7 +10320,7 @@
       // and the host's word has its unit running (hqp_here.dac_gone, B-415) — the word "HQPlayer
       // off" reads too — and a DAC gone is the cause of the HQPlayer stuck it leaves
       if (notices.get('power.undervoltage') || supplyWeak(_hardware && _hardware.power)) return ['bad', 'Weak supply'];
-      if (notices.get('hqplayer.dac_gone')) return ['bad', "HQPlayer's DAC gone"];
+      if (notices.get('hqplayer.dac_gone')) return ['bad', 'HQP DAC gone'];
       const here = this._here;
       const hqp = here && here.agent && here.here ? hqpHereState(here) : null;
       if (hqp === 'stopped') return ['off', 'HQPlayer off'];
@@ -15693,7 +15693,7 @@
   // The restart is promised only where the node makes it (`restarts`: a
   // host agent and the unit it recorded — B-235).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
-    title: `HQPlayer's DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
+    title: `HQP DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
     text: n.data && n.data.restarts
       ? 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.'
       : 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering until it is restarted.',

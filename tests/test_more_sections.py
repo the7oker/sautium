@@ -190,7 +190,7 @@ def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_chang
                               "library": ["", "", 1]}
     assert out["stopped"]["machine"] == ["HQPlayer off", "", 3]
     assert out["stuck"]["machine"] == ["HQPlayer stuck", "bad", 4] and out["stuck"]["support"] == ["2 requests", "attn", 3]
-    assert out["dac"]["machine"] == ["HQPlayer's DAC gone", "bad", 5]       # the cause of the HQPlayer stuck
+    assert out["dac"]["machine"] == ["HQP DAC gone", "bad", 5]       # the cause of the HQPlayer stuck
     assert out["weak"]["machine"] == ["Weak supply", "bad", 6]               # over the DAC gone
     assert out["dipped"]["machine"] == ["Weak supply", "bad", 6]             # a dip with a 5 A read: no redraw
     # an HQPlayer that is not this machine's says nothing on its tile
@@ -221,11 +221,11 @@ def test_the_dac_gone_notice_names_hqplayers_dac():
     copy = src[at:src.index("\n  });\n", at) + len("\n  });")]
     out = json.loads(subprocess.run([NODE, "-e", DAC_COPY_DRIVER % {"copy": copy}],
                                     capture_output=True, check=True, text=True).stdout)
-    assert out["restarts"][0] == "HQPlayer's DAC is disconnected (Standa)"
+    assert out["restarts"][0] == "HQP DAC is disconnected (Standa)"
     assert out["restarts"][1].endswith("Sautium restarts it when the DAC returns.")
-    assert out["manual"][0] == "HQPlayer's DAC is disconnected (&lt;b>)"
+    assert out["manual"][0] == "HQP DAC is disconnected (&lt;b>)"
     assert out["manual"][1].endswith("HQPlayer stops answering until it is restarted.")
-    assert out["bare"][0] == "HQPlayer's DAC is disconnected"
+    assert out["bare"][0] == "HQP DAC is disconnected"
     assert out["bare"][2:] == ["HQPlayer on this machine", "more/machine-hqplayer"]
     assert "the DAC is back" not in src and "'DAC gone'" not in src
 
