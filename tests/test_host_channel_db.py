@@ -624,7 +624,8 @@ def test_stop_sautium_is_refused_by_a_backup_an_update_or_a_node_that_would_not_
     _power_read(conn, {**ALLOWED, "linger": False})
     response = _signed(client, "/api/host/stop", {}, TOKEN.encode())
     assert (response.status_code, response.json()["detail"]) == (
-        409, "Sautium would not start again after this machine starts: run ./sautium power on it.")
+        409, "Sautium would not start again after this machine starts: on it, run ./sautium power in the folder "
+             "Sautium was installed in.")
     _power_read(conn, ALLOWED)
     with conn.cursor() as cur:
         cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")

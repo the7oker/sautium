@@ -59,7 +59,7 @@ from pydantic import BaseModel, Field
 
 import host_channel
 from db_pool import db_execute, db_query
-from desktop.console_command import AGENT, BY_HAND, LAUNCHER, LAUNCHER_COPY, LINUX, Place
+from desktop.console_command import AGENT, BY_HAND, LAUNCHER, LAUNCHER_COPY, LINUX, Place, console_command
 
 logger = logging.getLogger(__name__)
 
@@ -488,12 +488,12 @@ def machine_refusal(verb: str) -> Optional[str]:
     if state["going"] or _making_hold is not None:
         return MACHINE_GOING[state["going"]["act"] if state["going"] else verb]
     if not state["acts"][verb]:
-        return {"linger": "Sautium would not start again after this machine starts: run ./sautium power on it.",
+        run = console_command("power", Place(AGENT, host_folder()))
+        return {"linger": f"Sautium would not start again after this machine starts: on it, run {run}.",
                 "held": "Another program on this machine holds its shutdown: "
                         + "; ".join(f"{h['who']} ({h['why']})" for h in state["held"]),
                 }.get(state["missing"], f"This machine does not let Sautium "
-                                        f"{MACHINE_WORDS[verb].removesuffix(' this machine')} it: "
-                                        "run ./sautium power on it.")
+                                        f"{MACHINE_WORDS[verb].removesuffix(' this machine')} it: on it, run {run}.")
     if not _hold_the_making():
         return f"A backup is being made. Wait until it has finished, or cancel it, then {MACHINE_WORDS[verb]}."
     return None
