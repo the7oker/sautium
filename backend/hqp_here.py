@@ -102,6 +102,14 @@ def controllable(view: Optional[Dict[str, Any]]) -> bool:
     return bool(unit.get("loaded") and unit.get("runs_hqplayer"))
 
 
+def stopped_by_host() -> bool:
+    """The host's last word has HQPlayer's unit stopped (inactive, or
+    failed) — never asked of HQPlayer itself."""
+    if not host_channel.available():
+        return False
+    return ((host_view() or {}).get("unit") or {}).get("active") in ("inactive", "failed")
+
+
 def here():
     """The link of the HQPlayer this node drives, when it is on this machine
     — as the link decided (HqpLink.here)."""
@@ -134,8 +142,7 @@ def look() -> Optional[str]:
         return None
     if why is None:
         return "running"
-    unit = ((host_view() or {}).get("unit") or {}) if host_channel.available() else {}
-    if unit.get("active") in ("inactive", "failed"):
+    if stopped_by_host():
         return "stopped"
     # The dial's own reason, as the link kept it (a circuit the last failed
     # connect opened stands for that connect): refused is a port nobody
@@ -156,7 +163,8 @@ def follow() -> None:
     HQPlayer on this machine and its output is not that HQPlayer — asked at
     every event that moves either (an output switch, a pick, the node's
     start), never on a timer. A watch let go clears its word first: the one
-    that replaces it is the only one heard."""
+    that replaces it is the only one heard. The same events move whether a
+    DAC away is the output's (dac_gone): the notices hear them."""
     global _watching
     from desktop.p2p import load_meter
     with _watch_lock:
@@ -169,6 +177,12 @@ def follow() -> None:
             load_meter.listening.set(False, SOURCE)
         if link is not None and _watching is None:
             _watching = link.watch(_heard)
+    # The DAC's notice stands only while the output is HQPlayer here
+    # (dac_gone): a DAC away is said again at every event that moves that
+    with _dac.lock:
+        away = _dac.gone_since is not None
+    if away:
+        _said()
 
 
 def _wanted():
@@ -267,10 +281,20 @@ def dac_state() -> Dict[str, Any]:
 
 def dac_gone() -> Optional[str]:
     """When HQPlayer's DAC left, while it stays away — the notice
-    `hqplayer.dac_gone` — or None. Only for the card HQPlayer plays to now."""
+    `hqplayer.dac_gone` — or None. Said only where that DAC is the node's
+    way to sound (B-415): the saved output is HQPlayer, the one this node
+    drives is on this machine, HQPlayer plays to that card now, and the
+    host's word does not have it stopped. With the output a renderer, the
+    browser or another HQPlayer, or HQPlayer here not running, a card gone
+    is the DAC row of HQPlayer on this machine alone: Sautium has no output
+    of its own to a DAC. Every event that moves the output or the pick says
+    the set again (follow), the host's word too (routers.host)."""
     with _dac.lock:
         if _dac.gone_since is None:
             return None
+    from routers.settings import _read
+    if _read("output.type") != "hqplayer" or here() is None or stopped_by_host():
+        return None
     return dac_state()["gone_since"]
 
 

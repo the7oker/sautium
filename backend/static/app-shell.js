@@ -10315,9 +10315,12 @@
         return n ? ['attn', n === 1 ? '1 request' : `${n} requests`] : null;
       }
       if (key !== 'machine') return null;
-      // the most urgent first (MORE-IA-2 § 4.1): the supply, HQPlayer here, an update, else the board
+      // the most urgent first (MORE-IA-2 § 4.1): the supply, HQPlayer here, an update, else the board.
+      // HQPlayer's DAC before its state: the notice stands only while the output is HQPlayer here
+      // and its unit runs (hqp_here.dac_gone, B-415), so it never meets "HQPlayer off", and a DAC
+      // gone is the cause of the HQPlayer stuck it leaves
       if (notices.get('power.undervoltage') || supplyWeak(_hardware && _hardware.power)) return ['bad', 'Weak supply'];
-      if (notices.get('hqplayer.dac_gone')) return ['bad', 'DAC gone'];
+      if (notices.get('hqplayer.dac_gone')) return ['bad', "HQPlayer's DAC gone"];
       const here = this._here;
       const hqp = here && here.agent && here.here ? hqpHereState(here) : null;
       if (hqp === 'stopped') return ['off', 'HQPlayer off'];
@@ -11540,7 +11543,7 @@
       this.restartSeen = at;
       if (seen === undefined || !at || (seen && at <= seen)) return;
       notices.toast({ kind: 'info', passive: true, key: 'hqplayer.restarted_by_node',
-                      title: 'HQPlayer restarted — the DAC is back.', text: '' });
+                      title: "HQPlayer restarted — its DAC is back.", text: '' });
     },
   };
   libraryWake.onEvent('hqplayer_here', () => hqpHere.read());
@@ -15683,12 +15686,14 @@
              why: () => navigate('more/hqplayer') };
   };
   // HQPlayer's DAC left and has not come back (backend/hqp_here.py, the
-  // kernel's word): its standing state is the DAC row of This machine ›
-  // HQPlayer on this machine, where its action leads.
+  // kernel's word), while the output is HQPlayer here and it runs — Sautium
+  // has no output of its own to a DAC, so the words name HQPlayer's (B-415):
+  // its standing state is the DAC row of This machine › HQPlayer on this
+  // machine, where its action leads.
   // The restart is promised only where the node makes it (`restarts`: a
   // host agent and the unit it recorded — B-235).
   NOTICE_COPY['hqplayer.dac_gone'] = n => ({
-    title: `The DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
+    title: `HQPlayer's DAC is disconnected${n.data && n.data.card ? ` (${escapeHtml(n.data.card)})` : ''}`,
     text: n.data && n.data.restarts
       ? 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering — Sautium restarts it when the DAC returns.'
       : 'HQPlayer cannot play until it is back. If it was playing, HQPlayer stops answering until it is restarted.',

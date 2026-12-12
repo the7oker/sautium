@@ -2411,7 +2411,8 @@ def _notice_items() -> List[Dict[str, Any]]:
                                "title": run["title"]}})
     # HQPlayer's DAC unplugged, while it stays away (hqp_here: the kernel's
     # word, by the card's name in HQPlayer's settings) — HQPlayer cannot play,
-    # and one that played when it went answers nothing until a restart
+    # and one that played when it went answers nothing until a restart. Only
+    # while the output is HQPlayer here and it runs: dac_gone holds the rule
     import hqp_here
     gone = hqp_here.dac_gone()
     if gone:

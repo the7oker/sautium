@@ -171,8 +171,9 @@ process.stdout.write(JSON.stringify(out));
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_changes():
     """MORE-IA-2 § 4.1: This machine's line says a weak supply (a supply
-    under 5 A read this start, or a dip), then the DAC gone, then HQPlayer
-    here stopped or stuck, then an update offered, else the board as a
+    under 5 A read this start, or a dip), then HQPlayer's DAC gone (its
+    notice stands only while the output is HQPlayer here and it runs,
+    B-415), then HQPlayer here stopped or stuck, then an update offered, else the board as a
     person names it; Support's the requests waiting. A tile with nothing to
     say keeps an empty line; a paint that changes nothing writes nothing
     (the drawer listens to every notices snapshot)."""
@@ -189,12 +190,45 @@ def test_a_tiles_state_line_says_the_most_urgent_and_is_drawn_only_when_it_chang
                               "library": ["", "", 1]}
     assert out["stopped"]["machine"] == ["HQPlayer off", "", 3]
     assert out["stuck"]["machine"] == ["HQPlayer stuck", "bad", 4] and out["stuck"]["support"] == ["2 requests", "attn", 3]
-    assert out["dac"]["machine"] == ["DAC gone", "bad", 5]
+    assert out["dac"]["machine"] == ["HQPlayer's DAC gone", "bad", 5]       # the cause of the HQPlayer stuck
     assert out["weak"]["machine"] == ["Weak supply", "bad", 6]               # over the DAC gone
     assert out["dipped"]["machine"] == ["Weak supply", "bad", 6]             # a dip with a 5 A read: no redraw
     # an HQPlayer that is not this machine's says nothing on its tile
     assert out["elsewhere"]["machine"] == ["Raspberry Pi 5", "", 7] and out["elsewhere"]["support"] == ["", "", 4]
 
+
+
+DAC_COPY_DRIVER = r"""
+'use strict';
+const escapeHtml = s => String(s).replace(/</g, '&lt;');
+let went = null;
+const navigate = to => { went = to; };
+const NOTICE_COPY = {};
+%(copy)s
+const say = data => { const c = NOTICE_COPY['hqplayer.dac_gone']({ key: 'hqplayer.dac_gone', data });
+  c.action.run(); return [c.title, c.text, c.action.label, went]; };
+process.stdout.write(JSON.stringify({ restarts: say({ card: 'Standa', restarts: true }),
+                                      manual: say({ card: '<b>', restarts: false }), bare: say(null) }));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_the_dac_gone_notice_names_hqplayers_dac():
+    """B-415: Sautium has no output of its own to a DAC, so the toast and the
+    row under the DAC on HQPlayer on this machine (the same copy) name
+    HQPlayer's; the restart is promised only where the node makes it."""
+    src = _shell()
+    at = src.index("  NOTICE_COPY['hqplayer.dac_gone'] = n => ({")
+    copy = src[at:src.index("\n  });\n", at) + len("\n  });")]
+    out = json.loads(subprocess.run([NODE, "-e", DAC_COPY_DRIVER % {"copy": copy}],
+                                    capture_output=True, check=True, text=True).stdout)
+    assert out["restarts"][0] == "HQPlayer's DAC is disconnected (Standa)"
+    assert out["restarts"][1].endswith("Sautium restarts it when the DAC returns.")
+    assert out["manual"][0] == "HQPlayer's DAC is disconnected (&lt;b>)"
+    assert out["manual"][1].endswith("HQPlayer stops answering until it is restarted.")
+    assert out["bare"][0] == "HQPlayer's DAC is disconnected"
+    assert out["bare"][2:] == ["HQPlayer on this machine", "more/machine-hqplayer"]
+    assert "the DAC is back" not in src and "'DAC gone'" not in src
 
 def test_mores_sections_have_their_addresses_and_the_ways_in_lead_there():
     """MORE-IA-2 § 7: Network, This machine (its HQPlayer page under it),

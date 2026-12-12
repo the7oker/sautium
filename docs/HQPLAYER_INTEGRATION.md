@@ -3512,6 +3512,14 @@ takes connections and answers nothing, and hours later its control thread
 ends. Plugging the DAC back revives nothing; a restart does. The node hears
 the DAC leave and return (the kernel's sound-card events), says it while
 it is away, and at its return restarts an HQPlayer that does not answer.
+Since 2026-12-12 (DAC-GONE-1, B-415) the notice (`hqplayer.dac_gone`, "HQPlayer's
+DAC is disconnected") stands only while the saved output is the HQPlayer on
+this machine, HQPlayer plays to that card, and the host's word does not
+have its unit stopped (`hqp_here.dac_gone`): with the output a renderer,
+the browser or another HQPlayer, Sautium plays to no DAC, and the card's
+absence is the DAC row of More › This machine › HQPlayer on this machine
+alone. The restart at the return is unchanged: it serves whoever plays
+through HQPlayer.
 
 ### Firewall
 HQPlayer's machine lets the node in on TCP 4321 (control), UDP 4321
