@@ -102,6 +102,14 @@ MAKING_LOCK_KEY = 0x5342434B          # "SBCK": one backup of a node being made
 # Held by a person's backup from its taking the place of a weekly one that
 # waits for the music to its own end (B-244)
 SUPERSEDE_LOCK_KEY = 0x53425350       # "SBSP"
+# Said as a maker takes the making's lock and as it lets it go (PlaybackHold:
+# say_making, close): the pages' This machine reads again what keeps its
+# acts from going (routers/host.machine_state's `busy`, the word `backup`).
+# A maker killed outright says nothing — its lock goes with its session —
+# but the Web UI's job, its parent, says it at the child's end
+# (backup_job._follow); a killed console's or weekly task's is right again
+# at the page's next read. The act's own try of the lock is the guard either way.
+MAKING_CHANNEL = "sautium_backup_making"
 
 # The session of a backup being made (the making's lock) that waits for the
 # music (the playback lock asked, not granted): a weekly maker paused. Its pid.
@@ -436,8 +444,16 @@ class PlaybackHold:
         except psycopg2.Error:
             pass
 
+    def say_making(self) -> None:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT pg_notify(%s, 'made')", (MAKING_CHANNEL,))
+
     def close(self) -> None:
         try:
+            with self._conn.cursor() as cur:
+                # Let go before it is said: a page that reads at the word finds it free
+                cur.execute("SELECT pg_advisory_unlock_all()")
+                cur.execute("SELECT pg_notify(%s, 'ended')", (MAKING_CHANNEL,))
             self._conn.close()
         except psycopg2.Error:
             pass
@@ -498,6 +514,7 @@ def create(*, out_dir: Optional[Path] = None,
     cancel._hold = hold
     try:
         took_place = hold.sole_maker(person=beside_music)
+        hold.say_making()
         out = Path(out_dir) if out_dir else backup_dir()
         out.mkdir(parents=True, exist_ok=True)
         have = _room(out)

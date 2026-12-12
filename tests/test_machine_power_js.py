@@ -66,7 +66,7 @@ def _parts(cases: dict) -> dict:
     """Each case: [the console's place, the host answer's machine, the floor holding]."""
     fns = "\n".join([_console_command(), "window.Sautium.consoleCommand = consoleCommand;",
                      _block("function copyButtonHtml(attr, label) {"), _block("function consoleCommandHtml(args) {"),
-                     _until("const MACHINE_GOING = {", "\n  // The floor's countdown on This machine")])
+                     _until("const machineSince = ", "\n  // The captions' clocks on This machine")])
     driver = PRELUDE + fns + r"""
 const out = {};
 for (const [name, [place, machine, floor]] of Object.entries(%s)) {
@@ -81,20 +81,25 @@ process.stdout.write(JSON.stringify(out));
 AGENT = {"kind": "agent", "folder": "/home/u/sautium"}
 
 STOP = '<button class="btn btn-secondary" type="button" data-action="machine-stop">Stop Sautium</button>'
+STOP_OFF = STOP.replace('"machine-stop">', '"machine-stop" disabled>')
 CHECK = ('<button class="btn btn-secondary" type="button" data-action="machine-power-check">'
          'Check again</button>')
 PAIR = ('<div class="btn-row"><button class="btn btn-secondary" type="button" data-action="machine-reboot">'
         'Restart machine</button><button class="btn btn-secondary" type="button" data-action="machine-poweroff">'
         'Turn off machine</button></div>')
-NO_STOP = {"row": "", "button": ""}
+PAIR_OFF = PAIR.replace('"machine-reboot">', '"machine-reboot" disabled>').replace(
+    '"machine-poweroff">', '"machine-poweroff" disabled>')
+NO_STOP = {"row": "", "button": "", "note": ""}
+SINCE = '<span class="mono" data-machine-since></span>'
+
+
+def _caption(html: str) -> str:
+    return f'<div class="helper-line" data-machine-hold>{html}</div>'
 
 
 def test_the_buttons_stand_where_the_agents_read_lets_the_acts():
     out = _parts({
         "allowed": [AGENT, ALLOWED],
-        "asked": [AGENT, {**ALLOWED, "going": {"act": "poweroff", "stage": "asked"}}],
-        "stopping": [AGENT, {**ALLOWED, "going": {"act": "reboot", "stage": "stopping"}}],
-        "stop stopping": [AGENT, {**ALLOWED, "going": {"act": "stop", "stage": "stopping"}}],
         "refused": [AGENT, {**ALLOWED, "said": {"act": "reboot", "outcome": "floor",
                                                 "detail": "this machine was restarted from Sautium 3 min ago; <b>"}}],
         "stop failed": [AGENT, {**ALLOWED, "said": {"act": "stop", "outcome": "failed",
@@ -102,36 +107,86 @@ def test_the_buttons_stand_where_the_agents_read_lets_the_acts():
                                                               "Sautium was started again."}}],
     })
     # the machine's two in Hardware; Stop Sautium the Sautium group's
-    assert out["allowed"] == {"rows": "", "buttons": PAIR, "note": "", "stop": {"row": "", "button": STOP}}
-    assert _text(out["asked"]["rows"]) == "Turn off asked…" and out["asked"]["stop"]["row"] == ""
-    assert out["asked"]["buttons"].count(" disabled>") == 2
-    assert out["asked"]["stop"]["button"] == STOP.replace('"machine-stop">', '"machine-stop" disabled>')
-    # each act's line in its own group
-    assert out["stop stopping"]["rows"] == "" and _text(out["stop stopping"]["stop"]["row"]) == (
-        "Stopping: music first, then Sautium. This page loses it once it has stopped.")
-    assert out["stop stopping"]["buttons"].count(" disabled>") == 2
+    assert out["allowed"] == {"rows": "", "buttons": PAIR, "note": "",
+                              "stop": {"row": "", "button": STOP, "note": ""}}
+    # what the agent answered is the card's line, in the act's own group; nothing is held back by it
     assert _text(out["stop failed"]["stop"]["row"]) == (
         "Not stopped: the database did not stop cleanly (exit 137). Sautium was started again.")
-    assert _text(out["stopping"]["rows"]) == "Restarting: Sautium is stopping, then this machine restarts."
+    assert out["stop failed"]["rows"] == "" and out["stop failed"]["stop"]["button"] == STOP
     # the agent's words, escaped: a refusal's detail is text
     assert _text(out["refused"]["rows"]) == "Not restarted: this machine was restarted from Sautium 3 min ago; &lt;b&gt;"
-    assert " disabled" not in out["refused"]["buttons"]
+    assert out["refused"]["buttons"] == PAIR and out["refused"]["stop"]["row"] == ""
+
+
+def test_an_act_under_way_says_itself_and_its_time_under_every_button_it_holds_back():
+    """The owner's word (2026-12-12): why and how long, under the disabled
+    buttons in each group — never above them in the card. The time is the
+    clock's to write (machineClock), from the answer's since_s."""
+    going = {(act, stage): [AGENT, {**ALLOWED, "going": {"act": act, "stage": stage, "since_s": 12}}]
+             for act in ("stop", "reboot", "poweroff") for stage in ("asked", "stopping")}
+    out = _parts({f"{act} {stage}": case for (act, stage), case in going.items()})
+    words = {
+        "stop asked": f"Stop asked {SINCE} ago: waiting for the host agent to take it.",
+        "stop stopping": f"Stopping for {SINCE}: music first, then Sautium. This page loses it once Sautium "
+                         "has stopped.",
+        "reboot asked": f"Restart asked {SINCE} ago: waiting for the host agent to take it.",
+        "reboot stopping": f"Restarting for {SINCE}: Sautium stops, then this machine restarts. This page comes "
+                           "back with Sautium.",
+        "poweroff asked": f"Turn off asked {SINCE} ago: waiting for the host agent to take it.",
+        "poweroff stopping": f"Turning off for {SINCE}: Sautium stops, then this machine turns off.",
+    }
+    for name, said in words.items():
+        assert out[name] == {"rows": "", "buttons": PAIR_OFF, "note": _caption(said),
+                             "stop": {"row": "", "button": STOP_OFF, "note": _caption(said)}}, name
+
+
+def test_an_update_or_a_backup_holds_the_three_back_and_says_until_when():
+    out = _parts({
+        "update": [AGENT, {**ALLOWED, "busy": {"why": "update", "since_s": 40}}],
+        "backup": [AGENT, {**ALLOWED, "busy": {"why": "backup", "since_s": 95}}, True],
+        "backup, held too": [AGENT, {**ALLOWED, "acts": NO_RIGHT, "missing": "held",
+                                     "held": [{"who": "apt", "why": "upgrading"}],
+                                     "busy": {"why": "backup", "since_s": 95}}],
+    })
+    assert out["update"]["buttons"] == PAIR_OFF and out["update"]["stop"]["button"] == STOP_OFF
+    assert out["update"]["note"] == _caption(f"Sautium is updating: these come back when it is back. {SINCE} so far.")
+    assert out["update"]["stop"]["note"] == _caption(
+        f"Sautium is updating: Stop Sautium comes back when it is back. {SINCE} so far.")
+    # a backup's words win the floor's: the floor that ends behind it is not said
+    assert out["backup"]["buttons"] == PAIR_OFF and out["backup"]["stop"]["button"] == STOP_OFF
+    assert out["backup"]["note"] == _caption(f"A backup is being made: these come back when it ends. {SINCE} so far.")
+    assert out["backup"]["stop"]["note"] == _caption(
+        f"A backup is being made: Stop Sautium comes back when it ends. {SINCE} so far.")
+    assert "data-machine-floor" not in json.dumps(out["backup"])
+    assert out["backup, held too"]["note"] == out["backup"]["note"]
+    assert out["backup, held too"]["buttons"] == PAIR_OFF + f'<div class="btn-row single">{CHECK}</div>'
+
+
+def test_another_programs_hold_on_the_shutdown_is_said_under_the_two_it_holds_back():
+    out = _parts({"held": [AGENT, {**ALLOWED, "acts": NO_RIGHT, "missing": "held",
+                                   "held": [{"who": "unattended-upgrades", "why": "Upgrading <packages>"}]}, True]})
+    held = out["held"]
+    assert held["rows"] == ""
+    assert held["buttons"] == PAIR_OFF + f'<div class="btn-row single">{CHECK}</div>'
+    assert held["note"] == _caption(
+        "Another program holds this machine's shutdown (unattended-upgrades: Upgrading &lt;packages&gt;): these "
+        "come back when it lets go and Check again reads it.")
+    # Stop Sautium needs no right of logind's: it stays
+    assert held["stop"] == {"row": "", "button": STOP, "note": ""}
 
 
 def test_within_the_floor_the_machines_two_stand_disabled_with_the_time_left_under_them():
     """Shown, not hidden; the digits are the clock's to write, so the markup
     is the same from one second to the next (the group is not drawn again)."""
     out = _parts({"floor": [AGENT, ALLOWED, True], "a stop going": [AGENT, {**ALLOWED, "going": {
-        "act": "stop", "stage": "asked"}}, True]})
-    assert out["floor"]["buttons"] == PAIR.replace('type="button" data-action="machine-reboot">',
-                                                   'type="button" data-action="machine-reboot" disabled>').replace(
-        'data-action="machine-poweroff">', 'data-action="machine-poweroff" disabled>')
-    assert out["floor"]["note"] == (
-        '<div class="helper-line" data-machine-floor-line>Protected for <span class="mono" data-machine-floor>'
-        "</span> more after this machine's start, so a stuck request cannot restart it again and again. "
-        "Stop Sautium works now.</div>")
-    assert out["floor"]["stop"] == {"row": "", "button": STOP}           # Stop Sautium has no floor
-    assert out["a stop going"]["buttons"].count(" disabled>") == 2
+        "act": "stop", "stage": "asked", "since_s": 0}}, True]})
+    assert out["floor"]["buttons"] == PAIR_OFF
+    assert out["floor"]["note"] == _caption(
+        'Protected for <span class="mono" data-machine-floor></span> more after this machine\'s start, so a stuck '
+        "request cannot restart it again and again. Stop Sautium works now.")
+    assert out["floor"]["stop"] == {"row": "", "button": STOP, "note": ""}      # Stop Sautium has no floor
+    assert out["a stop going"]["buttons"] == PAIR_OFF
+    assert "data-machine-floor" not in out["a stop going"]["note"]
 
 
 def test_what_is_missing_is_said_with_the_one_command_and_check_again():
@@ -139,15 +194,13 @@ def test_what_is_missing_is_said_with_the_one_command_and_check_again():
         "right": [AGENT, {**ALLOWED, "acts": NO_RIGHT, "missing": "right"}],
         "linger, before the agent's folder": [{"kind": "agent", "folder": None},
                                               {**ALLOWED, "acts": NONE, "missing": "linger"}],
-        "held": [AGENT, {**ALLOWED, "acts": NO_RIGHT, "missing": "held",
-                         "held": [{"who": "unattended-upgrades", "why": "Upgrading <packages>"}]}],
         "refused, right gone since": [AGENT, {**ALLOWED, "acts": NO_RIGHT,
                                               "missing": "right", "said": {"act": "poweroff", "outcome": "refused",
                                                                            "detail": "logind answered challenge"}}],
     })
     assert {case["buttons"] for case in out.values()} == {f'<div class="btn-row single">{CHECK}</div>'}
     # Stop Sautium needs no right of logind's: in its own group where only that is missing
-    assert [out[k]["stop"]["button"] for k in ("right", "held", "refused, right gone since")] == [STOP] * 3
+    assert [out[k]["stop"]["button"] for k in ("right", "refused, right gone since")] == [STOP] * 2
     assert out["linger, before the agent's folder"]["stop"] == NO_STOP
     assert _text(out["right"]["rows"]) == (
         "Restarting or turning off this machine from here needs one step on it, by its administrator: run "
@@ -156,9 +209,6 @@ def test_what_is_missing_is_said_with_the_one_command_and_check_again():
         "Stopping Sautium, restarting or turning off this machine from here needs one step on it, by its "
         "administrator, so that Sautium starts again with the machine: run ./sautium power in the folder Sautium "
         "was installed in Copy , then Check again.")
-    assert _text(out["held"]["rows"]) == (
-        "Restarting or turning off this machine from here waits: another program holds its shutdown "
-        "(unattended-upgrades: Upgrading &lt;packages&gt;).")
     assert _text(out["refused, right gone since"]["rows"]).startswith(
         "Not turned off: logind answered challenge Restarting or turning off")
 
@@ -177,7 +227,7 @@ def test_no_agent_no_buttons_and_the_linux_files_node_is_told_the_agent_brings_t
         assert out[name] == {"rows": "", "buttons": "", "note": "", "stop": NO_STOP}, name
     # the Hardware group carries the two, the floor read off the clock; This machine's actions run them
     assert "const power = machinePowerParts(host, floor);" in SOURCE
-    assert "hardware: machineHardwareGroup(hw, sync, host, floor.holds())," in SOURCE
+    assert "hardware: machineHardwareGroup(hw, sync, host, clock.holds())," in SOURCE
     assert "extra: power.note," in SOURCE
     for action in ("'machine-stop': () => machineAct('stop', hw.stop_wait),",
                    "'machine-reboot': () => machineAct('reboot', hw.stop_wait),",
@@ -189,7 +239,7 @@ def test_no_agent_no_buttons_and_the_linux_files_node_is_told_the_agent_brings_t
 def test_stop_sautium_stands_beside_restart_sautium():
     """The owner's word (2026-12-12): in the Sautium group, two a row — the
     trail's Support, where a listener stopped, on a row of its own."""
-    fns = "\n".join([_block("function settingsGroup({"), _until("const MACHINE_GOING = {",
+    fns = "\n".join([_block("function settingsGroup({"), _until("const machineSince = ",
                                                                 "\n  // Restart machine and Turn off machine, for"),
                      _block("function machineSautiumGroup(hw, host) {")])
     driver = PRELUDE + r"""
@@ -203,7 +253,7 @@ process.stdout.write(JSON.stringify({
   trail: buttons(machineSautiumGroup({ restartable: true, listeners_stopped: [1] }, { machine: allowed })),
   noAgent: buttons(machineSautiumGroup({ restartable: true, listeners_stopped: [] }, { machine: null })),
   stopping: machineSautiumGroup({ restartable: true, listeners_stopped: [] },
-                                { machine: { ...allowed, going: { act: 'stop', stage: 'stopping' } } }),
+                                { machine: { ...allowed, going: { act: 'stop', stage: 'stopping', since_s: 3 } } }),
 }));
 """ % json.dumps(ALLOWED)
     out = _node(driver)
@@ -214,8 +264,10 @@ process.stdout.write(JSON.stringify({
         f'data-guide="listen_stopped">Restart Sautium</button>{STOP}</div><div class="btn-row single">'
         '<button class="btn btn-secondary" type="button" data-action="machine-support">Support</button></div>')
     assert out["noAgent"] == f'<div class="btn-row single">{restart}</div>'
-    assert "Stopping: music first, then Sautium." in out["stopping"]
-    assert '"machine-stop" disabled>' in out["stopping"]
+    # the caption under the buttons, never in the card above them
+    assert out["stopping"].endswith(f'<div class="btn-row">{restart}{STOP_OFF}</div>' + _caption(
+        f"Stopping for {SINCE}: music first, then Sautium. This page loses it once Sautium has stopped.")
+        + "</section>")
 
 
 CLOCK = r"""
@@ -226,9 +278,12 @@ const setTimeout = (fn, ms) => { const t = { id: nextId++, at: now + ms, fn }; t
 const clearTimeout = id => { timers = timers.filter(t => t.id !== id); };
 const fetch = () => { fetched += 1; };
 const document = { hidden: false };
-const digits = { textContent: '' };
-let shown = true;
-const root = { querySelectorAll: () => (shown ? [digits] : []), querySelector: () => (shown ? digits : null) };
+// What the drawn captions hold: the floor's digits, the time an act or a hold has run
+const els = { '[data-machine-floor]': { textContent: '' }, '[data-machine-since]': { textContent: '' } };
+const shown = new Set(['[data-machine-floor]']);
+const digits = els['[data-machine-floor]'], since = els['[data-machine-since]'];
+const root = { querySelectorAll: sel => (shown.has(sel) ? [els[sel]] : []),
+               querySelector: sel => (shown.has(sel) ? els[sel] : null) };
 const run = until => {
   for (;;) {
     timers.sort((a, b) => a.at - b.at);
@@ -244,11 +299,11 @@ const run = until => {
 
 
 def test_the_floors_countdown_writes_the_time_left_and_ends_on_the_deadline_reading_nothing():
-    driver = CLOCK + _block("function machineFloorClock(root, ended) {") + r"""
+    driver = CLOCK + _block("function machineClock(root, ended) {") + r"""
 const out = { said: [], ended: 0 };
-const clock = machineFloorClock(root, () => { out.ended += 1; shown = false; clock.follow(); });
+const clock = machineClock(root, () => { out.ended += 1; shown.delete('[data-machine-floor]'); clock.follow(); });
 now = 5000.4;
-clock.set(462);
+clock.set(462, null);
 clock.follow();
 out.said.push(digits.textContent, clock.holds());
 run(now + 1000); out.said.push(digits.textContent);
@@ -261,12 +316,14 @@ document.hidden = false; clock.follow(); out.said.push(digits.textContent);
 run(now + 400000);
 out.holds = clock.holds(); out.timers = timers.length; out.fetched = fetched;
 // ended while hidden: the digits still standing, shown again ends it
-shown = true; out.ended = 0;
-clock.set(3); clock.follow(); document.hidden = true; clock.follow();
+shown.add('[data-machine-floor]'); out.ended = 0;
+clock.set(3, null); clock.follow(); document.hidden = true; clock.follow();
 now += 5000; document.hidden = false; clock.follow();
 out.endedHidden = out.ended;
 // the screen left: no tick stays
-shown = true; clock.set(100); clock.follow(); clock.stop(); out.afterStop = timers.length;
+shown.add('[data-machine-floor]'); clock.set(100, null); clock.follow(); clock.stop(); out.afterStop = timers.length;
+// a floor behind another hold (its digits not drawn): no tick for it
+shown.clear(); clock.set(100, null); clock.follow(); out.unseenFloor = timers.length;
 process.stdout.write(JSON.stringify(out));
 """
     out = _node(driver)
@@ -276,17 +333,57 @@ process.stdout.write(JSON.stringify(out));
     assert out["fetched"] == 0                                   # a display: never a read of the node
     assert out["endedHidden"] == 1
     assert out["afterStop"] == 0
+    assert out["unseenFloor"] == 0
+
+
+def test_the_time_an_act_or_a_hold_has_run_counts_up_from_the_answer_reading_nothing():
+    """An act asked, an update, a backup being made: how long so far, from
+    the answer's since_s by this page's clock; one timer however long it
+    runs, none hidden, none once its word ended it (the screen redrawn)."""
+    driver = CLOCK + _block("function machineClock(root, ended) {") + r"""
+shown.clear(); shown.add('[data-machine-since]');
+const out = { said: [], ended: 0 };
+const clock = machineClock(root, () => { out.ended += 1; });
+now = 1000.7;
+clock.set(0, 95);
+clock.follow();
+out.said.push(since.textContent, clock.holds());
+run(now + 1000); out.said.push(since.textContent);
+run(now + 3600 * 1000); out.said.push(since.textContent);
+out.timersWhileCounting = timers.length;
+document.hidden = true; clock.follow(); out.hiddenTimers = timers.length;
+run(now + 30000);
+document.hidden = false; clock.follow(); out.said.push(since.textContent);
+// its word redrew the screen without the hold: the next answer states none
+shown.clear(); clock.set(0, null); clock.follow();
+out.timersAfter = timers.length; out.fetched = fetched; out.endedCalls = out.ended;
+// a stop asked within the floor: both counted, one timer
+shown.add('[data-machine-floor]'); shown.add('[data-machine-since]');
+clock.set(30, 0); clock.follow(); out.both = [digits.textContent, since.textContent, timers.length];
+run(now + 2000); out.both.push(digits.textContent, since.textContent, timers.length);
+clock.stop();
+process.stdout.write(JSON.stringify(out));
+"""
+    out = _node(driver)
+    assert out["said"] == ["1:35", False, "1:36", "61:36", "62:06"]
+    assert out["timersWhileCounting"] == 1 and out["hiddenTimers"] == 0
+    assert out["timersAfter"] == 0 and out["fetched"] == 0 and out["endedCalls"] == 0
+    assert out["both"] == ["0:30", "0:00", 1, "0:28", "0:02", 1]
 
 
 def test_the_screen_counts_from_the_host_answer_and_stops_the_clock_when_it_leaves():
     block = SOURCE[SOURCE.index("  async function renderMachine(root) {"):]
     block = block[:block.index("\n  }\n", block.index("const ACTIONS = {"))]
-    assert "const floor = machineFloorClock(body, () => draw());" in block
-    assert "floor.set(said.machine ? said.machine.floor_left : 0);" in block
-    assert "      floor.follow();\n      if (!moved) return;" in block
-    assert "document.addEventListener('visibilitychange', floorSeen);" in block
-    assert ("subs.add({ abort: () => { document.removeEventListener('visibilitychange', floorSeen); "
-            "floor.stop(); } });") in block
+    assert "const clock = machineClock(body, () => draw());" in block
+    assert ("        const m = said.machine;\n        const since = m && (m.going || m.busy);\n"
+            "        clock.set(m ? m.floor_left : 0, since ? since.since_s : null);") in block
+    assert "      clock.follow();\n      if (!moved) return;" in block
+    assert "document.addEventListener('visibilitychange', clockSeen);" in block
+    assert ("subs.add({ abort: () => { document.removeEventListener('visibilitychange', clockSeen); "
+            "clock.stop(); } });") in block
+    # a backup's making begun or ended (backup.MAKING_CHANNEL) reads the answer again: the event, never a poll
+    assert "libraryWake.onEvent('backup', live(readHw))," in block
+    assert "setInterval" not in block
 
 
 WAIT = "If an analysis is running, it first finishes the track it is on: this can take a few minutes on this machine."

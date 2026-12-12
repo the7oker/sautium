@@ -392,16 +392,25 @@ def machine_state() -> Optional[dict]:
     `right` (logind does not let this user), `held` (another user's program
     holds the shutdown, `held` naming it); `going` — an act asked in this run and not refused,
     `asked` until the agent answers, `stopping` once it took it; `said` — the
-    agent's refusal or failure, answered in this run; `floor_left` — the
-    seconds until Restart and Turn off may go (the agent's floor after the
-    machine's start), at this answer's moment: the page counts them down by
-    its own clock, whatever its time of day. None where the node has no
-    agent; `acts` all False until a read that carries the machine comes."""
+    agent's refusal or failure, answered in this run; `busy` — what else
+    keeps the three from going now: an update asked in this run and not yet
+    answered (`update`), else a backup being made by any maker (`backup`,
+    the making's lock held by another session; its taking and letting go
+    are said on backup.MAKING_CHANNEL, the pages' word `backup`);
+    `floor_left` — the seconds until Restart and Turn off may go (the
+    agent's floor after the machine's start). Every `since_s` (of `going`:
+    since the ask, or since the agent took it; of `busy`: since the update's
+    ask, or since the maker's session began) and `floor_left` are seconds at
+    this answer's moment: the page counts from them by its own clock,
+    whatever its time of day. None where the node has no agent; `acts` all
+    False until a read that carries the machine comes."""
     if not host_channel.available():
         return None
     rows = {row["verb"]: row for row in db_query(
-        "SELECT verb::text, asked_at, outcome::text, detail, answered_at, report FROM host_requests "
-        "WHERE verb IN ('power', 'stop', 'reboot', 'poweroff')")}
+        "SELECT verb::text, asked_at, outcome::text, detail, answered_at, report, "
+        "floor(extract(epoch FROM now() - asked_at))::int AS since_asked, "
+        "floor(extract(epoch FROM now() - answered_at))::int AS since_answered FROM host_requests "
+        "WHERE verb IN ('power', 'update', 'stop', 'reboot', 'poweroff')")}
     read = host_channel.read_power((rows.get("power") or {}).get("report"))
     machine = (read or {}).get("machine")
     held = machine["held"] if machine else []
@@ -417,15 +426,39 @@ def machine_state() -> Optional[dict]:
     if latest is not None:
         answered = latest["answered_at"] is not None and latest["answered_at"] >= latest["asked_at"]
         if not answered and latest["asked_at"] >= _STARTED:
-            going = {"act": latest["verb"], "stage": "asked"}
+            going = {"act": latest["verb"], "stage": "asked", "since_s": latest["since_asked"]}
         elif answered and latest["answered_at"] >= _STARTED:
             if latest["outcome"] == "done":
-                going = {"act": latest["verb"], "stage": "stopping"}
+                going = {"act": latest["verb"], "stage": "stopping", "since_s": latest["since_answered"]}
             else:
                 said = {"act": latest["verb"], "outcome": latest["outcome"], "detail": latest["detail"]}
+    update = rows.get("update")
+    busy = None
+    if update and update["asked_at"] >= _STARTED and (update["answered_at"] is None
+                                                      or update["answered_at"] < update["asked_at"]):
+        busy = {"why": "update", "since_s": update["since_asked"]}
+    else:
+        from backup import MAKING_LOCK_KEY
+        making = db_query(_MAKER_SQL, {"making": MAKING_LOCK_KEY, "own": _MAKING_HOLD_NAME})
+        if making:
+            busy = {"why": "backup", "since_s": making[0]["since_s"]}
     up = float(host_channel.UPTIME.read_text().split()[0])
     return {"read": machine is not None, "acts": acts, "missing": missing, "held": held,
-            "going": going, "said": said, "floor_left": max(0, math.ceil(host_channel.POWER_FLOOR - up))}
+            "going": going, "said": said, "busy": busy,
+            "floor_left": max(0, math.ceil(host_channel.POWER_FLOOR - up))}
+
+
+# A backup's maker holding the making's lock — never the act's own hold,
+# known by its session's name — and how long its session has been: the
+# time its maker began, near enough to say "so far" by
+_MAKER_SQL = """
+    SELECT floor(extract(epoch FROM now() - a.backend_start))::int AS since_s
+      FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+     WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+       AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+       AND ((l.classid::bigint << 32) | l.objid::bigint) = %(making)s
+       AND a.application_name IS DISTINCT FROM %(own)s
+     LIMIT 1"""
 
 
 # Draft words (PI-POWER-1, level C)
@@ -439,6 +472,7 @@ MACHINE_GOING = {"stop": "Sautium is already stopping.", "reboot": "This machine
 # weekly task, a console's — is refused at its start (backup.sole_maker)
 # rather than cut by the stop. One act at a time is this lock's too.
 _making_hold = None
+_MAKING_HOLD_NAME = "sautium-machine-act"
 _machine_lock = threading.Lock()
 
 
@@ -449,7 +483,7 @@ def _hold_the_making() -> bool:
 
     from backup import MAKING_LOCK_KEY
     from config import settings
-    conn = psycopg2.connect(settings.database_url)
+    conn = psycopg2.connect(settings.database_url, application_name=_MAKING_HOLD_NAME)
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute("SELECT pg_try_advisory_lock(%s)", (MAKING_LOCK_KEY,))
@@ -481,10 +515,9 @@ def machine_refusal(verb: str) -> Optional[str]:
     refuse) or a backup being made — by any maker — refuses it (the owner's
     word, 2026-12-11); so does a read that says the machine would not let
     it, and an act already under way. Under _machine_lock."""
-    if db_query("SELECT 1 FROM host_requests WHERE verb = 'update' AND asked_at >= %(started)s "
-                "AND (answered_at IS NULL OR answered_at < asked_at)", {"started": _STARTED}):
-        return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]}."
     state = machine_state()
+    if state["busy"] and state["busy"]["why"] == "update":
+        return f"Sautium is updating. Wait until it is back, then {MACHINE_WORDS[verb]}."
     if state["going"] or _making_hold is not None:
         return MACHINE_GOING[state["going"]["act"] if state["going"] else verb]
     if not state["acts"][verb]:

@@ -240,7 +240,17 @@ time left counted down under them: `GET /api/host`'s `machine.floor_left`
 is the seconds left at the answer's moment, by the same kernel's uptime the
 agent reads (a container shares its host's `/proc/uptime`), and the page
 counts it down by its own monotonic clock, reading nothing more — a press
-that races the end is the agent's to refuse. No answer of the three is ever said again at a later run: a `done` said
+that races the end is the agent's to refuse. Whatever else disables one of
+the three is said the same way, under the disabled buttons in each group
+they stand in (the owner's word, 2026-12-12): an act asked or under way
+(`machine.going`), an update asked in this run and not yet answered, a
+backup being made by any maker (`machine.busy`), another user's program
+holding the shutdown (`machine.held`, with Check again) — each with how
+long so far, `since_s` at the answer's moment counted on by the same clock
+(no estimate: none measured on a real machine yet). A backup's maker says
+its taking and letting go of the making's lock on `sautium_backup_making`
+(`backup.PlaybackHold`; the Web UI's job also at its child's end), the
+pages' word `backup`, which reads the answer again. No answer of the three is ever said again at a later run: a `done` said
 after the boot would read as a stop still to come. The three are absent on a launcher's node and on one set
 up by hand; the Linux file's node without the agent is told the agent
 brings them. A start's asks —

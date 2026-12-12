@@ -37,6 +37,7 @@ import host_channel
 import library_counts
 import library_watch
 import model_cache
+from backup import MAKING_CHANNEL
 from config import settings as app_settings
 from database import get_db_context
 from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
@@ -95,6 +96,11 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     agent's answer to an HQPlayer verb, its request left, its DAC heard
 #     leaving or coming back. Payload-free; the HQPlayer screen and the
 #     Output picker read GET /api/host/hqplayer again (HQP-SERVICE-1).
+#   `backup` — a backup's maker took the making's lock or let it go
+#     (backup.MAKING_CHANNEL, any maker: the Web UI's, the weekly task, a
+#     console's). Payload-free; This machine reads the host answer again,
+#     whose `machine.busy` disables Stop Sautium, Restart and Turn off
+#     while one is made (PI-POWER-1).
 #   `console` — what the node is and the checkout the host agent said
 #     last, {"kind", "folder"} (routers/host.console_place; the folder None
 #     where no agent said one): at connect, and when an answer says another
@@ -694,6 +700,8 @@ def _on_sync_notify(notifies: list) -> None:
         _guidance.moved()
     if load_meter.HOURS_CHANNEL in channels:
         quiet_changed()
+    if MAKING_CHANNEL in channels:
+        _tell_library_streams("backup")
     loads = [note.payload for note in notifies if note.channel == load_meter.CHANNEL]
     if loads:
         said = json.loads(loads[-1])
@@ -706,7 +714,7 @@ def _on_sync_notify(notifies: list) -> None:
 # listener, which marks the Library's figures moved first
 _sync_listener = Listener("sync-sse-listener",
                           ("sautium_identity", "sautium_notices", load_meter.CHANNEL,
-                           load_meter.HOURS_CHANNEL),
+                           load_meter.HOURS_CHANNEL, MAKING_CHANNEL),
                           _on_sync_notify)
 
 
@@ -2712,7 +2720,7 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("load", _load_said))
     if "models" in owed and stream.models_hold is not None:
         words.append(("models", model_cache.state()))
-    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host", "listeners"):
+    for screen in ("claude", "codex", "canonization", "hqplayer_here", "quiet", "host", "listeners", "backup"):
         if screen in owed:
             words.append((screen, {}))
     if "albums" in owed:

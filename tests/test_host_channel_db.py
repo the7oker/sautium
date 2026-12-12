@@ -7,6 +7,7 @@ and is woken."""
 import hashlib
 import json
 import secrets
+import select
 import sys
 import time
 from pathlib import Path
@@ -478,6 +479,14 @@ def parking(node, scratch_dsn, monkeypatch):
     host_router._let_the_making_go()
 
 
+def _going(machine):
+    """The act under way, its stage — and its time so far, seconds counted
+    by the database at the answer's moment (the page counts on from them)."""
+    going = machine["going"]
+    assert set(going) == {"act", "stage", "since_s"} and 0 <= going["since_s"] < 60, going
+    return going["act"], going["stage"]
+
+
 def _a_backup_starts(dsn) -> bool:
     """Whether a backup maker in another session would get the making's lock."""
     import backup
@@ -504,7 +513,9 @@ def test_the_act_is_asked_and_said_and_what_sounds_stops_at_the_agents_done(park
         assert cur.fetchone() == ("poweroff", hashlib.sha256(b"page-1").hexdigest())
     assert not _a_backup_starts(scratch_dsn)
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
-    assert machine["going"] == {"act": "poweroff", "stage": "asked"}
+    assert _going(machine) == ("poweroff", "asked")
+    # the act's own hold of the making is no backup being made
+    assert machine["busy"] is None
     # asked again (another page) while it goes: refused
     again = _signed(client, "/api/host/reboot", {}, TOKEN.encode())
     assert (again.status_code, again.json()["detail"]) == (409, "This machine is already turning off.")
@@ -514,7 +525,7 @@ def test_the_act_is_asked_and_said_and_what_sounds_stops_at_the_agents_done(park
                    KEY.encode()).status_code == 200
     assert order[1] == ("stop", 8.0, ["poweroff"])
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
-    assert machine["going"] == {"act": "poweroff", "stage": "stopping"}
+    assert _going(machine) == ("poweroff", "stopping") and machine["busy"] is None
     assert not _a_backup_starts(scratch_dsn)                 # held until the process ends with the node's stop
 
 
@@ -606,7 +617,7 @@ def test_stop_sautium_parks_as_the_machines_acts_do_with_no_right_of_loginds(par
                    KEY.encode()).status_code == 200
     assert order[1] == ("stop", 8.0, ["stop"])
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
-    assert machine["going"] == {"act": "stop", "stage": "stopping"}
+    assert _going(machine) == ("stop", "stopping")
 
 
 def test_stop_sautium_is_refused_by_a_backup_an_update_or_a_node_that_would_not_start_with_the_machine(
@@ -644,3 +655,73 @@ def test_stop_sautium_is_refused_by_a_backup_an_update_or_a_node_that_would_not_
     assert _a_backup_starts(scratch_dsn)
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
     assert machine["said"]["act"] == "stop" and machine["going"] is None
+
+
+def test_what_holds_the_three_back_is_said_with_its_time_so_far(parking, scratch_dsn, monkeypatch):
+    """`busy`: an update asked in this run and not yet answered, else a
+    backup being made by any maker — never the act's own hold of the making
+    — with the seconds it has run: what the page captions under the buttons
+    it disables (the owner's word, 2026-12-12)."""
+    client, requests, conn, order = parking
+    import backup
+    from datetime import datetime, timedelta, timezone
+    from routers import host as host_router
+    monkeypatch.setattr(host_router, "_STARTED", datetime.now(timezone.utc) - timedelta(minutes=10))
+    read = lambda: client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]  # noqa: E731
+    assert read()["busy"] is None
+    maker = psycopg2.connect(scratch_dsn)
+    try:
+        with maker.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(%s)", (backup.MAKING_LOCK_KEY,))
+        busy = read()["busy"]
+        assert busy["why"] == "backup" and 0 <= busy["since_s"] < 60
+        with conn.cursor() as cur:
+            cur.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now() - interval '75 s')")
+        assert read()["busy"] == {"why": "update", "since_s": 75}         # the update wins: it stops the node
+        with conn.cursor() as cur:
+            cur.execute("UPDATE host_requests SET answered_at = now(), outcome = 'done' WHERE verb = 'update'")
+        assert read()["busy"]["why"] == "backup"
+    finally:
+        maker.close()
+    assert read()["busy"] is None
+    # an update asked before this run is the agent's: it holds nothing back here
+    with conn.cursor() as cur:
+        cur.execute("UPDATE host_requests SET answered_at = NULL, asked_at = %s - interval '1 min' "
+                    "WHERE verb = 'update'", (host_router._STARTED,))
+    assert read()["busy"] is None
+
+
+def test_a_backups_maker_says_its_taking_and_letting_go_and_the_pages_are_told(node, scratch_dsn, monkeypatch):
+    """backup.MAKING_CHANNEL, by every maker (PlaybackHold): its making's
+    lock let go before its end is said, so a page that reads at the word
+    finds it free; the node's listener tells the pages `backup`."""
+    import backup
+    from routers import settings as settings_router
+    client, _, conn, woken = node
+    listen = psycopg2.connect(scratch_dsn)
+    listen.autocommit = True
+    listen.cursor().execute(f"LISTEN {backup.MAKING_CHANNEL}")
+    hold = backup.PlaybackHold(scratch_dsn)
+    assert hold.sole_maker() is False
+
+    def heard():
+        # the notify reaches the listener's socket on its own time: waited for, bounded
+        assert select.select([listen], [], [], 5)[0], "nothing said"
+        listen.poll()
+        said = [n.payload for n in listen.notifies]
+        listen.notifies.clear()
+        return said
+    hold.say_making()
+    assert heard() == ["made"]
+    hold.close()
+    assert heard() == ["ended"]
+    assert _a_backup_starts(scratch_dsn)
+    listen.close()
+
+    class Notify:
+        channel = backup.MAKING_CHANNEL
+        payload = "ended"
+    woken.clear()
+    settings_router._on_sync_notify([Notify()])
+    assert woken == ["backup"]
+    assert backup.MAKING_CHANNEL in settings_router._sync_listener.channels

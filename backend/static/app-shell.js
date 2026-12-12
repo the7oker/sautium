@@ -21339,7 +21339,7 @@
       rows.push(`<div class="btn-row${pair.length === 2 ? '' : ' single'}">${pair.join('')}</div>`);
     }
     return settingsGroup({ label: 'Sautium', rows: hwSoftwareRow(hw, host) + machineStoppedRows(hw) + stop.row,
-      buttons: rows.join('') });
+      buttons: rows.join(''), extra: stop.note });
   }
 
   // "Hardware": the board, the profile it gave this node, and the headroom
@@ -21387,40 +21387,74 @@
   // owner's word, 2026-12-12), wherever the user lingers — it needs no right
   // of logind's; the machine's two in Hardware. Where the agent's last read
   // says the machine would not let them, the one command that prints the
-  // step, and Check again (a new read; its answer redraws). Within the
-  // agent's floor after the machine's start the two stand disabled, the
-  // time left counted down under them (machineFloorClock). An act's line
-  // goes in its own group. Draft words (PI-POWER-1, level C).
+  // step, and Check again (a new read; its answer redraws). Whatever
+  // disables one of the three says why and for how long under the disabled
+  // buttons, in each group they stand in (the owner's word, 2026-12-12): an
+  // act asked or going, an update, a backup being made, another program's
+  // hold on the shutdown, the agent's floor after the machine's start. The
+  // times are this page's clock's to write (machineClock). An answer that
+  // refused or failed is the card's line. Draft words (PI-POWER-1, level C).
+  const machineSince = '<span class="mono" data-machine-since></span>';
   const MACHINE_GOING = {
-    stop: { asked: 'Stop asked…', stopping: 'Stopping: music first, then Sautium. This page loses it once it '
-                                            + 'has stopped.' },
-    reboot: { asked: 'Restart asked…', stopping: 'Restarting: Sautium is stopping, then this machine restarts.' },
-    poweroff: { asked: 'Turn off asked…', stopping: 'Turning off: Sautium is stopping, then this machine turns off.' },
+    stop: { asked: `Stop asked ${machineSince} ago: waiting for the host agent to take it.`,
+            stopping: `Stopping for ${machineSince}: music first, then Sautium. This page loses it once Sautium `
+                      + 'has stopped.' },
+    reboot: { asked: `Restart asked ${machineSince} ago: waiting for the host agent to take it.`,
+              stopping: `Restarting for ${machineSince}: Sautium stops, then this machine restarts. This page `
+                        + 'comes back with Sautium.' },
+    poweroff: { asked: `Turn off asked ${machineSince} ago: waiting for the host agent to take it.`,
+                stopping: `Turning off for ${machineSince}: Sautium stops, then this machine turns off.` },
+  };
+  const MACHINE_BUSY = {
+    update: back => `Sautium is updating: ${back} when it is back. ${machineSince} so far.`,
+    backup: back => `A backup is being made: ${back} when it ends. ${machineSince} so far.`,
   };
   const MACHINE_NOT = { stop: 'Not stopped', reboot: 'Not restarted', poweroff: 'Not turned off' };
   const machineCheckButton = '<button class="btn btn-secondary" type="button" data-action="machine-power-check">'
     + 'Check again</button>';
   const machineSub = html => `<div class="form-row stacked"><div class="row-stack-sub" data-machine-power>${html}</div></div>`;
-  // What the latest act of `acts` says while it goes, or what the agent
-  // answered it in this run
+  const machineCaption = html => (html ? `<div class="helper-line" data-machine-hold>${html}</div>` : '');
+  // What the agent answered the latest act of `acts` in this run, when it
+  // refused or failed it
   function machineSaid(m, acts) {
-    const act = m.going ? m.going.act : m.said ? m.said.act : null;
-    if (!acts.includes(act)) return '';
-    return m.going ? escapeProfileHtml(MACHINE_GOING[act][m.going.stage])
-      : escapeProfileHtml(`${MACHINE_NOT[act]}: ${m.said.detail || m.said.outcome}`);
+    if (m.going || !m.said || !acts.includes(m.said.act)) return '';
+    return escapeProfileHtml(`${MACHINE_NOT[m.said.act]}: ${m.said.detail || m.said.outcome}`);
   }
-  // Stop Sautium, for the Sautium group: its button and its line
+  // Why the three are held back now, for each group (`stop`: the Sautium
+  // group's Stop Sautium, `power`: Hardware's pair); '' where nothing holds
+  // them. `floor`: the agent's floor after the machine's start still holds
+  // (by this page's clock). An act going holds all three, then an update or
+  // a backup; the pair alone, another program's hold, then the floor.
+  function machineHold(m, floor) {
+    if (m.going) {
+      const words = MACHINE_GOING[m.going.act][m.going.stage];
+      return { stop: words, power: words };
+    }
+    if (m.busy) return { stop: MACHINE_BUSY[m.busy.why]('Stop Sautium comes back'),
+                         power: MACHINE_BUSY[m.busy.why]('these come back') };
+    if (m.missing === 'held') {
+      return { stop: '', power: `Another program holds this machine's shutdown (${
+        escapeProfileHtml(m.held.map(h => `${h.who}: ${h.why}`).join('; '))}): these come back when it lets go `
+        + 'and Check again reads it.' };
+    }
+    // The digits are the clock's to write, so the markup stays the same from
+    // one second to the next
+    return { stop: '', power: floor ? 'Protected for <span class="mono" data-machine-floor></span> more after this '
+      + 'machine\'s start, so a stuck request cannot restart it again and again. Stop Sautium works now.' : '' };
+  }
+  // Stop Sautium, for the Sautium group: its button, its line, and the
+  // caption under it while it is held back
   function machineStopParts(host) {
     const m = host.machine;
-    if (!m || !m.read || !m.acts.stop) return { row: '', button: '' };
+    if (!m || !m.read || !m.acts.stop) return { row: '', button: '', note: '' };
     const said = machineSaid(m, ['stop']);
-    return { row: said ? machineSub(said) : '',
+    const hold = machineHold(m, false).stop;
+    return { row: said ? machineSub(said) : '', note: machineCaption(hold),
              button: '<button class="btn btn-secondary" type="button" data-action="machine-stop"'
-               + `${m.going ? ' disabled' : ''}>Stop Sautium</button>` };
+               + `${hold ? ' disabled' : ''}>Stop Sautium</button>` };
   }
-  // Restart machine and Turn off machine, for the Hardware group. `floor`:
-  // the agent's floor after the machine's start still holds (by this page's
-  // clock from the answer's floor_left)
+  // Restart machine and Turn off machine, for the Hardware group: their
+  // rows, buttons and the caption under them while they are held back
   function machinePowerParts(host, floor) {
     const m = host.machine;
     if (!m) {
@@ -21432,11 +21466,8 @@
     }
     if (!m.read) return { rows: '', buttons: '', note: '' };
     const said = machineSaid(m, ['reboot', 'poweroff']);
-    if (m.missing) {
-      const why = m.missing === 'held'
-        ? `Restarting or turning off this machine from here waits: another program holds its shutdown (${
-            escapeProfileHtml(m.held.map(h => `${h.who}: ${h.why}`).join('; '))}).`
-        : m.missing === 'linger'
+    if (m.missing && m.missing !== 'held') {
+      const why = m.missing === 'linger'
         ? `Stopping Sautium, restarting or turning off this machine from here needs one step on it, by its `
           + `administrator, so that Sautium starts again with the machine: run ${consoleCommandHtml('power')}, `
           + 'then Check again.'
@@ -21445,45 +21476,59 @@
       return { rows: machineSub(said ? `${said} ${why}` : why),
                buttons: `<div class="btn-row single">${machineCheckButton}</div>`, note: '' };
     }
-    const off = m.going || floor ? ' disabled' : '';
+    const hold = machineHold(m, floor).power;
+    const off = hold ? ' disabled' : '';
     return { rows: said ? machineSub(said) : '',
              buttons: `<div class="btn-row"><button class="btn btn-secondary" type="button" data-action="machine-reboot"${off}>`
                + `Restart machine</button><button class="btn btn-secondary" type="button" data-action="machine-poweroff"${off}>`
-               + 'Turn off machine</button></div>',
-             // The digits are the clock's to write (machineFloorClock), so the
-             // markup stays the same from one second to the next
-             note: floor ? '<div class="helper-line" data-machine-floor-line>Protected for <span class="mono" '
-               + 'data-machine-floor></span> more after this machine\'s start, so a stuck request cannot restart it '
-               + 'again and again. Stop Sautium works now.</div>' : '' };
+               + 'Turn off machine</button></div>'
+               + (m.missing === 'held' ? `<div class="btn-row single">${machineCheckButton}</div>` : ''),
+             note: machineCaption(hold) };
   }
 
-  // The floor's countdown on This machine: a display of the deadline the
-  // host answer stated (`floor_left`, seconds at its moment), kept by this
-  // page's monotonic clock — the person's time of day plays no part. It
-  // writes the digits at each second's edge and, at the end, calls `ended`
-  // (the screen draws the two buttons enabled); it never reads the node: the
-  // agent still refuses a press that races the end. Stopped while the window
-  // is hidden (`follow` again resumes from the deadline) and when the screen
-  // leaves.
-  function machineFloorClock(root, ended) {
-    let end = 0, tick = null;
+  // The captions' clocks on This machine: the floor's countdown and the
+  // time an act or what holds the three has run, both from what the host
+  // answer stated (`floor_left`, `since_s`: seconds at its moment), kept by
+  // this page's monotonic clock — the person's time of day plays no part.
+  // It writes the digits at each second's edge and, at the floor's end,
+  // calls `ended` (the screen draws the two buttons enabled); it never reads
+  // the node: the agent still refuses a press that races the end, and what
+  // ends an act or a hold is said by its own word. Stopped while the window
+  // is hidden (`follow` again resumes from the stated moments) and when the
+  // screen leaves.
+  function machineClock(root, ended) {
+    let end = 0, start = null, tick = null;
     const left = () => Math.max(0, Math.ceil((end - performance.now()) / 1000));
+    const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
     const stop = () => { clearTimeout(tick); tick = null; };
     function follow() {
       stop();
       const s = left();
-      if (!s) {
-        // Ended while the window was hidden: the digits still stand
-        if (root.querySelector('[data-machine-floor]')) ended();
+      const floorShown = !!root.querySelector('[data-machine-floor]');
+      if (!s && floorShown) {
+        // Ended while the window was hidden, or at this edge: the digits still stand
+        ended();
         return;
       }
-      root.querySelectorAll('[data-machine-floor]').forEach(el => {
-        el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-      });
-      if (document.hidden) return;
-      tick = setTimeout(() => (left() ? follow() : ended()), (end - performance.now()) % 1000 || 1000);
+      root.querySelectorAll('[data-machine-floor]').forEach(el => { el.textContent = mmss(s); });
+      const counts = start !== null && !!root.querySelector('[data-machine-since]');
+      if (counts) {
+        const up = Math.max(0, Math.floor((performance.now() - start) / 1000));
+        root.querySelectorAll('[data-machine-since]').forEach(el => { el.textContent = mmss(up); });
+      }
+      // A floor hidden behind another hold ends unseen: that hold's own word redraws
+      if (document.hidden || !(floorShown || counts)) return;
+      const now = performance.now();
+      tick = setTimeout(follow, floorShown ? (end - now) % 1000 || 1000 : 1000 - (now - start) % 1000);
     }
-    return { set: seconds => { end = performance.now() + seconds * 1000; }, holds: () => left() > 0, follow, stop };
+    return {
+      set: (floorLeft, sinceS) => {
+        const now = performance.now();
+        end = now + floorLeft * 1000;
+        start = sinceS == null ? null : now - sinceS * 1000;
+      },
+      holds: () => left() > 0, follow, stop,
+    };
   }
 
   function machineHardwareGroup(hw, sync, host, floor) {
@@ -21623,7 +21668,7 @@
     const subs = sectionSubs('machine', body);
     let hw = null, host = { available: false, requests: {}, offered: null }, sync = null, here = null;
     const shown = new Map();
-    const floor = machineFloorClock(body, () => draw());
+    const clock = machineClock(body, () => draw());
     paintBody(body, MACHINE_GROUPS.map(g => `<div class="stack-holder" data-machine-group="${g}"></div>`).join(''));
 
     function draw() {
@@ -21632,7 +21677,7 @@
       if (!hw || subs.aborted || !document.contains(body)) return;
       const html = {
         sautium: machineSautiumGroup(hw, host),
-        hardware: machineHardwareGroup(hw, sync, host, floor.holds()),
+        hardware: machineHardwareGroup(hw, sync, host, clock.holds()),
         hqplayer: machineHqpGroup(here),
         models: settingsGroup({ label: 'AI models', rows: hwModelsRow(hw) + hwModelsKeptRow(hw) }),
         quiet: settingsGroup({ label: 'Quiet hours', rows: hwQuietRow(hw) + machineDumpWindowRow(hw) }),
@@ -21646,7 +21691,7 @@
         shown.set(g, html[g]);
         moved = true;
       }
-      floor.follow();
+      clock.follow();
       if (!moved) return;
       guide.paint();
       // Shown: the one-time mark of a node born with a preset is retired;
@@ -21671,7 +21716,9 @@
       hw = answer;
       if (said) {
         host = said;
-        floor.set(said.machine ? said.machine.floor_left : 0);
+        const m = said.machine;
+        const since = m && (m.going || m.busy);
+        clock.set(m ? m.floor_left : 0, since ? since.since_s : null);
       }
       draw();
     }
@@ -21690,6 +21737,8 @@
       libraryWake.onEvent('quiet', live(readHw)),
       // A listener stopped (db_pool.listen_stopped): the Sautium group's line
       libraryWake.onEvent('listeners', live(readHw)),
+      // A backup's making began or ended (backup.MAKING_CHANNEL): what holds the three back
+      libraryWake.onEvent('backup', live(readHw)),
       libraryWake.onEvent('load', live(said => _paintSyncLoad(body, said))),
       libraryWake.onEvent('stream', live(() => { hqpHere.read(); readHw(); })),
       // What the node is, and the agent's folder: the Sautium row's update
@@ -21705,10 +21754,10 @@
     });
     window.addEventListener('sautium:notices-changed', dipHeard);
     subs.add({ abort: () => window.removeEventListener('sautium:notices-changed', dipHeard) });
-    // The floor's countdown: none while the window is hidden, none once the screen has left
-    const floorSeen = live(() => floor.follow());
-    document.addEventListener('visibilitychange', floorSeen);
-    subs.add({ abort: () => { document.removeEventListener('visibilitychange', floorSeen); floor.stop(); } });
+    // The captions' clocks: none while the window is hidden, none once the screen has left
+    const clockSeen = live(() => clock.follow());
+    document.addEventListener('visibilitychange', clockSeen);
+    subs.add({ abort: () => { document.removeEventListener('visibilitychange', clockSeen); clock.stop(); } });
 
     const ACTIONS = {
       'machine-hqplayer': () => navigate('more/machine-hqplayer'),

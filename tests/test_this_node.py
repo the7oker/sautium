@@ -1083,8 +1083,8 @@ const body = { querySelector: sel => {
 const html = () => Object.values(holders).map(h => h.html).join('|');
 const sectionFrame = () => body, paintBody = () => {};
 const document = { contains: () => true, addEventListener() {}, removeEventListener() {} };
-// the floor's countdown is test_machine_power_js's
-const machineFloorClock = () => ({ set() {}, holds: () => false, follow() {}, stop() {} });
+// the captions' clocks are test_machine_power_js's
+const machineClock = () => ({ set() {}, holds: () => false, follow() {}, stop() {} });
 let wake = null;
 const words = {};
 const libraryWake = { on(fn) { wake = fn; return { abort() {} }; },

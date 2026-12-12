@@ -230,6 +230,9 @@ class _Hold:
     def sole_maker(self, person=False):
         return False
 
+    def say_making(self):
+        pass
+
     def wait(self, on_pause=None):
         pass
 
