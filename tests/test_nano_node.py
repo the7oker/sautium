@@ -7,9 +7,10 @@ longer a small board's birth.
 - The birth preset (db_migrate): written once, before the seed step, only
   where the owner's row does not exist; a node born Nano downloads no seed.
 - The model switch (hardware_profile): off, the process never imports torch
-  — checked in a process of its own, after `import main`, the profile and a
-  Sound query; absent on an install without the model stack; the route that
-  moves it.
+  — checked in a process of its own, through the node's first start and its
+  stop (main.lifespan), the profile and a Sound query; with the model stack
+  absent, as an m0 image has it, the same start comes up and asks for none of
+  it (B-414); the route that moves it.
 - What a node with no model says instead of failing or waiting for ever:
   Discovery's `unavailable`, the assistant's three model-backed tools, the
   analysis routes, the radio.
@@ -24,6 +25,7 @@ On a real PostgreSQL where a test reads or writes rows; skipped without one.
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
@@ -201,34 +203,100 @@ def test_a_node_with_no_model_is_lite_and_named_nano():
     assert not forced.nano and forced.prewarm_keys == ()
 
 
-_NO_TORCH_PROBE = """
-import sys
+# What an m0 image leaves out: the model stack (requirements-ml.txt, by the
+# names its lines import as), and the hub client all of it brings
+MODEL_STACK = sorted({re.match(r"[\w.-]+", line).group(0).lower().replace("-", "_")
+                      for line in (BACKEND / "requirements-ml.txt").read_text().splitlines()
+                      if line.strip() and not line.startswith("#")} | {"huggingface_hub"})
+
+# The node's first start and its stop as uvicorn runs them (main.lifespan),
+# a Sound query between. Nothing of the machine it runs on is reached: the
+# peer surface, the network and the streaming preview off (no port is bound),
+# no HQPlayer driven, no master's start, no agent fetched into a cache of the
+# node's. "absent": the stack is not there, as on an m0 image — the path
+# finder finds none of it, so find_spec answers None and an import fails with
+# "No module named" — and every import of it is written down, one a start
+# step catches and logs included. Not `None` in sys.modules: libraries the
+# image has (scipy's array API) take a "torch" key there for torch itself.
+_NO_MODEL_PROBE = r"""
+import asyncio, importlib.machinery, json, sys, traceback
+models, stack, role, mcp = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
+asked = []
+if models == "absent":
+    assert not set(stack) & set(sys.modules), sorted(set(stack) & set(sys.modules))
+    class _Absent(importlib.machinery.PathFinder):
+        @classmethod
+        def find_spec(cls, name, path=None, target=None):
+            if name.partition(".")[0] in stack:
+                return None
+            return super().find_spec(name, path, target)
+    sys.meta_path[:] = [_Absent if f is importlib.machinery.PathFinder else f for f in sys.meta_path]
+    def _asked(event, args):
+        if event == "import" and args[0].partition(".")[0] in stack:
+            asked.append(f"{args[0]}:\n" + "".join(traceback.format_stack(limit=10)))
+    sys.addaudithook(_asked)
+from desktop import db_init
+db_init.ASSISTANT_ROLE = role                 # the run's own login (conftest)
+import logging.config
+from config import LOGGING_CONFIG
+logging.config.dictConfig(LOGGING_CONFIG)     # as a start does (entrypoint.py, backend_serve)
+import claude_code_runner
+claude_code_runner.MCP_CONFIG_PATH = mcp      # never a node's own file
 import main                                   # every router, as the node imports them
 import hardware_profile
-profile = hardware_profile.resolve()
-assert profile.models == "off" and profile.nano, profile
-from routers.discovery import run_search
-answer = run_search("track", sound="calm piano at night")
-assert answer["unavailable"] and not answer["warming"] and answer["results"] == [], answer
-assert hardware_profile.cap_torch_threads() is None
-loaded = sorted(m for m in ("torch", "transformers", "librosa", "sentence_transformers",
-                            "ctranslate2", "device") if m in sys.modules)
-print("LOADED", loaded)
+
+async def start():
+    async with main.lifespan(main.app):
+        profile = hardware_profile.resolve()
+        assert profile.models == models and profile.nano, profile
+        from routers.discovery import run_search
+        answer = await asyncio.to_thread(run_search, "track", sound="calm piano at night")
+        assert answer["unavailable"] and not answer["warming"] and answer["results"] == [], answer
+        assert hardware_profile.cap_torch_threads() is None
+        print("STARTED", flush=True)
+
+asyncio.run(start())
+print("LOADED", sorted(m for m in stack if sys.modules.get(m) is not None))
+print("ASKED", len(asked))
+print("\n".join(asked))
 """
 
 
-def test_a_process_whose_switch_is_off_never_imports_torch(db, scratch_dsn):
-    pytest.importorskip("torch")              # where the stack is absent there is nothing to hold
-    db.execute("INSERT INTO user_settings (key, value) VALUES ('compute.models', 'false')")
-    url = urlparse(scratch_dsn)
-    env = dict(os.environ, POSTGRES_HOST=url.hostname, POSTGRES_PORT=str(url.port),
-               POSTGRES_USER=url.username, POSTGRES_PASSWORD=url.password,
-               POSTGRES_DB=url.path.lstrip("/"), PYTHONPATH=os.pathsep.join([str(BACKEND), str(REPO)]))
-    env.pop("SAUTIUM_PROFILE", None)
-    out = subprocess.run([sys.executable, "-c", _NO_TORCH_PROBE], capture_output=True, text=True,
-                         env=env, cwd=BACKEND, timeout=300)
-    assert out.returncode == 0, out.stderr[-3000:]
-    assert "LOADED []" in out.stdout, out.stdout[-500:]
+@pytest.mark.parametrize("models", ["off", "absent"])
+def test_a_node_with_no_model_starts_and_stops_without_the_model_stack(models, tmp_path):
+    """A node born Nano, its first start: with the stack installed and the
+    switch off (an m1 image, a launcher) it imports none of it; with the stack
+    absent (an m0 image) it comes up all the same and never asks for it. A
+    start step that reached torch on such a node (B-414: artist_kin's start
+    imported device, which imported torch) fails here."""
+    if models == "off":
+        pytest.importorskip("torch")          # where the stack is absent there is nothing to hold
+    from tests.conftest import ASSISTANT_ROLE, PG, _recreate
+    name = f"sautium_test_nano_start_{models}"
+    if not _recreate(name, create=True):
+        pytest.skip("no PostgreSQL for a scratch database")
+    (tmp_path / "identity").mkdir()
+    (tmp_path / "music").mkdir()
+    env = dict(os.environ, POSTGRES_HOST=PG["host"], POSTGRES_PORT=str(PG["port"]),
+               POSTGRES_USER=PG["user"], POSTGRES_PASSWORD=PG["password"], POSTGRES_DB=name,
+               PYTHONPATH=os.pathsep.join([str(BACKEND), str(REPO)]), SAUTIUM_BIRTH_PRESET="nano",
+               P2P_ENABLED="false", P2P_SYNC_PORT="0", P2P_IDENTITY_DIR=str(tmp_path / "identity"),
+               MUSIC_LIBRARY_PATH=str(tmp_path / "music"), STREAMING_PREVIEW_ENABLED="false",
+               HQPLAYER_ENABLED="false", SAUTIUM_MASTER="0", XDG_CACHE_HOME=str(tmp_path / "cache"))
+    for variable in ("SAUTIUM_PROFILE", "HQPLAYER_HOST", "DEFAULT_PROVIDER", "SAUTIUM_CLAUDE_CODE",
+                     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_COMPAT_API_KEY"):
+        env.pop(variable, None)
+    try:
+        out = subprocess.run([sys.executable, "-c", _NO_MODEL_PROBE, models, json.dumps(MODEL_STACK),
+                              ASSISTANT_ROLE, str(tmp_path / "mcp.json")],
+                             capture_output=True, text=True, env=env, cwd=BACKEND, timeout=300)
+    finally:
+        _recreate(name, create=False)
+    said = out.stdout + out.stderr
+    assert out.returncode == 0 and "STARTED" in out.stdout, said[-4000:]
+    assert "LOADED []" in out.stdout and "ASKED 0" in out.stdout, said[-4000:]
+    # an import of the stack a start step caught and logged
+    assert not re.search(r"No module named '(%s)\b" % "|".join(MODEL_STACK), said), said[-4000:]
 
 
 def test_the_switchs_route_stores_it_and_says_a_restart_applies_it(db, monkeypatch):
