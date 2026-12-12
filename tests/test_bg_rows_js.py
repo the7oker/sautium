@@ -196,7 +196,9 @@ def test_the_wait_after_the_music_says_its_choice_and_what_it_delays():
         f"m{m}: _afterMusicRows({{after_music_min: {m}}})" for m in (0, 10, 30, 60))
     said = _run("const PROFILE_ICONS = { chev: '' };\n" + body,
                 "AFTER_MUSIC_OPTIONS", "AFTER_MUSIC_LINE", "_afterMusicRows")
-    assert [said[f"m{m}"].split(" AI work")[0] for m in (0, 10, 30, 60)] == [
+    assert [said[f"m{m}"].split(" Background AI work")[0] for m in (0, 10, 30, 60)] == [
         "Wait after the music At once", "Wait after the music 10 min",
         "Wait after the music 30 min", "Wait after the music 1 hour"]
-    assert said["m30"].endswith("Downloads and signing are not delayed.")
+    assert said["m30"].endswith(
+        "Background AI work on this machine starts this long after HQPlayer here pauses or stops, so a "
+        "short pause starts nothing heavy. Downloads and signing are not delayed.")

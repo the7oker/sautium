@@ -21429,15 +21429,15 @@
   // by default 30 min on a machine with no graphics card, at once with one
   // (routers/settings.after_music_min). Shown whatever the switch above
   // says: the similar artists' rounds wait for it too (a person's
-  // "Analyse library" does not: it is "now"). Draft words, level C.
+  // "Analyse library" does not: it is "now"). The owner's words, 2026-12-12.
   const AFTER_MUSIC_OPTIONS = [
     { id: 0,  label: 'At once' },
     { id: 10, label: '10 min' },
     { id: 30, label: '30 min' },
     { id: 60, label: '1 hour' },
   ];
-  const AFTER_MUSIC_LINE = 'AI work on this machine starts this long after HQPlayer here pauses or stops, '
-    + 'so a short pause loads nothing. Downloads and signing are not delayed.';
+  const AFTER_MUSIC_LINE = 'Background AI work on this machine starts this long after HQPlayer here pauses or '
+    + 'stops, so a short pause starts nothing heavy. Downloads and signing are not delayed.';
   function _afterMusicRows(sync) {
     const min = sync.after_music_min;
     const label = (AFTER_MUSIC_OPTIONS.find(o => o.id === min) || { label: `${min} min` }).label;

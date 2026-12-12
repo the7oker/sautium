@@ -93,8 +93,8 @@ LISTENING_CHANNEL = "sautium_listening"
 LISTENING_WAIT = "Waiting while HQPlayer plays · resumes when it stops"
 # ...and of one held by the quiet hours (QUIET-PI-1; level C, WORDS-SITTING)
 QUIET_WAIT = "Waits for the quiet hours to end at {end}"
-# ...and of one held by the wait after the music (LISTEN-YIELD-2; level C,
-# a draft for the design session)
+# ...and of one held by the wait after the music (LISTEN-YIELD-2; the
+# owner's words, 2026-12-12)
 TAIL_WAIT = "Waits {minutes} min after HQPlayer stopped · resumes at {end}"
 # The hours as the backend resolved them — the person's hours where the
 # machine's switch is on, the profile's default where it was never set —
