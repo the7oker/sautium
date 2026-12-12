@@ -304,34 +304,46 @@ const fetch = async () => ({ ok: true, json: async () => ({ restarting: true }) 
 def test_the_updates_question_says_the_stops_wait_where_the_answer_carries_one():
     """The Web UI's Update stops the backend through the host agent, not
     the restart route: its question says the wait the hardware answer
-    carries too (review L6), and nothing more with none."""
+    carries too (review L6), and nothing more with none; and how long
+    Sautium is away on this node, where the host's answer says (B-412)."""
     start = SOURCE.index("      'host-update': async el => {")
     action = SOURCE[start:SOURCE.index("\n      },\n", start) + len("\n      },\n")]
+    question = _block("function updateAbout(s) {") + _block("function updateQuestion(release, plan) {")
     driver = r"""
 'use strict';
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const escapeProfileHtml = escapeHtml;
+const fmtBytes = n => (n / 1024 ** 3).toFixed(1) + ' GB';
 const asked = [];
 const confirmDestructive = async q => { asked.push(q.message); return false; };
-let hw = null;
+let hw = null, host = null;
+%(question)s
 const ACTIONS = {
 %(action)s
 };
 (async () => {
-  for (const wait of ['If an analysis is running, it first finishes the track it is on: this can take a few '
-                      + 'minutes on this machine.', null]) {
-    hw = { stop_wait: wait };
-    await ACTIONS['host-update']({ dataset: { release: 'v0.3.8' } });
+  for (const plan of [null, { database_bytes: 2 * 1024 ** 3, copy_s: 43, restart_s: 150, measured: false }]) {
+    for (const wait of ['If an analysis is running, it first finishes the track it is on: this can take a few '
+                        + 'minutes on this machine.', null]) {
+      hw = { stop_wait: wait };
+      host = { update_plan: plan };
+      await ACTIONS['host-update']({ dataset: { release: 'v0.3.8' } });
+    }
   }
   process.stdout.write(JSON.stringify(asked));
 })();
 """
-    proc = subprocess.run([NODE, "-e", driver % {"action": action}], capture_output=True, text=True, timeout=30)
+    proc = subprocess.run([NODE, "-e", driver % {"action": action, "question": question}], capture_output=True,
+                          text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     wait = "If an analysis is running, it first finishes the track it is on: this can take a few minutes on this machine."
+    planned = ("The update downloads first; music plays on. Then Sautium stops for about 3 min: it copies its "
+               "database (2.0 GB), its way back if v0.3.8 does not start, and starts again on v0.3.8. Music stops "
+               "meanwhile.")
     assert json.loads(proc.stdout) == [
         f"Sautium stops for a few minutes and restarts on v0.3.8. Music stops. {wait}",
-        "Sautium stops for a few minutes and restarts on v0.3.8. Music stops."]
+        "Sautium stops for a few minutes and restarts on v0.3.8. Music stops.",
+        f"{planned} {wait}", planned]
 
 
 def test_a_restart_ends_the_process_only_after_its_answer_and_only_in_the_image(monkeypatch):
