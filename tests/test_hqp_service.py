@@ -544,10 +544,11 @@ def test_hqplayers_dac_leaving_and_coming_back_is_said_and_another_card_is_not(t
     hqp_here.heard("remove", "card0", "/devices/hdmi/sound/card0")
     assert said == [1]
     hqp_here.heard("remove", "card3", "/devices/usb/sound/card3")
-    assert said == [1, 1] and hqp_here.dac_gone() is not None and hqp_here.dac_state()["present"] is False
+    assert said == [1, 1] and hqp_here.dac_state()["gone_since"] is not None \
+        and hqp_here.dac_state()["present"] is False
     hqp_here.heard("add", "card3", "/devices/usb/sound/card3")
     threading.Event().wait(0.1)
-    assert said == [1, 1, 1] and hqp_here.dac_gone() is None and returned == [1]
+    assert said == [1, 1, 1] and hqp_here.dac_state()["gone_since"] is None and returned == [1]
 
 
 def test_at_the_return_a_silent_hqplayer_is_restarted_once(monkeypatch):
@@ -756,9 +757,9 @@ def test_a_dac_away_at_the_start_is_said_and_another_card_pointed_at_ends_it(tmp
     monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
     hqp_here._dac.heard = True
     hqp_here._read_cards()
-    assert hqp_here.dac_gone() is not None
+    assert hqp_here.dac_state()["gone_since"] is not None
     device[0] = "Other"
-    assert hqp_here.dac_gone() is None
+    assert hqp_here.dac_state()["gone_since"] is None
 
 
 # -- review round 2's cases ------------------------------------------------------

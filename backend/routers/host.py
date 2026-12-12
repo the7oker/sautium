@@ -323,8 +323,9 @@ async def answer(body: Answer, request: Request) -> dict:
     if body.verb in ("check", "update") or body.verb in host_channel.HQP_VERBS:
         # A release offered, or no longer; an update's end: the notices
         # update.available and update.result. An HQPlayer verb's answer
-        # carries the host's view: whether the node can restart HQPlayer,
-        # which the DAC's notice says (hqplayer.dac_gone)
+        # carries the host's view: whether HQPlayer's unit runs, which the
+        # DAC's notice stands by, and whether the node can restart it, which
+        # it says (hqplayer.dac_gone)
         db_execute("NOTIFY sautium_notices")
     return {"ok": True}
 

@@ -147,6 +147,134 @@ def test_an_fpcalc_that_fails_the_self_test_is_a_notice_and_a_missing_one_is_too
     assert served(provenance.Fingerprinter("ok", "/usr/bin/fpcalc"), ("ffmpeg", "fpcalc")) == (None, None)
 
 
+def _dac_away(monkeypatch, *, here: bool, unit: str = "active", device: str = "Standa"):
+    """HQPlayer's DAC `Standa` left at ONSET, as the kernel said it; HQPlayer
+    here configured to play to `device`; the pick on this machine or not;
+    the host's last word of its unit `unit`. No HQPlayer is asked."""
+    import types
+    import hqp_here
+    dac = hqp_here._Dac()
+    dac.heard, dac.gone_since, dac.gone_card = True, ONSET, "Standa"
+    monkeypatch.setattr(hqp_here, "_dac", dac)
+    monkeypatch.setattr(hqp_here, "hqplayer_device", lambda: device)
+    monkeypatch.setattr(hqp_here, "here", lambda: types.SimpleNamespace(here=True) if here else None)
+    monkeypatch.setattr(hqp_here.host_channel, "available", lambda: True)
+    monkeypatch.setattr(hqp_here, "host_view", lambda: {"unit": {
+        "loaded": True, "runs_hqplayer": True, "active": unit}})
+
+
+def _dac_notice():
+    return {i["key"]: i for i in settings_router._notice_items()}.get("hqplayer.dac_gone")
+
+
+@pytest.mark.parametrize("output", [None, "dlna", "browser", "local"])
+def test_a_dac_gone_is_no_notice_while_the_output_is_not_hqplayer(cur, monkeypatch, output):
+    """B-415: a renderer, the browser, this device — Sautium plays to no DAC
+    of HQPlayer's, whatever HQPlayer here is configured to play to."""
+    _dac_away(monkeypatch, here=True)
+    if output is not None:
+        _setting(cur, "output.type", output)
+    assert _dac_notice() is None
+
+
+def test_a_dac_gone_is_a_notice_only_for_hqplayer_here_running_and_playing_to_it(cur, monkeypatch):
+    """The saved output HQPlayer, the one on this machine, its unit running
+    by the host's word, the card gone its own: the notice, dated by the
+    card's leaving. An HQPlayer on another machine, HQPlayer here stopped
+    or failed, or pointed at another card: none."""
+    _setting(cur, "output.type", "hqplayer")
+    _dac_away(monkeypatch, here=True)
+    assert _dac_notice() == {"key": "hqplayer.dac_gone", "kind": "warning", "domain": "hqplayer",
+                             "since": ONSET, "until": None, "seen": False,
+                             "data": {"card": "Standa", "restarts": True}}
+    _dac_away(monkeypatch, here=False)                  # a remote HQPlayer is the pick
+    assert _dac_notice() is None
+    for unit in ("inactive", "failed"):                 # hqplayerd here stopped
+        _dac_away(monkeypatch, here=True, unit=unit)
+        assert _dac_notice() is None
+    _dac_away(monkeypatch, here=True, unit="activating")
+    assert _dac_notice()["since"] == ONSET
+    _dac_away(monkeypatch, here=True, device="Other")   # HQPlayer plays to another card now
+    assert _dac_notice() is None
+
+
+@pytest.mark.hqp_watch
+def test_a_switch_of_the_output_raises_and_ends_the_dac_notice_by_its_event(cur, dsn, monkeypatch):
+    """The output switched as a person's pick switches it (put_output_prefs:
+    output.type written, then the manager's activate, whose follow is
+    hqp_here.follow): with HQPlayer's DAC away, the switch wakes the notices
+    channel and the set it says has the notice ended, or raised — no poll.
+    With the DAC there, nothing is woken."""
+    import select
+    import hqp_here
+    from playback.manager import PlaybackManager
+    monkeypatch.setattr(hqp_here, "_wanted", lambda: None)
+    mgr = PlaybackManager()
+    mgr._schedule_persist = lambda: None
+    listener = psycopg2.connect(dsn)
+    listener.autocommit = True
+
+    def woke(seconds=10):
+        if not select.select([listener], [], [], seconds)[0]:
+            return False
+        listener.poll()
+        said = [n.channel for n in listener.notifies]
+        listener.notifies.clear()
+        return said == ["sautium_notices"]
+
+    try:
+        with listener.cursor() as c:
+            c.execute("LISTEN sautium_notices")
+        _dac_away(monkeypatch, here=True)
+        _setting(cur, "output.type", "hqplayer")
+        assert _dac_notice() is not None
+        cur.execute("UPDATE user_settings SET value = '\"browser\"'::jsonb WHERE key = 'output.type'")
+        with mgr.output_change():
+            mgr.activate("browser")
+        assert woke() and _dac_notice() is None
+        cur.execute("UPDATE user_settings SET value = '\"hqplayer\"'::jsonb WHERE key = 'output.type'")
+        with mgr.output_change():
+            mgr.activate(None)          # a detach follows nothing: the attach that comes after it does
+        assert not woke(1)
+        hqp_here.follow()               # the attach's own follow (HQPlayer here is not on this node)
+        assert woke() and _dac_notice()["since"] == ONSET
+        monkeypatch.setattr(hqp_here, "_dac", hqp_here._Dac())
+        with mgr.output_change():
+            mgr.activate("browser")
+        assert not woke(1)
+    finally:
+        listener.close()
+
+
+def test_a_pick_and_the_managers_switch_ask_follow(cur, monkeypatch):
+    """The two events that move the output or the pick reach hqp_here.follow
+    — the DAC notice's re-say rides on it: activate's own, and the pick's
+    (_apply_hqplayer_address)."""
+    import hqp_here
+    from config import settings as app_settings
+    from playback import hqp_link
+    from playback.manager import PlaybackManager
+    asked = []
+    monkeypatch.setattr(hqp_here, "follow", lambda: asked.append(1))
+    mgr = PlaybackManager()
+    mgr._schedule_persist = lambda: None
+    with mgr.output_change():
+        mgr.activate("browser")
+    assert asked == [1]
+    monkeypatch.setattr(app_settings, "hqplayer_host", None)
+    monkeypatch.setattr(app_settings, "hqplayer_port", 4321)
+    try:
+        settings_router._apply_hqplayer_address("127.0.0.1", 1)
+    finally:
+        with hqp_link._registry_lock:
+            links = list(hqp_link._links.values())
+            hqp_link._links.clear()
+            hqp_link._chosen = None
+        for link in links:
+            link.close("the test is over")
+    assert asked == [1, 1]
+
+
 _TABS = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const src = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
