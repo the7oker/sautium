@@ -282,7 +282,7 @@ _OWN_CONTEXTS = {
     ("mcp/support_desk.py", "backend_get"): _LOOPBACK,
     ("mcp/support_desk.py", "backend_post"): _LOOPBACK,
     ("mcp/support_desk.py", "backend_delete"): _LOOPBACK,
-    ("scripts/host_agent.py", "answer"): _LOOPBACK,
+    ("scripts/host_agent.py", "_post"): _LOOPBACK,
     ("scripts/setup.py", "signed_get"): _LOOPBACK,
     ("backend/playback/dlna_backend.py", "_BoundedRequester.async_http_request"): _LAN_HTTP,
     ("backend/routers/player.py", "_fetch_description"): _LAN_HTTP,
