@@ -413,7 +413,8 @@ def test_a_node_upgraded_from_109_takes_110_and_then_runs_the_step():
         node = psycopg2.connect(dbname=name, **conftest.PG)
         db_init.ensure_migrations_table(node)
         with node.cursor() as c:
-            for path in sorted((Path(db_init.__file__).parent / "migrations").glob("*.sql")):
+            deltas = sorted((Path(db_init.__file__).parent / "migrations").glob("*.sql"))
+            for path in deltas:
                 if path.name >= "110":
                     continue
                 sql = path.read_text(encoding="utf-8")
@@ -430,7 +431,7 @@ def test_a_node_upgraded_from_109_takes_110_and_then_runs_the_step():
                       "VALUES (%s, 'lastfm', 'https://www.last.fm/music/x', 11050)", (artist,))
             node.commit()
 
-        assert db_init.apply_migrations(node) == 1
+        assert db_init.apply_migrations(node) == sum(path.name >= "110" for path in deltas)
         assert db_migrate._mark_folded_asks(node) == {"marked": 1, "similar_unstamped": 0}
 
         with node.cursor() as c:
