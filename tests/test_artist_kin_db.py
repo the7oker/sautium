@@ -322,6 +322,54 @@ def test_a_binding_of_an_artist_nobody_owns_computes_the_outward_lists_and_the_l
     assert lib.rows() == rows
 
 
+def test_a_slice_for_an_artist_nobody_owns_computes_the_outward_lists_and_the_links_and_no_library_list(lib):
+    """A node with no dump takes MusicBrainz in slices, for phantom and
+    scrobbled names as the canon meets them. A slice is the outward side's
+    pool and the links' credits; the library lists read only the owned
+    artists' rows, and one that brings none of them moves no library list."""
+    lib.scenes()
+    lib.cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.db_version'")
+
+    def landed(name: str) -> None:
+        lib.cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids, payload_sha256) VALUES (%s, 1, %s)",
+                        (name, uuid.uuid4().hex))
+
+    def group(credit: int, name: str, genre: str) -> None:
+        rg, release = next(_ids), next(_ids)
+        lib.cur.execute("INSERT INTO mb_release_group (id, gid, name, artist_credit, type) VALUES (%s, %s, %s, %s, 1)",
+                        (rg, str(uuid.uuid4()), name, credit))
+        lib.cur.execute("INSERT INTO mb_release (id, gid, name, artist_credit, release_group) "
+                        "VALUES (%s, %s, %s, %s, %s)", (release, str(uuid.uuid4()), name, credit, rg))
+        lib.cur.execute("INSERT INTO mb_release_country (release, country, date_year) VALUES (%s, 1, 1977)",
+                        (release,))
+        lib.cur.execute("INSERT INTO mb_release_group_tag (release_group, tag, count) VALUES (%s, %s, 4)",
+                        (rg, lib.tag(genre)))
+
+    landed("dub a")
+    seen = _round().inputs
+    library = [r for r in lib.rows() if r[3] == "library"]
+
+    # a scrobbled name's slice: an artist here by no row, its credit and album
+    landed("far dub")
+    far = next(_ids)
+    lib.mb["Far Dub"] = far
+    lib.cur.execute("INSERT INTO mb_artist (id, gid, name, sort_name) VALUES (%s, %s, 'Far Dub', 'Far Dub')",
+                    (far, str(uuid.uuid4())))
+    group(lib.credit(["Far Dub"], [""]), "Far Dub I", "dub")
+    done = _round(since=seen)
+    assert (done.computed, done.moved) == (_parts(outward=24, links=24), ["musicbrainz"])
+    assert [r for r in lib.rows() if r[3] == "library"] == library
+
+    # a slice that brings an owned artist's album: the library lists too
+    landed("dub b")
+    group(lib.credits["Dub B"], "Dub B II", "reggae")
+    done = _round(since=done.inputs)
+    assert (done.computed, done.moved) == (_parts(24, 24, 24), ["musicbrainz", "owned_musicbrainz"])
+    rows = lib.rows()
+    assert _round(force=True).computed == _every(24)
+    assert lib.rows() == rows
+
+
 def test_an_owned_artists_new_analysis_computes_the_library_lists_alone(lib):
     scenes = lib.scenes()
     lib.artist("Far Dub", "dub", owned=False)

@@ -994,6 +994,39 @@ _INPUTS = {
     # after a load, in no dump and no slice, so in no version of theirs
     "genre_names": "SELECT md5(string_agg(name, ',' ORDER BY name)) FROM mb_genre",
     "musicbrainz": "SELECT v FROM mb",
+    # MusicBrainz's rows as the library side reads them: the owned artists'
+    # own, their credits, the groups and releases on those (a year, a
+    # language), the groups' secondary types, countries and tags. A dump's
+    # rows are its version's (a dump node takes no slices); a node with no
+    # dump holds only slices, whose rows are never updated (ON CONFLICT DO
+    # NOTHING) and go only all at once (delete_dump), so each table's count
+    # and id sum say what it holds of these. A slice for an artist nobody
+    # owns moves the outward side and the links, never this.
+    "owned_musicbrainz": """
+        SELECT CASE WHEN d.v <> '' THEN d.v ELSE (
+            WITH a AS (SELECT DISTINCT ma.id, ma.begin_date_year FROM artist_mbids am
+                         JOIN owned o ON o.artist_id = am.artist_id
+                         JOIN mb_artist ma ON ma.gid = am.mbid),
+                 c AS (SELECT DISTINCT artist_credit FROM mb_artist_credit_name
+                        WHERE artist IN (SELECT id FROM a)),
+                 g AS (SELECT id FROM mb_release_group WHERE artist_credit IN (SELECT artist_credit FROM c)),
+                 r AS (SELECT id FROM mb_release WHERE release_group IN (SELECT id FROM g)
+                                                    OR artist_credit IN (SELECT artist_credit FROM c))
+            SELECT concat_ws('|',
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) || ':' || coalesce(sum(begin_date_year), 0) FROM a),
+                (SELECT count(*) || ':' || coalesce(sum(artist_credit), 0) FROM c),
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) FROM g),
+                (SELECT count(*) || ':' || coalesce(sum(secondary_type), 0)
+                   FROM mb_release_group_secondary_type_join WHERE release_group IN (SELECT id FROM g)),
+                (SELECT count(*) || ':' || coalesce(sum(id), 0) FROM r),
+                (SELECT count(*) || ':' || coalesce(sum(country), 0)
+                   FROM mb_release_country WHERE release IN (SELECT id FROM r)),
+                (SELECT count(*) FROM mb_release_unknown_country WHERE release IN (SELECT id FROM r)),
+                (SELECT count(*) || ':' || coalesce(sum(t.id), 0)
+                   FROM mb_release_group_tag rgt JOIN mb_tag t ON t.id = rgt.tag
+                  WHERE rgt.release_group IN (SELECT id FROM g)))) END
+          FROM (SELECT coalesce((SELECT value::text FROM user_settings
+                                  WHERE key = 'musicbrainz.db_version'), '') AS v) d""",
     "file_credits": """SELECT md5(string_agg(f.track_id || ':' || ta.role || ':' || ta.artist_id, ','
                                              ORDER BY f.track_id, ta.role, ta.artist_id))
                          FROM (SELECT DISTINCT track_id FROM owned_files) f
@@ -1041,7 +1074,7 @@ _INPUTS = {
 # every seed, and a seed whose mark is still the part's — new, asked, or
 # left by a round the music cut — is computed alone.
 PARTS = {
-    "library": ("analysis", "instruments", "labels", "singers", "owned_mbids", "genre_names", "musicbrainz"),
+    "library": ("analysis", "instruments", "labels", "singers", "owned_mbids", "genre_names", "owned_musicbrainz"),
     "outward": ("mbids", "owned_mbids", "singers", "genre_names", "musicbrainz"),
     "links": ("file_credits", "composers", "album_credits", "compounds", "members", "mbids", "musicbrainz"),
     "sittings": ("listens", "sessions", "nobody"),

@@ -510,7 +510,10 @@ opening their page (`artist_kin_seeds.asked`).
   a cut round alone — the lists in chunks of 200, each written as a diff
   with its mark. The library's inputs are the owned artists' analysis,
   instruments, singers and MBIDs, the zero-shot labels, the genre
-  vocabulary and MusicBrainz's rows; the outward side's every MBID, the
+  vocabulary and MusicBrainz's rows of the owned artists (their credits,
+  groups, releases, tags — the dump's version on a dump node, the rows' own
+  counts on a node of slices, so a slice for an artist nobody owns moves no
+  library list); the outward side's every MBID, the
   owned ones, the singers, the vocabulary and MusicBrainz's rows; the links'
   the owned files' artists, the composers, the album credits, the compound
   credits, the memberships, every MBID and MusicBrainz's rows; the
