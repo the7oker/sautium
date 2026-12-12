@@ -981,7 +981,7 @@ def test_an_idle_release_with_nothing_loaded_asks_nothing_of_torch(monkeypatch, 
     import model_cache
     monkeypatch.setattr(model_cache, "_kept", True)
     enricher = an_enricher()
-    monkeypatch.setitem(sys.modules, "device", None)     # no torch: no device module
+    monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.delitem(sys.modules, "instrument_tagger", raising=False)
     enricher._idle_release()
 
