@@ -330,7 +330,7 @@ class TextEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory
+        from text_embedder import OutOfMemory, encode_at_seams
         stopped = None
         # Process in batches
         batch_size = self.batch_size
@@ -381,7 +381,7 @@ class TextEmbeddingGenerator:
 
             # Encode batch
             try:
-                embeddings, left_out = self.encode(ordered_texts)
+                encoded = encode_at_seams(self.encode, ordered_texts, cancel_flag, db)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(ordered_ids)
@@ -391,6 +391,9 @@ class TextEmbeddingGenerator:
                 logger.error(f"Encoding failed for batch starting at {batch_start}: {e}")
                 stats["failed"] += len(ordered_ids)
                 continue
+            if encoded is None:
+                break       # its pass ended at the seam a forward was cut for
+            embeddings, left_out = encoded
 
             # Create text embeddings linked to tracks
             batch_vectors = []

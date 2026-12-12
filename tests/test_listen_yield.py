@@ -217,6 +217,84 @@ def test_a_night_s_pass_defers_the_heavy_halves_says_until_when_and_their_end_ru
     assert not t.is_alive()
 
 
+@pytest.fixture
+def passes(bg, monkeypatch):
+    """The loop's three halves stood in for, each pass's said in order; the
+    network steps' one seam is the loop's own (_seam)."""
+    from routers import host as host_router
+    ran = []
+    monkeypatch.setattr(host_router, "check_if_due", lambda: None)
+    monkeypatch.setattr(bg, "_NETWORK_STEPS", (
+        ("lyrics", lambda limit: ran.append("network") or {"processed": 0}, 50, "found", False, ()),))
+    monkeypatch.setattr(bg, "_run_local_model_steps", lambda: ran.append("text") or ({}, False))
+    monkeypatch.setattr(bg, "_run_db_steps", lambda: ran.append("db") or {})
+    monkeypatch.setattr(bg, "_db_wake", threading.Event())
+    return ran
+
+
+def _after_the_music(seconds: float) -> None:
+    load_meter.listening.set_tail(seconds)
+    load_meter.listening.set(True)
+    load_meter.listening.set(False)
+
+
+def test_in_the_wait_after_the_music_a_pass_leaves_the_text_half_and_the_waits_end_runs_it(
+        bg, passes):
+    """B-417 (LISTEN-YIELD-2): on a CPU node the model passes begin a while
+    after the music stops — a short pause loads no model. The network and
+    DB steps run; the line says until when; the loop's idle wait ends at the
+    wait's end, which no one else says, and that pass runs the text half."""
+    _after_the_music(0.6)
+    t, _ = _thread(bg._loop)
+    try:
+        assert _until(lambda: bg.status()["current_step"] == "idle")
+        assert passes == ["network", "db"]
+        assert bg.status()["waiting"].startswith("Waits 0 min after HQPlayer stopped · resumes at ")
+        assert _until(lambda: passes == ["network", "db", "network", "text"])
+        assert _until(lambda: bg.status()["current_step"] == "idle") and bg.status()["waiting"] is None
+    finally:
+        bg.stop()
+        t.join(WAIT)
+
+
+def test_the_text_halfs_stop_reads_the_wait_after_the_music_and_the_other_steps_do_not(bg):
+    _after_the_music(3600)
+    assert bg._model_cancel() and not bg._seam() and not bg._heavy_seam()
+    assert bg._forward_stop()
+    load_meter.listening.set_tail(0)
+    assert not bg._model_cancel() and not bg._forward_stop()
+
+
+def test_a_heavy_pass_waiting_for_the_lane_takes_it_at_the_text_halfs_seam_never_inside_a_forward(
+        bg, monkeypatch):
+    """A stream's analysis every few minutes would otherwise cut every bio
+    batch of a CPU node before its end: the lane is given at the seam."""
+    import device
+    monkeypatch.setattr(device, "heavy_pass_wanted", lambda: True)
+    assert bg._model_cancel() and not bg._forward_stop()
+
+
+def test_a_play_in_the_wait_says_the_musics_line_and_a_change_of_the_wait_is_read_at_once(
+        bg, passes):
+    _after_the_music(3600)
+    t, _ = _thread(bg._loop)
+    try:
+        assert _until(lambda: bg.status()["current_step"] == "idle")
+        assert "60 min" in bg.status()["waiting"]
+        load_meter.listening.set(True)              # the person plays again: a pass, held
+        assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
+        load_meter.listening.set(False)             # a new wait, said again
+        assert _until(lambda: bg.status()["current_step"] == "idle" and "60 min" in (
+            bg.status()["waiting"] or ""))
+        assert "text" not in passes
+        load_meter.listening.set_tail(0)            # the person sets it Off
+        assert _until(lambda: "text" in passes)
+        assert _until(lambda: bg.status()["current_step"] == "idle") and bg.status()["waiting"] is None
+    finally:
+        bg.stop()
+        t.join(WAIT)
+
+
 def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
     import canon
     from routers import settings as settings_router

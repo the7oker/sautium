@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import contextvars
 import errno
 import logging
 import functools
@@ -258,6 +259,68 @@ def text_batch_rows(device: str, batch_size: int) -> int:
     """The rows a chunked text pass's batch takes on `device`; its chunks go
     in the forwards text_embedder.encode makes there."""
     return min(batch_size, CPU_TEXT_ROWS) if device == "cpu" else batch_size
+
+
+# ── A background pass's forward stops at a layer ────────────────────────────
+# A pass reads its stop at a batch's seam, and on a CPU a batch is minutes: a
+# Pi 5's batch of five bio chunks took 3.5 min in fp32, and the pass ran on 56 s
+# after Play while HQPlayer stuttered (B-417). So the forward itself reads the
+# stop of the pass that runs it, before each module a forward calls — a hook on
+# every torch module of the process (`watch_forwards`, at a model's load): a
+# layer of BGE-M3 is seconds on a CPU, its largest operation a part of that —
+# and a pass whose stop is set leaves the forward there: `ForwardCut`, caught where the pass
+# writes its batch, which writes nothing of it and goes to its seam — the batch
+# is computed again after the wait. The stop is the call's, never the model's:
+# the models are shared, and a person's search or the assistant encoding on the
+# same model while a pass is held reads no stop. It rides the thread that runs
+# the forward (a context variable), set by the pass around its forwards
+# (`cut_forwards`); a forward on another thread reads none.
+
+_cut: contextvars.ContextVar = contextvars.ContextVar("sautium_forward_cut", default=None)
+
+
+class ForwardCut(BaseException):
+    """A pass's forward left between two operations: its stop was set
+    (cut_forwards).
+    A BaseException, as asyncio's CancelledError: a cut is no failure of the
+    batch, and no `except Exception` that counts a track or a row failed
+    may take it — only the pass that set the stop catches it."""
+
+
+@contextlib.contextmanager
+def cut_forwards(stop: Callable[[], bool]):
+    """For the block, on this thread: every model's forward raises
+    ForwardCut at its next module once `stop()` is true (watch_forwards). `stop` is read before each: a read of a flag or two,
+    no wait and no database."""
+    token = _cut.set(stop)
+    try:
+        yield
+    finally:
+        _cut.reset(token)
+
+
+def _at_module(_module, _inputs) -> None:
+    stop = _cut.get()
+    if stop is not None and stop():
+        raise ForwardCut()
+
+
+_watching = False
+
+
+def watch_forwards() -> None:
+    """Every torch module's forward in the process reads, before it runs, the
+    stop a pass set on its thread (cut_forwards) — BGE-M3's, CLAP's, AST's,
+    PaSST's and any model loaded later, read nowhere a pass set none. Called
+    by each model's load, under model_cache._factory_lock; once a process.
+    An inference forward changes no state, so leaving it between two modules
+    leaves nothing half-done."""
+    global _watching
+    if _watching:
+        return
+    import torch
+    torch.nn.modules.module.register_module_forward_pre_hook(_at_module)
+    _watching = True
 
 
 # ── One heavy pass at a time ────────────────────────────────────────────────

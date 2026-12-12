@@ -209,12 +209,13 @@ design records live in their area's doc:
   never `track_artists` alone (phantom tracklists): no transitive expansion.
 - **Background work waits while HQPlayer plays on this machine**
   (`load_meter.listening`): every self-initiated pass and new loop, at an
-  item boundary (`hold()`/`hold_async()`), never in a transaction or under a
-  lock another party needs; a heavy one the quiet hours too (`quiet=True`,
+  item boundary (`hold()`), never in a transaction or under a lock others
+  need, a forward at a module (`cut_forwards`); a heavy one the quiet hours
+  and the wait after the music too (`quiet=True`, `tail=True`,
   `test_quiet_hours`), on a CPU node in `into_the_share()`. Playback, the
   queue, the tracker and scrobbles, the Web UI, the assistant, a person's
-  own Scan or backup, a shown artist's LB or Last.fm request, serving peers (carry
-  too), chat, Support and the DHT key re-announce never wait
+  Scan or backup, a shown artist's LB or Last.fm request, serving peers
+  (carry too), chat, Support and the DHT key re-announce never wait
   (HARDWARE-TIERS § 7).
 - **Streaming is a demo channel; an excerpt is nothing.** The core provider
   streams a track in full at most ONCE (`demo_plays`), then a 30 s excerpt,

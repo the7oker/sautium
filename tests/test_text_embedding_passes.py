@@ -1726,3 +1726,85 @@ def test_a_text_batch_is_four_rows_on_a_cpu_alone():
     from device import text_batch_rows
     assert [text_batch_rows("cpu", 16), text_batch_rows("cpu", 2)] == [4, 2]
     assert [text_batch_rows("cuda", 16), text_batch_rows("mps", 16)] == [16, 16]
+
+
+# ── a play inside a forward (B-417, LISTEN-YIELD-2) ─────────────────────────
+
+LAYERS = 24
+
+
+class Layered(Encoder):
+    """An encoder whose forward runs LAYERS layers, each through the cut
+    point a load gives every forward (device.watch_forwards' hook); at
+    `play_at` (its forward, its layer) HQPlayer here begins to play, and
+    `then()` is called. `after_play` counts the layers begun after it."""
+
+    def __init__(self, play_at, then=lambda: None):
+        super().__init__()
+        self.play_at, self.then, self.forward, self.after_play = play_at, then, 0, 0
+
+    def encode(self, texts, batch_size, show_progress_bar, normalize_embeddings):
+        import device
+        from desktop.p2p import load_meter
+        self.forward += 1
+        for layer in range(LAYERS):
+            if (self.forward, layer) == self.play_at:
+                load_meter.listening.set(True)
+                self.then()
+            if load_meter.listening.active:
+                self.after_play += 1
+            device._at_module(None, None)
+        return super().encode(texts, batch_size, show_progress_bar, normalize_embeddings)
+
+
+@pytest.mark.parametrize("kind", PASSES)
+def test_a_play_inside_a_background_forward_ends_the_pass_at_that_layer_and_writes_none_of_its_batch(
+        db, kind, monkeypatch):
+    """The background's form: its stop is the seam's (the switch's heavy
+    reasons), read before each layer. The second batch's forward is left at
+    the layer after the play, nothing of that batch is written, and the next
+    pass embeds every row."""
+    import device
+    from desktop.p2p import load_meter
+    PASSES[kind][0](db, _texts())
+    db.commit()
+
+    def stop():
+        return load_meter.listening.holds(quiet=True, tail=True)
+    model = Layered(play_at=(2, 5))
+    gen = PASSES[kind][1](db, "cuda")
+    _encoder(monkeypatch, gen, model)
+    with device.cut_forwards(stop):
+        stats = gen.generate_all(db, cancel_flag=stop)
+    assert model.after_play == 1 and model.forward == 2
+    assert _embedded(db, kind) == {0, 1, 2, 3} and stats["failed"] == 0
+    load_meter.listening.set(False)
+    with device.cut_forwards(stop):
+        gen.generate_all(db, cancel_flag=stop)
+    assert _embedded(db, kind) == set(range(10))
+
+
+@pytest.mark.parametrize("kind", PASSES)
+def test_a_play_inside_a_persons_runs_forward_waits_at_its_seam_and_encodes_the_batch_again(
+        db, kind, monkeypatch):
+    """A person's analysis run: its seam waits the music out, and the batch
+    cut at the play is encoded again after the stop — every row in one run."""
+    import device
+    from desktop.p2p import load_meter
+    PASSES[kind][0](db, _texts())
+    db.commit()
+    seams = []
+
+    def seam():
+        seams.append(load_meter.listening.hold())
+        return False
+
+    def stop_soon():
+        threading.Timer(0.1, load_meter.listening.set, (False,)).start()
+    model = Layered(play_at=(2, 5), then=stop_soon)
+    gen = PASSES[kind][1](db, "cuda")
+    _encoder(monkeypatch, gen, model)
+    with device.cut_forwards(lambda: load_meter.listening.active):
+        stats = gen.generate_all(db, cancel_flag=seam)
+    assert True in seams and model.forward == 4                # three batches, the second twice
+    assert _embedded(db, kind) == set(range(10)) and stats["failed"] == 0

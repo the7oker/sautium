@@ -97,6 +97,9 @@ def _load(model_name: str, device: str):
     model = model_cache.from_hub(SentenceTransformer, model_name, device=device,
                                  model_kwargs=_model_kwargs(device, dtype))
     logger.info(f"Text embedding model loaded ({dtype})")
+    # A pass that runs it stops at a module once its stop is set (B-417)
+    from device import watch_forwards
+    watch_forwards()
     return model
 
 
@@ -220,6 +223,23 @@ def encode(model, texts: List[str], *, batch_size: int,
             out[i] = vectors[j]
         left_out.update(group[j] for j in left)
     return out, left_out
+
+
+def encode_at_seams(encode, texts: List[str], cancel_flag, db):
+    """`encode(texts)` for a batch of a pass whose seam is `cancel_flag`. A
+    forward the pass's stop cut at a layer (device.ForwardCut: the music,
+    the quiet hours, a Stop — whatever its `cut_forwards` reads) goes to
+    that seam, the transaction ended first as at every seam: ended there,
+    None, nothing of the batch encoded; else — the seam waited the music
+    out, a person's run — the batch is encoded again."""
+    from device import ForwardCut
+    while True:
+        try:
+            return encode(texts)
+        except ForwardCut:
+            db.commit()
+            if cancel_flag is None or cancel_flag():
+                return None
 
 
 def encode_query(model, text: str, *, device: str, max_tokens: int) -> np.ndarray:

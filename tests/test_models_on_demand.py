@@ -430,8 +430,9 @@ def test_the_loop_ends_the_drain_at_a_pass_with_no_backlog_in_the_quiet_hours_an
     source = (BACKEND / "background_enrichment.py").read_text(encoding="utf-8")
     loop = source[source.index("def _loop()"):source.index("def start()")]
     # The quiet hours' end of it: a pass whose network steps still have a
-    # backlog gives the encoder back for the night too (QUIET-PI-1)
-    night = "if quiet:\n                    _end_the_drain()"
+    # backlog gives the encoder back for the night too (QUIET-PI-1), and for
+    # the wait after the music (LISTEN-YIELD-2)
+    night = "if held is not None:\n                    _end_the_drain()"
     quiet = loop.index(night)
     assert quiet < loop.index("_run_local_model_steps()")
     tail = loop[quiet + len(night):]

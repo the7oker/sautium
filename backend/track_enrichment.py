@@ -178,9 +178,10 @@ def run_parallel_enrichment(
         # analysis does not wait for them (Q2), and the run asks for its turn
         # again at their end. A Stop while it waits for a turn ends the run there
         load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said)
-        if (not left_the_lane and load_meter.listening.holds(quiet=True)
+        if (not left_the_lane and load_meter.listening.holds(quiet=True, tail=True)
                 and not step_out(lambda: load_meter.listening.hold(
-                    stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True), stop=cancel_flag)):
+                    stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True, tail=True),
+                    stop=cancel_flag)):
             left_the_lane.append(True)
         if cancel_flag():           # a cancelled run ends here, giving nothing way
             return True
@@ -197,7 +198,8 @@ def run_parallel_enrichment(
         analysis at most. A Stop ends either wait (/enrich/cancel wakes
         both): False inside, as when the node stops."""
         from device import heavy_pass
-        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True)
+        load_meter.listening.hold(stop=cancel_flag, on_wait=_waiting, on_line=_said, quiet=True,
+                                  tail=True)
         return heavy_pass(name, stop=cancel_flag)
 
     def _halted():
@@ -212,9 +214,19 @@ def run_parallel_enrichment(
         (B-295; a Pi's batch of instruments runs up to an hour). A waiting
         pass cuts no batch before its first track: the run, given the lane
         back behind it, works a track a turn however soon the next asks."""
-        from device import heavy_pass_wanted, heavy_passes_closed
-        return (cancel_flag() or load_meter.listening.holds(quiet=True) or heavy_passes_closed()
-                or (worked > 0 and heavy_pass_wanted()))
+        from device import heavy_pass_wanted
+        return _must_stop() or (worked > 0 and heavy_pass_wanted())
+
+    def _must_stop():
+        """The reasons the seam waits out or ends on, a waiting pass's turn
+        aside: read before each track (_ends_batch) and before each layer of
+        a forward (device.cut_forwards) — on a Pi's CPU one track's forward
+        is minutes, and the music would wait for it (B-417). A forward cut
+        so leaves its track to the batch's rest, which the seam's other
+        side computes again."""
+        from device import heavy_passes_closed
+        return (cancel_flag() or load_meter.listening.holds(quiet=True, tail=True)
+                or heavy_passes_closed())
 
     # --- Pipeline A: GPU (the sonic pass, then the instrument pass) ---
     def _run_gpu_pipeline():
@@ -233,7 +245,9 @@ def run_parallel_enrichment(
                     return combined
                 half["hold"] = hold
                 try:
-                    _audio_half(combined)
+                    from device import cut_forwards
+                    with cut_forwards(_must_stop):
+                        _audio_half(combined)
                 finally:
                     half.pop("hold")
                     # Nothing after this half needs AST+PaSST: on the profiles that
@@ -412,8 +426,10 @@ def run_parallel_enrichment(
 
     logger.info("=== Phase 2: text embeddings ===")
     import model_cache
+    from device import cut_forwards
     with _turn("the analysis run's text half") as held, \
-            model_cache.held("text", "the analysis run's text half") as hold:
+            model_cache.held("text", "the analysis run's text half") as hold, \
+            cut_forwards(_must_stop):
         if not held:                # the node stops, or the run was stopped
             return result_parts
         half["hold"] = hold

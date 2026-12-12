@@ -45,10 +45,15 @@ transaction, never under the canon's locks (the canonize step holds before
 it enters algo_canon). HQPlayer's DSP wants the machine more than we do;
 on 2026-11-28 this loop's backlog with the canon and the walks behind it
 took a listening machine's headroom (B-175). Steps 5-7 also stop mid-run at
-the play (_model_cancel: a batch's tail, not the model's whole slice), and
-the stop wakes the next pass at once. They give way to another heavy pass
-on the accelerator too — the analysis run, a stream's analysis
-(device.heavy_pass) — and follow it when it ends.
+the play — within a layer of the model's forward since 2026-12-12
+(LISTEN-YIELD-2, B-417: on a Pi's CPU a batch ran 56 s past the play; the
+batch is computed again, device.cut_forwards) — and the stop wakes the next
+pass at once. They give way to another heavy pass on the accelerator too —
+the analysis run, a stream's analysis (device.heavy_pass) — and follow it
+when it ends. They wait, too, for the wait after the music (the person's
+setting, by default 30 min on a node with no accelerator): the network and
+DB steps of the passes meanwhile go on, and the loop's idle wait ends at the
+wait's end for them.
 
 Two cadences. The network and model steps DRAIN: a step that came back with
 a full batch has a longer queue behind it, so the next pass follows at once
@@ -130,6 +135,7 @@ _state: Dict[str, Any] = {
     "current_step": "",          # what the loop is doing right now
     "draining": False,           # network backlog: passes follow at once, no interval sleep
     "waiting": None,             # "listening": held at a seam while HQPlayer plays here
+    "after_music": False,        # the text half left for the wait after the music, said in "waiting"
     "last_run_at": None,         # ISO timestamp of last batch end
     "next_run_at": None,         # ISO timestamp of next batch start
     "last_batch": None,          # counts dict from last run_once
@@ -195,6 +201,15 @@ def _seam() -> bool:
 def _quiet() -> bool:
     from desktop.p2p import load_meter
     return load_meter.listening.quiet
+
+
+def _text_half_line() -> Optional[str]:
+    """Why the text half waits now beside the music — the quiet hours, then
+    the wait after the music — or None: the line an idle loop says for it."""
+    from desktop.p2p import load_meter
+    if not load_meter.listening.holds(quiet=True, tail=True):
+        return None
+    return load_meter.listening.wait_line(quiet=True, tail=True)
 
 
 def _heavy_seam() -> bool:
@@ -497,17 +512,25 @@ _NETWORK_STEPS = (
 )
 
 
-def _model_cancel() -> bool:
-    """Stop signal for the model steps: the loop's own cancel, HQPlayer
-    starting to play here or the quiet hours beginning mid-batch
-    (load_meter.listening), or another heavy pass waiting for the
-    accelerator (the analysis run, a stream's analysis). The generators
-    stamp every batch they finish, so yielding here costs the current
-    batch's tail and nothing else; the next seam holds, or in the hours ends
-    the half."""
-    import device
+def _forward_stop() -> bool:
+    """What leaves a model step's forward at its next module
+    (device.cut_forwards; on a CPU a batch is minutes, B-417): the loop's
+    own cancel, HQPlayer starting to play here, the quiet hours or the wait
+    after the music (load_meter.listening). A forward cut so writes nothing
+    of its batch, which the next pass computes again. Another heavy pass
+    waiting for the accelerator is not among them: it is given the lane at
+    the batch's seam, so a stream's analysis every few minutes never keeps a
+    batch from its end."""
     from desktop.p2p import load_meter
-    return _cancel_flag() or load_meter.listening.holds(quiet=True) or device.heavy_pass_wanted()
+    return _cancel_flag() or load_meter.listening.holds(quiet=True, tail=True)
+
+
+def _model_cancel() -> bool:
+    """Stop signal for the model steps, read at each batch's seam: what
+    cuts a forward (_forward_stop), or another heavy pass waiting for the
+    accelerator (the analysis run, a stream's analysis)."""
+    import device
+    return _forward_stop() or device.heavy_pass_wanted()
 
 
 def _step_text_embeddings(limit: int) -> Dict[str, Any]:
@@ -643,14 +666,15 @@ def _run_local_model_steps() -> Tuple[Dict[str, Any], bool]:
             return {"text_half": {"held": "accelerator"}}, False
         _hold_text_for_the_drain()
         backlog = False
-        for key, step, cap in _LOCAL_MODEL_STEPS:
-            if _model_cancel():
-                break
-            limit = max(20, cap // scale)
-            _set(current_step=key)
-            stats = step(limit)
-            summary[key] = stats
-            backlog = backlog or _wants_more(stats, limit, ("failed",))
+        with device.cut_forwards(_forward_stop):
+            for key, step, cap in _LOCAL_MODEL_STEPS:
+                if _model_cancel():
+                    break
+                limit = max(20, cap // scale)
+                _set(current_step=key)
+                stats = step(limit)
+                summary[key] = stats
+                backlog = backlog or _wants_more(stats, limit, ("failed",))
         if device.heavy_pass_wanted():
             device.call_when_idle(_wake_on_idle)
     return summary, backlog
@@ -815,9 +839,19 @@ def _on_listening(active: bool) -> None:
     """HQPlayer stopped playing here: the next pass runs now. A pass held at
     a seam goes on by itself; this is for the text half a play cut short
     and for a pass that came to the interval meanwhile — without it a node
-    played in half-hour stretches would embed almost nothing."""
+    played in half-hour stretches would embed almost nothing. A play while
+    an idle loop says the wait after the music ends that wait: a pass now,
+    held at its first seam, says the music's line instead (the loop's line
+    is its own thread's to set)."""
     if not active:
         wake("HQPlayer stopped")
+    elif _state["after_music"]:
+        wake("HQPlayer plays: the wait after the music is over")
+
+
+def _on_tail() -> None:
+    """The person changed the wait after the music: a pass now reads it."""
+    wake("the wait after the music changed")
 
 
 def _on_quiet(on: bool) -> None:
@@ -860,6 +894,7 @@ def _loop() -> None:
             notify_library_subscribers()
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
+        load_meter.listening.subscribe_tail(_on_tail)
         while not _cancel_flag():
             backlog = False
             db_ran = False
@@ -868,15 +903,17 @@ def _loop() -> None:
                 from routers import host as host_router
                 host_router.check_if_due()
                 batch, backlog = _run_network_steps()
-                # In the quiet hours the heavy halves wait for their end: the
-                # encoder goes back for the night, and the line says until when
+                # In the quiet hours the heavy halves wait for their end, and
+                # the text half for the wait after the music's: the encoder
+                # goes back meanwhile, and the line says until when
                 quiet = _quiet()
-                if quiet:
+                held = _text_half_line()
+                if held is not None:
                     _end_the_drain()
-                _set(waiting=load_meter.listening.wait_line(quiet=True) if quiet else None)
+                _set(waiting=held, after_music=held is not None and not quiet)
                 # After the network steps, so a bio or lyric fetched in this
                 # pass is embedded in this pass.
-                if not _cancel_flag() and not quiet:
+                if not _cancel_flag() and held is None:
                     local, local_backlog = _run_local_model_steps()
                     batch.update(local)
                     backlog = backlog or local_backlog
@@ -954,13 +991,19 @@ def _loop() -> None:
 
             _end_the_drain()
             _set(current_step="idle")
-            _sleep_until(_BATCH_INTERVAL_MIN * 60)
+            # The wait after the music ends at a time, which no one else
+            # says: the idle wait's own timeout, for the text half it held
+            left = load_meter.listening.tail_left()
+            _sleep_until(_BATCH_INTERVAL_MIN * 60 if left is None
+                         else min(_BATCH_INTERVAL_MIN * 60, left))
     finally:
         library_counts.unsubscribe(_recount_and_say)
         _end_the_drain()
         load_meter.listening.unsubscribe(_on_listening)
         load_meter.listening.unsubscribe_quiet(_on_quiet)
-        _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None)
+        load_meter.listening.unsubscribe_tail(_on_tail)
+        _set(running=False, current_step="", next_run_at=None, draining=False, waiting=None,
+             after_music=False)
         logger.info("Background enrichment loop stopped")
 
 
@@ -1006,7 +1049,7 @@ def stop() -> bool:
 
 def join() -> None:
     """The node's stop, after stop(): wait for the loop's thread to end at
-    its seam — a batch inside a model runs to its end, minutes on a CPU node
+    its seam — a model's forward is left at its next module (_forward_stop)
     — with no timeout: a thread still inside torch when the interpreter
     finalizes aborts the process (B-293). Said first, with the step it is on,
     when one is under way."""

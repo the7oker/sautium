@@ -23,8 +23,12 @@ and the background passes wait on it at their item boundaries
 (`listening.hold` / `hold_async`). Since 2026-12-07 (QUIET-PI-1) the
 heavy passes hold on the same switch for a second reason, the quiet hours
 (`QuietHours`, one thread that sleeps to the hours' next boundary): the
-person sleeps beside the machine. The meter and every other reader of
-`active` still read the music alone. Memory pressure is not folded into
+person sleeps beside the machine. Since 2026-12-12 (LISTEN-YIELD-2) the
+model passes and the similar artists' rounds hold for a third: the wait
+after the music, a person's setting (`set_tail`) — a pause is often a
+short one, and on a CPU a pass begun in it costs the music its next
+minutes. The meter and every other reader of `active` still read the
+music alone. Memory pressure is not folded into
 headroom: the memory-heavy jobs (2 GiB verification, mining) already guard
 on MemAvailable themselves; the meter exposes it in the snapshot.
 
@@ -89,6 +93,9 @@ LISTENING_CHANNEL = "sautium_listening"
 LISTENING_WAIT = "Waiting while HQPlayer plays · resumes when it stops"
 # ...and of one held by the quiet hours (QUIET-PI-1; level C, WORDS-SITTING)
 QUIET_WAIT = "Waits for the quiet hours to end at {end}"
+# ...and of one held by the wait after the music (LISTEN-YIELD-2; level C,
+# a draft for the design session)
+TAIL_WAIT = "Waits {minutes} min after HQPlayer stopped · resumes at {end}"
 # The hours as the backend resolved them — the person's hours where the
 # machine's switch is on, the profile's default where it was never set —
 # for a launcher's process, which runs no profile (routers/settings writes
@@ -96,7 +103,8 @@ QUIET_WAIT = "Waits for the quiet hours to end at {end}"
 QUIET_SETTING = "quiet.kept"
 QUIET_CHANNEL = "sautium_quiet"
 # The person's hours moved outside the backend (a life merge): the backend
-# resolves them again, and says them on QUIET_CHANNEL
+# resolves them again, and says them on QUIET_CHANNEL — and the wait after
+# the music with them
 HOURS_CHANNEL = "sautium_hours"
 
 _current: Optional["LoadMeter"] = None
@@ -129,13 +137,26 @@ class Listening:
     that passes `quiet=True` — a heavy pass, the list in
     tests/test_quiet_hours.py — waits while they are on too, and goes on at
     their end, which `QuietHours` sets at the moment it comes. `active` and
-    its subscribers stay the music's alone."""
+    its subscribers stay the music's alone.
+
+    The wait after the music is the third (LISTEN-YIELD-2): a hold that
+    passes `tail=True` — a model pass, the similar artists' round — waits
+    until `set_tail`'s length after the music's last falling edge, a pause
+    or a stop; the next play ends it, and its stop begins another. Its end
+    is a deadline, not an edge: a held thread waits on the condition with
+    that timeout, and a change of the length wakes every hold to read it
+    again. A process that never heard the music stop has no wait."""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._active = False
         self._sources: Dict[str, bool] = {}
         self._quiet_line: Optional[str] = None     # the quiet hours' wait line while they are on
+        self._tail_s = 0.0                  # the wait after the music, seconds (0: none)
+        self._tail_tz = None                # the zone its line says the end in (None: the machine's)
+        self._stopped_at: Optional[float] = None   # monotonic time of the music's last stop
+        self._stopped_wall = 0.0            # ...and the wall's, which its line says the end by
+        self._tail_subs: list = []
         self._closed = False
         self._subs: list = []
         self._quiet_subs: list = []
@@ -169,6 +190,8 @@ class Listening:
             if active == self._active:
                 return False
             self._active = active
+            if not active:
+                self._stopped_at, self._stopped_wall = time.monotonic(), time.time()
             # Both edges: a wait the music ends goes on, and one held by the
             # quiet hours says the music's line from its start
             self._cond.notify_all()
@@ -202,6 +225,50 @@ class Listening:
             except Exception:
                 logger.exception("quiet hours subscriber failed")
 
+    def set_tail(self, seconds: float, zone: Optional[str] = None) -> None:
+        """The wait after the music — `seconds` from its last stop, 0 none
+        —, and the zone its line says the end in (the person's, None the
+        machine's). Read at once by every hold that waits for it; tail
+        subscribers hear a change of the length."""
+        tz = _zone(zone)
+        with self._cond:
+            changed = seconds != self._tail_s
+            self._tail_s, self._tail_tz = float(seconds), tz
+            self._cond.notify_all()
+            subs = list(self._tail_subs) if changed else []
+        for cb in subs:
+            try:
+                cb()
+            except Exception:
+                logger.exception("wait after the music subscriber failed")
+
+    def subscribe_tail(self, cb: Callable[[], None]) -> None:
+        """`cb()` at each change of the wait's length, on the setter's
+        thread: it hands the word on."""
+        with self._cond:
+            self._tail_subs.append(cb)
+
+    def unsubscribe_tail(self, cb: Callable[[], None]) -> None:
+        with self._cond:
+            if cb in self._tail_subs:
+                self._tail_subs.remove(cb)
+
+    def _tail_left(self) -> Optional[float]:
+        """Called under the lock. Seconds left of the wait after the music,
+        or None: the music plays, never stopped here, or the wait is over or
+        none."""
+        if self._active or self._stopped_at is None or self._tail_s <= 0:
+            return None
+        left = self._stopped_at + self._tail_s - time.monotonic()
+        return left if left > 0 else None
+
+    def tail_left(self) -> Optional[float]:
+        """Seconds until the wait after the music ends, or None while none
+        runs — a timeout for a waiter that is not held (the background
+        loop's idle wait)."""
+        with self._cond:
+            return self._tail_left()
+
     def subscribe(self, cb: Callable[[bool], None]) -> None:
         with self._cond:
             self._subs.append(cb)
@@ -223,22 +290,33 @@ class Listening:
             if cb in self._quiet_subs:
                 self._quiet_subs.remove(cb)
 
-    def _line(self, quiet: bool) -> Optional[str]:
+    def _line(self, quiet: bool, tail: bool = False) -> Optional[str]:
         """Called under the lock. Why a hold of this class waits now — the
-        music before the hours — or None."""
+        music, the hours, the wait after the music, in that order — or
+        None."""
         if self._active:
             return LISTENING_WAIT
-        return self._quiet_line if quiet else None
+        if quiet and self._quiet_line is not None:
+            return self._quiet_line
+        if not tail or self._tail_left() is None:
+            return None
+        end = datetime.fromtimestamp(self._stopped_wall + self._tail_s, self._tail_tz)
+        return TAIL_WAIT.format(minutes=round(self._tail_s / 60), end=end.strftime("%H:%M"))
 
-    def holds(self, quiet: bool = False) -> bool:
+    def _deadline(self, tail: bool) -> Optional[float]:
+        """Called under the lock. The timeout of a hold's wait: the wait
+        after the music's end where the hold keeps it, else none."""
+        return self._tail_left() if tail else None
+
+    def holds(self, quiet: bool = False, tail: bool = False) -> bool:
         """A hold of this class would wait now (the switch closed: none)."""
         with self._cond:
-            return not self._closed and self._line(quiet) is not None
+            return not self._closed and self._line(quiet, tail) is not None
 
-    def wait_line(self, quiet: bool = False) -> Optional[str]:
+    def wait_line(self, quiet: bool = False, tail: bool = False) -> Optional[str]:
         """What a pass held by a hold of this class says now, or None."""
         with self._cond:
-            return self._line(quiet)
+            return self._line(quiet, tail)
 
     def interrupt(self) -> None:
         """A held thread's own stop was set: every held thread looks at its
@@ -289,22 +367,23 @@ class Listening:
     def hold(self, stop: Optional[Callable[[], bool]] = None,
              on_wait: Optional[Callable[[bool], None]] = None,
              quiet: bool = False,
-             on_line: Optional[Callable[[str], None]] = None) -> bool:
+             on_line: Optional[Callable[[str], None]] = None,
+             tail: bool = False) -> bool:
         """Wait while HQPlayer plays here — and, `quiet`, while the quiet
-        hours are on. Returns False at once when neither holds it, True
-        after a wait. `stop()` ends the wait early (its setter calls
+        hours are on; `tail`, until the wait after the music ends. Returns
+        False at once when none holds it, True after a wait. `stop()` ends the wait early (its setter calls
         `interrupt()`); `on_wait(True)` runs before the wait and
         `on_wait(False)` after it, both outside the switch's lock, and so do
         this thread's `at_wait` functions; `on_line(line)` at the wait's
         start and whenever its reason changes during it — the line the pass
-        says (LISTENING_WAIT, QUIET_WAIT's)."""
+        says (LISTENING_WAIT, QUIET_WAIT's, TAIL_WAIT's)."""
         def clear() -> bool:
-            return self._closed or (stop is not None and stop()) or self._line(quiet) is None
+            return self._closed or (stop is not None and stop()) or self._line(quiet, tail) is None
 
         with self._cond:
             if clear():
                 return False
-            line = self._line(quiet)
+            line = self._line(quiet, tail)
         told = ([on_wait] if on_wait is not None else []) + list(
             self._thread.__dict__.get("at_wait", ()))
         for fn in told:
@@ -315,10 +394,13 @@ class Listening:
                     on_line(line)
                 with self._cond:
                     said = line
-                    self._cond.wait_for(lambda: clear() or self._line(quiet) != said)
+                    # The wait after the music ends at a time, not at an
+                    # edge: the wait's one timeout, read again at each wake
+                    self._cond.wait_for(lambda: clear() or self._line(quiet, tail) != said,
+                                        self._deadline(tail))
                     if clear():
                         break
-                    line = self._line(quiet)
+                    line = self._line(quiet, tail)
         finally:
             for fn in told:
                 fn(False)

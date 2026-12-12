@@ -39,7 +39,10 @@ demo-limited provider the track may never stream in full again. And it waits
 while HQPlayer plays on this
 machine, as every background pass does (LISTEN-YIELD-1): a stream heard is
 analysed after the music stops, from the spool, which keeps it across a
-restart too (MODELS-RUN-1, B-183)."""
+restart too (MODELS-RUN-1, B-183). A play that comes while it runs cuts its
+forward at the next layer (device.cut_forwards, B-417: on a CPU a track's
+forwards are minutes): nothing of it is saved, its pair stays in the spool
+and its job is queued again, to wait for the stop."""
 from __future__ import annotations
 
 import contextlib
@@ -388,17 +391,23 @@ class PreviewEnricher(_StreamWorker):
         not tried again from the spool, the track's next stream tries again
         (enrichment is idempotent); the node stopping before the analysis
         began keeps it for the next start."""
+        from device import ForwardCut, cut_forwards
+        spooled = cut = None
         try:
             with self._accelerator() as held:
                 if not held:
                     return
                 with self._lock:
-                    _, self._running_size = self._spooled.pop(track_id, (None, 0))
+                    spooled = self._spooled.pop(track_id, (None, 0))
+                    self._running_size = spooled[1]
                     self._running = track_id
                 try:
-                    self._analyse(track_id)
+                    with cut_forwards(_music_plays):
+                        self._analyse(track_id)
+                except ForwardCut:
+                    cut = spooled
                 finally:
-                    for suffix in (_RECORD, _AUDIO):
+                    for suffix in () if cut else (_RECORD, _AUDIO):
                         try:
                             self._path(track_id, suffix).unlink(missing_ok=True)
                         except OSError as e:
@@ -408,6 +417,21 @@ class PreviewEnricher(_StreamWorker):
             logger.exception("preview enrichment failed for %s", track_id)
         finally:
             self._finished(track_id)
+        if cut:
+            self._again(track_id, cut)
+
+    def _again(self, track_id: str, spooled: tuple) -> None:
+        """A job the music cut: its pair, still in the spool, queued again —
+        unless a stream of the track spooled since its end has a job of its
+        own, or the worker stopped (the next start reads the spool)."""
+        logger.info("stream spool: %s's analysis stopped for the music; it goes again after it",
+                    track_id)
+        with self._lock:
+            if track_id in self._spooled or self._stopped:
+                return
+            self._spooled[track_id] = spooled
+            self._spool_bytes += spooled[1]
+            self._jobs[track_id] = self._pool.submit(self._run, track_id)
 
     def _job_ended(self, track_id: str) -> None:
         # One step with the job's leaving the queue: a stream of the track
@@ -740,9 +764,21 @@ class PreviewLyricsEnricher(_StreamWorker):
         of the accelerator like any text pass, after the music's stop."""
         import uuid as _uuid
         from lyrics_embeddings import generate_lyrics_embeddings
+        from device import cut_forwards
         with self._accelerator() as held:
             if held:            # else the node or the worker stops
-                generate_lyrics_embeddings(track_ids=[_uuid.UUID(track_id)])
+                # A play cuts its forward (B-417): the lyric stays unembedded,
+                # for the background's lyrics step
+                with cut_forwards(_music_plays):
+                    generate_lyrics_embeddings(track_ids=[_uuid.UUID(track_id)])
+
+
+def _music_plays() -> bool:
+    """A stream's job's forwards stop for the music alone: its turn waits
+    for nothing else (never the quiet hours, Q2), and a node's stop lets a
+    job begun run to its end."""
+    from desktop.p2p import load_meter
+    return load_meter.listening.active
 
 
 def _end_cancelled(enricher) -> None:

@@ -29,6 +29,7 @@ import time
 import types
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -327,23 +328,101 @@ def test_an_async_heavy_hold_waits_for_the_hours_and_a_closed_switch_lets_it_go(
     assert asyncio.run(run()) == (False, True)
 
 
+# ── the wait after the music (LISTEN-YIELD-2) ────────────────────────────────
+
+def _stopped_music(switch, seconds, zone=None):
+    """The wait after the music set to `seconds`, then a play and its stop:
+    the wait's (monotonic) start."""
+    switch.set_tail(seconds, zone)
+    switch.set(True)
+    switch.set(False)
+    return time.monotonic()
+
+
+def test_the_wait_after_the_music_holds_its_class_alone_and_says_until_when():
+    switch = load_meter.Listening()
+    switch.set_tail(1800)
+    assert not switch.holds(quiet=True, tail=True)          # no stop heard since the start
+    before = time.time()
+    _stopped_music(switch, 1800, "Asia/Tokyo")
+    lines = {f"Waits 30 min after HQPlayer stopped · resumes at "
+             f"{datetime.fromtimestamp(at + 1800, ZoneInfo('Asia/Tokyo')).strftime('%H:%M')}"
+             for at in (before, time.time())}
+    assert switch.holds(quiet=True, tail=True) and switch.wait_line(quiet=True, tail=True) in lines
+    # the music's holds and the hours' alone never wait for it; `active` stays the music's
+    assert not switch.holds() and not switch.holds(quiet=True) and not switch.active
+    assert switch.hold(quiet=True) is False and 1790 < switch.tail_left() <= 1800
+    switch.set_quiet("08:00")                               # the hours say theirs first
+    assert switch.wait_line(quiet=True, tail=True) == QUIET_LINE
+    switch.set(True)                                        # a play ends the wait
+    assert switch.wait_line(quiet=True, tail=True) == load_meter.LISTENING_WAIT
+    assert switch.tail_left() is None
+
+
+def test_a_held_pass_goes_on_at_the_waits_end_with_no_edge_to_wake_it():
+    """The wait's end is a time: the hold's one timed wait on the switch's
+    condition ends there, nothing setting the switch meanwhile."""
+    switch = load_meter.Listening()
+    began = _stopped_music(switch, 0.4)
+    t, lines, waits = _held(switch, quiet=True, tail=True)
+    t.join(WAIT)
+    assert waits == [True] and len(lines) == 1 and lines[0].startswith("Waits 0 min after HQPlayer stopped")
+    assert 0.4 <= time.monotonic() - began < 0.4 + 1.0
+    assert not switch.holds(quiet=True, tail=True) and switch.tail_left() is None
+
+
+def test_a_play_in_the_wait_is_the_musics_and_its_stop_begins_the_wait_again():
+    switch = load_meter.Listening()
+    _stopped_music(switch, 0.5)
+    t, lines, waits = _held(switch, quiet=True, tail=True)
+    assert _until(lambda: len(lines) == 1)
+    switch.set(True)
+    assert _until(lambda: lines[-1] == load_meter.LISTENING_WAIT)
+    time.sleep(0.6)                                         # past the first wait's end: the music holds
+    assert not waits
+    stopped = time.monotonic()
+    switch.set(False)
+    t.join(WAIT)
+    assert waits == [True] and time.monotonic() - stopped >= 0.5
+    assert len(lines) == 3 and lines[2].startswith("Waits 0 min after HQPlayer stopped")
+
+
+def test_a_change_of_the_wait_is_read_at_once_by_every_hold_and_heard_once():
+    switch = load_meter.Listening()
+    heard = []
+    switch.subscribe_tail(lambda: heard.append(switch.tail_left()))
+    _stopped_music(switch, 3600)
+    assert len(heard) == 1 and heard[0] is None             # heard before the stop: no wait yet
+    t, lines, waits = _held(switch, quiet=True, tail=True)
+    assert _until(lambda: len(lines) == 1) and "60 min" in lines[0]
+    switch.set_tail(3600)                                   # the same length: nothing to hear
+    assert len(heard) == 1
+    switch.set_tail(0)                                      # Off: at once
+    t.join(WAIT)
+    assert waits == [True] and len(heard) == 2 and heard[1] is None
+
+
 # ── which passes wait for the hours ──────────────────────────────────────────
 
 # Every reference to the switch's holds and its `active` in the tree, by file,
 # function and name: "quiet" a hold of the heavy class (QUIET-PI-1 § 0.4,
-# the design session's answer Q3), "music" one that waits for the music
+# the design session's answer Q3), "tail" one of them that waits through the
+# wait after the music too (the model passes and the similar artists' round,
+# LISTEN-YIELD-2), "music" one that waits for the music
 # alone, or a reader of the music, "ref" the hold handed on as a callable
 # (a music hold). What never waits — playback, the queue, the tracker and
 # scrobbles, the Web UI, the assistant, a person's scan or backup, an artist
 # page's ListenBrainz request, serving peers, chat, Support, the DHT's key
 # re-announce — has no heavy hold here.
 HOLD_SITES = {
-    ("backend/background_enrichment.py", "_model_cancel", "holds"): {"quiet"},
+    # The text half: the hours and the wait after the music (LISTEN-YIELD-2)
+    ("backend/background_enrichment.py", "_forward_stop", "holds"): {"tail"},
+    ("backend/background_enrichment.py", "_text_half_line", "holds"): {"tail"},
     # The loop's network steps: a night does not hold them (§ 0.4); its heavy
     # halves end at _heavy_seam in the hours, and their end wakes the loop
     ("backend/background_enrichment.py", "_seam", "hold"): {"music"},
-    ("backend/artist_kin.py", "ArtistKin._ends", "holds"): {"quiet"},
-    ("backend/artist_kin.py", "ArtistKin._run", "hold"): {"quiet"},
+    ("backend/artist_kin.py", "ArtistKin._ends", "holds"): {"tail"},
+    ("backend/artist_kin.py", "ArtistKin._run", "hold"): {"tail"},
     ("backend/canon/ai_canon.py", "ai_canonize_stream._hold", "hold"): {"quiet"},
     ("backend/canon/scrobbles.py", "_consume", "hold"): {"music"},
     ("backend/credits.py", "AlbumCredits._run", "hold"): {"music", "ref"},
@@ -370,12 +449,16 @@ HOLD_SITES = {
     # A stream's analysis: in the share, never held by the hours (Q2)
     ("backend/streaming/enrichment.py", "_StreamWorker._accelerator", "active"): {"music"},
     ("backend/streaming/enrichment.py", "_StreamWorker._turn", "hold"): {"music"},
-    # The music's wait inside the lane; the hours' outside it (device.step_out)
-    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "quiet"},
-    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"quiet"},
-    ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"quiet"},
-    # Before each track of a pass's batch (B-295): asks, never waits
-    ("backend/track_enrichment.py", "run_parallel_enrichment._ends_batch", "holds"): {"quiet"},
+    # ...and its forwards are cut for the music alone (B-417)
+    ("backend/streaming/enrichment.py", "_music_plays", "active"): {"music"},
+    # The music's wait inside the lane; the hours' and the wait after the
+    # music's outside it (device.step_out)
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "hold"): {"music", "tail"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._seam", "holds"): {"tail"},
+    ("backend/track_enrichment.py", "run_parallel_enrichment._turn", "hold"): {"tail"},
+    # Before each track of a pass's batch (B-295) and each layer of a
+    # forward (B-417): asks, never waits
+    ("backend/track_enrichment.py", "run_parallel_enrichment._must_stop", "holds"): {"tail"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "active"): {"music"},
     ("desktop/p2p/dht_service.py", "_TraversalLane._run", "hold_async"): {"music"},
     ("desktop/p2p/lb_slice_cycle.py", "LbSliceCycle.run", "hold_async"): {"music"},
@@ -413,9 +496,11 @@ def _switch_sites() -> dict:
             if node.attr == "active":
                 kind = "music"
             elif isinstance(call, ast.Call) and call.func is node:
-                quiet = [k.value for k in call.keywords if k.arg == "quiet"]
-                kind = "quiet" if quiet and isinstance(quiet[0], ast.Constant) and quiet[0].value is True \
-                    else "music"
+                def said(arg):
+                    v = [k.value for k in call.keywords if k.arg == arg]
+                    return bool(v) and isinstance(v[0], ast.Constant) and v[0].value is True
+                # "tail": the hours and the wait after the music (LISTEN-YIELD-2)
+                kind = ("tail" if said("tail") else "quiet") if said("quiet") else "music"
             else:
                 kind = "ref"
             found.setdefault((rel, ".".join(reversed(names)) or "<module>", node.attr), set()).add(kind)
@@ -855,3 +940,32 @@ def test_the_strip_and_the_gear_chip_say_the_wait_while_it_lasts():
         "chipQuiet": "Waits out the quiet hours", "chipMusic": "Waits while HQPlayer plays",
         "chipQueued": "Awaiting research",
     }
+
+
+def test_the_wait_after_the_music_is_the_profiles_until_the_person_sets_it(routes, monkeypatch):
+    """30 min where the CPU runs the models, none with an accelerator, until
+    the person picks one of the four; the pick reaches the switch at once,
+    and travels with the person's backup."""
+    import hardware_profile
+    import life_merge
+    from desktop import node_backup as nb
+    s = routes.s
+    switch = load_meter.listening
+    assert s.after_music_min() == hardware_profile.AFTER_MUSIC_MIN == 30
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: hardware_profile.HardwareProfile(
+        "full", "auto", "cuda", "a card", 24.0, 64.0, 16))
+    assert s.after_music_min() == 0
+    s.quiet_changed()                       # the backend's start resolves it with the hours
+    switch.set(True)
+    switch.set(False)
+    assert switch.tail_left() is None
+    monkeypatch.setattr(s, "_sync_state", lambda: {})
+    s.put_sync_prefs(s.SyncPrefs(after_music_min=10))
+    assert routes.store["enrichment.after_music_min"] == 10 and s.after_music_min() == 10
+    assert 590 < switch.tail_left() <= 600 and switch.holds(quiet=True, tail=True)
+    s.put_sync_prefs(s.SyncPrefs(after_music_min=0))
+    assert routes.store["enrichment.after_music_min"] == 0 and switch.tail_left() is None
+    for bad in (5, 15, -1, 120):
+        with pytest.raises(Exception):
+            s.SyncPrefs(after_music_min=bad)
+    assert "enrichment.after_music_min" in nb.PERSON_SETTINGS & life_merge.SETTINGS_ALLOWLIST

@@ -980,6 +980,33 @@ def test_a_streamed_tracks_analysis_is_made_from_the_spool_after_the_musics_stop
     assert _until(lambda: stream.enricher._hold is None)
 
 
+def test_a_play_inside_a_streams_analysis_keeps_its_pair_and_analyses_it_after_the_stop(
+        cur, models, stream, playing):
+    """B-417: a play that comes while a stream's job runs cuts its forward at
+    the next layer (device.cut_forwards, the music its one reason): nothing
+    is saved, the pair stays in the spool, and the job, queued again, runs
+    at the stop."""
+    import device
+    track = _track(cur)
+
+    def play_again(call):
+        if call == 1:
+            playing.set(True)
+            device._at_module(None, None)        # the tagger's next layer
+    models.tagger.on_tag = play_again
+    _spooled(stream, track)
+    playing.set(False)
+    assert _until(lambda: models.tagger.calls == 1)
+    assert not _until(lambda: models.tagger.calls == 2, timeout=0.3)
+    assert sorted(p.name for p in stream.spool.iterdir()) == [f"{track}.audio", f"{track}.json"]
+    assert _records(cur, track) == {}
+    playing.set(False)
+    assert _until(lambda: not any(stream.spool.iterdir()))
+    assert models.tagger.calls == 2
+    assert set(_records(cur, track)) == {"embeddings", "features", "instruments"}
+    assert _until(lambda: not stream.enricher._jobs and stream.enricher._spool_bytes == 0)
+
+
 def test_a_spooled_streams_address_is_printed_from_its_spooled_file_where_it_lies(
         cur, prints, models, stream, playing, monkeypatch):
     """B-236 O2: the chromaprint and the probe read the spool's own file —
@@ -2619,6 +2646,56 @@ def test_at_a_sonic_cut_a_track_of_features_alone_is_done_and_clap_loads_after_t
     assert [c[0] for c in models.calls].count("librosa") == 2
     assert {k: stats[k] for k in ("processed", "success", "failed", "embeddings", "features")} == {
         "processed": 2, "success": 2, "failed": 0, "embeddings": int(forward == "made"), "features": 2}
+
+
+def test_a_cut_inside_claps_forward_ends_the_batch_at_that_track_and_it_goes_again(
+        cur, prints, models, one_batch):
+    """B-417 (LISTEN-YIELD-2): the run's stop read inside CLAP's forward
+    (device.cut_forwards) leaves it at a layer — on a Pi's CPU a track's
+    forward is minutes. Nothing of that track's embedding is saved; the batch
+    ends there as at end_batch, the rest's features saved at the cut, and the
+    track goes again after the seam."""
+    import device
+    tracks = _three(cur, prints, fixed=True)
+    seams = []
+
+    def cut():
+        if [c[0] for c in models.calls].count("CLAP") == 2:     # the batch's second forward
+            raise device.ForwardCut()
+    models.on_clap = cut
+
+    def seam():
+        seams.append(_held(cur, tracks))
+        return False
+    stats = models.sonic(cancel_flag=seam)
+    assert len(seams) == 2
+    assert sorted(seams[1].values()) == [("embeddings", "features"), ("features",), ("features",)]
+    assert [c[0] for c in models.calls].count("CLAP") == 4
+    assert {k: stats[k] for k in ("processed", "success", "embeddings", "features")} == {
+        "processed": 3, "success": 3, "embeddings": 3, "features": 3}
+    assert all(h == ("embeddings", "features") for h in _held(cur, tracks).values())
+
+
+def test_a_cut_inside_the_taggers_forward_ends_the_batch_at_that_track_and_it_goes_again(
+        cur, prints, models, one_batch):
+    import device
+    tracks = _three(cur, prints, fixed=True)
+    models.sonic()
+    models.calls.clear()
+
+    def cut(call):
+        if call == 2:
+            raise device.ForwardCut()
+    models.tagger.on_tag = cut
+    seams = []
+
+    def seam():
+        seams.append({n: "instruments" in h for n, h in _held(cur, tracks).items()})
+        return False
+    stats = models.instruments(cancel_flag=seam)
+    assert seams == [{"a": False, "b": False, "c": False}, {"a": True, "b": False, "c": False}]
+    assert (models.tagger.calls, stats["processed"], stats["success"], stats["failed"]) == (4, 3, 3, 0)
+    assert all("instruments" in h for h in _held(cur, tracks).values())
 
 
 @pytest.mark.parametrize("reason", ["the music", "the quiet hours"])

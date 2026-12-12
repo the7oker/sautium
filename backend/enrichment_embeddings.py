@@ -173,7 +173,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
         for batch_start in tqdm(
@@ -210,7 +210,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
                 continue
 
             try:
-                embeddings, left_out = self.encode([c[2] for c in all_chunks])
+                encoded = encode_at_seams(self.encode, [c[2] for c in all_chunks], cancel_flag, db)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -220,6 +220,9 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
                 logger.error(f"Encoding failed: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                break       # its pass ended at the seam a forward was cut for
+            embeddings, left_out = encoded
 
             # An artist a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
@@ -302,7 +305,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import OutOfMemory, chunked, encode_at_seams
         stopped = None
         for batch_start in tqdm(
             range(0, len(rows), self.rows),
@@ -338,7 +341,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                 continue
 
             try:
-                embeddings, left_out = self.encode([c[2] for c in all_chunks])
+                encoded = encode_at_seams(self.encode, [c[2] for c in all_chunks], cancel_flag, db)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -348,6 +351,9 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
                 logger.error(f"Encoding failed: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                break       # its pass ended at the seam a forward was cut for
+            embeddings, left_out = encoded
 
             # A genre a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written

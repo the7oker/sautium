@@ -282,7 +282,7 @@ class LyricsEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
         batch_size = self.rows
@@ -349,7 +349,7 @@ class LyricsEmbeddingGenerator:
             # Encode all chunks at once
             chunk_texts = [c[2] for c in all_chunks]
             try:
-                embeddings, left_out = self.encode(chunk_texts)
+                encoded = encode_at_seams(self.encode, chunk_texts, cancel_flag, db)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -359,6 +359,9 @@ class LyricsEmbeddingGenerator:
                 logger.error(f"Encoding failed for batch at {batch_start}: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                break       # its pass ended at the seam a forward was cut for
+            embeddings, left_out = encoded
 
             # A track a chunk of which did not fit on the device even alone
             # fails whole, the rest of the batch is written

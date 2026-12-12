@@ -94,6 +94,15 @@ _PREWARM = {
 }
 
 
+# The wait after the music on a node with no accelerator, in minutes — the
+# owner's idea (2026-12-12, B-417): "є сенс запускати фонову роботу не відразу
+# на слабких машинах а з затримкою наприклад пів години". A pause is often a
+# short one, and a model a CPU loads and runs in it holds the cores HQPlayer
+# wants back at the next play; on an accelerator a pass costs the music
+# nothing of the kind, and nothing waits by default
+AFTER_MUSIC_MIN = 30
+
+
 @dataclass(frozen=True)
 class HardwareProfile:
     name: str                    # full | standard | lite
@@ -132,6 +141,14 @@ class HardwareProfile:
     def models_on_cpu(self) -> bool:
         """The models run here, on the CPU: no accelerator of their own."""
         return self.ml_available and self.device == "cpu"
+
+    @property
+    def after_music_by_default(self) -> int:
+        """The wait after the music, in minutes, while the person never set
+        it (enrichment.after_music_min): AFTER_MUSIC_MIN where nothing
+        but the CPU runs the models or the similar artists' round — no
+        accelerator, a node with no model included —, none elsewhere."""
+        return AFTER_MUSIC_MIN if self.device == "cpu" else 0
 
     @property
     def quiet_by_default(self) -> bool:
