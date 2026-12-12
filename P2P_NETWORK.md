@@ -743,8 +743,10 @@ prepared text, the text rule, the model's id and hub revision, the precision
 it was computed at (`-` when not recorded), `i/n`, the hash of the vector's
 half-precision bytes, and the terms version its author accepted. The item
 carries the vectors as base64 of those bytes; no text, no chunk of it, no
-LRCLIB id. Only a vector of an LRCLIB text with its hash is sealed and
-served; no length threshold (D2); no carry, seed or share file (D3) — the
+LRCLIB id. A release seals and serves only a vector of an LRCLIB text with
+its hash; the seal does not name the source, so an imported set is kept as
+LRCLIB's on the word of the release that sealed it — a modified node could
+misstate it as it could any field; no length threshold (D2); no carry, seed or share file (D3) — the
 walk alone moves them.
 
 The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
@@ -766,8 +768,13 @@ accepted). Precedence: a first-hand set is never replaced; an imported one
 by the master's (another author's), or by its own author's newer; else the
 first kept stays. A first-hand vector made where a peer's of the same text
 differs past the precision's threshold (cosine 0.9999 when both are fp32,
-else 0.998) logs it for its author to recompute. A whole-library LRCLIB
-drain skips a track a peer's vectors cover; its text is asked when it plays.
+else 0.998) logs it, with the author, for its author to recompute; the
+node's own replaces it either way. A whole-library LRCLIB drain skips a
+track a peer's sealed vectors cover (a set whose seal was shed covers
+nothing); its text is asked when it plays or is opened, and the node's own
+vector then replaces the peer's. A version of the terms accepted keeps every
+older one (LEGAL-TERMS-1): an asker of version n is served sets sealed under
+any version up to n.
 
 The unsealed mean-vector pull (`embeddings`, for peers without `segments`)
 was removed 2026-11-03: its rows carried no seal, so the peer chose a
@@ -777,9 +784,9 @@ left behind — counts as a gap that sealed segments replace.
 
 ### Exchange
 ```
-GET  /api/sync/holdings          Bloom filters: the tracks a peer holds segments or sealed features for, and sealed instruments for
-POST /api/sync/inventory         track uuids → the sealed analysis the peer serves for them
-POST /api/sync/pull/{category}   segments | audio-features | instruments | track-mbids
+GET  /api/sync/holdings          Bloom filters: the tracks a peer holds segments or sealed features for, sealed instruments for, and sealed lyric vectors for
+POST /api/sync/inventory         track uuids → the sealed analysis (and lyric vector sets) the peer serves for them
+POST /api/sync/pull/{category}   segments | audio-features | instruments | track-mbids | lyrics-vectors (with X-Sautium-Terms)
 POST /api/sync/offer, /push/{…}  carry: segments, audio_features, instruments, track_mbids
 GET  /api/sync/carry-filters     carry: Bloom filters of what the answer to an offer would name (known (track, recording) pairs, held per category)
 ```

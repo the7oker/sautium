@@ -402,3 +402,26 @@ def test_a_stream_and_its_play_ask_once_and_a_cooling_source_is_not_asked(cur, l
                         datetime.now(timezone.utc) + timedelta(minutes=30))
     assert lrclib.ask(other, "A Song Asked While Cooling", "An Artist") == "waiting"
     assert _ledger(cur, other) is None and len(lrclib_fake.requests) == 2
+
+
+def test_the_whole_library_skips_a_track_a_peers_sealed_vectors_cover(cur, lrclib_fake):
+    """LYRICS-1 R3 (LYRICS-VEC-1): a track a peer's sealed lyric set covers is
+    searched already, and not asked ahead — it is asked when it plays; a set
+    whose seal was shed covers nothing."""
+    import background_enrichment
+    from routers import settings
+    from desktop.p2p import record_sig as rs
+    covered, _ = _owned(cur, "Covered Song")
+    shed, _ = _owned(cur, "Shed Song")
+    _owned(cur, "Plain Song")
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 1024)",
+                (rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_NAME))
+    for track, signature in ((covered, "ab" * 64), (shed, None)):
+        cur.execute("""INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
+                                                      text_source, text_sha256, text_rule,
+                                                      terms_version, imported, signature)
+                       VALUES (%s, %s, %s, 0, 1, 'lrclib', %s, 1, 1, true, %s)""",
+                    (track, rs.LYRICS_MODEL_UUID, VECTOR, "cd" * 32, signature))
+    settings.set_lyrics(settings.LyricsReq(whole_library=True))
+    background_enrichment._step_lyrics(50)
+    assert sorted(_asked(lrclib_fake)) == ["Plain Song", "Shed Song"]

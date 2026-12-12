@@ -338,9 +338,13 @@ def _authored(item: dict, batch_ok) -> bool:
     return True
 
 
-def _is_pubkey(value) -> bool:
-    return (isinstance(value, str) and len(value) == 64
+def _is_hex(value, length: int) -> bool:
+    return (isinstance(value, str) and len(value) == length
             and all(c in "0123456789abcdef" for c in value))
+
+
+def _is_pubkey(value) -> bool:
+    return _is_hex(value, 64)
 
 
 def lyric_set_replaces(held, author: str, sealed_at: int) -> bool:
@@ -380,7 +384,7 @@ def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[str]:
     if item.get("model_uuid") != rs.LYRICS_MODEL_UUID:
         return "a model this node does not search with"
     sha = item.get("text_sha256")
-    if not (isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)):
+    if not _is_hex(sha, 64):
         return "no text hash"
     if not (_is_int(item.get("text_rule")) and item["text_rule"] == rs.LYRICS_TEXT_RULE):
         return "a text rule this build does not cut"
@@ -398,6 +402,9 @@ def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[str]:
             and all(isinstance(v, dict) for v in vectors)
             and sorted(v.get("i") for v in vectors if _is_int(v.get("i"))) == list(range(chunks))):
         return "not every chunk of its set"
+    if not all(_is_hex(v.get("signature"), 128) and _is_hex(v.get("batch_root"), 64)
+               for v in vectors):
+        return "a seal not written as one"
     try:
         for v in vectors:
             raw = base64.b64decode(v["v"], validate=True)
@@ -1963,16 +1970,7 @@ class SyncClient:
             sets = [it for it in sets if it["track_uuid"] in present]
             if not sets:
                 return 0
-            # what a set replaces is an imported one: never this node's own
-            cur.execute("""DELETE FROM lyrics_embeddings
-                            WHERE imported AND track_id = ANY(%s::uuid[])""",
-                        ([it["track_uuid"] for it in sets],))
-            rows = [(it["track_uuid"], self._vec_text(rs.halfvec_from_bytes(base64.b64decode(v["v"]))),
-                     v["i"], it["chunks"], it["text_sha256"], it["text_rule"], it["precision"],
-                     it["terms_version"], it["author_pubkey"], v["signature"], v["batch_root"],
-                     psycopg2.extras.Json(v["proof"]))
-                    for it in sets for v in it["vectors"]]
-            written = psycopg2.extras.execute_values(cur, f"""
+            insert = f"""
                 INSERT INTO lyrics_embeddings (track_id, model_id, vector, chunk_index, chunks,
                                                text_source, text_sha256, text_rule, precision,
                                                terms_version, imported, author_pubkey, signature,
@@ -1983,9 +1981,23 @@ class SyncClient:
                   FROM (VALUES %s) AS v(track_id, vector, chunk_index, chunks, sha, rule, precision,
                                         terms, author, sig, root, proof)
                  WHERE NOT EXISTS (SELECT 1 FROM lyrics_embeddings x
-                                    WHERE x.track_id = v.track_id::uuid AND NOT x.imported)
-                RETURNING track_id::text""", rows, page_size=500, fetch=True)
-        return len({w[0] for w in written})
+                                    WHERE x.track_id = v.track_id::uuid AND NOT x.imported)"""
+
+            def write(items: list) -> None:
+                # what a set replaces is an imported one: never this node's own
+                cur.execute("""DELETE FROM lyrics_embeddings
+                                WHERE imported AND track_id = ANY(%s::uuid[])""",
+                            ([it["track_uuid"] for it in items],))
+                psycopg2.extras.execute_values(cur, insert, [
+                    (it["track_uuid"], self._vec_text(rs.halfvec_from_bytes(base64.b64decode(v["v"]))),
+                     v["i"], it["chunks"], it["text_sha256"], it["text_rule"], it["precision"],
+                     it["terms_version"], it["author_pubkey"], v["signature"], v["batch_root"],
+                     psycopg2.extras.Json(v["proof"]))
+                    for it in items for v in it["vectors"]], page_size=500)
+            # a set this node's own pass wrote meanwhile meets the unique key:
+            # that set drops, never the page (_page_write)
+            return _page_write(cur, "lyric vectors", sets, lambda: write(sets),
+                               lambda it: write([it]))
 
     _IMPORTERS = {
         "segments": _import_segments,

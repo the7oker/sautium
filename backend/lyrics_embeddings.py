@@ -192,7 +192,7 @@ def save_lyric_vectors(db: Session, model_id, precision: Optional[str], rows: li
                                    CAST(:chunks AS int[]), CAST(:vectors AS text[]))
                           AS r(track_id, source, sha, chunk_index, chunks, vector)"""
     compared = db.execute(sa_text(f"""
-        SELECT le.track_id::text, le.precision::text,
+        SELECT le.track_id::text, le.precision::text, le.author_pubkey,
                1 - (le.vector <=> CAST(n.vector AS halfvec(1024))) AS cosine
           FROM ({new}) n
           JOIN lyrics_embeddings le ON le.track_id = n.track_id
@@ -200,11 +200,12 @@ def save_lyric_vectors(db: Session, model_id, precision: Optional[str], rows: li
          WHERE le.imported AND le.model_id = CAST(:model AS uuid)
            AND le.text_sha256 = n.sha AND le.text_rule = :rule
            AND le.chunks = n.chunks"""), params).fetchall()
-    differs = {t for t, theirs, cosine in compared
+    differs = {(t, author) for t, theirs, author, cosine in compared
                if cosine < recompute_threshold(precision, theirs)}
-    for t in sorted(differs):
-        logger.warning("lyrics: a peer's sealed vector of track %s misses its own embedding of "
-                       "the same text — to be recomputed by its author", t[:8])
+    for t, author in sorted(differs):
+        logger.warning("lyrics: author %s's sealed vector of track %s misses this node's own "
+                       "embedding of the same text — to be recomputed by its author",
+                       author[:16], t[:8])
     replaced = db.execute(sa_text("""
         WITH gone AS (
             DELETE FROM lyrics_embeddings

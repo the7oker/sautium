@@ -162,6 +162,8 @@ def _off_the_sphere(item):
     ("off the unit sphere", _off_the_sphere),
     ("a seal of another author", lambda it: it.update(author_pubkey=pub(OTHER))),
     ("a text key smuggled in a field", lambda it: it.update(text_sha256=LYRIC_TEXT.upper())),
+    ("a signature spaced as hex", lambda it: it["vectors"][0].update(
+        signature=" ".join(it["vectors"][0]["signature"][i:i + 2] for i in range(0, 128, 2)))),
 ])
 def test_the_gate_refuses_a_set_it_cannot_take_whole(conn, scratch_dsn, why, spoil):
     _accept(conn)
