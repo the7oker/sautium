@@ -353,6 +353,14 @@ _CODEX_ROSTERS = {
                  ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
                   "read_mcp_resource"]),
     },
+    "0.174.0": {
+        "one-shot": ({"functions": ["exec", "request_user_input", "wait"]},
+                     ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                      "read_mcp_resource"]),
+        "turn": ({"functions": ["exec", "request_user_input", "wait"], "mcp__postgres": ["ping"]},
+                 ["apply_patch", "list_mcp_resource_templates", "list_mcp_resources",
+                  "read_mcp_resource"]),
+    },
 }
 
 

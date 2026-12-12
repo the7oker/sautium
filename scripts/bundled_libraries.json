@@ -605,18 +605,18 @@
    "licence": "Apache-2.0",
    "copyleft": false,
    "text": {
-    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0/LICENSE",
+    "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/LICENSE",
     "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-    "file": "codex-rust-v0.173.0-LICENSE"
+    "file": "codex-rust-v0.174.0-LICENSE"
    },
    "static": [
     {
-     "build": "the Codex CLI's rust-v0.173.0 npm packages (cargo for *-unknown-linux-musl; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
+     "build": "the Codex CLI's rust-v0.174.0 npm packages (cargo for *-unknown-linux-musl; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
      "digests": [
-      "fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63",
-      "ce6427e9edfadc3bf1fbc0c60b4724eff534e4dabd1193185897c87ce5838da8",
-      "873b852e63cd9f3b0fb7da3f7429c74ab5fd8a5b0fb84f8d227f517da031415a",
-      "27b20a221a2a90f86771caa3d7a0856134ab7ccd8a6415a597bb78683200ac86"
+      "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+      "97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1",
+      "33a9518a5c8a23bb9e6706f57dae81db0dd48c2f7defd024edb3e060411806f7",
+      "a3b6ddf0fd15f6d67ece389ff59d3f68813f7bb6d699c76c99cf9e297d6f7f03"
      ],
      "linked": [
       {
@@ -646,20 +646,20 @@
     "digest"
    ],
    "digests": {
-    "da9054d94cd60449bc998be430706ccd9d3fb8a1fcde0df86cbf134150e2848a": "rust-v0.173.0",
-    "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378": "rust-v0.173.0"
+    "512b7d47b27de10e13e86525a03d43c1a85422021b013bb15dc6384ae51f6425": "rust-v0.174.0",
+    "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378": "rust-v0.174.0"
    },
    "sources": {
-    "rust-v0.173.0": {
-     "url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.173.0.tar.gz",
-     "sha256": "752ec1791e3303173fcd7d144a6fe22d7a6a63e1905bbed0f8d6a65749ad849e"
+    "rust-v0.174.0": {
+     "url": "https://github.com/openai/codex/archive/refs/tags/rust-v0.174.0.tar.gz",
+     "sha256": "e0348cac37dcd3bf0edb6802c24516f79121e80f0fc65f9ca2fba3fc3b5d5e53"
     }
    },
    "static": [
     {
-     "build": "the Codex CLI's rust-v0.173.0 npm packages (cargo; .github/scripts/install-musl-build-tools.sh: libcap 2.75 by digest; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
+     "build": "the Codex CLI's rust-v0.174.0 npm packages (cargo; .github/scripts/install-musl-build-tools.sh: libcap 2.75 by digest; .comment: rustc 1.99.1, whose self-contained musl is 1.2.5)",
      "digests": [
-      "da9054d94cd60449bc998be430706ccd9d3fb8a1fcde0df86cbf134150e2848a",
+      "512b7d47b27de10e13e86525a03d43c1a85422021b013bb15dc6384ae51f6425",
       "0d784834f1674ff02aee25b42f2cbcfd27c5305863806cd6475d0eac8e33c378"
      ],
      "linked": [
@@ -698,26 +698,26 @@
    "licence": "MIT OR Unlicense",
    "copyleft": false,
    "text": {
-    "url": "https://raw.githubusercontent.com/BurntSushi/ripgrep/15.2.0/LICENSE-MIT",
+    "url": "https://raw.githubusercontent.com/BurntSushi/ripgrep/16.0.0/LICENSE-MIT",
     "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
-    "file": "ripgrep-15.2.0-LICENSE-MIT"
+    "file": "ripgrep-16.0.0-LICENSE-MIT"
    },
    "static": [
     {
-     "build": "ripgrep 15.2.0 (rev e89fff89ac), x86_64-unknown-linux-musl, as the Codex CLI's rust-v0.173.0 npm package carries it (rg --version: PCRE2 10.45; static; .comment: rustc 1.99.0-nightly, its self-contained musl 1.2.5)",
+     "build": "ripgrep 16.0.0 (rev 669cb4c755), x86_64-unknown-linux-musl, as the Codex CLI's rust-v0.174.0 npm package carries it (its strings: PCRE2 10.46; static; .comment: rustc 1.102.0-nightly, its self-contained musl 1.2.5)",
      "digests": [
-      "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849"
+      "a60f4ad2206cb0234c077d9789231fd8a0f9895ff2e2dbbb3d2c944dc14b2613"
      ],
      "linked": [
       {
        "project": "PCRE2",
        "licence": "BSD-3-Clause WITH PCRE2-exception",
        "copyleft": false,
-       "version": "10.45",
+       "version": "10.46",
        "text": {
-        "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.45/LICENCE.md",
+        "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.46/LICENCE.md",
         "sha256": "9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a",
-        "file": "pcre2-10.45-LICENCE.md"
+        "file": "pcre2-10.46-LICENCE.md"
        }
       },
       {
@@ -734,20 +734,20 @@
      ]
     },
     {
-     "build": "ripgrep 15.2.0 (rev e89fff89ac), aarch64-unknown-linux-gnu (glibc, dynamic), as the Codex CLI's rust-v0.173.0 npm package carries it (rg --version: PCRE2 10.45)",
+     "build": "ripgrep 16.0.0 (rev 669cb4c755), aarch64-unknown-linux-gnu (glibc, dynamic), as the Codex CLI's rust-v0.174.0 npm package carries it (its strings: PCRE2 10.46; .comment: rustc 1.100.0)",
      "digests": [
-      "e36d0eb52e70696bdf1781392722e05a21bb91d3b7b762ef5ec20e5df2ec687b"
+      "f27e3e91d65cb9c31bbc607444a9d315ad5657ac4f2794991832d5d1f9e8b2f7"
      ],
      "linked": [
       {
        "project": "PCRE2",
        "licence": "BSD-3-Clause WITH PCRE2-exception",
        "copyleft": false,
-       "version": "10.45",
+       "version": "10.46",
        "text": {
-        "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.45/LICENCE.md",
+        "url": "https://raw.githubusercontent.com/PCRE2Project/pcre2/pcre2-10.46/LICENCE.md",
         "sha256": "9cf7ac6976099a1d856826d3ef1b093bd6b84489dc6100628ac79e740cf9885a",
-        "file": "pcre2-10.45-LICENCE.md"
+        "file": "pcre2-10.46-LICENCE.md"
        }
       }
      ]
