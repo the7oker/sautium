@@ -1251,7 +1251,7 @@ class LocalPlayStats(Base):
 
 
 class TrackLyrics(Base):
-    """Track lyrics from external sources (LRCLIB, Genius, etc.)."""
+    """Track lyrics from LRCLIB."""
     __tablename__ = "track_lyrics"
 
     id = Column(Integer, primary_key=True)

@@ -1059,7 +1059,8 @@ class LauncherApp(ctk.CTk):
                 with self._p2p_lifecycle:
                     if self._shutting_down:
                         return
-                    self.p2p_manager = P2PManager(db_dsn, self.config)
+                    self.p2p_manager = P2PManager(db_dsn, self.config,
+                                                  self.service_manager.loops_stopped)
                     self.p2p_manager.set_identity_rotated_callback(
                         self._on_identity_rotated)
                     # This node's birth certificate held — at the start, or

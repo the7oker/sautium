@@ -50,9 +50,6 @@ openai>=1.17.0   # DefaultHttpxClient: the client carries the node's TLS policy 
 # MCP server targets the 1.x API; unpinned installs silently broke its spawn.
 mcp>=1.2,<2
 
-# External APIs
-lyricsgenius>=3.0.0
-
 # P2P Identity + the node backup envelope (desktop/node_backup.py). An Intel
 # Mac has no cryptography wheel past 48: 49 and 50 fixed X.509 path
 # validation and PKCS#7, which the node never calls.

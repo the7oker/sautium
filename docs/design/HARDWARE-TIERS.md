@@ -843,6 +843,69 @@ of the first page that connects while the node knows none — a container's
 own clock is UTC — or of the page that set them; a life merge's hours are
 resolved again at its `NOTIFY sautium_hours`).
 
+### A model's forward is left at the next module; a CPU node waits after the music
+
+**A pass leaves its forward at Play** (since 2026-12-12, LISTEN-YIELD-2,
+B-417). A seam comes between batches, and on a CPU a batch is minutes: on
+the master (a Raspberry Pi 5 with HQPlayer on it) the bio pass read its
+stop at 15:52:55 and ended at 15:53:51 — a batch of five chunks took 3.5 min
+in fp32 —, HQPlayer stuttering for those 56 s. Now every torch module's
+forward in the process reads, before it runs, the stop of the pass on its
+thread (`device.watch_forwards`, one global forward pre-hook, set at the
+load of BGE-M3, CLAP and AST+PaSST; `device.cut_forwards(stop)` around a
+pass's forwards, a context variable): set, the forward raises
+`device.ForwardCut` — a BaseException, so no `except Exception` that counts
+a row or a track failed takes it. The stop is the call's, never the
+model's: a person's search, the assistant, or a forward on any other thread
+reads none. Where it is caught: the text passes (track texts, lyrics, bios,
+genre texts) at their encode (`text_embedder.encode_at_seams`: nothing of
+the batch written, the batch put back to be taken first at the loop's next
+turn, `text_embedder.Batches` — after the seam, which ends the background's
+pass or waits a person's run through the music, and after the load there,
+outside the batch's try; a pass with no seam, a stream's lyrics, ends); the sonic and instrument
+passes at the track (the batch ends there as at `end_batch`, the cut track
+first after the seam); a stream's analysis at its job (its spool pair kept,
+the job queued again; its stop is the music alone). The stops: the
+background loop's text half, `_forward_stop` (its stop, the music, the
+quiet hours, the wait below); the analysis run's audio half and its text
+phase, `_must_stop` (its Stop, the music, the hours, the node stopping — what its seam waits out or ends on, so a cut never spins); a
+stream's job and its lyrics' embed, the music. A pass waiting for the
+accelerator's lane cuts no forward: it is given the lane at the seam, so a
+stream's analysis every few minutes never keeps a CPU node's batch from its
+end. Measured 2026-12-12 on x86, four CPUs,
+the cached BGE-M3 in fp32 through `text_embedder.encode`, a batch of eight
+1 720-token chunks: a layer 2.3–2.6 s, the longest gap between two modules
+0.68 s (the attention, which is no module), Play to the pass's exit 50 and
+83 ms in two runs; a Pi's A76 is slower by the factor its batches show.
+`tests/test_forward_cut.py` measures it on a small BERT built from a config.
+Not cut: a model's load (seconds; a pass holds before it loads), the
+translation model (CTranslate2, no torch module; a person's query alone runs
+it), the similar artists' rounds (numpy in chunks of 200 seeds, their stop
+read between chunks), librosa's features (a track's, seconds).
+
+**A CPU node waits after the music** (since 2026-12-12, LISTEN-YIELD-2, the
+owner's idea and word: "Час затримки можна вказати в налаштуваннях"): a
+third reason on the switch, `hold(quiet=True, tail=True)` — the music, the
+quiet hours, then the wait after HQPlayer here last paused or stopped (a
+Play ends it, the next stop starts it again). One deadline, `wait_for`'s
+timeout on the switch's condition, no poll; its line "Waits 30 min after
+HQPlayer stopped · resumes at 16:23" (in the quiet hours' zone). Held by it:
+the background loop's text half (its network and DB steps go on; the loop's
+idle wait ends at the wait's end, and a wait that ends while its DB steps
+run sends it round again at once) and the similar artists' rounds;
+`tests/test_quiet_hours.py` classifies them "tail". Not held by it: a
+person's analysis run — the wait spares a short pause a model's load, and a
+person who pressed Analyse chose "now" (the design session, 2026-12-12); it
+waits for the music and the hours as before, and Play cuts its forward. Its length is the person's — This machine › Background work › "Wait
+after the music": at once, 10, 30 or 60 min (`enrichment.after_music_min`,
+in `PERSON_SETTINGS` and the life merge's allowlist); never set, the
+profile's (`HardwareProfile.after_music_by_default`: 30 min where the
+models run on the CPU or not at all, at once with an accelerator); once
+chosen it stays the person's, no choice gives it back to the profile. A change
+reaches the switch at once (`settings.tail_changed` → `set_tail`, which
+wakes every hold and the background loop); a life merge's, at its `NOTIFY
+sautium_hours` (`quiet_changed`).
+
 ### A dump's automatic update runs at night
 
 **A dump's automatic update runs at night** (since 2026-11-30,

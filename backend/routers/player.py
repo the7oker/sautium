@@ -4732,12 +4732,12 @@ def _exit_radio_mode() -> None:
 @router.get("/lyrics/{media_file_id}")
 def get_lyrics(media_file_id: int):
     """
-    Get lyrics for a track by media_file_id. Lazy-fetch from LRCLIB if not cached.
+    Lyrics for a track by media_file_id: an open, so a track with none is
+    asked of LRCLIB now (lrclib.ask, the lazy rule of LYRICS-2).
 
     Returns parsed synced_lyrics (list of {time_ms, text}) or null.
     Never returns an error — gracefully returns null fields.
     """
-    # Get track info from DB
     row = _db_query_one("""
         SELECT mf.id, t.id as track_id, t.title, a.name as artist,
                al.title as album, mf.duration_seconds
@@ -4758,8 +4758,12 @@ def get_lyrics(media_file_id: int):
         }
 
     track_id = str(row["track_id"])
+    import lrclib
+    try:
+        lrclib.ask(track_id, row["title"], row["artist"], row["album"], row["duration_seconds"])
+    except Exception as e:
+        logger.error(f"Lyrics fetch failed for media_file {media_file_id}: {e}")
 
-    # Check track_lyrics table (fast path)
     lyrics_row = _db_query_one("""
         SELECT source, plain_lyrics, synced_lyrics, instrumental
         FROM track_lyrics
@@ -4769,83 +4773,13 @@ def get_lyrics(media_file_id: int):
             created_at DESC
         LIMIT 1
     """, {"track_id": track_id})
-
-    if lyrics_row:
-        synced = None
-        if lyrics_row["synced_lyrics"]:
-            synced = LrclibService.parse_lrc(lyrics_row["synced_lyrics"])
-        return {
-            "track_id": track_id,
-            "artist": row["artist"],
-            "title": row["title"],
-            "source": lyrics_row["source"],
-            "instrumental": lyrics_row["instrumental"],
-            "plain_lyrics": lyrics_row["plain_lyrics"],
-            "synced_lyrics": synced,
-        }
-
-    # Check external_metadata for previous failed fetch
-    meta_row = _db_query_one("""
-        SELECT fetch_status FROM external_metadata
-        WHERE entity_type = 'track' AND entity_id = %(track_id)s
-          AND source = 'lrclib' AND metadata_type = 'lyrics'
-    """, {"track_id": track_id})
-
-    if meta_row and meta_row["fetch_status"] == "not_found":
-        return {
-            "track_id": track_id,
-            "artist": row["artist"],
-            "title": row["title"],
-            "source": None, "instrumental": False,
-            "plain_lyrics": None, "synced_lyrics": None,
-        }
-
-    # On-demand fetch from LRCLIB
-    try:
-        from database import get_db_context
-
-        duration = int(row["duration_seconds"]) if row["duration_seconds"] else None
-
-        with LrclibService() as service, get_db_context() as db:
-            result = service.fetch_and_store(
-                db,
-                track_id=row["track_id"],
-                track_name=row["title"],
-                artist_name=row["artist"],
-                album_name=row["album"],
-                duration=duration,
-            )
-
-        if result["status"] == "not_found":
-            return {
-                "track_id": track_id,
-                "artist": row["artist"],
-                "title": row["title"],
-                "source": None, "instrumental": False,
-                "plain_lyrics": None, "synced_lyrics": None,
-            }
-
-        data = result.get("data", {})
-        synced = None
-        if data.get("syncedLyrics"):
-            synced = LrclibService.parse_lrc(data["syncedLyrics"])
-
-        return {
-            "track_id": track_id,
-            "artist": row["artist"],
-            "title": row["title"],
-            "source": "lrclib",
-            "instrumental": data.get("instrumental", False),
-            "plain_lyrics": data.get("plainLyrics"),
-            "synced_lyrics": synced,
-        }
-
-    except Exception as e:
-        logger.error(f"Lyrics fetch failed for media_file {media_file_id}: {e}")
-        return {
-            "track_id": track_id,
-            "artist": row["artist"],
-            "title": row["title"],
-            "source": None, "instrumental": False,
-            "plain_lyrics": None, "synced_lyrics": None,
-        }
+    return {
+        "track_id": track_id,
+        "artist": row["artist"],
+        "title": row["title"],
+        "source": lyrics_row["source"] if lyrics_row else None,
+        "instrumental": bool(lyrics_row and lyrics_row["instrumental"]),
+        "plain_lyrics": lyrics_row["plain_lyrics"] if lyrics_row else None,
+        "synced_lyrics": (LrclibService.parse_lrc(lyrics_row["synced_lyrics"])
+                          if lyrics_row and lyrics_row["synced_lyrics"] else None),
+    }

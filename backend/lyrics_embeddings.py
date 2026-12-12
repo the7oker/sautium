@@ -17,7 +17,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
-from tqdm import tqdm
 
 from config import settings
 from database import get_db_context
@@ -28,8 +27,9 @@ from uuid_utils import embedding_model_uuid
 logger = logging.getLogger(__name__)
 
 # Max plain_lyrics length to consider valid. Longer texts are almost certainly
-# junk from Genius (novels, legislation, release lists). Typical song lyrics
-# are 500-3000 chars; the longest legitimate lyrics rarely exceed 5000.
+# junk (a scraped source's novels, legislation, release lists, before Genius
+# went on 2026-12-11). Typical song lyrics are 500-3000 chars; the longest
+# legitimate lyrics rarely exceed 5000.
 MAX_LYRICS_CHARS = 5000
 
 # Max chunks per track. Even if text is at the limit, cap embedding chunks
@@ -73,7 +73,7 @@ def pending_sql(force: bool = False, filtered: bool = False) -> str:
     """The tracks this step embeds, one row each with its richest lyric (the
     caller orders it: `ORDER BY tl.track_id, LENGTH(tl.plain_lyrics) DESC`):
     a lyric that is not instrumental and not past MAX_LYRICS_CHARS — junk
-    (novels, legislation from Genius) filtered here, never transferred —
+    filtered here, never transferred —
     and, unless `force`, no vector yet; `filtered`, those of
     :filter_track_ids alone.
 
@@ -84,9 +84,10 @@ def pending_sql(force: bool = False, filtered: bool = False) -> str:
     background loop drains this queue and pays it every pass.
 
     DISTINCT ON: track_lyrics is unique on (track_id, source), so a track
-    fetched from both lrclib and genius appears twice, and the second copy
-    hit uq_lyrics_embeddings_track_model_chunk — a failure per batch that
-    the background loop reads as "stop draining"."""
+    with texts from two sources (LRCLIB and Genius, until 2026-12-11)
+    appeared twice, and the second copy hit
+    uq_lyrics_embeddings_track_model_chunk — a failure per batch that the
+    background loop reads as "stop draining"."""
     where = [
         "tl.plain_lyrics IS NOT NULL",
         "tl.instrumental = FALSE",
@@ -280,7 +281,7 @@ class LyricsEmbeddingGenerator:
             )
             db.commit()     # a seam holds no write (device.give_way)
 
-        from text_embedder import OutOfMemory, chunked
+        from text_embedder import Batches, OutOfMemory, chunked, encode_at_seams
         stopped = None
         # Process in batches
         batch_size = self.rows
@@ -288,11 +289,9 @@ class LyricsEmbeddingGenerator:
         total_rows = len(rows)
         total_batches = (total_rows + batch_size - 1) // batch_size
 
-        for batch_idx, batch_start in enumerate(tqdm(
-            range(0, total_rows, batch_size),
-            desc="Generating lyrics embeddings",
-            unit="batch",
-        )):
+        batches = Batches(total_rows, batch_size, cancel_flag, "Generating lyrics embeddings")
+        for batch_start in batches:
+            batch_idx = batch_start // batch_size
             # The seam holds no transaction: the flag may wait there while
             # HQPlayer plays (LISTEN-YIELD-1), as a give-way does
             db.commit()
@@ -326,7 +325,7 @@ class LyricsEmbeddingGenerator:
             # Prepare all chunks for this batch
             all_chunks = []  # list of (track_id, chunk_index, chunk_text)
             for row in batch_rows:
-                # Skip junk lyrics (novels, legislation, etc. from Genius API)
+                # Skip junk lyrics (novels, legislation, etc.)
                 if len(row.plain_lyrics) > MAX_LYRICS_CHARS:
                     stats["skipped"] += 1
                     continue
@@ -347,7 +346,7 @@ class LyricsEmbeddingGenerator:
             # Encode all chunks at once
             chunk_texts = [c[2] for c in all_chunks]
             try:
-                embeddings, left_out = self.encode(chunk_texts)
+                encoded = encode_at_seams(self.encode, chunk_texts, db, batches, batch_start)
             except OutOfMemory as e:
                 # Every later batch would meet the same full device
                 stats["failed"] += len(batch_rows)
@@ -357,6 +356,9 @@ class LyricsEmbeddingGenerator:
                 logger.error(f"Encoding failed for batch at {batch_start}: {e}")
                 stats["failed"] += len(batch_rows)
                 continue
+            if encoded is None:
+                continue    # cut: the seam, then the batch again (Batches)
+            embeddings, left_out = encoded
 
             # A track a chunk of which did not fit on the device even alone
             # fails whole, the rest of the batch is written

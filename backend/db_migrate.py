@@ -238,6 +238,12 @@ marks once every artist Last.fm answered under a typographic spelling of his
 name, which it is no longer asked by (lastfm.asked_name): a `reask` row in
 external_metadata makes each of his calls due again (_mark_folded_asks).
 
+The Genius step (`genius_lyrics_removed_v1`, 2026-12-11, LYRICS-2) takes
+once the lyrics a Genius scraper fetched, with every lyric vector that may
+be made of them, and puts each track whose lyrics were Genius's alone back
+to "no lyrics yet" for LRCLIB (_remove_genius_lyrics): the owner's yes for
+that named step, the day Genius left the code.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -693,6 +699,60 @@ def _mark_folded_asks(conn) -> dict:
         marked, unstamped = cur.fetchone()
     conn.commit()
     return {"marked": marked, "similar_unstamped": unstamped}
+
+
+def _remove_genius_lyrics(conn) -> dict:
+    """Genius's lyrics, taken once (`genius_lyrics_removed_v1`, LYRICS-2):
+    Genius's terms forbid the scraping that fetched them and any AI use, an
+    embedding or a text read to the assistant's provider included (LYRICS-1
+    § 2.3). Rows the owner sees — a lyric the assistant reads, a hit of the
+    lyrics search — so it is his yes for this one named step (2026-12-11),
+    not a rule. In order:
+      - the lyric vectors of every track holding a Genius text: a vector
+        names no source, so one that may be Genius's goes; a track with
+        LRCLIB's text too has its vector made again from it by the
+        lyrics_emb step;
+      - Genius's rows of track_lyrics, a text or an instrumental mark;
+      - LRCLIB's verdict on each track whose lyrics were Genius's alone —
+        mostly a miss of March 2026 that would keep it out for good: such a
+        track has no lyrics yet, asked again when it plays or is opened
+        (lrclib.ask) or by the whole-library switch;
+      - Genius's fetch states and its cooldown row.
+    A second run finds nothing. Returns the counts."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            WITH gone AS (
+                DELETE FROM lyrics_embeddings le USING track_lyrics tl
+                 WHERE tl.track_id = le.track_id AND tl.source = 'genius'
+                   AND tl.plain_lyrics IS NOT NULL
+                RETURNING le.track_id)
+            SELECT count(*), count(DISTINCT track_id) FROM gone""")
+        chunks, vector_tracks = cur.fetchone()
+        cur.execute("""
+            WITH gone AS (
+                DELETE FROM track_lyrics WHERE source = 'genius'
+                RETURNING track_id, plain_lyrics IS NOT NULL AS has_text),
+            alone AS (
+                SELECT g.track_id FROM gone g
+                 WHERE NOT EXISTS (SELECT 1 FROM track_lyrics tl
+                                    WHERE tl.track_id = g.track_id AND tl.source <> 'genius')),
+            reopened AS (
+                DELETE FROM external_metadata em USING alone a
+                 WHERE em.entity_type = 'track' AND em.entity_id = a.track_id::text
+                   AND em.source = 'lrclib' AND em.metadata_type = 'lyrics'
+                RETURNING 1)
+            SELECT (SELECT count(*) FROM gone),
+                   (SELECT count(*) FROM gone WHERE has_text),
+                   (SELECT count(*) FROM alone),
+                   (SELECT count(*) FROM reopened)""")
+        rows, texts, alone, reopened = cur.fetchone()
+        cur.execute("DELETE FROM external_metadata WHERE source = 'genius'")
+        states = cur.rowcount
+        cur.execute("DELETE FROM external_api_cooldown WHERE source = 'genius'")
+    conn.commit()
+    return {"rows": rows, "texts": texts, "vector_tracks": vector_tracks, "chunks": chunks,
+            "tracks_without_lyrics": alone, "lrclib_verdicts_cleared": reopened,
+            "fetch_states": states}
 
 
 def _repair_naive_listen_times(conn) -> int:
@@ -1520,6 +1580,12 @@ def apply_pending() -> dict:
             logger.info("artists asked of Last.fm under a typographic spelling, marked to be "
                         "asked again folded, once: %s", out["lastfm_folded_ask"])
             _mark(conn, "lastfm_folded_ask_v1")
+
+        if not _marked(conn, "genius_lyrics_removed_v1"):
+            out["genius_lyrics_removed"] = _remove_genius_lyrics(conn)
+            logger.info("Genius's lyrics and the vectors that may be made of them, taken "
+                        "once: %s", out["genius_lyrics_removed"])
+            _mark(conn, "genius_lyrics_removed_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):

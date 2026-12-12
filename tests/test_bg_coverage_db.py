@@ -77,7 +77,6 @@ def _seed(db):
     _sql(db, "INSERT INTO media_files (track_id, album_variant_id, file_path) VALUES (:t, :v, '/music/a/00b.flac')",
          t=tracks[0], v=variant)
     lyrics = [(0, "lrclib", "A sung line, number zero.", False), (1, "lrclib", "A sung line, number one.", False),
-              (1, "genius", "A sung line, number one, longer as genius has it.", False),
               (2, "lrclib", "word " * 1200, False), (3, "lrclib", None, True), (4, "lrclib", "A line.", False),
               (6, "lrclib", "A phantom's line.", False), (7, "lrclib", "Another phantom's line.", False)]
     for i, source, lyric, instrumental in lyrics:

@@ -180,6 +180,12 @@ PERSON_SETTINGS = frozenset({
     "sync.p2p_enabled", "sync.pass_on", "sync.auto_interval_min", "sync.announce_limit",
     "sync.carry_limit", "sync.last_at", "sync.last_items_received",
     "enrichment.background_enabled", "p2p.relay_enabled", "p2p.identity", "p2p.gate_mode",
+    # What LRCLIB sees of the person's library (LYRICS-2), not what the
+    # machine computes
+    "enrichment.lyrics_whole_library",
+    # How long the background waits after the music: the person's patience
+    # with a pause, his word (B-417)
+    "enrichment.after_music_min",
     "discovery.phantom_layer", "radio.streamed",
     "ai.provider", "ai.model", "ai.api_key", "ai.canonization_enabled",
     "albums.sort", "ui.language",

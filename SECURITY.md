@@ -86,9 +86,8 @@ test that holds every client to the policy (`tests/test_tls_trust.py`): the
 peer surface's pin to the node key, the node's own loopback, a LAN device's
 plain-HTTP surface, and three probes of a peer surface's self-signed answer
 (a LAN address's, this machine's own) that trust nothing it says. What
-fetches through a TLS stack of its own — the model downloads, a lyrics
-source's client, the yt-dlp build, git, pip, the agent CLIs — verifies with
-its own roots.
+fetches through a TLS stack of its own — the model downloads, the yt-dlp
+build, git, pip, the agent CLIs — verifies with its own roots.
 
 The table lists what listens. One thing only sends: opening the Output
 picker (or Rescan) asks the LAN for players — an SSDP M-SEARCH to UDP 1900

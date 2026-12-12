@@ -256,6 +256,8 @@ def diag_record(kind: str, detail: dict) -> None:
 _stopped_lock = threading.Lock()
 _stopped: dict = {}
 _stopped_hooks: list = []
+# The launcher's own loops, as it last said (B-390, launcher_stopped)
+_launcher_stopped: list = []
 
 
 def listen_stopped(name: str, channels: Sequence[str], e: BaseException) -> None:
@@ -284,10 +286,27 @@ def listen_resumed(name: str) -> None:
         hook()
 
 
-def listeners_stopped() -> list:
-    """What stopped listening in this process, by listener, the first stop first."""
+def launcher_stopped(stopped: list) -> None:
+    """What stopped listening in the launcher's process, the whole set as it
+    said it last (desktop/backend_serve.read_stopped's): held beside this
+    process's own, and the hooks told where it moved. A launcher's start
+    says it again, so this process's state is the launcher's too."""
+    global _launcher_stopped
     with _stopped_lock:
-        return sorted(({"name": e["name"], "stops": [dict(s) for s in e["stops"]]} for e in _stopped.values()),
+        if stopped == _launcher_stopped:
+            return
+        _launcher_stopped = stopped
+        hooks = list(_stopped_hooks)
+    for hook in hooks:
+        hook()
+
+
+def listeners_stopped() -> list:
+    """What stopped listening in this process and in its launcher's, by
+    listener, the first stop first."""
+    with _stopped_lock:
+        entries = [*_stopped.values(), *_launcher_stopped]
+        return sorted(({"name": e["name"], "stops": [dict(s) for s in e["stops"]]} for e in entries),
                       key=lambda e: e["stops"][0]["at"])
 
 
@@ -354,15 +373,22 @@ class Listener:
         self.notify_sweeps = notify_sweeps
         self._thread: Optional[threading.Thread] = None
         self._wake: Optional[socket.socket] = None
+        self._listening = threading.Event()
 
     def start(self) -> None:
         if self._thread is not None:
             return
         listen_resumed(self.name)
+        self._listening = threading.Event()
         self._wake, heard = socket.socketpair()
         self._thread = threading.Thread(target=self._run, args=(heard,), daemon=True,
                                         name=self.name)
         self._thread.start()
+
+    def wait_listening(self) -> None:
+        """Until its LISTENs are first in place — a NOTIFY from then on is
+        heard — or its thread ended without them."""
+        self._listening.wait()
 
     def stop(self) -> None:
         thread, wake = self._thread, self._wake
@@ -392,6 +418,7 @@ class Listener:
                         with conn.cursor() as cur:
                             for channel in live:
                                 cur.execute(f"LISTEN {channel}")
+                        self._listening.set()
                         lost = 0
                         if sel.select(0):            # stopped while it connected
                             return
@@ -439,6 +466,7 @@ class Listener:
                         return
             finally:
                 wake.close()
+                self._listening.set()           # nothing waits for a LISTEN that will not come
                 if self.on_end is not None:
                     self.on_end()
 
@@ -507,3 +535,40 @@ class Listener:
         except _HANDLER_TROUBLE as e:
             return e
         return None
+
+
+# The launcher's word on its own loops (B-390), heard where a launcher runs
+# this backend: a Docker node's loops run in this process, recorded above
+_launcher_listener: Optional[Listener] = None
+
+
+def hear_the_launcher() -> None:
+    """Launcher mode, at the start (blocking): the launcher's set heard, and
+    asked for at each connect — the launcher's loops tell it at each of
+    theirs, so whichever connects second is heard. Returns once the LISTEN
+    is in place: the start's announcement, which the launcher answers with
+    its set whatever its loops (service_manager._backend_up), comes after."""
+    global _launcher_listener
+    from desktop import backend_serve
+
+    def heard(notifies: list) -> None:
+        # The whole set each time, the newest last
+        payload = notifies[-1].payload
+        stopped = backend_serve.read_stopped(payload)
+        if stopped is None:
+            logger.warning("launcher-listen: a word that is not the launcher's set (%d characters) — dropped",
+                           len(payload))
+            return
+        launcher_stopped(stopped)
+
+    def ask() -> None:
+        db_execute("SELECT pg_notify(%s, '')", (backend_serve.ASK_CHANNEL,))
+
+    _launcher_listener = Listener("launcher-listen", (backend_serve.STOPPED_CHANNEL,), heard, on_connect=ask)
+    _launcher_listener.start()
+    _launcher_listener.wait_listening()
+
+
+def stop_hearing_the_launcher() -> None:
+    if _launcher_listener is not None:
+        _launcher_listener.stop()

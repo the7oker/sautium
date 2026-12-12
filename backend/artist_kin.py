@@ -1504,7 +1504,8 @@ class ArtistKin:
     credits derived again, MusicBrainz's genre list stored. Nothing polls. A round with every seed's mark current is the seeds'
     sync and the two digests, about a second.
     Background work (HARDWARE-TIERS § 7): in the share on a CPU node, held
-    while HQPlayer plays here and in the quiet hours — before a round and
+    while HQPlayer plays here, in the quiet hours and through the wait after
+    the music (since 2026-12-12, LISTEN-YIELD-2) — before a round and
     between its chunks, never in a transaction; a round held mid-way gives
     its arrays back, and the next takes the seeds it left."""
 
@@ -1545,7 +1546,7 @@ class ArtistKin:
 
     def _ends(self) -> bool:
         from desktop.p2p import load_meter
-        return self._stopped or load_meter.listening.holds(quiet=True)
+        return self._stopped or load_meter.listening.holds(quiet=True, tail=True)
 
     def _run(self) -> None:
         import hardware_profile
@@ -1557,7 +1558,7 @@ class ArtistKin:
             if self._stopped:
                 return
             try:
-                load_meter.listening.hold(quiet=True, stop=lambda: self._stopped)
+                load_meter.listening.hold(quiet=True, tail=True, stop=lambda: self._stopped)
                 if self._stopped or not _settled():
                     continue
                 done = run_round(ends=self._ends)

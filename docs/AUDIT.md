@@ -67,7 +67,7 @@ A. Outbound destinations. List every host the software can connect to, with
    what data leaves the machine. Start with:
      backend/mb_dump_load.py and backend/lb_dump_load.py (MusicBrainz and
        ListenBrainz dump downloads — opt-in dump nodes),
-     backend/lrclib.py and backend/genius.py (lyrics), backend/lastfm.py,
+     backend/lrclib.py (lyrics), backend/lastfm.py,
        backend/lastfm_auth.py and backend/lastfm_history.py (the owner's
        Last.fm sign-in and the import of their own scrobble history),
        backend/musicbrainz.py,

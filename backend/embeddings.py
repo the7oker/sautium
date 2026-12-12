@@ -32,7 +32,7 @@ from audio_analysis import (ChangedUnderDecode, ShortDecode, TrackTooLong, decod
                             load_full_track_48k, refuse, still_as_read)
 from config import settings
 from database import get_db_context
-from device import DeviceFull
+from device import DeviceFull, ForwardCut
 from desktop.sync_client import UNIT_NORM, is_unit
 from models import Embedding, EmbeddingModel, Track, MediaFile
 from uuid_utils import embedding_model_uuid
@@ -804,6 +804,12 @@ class AudioEmbeddingGenerator:
                         except DeviceFull as e:
                             stats["stopped"] = str(e)
                             stats["processed"] -= len(loaded) - worked
+                            break
+                        except ForwardCut:
+                            # The run's stop came inside CLAP's forward
+                            # (device.cut_forwards, B-417): the batch ends at
+                            # this track, as at end_batch, nothing of it saved
+                            rest = loaded[worked:]
                             break
                         if outcome == "failed" and item[0].media_file_id in described:
                             # its features, saved where a batch ended at it,

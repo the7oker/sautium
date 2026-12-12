@@ -73,7 +73,7 @@ SETTINGS_ALLOWLIST = frozenset({
     "discovery.phantom_layer", "radio.streamed",
     "sync.p2p_enabled", "sync.auto_interval_min", "sync.announce_limit", "sync.carry_limit",
     "p2p.gate_mode",
-    "enrichment.background_enabled",
+    "enrichment.background_enabled", "enrichment.lyrics_whole_library", "enrichment.after_music_min",
     "lastfm.scrobbling_enabled", "lastfm.now_playing", "listenbrainz.submit", "albums.sort", "ui.language",
     "support.diagnostics_enabled", "ai.canonization_enabled",
     "dumps.window_start", "dumps.window_hours", "dumps.window_zone",
@@ -691,7 +691,8 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         # A backend's sharing switch is moved by this event alone
         # (routers/sync), a launcher's at once by it: sent at the commit, a
         # rollback sends none. The quiet hours merged are the backend's to
-        # resolve again, and the dumps' window that follows them
+        # resolve again, and the dumps' window that follows them, and the
+        # wait after the music
         run("NOTIFY sautium_sharing")
         run("NOTIFY sautium_hours")
     return {"merged": merged, "waiting": waiting}

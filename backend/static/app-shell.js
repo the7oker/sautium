@@ -18809,8 +18809,9 @@
     //   - on + Last.fm cooled down → "Paused · Last.fm is asked again at …"
     //   - on + busy → "Working · fetching lyrics"
     //   - on + draining a backlog → "Catching up · fetching lyrics"
-    //   - on + held while HQPlayer plays here or in the quiet hours → the node's line
-    //     ("Waiting while HQPlayer plays · resumes when it stops", "Waits for the quiet hours to end at 08:00")
+    //   - on + held while HQPlayer plays here, in the quiet hours or the wait after the music → the node's line
+    //     ("Waiting while HQPlayer plays · resumes when it stops", "Waits for the quiet hours to end at 08:00",
+    //      "Waits 30 min after HQPlayer stopped · resumes at 16:23")
     // and under it, whatever the switch, every other service's pause.
     if (!enabled || !s) return _bgPauseLines(enabled, false);
     const totals = s.totals || {};
@@ -21269,7 +21270,10 @@
   // What stopped listening in the node after an error (B-379: a handler's
   // bug drops its channel, a listener's own bug ends it, each until a
   // restart), in plain words by the listener's name — db_pool.Listener's,
-  // and main's for the walk and the slice cycles. Draft words (LISTEN-NOTICE-1).
+  // main's for the walk and the slice cycles, and on a launcher its own
+  // loops' (desktop/backend_serve.LAUNCHER_LOOPS, B-390), stopped in its
+  // process and told to the node. Draft words (LISTEN-NOTICE-1); the
+  // launcher's are the owner's of 2026-12-11 (LISTEN-NOTICE-2).
   const LISTENER_WORDS = {
     'chat-sse-listener': 'new chat messages on open pages',
     'sync-sse-listener': 'live updates on open pages',
@@ -21291,9 +21295,10 @@
     'sync-walk-listen': 'syncing with other nodes when asked',
     'lb-cycle-listen': 'ListenBrainz statistics from other nodes',
     'mb-cycle-listen': 'MusicBrainz data from other nodes',
+    'launcher-listen': 'hearing what stopped in the launcher',
+    'launcher-p2p-listen': 'sending chat messages and Support reports at once',
+    'launcher-sync-listen': 'syncing when asked and pausing background work while you listen',
   };
-  const _wordList = words => words.length < 2 ? words.join('')
-    : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
   // The line while anything is stopped, with its fix beside it: the restart
   // (here, or from the launcher), and Support with the details to paste
   function machineStoppedRows(hw) {
@@ -21301,21 +21306,26 @@
     if (!stopped.length) return '';
     // A name with no words (a test holds every listener to its words) is
     // said as it is rather than leave the page undrawn
-    const what = _wordList(stopped.map(s => LISTENER_WORDS[s.name] || s.name));
+    const parts = stopped.map(s => LISTENER_WORDS[s.name] || s.name)
+      .map(w => escapeHtml(`${w[0].toUpperCase()}${w.slice(1)}`));
+    const one = parts.length === 1, them = one ? 'it' : 'them';
+    // One part leads its own sentence; two or more are a list under one
+    // lead, since parts chained by "and" read as one (B-390, the owner's word)
+    const what = one
+      ? `${parts[0]}: this part of Sautium stopped after an error and stays stopped until Sautium starts again.`
+      : 'These parts of Sautium stopped after an error and stay stopped until Sautium starts again:'
+        + `<ul class="stopped-parts">${parts.map(p => `<li>${p}</li>`).join('')}</ul>`;
     const sw = hw.software || {};
     // Support's facts: the release, then every stop — its channels, error, moment
     const details = [`Sautium ${sw.version || ''} ${sw.commit || sw.build || ''}`.replace(/\s+/g, ' ').trim(),
       ...stopped.flatMap(l => l.stops.map(s => `${l.name}: ${s.channels.join(', ') || 'its connection'}`
                                                + ` stopped (${s.error}) at ${s.at}`))].join('\n');
-    const one = stopped.length === 1, them = one ? 'it' : 'them';
     const fix = hw.restartable ? `Restart Sautium to bring ${them} back`
       : `Quit Sautium from its launcher and start it again to bring ${them} back`;
     return `<div class="form-row"><span class="form-label">Stopped after an error</span>
         <span class="form-value is-fault">Until a restart</span></div>
-      <div class="form-row stacked"><div class="row-stack-sub">${escapeHtml(
-        `${what[0].toUpperCase()}${what.slice(1)}: ${one ? 'this part of Sautium stopped after an error and stays'
-          : 'these parts of Sautium stopped after an error and stay'} stopped until Sautium starts again. `
-        + `${fix}, and tell Support so the error gets fixed: the details say what stopped.`)} ${copyButtonHtml(
+      <div class="form-row stacked"><div class="row-stack-sub">${what} ${escapeHtml(
+        `${fix}, and tell Support so the error gets fixed: the details say what stopped.`)} ${copyButtonHtml(
         `data-copy-text="${escapeHtml(details)}"`, 'Copy the details')}</div></div>`;
   }
 
@@ -21589,8 +21599,36 @@
         <button class="toggle ${on ? 'on' : ''}" data-action="toggle-bg-enrich" aria-pressed="${on}"><span class="knob"></span></button>
       </div>
       ${_bgEnrichStatusLine(sync.background_status, on)}
+      ${_afterMusicRows(sync)}
       ${_lastfmShareRows(sync.lastfm_share, on)}
       ${_textCoverageRows(sync.background_status, on)}` });
+  }
+
+  // "Wait after the music" (LISTEN-YIELD-2, B-417): how long the AI work
+  // waits after HQPlayer on this machine pauses or stops — the person's,
+  // by default 30 min on a machine with no graphics card, at once with one
+  // (routers/settings.after_music_min). Shown whatever the switch above
+  // says: the similar artists' rounds wait for it too (a person's
+  // "Analyse library" does not: it is "now"). The owner's words, 2026-12-12.
+  const AFTER_MUSIC_OPTIONS = [
+    { id: 0,  label: 'At once' },
+    { id: 10, label: '10 min' },
+    { id: 30, label: '30 min' },
+    { id: 60, label: '1 hour' },
+  ];
+  const AFTER_MUSIC_LINE = 'Background AI work on this machine starts this long after HQPlayer here pauses or '
+    + 'stops, so a short pause starts nothing heavy. Downloads and signing are not delayed.';
+  function _afterMusicRows(sync) {
+    const min = sync.after_music_min;
+    const label = (AFTER_MUSIC_OPTIONS.find(o => o.id === min) || { label: `${min} min` }).label;
+    return `<div class="form-row is-clickable" data-action="after-music">
+        <span class="form-label">Wait after the music</span>
+        <span class="form-actions">
+          <span class="form-value">${escapeProfileHtml(label)}</span>
+          <span class="link-chev">${PROFILE_ICONS.chev}</span>
+        </span>
+      </div>
+      <div class="form-row stacked"><div class="row-stack-sub">${AFTER_MUSIC_LINE}</div></div>`;
   }
 
   // The text half's coverage, by kind (BG-ROWS-1): what is embedded and
@@ -21763,6 +21801,20 @@
       'machine-hqplayer': () => navigate('more/machine-hqplayer'),
       'machine-support': () => navigate('more/support'),
       'dump-window': () => navigate('more/databases'),
+      'after-music': async () => {
+        const id = await openSettingsPicker({ title: 'Wait after the music', options: AFTER_MUSIC_OPTIONS,
+                                              currentId: sync.after_music_min });
+        if (id == null) return;
+        await serialized('sync.settings', async () => {
+          const r = await fetch('/api/settings/sync', { method: 'PUT', headers: {'Content-Type': 'application/json'},
+                                                        body: JSON.stringify({ after_music_min: Number(id) }) });
+          if (!r.ok) {
+            const data = await r.json().catch(() => ({}));
+            notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+          }
+          await readSync();
+        });
+      },
       'models-switch': async el => {
         const on = el.dataset.on === '1';
         const ok = await confirmDestructive(on ? {
@@ -22970,13 +23022,18 @@
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
+        <div class="form-row">
+          <span class="form-label">Lyrics for the whole library</span>
+          <button class="toggle ${lib.lyrics_whole_library ? 'on' : ''}" data-action="toggle-lyrics-library" aria-pressed="${lib.lyrics_whole_library ? 'true' : 'false'}"><span class="knob"></span></button>
+        </div>
+        <div class="form-row stacked"><div class="row-stack-sub">Off: lyrics come from LRCLIB for the tracks you play or open. On: Background enrichment also asks LRCLIB for every track in your library, so lyrics search covers all of it — and LRCLIB sees your whole library.</div></div>
         ${lib.sharing && localAnalysis ? `<div class="form-row">
           <span class="form-label">Re-analyze synced audio</span>
           <button class="toggle ${lib.reanalyze_imported ? 'on' : ''}" data-action="toggle-reanalyze" aria-pressed="${lib.reanalyze_imported ? 'true' : 'false'}"><span class="knob"></span></button>
         </div>` : ''}
         <div class="form-row stacked"><div class="row-stack-sub">${localAnalysis
           ? 'Analyse library computes embeddings and features on this machine, and instruments while Recognise instruments is on.'
-          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm, lyrics and the text embeddings are handled on their own by Background enrichment, in <button class="btn-link" type="button" data-action="go-background">This machine › Background work</button>.</div></div>
+          : 'This machine does not analyse audio locally, so embeddings, features and instruments arrive from peers over P2P.'} Last.fm and the text embeddings are handled on their own by Background enrichment, in <button class="btn-link" type="button" data-action="go-background">This machine › Background work</button>.</div></div>
       </div>
       ${enrichActions}
       </section>
@@ -23114,6 +23171,21 @@
         const r = await fetch('/api/settings/sync', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
                                                       body: JSON.stringify({ reanalyze_imported: want }) })
           .catch(err => { console.warn('Re-analyze synced audio: not written', err); return null; });
+        if (r && r.ok) return;
+        el.classList.toggle('on', !want);
+        el.setAttribute('aria-pressed', String(!want));
+      });
+    });
+    // Lyrics for the whole library: the same shape as Re-analyze synced audio
+    onAction('[data-action="toggle-lyrics-library"]', e => {
+      const el = e.currentTarget;
+      const want = !el.classList.contains('on');
+      el.classList.toggle('on', want);
+      el.setAttribute('aria-pressed', String(want));
+      return serialized('library.lyrics', async () => {
+        const r = await fetch('/api/settings/library/lyrics', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                               body: JSON.stringify({ whole_library: want }) })
+          .catch(err => { console.warn('Lyrics for the whole library: not written', err); return null; });
         if (r && r.ok) return;
         el.classList.toggle('on', !want);
         el.setAttribute('aria-pressed', String(!want));

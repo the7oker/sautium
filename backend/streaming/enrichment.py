@@ -39,7 +39,10 @@ demo-limited provider the track may never stream in full again. And it waits
 while HQPlayer plays on this
 machine, as every background pass does (LISTEN-YIELD-1): a stream heard is
 analysed after the music stops, from the spool, which keeps it across a
-restart too (MODELS-RUN-1, B-183)."""
+restart too (MODELS-RUN-1, B-183). A play that comes while it runs cuts its
+forward at the next layer (device.cut_forwards, B-417: on a CPU a track's
+forwards are minutes): nothing of it is saved, its pair stays in the spool
+and its job is queued again, to wait for the stop."""
 from __future__ import annotations
 
 import contextlib
@@ -149,17 +152,19 @@ class _StreamWorker:
         if hold is not None:
             hold.end()
 
-    def _finished(self, track_id: str) -> None:
+    def _finished(self, track_id: str, again=None) -> None:
         """A job's end — run, or cancelled by a stop before it ran: the last
-        one is the queue's drain, which ends the models' hold."""
+        one is the queue's drain, which ends the models' hold. `again`: what
+        the job's work is, should the job be queued again in the same step
+        (_job_ended)."""
         with self._lock:
-            self._job_ended(track_id)
             self._jobs.pop(track_id, None)
+            self._job_ended(track_id, again)
             drained = not self._jobs
         if drained:
             self._drained()
 
-    def _job_ended(self, track_id: str) -> None:
+    def _job_ended(self, track_id: str, again) -> None:
         """Under _lock, in one step with the job's leaving the queue."""
 
     def _drained(self) -> None:
@@ -388,17 +393,23 @@ class PreviewEnricher(_StreamWorker):
         not tried again from the spool, the track's next stream tries again
         (enrichment is idempotent); the node stopping before the analysis
         began keeps it for the next start."""
+        from device import ForwardCut, cut_forwards
+        spooled = cut = None
         try:
             with self._accelerator() as held:
                 if not held:
                     return
                 with self._lock:
-                    _, self._running_size = self._spooled.pop(track_id, (None, 0))
+                    spooled = self._spooled.pop(track_id, (None, 0))
+                    self._running_size = spooled[1]
                     self._running = track_id
                 try:
-                    self._analyse(track_id)
+                    with cut_forwards(_music_plays):
+                        self._analyse(track_id)
+                except ForwardCut:
+                    cut = spooled
                 finally:
-                    for suffix in (_RECORD, _AUDIO):
+                    for suffix in () if cut else (_RECORD, _AUDIO):
                         try:
                             self._path(track_id, suffix).unlink(missing_ok=True)
                         except OSError as e:
@@ -407,14 +418,26 @@ class PreviewEnricher(_StreamWorker):
         except Exception:
             logger.exception("preview enrichment failed for %s", track_id)
         finally:
-            self._finished(track_id)
+            if cut:
+                logger.info("stream spool: %s's analysis stopped for the music; it goes again "
+                            "after it", track_id)
+            self._finished(track_id, cut)
 
-    def _job_ended(self, track_id: str) -> None:
+    def _job_ended(self, track_id: str, again) -> None:
         # One step with the job's leaving the queue: a stream of the track
-        # written meanwhile is a new pair with a job of its own (_write)
+        # written meanwhile is a new pair with a job of its own (_write). A
+        # job the music cut (`again`: its spool entry) is queued again in the
+        # same step, its pair still in the spool and its bytes still counted
+        # — no stream of the track can take its place unranked meanwhile —,
+        # unless the worker stopped (the next start reads the spool) or a
+        # stream of the track spooled while it ran has its own job
         if self._running == track_id:
             self._running = None
-            self._spool_bytes -= self._running_size
+            if again is not None and not self._stopped and track_id not in self._spooled:
+                self._spooled[track_id] = again
+                self._jobs[track_id] = self._pool.submit(self._run, track_id)
+            else:
+                self._spool_bytes -= self._running_size
 
     def _analyse(self, track_id: str) -> None:
         audio = self._path(track_id, _AUDIO)
@@ -651,14 +674,16 @@ class PreviewLyricsEnricher(_StreamWorker):
     gated on a known duration (LRCLIB's search fallback covers MB-length-less
     tracks; an absent duration is just a weaker match hint). Populates track_lyrics
     AND its BGE-M3 lyrics embedding, so a streamed phantom becomes findable by the
-    lyrics-similarity search and the AI assistant's get_lyrics, and joins the P2P pool.
+    lyrics-similarity search and the AI assistant's get_lyrics. The text never
+    travels; the vector stays on this node today (the owner decided on
+    2026-12-11 that lyric vectors will travel without their text, B-401).
     Idempotent: skips a track that already has lyrics (or a recorded miss), and the
     embedding step no-ops on an already-embedded track — so replays don't re-hit
     LRCLIB or the GPU. A job is a track and its query, nothing of the stream,
     in two parts on two single workers: the fetch, at once — network and
     metadata, which the assistant's get_lyrics reads while the stream still
-    plays (LISTEN-YIELD-1: the assistant never waits) — on one that keeps the
-    LRCLIB call rate gentle; then the embed, on the other, which waits for the
+    plays (LISTEN-YIELD-1: the assistant never waits) — through lrclib.ask,
+    the play's own ask, in the process's one pace to LRCLIB; then the embed, on the other, which waits for the
     music's stop as a stream's analysis does and serialises the BGE-M3
     passes. It spools nothing."""
 
@@ -720,34 +745,14 @@ class PreviewLyricsEnricher(_StreamWorker):
 
     def _fetch(self, track_id: str, title: str, artist: str,
                album: Optional[str], duration: Optional[float]) -> bool:
-        """The track's lyrics from LRCLIB, stored, unless it holds them or a
-        recorded miss; whether lyrics it holds wait for their embedding."""
-        import uuid as _uuid
-        from database import SessionLocal
-        from lrclib import LrclibService
-        from models import ExternalMetadata, TrackLyrics
-
-        tid = _uuid.UUID(track_id)
-        with SessionLocal() as db:
-            has_lyrics = db.query(TrackLyrics.id).filter(
-                TrackLyrics.track_id == tid).first() is not None
-
-        if not has_lyrics:
-            with SessionLocal() as db:
-                miss = db.query(ExternalMetadata.fetch_status).filter_by(
-                    entity_type="track", entity_id=track_id,
-                    source="lrclib", metadata_type="lyrics").first()
-            if miss and miss[0] == "not_found":
-                return False   # known miss — don't re-hit LRCLIB on every replay
-            dur = int(duration) if duration else None
-            with LrclibService() as svc, SessionLocal() as db:
-                result = svc.fetch_and_store(
-                    db, track_id=tid, track_name=title,
-                    artist_name=artist, album_name=album, duration=dur)
-            logger.info("preview lyrics %s -> %s", track_id, result.get("status"))
-            if result.get("status") not in ("synced", "plain"):
-                return False   # instrumental / not_found / error — nothing to embed
-
+        """The track's lyrics from LRCLIB, as a play asks them (lrclib.ask:
+        stored unless it holds them or a recorded miss, one ask per track
+        at a time with the play's own); whether lyrics it holds wait for
+        their embedding."""
+        import lrclib
+        status = lrclib.ask(track_id, title, artist, album, duration)
+        if status not in ("held", "synced", "plain"):
+            return False   # instrumental / a miss / an error / LRCLIB's wait — nothing to embed
         # A node with no model keeps the text
         from hardware_profile import resolve as _hw
         return _hw().ml_available
@@ -758,9 +763,21 @@ class PreviewLyricsEnricher(_StreamWorker):
         of the accelerator like any text pass, after the music's stop."""
         import uuid as _uuid
         from lyrics_embeddings import generate_lyrics_embeddings
+        from device import cut_forwards
         with self._accelerator() as held:
             if held:            # else the node or the worker stops
-                generate_lyrics_embeddings(track_ids=[_uuid.UUID(track_id)])
+                # A play cuts its forward (B-417): the lyric stays unembedded,
+                # for the background's lyrics step
+                with cut_forwards(_music_plays):
+                    generate_lyrics_embeddings(track_ids=[_uuid.UUID(track_id)])
+
+
+def _music_plays() -> bool:
+    """A stream's job's forwards stop for the music alone: its turn waits
+    for nothing else (never the quiet hours, Q2), and a node's stop lets a
+    job begun run to its end."""
+    from desktop.p2p import load_meter
+    return load_meter.listening.active
 
 
 def _end_cancelled(enricher) -> None:

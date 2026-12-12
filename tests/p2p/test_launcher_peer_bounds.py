@@ -20,6 +20,21 @@ from desktop.p2p import chat_client, contact_log, p2p_manager, sync_server
 from desktop.p2p.sync_server import SyncServer
 
 
+
+class _Untold:
+    """The launcher's record of its loops' stops (backend_serve.LoopsStopped,
+    B-390) for a manager that tells no backend: what its loops stopped with."""
+
+    def __init__(self):
+        self.said = []
+
+    def stopped(self, name, channels, e):
+        self.said.append((name, list(channels), type(e).__name__))
+
+    def tell(self):
+        pass
+
+
 class _Log:
     def __init__(self):
         self.rows = []
@@ -392,6 +407,7 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
     manager._on_identity_rotated_cb = None
     manager._cert_state = None                  # born: no waiter for the certificate
     manager.db_dsn = "postgresql://unused"
+    manager._loops_stopped = _Untold()
 
     class _Diag:
         def listening(self):
@@ -423,6 +439,7 @@ def test_the_relay_off_notice_ends_the_slots_and_the_capability(monkeypatch):
     manager._running, manager._chat_client, manager._on_identity_rotated_cb = True, None, None
     manager._cert_state = None
     manager.db_dsn = "postgresql://unused"
+    manager._loops_stopped = _Untold()
     manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
     manager._dht_service = SimpleNamespace(withdraw_capability=withdrawn.append)
     manager._diag = SimpleNamespace(listening=lambda: None, notes=lambda channels: None)
@@ -446,12 +463,16 @@ def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running, manager._diag = True, None
     manager.db_dsn = "postgresql://unused"
+    manager._loops_stopped = _Untold()
     reported = []
     manager._diag_record = lambda kind, detail: reported.append((kind, detail["error"]))
     monkeypatch.setattr(p2p_manager.psycopg2, "connect", lambda dsn, **kw: _ListenConn())
     with pytest.raises(AttributeError, match="_cert_state"):
         asyncio.run(asyncio.wait_for(manager._listen_for_db_notifications(), 10))
     assert reported == [("listen.stopped", "AttributeError")]       # for support, as it ends
+    # and for the owner: the launcher tells its backend, by the loop's name (B-390)
+    [(name, channels, error)] = manager._loops_stopped.said
+    assert (name, error) == ("launcher-p2p-listen", "AttributeError") and "sautium_chat" in channels
 
 
 def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
@@ -497,7 +518,7 @@ def test_the_launcher_composes_the_one_diag_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(node_identity, "get_account_info", lambda: {"public_key_hex": "cd" * 32})
     monkeypatch.setattr(node_identity, "get_private_key_raw", lambda: b"\1" * 32)
     monkeypatch.setattr(node_identity, "sign_message", lambda message: b"sig")
-    manager = p2p_manager.P2PManager("postgresql://unused", {"ports": {"web": 18123}})
+    manager = p2p_manager.P2PManager("postgresql://unused", {"ports": {"web": 18123}}, _Untold())
     manager._chat_client = SimpleNamespace(reachability="cgnat")
 
     ident = manager._diag_identity()
@@ -516,7 +537,7 @@ def test_a_lost_mapping_is_no_longer_announced_and_the_verdict_is_asked_again():
     launcher's listener dropped it, so the DHT went on announcing the dead
     external port and nothing asked the verdict before its own hour (the
     Docker node's listener did both; PI-NODE-2C review round 1)."""
-    manager = p2p_manager.P2PManager("postgresql://unused", {})
+    manager = p2p_manager.P2PManager("postgresql://unused", {}, _Untold())
     announced, rechecks = [], []
     manager._http_port = 24680
     manager._dht_service = SimpleNamespace(set_announce_port=announced.append)

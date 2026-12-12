@@ -34,7 +34,8 @@ from auth_hmac import HMACAuthMiddleware, ensure_secret
 from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
-from db_pool import db_query, db_query_one, diag_record, id_batches, listen_stopped
+from db_pool import (db_query, db_query_one, diag_record, hear_the_launcher, id_batches, listen_stopped,
+                     stop_hearing_the_launcher)
 import csp
 import device_auth
 import lastfm_auth
@@ -1133,6 +1134,9 @@ async def lifespan(app: FastAPI):
         p2p_identity.on_change(follower)
     if device_auth.launcher_mode():
         device_auth.start_born_listener()
+        # Before the bind: the launcher answers the start's announcement with
+        # what stopped in its process, said on This machine (B-390)
+        await asyncio.to_thread(hear_the_launcher)
     if settings.p2p_enabled and settings.p2p_sync_port and settings.sautium_host_network:
         _start_host_network()
     if settings.p2p_sync_port:
@@ -1490,7 +1494,8 @@ async def lifespan(app: FastAPI):
         stop_files_listener, stop_chat_listener, stop_sync_listener, stop_sharing_listener,
         stop_gear_state_listener, stop_mb_sources_listener, stop_recommendations_listener,
         album_credits.stop, artist_kin.kin.stop,
-        notary.stop_witness_listener, device_auth.stop_born_listener, db_migrate.stop_maintenance)]
+        notary.stop_witness_listener, device_auth.stop_born_listener, stop_hearing_the_launcher,
+        db_migrate.stop_maintenance)]
     if _mailbox_stop:
         _mailbox_stop.set()
     from routers.p2p import close_identity_worker
