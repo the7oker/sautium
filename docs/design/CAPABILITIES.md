@@ -92,7 +92,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI] A past listening session can be played or queued again: the only restorable list — `POST /api/player/play-session`, `/queue-session`; it shows where its listen stopped (a blue dot, the track and its second; since 2026-11-25) and Resume plays it from there, a tap moving the dot — `session_tracks.stop_seconds`; `playback/tracker.py: stop_in`
 - [UI] An album from the chosen track: "▶ From here" in a row's "+" bar on the album page queues the whole album and starts at that track — `start_track_id` on `POST /api/player/play-tracks`, `/play-entities`, `/play-phantom-album`
 - [UI][AI] Previous restarts the track past its first 3 s, else goes to the track before — every output, the lock screen and the assistant alike — `playback/manager.py: PlaybackManager.previous`
-- [UI][AI] Lyrics are searchable by meaning (BGE-M3 over lyric chunks) — `discovery_engine.py: TOOLS["lyrics"]`; `mcp/assistant_server.py: search_lyrics`
+- [UI][AI] Lyrics are searchable by meaning (BGE-M3 over lyric chunks, the node's own and peers' sealed vectors, over a halfvec HNSW index) — `discovery_engine.py: TOOLS["lyrics"]`; `mcp/assistant_server.py: search_lyrics`
 
 ## 4. Streaming library
 
@@ -281,7 +281,7 @@ Not implemented — searched over `backend desktop mcp`, only the definitions ma
 | Logins to streaming services, decryption, bulk retrieval of a catalogue | a capability that must stay out of the tree — `CLAUDE.md` § Public repository rules | core registers two providers — `streaming/service.py: init` |
 | Unlimited streaming of music not owned | the demo ledger is "the product's legal posture, not a preference" — `PHANTOM-DISCOVERY.md` § Streaming: the switch and the demo channel (the rule: `CLAUDE.md` § Enrichment Pipeline Conventions) | no setting reads or bypasses `demo_plays` |
 | Several users or profiles on one node | "one node, one account" — `SECURITY.md` | `user_profile` is one row (`CHECK (id = 1)`); `grep -E '\buser_id\b\|\baccount_id\b'` over the schema and Python → 0 |
-| Last.fm data and lyrics over the network | Last.fm's API terms; lyrics are copyrighted text — `P2P_NETWORK.md` § Last.fm data is node-local, `BACKUP.md` § Data classes | no pull handler for either — `desktop/p2p/sync_queries.py: PULL_HANDLERS` |
+| Last.fm data and lyrics' text over the network | Last.fm's API terms; lyrics are copyrighted text — `P2P_NETWORK.md` § Last.fm data is node-local, `BACKUP.md` § Data classes; a lyric's vectors travel without it since 2026-12-12 (§ Lyric vectors) | no pull handler for either — `desktop/p2p/sync_queries.py: PULL_HANDLERS` (`lyrics-vectors` serves vectors and the text's hash only) |
 | TLS on the Web UI | a certificate a phone trusts cannot exist for a LAN address — `SECURITY.md` | `entrypoint.py` serves plain HTTP |
 | A sync button | the sync runs itself — `P2P_NETWORK.md` § Layered sync flow | `grep -rniE 'sync now\|trigger_sync'` → 0 |
 | A hardware-tier picker | detection must be good enough on its own — `HARDWARE-TIERS.md` § 4 | `GET /api/settings/hardware` reads the tier; its PUTs (`/hardware/models`, `/hardware/models/kept`) set the owner's model switches and `DELETE /hardware/models/cache` removes the downloaded models, never the tier |

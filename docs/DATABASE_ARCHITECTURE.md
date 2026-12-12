@@ -720,6 +720,28 @@ the rows' denominator read it, so a file whose decode was refused is neither
 pending nor counted. Before it the rows counted any record: a moved library's
 read 13 874 / 13 874 while the sonic pass worked on 884 tracks.
 
+### A lyric vector is keyed by its text's hash, never its text
+
+Since 2026-12-12 (LYRICS-VEC-1, delta 113, B-401) `lyrics_embeddings`
+holds a chunk's BGE-M3 vector as `halfvec(1024)` (HNSW
+`halfvec_cosine_ops`; on the master's copy of 26k vectors the index went
+from 210 MB to 72 MB and a knn answered in 30 ms against a 133 ms exact
+scan; half precision against float32 over 40 queries: top-50 overlap
+0.9995, top-10 0.995, max |Δcos| 7·10⁻⁵), with `chunks` (the set's size,
+at most 3), `text_source` and `text_sha256` (of the prepared text the
+vector was made from), `text_rule`, `precision` (`lyrics_precision`; NULL
+for a vector made before it was kept), `terms_version`, `imported`, and
+the seal's columns, guarded by `seal_guard_lyrics_embeddings`. The chunk's
+text is not kept (`chunk_text` dropped): a vector a peer sealed is searched
+on a node that holds no text of it. `db_migrate`'s `lyrics_text_hashes_v1`
+gave the vectors made before the hash was kept the hash of the text the
+lyrics step chooses for their track. One set per track and model: an
+imported set is replaced whole (P2P_NETWORK § Lyric vectors), the node's
+own pass deletes the imported set of a track it encodes, and a canon merge
+moves a set only onto a track that holds none. `terms_accepted` records the
+versions of the network's terms the owner accepted (empty until
+LEGAL-TERMS-1); the assistant's login does not read it.
+
 ### A binding names its matcher
 
 **A binding names its matcher** (since 2026-11-19, CANON-CLASSICAL): the
