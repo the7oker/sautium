@@ -645,7 +645,9 @@ and stop for the design session.
   it); `#app`, the toast lane and programmatic scrolls start beneath it
   through `--strip-h`, the one measurement (a `ResizeObserver` in
   `init`), so it covers nothing. Gone the moment the party that raised
-  it clears its key.
+  it clears its key. The link's strip names an update under way while
+  the node is away (since 2026-12-12, `updateWatch`): the node's last
+  word and the page's own clock, never a read.
 - **Each notice in its own domain** (since 2026-11-27, NOTICES-HOME-1;
   the owner's find of 2026-11-26: a disk and "Updated to 0.2.20" among
   Sync & P2P's rows — Network since 2026-12-08). Every derived notice names its `domain` where the

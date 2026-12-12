@@ -287,6 +287,31 @@ units); a starter in `./host/bin/` that runs the checkout's body, updated
 by the body only under PI5-PLAN's four conditions with `OnFailure=` as the
 floor. Lingering is the owner's one root line.
 
+**An update says its stages and its length** (since 2026-12-12,
+UPDATE-STAGES-1, B-412: an update of the master read as a hang for want
+of either). While the node runs, the agent tells each stage as it enters
+it — `verify` (the release's signature), `download` (with the image's
+size at most) or `build`, `stop` (said before the node stops) — on the
+answer's path, signed with the channel's key, kept on the update's row
+(`stage`, `stage_at`, `stage_bytes`; an ask clears them), told once and
+never replayed nor the update's failure. With every update answer it says
+what the last update measured here (`state["update_times"]`: the
+database's copy, its bytes and seconds, and the rest of the node's time
+away, its stop and start), which the node keeps until one measures it
+again. The expected time away is this database's size at that rate plus
+that rest (`routers/host.update_plan`; before a measurement 50 MB/s and
+150 s, so a first estimate errs long — the master's Pi 5 copied ~32 GB in
+3 min 05 s, UPDATE-TIMES-1). The question before an update says it; the
+notice `update.running` (domain `node`) carries the stage and it to every
+page, `finishing` in the run the update's own start began until the
+answer. While the node is away no word can come: the page keeps the last
+one and its own monotonic clock, and the link's strip names the update and
+its length instead of a lost connection (`updateWatch`, `app-shell.js`), one
+timer at most — where the length runs out — none while hidden, no read; the
+stream's own reconnect ends it and its snapshot says the outcome
+(`update.result`). The update that brings the stages runs on the agent
+before them, which tells none: its pages keep the words they had.
+
 ### The launcher tree, mounted read-only
 
 Launcher tree mounted read-only: `./desktop` → `/app/desktop:ro`, so the peer
@@ -462,7 +487,7 @@ says its commit alone, and no constant says a version.
 - `scripts/setup.py` (`./sautium`) + `desktop/machine_tier.py` — The console setup of a Linux Docker node (checks, the release — never one older than the version HEAD's tree states, and none at all once the host agent is installed: then the release is the agent's, since 2026-11-25 —, the birth preset read off the machine by the one tier rule the backend and the launcher share, `.env`, the roots override, the build, the host agent, the start, the last screen with the setup code and its QR; `status`, `roots` (since 2026-11-22), `pair`, `identity export|import` (since 2026-11-26), `hqplayer` (since 2026-12-01), `update`, `remove` — every QR drawn by `backend/pairing.present`, its value as text under it; the automount's rule, unit and script, and the `/etc/fstab` line that mounts one music disk at the automount's own point for it, since 2026-11-24): standard library, never root, root steps printed and never run
 - `backend/library_root.py` + `backend/mount_watch.py` — The library's folders (`library_folders`, several at once since 2026-11-26: given, added — the inner refused, the outer merged —, named; the roots, the boundary every named path is resolved against; the picker's listing — a disk is a point a whole filesystem is mounted at, "safe to pull" the superblock's read-only word —; a disk the library never had, counted once a mount and offered for one tap), the mount table's wake for a disk plugged in later and, since 2026-11-22, the automount's word of a volume nothing mounted (`<the automount's folder>/.unread/<kernel name>`: the boot, the type — or, since 2026-11-24, `ambivalent` / `unknown` for a volume no one filesystem is found on —, the label, read bounded and never through a link; its folder watched by inotify; the notice `disk.unread.<name>` and the folder sheet's row)
 - `backend/library_watch.py` + `backend/file_stat.py` + `backend/scanner.py` — New music appears by itself (since 2026-11-17): the folder watcher over the OS's calls (inotify, ReadDirectoryChangesW, FSEvents) where the mount delivers events, feeding the one scan queue (`main.request_scan`); a file read again when its stat moves (`file_stat`: the change time no tag editor sets back, the birth time that is a file's arrival), in place; the folder rule of album identity
-- `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` — The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`)
+- `scripts/host_agent.py` + `backend/host_channel.py` + `backend/routers/host.py` — The host agent of a Linux Docker node (check, update, diagnostics by names alone; the requests folder drained by handles; the verifier the installed tree's own `updater.survey_fetched` in a container with no network; the starter and its update; the user units) and the node's side (the request writer, the answer under the channel's key, `host_requests`; an update's stages and expected length since 2026-12-12)
 - `desktop/agent_login.py` — Headless CLI sign-in driver (`claude auth login`, `codex login [--device-auth]` over pipes) shared by the wizard and the backend's `/api/settings/ai/<agent>/signin` — no console, completion is an event; every CLI spawn's updates shut (`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin (`install_pinned`: `npm ci` of the tree's lockfile, again at a start whose tree moved the pin; since 2026-12-02)
 - `backend/agent_install.py` — Claude Code on an image that does not carry it (since 2026-12-02, AGENT-PIN-1): the lockfile's platform package fetched from npm at the person's pick into `~/.cache/sautium/claude-code/`, run only after its check against the lockfile (`checked`), its install's state and progress as events; the vendor's refusal of a carried version is `AgentAuth.version_refused` in `claude_code.py`
 - `backend/assistant_queries.py` — Catalog queries + result formatting SHARED by both assistant tool surfaces (MCP + `backend/tools/definitions.py`) — one copy, so neither drifts owned-only

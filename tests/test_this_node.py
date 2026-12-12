@@ -494,11 +494,41 @@ def test_an_offered_release_and_an_updates_end_are_notices(agent, monkeypatch):
     assert "update.result" not in notices()
 
 
+def test_an_update_under_way_is_a_notice_with_its_stage_and_expected_length(agent):
+    """B-412: asked and not yet answered, the update is a notice of the
+    node's own — the stage the agent told, the release it moves to, the
+    one it runs, and how long the node is expected away — which a page keeps
+    on screen while the node is away. Its answer ends it."""
+    settings_router = pytest.importorskip("routers.settings")
+    c, _ = agent
+
+    def notices() -> dict:
+        return {n["key"]: n for n in settings_router._notices_state()["items"] if n["key"].startswith("update.")}
+    _answered(c, "check", "offered", "v0.3.1")
+    c.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")
+    running = notices()["update.running"]
+    assert (running["domain"], running["kind"], running["until"]) == ("node", "info", None)
+    assert running["data"]["stage"] is None                  # an agent that tells no stage: the page's old words
+    c.execute("UPDATE host_requests SET stage = 'stop', stage_at = now() WHERE verb = 'update'")
+    again = notices()["update.running"]
+    assert again["since"] == running["since"]                # one onset while it lasts: its toast is amended
+    data = again["data"]
+    assert (data["release"], data["running"], data["stage"], data["size"]) == ("v0.3.1", "0.3.0", "stop", None)
+    assert set(data["plan"]) == {"database_bytes", "copy_s", "restart_s", "measured"} and data["since_s"] >= 0
+    _answered(c, "update", "updated", "v0.3.1")
+    assert "update.running" not in notices() and "update.result" in notices()
+
+
 # -- the block's words --------------------------------------------------------------------------------
 
 def _block(head: str, end: str = "\n  }\n") -> str:
     start = SOURCE.index(f"\n  {head}") + 1
     return SOURCE[start:SOURCE.index(end, start) + len(end)]
+
+
+def _until(head: str, before: str) -> str:
+    start = SOURCE.index(f"\n  {head}") + 1
+    return SOURCE[start:SOURCE.index(before, start)]
 
 
 DRIVER = r"""
@@ -510,7 +540,11 @@ const escapeHtml = escapeProfileHtml;
 const SITE_URL = 'https://sautium.net';
 const SITE_PATHS = { download: '/download/' };
 const location = { origin: 'http://192.0.2.7:8800' };
-const window = { Sautium: {} };
+const window = { Sautium: {}, addEventListener() {} };
+const document = { addEventListener() {}, hidden: false };
+const notices = { get: () => null };
+const NOTICE_COPY = {};
+const NOTICE_STATES = { update: () => (notices.get('update.running') ? updateWatch.row() : '') };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
 %(fns)s
@@ -583,7 +617,9 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                          "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
                          "function hwModelsRow(hw) {", "function siteLink(path) {",
                          "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
-                         "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {"))])
+                         "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {",
+                         "function noticeState(name) {")),
+                     _until("NOTICE_COPY['update.running'] = ", "/* ---------- end of the update under way")])
     profiles = [{"nano": True, "profile": "lite"}, {"nano": False, "profile": "lite"},
                 {"nano": False, "profile": "full"}]
     models = {

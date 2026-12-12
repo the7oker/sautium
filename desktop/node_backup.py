@@ -1010,6 +1010,13 @@ def has_own_data(conn) -> bool:
     return False
 
 
+# host_requests' columns of the deltas after it was made, which a replaced
+# database may lack: the agent's checkout (B-303), and what the last update
+# measured on this machine (UPDATE-STAGES-1, B-412) — the machine's, so they
+# follow it as its answers do
+_HOST_REQUESTS_LATER = ("root", "copied_bytes", "copy_seconds", "restart_seconds")
+
+
 def machine_state(conn) -> dict:
     """What a database holds of the machine it runs on: its MACHINE_SETTINGS
     rows (key, value as JSON text, updated_at), whether the birth preset
@@ -1031,18 +1038,19 @@ def machine_state(conn) -> dict:
                         (BIRTH_PRESET_STEP,))
             marked = cur.fetchone()[0]
         cur.execute("SELECT to_regclass('public.host_requests') IS NOT NULL, "
-                    "to_regclass('public.hqp_endpoints') IS NOT NULL, "
-                    "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' "
-                    "AND table_name = 'host_requests' AND column_name = 'root')")
-        has_requests, has_endpoints, has_root = cur.fetchone()
+                    "to_regclass('public.hqp_endpoints') IS NOT NULL")
+        has_requests, has_endpoints = cur.fetchone()
         requests: list = []
         if has_requests:
             # The replaced database may predate a delta this code knows (the
             # code updated, the node not started since): a column it lacks
             # reads as NULL, as a table it lacks reads as no rows.
-            root = "root" if has_root else "NULL"
-            cur.execute("SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at, "
-                        f"{root} FROM host_requests")
+            cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+                        "AND table_name = 'host_requests'")
+            has = {r[0] for r in cur.fetchall()}
+            later = ", ".join(c if c in has else "NULL" for c in _HOST_REQUESTS_LATER)
+            cur.execute(f"SELECT verb::text, asked_at, outcome::text, detail, release, report, answered_at, {later} "
+                        "FROM host_requests")
             requests = cur.fetchall()
         hqp: list = []
         if has_endpoints:
@@ -1115,8 +1123,8 @@ def fit_to_machine(conn, manifest: dict, here: Optional[dict], held: Optional[di
             cur.execute("DELETE FROM host_requests")
             for row in (held or {}).get("host_requests") or []:
                 cur.execute("INSERT INTO host_requests (verb, asked_at, outcome, detail, release, report, "
-                            "answered_at, root) VALUES (%s::host_verb, %s, %s::host_outcome, %s, %s, %s, %s, %s)",
-                            row)
+                            f"answered_at, {', '.join(_HOST_REQUESTS_LATER)}) VALUES (%s::host_verb, %s, "
+                            f"%s::host_outcome, %s, %s, %s, %s{', %s' * len(_HOST_REQUESTS_LATER)})", row)
             mine = [list(r) for r in (held or {}).get("hqp_here") or []]
             same = " AND ".join(f"e.{c} IS NOT DISTINCT FROM m.{c}" for c in _HQP_SAME)
             cur.execute(f"""UPDATE hqp_endpoints SET host = NULL, port = NULL

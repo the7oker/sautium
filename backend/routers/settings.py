@@ -2566,6 +2566,13 @@ def _notice_items() -> List[Dict[str, Any]]:
     if offered is not None:
         items.append({"key": "update.available", "kind": "info", "domain": "node", "since": offered["since"],
                       "until": None, "data": {"release": offered["release"]}})
+    # The update under way (B-412): its stage as the host agent told it and
+    # how long the node is expected away — a page keeps it on screen while
+    # the node is away, from its own clock
+    running = host_router.update_running()
+    if running is not None:
+        items.append({"key": "update.running", "kind": "info", "domain": "node",
+                      "since": running.pop("since"), "until": None, "data": running})
     # How the last update ended (the node on the new release, or back on the
     # one before): a report, dropped once seen
     updated = host_router.update_report()
