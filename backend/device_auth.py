@@ -336,11 +336,14 @@ def sign_out_others(server_secret: bytes, signed_by: Optional[bytes]) -> Optiona
     that passed the signature check under the old epoch moved it again, and
     its signer got the token that replaced the owner's. Runs on the loop, as
     every bump does (_after_rotation's too), with nothing awaited between
-    the check and the bump: two of them never interleave."""
-    if _signed_grant(server_secret, signed_by) is None:
+    the check and the bump: two bumps never interleave. The token handed
+    back names the account the check read, as a link's grant does: an
+    account written from a thread meanwhile (the setup's undo) is not
+    handed out."""
+    grant = _signed_grant(server_secret, signed_by)
+    if grant is None:
         return None
-    bump_epoch()
-    return current_token(server_secret)
+    return token_of(server_secret, (bump_epoch(), grant[1]))
 
 
 # ---------------------------------------------------------------------------

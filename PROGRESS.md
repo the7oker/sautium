@@ -1635,10 +1635,12 @@ user brings.
   the link's making is (`device_auth.sign_out_others`). A request whose
   token ended on its way moves nothing and gets `already`, a 200 with no
   token. It is a 200 and not a 401 because the browser's other tab that
-  came first may hold the new token. The page reads `already` as done
-  where its stored token moved on, and as signed out (the gate) where it
-  did not. A second tap on one page never reaches the node: `onceInFlight`
-  holds the whole flow. The link codes moved from `pairing_codes` to
+  came first may hold the new token. The page reads `already` as signed
+  out (the gate) where its stored token did not move on. Where it did, the
+  tap goes once more under the token it holds now, and that answer
+  decides: a moved token is not known to be the newest one, nor to have
+  signed the others out (review). A second tap on one page never reaches
+  the node: `onceInFlight` holds the whole flow. The link codes moved from `pairing_codes` to
   `sign_in_link_codes`, which keeps the newest 256. In the shared record,
   about 1 024 opens of Add a device pushed the host's older codes out, and
   a stale QR's code was then counted as a guess.

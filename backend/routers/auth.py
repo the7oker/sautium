@@ -607,8 +607,8 @@ async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     The others are out already. It is a 200, not the middleware's 401: the
     sign-out that came first may be another tab of this same browser, which
     shares its storage and so the new token. auth.js reads `already` as
-    done where the stored token moved on, and as signed out where it did
-    not."""
+    signed out where the stored token did not move on, and sends the tap
+    once more under the token it holds where it did."""
     _, reply = opened
     token = device_auth.sign_out_others(_secret(), _signed_by(request))
     return reply({"token": token} if token else {"already": True})

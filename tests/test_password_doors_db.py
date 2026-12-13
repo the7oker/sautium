@@ -448,6 +448,7 @@ def test_a_code_this_node_minted_before_a_restart_is_not_told(db, monkeypatch):
     with db.cursor() as cur:
         cur.execute("DELETE FROM pairing_codes")
     monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
+    monkeypatch.setattr(device_auth, "_links_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_pin", None)
     monkeypatch.setattr(device_auth, "_pin_prev", None)
     monkeypatch.setattr(device_auth, "_MINTED_KEEP", 3)

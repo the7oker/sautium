@@ -945,6 +945,23 @@ def test_a_sign_out_whose_token_ended_on_its_way_moves_nothing_and_takes_nothing
     assert _setting(node.dsn, "auth.token_epoch") == 2
 
 
+def test_a_sign_out_hands_back_the_token_of_the_account_it_checked(link_node, monkeypatch):
+    """Review: the token a sign-out hands back names the account its check
+    read, never one written from a thread meanwhile (the setup's undo)."""
+    node = link_node
+    checked = device_auth._grant()
+    bumped = device_auth.bump_epoch
+
+    def an_account_lands_meanwhile():
+        epoch = bumped()
+        monkeypatch.setattr(device_auth, "_account_id_cache", "another account")
+        return epoch
+    monkeypatch.setattr(device_auth, "bump_epoch", an_account_lands_meanwhile)
+    r, answer = _signed(node, "/api/auth/logout-all", {})
+    assert answer == {"token": device_auth.token_of(auth_router._secret(), (checked[0] + 1, checked[1]))}
+    assert answer["token"] != device_auth.current_token(auth_router._secret())
+
+
 def test_the_hosts_own_key_signs_every_other_device_out_bound_to_no_token(link_node):
     """The launcher and the MCP server sign with the server secret, which no
     epoch ends: their sign-out moves the epoch, and the token comes back."""
