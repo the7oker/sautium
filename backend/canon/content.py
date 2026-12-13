@@ -561,22 +561,36 @@ FROM (                            -- owned title (tie-break, never a gate: a reg
 # close one whose numbers agree, among the artist's recordings within the
 # _RG_DURTOL band) is within TRACK_LENGTH_FIT_S or _RESIDUE_FIT_SHARE of the
 # file's length, whichever is larger — the band only finds candidates, and a
-# track with no length covers nothing. A release that covers half the album
-# is a candidate; a group stands by its best such release (most covered, the
-# least summed difference in whole milliseconds, the closest in size, the
-# MBID). The rule over the groups is decide_residue's.
+# track with no length covers nothing. A position whose primary artist is
+# another is covered the same way by a track of a release the artist's own
+# recordings made a candidate, credited on that release to the position's
+# artist (CANON-COVER-1: the soundtrack Curdled, credited to The Blazers, is
+# its other artists' songs as much as the Blazers' one). A release that
+# covers half the album is a candidate; a group stands by its best such
+# release (most covered, the least summed difference in whole milliseconds,
+# the closest in size, the MBID). The rule over the groups is
+# decide_residue's.
 _RESIDUE_FIT_SHARE = 0.02
 _RESIDUE_FIT_MS = round(TRACK_LENGTH_FIT_S * 1000)
 
 # The session's tables for one artist's albums (the caller builds _recs and
 # _rtitle — each album's normalized title and its edition-stripped base):
-# _rowned, every owned position and its files' lengths; _rrows, each
-# candidate release's tracks for them, of the album types, no bootleg or
-# pseudo-release.
+# _rowned, every owned position, its files' lengths and — where the artist
+# is none of its primary artists — their MBIDs (`others`; none bound, an
+# empty array); _rrows, each candidate release's tracks for them, of the
+# album types, no bootleg or pseudo-release: by the artist's recordings
+# (_recs), then, on those releases, by the tracks credited to another
+# artist's position.
 _RESIDUE_ROWS_SQL = f"""
 CREATE TEMP TABLE _rowned AS
 SELECT a.id::text AS album_id, t.id::text AS track_id, {_norm('t.title')} AS ntitle,
-       title_numbers(t.title) AS nums, mf.duration_seconds::float AS dur
+       title_numbers(t.title) AS nums, mf.duration_seconds::float AS dur,
+       CASE WHEN NOT EXISTS (SELECT 1 FROM track_artists ta
+                              WHERE ta.track_id = t.id AND ta.role = 'primary'
+                                AND ta.artist_id = %(artist)s::uuid)
+            THEN ARRAY(SELECT DISTINCT am.mbid FROM track_artists ta
+                         JOIN artist_mbids am ON am.artist_id = ta.artist_id
+                        WHERE ta.track_id = t.id AND ta.role = 'primary') END AS others
   FROM albums a
   JOIN album_variants av ON av.album_id = a.id
   JOIN owned_files mf ON mf.album_variant_id = av.id
@@ -603,7 +617,46 @@ SELECT c.album_id, c.track_id, md.release AS rel_id, r.release_group AS group_id
   JOIN mb_release_group g ON g.id = r.release_group
   LEFT JOIN mb_release_group_primary_type pt ON pt.id = g.type
  -- a group with no primary type is an album as much as one typed Album
- WHERE g.type IS NULL OR pt.name IN ('Album', 'EP', 'Single')"""
+ WHERE g.type IS NULL OR pt.name IN ('Album', 'EP', 'Single');
+ANALYZE _rowned;
+ANALYZE _rrows;
+INSERT INTO _rrows
+WITH oa AS (
+    SELECT DISTINCT o.album_id, ar.id AS artist, ar.gid
+      FROM _rowned o JOIN mb_artist ar ON ar.gid = ANY(o.others)),
+np AS (
+    SELECT album_id, count(DISTINCT track_id) AS total,
+           count(DISTINCT track_id) FILTER (WHERE cardinality(others) > 0) AS others
+      FROM _rowned GROUP BY album_id),
+-- the releases that could still cover half the album with every position of
+-- another artist's — the rest the rule never counts
+c AS (
+    SELECT x.album_id, x.rel_id, x.group_id
+      FROM _rrows x JOIN np ON np.album_id = x.album_id AND np.others > 0
+     GROUP BY x.album_id, x.rel_id, x.group_id, np.others, np.total
+    HAVING count(DISTINCT x.track_id) + np.others >= 0.5 * np.total),
+-- their tracks credited to an artist of another's position, under the
+-- track's name and its recording's; each name normalized once
+ct AS MATERIALIZED (
+    SELECT DISTINCT c.album_id, c.rel_id, c.group_id, oa.gid, rc.gid AS rec_gid,
+           coalesce(mt.length, rc.length) AS len, n.name
+      FROM c
+      JOIN oa ON oa.album_id = c.album_id
+      JOIN mb_medium md ON md.release = c.rel_id
+      JOIN mb_track mt ON mt.medium = md.id
+      JOIN mb_artist_credit_name acn ON acn.artist_credit = mt.artist_credit AND acn.artist = oa.artist
+      JOIN mb_recording rc ON rc.id = mt.recording
+     CROSS JOIN LATERAL (VALUES (mt.name), (rc.name)) n (name)),
+nm AS (
+    SELECT n.album_id, n.gid, n.name, {_norm('n.name')} AS nt, title_numbers(n.name) AS nums
+      FROM (SELECT DISTINCT album_id, gid, name FROM ct) n),
+hit AS (
+    SELECT DISTINCT nm.album_id, nm.gid, nm.name, o.track_id, o.dur
+      FROM nm JOIN _rowned o ON o.album_id = nm.album_id AND nm.gid = ANY(o.others)
+     WHERE nm.nt = o.ntitle OR (nm.nt %% o.ntitle AND NOT title_numbers_disagree(nm.nums, o.nums)))
+SELECT DISTINCT h.album_id, h.track_id, ct.rel_id, ct.group_id, ct.rec_gid, ct.len, round(h.dur * 1000)::int
+  FROM hit h JOIN ct ON ct.album_id = h.album_id AND ct.gid = h.gid AND ct.name = h.name
+ WHERE ct.len IS NULL OR abs(ct.len / 1000.0 - h.dur) <= {_RG_DURTOL}"""
 _RESIDUE_DROP = "DROP TABLE IF EXISTS _rowned; DROP TABLE IF EXISTS _rrows; DROP TABLE IF EXISTS _rtitle"
 
 _RESIDUE_NAMESIM = ("GREATEST(similarity({n}, at.atitle), similarity({n}, at.abase))"
@@ -659,10 +712,14 @@ SELECT b.album_id, g.gid::text AS rg, b.rel_gid::text AS rel, g.name AS rg_name,
 
 # Each album: its positions; whether any release carries half of them within
 # the band at all (else nothing of the artist's is a candidate); whether a
-# group named like it carries any of them (the rule defers to it).
+# group named like it carries any of them (the rule defers to it); its
+# positions of other artists, with their MBIDs (what MusicBrainz's answers
+# must credit there).
 _RESIDUE_ALBUMS_SQL = f"""
 WITH nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM _rowned GROUP BY album_id)
 SELECT nt.album_id, nt.total,
+       (SELECT jsonb_object_agg(o.track_id, o.others) FROM _rowned o
+         WHERE o.album_id = nt.album_id AND o.others IS NOT NULL) AS others,
        EXISTS (SELECT 1 FROM _rrows x WHERE x.album_id = nt.album_id
                 GROUP BY x.rel_id HAVING count(DISTINCT x.track_id) >= 0.5 * nt.total) AS band,
        EXISTS (SELECT 1 FROM (SELECT DISTINCT group_id FROM _rrows x WHERE x.album_id = nt.album_id) x
@@ -1815,9 +1872,10 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
 
 
 # The residue rule's own version, in every abstention's digest: a change to
-# the fit, the tiers or the margin asks every album it abstained on again.
-# Bump it with any such change.
-RESIDUE_RULE_VERSION = 1
+# the fit, the tiers, the margin or what covers a position asks every album
+# it abstained on again. Bump it with any such change (2: another artist's
+# position covered by its own credit, CANON-COVER-1).
+RESIDUE_RULE_VERSION = 2
 _RESIDUE_NAME_MIN = 0.55       # the named tier: a group whose name is like the album's title
 _RESIDUE_COMP_NAME = 0.70      # … a compilation needs a stronger name and to be mostly the album
                                # (two comps by one artist share songs: 10 of "20 Golden Hits"
@@ -1930,8 +1988,9 @@ def decide_residue(groups: list, total: int, titled: bool, band: bool) -> dict:
 # not waiting for MusicBrainz's answers, whose inputs changed since it last
 # abstained (album_residue_asked) — the rule's version, MusicBrainz's data
 # here, the album's title, its primary artists and their MBIDs, its files'
-# tracks, titles and lengths. One row per primary artist. `{scope}`: none, or
-# the artists and albums a wake names.
+# tracks, titles and lengths and each track's primary artists with their
+# MBIDs (an artist of another's position bound later may cover it). One row
+# per primary artist. `{scope}`: none, or the artists and albums a wake names.
 _RESIDUE_TODO_SQL = f"""
 WITH res AS (
     SELECT DISTINCT a.id AS album_id, a.title
@@ -1953,10 +2012,16 @@ dg AS (
                                        FROM artist_mbids am WHERE am.artist_id = aa.artist_id) m ON TRUE
                  WHERE aa.album_id = res.album_id AND aa.role = 'primary'),
                (SELECT string_agg(f.track_id::text || ':' || t.title || ':'
-                                  || coalesce(f.duration_seconds::text, ''), ','
+                                  || coalesce(f.duration_seconds::text, '') || ':' || coalesce(p.artists, ''), ','
                                   ORDER BY f.track_id, f.duration_seconds)
                   FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
                   JOIN tracks t ON t.id = f.track_id
+                  LEFT JOIN LATERAL (
+                      SELECT string_agg(ta.artist_id::text || '=' || coalesce(
+                                 (SELECT string_agg(am.mbid::text, ' ' ORDER BY am.mbid)
+                                    FROM artist_mbids am WHERE am.artist_id = ta.artist_id), ''),
+                                 ' ' ORDER BY ta.artist_id) AS artists
+                        FROM track_artists ta WHERE ta.track_id = f.track_id AND ta.role = 'primary') p ON TRUE
                  WHERE av.album_id = res.album_id)), 'UTF8')), 'hex') AS digest
       FROM res)
 SELECT dg.album_id::text AS album_id, dg.title, dg.digest, aa.artist_id::text AS artist_id,
@@ -2053,7 +2118,7 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
                 cur.execute(f"UPDATE _rtitle SET atitle = {_norm('atitle')}, "
                             f"abase = coalesce(nullif(abase, ''), {_norm('atitle')})")
                 cur.execute("SET LOCAL pg_trgm.similarity_threshold = %s", (_RG_SIM,))
-                cur.execute(_RESIDUE_ROWS_SQL, {"albums": ids})
+                cur.execute(_RESIDUE_ROWS_SQL, {"albums": ids, "artist": aid})
                 cur.execute(_RESIDUE_GROUPS_SQL)
                 groups: dict = {}
                 for r in cur.fetchall():
@@ -2090,7 +2155,7 @@ def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str,
     release = d["pick"]["rel"] if d["pick"] else None
     if d["reason"] is None and checked:
         asks = mb_answers.Asks("album_residue", album, mb_answers.PRIORITY_OWNED)
-        release = _residue_confirmed(a, aid, name, mbids, d, f["total"], asks, cache)
+        release = _residue_confirmed(a, aid, name, mbids, d, f["total"], f["others"] or {}, asks, cache)
         if release is confirm.WAIT:
             if not dry_run:
                 asks.flush()
@@ -2154,7 +2219,7 @@ _RESIDUE_ANSWER_NAMESIM_SQL = """
 
 
 def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: dict, total: int,
-                       asks, cache: dict) -> object:
+                       others: dict, asks, cache: dict) -> object:
     """On a node without the dump: the residue's pick re-made on MusicBrainz's
     answers. The artist is MusicBrainz's (canon.confirm.binding); the picked
     release is MusicBrainz's, of the album types, no bootleg or
@@ -2164,8 +2229,11 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
     check on MusicBrainz's tracklist: every position the slice covered is a
     track of its recording (or the recording a merge made of it) whose title
     is the file's and whose length fits — a track with no length fits
-    nothing. The margin is the node's: the answered lengths must still leave
-    the pick clearly ahead of every rival the node's rows hold. The release's
+    nothing — and a position of another artist's (`others`, its artists'
+    MBIDs) a track MusicBrainz credits to that artist, or to this one as the
+    artist's own recordings found it. The margin is the node's: the answered
+    lengths must still leave the pick clearly ahead of every rival the
+    node's rows hold. The release's
     MBID as MusicBrainz answered it (a merge's target) when they bear it out;
     WAIT while an answer is missing; False when they refute it."""
     pick = d["pick"]
@@ -2202,6 +2270,8 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
             if a is None:
                 return confirm.WAIT
             theirs = [t for t in tracks if a.known and t["recording"] == a.target]
+        if track in others:
+            theirs = [t for t in theirs if confirm.credited(t["credit"], others[track] + mbids)]
         for t in theirs:
             rows += [(track, t["length_ms"], title) for title in {t["title"], t.get("recording_title")} if title]
     title = album["title"] or ""
