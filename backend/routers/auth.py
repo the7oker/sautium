@@ -282,6 +282,45 @@ async def device_links(request: Request, opened=boxed(DeviceLinksRequest)) -> di
     return reply({"links": await asyncio.to_thread(links.links, port, pair), "pair_seconds": seconds})
 
 
+class SignInLinkRequest(BaseModel):
+    # The name the page gave this change (routers/settings.report_change)
+    act: str = Field(default="", max_length=64)
+
+
+@router.post("/sign-in-link")
+async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dict:
+    """"Add a device" › a sign-in link (B-424): a paired browser makes a
+    code for another browser — the owner's own other browser, on a node with
+    no password, where no host is in reach — and gets this node's links
+    carrying it, as device-links draws them. A signed route: the token is
+    the owner (CLAUDE.md Security Posture rule 8), so the link gives nothing
+    the browser could not give already. The code comes back sealed alone;
+    one use, the host's code's minutes, one at a time (device_auth.mint_link);
+    the making is said on every page (report_change), whose Revoke ends it
+    before its use. A node that knows no address of its own mints nothing:
+    no link would carry it."""
+    import device_links as links
+    from routers.settings import _said_address, report_change
+    req, reply = opened
+    port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
+    if not await asyncio.to_thread(links._own_addresses):
+        return reply({"links": [], "pair_seconds": 0})
+    made = await asyncio.to_thread(device_auth.mint_link)
+    await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request), act=req.act,
+                            minutes=made["seconds"] // 60)
+    return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
+                  "pair_seconds": made["seconds"]})
+
+
+@router.post("/sign-in-link/revoke")
+async def revoke_sign_in_link() -> dict:
+    """The sign-in link's report undone: the link ends before its use.
+    `revoked` false — it was used, its minutes ran out, or it was ended
+    already; a browser it paired stays, until Sign out › "All other
+    devices"."""
+    return {"revoked": device_auth.revoke_link()}
+
+
 class CreateAccountRequest(BaseModel):
     username: str = Field(default="", max_length=32)
     # Empty: no password — a random key, made at once (SEC-S5 §15, §20)
@@ -491,13 +530,16 @@ async def login(opened=boxed(LoginRequest)) -> dict:
 
 @router.post("/pair")
 async def pair(opened=boxed(PairRequest)) -> dict:
-    """Exchange a host-displayed pairing code for a device token. A code
-    pairs until it expires (device_auth.redeem_pin); a wrong one is told to
-    the owner."""
+    """Exchange a pairing code for a device token: the host's, which pairs
+    until it expires, or a paired browser's sign-in link, which pairs once
+    (device_auth.pair_with); a wrong one is told to the owner. `host` says
+    which: only the host's code is a word for a change of who the node is
+    (auth.js keeps it for that, vouch_identity takes no other)."""
     req, reply = opened
-    if not await device_auth.redeem_pin(req.code):
+    door = await device_auth.pair_with(req.code)
+    if door is None:
         raise HTTPException(status_code=401, detail="invalid or expired code")
-    return reply({"token": device_auth.current_token(_secret())})
+    return reply({"token": device_auth.current_token(_secret()), "host": door == "host"})
 
 
 @router.post("/change-identity")

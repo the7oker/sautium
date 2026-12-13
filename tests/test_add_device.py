@@ -194,3 +194,197 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
         "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH
     assert "takeFirstRunEmailGrant" not in SHELL
+
+
+# -- the sheet, on a page (tests/dom_page.js) -------------------------------------------------
+
+def _between(src: str, start: str, end: str) -> str:
+    at = src.index(start)
+    return src[at:src.index(end, at)]
+
+
+SHEET_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+
+// One page: the sheet's code as written, beside stand-ins for what it asks —
+// the account's status, the node's links, a sign-in link's making, the
+// clipboard and the revoke route; what it toasts and sends is kept
+function page({ status, links, made, copies = true, revoked = true }) {
+  const win = new Window();
+  const document = win.document;
+  const toasts = [], acts = [], copied = [], posted = [];
+  let named = 0;
+  win.Sautium = {
+    say: (text, more) => `${text}${more ? ` [${more}]` : ''}`,
+    consoleCommand: () => ({ line: './sautium pair', where: 'in the folder', said: './sautium pair in the folder' }),
+    PAIR_IN_CONTAINER: 'docker exec sautium-backend python -m pairing',
+    auth: {
+      status: async () => status,
+      deviceLinks: async () => links,
+      signInLink: async (act) => { acts.push(act); return made; },
+    },
+  };
+  const ctx = {
+    window: win, document, console, setImmediate,
+    escapeHtml: s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`),
+    escapeProfileHtml: s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`),
+    PROFILE_ICONS: { close: '×' },
+    notices: { toast: (t) => toasts.push(t), ownChange: () => `act-${++named}` },
+    copyText: async (text) => { copied.push(text); return copies; },
+    navigate: () => {},
+    fetch: async (url, init) => { posted.push([url, init.method]); return { ok: true, json: async () => ({ revoked }) }; },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(input.code + '\nthis.open = openDeviceLinksSheet; this.revoke = revokeSignInLink;', ctx);
+  const sheet = () => document.querySelector('[data-device-sheet]');
+  const view = () => {
+    const el = sheet();
+    return {
+      copies: el.querySelectorAll('[data-copy-text]').map(b => b.getAttribute('data-copy-text')),
+      urls: el.querySelectorAll('.mono').map(e => e.textContent),
+      qrs: el.querySelectorAll('svg').length,
+      make: el.querySelectorAll('[data-make-link]').map(b => b.getAttribute('class')),
+      text: el.textContent.replace(/\s+/g, ' ').trim(),
+    };
+  };
+  return { win, ctx, toasts, acts, copied, posted, sheet, view };
+}
+
+const LAN = (pair) => ({ url: `http://192.168.7.20:8800/${pair ? `#pair=${pair}` : ''}`, kind: 'lan', qr: ['101', '010', '111'] });
+const NET = (pair) => ({ url: `http://100.64.0.10:8800/${pair ? `#pair=${pair}` : ''}`, kind: 'tailnet', qr: ['11', '01'] });
+const CODE = 'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345';
+const MADE = { ok: true, data: { links: [LAN(CODE), NET(CODE)], pair_seconds: 300 } };
+const out = {};
+(async () => {
+  // a node with a password: the addresses alone, each with its Copy, and a sign-in link offered beside them
+  let p = page({ status: { password_login: true }, links: { ok: true, data: { links: [LAN(), NET()], pair_seconds: 0 } },
+                 made: MADE });
+  p.ctx.open();
+  await settle();
+  out.password = p.view();
+  p.sheet().querySelector('[data-copy-text]').click();
+  await settle();
+  p.sheet().querySelector('[data-make-link]').click();
+  p.sheet().querySelector('[data-make-link]').click();          // a double tap: one link
+  await settle();
+  out.passwordMade = { ...p.view(), acts: p.acts, copied: p.copied, toasts: p.toasts.map(t => [t.kind, t.title]) };
+
+  // no password, a page opened from the host with its code: the host's links, each with its Copy, nothing made
+  p = page({ status: { password_login: false }, links: { ok: true, data: { links: [LAN(CODE), NET(CODE)], pair_seconds: 240 } },
+             made: MADE, copies: false });
+  p.ctx.open();
+  await settle();
+  out.hostPage = p.view();
+  p.sheet().querySelectorAll('[data-copy-text]')[1].click();
+  await settle();
+  out.hostPageCopy = { copied: p.copied, toasts: p.toasts.map(t => [t.kind, t.title]) };
+
+  // no password and no host's code here (a paired phone): a sign-in link offered, the host's way beside it
+  p = page({ status: { password_login: false, launcher: true },
+             links: { ok: true, data: { links: [LAN(), NET()], pair_seconds: 0 } }, made: MADE });
+  p.ctx.open();
+  await settle();
+  out.phone = p.view();
+  p.sheet().querySelector('[data-make-link]').click();
+  await settle();
+  out.phoneMade = { ...p.view(), acts: p.acts };
+
+  // the node refuses: said, and the sheet stays as it was
+  p = page({ status: { password_login: false, launcher: true },
+             links: { ok: true, data: { links: [LAN()], pair_seconds: 0 } },
+             made: { ok: false, status: 0, error: 'The node answering is not the one this browser signed in to — reload the page.' } });
+  p.ctx.open();
+  await settle();
+  p.sheet().querySelector('[data-make-link]').click();
+  await settle();
+  out.refused = { ...p.view(), toasts: p.toasts.map(t => [t.kind, t.title, t.text]) };
+
+  // no address of its own: nothing to carry a link, the host's way alone
+  p = page({ status: { password_login: false, launcher: true }, links: { ok: true, data: { links: [], pair_seconds: 0 } },
+             made: MADE });
+  p.ctx.open();
+  await settle();
+  out.noAddress = p.view();
+
+  // the report's Revoke
+  for (const revoked of [true, false]) {
+    p = page({ status: {}, links: {}, made: MADE, revoked });
+    await p.ctx.revoke();
+    out[`revoke_${revoked}`] = { posted: p.posted, toasts: p.toasts.map(t => [t.kind, t.title, t.action && t.action.label]) };
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def _sheet_code() -> str:
+    return "\n".join([
+        _between(SHELL, "  async function onceInFlight(el, fn) {", "\n  /* Per-key write chain"),
+        _between(SHELL, "  function copyButtonHtml(attr, label) {", "\n  // The demo channel's runtime"),
+        _between(SHELL, "  function readAsShown(el) {", "\n  /* ---------- Notices: toasts"),
+        _between(SHELL, "  /* Profile's \"Add a device\"", "\n  /* The host's diagnostics"),
+    ])
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_add_a_device_offers_a_copy_per_link_and_makes_a_sign_in_link_where_one_is_needed():
+    """B-424, on a page that runs the sheet as written: every link drawn has
+    its Copy, the page's one copy handler, said by a toast whether it copied
+    or not; a node with a password draws its addresses alone and offers a
+    sign-in link beside them; the host's page of a node with no password
+    draws the host's code and makes nothing; any other page of such a node
+    offers the link first and the host's way after it. Making one asks once
+    for a double tap, names the act its report brings back, and draws the
+    node's links carrying the code; a refusal is a toast. The report's
+    Revoke posts to the node and says what it found."""
+    proc = subprocess.run([NODE, "-e", SHEET_DRIVER, str(REPO / "tests" / "dom_page.js")],
+                          input=json.dumps({"code": _sheet_code()}), capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345"
+    plain = ["http://192.168.7.20:8800/", "http://100.64.0.10:8800/"]
+    coded = [f"{u}#pair={code}" for u in plain]
+
+    password = out["password"]
+    assert password["copies"] == plain and password["urls"] == plain and password["qrs"] == 2
+    assert password["make"] == ["profile-btn secondary"]
+    assert "sign in with your nickname and password" in password["text"]
+    assert "Or sign it in without typing the password: a sign-in link." in password["text"]
+    assert "A paired device can do everything you can here." in password["text"]
+
+    made = out["passwordMade"]
+    assert made["acts"] == ["act-1"]                          # a double tap: one link
+    assert made["copies"] == coded and made["urls"] == coded and made["make"] == []
+    assert "copy the link and open it there" in made["text"] and "at most 5 more minutes" in made["text"]
+    assert "Making another ends this one." in made["text"]
+    assert "A paired device can do everything you can here." in made["text"]
+    assert made["copied"] == [plain[0]] and made["toasts"] == [["info", "Copied"]]
+
+    host = out["hostPage"]
+    assert host["copies"] == coded and host["make"] == [] and "at most 4 more minutes" in host["text"]
+    assert out["hostPageCopy"] == {"copied": [coded[1]], "toasts": [["error", "Could not copy"]]}
+
+    phone = out["phone"]
+    assert phone["copies"] == [] and phone["qrs"] == 0 and phone["make"] == ["profile-btn primary"]
+    first = "This node has no password: make a sign-in link for the other device."
+    host_way = "Or sign it in with a pairing code from the computer that runs Sautium"
+    assert phone["text"].index(first) < phone["text"].index("Make a sign-in link") < phone["text"].index(host_way)
+    assert "A paired device can do everything you can here." in phone["text"]
+    assert out["phoneMade"]["copies"] == coded and out["phoneMade"]["acts"] == ["act-1"]
+
+    refused = out["refused"]
+    assert refused["make"] == ["profile-btn primary"] and refused["copies"] == []
+    assert refused["toasts"] == [["error", "No sign-in link was made",
+                                  "The node answering is not the one this browser signed in to — reload the page."]]
+
+    no_address = out["noAddress"]
+    assert no_address["make"] == [] and no_address["copies"] == []
+    assert "the other device signs in with a pairing code from the computer that runs Sautium" in no_address["text"]
+
+    assert out["revoke_true"] == {"posted": [["/api/auth/sign-in-link/revoke", "POST"]],
+                                  "toasts": [["info", "Sign-in link revoked", None]]}
+    assert out["revoke_false"]["toasts"] == [["info", "Nothing to revoke", "Profile"]]

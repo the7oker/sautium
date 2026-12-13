@@ -1586,6 +1586,15 @@ user brings.
   shows. Still asked: a change of who the node is (`vouch_identity`) — a
   token every paired browser shares and that never expires must not rotate
   the identity.
+- **A paired browser hands the node to another browser (2026-12-13, B-424,
+  the owner's word).** His iPhone: a QR opened Chrome, and Safari got in
+  only because that node had a password; on a node with none the phone had
+  nothing to give. A paired browser holds the token already, so a code it
+  makes gives nothing it could not: Profile › Add a device makes a sign-in
+  link — the host's code's length and minutes, one use, one at a time,
+  bound to the token of its making, said as a change with its Revoke. It
+  stays a pairing and nothing more: `vouch_identity` takes the host's code
+  alone, so a link never changes who the node is.
 
 ### Streaming is a demo channel (2026-09-17)
 

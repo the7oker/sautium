@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -290,6 +291,8 @@ def _page(scenario: str, **cfg):
 
 
 _SIGNED_IN = {"sautium.device_token": "old token"}
+# The node's answer to the host's own pairing code (routers/auth.pair)
+_HOSTS = {"token": "fresh token", "host": True}
 
 
 def _gate(replies):
@@ -736,13 +739,23 @@ def test_the_page_says_how_long_a_shut_door_waits():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_a_page_opened_from_the_host_carries_its_code_into_an_identity_change():
     """The pairing code the host opened the page with signs it in and, for
-    this load, is what a change of an account with no password carries."""
+    this load, is what a change of an account with no password carries; a
+    sign-in link another browser made signs it in and is no such word
+    (B-424: the node says which it was)."""
     out = _page("return await window.Sautium.auth.changeIdentity('named', 'a password now', '')",
                 hash="#pair=ABCD-EFGH",
-                replies={"/api/auth/pair": [[200]], "/api/auth/change-identity": [[200]]})
+                replies={"/api/auth/pair": [[200, {}, _HOSTS]], "/api/auth/change-identity": [[200]]})
     assert out["thrown"] is None and out["result"]["ok"] is True
     assert out["sent"]["/api/auth/pair"] == [{"code": "ABCD-EFGH"}]
     assert out["sent"]["/api/auth/change-identity"][0]["pin"] == "ABCD-EFGH"
+    out = _page("return [window.Sautium.auth.hasHostCode(), "
+                "await window.Sautium.auth.changeIdentity('named', 'a password now', '')]",
+                hash="#pair=ABCD-EFGH",
+                replies={"/api/auth/pair": [[200, {}, {**_HOSTS, "host": False}]],
+                         "/api/auth/change-identity": [[200]]})
+    assert out["result"][0] is False and out["store"]["sautium.device_token"] == "fresh token"
+    assert out["sent"]["/api/auth/change-identity"][0]["pin"] == ""
+    assert out["replaced"] == ["/"]                          # the link is gone from the address bar
     out = _page("return await window.Sautium.auth.changeIdentity('named', 'a password now', '')",
                 store=dict(_SIGNED_IN), replies={"/api/auth/change-identity": [[200]]})
     assert out["sent"]["/api/auth/change-identity"][0]["pin"] == ""
@@ -757,7 +770,7 @@ def test_a_boxed_request_of_the_app_is_sealed_signed_and_carries_the_persons_wor
     call = ("return await window.Sautium.auth.boxed('/api/auth/new-identity', {make: true}, "
             "{method: 'PUT', password: 'pw'})")
     out = _page(call, hash="#pair=ABCD-EFGH",
-                replies={"/api/auth/pair": [[200]], "/api/auth/new-identity": [[200]]})
+                replies={"/api/auth/pair": [[200, {}, _HOSTS]], "/api/auth/new-identity": [[200]]})
     assert out["thrown"] is None and out["result"]["ok"] is True
     assert out["sent"]["/api/auth/new-identity"] == [{"make": True, "password": "pw", "pin": "ABCD-EFGH"}]
     assert out["how"]["/api/auth/new-identity"] == [{"method": "PUT", "signed": True}]
@@ -932,7 +945,8 @@ const fs = require('node:fs');
 const shell = fs.readFileSync(process.argv[process.argv.length - 2], 'utf8');
 const a = shell.indexOf('  function signOutWords(st)'), b = shell.indexOf('  async function renderProfile', a);
 if (a < 0 || b < 0) throw new Error('the sign-out sheet not found');
-const window = { Sautium: { auth: { pairingPlace: (launcher) => (launcher ? 'PLACE:launcher' : 'PLACE:console') },
+const window = { Sautium: { auth: { pairingPlace: (launcher) => (launcher ? 'PLACE:launcher' : 'PLACE:console'),
+                                    LINK_ELSEWHERE: 'LINK:elsewhere' },
                             say: (text, more) => `${text}|${more}` } };
 const escapeProfileHtml = (text) => text;
 let sheet;
@@ -974,8 +988,9 @@ def test_the_sign_out_sheet_says_the_way_back_before_the_tap():
     password, launcher, console, unread = out["words"]
     assert password["here"].endswith("you need the account password.")
     assert "pairing code" not in password["here"]
-    assert launcher["here"].endswith("you need a pairing code. PLACE:launcher")
-    assert console["here"].endswith("you need a pairing code. PLACE:console")
+    assert launcher["here"].endswith("you need a pairing code. PLACE:launcher LINK:elsewhere")
+    assert console["here"].endswith("you need a pairing code. PLACE:console LINK:elsewhere")
+    assert "LINK:elsewhere" not in password["here"]
     assert "account password" in unread["here"] and "pairing code" in unread["here"]
     for words in (password, launcher, console, unread):
         assert words["hereMore"].startswith("Signing out here revokes nothing")
@@ -1012,7 +1027,10 @@ def test_the_gate_and_the_sign_out_sheet_name_one_place_for_the_hosts_code():
                        "shows a QR code to scan and the link to open.")
     assert launchers == launcher and linux == console
     js = (ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
-    assert '"This node has no account password. " + pairingPlace(launcherHost)' in js
+    assert ('"This node has no account password. " + pairingPlace(launcherHost) + " " +\n'
+            '                          LINK_ELSEWHERE;') in js
+    assert ('const LINK_ELSEWHERE = "Or, on a device already signed in here, make a sign-in link: Profile › '
+            'Add a device.";') in js
 
 
 def test_a_refusal_at_the_credential_doors_names_the_field_never_its_value(doors):
@@ -1046,6 +1064,42 @@ def test_the_pairing_code_is_the_hosts_to_read(tmp_path, monkeypatch):
     assert device_auth._pin is None                   # the refused read minted nothing
     r = client.get("/api/auth/pin", headers=signed("GET", "/api/auth/pin", key=secret))
     assert r.status_code == 200 and r.json()["code"] == device_auth._pin["code"]
+
+
+def test_a_sign_in_link_is_made_and_revoked_by_a_signed_caller_alone(tmp_path, monkeypatch):
+    """B-424: the sign-in link is a paired browser's to make — no whitelist
+    holds its routes, an unsigned caller is refused before anything is
+    minted or revoked, and a device token's signature reaches the route."""
+    import collections
+
+    import auth_hmac
+    from routers import auth
+    from test_request_signing import TOKEN, signed
+    for path in ("/api/auth/sign-in-link", "/api/auth/sign-in-link/revoke"):
+        assert path not in auth_hmac.WHITELIST_EXACT
+        assert not any(path.startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
+    monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
+    monkeypatch.setattr(auth_hmac, "_allowed_hosts", {"testserver"})
+    monkeypatch.setattr(auth_hmac, "_seen", type(auth_hmac._seen)())
+    monkeypatch.setattr(auth_hmac, "_seen_wall", [])
+    monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
+    monkeypatch.setattr(device_auth, "mint_link", lambda: pytest.fail("minted for an unsigned caller"))
+    monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))      # no database here
+    live = {"code": "ABCD-EFGH", "expires_at": time.time() + 60, "grant": (0, "the account")}
+    monkeypatch.setattr(device_auth, "_link", live)
+    app = FastAPI()
+    app.include_router(auth.router)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
+    client = TestClient(app)
+    assert client.post("/api/auth/sign-in-link", json={}).status_code == 401
+    assert client.post("/api/auth/sign-in-link/revoke").status_code == 401
+    assert device_auth._link is live
+    body = json.dumps({"act": "x"}).encode()
+    r = client.post("/api/auth/sign-in-link", content=body,
+                    headers={**signed("POST", "/api/auth/sign-in-link", body), "Content-Type": "application/json"})
+    assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"      # past the door
+    r = client.post("/api/auth/sign-in-link/revoke", headers=signed("POST", "/api/auth/sign-in-link/revoke"))
+    assert r.json() == {"revoked": True} and device_auth._link is None
 
 
 def test_tries_at_once_past_the_free_failures_are_let_in_one_at_a_time(login_door, doors):

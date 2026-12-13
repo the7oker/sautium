@@ -7,7 +7,7 @@ authentication; it is obfuscation with extra steps. It also had no TTL, no
 revocation and no notion of a device.
 
 Now the page carries nothing. A browser signs with a DEVICE TOKEN it obtains
-once, by proving one of two things:
+once, by proving one of three things:
 
   * knowledge of the account password — checked by the account's sign-in
     hash (desktop/node_identity: account.json's `signin`, Argon2id at t=8
@@ -18,6 +18,11 @@ once, by proving one of two things:
     — the launcher's window, a Docker node's console (`./sautium pair`,
     `python -m pairing`), the QR's value printed under it — for the
     accounts with no password, whose key is random.
+  * possession of a sign-in link a paired browser made (since 2026-12-13,
+    B-424): its code pairs one browser, once, within the host's code's
+    minutes. A paired browser is the owner and holds the token already, so
+    the link gives nothing it could not; it never vouches for a change of
+    who the node is (vouch_identity takes the host's code alone).
 
 THE PASSWORD ITSELF. The key is derived from the nickname and the password,
 and an invite code fixes it: whoever holds one tests guesses at home, unseen
@@ -62,7 +67,9 @@ BRUTE FORCE. The two doors need different locks:
     any count of guesses. It is never burned — a burn was a lever a LAN
     neighbour pulled to kill the code being scanned — and a wrong one is
     told to the owner (pin_refused), a code this node minted and let
-    expire excepted — before a restart too (pairing_codes).
+    expire excepted — before a restart too (pairing_codes). A sign-in
+    link's code is one of the same length and record; its one use spends
+    it (take_link).
   * password — the sign-in hash's 128 MiB makes each try a memory cost, so
     an unbounded login endpoint would be a memory DoS: checks run in one of
     MEMORY_SLOTS (the key's derivation holds one for its whole run), and past
@@ -184,8 +191,10 @@ _failures_lock = threading.Lock()
 
 _pin: Optional[dict] = None          # {"code", "expires_at"}
 _pin_prev: Optional[dict] = None     # {"code", "valid_until"} — rotation grace
+_link: Optional[dict] = None         # {"code", "expires_at", "grant"} — a paired browser's sign-in link
+_link_lock = threading.Lock()        # its swap, its use and its revocation: never held across I/O
 _minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()
-_pin_issuing = threading.Lock()      # one rotation at a time (current_pin, from route threads)
+_pin_issuing = threading.Lock()      # one code minted at a time (current_pin, mint_link, from route threads)
 _pin_unrecorded = 0                  # wrong codes not yet in the record (pin_refused)
 _pin_recorded = 0                    # the record's count as this process last wrote it
 _pin_recording = False
@@ -1306,7 +1315,8 @@ def _abandoned_derivation(task: asyncio.Task) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Pairing code (for accounts whose password the owner does not know)
+# Pairing code (for accounts whose password the owner does not know), and a
+# paired browser's sign-in link (for any account: B-424)
 # ---------------------------------------------------------------------------
 
 def _digest(code: str) -> bytes:
@@ -1331,6 +1341,20 @@ def _remember_minted(digest: bytes) -> None:
                "ORDER BY seq DESC OFFSET %(keep)s)", {"d": digest, "keep": _MINTED_KEEP})
 
 
+def _mint() -> str:
+    """A new code of PIN_GROUPS, in the node's record before it exists: a
+    link drawn from it is one this node knows, whatever start reads it back.
+    A record that cannot be written mints nothing (the route answers 500).
+    Under `_pin_issuing`, its callers'."""
+    code = _code(PIN_GROUPS)
+    digest = _digest(code)
+    _remember_minted(digest)
+    _minted[digest] = None
+    while len(_minted) > _MINTED_KEEP:
+        _minted.popitem(last=False)
+    return code
+
+
 def issue_pin() -> str:
     """Mint a fresh pairing code, demoting the outstanding one to a short
     grace period rather than killing it outright.
@@ -1340,20 +1364,13 @@ def issue_pin() -> str:
     stopped existing in between. Keeping the previous one briefly acceptable
     makes that impossible rather than unlikely."""
     global _pin, _pin_prev
-    code = _code(PIN_GROUPS)
-    # In the record before it is shown: a link drawn from it is one this
-    # node knows, whatever start reads it back. A record that cannot be
-    # written leaves the codes as they were (the route answers 500)
-    _remember_minted(_digest(code))
+    code = _mint()
     # The grace first: a reader between the two lines sees the outgoing
     # code twice, never the new one without the old one's grace
     if _pin and time.time() <= _pin["expires_at"]:
         _pin_prev = {"code": _pin["code"],
                      "valid_until": time.time() + PIN_ROTATE_GRACE}
     _pin = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS}
-    _minted[_digest(code)] = None
-    while len(_minted) > _MINTED_KEEP:
-        _minted.popitem(last=False)
     logger.info("pairing code issued (valid %d min)", PIN_TTL_SECONDS // 60)
     return code
 
@@ -1405,17 +1422,101 @@ def pin_seconds_left(code: str) -> int:
 
 
 async def redeem_pin(code: str) -> bool:
-    """Check the pairing code. Valid until it expires — a pairing does not
+    """Check the host's pairing code — what a change of who the node is
+    takes on an account with no password (vouch_identity); a sign-in link a
+    browser made is never it. Valid until it expires — a pairing does not
     consume it, and a wrong code does not burn it: the code lives for minutes
     on the owner's own screen, so whoever can read it can pair either way,
     and at 140 bits no count of guesses reaches it. A wrong code is told
     (pin_refused), unless it is one this node minted and let expire."""
     if pin_seconds_left(code):
         return True
+    await _refused_unless_minted(code)
+    return False
+
+
+async def pair_with(code: str) -> Optional[str]:
+    """Which door `code` opens for a browser (routers/auth.pair): "host" —
+    the host's pairing code, as redeem_pin reads it — or "link", a paired
+    browser's sign-in link, spent by this use (take_link); None for any
+    other, told as redeem_pin tells it."""
+    if pin_seconds_left(code):
+        return "host"
+    if take_link(code):
+        return "link"
+    await _refused_unless_minted(code)
+    return None
+
+
+async def _refused_unless_minted(code: str) -> None:
+    """A code this node minted — let expire, used, revoked, replaced — is
+    one the owner was shown, not a guess: told only when it is none of them."""
     given = (code or "").strip().upper()
     if given and _digest(given) not in _minted:
         await pin_refused()
-    return False
+
+
+def _grant() -> tuple:
+    """What the token a pairing hands out derives from (current_token): a
+    link pairs only into the token of the moment it was made."""
+    return _epoch(), _account_id()
+
+
+def mint_link() -> dict:
+    """A sign-in link's code, made by a paired browser for another (B-424):
+    one at a time — it replaces the one before at once, with no grace: a
+    grace is the host's redraw's, and nothing redraws a link —; good for
+    one pairing (take_link) within the host's code's life; and bound to the
+    token of its making (_grant), so Sign out › "All other devices", a new
+    identity or a new account ends it with the browsers it would have
+    joined. The code itself is never logged. Off the loop: the record is
+    written (_mint). `{"code", "seconds"}`."""
+    global _link
+    with _pin_issuing:
+        code = _mint()
+        link = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS, "grant": _grant()}
+        with _link_lock:
+            _link = link
+    logger.info("sign-in link made (one pairing, %d min)", PIN_TTL_SECONDS // 60)
+    return {"code": code, "seconds": PIN_TTL_SECONDS}
+
+
+def _live_link(grant: tuple) -> Optional[dict]:
+    """The link that pairs now into `grant` (_grant, read before the lock:
+    with no account it reads a file), or None. Under `_link_lock`."""
+    link = _link
+    if link and time.time() <= link["expires_at"] and link["grant"] == grant:
+        return link
+    return None
+
+
+def take_link(code: str) -> bool:
+    """Spend the sign-in link `code`, if it is the one that pairs now: its
+    check and its end are one step under the lock, so of two browsers that
+    send it at once one pairs."""
+    global _link
+    given = (code or "").strip().upper()
+    grant = _grant()
+    with _link_lock:
+        link = _live_link(grant)
+        if not given or not link or not hmac.compare_digest(link["code"].encode(), given.encode()):
+            return False
+        _link = None
+    logger.info("a sign-in link paired a browser")
+    return True
+
+
+def revoke_link() -> bool:
+    """End the sign-in link before its use: the undo of its report
+    (routers/auth.revoke_sign_in_link). Whether one still paired."""
+    global _link
+    grant = _grant()
+    with _link_lock:
+        live = _live_link(grant) is not None
+        _link = None
+    if live:
+        logger.info("sign-in link revoked")
+    return live
 
 
 async def pin_refused() -> None:

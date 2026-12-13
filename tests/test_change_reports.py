@@ -109,6 +109,7 @@ const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
 const fmtDayHm = (iso) => `[${iso}]`;
 const navigate = (to) => went.push(to);
 const openInviteTokensSheet = () => went.push('invite-links');
+const revokeSignInLink = () => went.push('revoke-link');
 eval(block);
 const at = '2026-12-01T10:00:00+00:00', first = '2026-11-30T09:00:00+00:00';
 const say = (key, data) => {
@@ -126,6 +127,8 @@ process.stdout.write(JSON.stringify({
   made: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message', 'can_search'] }),
   widened: say('change.invite_link', { change: 'widened', label: '', rights: [] }),
   several: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message'], count: 3 }),
+  link: say('change.sign_in_link', { minutes: 5, address: '192.0.2.7' }),
+  links: say('change.sign_in_link', { minutes: 5, count: 2 }),
   lbOn: say('change.listenbrainz', { change: 'connected', user: 'x<y', submit: true }),
   lbOff: say('change.listenbrainz', { change: 'disconnected', user: 'z' }),
   reboot: say('change.machine', { change: 'reboot', address: '192.0.2.7' }),
@@ -166,9 +169,18 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
         f"A turn-off of this machine was asked {when}. Not you? Sign out every other device in Profile.")}
     assert out["stop"] == {"title": "Sautium was stopped", "label": "Profile", "text": (
         f"A stop of Sautium was asked {when}. Not you? Sign out every other device in Profile.")}
+    # a sign-in link (B-424): who made it holds the token already, and its Revoke ends it
+    assert out["link"] == {"title": "Sign-in link made", "label": "Revoke", "text": (
+        'A sign-in link for another device was made on [2026-12-01T10:00:00+00:00] (from <span class="num">'
+        '192.0.2.7</span>). A link signs in one device, once, within <span class="num">5</span> minutes. Not you? '
+        'Then a device you did not pair is signed in here: revoke the link, and sign out every other device in '
+        'Profile.')}
+    assert out["links"]["title"] == "Sign-in links made"
+    assert out["links"]["text"].startswith('Sign-in links for another device were made <span class="num">2</span> times')
+    assert "; only the latest can still." in out["links"]["text"]
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
-                           "invite-links", "invite-links", "invite-links", "more/profile", "more/profile",
-                           "more/profile", "more/profile", "more/profile"]
+                           "invite-links", "invite-links", "invite-links", "revoke-link", "revoke-link",
+                           "more/profile", "more/profile", "more/profile", "more/profile", "more/profile"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():
@@ -180,7 +192,8 @@ def test_each_change_the_web_ui_makes_carries_its_pages_act():
                  "act: notices.ownChange(),\n      };",                       # the invite link's body
                  "boxed('/api/profile/listenbrainz', {\n          token, act: notices.ownChange(),",
                  "'/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange())",
-                 "fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' })"):
+                 "fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' })",
+                 "window.Sautium.auth.signInLink(notices.ownChange())"):
         assert call in js, call
     for gone in ("askStepUp", "stepUpField", "_signinGrants", "code_elsewhere", "email_grant"):
         assert gone not in js, gone

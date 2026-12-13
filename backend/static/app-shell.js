@@ -14876,7 +14876,8 @@
     const back = !st ? 'the account password — or, if it has none, a pairing code from the computer that '
                      + 'runs Sautium.'
       : st.password_login ? 'the account password.'
-      : `a pairing code. ${window.Sautium.auth.pairingPlace(st.launcher === true)}`;
+      : `a pairing code. ${window.Sautium.auth.pairingPlace(st.launcher === true)} `
+        + window.Sautium.auth.LINK_ELSEWHERE;
     return {
       here: `This browser signs out. To sign in here again, you need ${back}`,
       hereMore: 'Signing out here revokes nothing: every paired browser holds the same key, and this one '
@@ -15959,6 +15960,22 @@
       title: count > 1 ? 'Invite links changed' : d.change === 'widened' ? 'Invite link widened' : 'Invite link made',
       text: `${what} Whoever holds a link becomes your friend without asking. Not you? Revoke it in Invite links.`,
       action: { label: 'Invite links', run: () => openInviteTokensSheet() },
+    };
+  };
+  // A sign-in link made for another device (routers/auth.py sign_in_link,
+  // B-424): who made it holds this node's token already, so the words say
+  // that too; Revoke ends the link while it still pairs
+  NOTICE_COPY['change.sign_in_link'] = n => {
+    const d = n.data || {};
+    const minutes = Number(d.minutes) || 5;
+    const several = (Number(d.count) || 1) > 1;
+    return {
+      title: several ? 'Sign-in links made' : 'Sign-in link made',
+      text: `${several ? 'Sign-in links for another device were made' : 'A sign-in link for another device was made'} `
+          + `${changeWhen(d)}. A link signs in one device, once, within <span class="num">${minutes}</span> `
+          + `minutes${several ? '; only the latest can still' : ''}. Not you? Then a device you did not pair is `
+          + 'signed in here: revoke the link, and sign out every other device in Profile.',
+      action: { label: 'Revoke', run: () => revokeSignInLink() },
     };
   };
   // The machine restarted or turned off, or Sautium stopped, from a page
@@ -19350,13 +19367,16 @@
   /* Profile's "Add a device" (backend/device_links.py) — named apart from
      the Output picker's openAddDeviceSheet, which a second declaration of
      one name had made the one both rows opened (B-204): this node's own
-     addresses as QR codes — the other device opens one and signs in with
-     the account's nickname and password. On a node with no password there
-     is no password to sign in with: a page opened from the host draws the
-     links with the pairing code it holds (while that still pairs), and any
-     other page says where that code is shown (WIZARD-WORDS-1 §7.3). Nothing
-     is minted here. The codes are drawn as inline SVG from the matrix the
-     node sends: no image is fetched. */
+     addresses as QR codes, each with its URL and a Copy — the other device
+     opens one and signs in with the account's nickname and password. On a
+     node with no password there is no password to sign in with: a page
+     opened from the host draws the links with the pairing code it holds
+     (while that still pairs). Anywhere else — and on a node with a password,
+     instead of typing it — this browser makes a sign-in link (B-424,
+     routers/auth.sign_in_link): a code that signs one more device in, once,
+     within minutes, said on the person's other pages with its Revoke. The
+     codes are drawn as inline SVG from the matrix the node sends: no image
+     is fetched. */
   // What pairing gives: backend/pairing.PAIRED_DEVICE's words, said wherever
   // a device is paired (STEP-UP-PIN-1 §7.3; tests/test_pairing_words.py)
   const PAIRED_DEVICE = 'A paired device can do everything you can here. Pair your own devices, ' +
@@ -19374,6 +19394,15 @@
       + `shape-rendering="crispEdges" style="max-width:calc(220*var(--px));display:block;margin:0 auto;">`
       + `<rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
   }
+  // A code's time in words: an upper bound — its life, or the grace of a host
+  // code just replaced (the host replaces one past half its life when it
+  // draws its own again, and the one before lives 30 s more)
+  function codeLasts(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    return minutes >= 2 ? `at most ${minutes} more minutes` : minutes === 1 ? 'at most 1 more minute'
+      : 'under a minute';
+  }
+  const ON_THE_NETWORK = 'It must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.';
   function openDeviceLinksSheet() {
     if (document.querySelector('[data-device-sheet]')) return;
     const overlay = document.createElement('div');
@@ -19397,6 +19426,49 @@
     const p = html => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${html}</p>`;
     const say = (text, more, about) => p(window.Sautium.say(text, more, { about }));
     const shown = overlay.querySelector('[data-links]');
+    const block = (link, label) => `
+        <div style="font-size:calc(13*var(--px));color:var(--color-text);">${label}</div>
+        ${qrSvg(link.qr)}
+        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);overflow-wrap:anywhere;">${escapeProfileHtml(link.url)}</div>
+        <div class="device-link-copy">${copyButtonHtml(`data-copy-text="${escapeProfileHtml(link.url)}"`, 'Copy')}</div>`;
+    // Each address as its block, this network's first, each kind's words
+    // after its blocks
+    const drawn = (links, lanSays, tailnetSays) => {
+      const lan = links.filter(l => l.kind === 'lan');
+      const tailnet = links.filter(l => l.kind === 'tailnet');
+      return lan.map(l => block(l, 'In this network')).join('') + (lan.length ? lanSays : '')
+        + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('') + (tailnet.length ? tailnetSays : '');
+    };
+    const tailnetSays = (signInAgain) => say('Tailscale must be on on that device.',
+      signInAgain ? 'A phone runs one VPN at a time. It is a separate address: sign in there once more.'
+        : 'A phone runs one VPN at a time.', 'Tailscale');
+    const NO_ADDRESS = 'This node does not know an address another device could open. Use the address this page was opened at.';
+    const makeLinkButton = (kind) =>
+      `<button class="profile-btn ${kind}" type="button" data-make-link>Make a sign-in link</button>`;
+    // The sign-in link made: the node's links carrying its code, in place of
+    // what the sheet showed. Its report tells the person's other pages, not
+    // this one (notices.ownChange): what is drawn here says it
+    shown.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-make-link]');
+      if (!btn) return;
+      onceInFlight(btn, async () => {
+        const r = await window.Sautium.auth.signInLink(notices.ownChange());
+        if (!r.ok) {
+          notices.toast({ kind: 'error', key: 'sign-in-link', title: 'No sign-in link was made',
+                          text: escapeProfileHtml(r.error) });
+          return;
+        }
+        const links = r.data.links || [];
+        shown.innerHTML = (links.length
+          ? drawn(links,
+                  say('Scan this on the other device, or copy the link and open it there — it signs in at once.',
+                      `The link signs in one device, once, and is good for ${codeLasts(r.data.pair_seconds)}; `
+                      + 'anyone who can read it in that time can sign in, so give it only to your own devices. '
+                      + `Making another ends this one. ${ON_THE_NETWORK}`, 'the sign-in link'),
+                  tailnetSays(false))
+          : p(NO_ADDRESS)) + p(PAIRED_DEVICE);
+      });
+    });
     (async () => {
       // Which words fit depends on the account: with no answer, none is said
       const st = await window.Sautium.auth.status();
@@ -19408,56 +19480,67 @@
       }
       const data = r.data;
       const links = data.links || [];
-      const block = (link, label) => `
-        <div style="font-size:calc(13*var(--px));color:var(--color-text);">${label}</div>
-        ${qrSvg(link.qr)}
-        <div class="mono" style="text-align:center;font-size:calc(12.5*var(--px));color:var(--color-text);overflow-wrap:anywhere;">${escapeProfileHtml(link.url)}</div>`;
-      const lan = links.filter(l => l.kind === 'lan');
-      const tailnet = links.filter(l => l.kind === 'tailnet');
       if (noPassword && !data.pair_seconds) {
         // No password to sign in with, and no code this page holds that
-        // still pairs: the other device takes the host's own. A command
-        // said whole is the one to run (B-318); one said with where to run
-        // it keeps the container's way beside it
+        // still pairs: a sign-in link made here, or the host's own code. A
+        // command said whole is the one to run (B-318); one said with where
+        // to run it keeps the container's way beside it
         const pair = window.Sautium.consoleCommand('pair');
-        shown.innerHTML = p(st.launcher || !pair
-          ? 'This node has no password: the other device signs in with a pairing code from the computer '
-            + 'that runs Sautium — on it press “Open Web UI”, or scan the QR code shown there.'
-          : 'This node has no password: the other device signs in with a pairing code from the machine that '
-            + `runs it — run this there and scan its QR code${pair.where ? ` (or ${window.Sautium.PAIR_IN_CONTAINER})` : ''}: `
-            + consoleCommandHtml('pair'))
+        const hostWay = st.launcher || !pair
+          ? 'a pairing code from the computer that runs Sautium — on it press “Open Web UI”, or scan the QR '
+            + 'code shown there.'
+          : 'a pairing code from the machine that runs it — run this there and scan its QR code'
+            + `${pair.where ? ` (or ${window.Sautium.PAIR_IN_CONTAINER})` : ''}: ` + consoleCommandHtml('pair');
+        shown.innerHTML = (links.length
+          ? say('This node has no password: make a sign-in link for the other device.',
+                'The link signs in one device, once, within a few minutes; anyone who can read it in that time '
+                + 'can sign in, so give it only to your own devices.', 'the sign-in link')
+            + makeLinkButton('primary') + p(`Or sign it in with ${hostWay}`)
+          : p(`This node has no password: the other device signs in with ${hostWay}`))
           + p(PAIRED_DEVICE);
         return;
       }
       if (!links.length) {
-        shown.innerHTML = p('This node does not know an address another device could open. Use the address this page was opened at.');
+        shown.innerHTML = p(NO_ADDRESS);
         return;
       }
-      // The code's time is an upper bound: its life, or the grace of one just
-      // replaced — the host replaces a code past half its life when it draws
-      // its own again, and the one before lives 30 s more
-      const minutes = Math.floor(data.pair_seconds / 60);
-      const lasts = minutes >= 2 ? `at most ${minutes} more minutes` : minutes === 1 ? 'at most 1 more minute'
-        : 'under a minute';
       const lanSays = noPassword
         ? say('Scan this on the other device — it signs in at once.',
-              `The code is good for ${lasts}; anyone who can read it in that time can sign in, so show it `
-              + 'only to your own devices. It must be on the same Wi-Fi, and a VPN on it must allow local '
-              + 'network access or be off.', 'the code')
+              `The code is good for ${codeLasts(data.pair_seconds)}; anyone who can read it in that time can `
+              + `sign in, so show it only to your own devices. ${ON_THE_NETWORK}`, 'the code')
         : say('Open this address on the other device and sign in with your nickname and password.',
-              'It must be on the same Wi-Fi, and a VPN on it must allow local network access or be off.',
-              'the address');
-      shown.innerHTML = lan.map(l => block(l, 'In this network')).join('')
-        + (lan.length ? lanSays : '')
-        + tailnet.map(l => block(l, 'From anywhere (Tailscale)')).join('')
-        + (tailnet.length ? say('Tailscale must be on on that device.',
-                                noPassword ? 'A phone runs one VPN at a time.'
-                                  : 'A phone runs one VPN at a time. It is a separate address: sign in there once more.',
-                                'Tailscale') : '')
+              ON_THE_NETWORK, 'the address');
+      shown.innerHTML = drawn(links, lanSays, tailnetSays(!noPassword))
+        + (noPassword ? ''
+          : say('Or sign it in without typing the password: a sign-in link.',
+                'The link signs in one device, once, within a few minutes; anyone who can read it in that '
+                + 'time can sign in, so give it only to your own devices.', 'the sign-in link')
+            + makeLinkButton('secondary'))
         + p(PAIRED_DEVICE);
     })().catch(() => {
       shown.innerHTML = p('Could not read this node\'s addresses.');
     });
+  }
+  // The sign-in link's report undone (its toast's Revoke): the link ends
+  // before its use; one used or past its minutes has nothing to revoke, and
+  // the device it signed in stays until every other device is signed out
+  async function revokeSignInLink() {
+    let revoked;
+    try {
+      const r = await fetch('/api/auth/sign-in-link/revoke', { method: 'POST' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      revoked = (await r.json()).revoked;
+    } catch (e) {
+      notices.toast({ kind: 'error', key: 'sign-in-link', title: 'The link was not revoked',
+                      text: `${escapeHtml(e.message)}. Try again.` });
+      return;
+    }
+    notices.toast(revoked
+      ? { kind: 'info', key: 'sign-in-link', title: 'Sign-in link revoked', text: 'It signs no device in now.' }
+      : { kind: 'info', key: 'sign-in-link', title: 'Nothing to revoke',
+          text: 'The link was used, or its minutes ran out. A device it signed in stays signed in until you sign '
+              + 'out every other device in Profile.',
+          action: { label: 'Profile', run: () => navigate('more/profile') } });
   }
 
   /* The host's diagnostics (a node with a host agent): what the machine

@@ -4,8 +4,10 @@ with its QR code, for the device that is not signed in yet.
 The link is the address alone: the other device signs in with the account's
 nickname and password, as any browser does — or, on a node with no password
 whose page was opened from its host, the address with the pairing code that
-page holds (`#pair=`, as the host's own QR carries it). No code is minted
-here — a second way to make devices belongs with per-device tokens.
+page holds (`#pair=`, as the host's own QR carries it), or the address with
+a sign-in link's code a paired browser had the node make (since 2026-12-13,
+B-424: routers/auth.sign_in_link, device_auth.mint_link). Nothing here
+mints: `links` draws the code it is given.
 
 An address is one of this machine's own, read from its interfaces: where
 the backend runs on the host's network (the Linux compose file) or under the
