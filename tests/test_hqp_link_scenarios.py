@@ -1543,9 +1543,16 @@ def _a_world(fake, fake_b, monkeypatch):
 
 def _lost_for_good(world) -> None:
     """The mirror lost by a refusal, the queue edited on its own — no
-    reconverge mends it: the rest's press is HQPlayer's next hand-over."""
-    world.mgr.active.lose_mirror("a filler's wait gave up", by="refusal")
-    assert world.mgr.remove(4, world.mgr.queue.item_at(4).track_id)
+    reconverge mends it: the rest's press is HQPlayer's next hand-over.
+    Both in one queue mutation, as a refusal loses it (HqpBackend._took,
+    under the queue lock): HQPlayer's playlist is still the queue between
+    the two, and a canary read there judged it in step again, and the edit
+    went to HQPlayer — nothing left for the rest to press (12-13, under the
+    lab's load)."""
+    mgr = world.mgr
+    with mgr._mutation():
+        mgr.active.lose_mirror("a filler's wait gave up", by="refusal")
+        assert mgr.remove(4, mgr.queue.item_at(4).track_id)
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["answered", "a status answered late"])
@@ -1603,6 +1610,30 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
             assert _wait(lambda: fake.playlist == want), (fake.playlist, want)
             assert world._press() and not world.violations, world.violations
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
+
+
+def test_a_loss_for_good_leaves_the_canary_nothing_to_judge_in_step(fake, fake_b, listens,
+                                                                     monkeypatch):
+    """The canary reads HQPlayer's playlist at every tick, and whole passes
+    of the poller run between the refusal's loss and the edit (a host that
+    stalls the test's thread there): HQPlayer holds the queue as it was, but
+    the two are one queue mutation, so the canary judges nothing meanwhile —
+    the mirror stays lost, the edit is not handed over."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    lose = HqpBackend.lose_mirror
+
+    def losing(backend, why, **kw):
+        lost = lose(backend, why, **kw)
+        wake = backend._wake
+        n = wake.passes
+        backend.poke()
+        assert _wait(lambda: wake.passes >= n + 2), "the poller made no pass"
+        return lost
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        monkeypatch.setattr(HqpBackend, "lose_mirror", losing)
+        _lost_for_good(world)
+        b = world.mgr.active
+        assert (b._mirror, b._lost_by, len(fake.playlist)) == ("lost", "refusal", 4)
 
 
 def test_a_number_taken_while_the_lock_is_held_breaks_invariant_15(fake, fake_b, listens,
