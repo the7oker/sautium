@@ -421,12 +421,21 @@ def test_what_moved_while_no_page_was_open_reaches_the_next_page(trail, monkeypa
     # The first page's connect moves the trail, and its thread computes while
     # the page is open: the page leaves once that computation is done, or a
     # thread late under load reads the release below and says it before the
-    # gap (a full suite's red, SUITE-FLAKES-1)
+    # gap (a full suite's red, SUITE-FLAKES-1). The next page's connect moves
+    # it too, and reads what it said last only after its own reads off the
+    # loop (the console's place, the phantoms' switches): a thread prompt
+    # there computed first, and that connect said the change itself — right
+    # for a page, but not the order this test reads. The thread computes once
+    # the connect's word is read (LAB-FLAKES-2: red again under the lab's load)
     connect_taken, compute = threading.Event(), trail.compute
+    gap_over, said_last = threading.Event(), threading.Event()
 
     def computed():
+        on_thread = threading.current_thread() is trail._thread
+        if on_thread and gap_over.is_set():
+            said_last.wait(5)
         answer = compute()
-        if threading.current_thread() is trail._thread:
+        if on_thread:
             connect_taken.set()
         return answer
     monkeypatch.setattr(trail, "compute", computed)
@@ -441,8 +450,10 @@ def test_what_moved_while_no_page_was_open_reaches_the_next_page(trail, monkeypa
         trail.moved()
         await asyncio.to_thread(_settled, trail)
         computed = trail.computed
+        gap_over.set()
         back = await Page().open()
         assert (await back.named("guidance"))["tasks"] == ["audio_output"]     # what it said last
+        said_last.set()
         assert (await back.named("guidance"))["tasks"] == ["audio_output", "update"]
         assert trail.computed == computed + 1
         await back.close()

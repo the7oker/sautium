@@ -1247,9 +1247,19 @@ class World:
             self.violate(f"I5: still waiting on HQPlayer 2 s after the node stop: {late}")
         self.mgr.activate(None, stop_old=False)
         with self._lock:
-            after = [e for e in self.log[stopped:] if e.kind == "send"]
+            log = self.log[stopped:]
+        self._nothing_after_the_stop(log)
+
+    def _nothing_after_the_stop(self, log: list) -> None:
+        """I5's last half, on the log from the node stop on: no bytes go out.
+        A request let through its link's gate before the stop may log its
+        "send" after it — its thread slow — and is refused at its bytes, by
+        the check the link's close is made under (HqpLink.sending): what
+        went is what was written (seed 1 under the lab's load: the poller's
+        Status, "send" logged after the stop, nothing written)."""
+        after = [str(e) for e in log if e.kind == "bytes"]
         if after:
-            self.violate(f"I5: sent after the node stop: {[str(e) for e in after]}")
+            self.violate(f"I5: sent after the node stop: {after}")
 
     # -- the invariants ------------------------------------------------------------------
 
@@ -1543,9 +1553,16 @@ def _a_world(fake, fake_b, monkeypatch):
 
 def _lost_for_good(world) -> None:
     """The mirror lost by a refusal, the queue edited on its own — no
-    reconverge mends it: the rest's press is HQPlayer's next hand-over."""
-    world.mgr.active.lose_mirror("a filler's wait gave up", by="refusal")
-    assert world.mgr.remove(4, world.mgr.queue.item_at(4).track_id)
+    reconverge mends it: the rest's press is HQPlayer's next hand-over.
+    Both in one queue mutation, as a refusal loses it (HqpBackend._took,
+    under the queue lock): HQPlayer's playlist is still the queue between
+    the two, and a canary read there judged it in step again, and the edit
+    went to HQPlayer — nothing left for the rest to press (12-13, under the
+    lab's load)."""
+    mgr = world.mgr
+    with mgr._mutation():
+        mgr.active.lose_mirror("a filler's wait gave up", by="refusal")
+        assert mgr.remove(4, mgr.queue.item_at(4).track_id)
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["answered", "a status answered late"])
@@ -1605,6 +1622,32 @@ def test_the_rest_waits_until_hqplayer_answered_a_build_it_did_not_finish(
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.playlist == want)
 
 
+def test_a_loss_for_good_leaves_the_canary_nothing_to_judge_in_step(fake, fake_b, listens,
+                                                                     monkeypatch):
+    """The canary reads HQPlayer's playlist at every tick, and whole passes
+    of the poller run between the refusal's loss and the edit (a host that
+    stalls the test's thread there): HQPlayer holds the queue as it was, but
+    the two are one queue mutation, so the canary judges nothing meanwhile —
+    the mirror stays lost, the edit is not handed over."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    lose, test = HqpBackend.lose_mirror, threading.current_thread()
+
+    def losing(backend, why, **kw):
+        lost = lose(backend, why, **kw)
+        if threading.current_thread() is not test:
+            return lost         # the poller's own loss: it cannot wait for its own passes
+        wake = backend._wake
+        n = wake.passes
+        backend.poke()
+        assert _wait(lambda: wake.passes >= n + 2), "the poller made no pass"
+        return lost
+    with _a_world(fake, fake_b, monkeypatch) as world:
+        monkeypatch.setattr(HqpBackend, "lose_mirror", losing)
+        _lost_for_good(world)
+        b = world.mgr.active
+        assert (b._mirror, b._lost_by, len(fake.playlist)) == ("lost", "refusal", 4)
+
+
 def test_a_number_taken_while_the_lock_is_held_breaks_invariant_15(fake, fake_b, listens,
                                                                    monkeypatch):
     """Every number a sequence publishes while it holds the command lock is
@@ -1632,19 +1675,26 @@ def test_a_build_left_armed_never_meets_the_rest_press(fake, fake_b, listens, mo
 def test_the_rest_press_waits_for_the_track_it_starts(fake, fake_b, listens, monkeypatch):
     """The slot pressed is a file HQPlayer refuses, queued while the mirror
     was lost: the press hands it over, it is a gap, and the next track
-    HQPlayer took plays — the outcome the design gives, no violation."""
+    HQPlayer took plays — the outcome the design gives, no violation. The
+    loss and the removals are one queue mutation (_lost_for_good's reason):
+    a canary between them judged HQPlayer in step, the edits went to it,
+    and the append's refusal, not the press's, made the gap."""
     with _a_world(fake, fake_b, monkeypatch) as world:
         mgr = world.mgr
-        mgr.active.lose_mirror("HQPlayer refused all 1 tracks", by="refusal")
-        for k in (4, 3, 2, 1):
-            assert mgr.remove(k, mgr.queue.item_at(k).track_id)
+        with mgr._mutation():
+            mgr.active.lose_mirror("HQPlayer refused all 1 tracks", by="refusal")
+            for k in (4, 3, 2, 1):
+                assert mgr.remove(k, mgr.queue.item_at(k).track_id)
         refused, fine = _item("E:/Music/S/901.flac", 901), _item("E:/Music/S/902.flac", 902)
         world.refused.add(refused.source["path"])
         fake.refuse.add(refused.source["path"])
         assert mgr.append([refused, fine]) == 2
         world.settle(full=True)
+        n = len(world.log)
         world.at_rest()
         assert not world.violations, world.violations
+        assert any(e.kind == "step" and e.data["name"] == "press (at rest)" for e in world.log[n:])
+        assert fake.state == int(PlaybackState.PLAYING)
         assert fake.playlist[fake.track - 1] == "file:///E:/Music/S/902.flac"
 
 
@@ -1742,6 +1792,29 @@ def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks
     # The node gave up waiting and dialled again: what it wrote before is read late on the old connection
     again = of("B2", "Status", port=50002)
     assert judged(sent, gone, ended, *again[:2], wire("in", "Status", port=50002), again[2], read) == []
+
+
+def test_bytes_written_after_the_node_stop_break_invariant_5_a_gate_passed_before_it_does_not():
+    """I5 on a log of its own, from the node stop on. The poller's Status
+    let through its link's gate before the stop logs its "send" after it
+    and is refused at its bytes (seed 1 under load): nothing went. Bytes
+    written after the stop are the violation, whether the write then
+    failed or not — the link let them through closed."""
+    world = World.__new__(World)
+    world.log, world.violations, world.checked = [], [], 0
+    world._lock, world._t0 = threading.Lock(), time.monotonic()
+
+    def judged(*events) -> list:
+        world.violations.clear()
+        world._nothing_after_the_stop([_Event(n, 0.0, "t", kind, data)
+                                       for n, (kind, data) in enumerate(events)])
+        return [v.partition(":")[0] for v in world.violations]
+
+    asked = {"link": "B2", "command": "Status", "begun": 0}
+    went = {"link": "B2", "command": "Status", "port": 50001}
+    assert judged(("send", asked), ("answered", asked)) == []
+    assert judged(("send", asked), ("bytes", went), ("answered", asked)) == ["I5"]
+    assert judged(("send", asked), ("bytes", went), ("bytes-lost", went), ("answered", asked)) == ["I5"]
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):
