@@ -58,11 +58,11 @@ def cli(scratch_dsn, monkeypatch):
     return withhold.main
 
 
-def _track(cur, title="Held") -> str:
+def _track(cur, title="Held", artist_name="An Artist") -> str:
     """An owned first-hand track, its artist anchored in MusicBrainz, every
     kind sealed: what the carry offers and every pull serves."""
     track, artist, album = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
-    cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'An Artist')", (artist,))
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (artist, artist_name))
     cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
                 (str(uuid.uuid4()), artist))
     cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, title))
@@ -140,7 +140,7 @@ def _rows(conn, track) -> dict:
 ])
 def test_a_withheld_kind_leaves_every_serve_path_of_it_and_nothing_else(conn, cli, kind, gone):
     with conn.cursor() as cur:
-        track, other = _track(cur), _track(cur, "Other")
+        track, other = _track(cur), _track(cur, "Other", "Another Artist")
     assert _served(conn, track) == EVERYTHING
     rows = _rows(conn, track)
     before = sync_queries.holdings_version(conn)
@@ -168,7 +168,7 @@ def test_all_withholds_every_kind_and_the_seed_ships_none_of_it(conn, cli):
     assert shipped["track_mbids"]                               # a binding is no withheld kind
     with conn.cursor() as cur:
         cur.execute("SELECT kind::text, note FROM withheld_records WHERE track_id = %s ORDER BY kind", (track,))
-        assert cur.fetchall() == [(k, None) for k in KINDS]
+        assert cur.fetchall() == [(k, None) for k in sorted(KINDS)]
 
 
 def test_the_cli_says_what_it_did(conn, cli, capsys):

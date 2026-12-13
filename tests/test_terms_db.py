@@ -90,6 +90,11 @@ def _accepted(node):
         return cur.fetchall()
 
 
+def _said(node):
+    """The `terms` words the pages were told (a report's end wakes them besides)."""
+    return [w for w in node.told if w == "terms"]
+
+
 def _report(node):
     items = [it for it in node.client.get("/api/settings/notices").json()["items"]
              if it["key"] == "change.terms"]
@@ -107,13 +112,13 @@ def test_the_sheet_asks_until_answered_and_not_now_keeps_the_node_as_it_was(node
     assert _accepted(node) == [] and _report(node) is None and node.woken == []
     with psycopg2.connect(node.dsn) as c:
         assert terms.accepted_version(c) is None
-    assert node.told == ["terms"] and node.s._terms_said == state
+    assert _said(node) == ["terms"] and node.s._terms_said == state
 
     # later, from Network's row: the same sheet, the same route
     state = _answer(node, "accept", act="page-1").json()
     assert state["ask"] is False and [a["version"] for a in state["accepted"]] == [1]
     assert _accepted(node) == [(1, TEXTS[1])]
-    assert node.woken == ["terms accepted"] and node.told == ["terms", "terms"]
+    assert node.woken == ["terms accepted"] and _said(node) == ["terms", "terms"]
     report = _report(node)
     assert report["domain"] == "account" and report["data"]["version"] == 1
     assert report["data"]["address"] == ADDRESS
@@ -126,12 +131,13 @@ def test_the_sheet_asks_until_answered_and_not_now_keeps_the_node_as_it_was(node
 
 
 def test_an_answer_to_another_text_is_refused_and_writes_nothing(node):
-    assert _answer(node, "accept", sha="00" * 64).status_code == 409
+    assert _answer(node, "accept", sha="00" * 32).status_code == 409
     assert _answer(node, "accept", version=2, sha=TEXTS[1]).status_code == 409
-    assert _answer(node, "not_now", sha="00" * 64).status_code == 409
+    assert _answer(node, "not_now", sha="00" * 32).status_code == 409
+    assert _answer(node, "accept", sha="00" * 64).status_code == 422
     assert node.client.post("/api/settings/terms", json={"answer": "maybe", "version": 1,
                                                           "sha256": TEXTS[1]}).status_code == 422
-    assert _accepted(node) == [] and _report(node) is None and node.told == []
+    assert _accepted(node) == [] and _report(node) is None and _said(node) == []
     assert node.s.terms_state()["ask"] is True
 
 
