@@ -1673,19 +1673,26 @@ def test_a_build_left_armed_never_meets_the_rest_press(fake, fake_b, listens, mo
 def test_the_rest_press_waits_for_the_track_it_starts(fake, fake_b, listens, monkeypatch):
     """The slot pressed is a file HQPlayer refuses, queued while the mirror
     was lost: the press hands it over, it is a gap, and the next track
-    HQPlayer took plays — the outcome the design gives, no violation."""
+    HQPlayer took plays — the outcome the design gives, no violation. The
+    loss and the removals are one queue mutation (_lost_for_good's reason):
+    a canary between them judged HQPlayer in step, the edits went to it,
+    and the append's refusal, not the press's, made the gap."""
     with _a_world(fake, fake_b, monkeypatch) as world:
         mgr = world.mgr
-        mgr.active.lose_mirror("HQPlayer refused all 1 tracks", by="refusal")
-        for k in (4, 3, 2, 1):
-            assert mgr.remove(k, mgr.queue.item_at(k).track_id)
+        with mgr._mutation():
+            mgr.active.lose_mirror("HQPlayer refused all 1 tracks", by="refusal")
+            for k in (4, 3, 2, 1):
+                assert mgr.remove(k, mgr.queue.item_at(k).track_id)
         refused, fine = _item("E:/Music/S/901.flac", 901), _item("E:/Music/S/902.flac", 902)
         world.refused.add(refused.source["path"])
         fake.refuse.add(refused.source["path"])
         assert mgr.append([refused, fine]) == 2
         world.settle(full=True)
+        n = len(world.log)
         world.at_rest()
         assert not world.violations, world.violations
+        assert any(e.kind == "step" and e.data["name"] == "press (at rest)" for e in world.log[n:])
+        assert fake.state == int(PlaybackState.PLAYING)
         assert fake.playlist[fake.track - 1] == "file:///E:/Music/S/902.flac"
 
 
