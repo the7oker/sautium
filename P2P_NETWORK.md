@@ -141,8 +141,9 @@ Announces and lookups of the tail draw on ONE budget — the traversal lane in
 load-meter pace, strictly alternating when both sides wait. The lane holds 300
 initiations per 15-minute entry lifetime; `sync.announce_limit` defaults to
 150 so a tail pass fits in one lifetime with the search taking the other half.
-The node, user and capability keys stay outside the lane: single,
-latency-bound, nothing to meter.
+Since 2026-12-01 the node's own keys (node, user, capability, relayed) take
+the lane too, as its third side (RELAY-ADMIT-1), so every announce the node
+makes keeps to the floor.
 
 ### Layered sync flow (P3; reworked 2026-09-05 — the sync runs itself)
 
@@ -209,6 +210,16 @@ or carried to it (since 2026-11-09, TRUST-2). The DHT routing table itself is pe
 (`p2p_dht_state`, saved at every key re-announce and on stop), so a restart
 rejoins from live neighbours in seconds, and the bootstrap never blocks the
 rest of P2P: announces and lookups await readiness, chat and friends do not.
+
+**No peer exchange (checked 2026-12-13, PEX-CHECK-1).** A node learns another
+node's address only where that node published it itself, or first-hand: the
+DHT (the node, capability, user and relayed keys and the rare-artist tail), the
+Worker's directory (`/node-hints`) and master hint (`/master-hint`), the LAN
+beacon (the sender's own address, with the ports of the sibling nodes on its
+host) and manual peers. No peer route answers with another node's address, and
+an address a node met is never passed on (`p2p_nodes_seen` only counts the
+network). libtorrent's own peer exchange (`ut_pex`) works only between the peers
+of a torrent swarm, and Sautium adds no torrent.
 
 **Smart seed reuse**: 1 DHT lookup + 1 inventory call instead of N lookups for
 N artists.
