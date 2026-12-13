@@ -154,7 +154,8 @@ def test_a_withheld_kind_leaves_every_serve_path_of_it_and_nothing_else(conn, cl
 
     assert cli(["remove", track, kind]) == 0
     assert _served(conn, track) == EVERYTHING
-    assert sync_queries.holdings_version(conn) not in (before, withheld)
+    # served as before, so the version before: a filter of that version is this one
+    assert sync_queries.holdings_version(conn) == before
 
 
 def test_all_withholds_every_kind_and_the_seed_ships_none_of_it(conn, cli):
