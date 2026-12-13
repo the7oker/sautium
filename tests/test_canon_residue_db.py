@@ -249,10 +249,16 @@ def test_a_compilation_binds_only_when_it_carries_the_album_whole(node):
         _lib, album, s, c = _reich(cur, title="Greatest Hits")
         _group(s, cur, "Greatest Hits", c, (0, 0, 0, None), secondary=("Compilation",))
         assert _residue()["abstained"] == {"comp_partial": 1}
-        _lib, whole, s, c = _reich(cur, title="Golden Hits")
-        rg, _rel, _recs = _group(s, cur, "Golden Hits", c, (0, 0, 0, 0), secondary=("Compilation",))
+
+
+def test_a_compilation_carrying_the_album_whole_binds(node):
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Greatest Hits")
+        rg, _rel, _recs = _group(s, cur, "Greatest Hits", c, (0, 0, 0, 0), secondary=("Compilation",))
         assert _residue()["bound"] == 1
-        assert _group_of(cur, whole)[0] == rg
+        assert _group_of(cur, album)[0] == rg
 
 
 SIX = tuple(f"Song {i}" for i in range(1, 7))
