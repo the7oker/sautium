@@ -50,7 +50,8 @@
   const dec = new TextDecoder();
   // The pairing code this page was opened with from the host (its button or
   // its QR), kept in memory for this load only: an account with no password
-  // changes identity on its host's word, and this is that word.
+  // changes identity on its host's word, and this is that word. A sign-in
+  // link another browser made is no such word: the node says which it was.
   let hostCode = "";
   // The person said, at the gate, to set up the node that presents no
   // identity: the account being created may answer unsigned. The pin stays
@@ -442,6 +443,10 @@
       (pair.where ? " (or " + PAIR_IN_CONTAINER + ")" : "") +
       ": it shows a QR code to scan and the link to open.";
   };
+  // The other way in for a browser not signed in, said beside the host's
+  // where a node has no password (the gate, Profile's Sign out): the sign-in
+  // link a device already signed in shows in Add a device (B-424)
+  const LINK_ELSEWHERE = "Or open Profile › Add a device on a device already signed in here.";
   // Where the node wrote its setup code: a launcher's node has its identity
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
@@ -541,12 +546,11 @@
     hasHostCode: () => !!hostCode,
     // The node's words for its forms (pageWords), as the last status said
     words: () => pageWords,
-    // "Add a device": this node's addresses as links with their QR codes —
-    // `withCode`, carrying the code this page was opened with while that
-    // still pairs (a node with no password). The code rides the box, as
-    // every secret does; nothing is minted.
-    deviceLinks: (withCode) => window.Sautium.auth.boxed("/api/auth/device-links",
-                                                         { pair: withCode ? hostCode : "" }),
+    // "Add a device" (B-424): the node makes a sign-in link — a code that
+    // signs one more browser in, once, within minutes — and answers this
+    // node's addresses as links carrying it, with their QR codes: sealed,
+    // as the code is a secret
+    signInLink: () => window.Sautium.auth.boxed("/api/auth/sign-in-link", {}),
     async login(password) {
       const r = await boxedPost("/api/auth/login", { password });
       if (!r.ok) return failure(r);
@@ -598,6 +602,7 @@
       if (!r.ok) return failure(r);
       setToken(r.data.token);
       pinNode(r.nodePubkey);
+      if (r.data.host === true) hostCode = code;
       return true;
     },
     // The server hands back a fresh token so the browser that pressed the
@@ -646,6 +651,7 @@
     }),
     // Where the host shows its pairing code, for the gate and Profile's Sign out
     pairingPlace,
+    LINK_ELSEWHERE,
     // A request of the app's own whose body rides the box, signed on top:
     // every route that takes a secret typed here (an AI key, a sign-in's
     // code, the email's code, a pasted invite link — routers/auth.boxed).
@@ -1085,7 +1091,8 @@
         // without a password anyone has seen. Both host affordances end
         // here — "Open Web UI" signs a browser on that machine in outright,
         // and the QR carries the same code to a device elsewhere.
-        msg.textContent = "This node has no account password. " + pairingPlace(launcherHost);
+        msg.textContent = "This node has no account password. " + pairingPlace(launcherHost) + " " +
+                          LINK_ELSEWHERE;
         fields.innerHTML = input("auth-pin", "text", "the pairing link or code");
       }
       showForm();
@@ -1216,7 +1223,8 @@
           const linked = /(?:^|[#&])pair=([A-Za-z0-9-]+)/.exec(typed);
           const res = await window.Sautium.auth.pair(linked ? linked[1] : typed);
           ok = res === true;
-          why = typeof res === "string" ? res : "That code is wrong or has expired — get a new one on the host.";
+          why = typeof res === "string" ? res
+            : "That code is wrong, used or expired — get a new one on the host, or open Add a device again.";
         }
       } catch (e) {
         submit.disabled = false;
@@ -1261,7 +1269,8 @@
 
   // A pairing code can arrive in the URL fragment — that is how the launcher's
   // "Open Web UI" button and its QR sign a device in without anyone reading a
-  // code aloud. The fragment never reaches the server (so the one-time code
+  // code aloud, and how a sign-in link another browser made does (B-424).
+  // The fragment never reaches the server (so the one-time code
   // stays out of access logs and Referer), and it is stripped from the address
   // bar the moment it is redeemed.
   // The setup code rides the fragment the same way (the QR on the console
@@ -1361,7 +1370,9 @@
           if (!(e instanceof NodeChanged)) throw e;
           // The code stays in the URL until the gate redeems it.
           // Redeemed, the gate reloads with the code still in the URL: the
-          // boot pairs with it again, keeps it as the host's and strips it
+          // boot pairs with it again, keeps it where it is the host's and
+          // strips it (a sign-in link, spent, pairs no second time: the
+          // token the gate stored stands)
           showLoginGate({ changed: e, retry: () => window.Sautium.auth.pair(code) });
           return;
         }
@@ -1369,7 +1380,7 @@
         // to (busy, an exchange that did not finish) stays in the URL for the
         // next load, and the gate says why
         if (typeof res !== "string") stripFragmentCode();
-        if (res === true) { hostCode = code; return; }
+        if (res === true) return;
         notice = typeof res === "string" ? res : null;
       }
       if (storedToken()) return;

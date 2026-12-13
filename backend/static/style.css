@@ -7434,6 +7434,12 @@ html { -webkit-tap-highlight-color: transparent; }
   justify-content: flex-end;
   margin: calc(-8 * var(--px)) 0 calc(12 * var(--px));
 }
+/* "Add a device": a link's Copy, centred under its URL as the QR above it */
+.device-link-copy {
+  display: flex;
+  justify-content: center;
+  margin-top: calc(-6 * var(--px));
+}
 .copy-inline {
   display: flex;
   align-items: center;
