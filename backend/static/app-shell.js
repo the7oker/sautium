@@ -22723,14 +22723,16 @@
       ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
       ${empty ? '' : `<div class="btn-row single"><button class="btn btn-secondary" data-action="phantom-prune">Remove everything beyond your library</button></div>`}`;
 
-    const stats = empty ? '' : `
+    // the figures of what is here, under Discover new (his order, 2026-12-13);
+    // what enrichment reached stands after the places
+    const library = empty ? '' : `
       <section class="settings-group">
       <div class="profile-group-label">Library</div>
       <div class="form-group">
         <div class="stats-grid"><div data-phantom-stats="library" style="display:contents">${_phantomStatCells(ph, 'library')}</div></div>
       </div>
-      </section>
-
+      </section>`;
+    const enrichment = empty ? '' : `
       <section class="settings-group">
       <div class="profile-group-label">Enrichment</div>
       <div class="form-group">
@@ -22744,10 +22746,11 @@
       ${settingsGroup({ rows: `
         <div class="form-row"><span class="form-label">Discover new</span><button class="toggle ${ph.enabled ? 'on' : ''}" data-action="phantom-toggle" aria-pressed="${ph.enabled ? 'true' : 'false'}"><span class="knob"></span></button></div>
         <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added, nothing streams, and only your library shows anywhere. What is here stays until you remove it.</div></div>
-        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">${demoRuntimeMissingHtml()}</div></div>` : ''}`,
-        line: `<div class="helper-line" data-phantom-places-line>${_phantomPlacesLine(!!ph.enabled)}</div>` })}
+        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">${demoRuntimeMissingHtml()}</div></div>` : ''}` })}
+      ${library}
+      ${settingsGroup({ line: `<div class="helper-line" data-phantom-places-line>${_phantomPlacesLine(!!ph.enabled)}</div>` })}
       ${_phantomPlacesHTML(ph)}
-      ${stats}
+      ${enrichment}
       <section class="settings-group">
       <div class="profile-group-label">Footprint</div>
       <div class="form-group">

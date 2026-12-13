@@ -1,8 +1,9 @@
 """Where music beyond the library shows, in the Web UI (PHANTOM-PLACES-1,
 B-425), run under Node on a page that runs app-shell's code as written
-(tests/dom_page.js): More › Beyond your library holds Discover new, then one
-switch per place under the heading of the screen it is on, in the order of
-use, before the figures — never inside them; Discover new off shows every
+(tests/dom_page.js): More › Beyond your library holds Discover new, the
+Library's figures, then one switch per place under the heading of the screen
+it is on, in the order of use, with the line that says what a switch does
+above them — never inside the figures; Discover new off shows every
 place off and disabled, painted in place, each keeping its own wish; a tap
 writes the place's own key alone; the node's `phantoms` word paints the
 switches in place; a page that shows a place asks it again when the word
@@ -95,7 +96,7 @@ const labels = html => [...html.matchAll(/profile-group-label">([^<]+)</g)].map(
 (async () => {
   const out = {};
 
-  // -- the screen's order: Discover new, the places by screen, then the figures
+  // -- the screen's order: Discover new, the Library's figures, the line, the places by screen, the rest
   {
     const p = page();
     const html = p.api._phantomBlockHTML(state(true, { similar_albums: false }));
@@ -105,6 +106,9 @@ const labels = html => [...html.matchAll(/profile-group-label">([^<]+)</g)].map(
     out.onRows = toggles(block);
     out.masterAt = html.indexOf('data-action="phantom-toggle"');
     out.firstPlaceAt = html.indexOf('data-action="place-toggle"');
+    out.libraryAt = html.indexOf('profile-group-label">Library<');
+    out.lineAt = html.indexOf('data-phantom-places-line');
+    out.homeAt = html.indexOf('profile-group-label">Home<');
     out.radioLabel = html.includes('<span class="form-label">Radio and Play similar</span>');
     out.onLine = block.querySelector('[data-phantom-places-line]').textContent;
   }
@@ -216,10 +220,13 @@ ROWS = ["favourite_artists", "recommendations", "similar_tracks", "similar_artis
         "popular_tracks", "similar_albums", "genre_artists", "discovery", "radio", "assistant"]
 
 
-def test_the_places_stand_by_screen_in_the_order_of_use_between_discover_new_and_the_figures(out):
-    assert out["order"] == [*ORDER, "Library", "Enrichment", "Footprint"]
+def test_the_places_stand_by_screen_in_the_order_of_use_under_discover_new_and_the_librarys_figures(out):
+    """His order (2026-12-13): the Library's figures lifted alone under
+    Discover new; the line that says what a place's switch does just above
+    the first heading; what enrichment reached and the footprint after."""
+    assert out["order"] == ["Library", *ORDER, "Enrichment", "Footprint"]
     assert [r["place"] for r in out["onRows"]] == ROWS
-    assert 0 <= out["masterAt"] < out["firstPlaceAt"]
+    assert 0 <= out["masterAt"] < out["libraryAt"] < out["lineAt"] < out["homeAt"] < out["firstPlaceAt"]
     assert out["radioLabel"]
     by = {r["place"]: r for r in out["onRows"]}
     assert by["similar_albums"] == {"place": "similar_albums", "on": False, "disabled": False, "want": ""}

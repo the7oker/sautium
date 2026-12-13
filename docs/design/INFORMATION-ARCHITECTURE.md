@@ -217,8 +217,9 @@ Library for `music_folder` and `analyse_library`, AI assistant for
 - Beyond your library (`#more/phantoms`) — the catalog the node knows but
   does not own; its own screen because it is its own catalog, with the
   owner's `discovery.phantom_layer` switch ("Discover new": off, nothing new
-  is added, nothing streams, and no place shows it — since 2026-12-13), and
-  under it — since 2026-12-13 (PHANTOM-PLACES-1, B-425) — where it shows:
+  is added, nothing streams, and no place shows it — since 2026-12-13), the
+  Library's figures under it (the owner's order, 2026-12-13), and then —
+  since 2026-12-13 (PHANTOM-PLACES-1, B-425) — where it shows:
   one switch per place (`phantoms.<place>`), under a small heading per
   screen in the order of use — Home (Favourite artists, Recommendations),
   Now Playing (Similar tracks), Artist page (Similar artists, Missing
@@ -233,8 +234,8 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   (`phantoms`) and a page showing a place whose switch moved asks it again.
   Listening history and the queue have no switch: they are his own acts. A
   page of music he does not own opened by a link opens whole; only its
-  neighbours follow their switch. Then the figures, and the one explicit
-  removal. **"Beyond your library" is the user-facing name only** (the
+  neighbours follow their switch. Then the Enrichment figures, the
+  footprint and the one explicit removal. **"Beyond your library" is the user-facing name only** (the
   owner's pick of 2026-12-13; "Streaming library" until then) — "phantom"
   stays the internal term in the route, the API, the settings keys and the
   CSS, and everywhere else in the docs
