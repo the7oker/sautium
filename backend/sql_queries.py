@@ -1,8 +1,7 @@
 """
-Shared SQL building blocks for the canonical schema.
-
-Used by: search.py, tools/definitions.py, routers/player.py, routers/chat.py,
-         track_filter.py, and others.
+Shared SQL building blocks for the canonical schema: the clauses, gates and
+orderings that more than one query must say the same way. A block lives here
+only while something imports it.
 
 All queries use the schema:
   tracks → track_artists → artists
@@ -11,27 +10,6 @@ All queries use the schema:
   tracks → embeddings (via track_id)
   tracks → audio_features (via track_id)
 """
-
-# ---------------------------------------------------------------------------
-# Base SELECT for media-file-centric queries (search results, playback)
-# Returns one row per media_file with track/artist/album info
-# ---------------------------------------------------------------------------
-
-MEDIA_FILE_SELECT = """\
-    SELECT mf.id, t.title, a.name as artist, al.title as album,
-           (SELECT g.name FROM album_genres ag JOIN genres g ON g.id = ag.genre_id
-            WHERE ag.album_id = av.album_id ORDER BY ag.count DESC NULLS LAST LIMIT 1) as genre,
-           mf.duration_seconds, mf.track_number, mf.disc_number,
-           mf.sample_rate, mf.bit_depth, mf.is_lossless,
-           mf.file_path"""
-
-MEDIA_FILE_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    JOIN albums al ON av.album_id = al.id"""
 
 # ---------------------------------------------------------------------------
 # Which rip plays when a caller names the music, not a file
@@ -244,7 +222,14 @@ EMBEDDING_SIMILARITY_SELECT = """\
            mf_rep.duration_seconds, mf_rep.track_number,
            mf_rep.sample_rate, mf_rep.bit_depth, mf_rep.is_lossless"""
 
-EMBEDDING_SIMILARITY_FROM = f"""\
+
+def embedding_similarity_from(file_gate: str) -> str:
+    """The FROM of a track-centric similarity query: a track is shown by one
+    owned file, a present copy first, then its best rip. `file_gate` (" AND …"
+    over `mf`, `av` and `al`, or "") narrows the files that may show it: a
+    track with none such has no row, so an HNSW scan under the query's LIMIT
+    walks on past it."""
+    return f"""\
     FROM tracks t
     JOIN embeddings e ON e.track_id = t.id
     JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
@@ -252,120 +237,15 @@ EMBEDDING_SIMILARITY_FROM = f"""\
     JOIN LATERAL (
         SELECT mf.id, mf.duration_seconds, mf.track_number,
                mf.sample_rate, mf.bit_depth, mf.is_lossless,
-               mf.file_path, al.title as album_title, al.id as album_id, al.release_year
+               al.title as album_title, al.id as album_id
         FROM media_files mf
         JOIN album_variants av ON mf.album_variant_id = av.id
         JOIN albums al ON av.album_id = al.id
-        WHERE mf.track_id = t.id
+        WHERE mf.track_id = t.id{file_gate}
         ORDER BY (av.absent_since IS NOT NULL), {best_rip_order('mf')}
         LIMIT 1
     ) mf_rep ON true"""
 
-# ---------------------------------------------------------------------------
-# Search: trigram fuzzy search
-# ---------------------------------------------------------------------------
-
-SEARCH_TRACKS_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    JOIN albums al ON av.album_id = al.id"""
-
-# ---------------------------------------------------------------------------
-# Play track: get file_path from media_file
-# ---------------------------------------------------------------------------
-
-PLAY_TRACK_SELECT = """\
-    SELECT mf.file_path, t.title, a.name as artist, al.title as album"""
-
-PLAY_TRACK_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    JOIN albums al ON av.album_id = al.id"""
-
-# ---------------------------------------------------------------------------
-# Play album: find album, then get all tracks
-# ---------------------------------------------------------------------------
-
-ALBUM_MATCH_FROM = """\
-    FROM albums al
-    JOIN album_variants av ON av.album_id = al.id
-    JOIN media_files mf ON mf.album_variant_id = av.id
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id"""
-
-ALBUM_TRACKS_SELECT = """\
-    SELECT mf.id, mf.file_path, t.title, mf.track_number, mf.disc_number,
-           a.name as artist, al.title as album"""
-
-ALBUM_TRACKS_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    JOIN albums al ON av.album_id = al.id"""
-
-# ---------------------------------------------------------------------------
-# Play similar: embedding-based + file_path
-# ---------------------------------------------------------------------------
-
-SIMILAR_PLAY_SELECT = """\
-    SELECT mf_rep.id, mf_rep.file_path, t.title, a.name as artist,
-           mf_rep.album_title as album,
-           1 - (e.vector <=> (SELECT vector FROM target)) as similarity"""
-
-SIMILAR_PLAY_FROM = EMBEDDING_SIMILARITY_FROM
-
-# ---------------------------------------------------------------------------
-# Playback tracker: get track metadata
-# ---------------------------------------------------------------------------
-
-TRACKER_METADATA_SELECT = """\
-    SELECT t.title, mf.duration_seconds as duration, al.title as album,
-           a.name as artist"""
-
-TRACKER_METADATA_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    LEFT JOIN albums al ON av.album_id = al.id"""
-
-# ---------------------------------------------------------------------------
-# Playlist lookup: file_path → media_file info
-# ---------------------------------------------------------------------------
-
-PLAYLIST_TRACK_SELECT = """\
-    SELECT mf.id, t.title, mf.track_number, a.name as artist"""
-
-PLAYLIST_TRACK_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id"""
-
-# ---------------------------------------------------------------------------
-# Chat validation: validate track IDs exist
-# ---------------------------------------------------------------------------
-
-VALIDATE_TRACKS_SELECT = """\
-    SELECT mf.id, t.title, a.name as artist, al.title as album"""
-
-VALIDATE_TRACKS_FROM = """\
-    FROM media_files mf
-    JOIN tracks t ON mf.track_id = t.id
-    JOIN track_artists ta ON t.id = ta.track_id AND ta.role = 'primary'
-    JOIN artists a ON ta.artist_id = a.id
-    JOIN album_variants av ON mf.album_variant_id = av.id
-    JOIN albums al ON av.album_id = al.id"""
 
 # ---------------------------------------------------------------------------
 # The names search's whole-word arm
