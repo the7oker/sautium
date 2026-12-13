@@ -538,10 +538,12 @@ def _answer(target: str, active: dict, corpus: str, limit: int, offset: int,
         return {"status": "ok", "results": [], **state, "next_cursor": None}
     sql, params = built[target]
     with get_db_context() as db:
-        # The segment-KNN retrieve branch overscans to 1000 rows (see Source.knn):
-        # ef_search must cover the LIMIT, and iterative_scan (pgvector 0.8+) keeps
-        # walking the graph when gates/floors filter the first wave — the exact
-        # ORDER BY in the branch re-sorts relaxed_order's stream anyway.
+        # The knn retrieve branches overscan to 1000 rows (a seed's means 600; see Source.knn):
+        # ef_search covers the LIMIT, and iterative_scan (pgvector 0.8+) walks
+        # the graph on past the rows the gates and the corpus refuse inside the
+        # KNN (discovery_engine._retrieve_branch) — the exact ORDER BY in the
+        # branch re-sorts relaxed_order's stream anyway. SET LOCAL: the
+        # session's commit ends them, before its connection goes back.
         db.execute(text("SET LOCAL hnsw.ef_search = 1000"))
         db.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
         db.execute(text("SET LOCAL pg_trgm.strict_word_similarity_threshold = :t"),

@@ -131,6 +131,11 @@ level — typically `EXISTS`).
 - **Corpus is an explicit search control** (`owned`/`phantom`/`all`), not an
   engine decision. **Default `all`**; fall back to `owned` only if testing shows
   weak performance at scale.
+- **A vector source filters by corpus and gates inside its KNN** (since
+  2026-12-13, OWNED-KNN-1): the index walks on past the rows they refuse,
+  where it once kept the owned share of the nearest N and lost the owned
+  matches behind a network's nearer vectors (PROGRESS § "Embeddings &
+  search").
 - Every result carries an `owned`/`phantom` attribute; the UI dims phantoms
   (already semi-transparent). Output is **mixed and ranked by relevance**, not
   split into separate blocks — the user wants the best results; the limit +

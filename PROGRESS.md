@@ -270,6 +270,44 @@ implementation details live in the code, DB and git history.
   quality gate is an `EXISTS` over `owned_files` on the `track_id` indexes of
   both file tables, the year gate a range on `idx_albums_release_year`.
 
+- **A vector search filters inside its KNN (2026-12-13, OWNED-KNN-1, B-421).**
+  A Discovery knn source (sound's segments, lyrics' chunks, a seed's means)
+  took the index's nearest 1 000 rows (a seed's 600) and only then applied
+  the corpus and the chips' gates; the CLI's search-text and search-similar
+  kept the owned rows of HNSW's default 40-row wave. Once the network's
+  vectors outnumber a node's own near a query, the owned matches lay past
+  that overscan and were lost without a word. On a copy of 16 500 tracks'
+  real vectors, owned-only recall@20 against the exact answer at 10 / 100 /
+  330 imported rows per owned one was 0.99 / 0.31 / 0.10 for sound, 1.0 /
+  0.56 / 0.19 for lyrics, 0.89 / 0.50 / 0.31 for a seed and 0.19 / 0.05 /
+  0.03 for the CLI. The gates and the corpus now sit inside the KNN subquery
+  (an `EXISTS` up the bridge path) and `hnsw.iterative_scan` walks the graph
+  past the rows they refuse: recall 1.0 at every ratio (the CLI 0.96–0.99,
+  its 40-row wave's approximation). The floor and the CLI's
+  `min_similarity` stay outside the LIMIT — a distance bound inside walks to
+  `hnsw.max_scan_tuples` (20 000, left as it is) whenever fewer rows clear
+  it (a CLI text query: 67 ms against 3).
+  - **Cost.** pgvector costs its index without the LIMIT or the gate's
+    selectivity, so on that copy, from 10 to 1 on, the planner drives every
+    knn from the owned rows, an exact plan: sound 66–79 ms against 21 at 10
+    to 1, a seed 405–451 against 345 (p95 900, a search of every layer's
+    cost: its 600 means all reranked); at 100 and 330 to 1 every search is
+    faster than before (sound 9 ms, lyrics 5, a seed 35 against 275). On a
+    full-size copy (509 789 segments, 91 % owned, warm) the index walks: an
+    owned sound search 63 ms against 51, a phantom one 148 against 30
+    (recall 0.81 → 1.0), a phantom seed 684 against 337 (0.51 → 1.0).
+  - **Open: a very selective chip.** A small genre (82 tracks of 41 909)
+    with a sound query outruns the walk's cap on that copy: recall 0.10 →
+    0.55 at 0.5 s against 43 ms (a 2 % genre 0.29 → 0.81), and a larger cap
+    buys little (100 000 rows: 0.84 at 2.8 s). The planner keeps the index
+    there, where the knn driven from the chip's own rows answers exactly in
+    4 ms; choosing that plan by the gate's size is B-421's follow-up.
+  - **A partial HNSW index over the owned rows was measured and refused**:
+    an owned flag copied onto three vector tables with triggers on both file
+    tables and on canon's id changes, a second graph per table, a non-HOT
+    update into both graphs at every ownership change (13 s for 18 000
+    segments), and it serves the corpus alone, never a chip's gate. Radio's
+    owned station already gated inside its walk.
 - **A name is found by any whole word of it (2026-11-18, CREDITS-1 2a).**
   Trigram similarity dilutes a short query in a long name: "bach" ~ "johann
   sebastian bach" is 0.23, "mozart" ~ "wolfgang amadeus mozart" 0.29, both

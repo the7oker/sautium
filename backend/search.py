@@ -23,6 +23,18 @@ from sql_queries import (
 
 logger = logging.getLogger(__name__)
 
+# The similarity queries keep only owned rows (the media_files LATERAL) and
+# take their LIMIT straight off the HNSW order: without an iterative scan the
+# index hands over hnsw.ef_search rows (40) and the join keeps what is owned
+# of them — none, where imported vectors lie nearer (OWNED-KNN-1, B-421).
+# strict_order: that order is the answer's. The min_similarity bound cuts
+# outside the LIMIT, where it keeps the same prefix of that order: inside, the
+# scan would walk to hnsw.max_scan_tuples whenever fewer rows clear it, as a
+# CLAP text query's mostly do. A selective filter (--artist, --genre) still
+# walks to that cap: it is what the answer asks. SET LOCAL ends with the
+# caller's transaction.
+_WALK_PAST_REFUSED = "SET LOCAL hnsw.iterative_scan = strict_order"
+
 
 def _build_track_result(row) -> Dict[str, Any]:
     """Format a database row into a consistent track result dict."""
@@ -224,18 +236,22 @@ def _similar_by_track_embedding(
             FROM embeddings e
             WHERE e.track_id = :track_id
         )
-        {EMBEDDING_SIMILARITY_SELECT},
-               1 - (e.vector <=> (SELECT vector FROM target)) as similarity
-        {EMBEDDING_SIMILARITY_FROM}
-        {af_join}
-        WHERE t.id != :track_id
-          AND 1 - (e.vector <=> (SELECT vector FROM target)) >= :min_similarity
-          {filter_sql}
-        ORDER BY e.vector <=> (SELECT vector FROM target)
-        LIMIT :limit
+        SELECT * FROM (
+            {EMBEDDING_SIMILARITY_SELECT},
+                   1 - (e.vector <=> (SELECT vector FROM target)) as similarity
+            {EMBEDDING_SIMILARITY_FROM}
+            {af_join}
+            WHERE t.id != :track_id
+              {filter_sql}
+            ORDER BY e.vector <=> (SELECT vector FROM target)
+            LIMIT :limit
+        ) nearest
+        WHERE similarity >= :min_similarity
+        ORDER BY similarity DESC
     """)
     params = {"track_id": source_track_uuid, "min_similarity": min_similarity, "limit": limit}
     params.update(filter_params)
+    db.execute(text(_WALK_PAST_REFUSED))
     rows = db.execute(similarity_sql, params).fetchall()
     results = [_build_track_result(row) for row in rows]
     return {"results": results, "count": len(results), "query_track": query_track}
@@ -278,19 +294,23 @@ def search_by_text(
     af_join = "LEFT JOIN audio_features af ON t.id = af.track_id" if _needs_audio_features_join(filters) else ""
 
     similarity_sql = text(f"""
-        {EMBEDDING_SIMILARITY_SELECT},
-               1 - (e.vector <=> CAST(:qvec AS vector)) as similarity
-        {EMBEDDING_SIMILARITY_FROM}
-        {af_join}
-        WHERE 1 - (e.vector <=> CAST(:qvec AS vector)) >= :min_similarity
-          {filter_sql}
-        ORDER BY e.vector <=> CAST(:qvec AS vector)
-        LIMIT :limit
+        SELECT * FROM (
+            {EMBEDDING_SIMILARITY_SELECT},
+                   1 - (e.vector <=> CAST(:qvec AS vector)) as similarity
+            {EMBEDDING_SIMILARITY_FROM}
+            {af_join}
+            WHERE true {filter_sql}
+            ORDER BY e.vector <=> CAST(:qvec AS vector)
+            LIMIT :limit
+        ) nearest
+        WHERE similarity >= :min_similarity
+        ORDER BY similarity DESC
     """)
 
     params = {"qvec": qvec, "min_similarity": min_similarity, "limit": limit}
     params.update(filter_params)
 
+    db.execute(text(_WALK_PAST_REFUSED))
     rows = db.execute(similarity_sql, params).fetchall()
 
     results = [_build_track_result(row) for row in rows]
