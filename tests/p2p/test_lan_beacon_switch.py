@@ -305,7 +305,7 @@ def _answer_with(body: dict):
 
 
 def test_a_docker_node_says_in_its_health_whether_its_owner_shares(scratch_dsn, monkeypatch,
-                                                                    tmp_path):
+                                                                    tmp_path, peer_app_in_process):
     pytest.importorskip("psycopg2")
     import psycopg2.pool
     from fastapi.testclient import TestClient

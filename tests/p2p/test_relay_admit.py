@@ -787,7 +787,8 @@ def test_a_friends_relay_that_is_not_relaying_says_off_and_the_client_lets_it_go
         import routers.settings as settings_router
         DockerRelay(monkeypatch, friend=True)
         monkeypatch.setattr(settings_router, "_read", lambda key: False)     # p2p.relay_enabled off
-        monkeypatch.setattr(p2p_app, "_log", SimpleNamespace(record=lambda **_k: None))
+        monkeypatch.setattr(p2p_app, "_log", SimpleNamespace(record=lambda **_k: None,
+                                                             start=lambda: None, stop=lambda: None))
         surface = DockerSurface(tls_context(HOST))
         try:
             client = asyncio.run(dial(surface.port))

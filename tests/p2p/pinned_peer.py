@@ -101,7 +101,10 @@ class DockerSurface:
     `ssl_ctx`, on its own loop thread. `census` counts its connections.
     Uvicorn's records go to the loggers as they are (no logging config of
     its own: a test's caplog sees them), and `p2p_app.app` starts with its
-    request windows empty, as a node's start does. Needs backend/ on
+    request windows empty, as a node's start does, and runs its lifespan as
+    a node's server does: the contact log's writer starts with the surface
+    and ends with its stop, its last rows written through the database the
+    test bound, never flushing later into another test's. Needs backend/ on
     sys.path."""
 
     def __init__(self, ssl_ctx: ssl.SSLContext, app=None, **bounds):
@@ -109,7 +112,8 @@ class DockerSurface:
         from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
         import serving
-        if app is None:
+        serves_the_node = app is None
+        if serves_the_node:
             import p2p_app
             app = p2p_app.app
             for window in (p2p_app._hits, p2p_app._health_hits, p2p_app._search_hits,
@@ -127,7 +131,8 @@ class DockerSurface:
                     up.set()                     # listening, or its start failed
 
         self.server = Server(uvicorn.Config(
-            app, host="127.0.0.1", port=0, http=http, lifespan="off", log_config=None,
+            app, host="127.0.0.1", port=0, http=http, lifespan="on" if serves_the_node else "off",
+            log_config=None,
             log_level="warning", timeout_keep_alive=1, timeout_graceful_shutdown=1))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
         self.thread.start()
@@ -138,3 +143,4 @@ class DockerSurface:
     def close(self):
         self.server.should_exit = True
         self.thread.join(10)
+        assert not self.thread.is_alive(), "the Docker peer surface did not stop"

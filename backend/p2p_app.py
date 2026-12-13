@@ -25,6 +25,7 @@ than a request a second is not syncing.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -62,12 +63,30 @@ SLICE_RATE_GLOBAL = 300
 SLICE_PATHS = ("/api/mb/slice", "/api/lb/slice")
 
 
+@contextlib.asynccontextmanager
+async def _serving(app):
+    """The contact log's writer runs while a server serves the surface:
+    started before its first request, and ended — its last rows written —
+    once uvicorn's stop has let go of every request (the listener closed, the
+    grace waited, the rest cancelled), so before the node's pool closes, as
+    the launcher's SyncServer.stop does. A request cancelled past the grace
+    records into the stopped log: its row is not written, and no writer
+    starts again to make the pool after its close."""
+    log = _contact_log()
+    log.start()
+    try:
+        yield
+    finally:
+        await asyncio.to_thread(log.stop)
+
+
 app = FastAPI(
     title="Sautium P2P",
     description="Peer sync surface",
     # No interactive docs: this port faces the internet and the schema is
     # not part of the peer contract.
     docs_url=None, redoc_url=None, openapi_url=None,
+    lifespan=_serving,
 )
 
 # No compression middleware: a bulk answer is made whole — JSON and gzip —
@@ -406,11 +425,12 @@ async def gate_quote(request: Request, pubkey: str = "", action: str = "") -> JS
 
 
 def _contact_log():
+    """The surface's contact log, one a process; its writer is the app's
+    lifespan's (_serving), never a request's."""
     global _log
     if _log is None:
         from desktop.p2p import contact_log
         _log = contact_log.ContactLog(get_conn)
-        _log.start()
     return _log
 
 

@@ -90,12 +90,26 @@ def library(scratch_dsn, carrier_dsn):
     return tracks
 
 
+def _no_pass_left() -> None:
+    """The carry filters' upkeep a test started (a first request, a landed
+    push's carry_filters_moved) reads the carrier's tables on a thread of its
+    own: its passes end before the test does. A TRUNCATE beside one
+    deadlocked — it locks its tables one by one — and left the test's rows to
+    the next test (UniqueViolation in its seeding, 2026-12-13)."""
+    thread = sync_queries._carry_filters["thread"]
+    if thread is not None:
+        thread.join(60)
+        assert not thread.is_alive(), "the carry filters' upkeep did not end"
+
+
 @pytest.fixture
 def fresh_filters(monkeypatch):
     """The carrier's carry filters rebuilt on each pass, whatever moved."""
     monkeypatch.setattr(sync_queries, "_carry_filters", sync_queries._carry_filters_state())
     monkeypatch.setattr(sync_queries, "_HOLDINGS_RECHECK_S", -1)
     monkeypatch.setattr(sync_queries, "_KNOWN_REBUILD_MIN_S", -1)
+    yield
+    _no_pass_left()
 
 
 @pytest.fixture
@@ -104,6 +118,7 @@ def carrier(carrier_dsn, library, fresh_filters):
     filters read afresh for each request."""
     c = _connect(carrier_dsn)
     yield c
+    _no_pass_left()
     with c.cursor() as cur:
         cur.execute("TRUNCATE signing_batches, analysis_sources, embeddings, track_mbids CASCADE")
     c.close()

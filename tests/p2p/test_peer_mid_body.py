@@ -73,7 +73,8 @@ def _quiet_but_said(lines, path: str) -> None:
 def test_the_docker_peer_surface_answers_a_client_that_left_mid_body_at_debug(path, lines, monkeypatch):
     import p2p_app
     recorded = queue.Queue()
-    monkeypatch.setattr(p2p_app, "_log", SimpleNamespace(record=lambda **row: recorded.put(row)))
+    monkeypatch.setattr(p2p_app, "_log", SimpleNamespace(record=lambda **row: recorded.put(row),
+                                                         start=lambda: None, stop=lambda: None))
     surface = DockerSurface(tls_context(NODE))
     try:
         _leave_mid_body(surface.port, path)

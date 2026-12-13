@@ -65,6 +65,39 @@ def _closed_within(s: socket.socket, seconds: float) -> bool:
         return True
 
 
+def _closed(s: socket.socket) -> bool:
+    """Closed by the proxy: the close is the event, the bound only a guard."""
+    return _closed_within(s, 10)
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """The connections the proxy holds, by its own count (_BoundedServer's
+    _by_address), waited for as its accept and its release move it — a
+    connection is the proxy's once it says so, never after a sleep.
+    `held(proxy, n, address)` returns once it holds n from that address
+    (from all of them without one)."""
+    moved = threading.Condition()
+    server = proxy_mod._BoundedServer
+    for name in ("process_request", "_release"):
+        def said(self, *args, _real=getattr(server, name)):
+            try:
+                return _real(self, *args)
+            finally:
+                with moved:
+                    moved.notify_all()
+        monkeypatch.setattr(server, name, said)
+
+    def until(proxy, n, address=None):
+        def count():
+            with proxy._httpd._lock:
+                by = proxy._httpd._by_address
+                return by.get(address, 0) if address else sum(by.values())
+        with moved:
+            assert moved.wait_for(lambda: count() == n, 10), f"the proxy holds {count()}, not {n}"
+    return until
+
+
 def test_a_request_that_does_not_arrive_is_let_go_and_an_answer_waits_for_its_reader(
         started, tmp_path, monkeypatch):
     monkeypatch.setattr(proxy_mod, "_REQUEST_READ_S", 0.3)
@@ -82,16 +115,16 @@ def test_a_request_that_does_not_arrive_is_let_go_and_an_answer_waits_for_its_re
         assert len(first) + len(r.read()) == 4 << 20
 
 
-def test_connections_past_the_cap_are_closed_as_they_arrive(started, monkeypatch):
+def test_connections_past_the_cap_are_closed_as_they_arrive(started, held, monkeypatch):
     monkeypatch.setattr(proxy_mod, "_CONNECTIONS", 3)
     monkeypatch.setattr(proxy_mod, "_REQUEST_READ_S", 5.0)
-    _proxy, port = started()
-    held = [_idle(port) for _ in range(3)]
-    time.sleep(0.2)
-    assert _closed_within(_idle(port), 1.0)
-    for s in held:
+    proxy, port = started()
+    idle = [_idle(port) for _ in range(3)]
+    held(proxy, 3)
+    assert _closed(_idle(port))
+    for s in idle:
         s.close()
-    time.sleep(0.3)
+    held(proxy, 0)
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/file/unknown", timeout=3)
     assert e.value.code == 404
@@ -141,37 +174,59 @@ def test_a_span_of_a_buffer_is_sent_from_the_buffer_itself(started):
 
 def test_encodes_run_so_many_at_once_with_a_fixed_set_of_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path)
-    running, peak, guard = [0], [0], threading.Lock()
+    moved = threading.Condition()
+    running, peak, turned_back, let_go = [0], [0], [0], [False]
+
+    class Bound:
+        """A family's bound as transcode holds it, saying when it turns an
+        encode back: the bound reached, whatever the machine's pace."""
+        def __init__(self, real):
+            self.real = real
+
+        def __enter__(self):
+            if not self.real.acquire(blocking=False):
+                with moved:
+                    turned_back[0] += 1
+                    moved.notify_all()
+                self.real.acquire()
+
+        def __exit__(self, *exc):
+            self.real.release()
+    monkeypatch.setattr(transcode, "_encodes", {f: Bound(s) for f, s in transcode._encodes.items()})
 
     def encode(args_in, out_args, out_path, stdin_bytes):
-        with guard:
+        # each held until one past the bound was turned back
+        with moved:
             running[0] += 1
             peak[0] = max(peak[0], running[0])
-        time.sleep(0.1)
+            moved.notify_all()
+            moved.wait_for(lambda: let_go[0], 10)
         out_path.write_bytes(b"opus")
-        with guard:
+        with moved:
             running[0] -= 1
+
+    def at_most_so_many(threads):
+        peak[0], turned_back[0], let_go[0] = 0, 0, False
+        for t in threads:
+            t.start()
+        with moved:
+            assert moved.wait_for(lambda: turned_back[0] and running[0] == transcode.ENCODES, 10), (
+                running, turned_back)
+            let_go[0] = True
+            moved.notify_all()
+        for t in threads:
+            t.join(10)
+        assert not any(t.is_alive() for t in threads) and peak[0] == transcode.ENCODES
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     # one buffer at eight offsets a request names, as a token holder may ask
-    threads = [threading.Thread(target=transcode.opus_path_for_bytes, args=("tok", b"pcm", "opus_96", ss))
-               for ss in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(10)
-    assert peak[0] == transcode.ENCODES
+    at_most_so_many([threading.Thread(target=transcode.opus_path_for_bytes, args=("tok", b"pcm", "opus_96", ss))
+                     for ss in range(8)])
     # and eight whole files asked for lossless, as the same holder may
-    peak[0] = 0
     files = []
     for i in range(8):
         files.append(tmp_path / f"t{i}.dsf")
         files[-1].write_bytes(b"dsd")
-    threads = [threading.Thread(target=transcode.flac_path_for_file, args=(str(f),)) for f in files]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(10)
-    assert peak[0] == transcode.ENCODES
+    at_most_so_many([threading.Thread(target=transcode.flac_path_for_file, args=(str(f),)) for f in files])
     for i in range(200):
         for family in transcode._key_locks:
             transcode._key_lock(hashlib.sha1(f"track {i}".encode()).hexdigest(), family)
@@ -181,11 +236,12 @@ def test_encodes_run_so_many_at_once_with_a_fixed_set_of_locks(tmp_path, monkeyp
 def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path, monkeypatch):
     import os
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path)
-    release = threading.Event()
+    release, holding = threading.Event(), threading.Semaphore(0)
 
     def encode(args_in, out_args, out_path, stdin_bytes):
         if out_path.suffix == ".ogg":
-            release.wait(10)
+            holding.release()
+            release.wait()                     # the finally lets them go, whatever the cut did
         out_path.write_bytes(b"x")
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     image = tmp_path / "image.flac"
@@ -203,9 +259,10 @@ def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path,
     try:
         for t in held:
             t.start()
-        time.sleep(0.1)
+        for _ in held:                         # each encode in its place, holding its locks
+            assert holding.acquire(timeout=10)
         cut.start()
-        cut.join(1.0)
+        cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two encodes
     finally:
         release.set()
@@ -216,11 +273,12 @@ def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path,
 def test_a_cue_cut_runs_beside_the_lossless_copies_a_request_names(tmp_path, monkeypatch):
     import os
     monkeypatch.setattr(transcode, "_CACHE_DIR", tmp_path / "cache")
-    release = threading.Event()
+    release, holding = threading.Event(), threading.Semaphore(0)
 
     def encode(args_in, out_args, out_path, stdin_bytes):
         if "-ss" not in args_in:               # a whole file's copy, not a cut
-            release.wait(10)
+            holding.release()
+            release.wait()                     # the finally lets them go, whatever the cut did
         out_path.write_bytes(b"x")
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     files = [tmp_path / f"t{i}.dsf" for i in range(transcode.ENCODES)]
@@ -240,9 +298,10 @@ def test_a_cue_cut_runs_beside_the_lossless_copies_a_request_names(tmp_path, mon
     try:
         for t in held:
             t.start()
-        time.sleep(0.1)
+        for _ in held:                         # each copy in its place, holding its locks
+            assert holding.acquire(timeout=10)
         cut.start()
-        cut.join(1.0)
+        cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two copies
     finally:
         release.set()
@@ -291,30 +350,29 @@ def test_a_request_head_that_keeps_coming_slowly_is_let_go_at_its_deadline(start
     assert closed_at is not None and closed_at - began < 2.0
 
 
-def test_one_address_holds_at_most_its_share_of_the_connections(started, monkeypatch):
+def test_one_address_holds_at_most_its_share_of_the_connections(started, held, monkeypatch):
     monkeypatch.setattr(proxy_mod, "_CONNECTIONS", 4)
     monkeypatch.setattr(proxy_mod, "_PER_ADDRESS", 2)
     monkeypatch.setattr(proxy_mod, "_REQUEST_READ_S", 5.0)
-    _proxy, port = started()
-    held = [_idle(port) for _ in range(2)]
-    time.sleep(0.2)
-    assert _closed_within(_idle(port), 1.0)
-    for s in held:
+    proxy, port = started()
+    idle = [_idle(port) for _ in range(2)]
+    held(proxy, 2, "127.0.0.1")
+    assert _closed(_idle(port))
+    for s in idle:
         s.close()
-    time.sleep(0.3)
-    # the share is given back as the connections end
-    held = [_idle(port) for _ in range(2)]
-    time.sleep(0.2)
-    assert not any(_closed_within(s, 0.3) for s in held)
+    held(proxy, 0)
+    # the share is given back as the connections end: the next two are held
+    idle = [_idle(port) for _ in range(2)]
+    held(proxy, 2, "127.0.0.1")
     other = socket.socket()
     try:
         other.bind(("127.0.0.2", 0))
     except OSError:
-        for s in held:
+        for s in idle:
             s.close()
         pytest.skip("this host has no second loopback address")
     other.connect(("127.0.0.1", port))
-    assert not _closed_within(other, 0.5)
-    for s in (*held, other):
+    held(proxy, 1, "127.0.0.2")                  # another address has a share of its own
+    for s in (*idle, other):
         s.close()
 
