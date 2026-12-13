@@ -66,69 +66,104 @@ def test_the_run_has_one_conftest_whichever_name_a_test_imports_it_by():
     assert os.environ["HQPLAYER_DATA_DIR"] == HQPLAYER_DIR
 
 
-def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(monkeypatch):
-    """A thread that outlived its test finds no pool and makes the session's
-    (db_pool._get_pool, under the pool's lock) while the next test's fixture
-    puts its scratch pool in place: the fixture's swap waits for that lock,
-    so its pool is the one that stays."""
-    if db_pool is None:
-        pytest.skip("no psycopg2")
-    making, made, at_the_lock = threading.Event(), threading.Event(), threading.Event()
-    real = db_pool.psycopg2.pool.ThreadedConnectionPool
-    pools = []
+class _Leftover:
+    """A thread that outlived its test, finding no pool and making the
+    session's (db_pool._get_pool, under the pool's lock) — a real pool, for
+    any other thread that asks meanwhile: opening its connections takes
+    until the test sets `made`. The pool's lock says when `comer` came to it."""
 
-    class Slow(real):
-        """The pool the leftover thread makes — a real one, for any other
-        thread that asks meanwhile: opening its connections takes until the
-        test says."""
-        def __init__(self, *args, **kwargs):
-            making.set()
-            made.wait(10)
-            super().__init__(*args, **kwargs)
-            pools.append(self)
+    def __init__(self, monkeypatch):
+        self.making, self.made, self.came = threading.Event(), threading.Event(), threading.Event()
+        self.comer = None
+        self.pools = []
+        real, lock, leftover = db_pool.psycopg2.pool.ThreadedConnectionPool, db_pool._pool_lock, self
 
-    class Watched:
-        """The pool's lock, saying when the swap came to it."""
-        def __init__(self, lock):
-            self.lock = lock
+        class Slow(real):
+            def __init__(self, *args, **kwargs):
+                leftover.making.set()
+                leftover.made.wait(10)
+                super().__init__(*args, **kwargs)
+                leftover.pools.append(self)
 
-        def acquire(self, timeout=-1):
-            if threading.current_thread() is swap:
-                at_the_lock.set()
-            return self.lock.acquire(timeout=timeout)
+        class Watched:
+            def acquire(self, timeout=-1):
+                if threading.current_thread() is leftover.comer:
+                    leftover.came.set()
+                return lock.acquire(timeout=timeout)
 
-        def release(self):
-            self.lock.release()
+            def release(self):
+                lock.release()
 
-        def __enter__(self):
-            self.acquire()
+            def __enter__(self):
+                self.acquire()
 
-        def __exit__(self, *exc):
-            self.release()
+            def __exit__(self, *exc):
+                self.release()
 
-    def makes_one():
+        monkeypatch.setattr(db_pool, "_pool", None)
+        monkeypatch.setattr(db_pool, "_pool_lock", Watched())
+        monkeypatch.setattr(db_pool.psycopg2.pool, "ThreadedConnectionPool", Slow)
+        self.thread = threading.Thread(target=self._makes_one, daemon=True)
+
+    @staticmethod
+    def _makes_one():
         try:
             db_pool._get_pool()
         except db_pool.psycopg2.OperationalError:
             pass                    # no cluster here: the lock was held and given back all the same
 
+    def meets(self, comer: threading.Thread) -> bool:
+        """The leftover in the making, then `comer` started: whether it came
+        to the pool's lock while the pool was still being made."""
+        self.comer = comer
+        self.thread.start()
+        assert self.making.wait(10)
+        comer.start()
+        return self.came.wait(10)
+
+    def end(self, timeout: float = 10) -> None:
+        self.made.set()
+        self.thread.join(10)
+        if self.comer is not None and self.comer.ident is not None:
+            self.comer.join(timeout)
+
+
+@pytest.fixture
+def leftover(monkeypatch):
+    if db_pool is None:
+        pytest.skip("no psycopg2")
+    return _Leftover(monkeypatch)
+
+
+def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(leftover, monkeypatch):
+    """While the leftover makes its pool the next test's fixture puts its
+    scratch pool in place: the fixture's swap waits for the pool's lock, so
+    its pool is the one that stays."""
     # Closed, as a pool left behind reads: should it outlive this test, the next reader makes its own
     mine = types.SimpleNamespace(closed=True)
     swap = threading.Thread(target=monkeypatch.setattr, args=(db_pool, "_pool", mine), daemon=True)
-    monkeypatch.setattr(db_pool, "_pool", None)
-    monkeypatch.setattr(db_pool, "_pool_lock", Watched(db_pool._pool_lock))
-    monkeypatch.setattr(db_pool.psycopg2.pool, "ThreadedConnectionPool", Slow)
-    leftover = threading.Thread(target=makes_one, daemon=True)
-    leftover.start()
     try:
-        assert making.wait(10)
-        swap.start()
-        assert at_the_lock.wait(10), "the swap of the pool did not wait for the pool's lock"
+        assert leftover.meets(swap), "the swap of the pool did not wait for the pool's lock"
     finally:
-        made.set()
-        leftover.join(10)
-        if swap.ident is not None:
-            swap.join(40)
-        for pool in pools:
+        leftover.end(40)
+        for pool in leftover.pools:
             pool.closeall()
     assert db_pool._pool is mine
+
+
+def test_a_close_of_the_pool_waits_for_one_a_leftover_thread_is_making_and_closes_it(leftover):
+    """A fixture that binds the pool by the settings and a close
+    (db_pool.close_pool) while the leftover makes its pool from the settings
+    as they were — the peer surface's contact log flushing after the file
+    that served it: the close waits for the pool's lock and closes that pool
+    too, so the next one is made from the fixture's settings
+    (test_invite_acceptance_db read the session's database, `relation
+    "friends" does not exist`, in a block of files, 2026-12-13)."""
+    close = threading.Thread(target=db_pool.close_pool, daemon=True)
+    try:
+        assert leftover.meets(close), "the close of the pool did not wait for the pool's lock"
+        assert close.is_alive()                     # held there while the pool is made
+    finally:
+        leftover.end()
+    assert not close.is_alive()
+    assert db_pool._pool is None and all(pool.closed for pool in leftover.pools)

@@ -853,7 +853,7 @@ def _signed(client, path="/api/sync/witness-test", cert=None) -> dict:
     return headers
 
 
-def test_the_docker_surface_records_an_introduction(conn):
+def test_the_docker_surface_records_an_introduction(conn, peer_app_in_process):
     from fastapi.testclient import TestClient
     client = Ed25519PrivateKey.generate()
     pub = client.public_key().public_bytes_raw().hex()
@@ -868,7 +868,7 @@ def test_the_docker_surface_records_an_introduction(conn):
         assert cur.fetchone()["n"] == 1
 
 
-def test_a_request_before_the_account_leaves_no_later_signature_unchecked(conn, monkeypatch):
+def test_a_request_before_the_account_leaves_no_later_signature_unchecked(conn, monkeypatch, peer_app_in_process):
     """A node's account is made under its running process (the first-run
     form). The surface once kept "no key" from a request that came before
     it, and from then on checked no signature — no introduction recorded,
@@ -886,7 +886,7 @@ def test_a_request_before_the_account_leaves_no_later_signature_unchecked(conn, 
     assert _row(conn, pub, "introduced") is not None
 
 
-def test_the_docker_surface_records_after_the_gate_and_never_fails_on_the_record(conn, monkeypatch, caplog):
+def test_the_docker_surface_records_after_the_gate_and_never_fails_on_the_record(conn, monkeypatch, caplog, peer_app_in_process):
     from fastapi.testclient import TestClient
 
     import p2p_app
@@ -924,7 +924,7 @@ def test_the_docker_probe_sink_records_a_peers_certificate(conn):
     assert _row(conn, NODE_PUB, "probe") is None
 
 
-def test_the_docker_health_serves_the_certificate_never_the_proof(tmp_path, monkeypatch):
+def test_the_docker_health_serves_the_certificate_never_the_proof(tmp_path, monkeypatch, peer_app_in_process):
     from fastapi.testclient import TestClient
 
     import p2p_app

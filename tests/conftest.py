@@ -615,3 +615,18 @@ def births(monkeypatch):
 
     monkeypatch.setattr(device_auth, "_start_birth", start)
     return started
+
+
+@pytest.fixture
+def peer_app_in_process(monkeypatch):
+    """The Docker peer surface's app called in-process (a TestClient, the
+    ASGI app awaited), no server around it: its contact log keeps a test's
+    rows in memory, its writer never started. The log a request starts
+    (p2p_app._contact_log) writes from a thread of its own every 5 s — past
+    its test, through whatever database a later one bound, its pool made
+    from the settings of the moment. A served surface ends its log with it
+    (tests/p2p/pinned_peer.DockerSurface). -> p2p_app"""
+    import p2p_app
+    from desktop.p2p.contact_log import ContactLog
+    monkeypatch.setattr(p2p_app, "_log", ContactLog(conn_factory=None))
+    return p2p_app

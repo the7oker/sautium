@@ -382,30 +382,18 @@ def test_a_bound_contact_is_resolved_only_by_the_key_it_names(scratch_dsn, conn,
     assert me.friend_for_key(FRIEND.pub)["public_key_hex"] == FRIEND.pub
 
 
-def test_the_docker_service_resolves_a_bound_contact_only_by_its_key(scratch_dsn, conn, monkeypatch):
-    import db_pool
+def test_the_docker_service_resolves_a_bound_contact_only_by_its_key(conn, docker_db, monkeypatch):
     import p2p_identity
-    from config import settings
-    from urllib.parse import urlparse
     from p2p_chat import PeerChatService
-    url = urlparse(scratch_dsn)
-    for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
-                           postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
-        monkeypatch.setattr(settings, key, value)
-    db_pool.close_pool()
-    try:
-        svc = PeerChatService(bytes(ME.key), ME.pub)
-        with conn.cursor() as cur:
-            cur.execute("INSERT INTO friends (username, public_key_hex, invite_code, key_fingerprint) "
-                        "VALUES ('friend', %s, %s, %s)",
-                        (f"pending:{FRIEND.code}", FRIEND.code,
-                         bytes.fromhex(chat_wire.key_fingerprint(FRIEND.pub))))
-        monkeypatch.setattr(p2p_identity, "verify_invite_code", lambda code, pk: True)
-        assert svc.friend_for_key(OTHER.pub) is None
-        assert svc.add_friend(OTHER.pub, FRIEND.code) is None
-        assert svc.friend_for_key(FRIEND.pub)["public_key_hex"] == FRIEND.pub
-    finally:
-        db_pool.close_pool()
+    svc = PeerChatService(bytes(ME.key), ME.pub)
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO friends (username, public_key_hex, invite_code, key_fingerprint) "
+                    "VALUES ('friend', %s, %s, %s)",
+                    (f"pending:{FRIEND.code}", FRIEND.code, bytes.fromhex(chat_wire.key_fingerprint(FRIEND.pub))))
+    monkeypatch.setattr(p2p_identity, "verify_invite_code", lambda code, pk: True)
+    assert svc.friend_for_key(OTHER.pub) is None
+    assert svc.add_friend(OTHER.pub, FRIEND.code) is None
+    assert svc.friend_for_key(FRIEND.pub)["public_key_hex"] == FRIEND.pub
 
 
 def test_the_support_contact_waiting_unbound_is_bound_to_the_masters_key_once(conn):
@@ -468,6 +456,11 @@ def test_a_message_keeps_its_senders_signature_and_an_unsigned_one_is_refused(sc
 
 @pytest.fixture
 def docker_db(scratch_dsn, monkeypatch):
+    """db_pool on the module's database, as the Docker node's services reach
+    it: the settings, then a close of the pool — the last word on it, a pool
+    another thread was making from the settings before them closed with it
+    (db_pool.close_pool) — and at the end a close before the settings go
+    back."""
     import db_pool
     from config import settings
     from urllib.parse import urlparse

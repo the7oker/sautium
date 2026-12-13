@@ -414,6 +414,16 @@ def _contact_log():
     return _log
 
 
+def stop_contact_log() -> None:
+    """Once the surface has stopped serving: the contact log's last rows
+    written and its writer ended, before the pool closes — a flush after the
+    close would make the pool again (the launcher's SyncServer.stop alike)."""
+    global _log
+    if _log is not None:
+        log, _log = _log, None
+        log.stop()
+
+
 class _CIHeaders(dict):
     """ASGI headers (lowercase bytes pairs) with case-insensitive .get()."""
 

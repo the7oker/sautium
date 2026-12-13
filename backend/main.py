@@ -1515,6 +1515,8 @@ async def lifespan(app: FastAPI):
             await _p2p_server_task
         except asyncio.CancelledError:
             pass
+        import p2p_app
+        await asyncio.to_thread(p2p_app.stop_contact_log)
     for _task in (_dht_online_task, _dht_reannounce_task):
         if _task:
             _task.cancel()

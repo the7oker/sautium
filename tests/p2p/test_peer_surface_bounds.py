@@ -37,6 +37,8 @@ import db_pool  # noqa: E402
 import serving  # noqa: E402
 from routers import peer_chat, peer_diag, sync  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("peer_app_in_process")
+
 _addr = iter(f"198.51.100.{i}" for i in range(10, 250))
 
 

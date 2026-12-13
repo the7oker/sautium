@@ -101,14 +101,17 @@ class DockerSurface:
     `ssl_ctx`, on its own loop thread. `census` counts its connections.
     Uvicorn's records go to the loggers as they are (no logging config of
     its own: a test's caplog sees them), and `p2p_app.app` starts with its
-    request windows empty, as a node's start does. Needs backend/ on
-    sys.path."""
+    request windows empty, as a node's start does, and stops as a node's
+    stop does: its contact log's rows written — through the database the
+    test bound — and its writer ended with it, never flushing later into
+    another test's. Needs backend/ on sys.path."""
 
     def __init__(self, ssl_ctx: ssl.SSLContext, app=None, **bounds):
         import uvicorn
         from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
         import serving
+        self.serves_the_node = app is None
         if app is None:
             import p2p_app
             app = p2p_app.app
@@ -138,3 +141,9 @@ class DockerSurface:
     def close(self):
         self.server.should_exit = True
         self.thread.join(10)
+        if self.serves_the_node:
+            import p2p_app
+            from desktop.p2p.contact_log import ContactLog
+            # A test's own stand-in for the log (a recorder) is the test's to keep
+            if isinstance(p2p_app._log, ContactLog):
+                p2p_app.stop_contact_log()

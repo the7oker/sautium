@@ -115,15 +115,19 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
 
 
 def close_pool():
+    """Under the pool's lock, as _get_pool makes one: a pool a thread is
+    making as the close comes is waited for and closed with the rest, never
+    put in place after it — made from the settings it read before the close."""
     global _pool
-    if _pool and not _pool.closed:
-        _pool.closeall()
-        logger.info("Database connection pool closed")
-        _pool = None
-    for lane, pool in list(_lane_pools.items()):
-        if not pool.closed:
-            pool.closeall()
-        _lane_pools.pop(lane, None)
+    with _pool_lock:
+        if _pool and not _pool.closed:
+            _pool.closeall()
+            logger.info("Database connection pool closed")
+            _pool = None
+        for lane, pool in list(_lane_pools.items()):
+            if not pool.closed:
+                pool.closeall()
+            _lane_pools.pop(lane, None)
 
 
 atexit.register(close_pool)
