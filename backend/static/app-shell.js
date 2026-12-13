@@ -19329,6 +19329,9 @@
           <span class="form-label">Relaying for</span>
           <span class="form-value mono">${fmtNum(sync.relay_clients)} node${sync.relay_clients === 1 ? '' : 's'}</span>
         </div>` : ''}` });
+    // The network's data terms: read, accepted later, said when, in both
+    // states of sharing (the sheet asks in both)
+    const terms = _renderTermsGroup(sync.terms);
 
     if (!on) {
       // Sharing OFF — consolidated explainer in place of its detail rows
@@ -19343,7 +19346,7 @@
               <span></span>
             </div>
             <div class="row-stack-sub">${escapeProfileHtml(SHARING_OFF_LINE)}</div>
-          </div>` }) + relay;
+          </div>` }) + relay + terms;
     }
 
     // "Pass on what this node holds": the serving side of sharing, a switch
@@ -19416,7 +19419,7 @@
         <div class="form-row">
           <span class="form-label">Market</span>
           <span class="form-value mono" data-sync-gate title="${escapeProfileHtml(gateDetail(sync.gate))}">${escapeProfileHtml(gateLabel(sync.gate))}</span>
-        </div>` }) + _renderTermsGroup(sync.terms);
+        </div>` }) + terms;
   }
 
   // Support diagnostics: what left this node for the Sautium master and
