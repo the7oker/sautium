@@ -1247,9 +1247,19 @@ class World:
             self.violate(f"I5: still waiting on HQPlayer 2 s after the node stop: {late}")
         self.mgr.activate(None, stop_old=False)
         with self._lock:
-            after = [e for e in self.log[stopped:] if e.kind == "send"]
+            log = self.log[stopped:]
+        self._nothing_after_the_stop(log)
+
+    def _nothing_after_the_stop(self, log: list) -> None:
+        """I5's last half, on the log from the node stop on: no bytes go out.
+        A request let through its link's gate before the stop may log its
+        "send" after it — its thread slow — and is refused at its bytes, by
+        the check the link's close is made under (HqpLink.sending): what
+        went is what was written (seed 1 under the lab's load: the poller's
+        Status, "send" logged after the stop, nothing written)."""
+        after = [str(e) for e in log if e.kind == "bytes"]
         if after:
-            self.violate(f"I5: sent after the node stop: {[str(e) for e in after]}")
+            self.violate(f"I5: sent after the node stop: {after}")
 
     # -- the invariants ------------------------------------------------------------------
 
@@ -1773,6 +1783,29 @@ def test_a_request_read_after_its_link_closed_was_sent_and_one_never_sent_breaks
     # The node gave up waiting and dialled again: what it wrote before is read late on the old connection
     again = of("B2", "Status", port=50002)
     assert judged(sent, gone, ended, *again[:2], wire("in", "Status", port=50002), again[2], read) == []
+
+
+def test_bytes_written_after_the_node_stop_break_invariant_5_a_gate_passed_before_it_does_not():
+    """I5 on a log of its own, from the node stop on. The poller's Status
+    let through its link's gate before the stop logs its "send" after it
+    and is refused at its bytes (seed 1 under load): nothing went. Bytes
+    written after the stop are the violation, whether the write then
+    failed or not — the link let them through closed."""
+    world = World.__new__(World)
+    world.log, world.violations, world.checked = [], [], 0
+    world._lock, world._t0 = threading.Lock(), time.monotonic()
+
+    def judged(*events) -> list:
+        world.violations.clear()
+        world._nothing_after_the_stop([_Event(n, 0.0, "t", kind, data)
+                                       for n, (kind, data) in enumerate(events)])
+        return [v.partition(":")[0] for v in world.violations]
+
+    asked = {"link": "B2", "command": "Status", "begun": 0}
+    went = {"link": "B2", "command": "Status", "port": 50001}
+    assert judged(("send", asked), ("answered", asked)) == []
+    assert judged(("send", asked), ("bytes", went), ("answered", asked)) == ["I5"]
+    assert judged(("send", asked), ("bytes", went), ("bytes-lost", went), ("answered", asked)) == ["I5"]
 
 
 def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monkeypatch):
