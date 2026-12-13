@@ -1630,10 +1630,12 @@ def test_a_loss_for_good_leaves_the_canary_nothing_to_judge_in_step(fake, fake_b
     the two are one queue mutation, so the canary judges nothing meanwhile —
     the mirror stays lost, the edit is not handed over."""
     monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
-    lose = HqpBackend.lose_mirror
+    lose, test = HqpBackend.lose_mirror, threading.current_thread()
 
     def losing(backend, why, **kw):
         lost = lose(backend, why, **kw)
+        if threading.current_thread() is not test:
+            return lost         # the poller's own loss: it cannot wait for its own passes
         wake = backend._wake
         n = wake.passes
         backend.poke()
