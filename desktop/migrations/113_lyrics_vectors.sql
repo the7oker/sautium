@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS terms_accepted (
 );
 
 -- The column's type changes once: the HNSW index goes with it and is built
--- again below over halfvec (4 s over the master's 26k on Legion, measured
+-- again below over halfvec (4 s over a 26k-chunk copy on a desktop, measured
 -- 2026-12-12)
 DO $$ BEGIN
     IF (SELECT format_type(atttypid, atttypmod) FROM pg_attribute
