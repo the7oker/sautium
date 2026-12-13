@@ -79,9 +79,11 @@ def test_a_bridged_container_offers_the_addresses_it_was_told_never_its_bridge(l
 
 def test_the_link_route_is_signed_and_uses_the_port_the_page_came_by(links, monkeypatch):
     """The sign-in link's route draws this node's links carrying the code it
-    made, on the port the page reached the node on."""
+    made, on the port the page reached the node on, under the token that
+    signed the request."""
     import asyncio
     import collections
+    import hashlib
 
     import auth_hmac
     import device_auth
@@ -92,8 +94,11 @@ def test_the_link_route_is_signed_and_uses_the_port_the_page_came_by(links, monk
     monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
     monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))
-    request = types.SimpleNamespace(url=types.SimpleNamespace(port=18800))
-    answer = asyncio.run(auth.sign_in_link(request, opened=(auth.SignInLinkRequest(), lambda answer: answer)))
+    monkeypatch.setattr(auth, "_secret", lambda: b"s" * 32)
+    token = device_auth.token_of(b"s" * 32, (0, "the account"))
+    request = types.SimpleNamespace(url=types.SimpleNamespace(port=18800), state=types.SimpleNamespace(
+        signer="device", token_digest=hashlib.sha256(token.encode()).digest()))
+    answer = asyncio.run(auth.sign_in_link(request, opened=(auth.EmptyPayload(), lambda answer: answer)))
     code = device_auth._link["code"]
     assert [l["url"] for l in answer["links"]] == [f"http://10.1.2.3:18800/#pair={code}",
                                                   f"http://100.64.0.10:18800/#pair={code}"]

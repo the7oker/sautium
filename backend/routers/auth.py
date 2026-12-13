@@ -258,12 +258,8 @@ def _runs_no_model() -> bool:
     return not hardware_profile.resolve().ml_available
 
 
-class SignInLinkRequest(BaseModel):
-    """Nothing to send: the box carries the key the link comes back sealed to."""
-
-
 @router.post("/sign-in-link")
-async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dict:
+async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
     """Profile › "Add a device" (B-424): as it opens, a paired browser has
     the node make a sign-in link for another device — the owner's other
     browser, a friend's phone — and gets this node's own addresses as links
@@ -271,10 +267,12 @@ async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dic
     way, whatever the account. A signed route: the token is the owner
     (CLAUDE.md Security Posture rule 8), so the link gives nothing the
     browser could not give already. The code comes back sealed alone; one
-    use, the host's code's minutes, one at a time (device_auth.mint_link).
-    Its making is the owner's own look at the sheet, not news; its use is
-    (pair). A node that knows no address of its own mints nothing: no link
-    would carry it."""
+    use, the host's code's minutes, one at a time, bound to the token that
+    signed this request (device_auth.mint_link): one an epoch bump ended
+    while it was on its way gets what the signature check would have said
+    a moment later — that token is dead. Its making is the owner's own look
+    at the sheet, not news; its use is (pair). A node that knows no address
+    of its own mints nothing: no link would carry it."""
     import device_links as links
     _, reply = opened
     # The port the page reached the node on; a page that came through a
@@ -282,7 +280,11 @@ async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dic
     port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
     if not await asyncio.to_thread(links._own_addresses):
         return reply({"links": [], "pair_seconds": 0})
-    made = await asyncio.to_thread(device_auth.mint_link)
+    signed_by = request.state.token_digest if request.state.signer == "device" else None
+    made = await asyncio.to_thread(device_auth.mint_link, _secret(), signed_by)
+    if made is None:
+        raise HTTPException(status_code=401, detail="this device was signed out",
+                            headers={"X-Sautium-Auth-Error": "bad-sig"})
     return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
                   "pair_seconds": made["seconds"]})
 

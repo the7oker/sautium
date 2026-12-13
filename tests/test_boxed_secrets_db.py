@@ -617,10 +617,13 @@ def test_a_re_accept_signs_only_the_snapshot_and_a_token_the_node_knows_the_frie
 
 @pytest.fixture
 def link_node(node, monkeypatch):
-    """`node` with two addresses of its own, no sign-in link yet, no wrong
-    code recorded, its minted codes and its epoch its own."""
+    """`node` behind the signing middleware, as a node runs — the link's
+    route acts under the token that signed it — with two addresses of its
+    own, no sign-in link yet, no wrong code recorded, its minted codes and
+    its epoch its own."""
     import collections
 
+    import auth_hmac
     import device_links
     monkeypatch.setattr(device_links, "_own_addresses", lambda: [
         {"address": "192.168.7.20", "kind": "lan"}, {"address": "100.64.0.10", "kind": "tailnet"}])
@@ -630,15 +633,38 @@ def link_node(node, monkeypatch):
     monkeypatch.setattr(device_auth, "_epoch_cache", None)
     monkeypatch.setattr(device_auth, "_pin_recorded", 0)
     monkeypatch.setattr(device_auth, "_pin_unrecorded", 0)
+    monkeypatch.setattr(auth_hmac, "_allowed_hosts", {"testserver"})
+    monkeypatch.setattr(auth_hmac, "_seen", type(auth_hmac._seen)())
+    monkeypatch.setattr(auth_hmac, "_seen_wall", [])
+    monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key IN (%s, 'auth.token_epoch')", (device_auth.PIN_FAILURES_KEY,))
-    return node
+    app = FastAPI()
+    for module in (auth_router, settings_router):
+        app.include_router(module.router)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+    return SimpleNamespace(**{**vars(node), "client": TestClient(app)})
+
+
+def _signed_post(node, path, body: bytes):
+    """POST `body` signed with the node's device token as it is now — a
+    paired browser's request."""
+    from test_request_signing import signed
+    key = device_auth.current_token(auth_router._secret()).encode()
+    return node.client.post(path, content=body,
+                            headers={**signed("POST", path, body, key=key), "Content-Type": "application/json"})
+
+
+def _signed(node, path, payload):
+    envelope, open_ = _seal(node.client, payload)
+    r = _signed_post(node, path, json.dumps(envelope).encode())
+    return r, (open_(r) if r.status_code == 200 else None)
 
 
 def _make_link(node):
     """A sign-in link made through the box: the answer, and the code its
     links carry."""
-    r, answer = _send(node.client, "POST", "/api/auth/sign-in-link", {})
+    r, answer = _signed(node, "/api/auth/sign-in-link", {})
     assert r.status_code == 200
     code = answer["links"][0]["url"].split("#pair=")[1]
     assert code not in r.text                                # sealed
@@ -705,9 +731,32 @@ def test_a_link_past_its_minutes_pairs_nothing_and_is_no_guess(link_node, monkey
 def test_signing_out_every_other_device_ends_the_link(link_node):
     node = link_node
     _, code = _make_link(node)
-    r, _ = _send(node.client, "POST", "/api/auth/logout-all", {})
+    r, _ = _signed(node, "/api/auth/logout-all", {})
     assert r.status_code == 200
     assert _pair(node, code) == (401, None)
+
+
+def test_a_token_signed_out_while_its_request_was_on_its_way_makes_no_link(link_node, monkeypatch):
+    """Review round 2, F1: a token Sign out › "All other devices" ends
+    between its request's check and the link's making gets no link into the
+    token that replaced it — the page hears its token is dead, and nothing
+    of the live link or the minted record is spent."""
+    node = link_node
+    _, live = _make_link(node)
+    minted = list(device_auth._minted)
+    made = device_auth.mint_link
+
+    def signed_out_on_the_way(*args):
+        device_auth.bump_epoch()
+        return made(*args)
+    monkeypatch.setattr(device_auth, "mint_link", signed_out_on_the_way)
+    r, _ = _signed(node, "/api/auth/sign-in-link", {})
+    assert r.status_code == 401 and r.headers["x-sautium-auth-error"] == "bad-sig"
+    assert list(device_auth._minted) == minted
+    assert _pair(node, live) == (401, None)                  # the epoch's move ended the one before
+    monkeypatch.setattr(device_auth, "mint_link", made)
+    _, code = _make_link(node)                               # the token of now makes one
+    assert _pair(node, code)[0] == 200
 
 
 def test_a_link_pairs_into_the_token_it_was_checked_against(link_node, monkeypatch):
@@ -738,7 +787,7 @@ def test_a_link_is_never_the_hosts_word(link_node, monkeypatch):
     monkeypatch.setattr(device_auth, "_create_lock", asyncio.Lock())
     monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: pytest.fail("rotated on a browser's link"))
     monkeypatch.setattr(device_auth, "_start_birth", lambda *a: pytest.fail("a key started on a browser's link"))
-    r, _ = _send(node.client, "POST", "/api/auth/change-identity", {"username": "renamed", "password": "", "pin": code})
+    r, _ = _signed(node, "/api/auth/change-identity", {"username": "renamed", "password": "", "pin": code})
     assert r.status_code == 403
     assert asyncio.run(device_auth.redeem_pin(code)) is False
     assert _pair(node, code)[0] == 200                       # still the one use it was made for
@@ -758,7 +807,7 @@ def test_the_hosts_code_pairs_as_the_hosts_and_is_not_said(link_node):
 def test_a_node_that_knows_no_address_of_its_own_mints_nothing(link_node, monkeypatch):
     import device_links
     monkeypatch.setattr(device_links, "_own_addresses", lambda: [])
-    r, answer = _send(link_node.client, "POST", "/api/auth/sign-in-link", {})
+    r, answer = _signed(link_node, "/api/auth/sign-in-link", {})
     assert r.status_code == 200 and answer == {"links": [], "pair_seconds": 0}
     assert device_auth._link is None
 
@@ -780,7 +829,8 @@ def test_of_two_browsers_sending_one_link_at_once_one_pairs(link_node):
     assert sorted(took) == [False] * 7 + [True]
 
 
-def test_the_link_is_made_on_the_box_alone(link_node):
-    r = link_node.client.post("/api/auth/sign-in-link", json={})
+def test_the_link_is_made_on_the_box_alone_and_for_a_signer_alone(link_node):
+    assert link_node.client.post("/api/auth/sign-in-link", json={}).status_code == 401
+    r = _signed_post(link_node, "/api/auth/sign-in-link", b"{}")
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     assert device_auth._link is None

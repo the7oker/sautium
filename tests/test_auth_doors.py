@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from nacl.public import Box, PrivateKey, PublicKey
 
@@ -1067,8 +1067,10 @@ def test_the_pairing_code_is_the_hosts_to_read(tmp_path, monkeypatch):
 def test_a_sign_in_link_is_made_by_a_signed_caller_alone(tmp_path, monkeypatch):
     """B-424: the sign-in link is a paired browser's to make — no whitelist
     holds its route, an unsigned caller is refused before anything is
-    minted, and a device token's signature reaches the route."""
+    minted, and a device token's signature reaches the route, which learns
+    the token's digest from the check (the link is bound to that token)."""
     import collections
+    import hashlib
 
     import auth_hmac
     from routers import auth
@@ -1080,9 +1082,13 @@ def test_a_sign_in_link_is_made_by_a_signed_caller_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_hmac, "_seen", type(auth_hmac._seen)())
     monkeypatch.setattr(auth_hmac, "_seen_wall", [])
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
-    monkeypatch.setattr(device_auth, "mint_link", lambda: pytest.fail("minted for an unsigned caller"))
+    monkeypatch.setattr(device_auth, "mint_link", lambda *a: pytest.fail("minted for an unsigned caller"))
     app = FastAPI()
     app.include_router(auth.router)
+
+    @app.post("/api/signed-by")
+    async def signed_by(request: Request) -> dict:
+        return {"signer": request.state.signer, "digest": request.state.token_digest.hex()}
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
     client = TestClient(app)
     assert client.post("/api/auth/sign-in-link", json={}).status_code == 401
@@ -1090,7 +1096,9 @@ def test_a_sign_in_link_is_made_by_a_signed_caller_alone(tmp_path, monkeypatch):
     r = client.post("/api/auth/sign-in-link", content=body,
                     headers={**signed("POST", "/api/auth/sign-in-link", body), "Content-Type": "application/json"})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"      # past the door
-    assert [r.path for r in app.routes if r.path.startswith("/api/auth/sign-in-link")] == ["/api/auth/sign-in-link"]
+    r = client.post("/api/signed-by", content=body,
+                    headers={**signed("POST", "/api/signed-by", body), "Content-Type": "application/json"})
+    assert r.json() == {"signer": "device", "digest": hashlib.sha256(TOKEN.encode()).hexdigest()}
 
 
 def test_tries_at_once_past_the_free_failures_are_let_in_one_at_a_time(login_door, doors):

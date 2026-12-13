@@ -1470,21 +1470,28 @@ async def _refused_unless_minted(code: str) -> None:
         await pin_refused()
 
 
-def mint_link() -> dict:
+def mint_link(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[dict]:
     """A sign-in link's code, made by a paired browser for another (B-424):
     one at a time — it replaces the one before at once, with no grace: a
     grace is the host's redraw's, and nothing redraws a link —; good for
     one pairing (take_link) within the host's code's life; and bound to the
-    token of its making (_grant), so Sign out › "All other devices", a new
-    identity or a new account ends it with the browsers it would have
-    joined. Closing the sheet that showed it ends nothing: the other device
-    may be signing in with it; its minutes do. The code itself is never
-    logged. Off the loop: the record is written (_mint). `{"code",
-    "seconds"}`."""
+    token that asked for it (`signed_by`, its SHA-256 as the request's
+    signature was checked against: auth_hmac; None for the host's own key),
+    so Sign out › "All other devices", a new identity or a new account ends
+    it with the browsers it would have joined — and a token one of them
+    ended while its request was on its way makes nothing (None), never a
+    link into the token that replaced it. Closing the sheet that showed it
+    ends nothing: the other device may be signing in with it; its minutes
+    do. The code itself is never logged. Off the loop: the record is
+    written (_mint). `{"code", "seconds"}`."""
     global _link
     with _pin_issuing:
+        grant = _grant()
+        if signed_by is not None and not hmac.compare_digest(
+                hashlib.sha256(token_of(server_secret, grant).encode()).digest(), signed_by):
+            return None
         code = _mint()
-        link = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS, "grant": _grant()}
+        link = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS, "grant": grant}
         with _link_lock:
             _link = link
     logger.info("sign-in link made (one pairing, %d min)", PIN_TTL_SECONDS // 60)

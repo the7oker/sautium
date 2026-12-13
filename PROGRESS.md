@@ -1592,9 +1592,11 @@ user brings.
   nothing to give. A paired browser holds the token already, so a code it
   makes gives nothing it could not: Profile › Add a device makes a sign-in
   link as it opens — the host's code's length and minutes, one use, one at
-  a time, bound to the token of its making. One way on every node, his
+  a time, bound to the token that signed its request (one "All other
+  devices" ended on the way makes none: review round 2). One way on every node, his
   word of the same day: a friend scans the QR on the owner's phone, listens,
-  and is signed out after (by himself, or by "All other devices") — the sheet never says whether the node has a
+  and the owner signs every other device out after (the friend's own Sign
+  out › This device only makes his browser forget the token) — the sheet never says whether the node has a
   password, never shows the host's own code (nor copies it), and its
   making is not reported (the owner is looking at it); its use is, with
   the address (the link escaping is what it adds to the threat model). It
