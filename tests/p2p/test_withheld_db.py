@@ -6,7 +6,7 @@ the pull (so the carry's push, the seed and the share file, which read the
 pulls), the inventory, the holdings filter and the carry's offer — and
 deletes nothing; served again once taken back; the holdings version moves
 both ways; the CLI says what it did; a canon merge keeps the stop on the
-survivor; delta 116 brings an older database to 001's and runs twice."""
+survivor; delta 117 brings an older database to 001's and runs twice."""
 
 import sys
 import uuid
@@ -227,8 +227,8 @@ def test_a_canon_merge_keeps_the_stop_on_the_survivor(conn, scratch_dsn):
         assert cur.fetchall() == [(new, "lyrics_vector", "the letter"), (new, "segments", "kept")]
 
 
-def test_delta_116_brings_an_older_database_to_001s_and_runs_twice(conn):
-    delta = (REPO / "desktop" / "migrations" / "116_withheld_records.sql").read_text(encoding="utf-8")
+def test_delta_117_brings_an_older_database_to_001s_and_runs_twice(conn):
+    delta = (REPO / "desktop" / "migrations" / "117_withheld_records.sql").read_text(encoding="utf-8")
     shape = """SELECT column_name, udt_name, is_nullable, column_default FROM information_schema.columns
                 WHERE table_name = 'withheld_records' ORDER BY ordinal_position"""
     with conn.cursor() as cur:
