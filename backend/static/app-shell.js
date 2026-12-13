@@ -19634,12 +19634,12 @@
     if (!terms || !terms.version) return '';
     const accepted = (terms.accepted || []).find(a => a.version === terms.version);
     const value = accepted
-      ? `version <span class="num">${accepted.version}</span> · accepted ${escapeHtml(new Date(accepted.at)
+      ? `accepted ${escapeHtml(new Date(accepted.at)
           .toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}`
       : 'not accepted';
     return settingsGroup({ label: 'Data terms', rows: `
         <div class="form-row is-clickable" data-action="open-terms" role="button" tabindex="0">
-          <span class="form-label">Network data terms</span>
+          <span class="form-label">Version <span class="num">${terms.version}</span></span>
           <span class="form-actions">
             <span class="form-value">${value}</span>
             <span class="link-chev">${PROFILE_ICONS.chev}</span>
