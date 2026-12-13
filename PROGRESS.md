@@ -564,8 +564,9 @@ implementation details live in the code, DB and git history.
 - **Owned and streamed tracks share a batch (2026-06-29), streamed ones only
   at the owner's word and only whole (2026-11-22, B-121).** Ten tracks per
   fill. Streamed tracks enter a batch only while the owner's switch "Radio
-  plays tracks you don't own" (`radio.streamed`, Streaming library, under
-  Discover new; off by default for every node) is on — Play similar follows
+  and Play similar" (`radio.streamed`, Beyond your library, its Radio row;
+  "Radio plays tracks you don't own" on the Streaming library screen until
+  2026-12-13; off by default for every node) is on — Play similar follows
   the same switch — and only when their chain plays them whole: up to twelve
   streamed candidates of the pool are resolved first, and one qualifies when
   its chain's head is full-length (a bring-your-own full provider, or the

@@ -273,3 +273,24 @@ def test_discovery_off_offers_no_musicbrainz(out):
     assert out["mbOff"] == {"chip": True, "chipActive": False, "names": True, "scope": "names",
                             "scopeUi": "names", "empty": True, "net": True}
     assert out["mbOn"] == {"chip": False, "scope": "names"}
+
+
+def test_every_shelf_drawn_follows_its_switch_and_a_new_answer_is_drawn_as_it_came():
+    """An owned album's page draws its Similar albums again from the memo at
+    every repaint (a variant picked, what opens here moved): the slot follows
+    the switch where it is drawn, never only where it was fetched, so the
+    memo never keeps neighbours the switch took away. A phantom album whose
+    first answer is empty follows too. The artist and the genre page draw a
+    follower's answer as it came: one task, no blank frame, no second ask."""
+    album = _function("renderAlbum")
+    fill = album[album.index("const fillSimilar = (slot) => {"):]
+    assert fill.index("followPlaces(slot, ['similar_albums'], similarUrl, similarText, t => {") \
+        < fill.index("slot.hidden = true")
+    assert album.count("followPlaces(") == 1
+    phantom = _function("loadPhantomSimilar")
+    empty = phantom.index("if (!(JSON.parse(text).results || []).length) {")
+    assert "if (!slot._places) followPlaces(slot, ['similar_albums'], url, text, draw);" in phantom[empty:]
+    for head, again in (("renderArtist", "const again = t => renderArtist(root, artistId, selectedMbid, t);"),
+                        ("renderGenre", "t => renderGenre(root, genreId, t)")):
+        page = _function(head)
+        assert again in page and "let text = said;\n      if (text === null) {" in page, head

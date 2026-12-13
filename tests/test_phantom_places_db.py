@@ -212,8 +212,8 @@ def test_a_move_is_said_on_the_pages_stream_and_at_its_connect(node, monkeypatch
     assert said() == ["phantoms"] and s._phantoms_said == s.phantom_places()
     _off(node, "popular_tracks")                                  # nothing moved: nothing said
     assert said() == ["phantoms"]
-    _put(node, radio_streamed=False)
-    assert said() == ["phantoms", "phantoms"] and s._phantoms_said["radio_streamed"] is False
+    _put(node, radio_streamed=True)                               # radio's default is off
+    assert said() == ["phantoms", "phantoms"] and s._phantoms_said["radio_streamed"] is True
     stream = s._LibraryStream(asyncio.new_event_loop())
     stream.take()
     stream._owe("phantoms")

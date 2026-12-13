@@ -31,6 +31,9 @@ if str(REPO_ROOT / "backend") not in sys.path:
 settings_router = pytest.importorskip("routers.settings")
 
 WAKE = ("wake", None)
+# The switches of music beyond the library a connect is told (its own read of
+# the settings, stood in for here)
+PHANTOMS = {"enabled": True, "radio_streamed": False, "places": {}, "shown": {}}
 
 
 class Note:
@@ -53,6 +56,7 @@ def trail(monkeypatch):
     monkeypatch.setattr(settings_router, "_library_streams", [])
     monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
     monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
+    monkeypatch.setattr(settings_router, "phantom_places", lambda: PHANTOMS)
     yield trail
     trail.stop()
 
@@ -62,14 +66,15 @@ class Page:
 
     async def open(self) -> "Page":
         """Connected: the connect's wake read, the name the node gave the
-        connection, and what the node is with the folder its console
-        commands are said in."""
+        connection, what the node is with the folder its console
+        commands are said in, and the switches of music beyond the library."""
         from routers import player as player_router
         self.events = (await player_router.events_stream(tab=None)).body_iterator
         self.words: list = []
         assert await self.next() == WAKE
         self.id = (await self.named("stream"))["id"]
         self.console = await self.named("console")
+        assert await self.named("phantoms") == PHANTOMS
         return self
 
     async def next(self) -> tuple:

@@ -6068,7 +6068,10 @@
     });
   });
 
-  async function renderArtist(root, artistId, selectedMbid) {
+  // `said`: a follower's new answer (followReach, followPlaces), drawn as it
+  // came: the screen is replaced and drawn in one task, so no blank frame
+  // shows, and nothing is asked twice
+  async function renderArtist(root, artistId, selectedMbid, said = null) {
     const screen = document.createElement('div');
     screen.className = 'detail-screen';
     root.replaceChildren(screen);
@@ -6078,11 +6081,14 @@
                 + (selectedMbid ? '?mbid=' + encodeURIComponent(selectedMbid) : '');
     let d;
     try {
-      const resp = await fetch(url);
-      if (!resp.ok) throw httpError(resp);
-      const text = await resp.text();
+      let text = said;
+      if (text === null) {
+        const resp = await fetch(url);
+        if (!resp.ok) throw httpError(resp);
+        text = await resp.text();
+      }
       d = JSON.parse(text);
-      const again = () => renderArtist(root, artistId, selectedMbid);
+      const again = t => renderArtist(root, artistId, selectedMbid, t);
       followReach(screen, url, text, again);
       followPlaces(screen, ['similar_artists', 'missing_albums', 'popular_tracks'], url, text, again);
       screen.dataset.creditsOf = artistId;
@@ -6707,6 +6713,11 @@
     // the reach key they were read at (similarReach): a repaint after what
     // opens here changed asks them again, so the memo never draws an old one.
     let similarItems, similarReach;
+    // what the shelf was read from: every slot drawn follows the place's
+    // switch from it, a repaint of the page (a variant picked, what opens
+    // here moved) drawing a new slot from the memo
+    const similarUrl = '/api/albums/' + encodeURIComponent(albumId) + '/similar';
+    let similarText = null;
     const noteSimilarMarks = said => {
       const asked = new Set(said.ids);
       (similarItems || []).forEach(a => {
@@ -6723,6 +6734,12 @@
       </div>`).join('');
 
     const fillSimilar = (slot) => {
+      followPlaces(slot, ['similar_albums'], similarUrl, similarText, t => {
+        similarText = t;
+        similarItems = JSON.parse(t).results || [];
+        similarReach = _reachKey;
+        fillSimilar(slot);
+      });
       if (!similarItems || !similarItems.length) { slot.hidden = true; slot.innerHTML = ''; return; }
       slot.hidden = false;
       slot.innerHTML = `
@@ -6745,22 +6762,13 @@
         <div class="section-head"><h3>Similar albums</h3></div>
         <div class="shuffle-row d-album-row">${SIMILAR_SKELETON}</div>`;
       const asked = _reachKey;
-      const url = '/api/albums/' + encodeURIComponent(albumId) + '/similar';
-      let text = null;
       try {
-        const resp = await fetch(url);
-        if (resp.ok) text = await resp.text();
+        const resp = await fetch(similarUrl);
+        if (resp.ok) similarText = await resp.text();
       } catch (_) {}
-      similarItems = text ? (JSON.parse(text).results || []) : [];
+      similarItems = similarText ? (JSON.parse(similarText).results || []) : [];
       similarReach = asked;
       fillSimilar(slot);
-      // the place's switch moved: its albums asked again, the shelf redrawn
-      // with its marks as they came
-      followPlaces(slot, ['similar_albums'], url, text, t => {
-        similarItems = JSON.parse(t).results || [];
-        similarReach = _reachKey;
-        fillSimilar(slot);
-      });
     };
 
     let loadSeq = 0;
@@ -8407,8 +8415,12 @@
       followAlbumMarks(slot);
     };
     // analysis still landing: an empty answer leaves what the shelf shows,
-    // and the text it was drawn from is what the place's switch compares
-    if (!(JSON.parse(text).results || []).length) return;
+    // and the text it was drawn from is what the place's switch compares; a
+    // shelf that shows nothing yet follows the switch from this answer
+    if (!(JSON.parse(text).results || []).length) {
+      if (!slot._places) followPlaces(slot, ['similar_albums'], url, text, draw);
+      return;
+    }
     draw(text);
     followPlaces(slot, ['similar_albums'], url, text, draw);
   }
@@ -8955,7 +8967,9 @@
      to a soft gradient — solves the "what image represents a genre"
      question without forcing a specific album/artist into the role. */
 
-  async function renderGenre(root, genreId) {
+  // `said`: the place's new answer (followPlaces), drawn as it came, as the
+  // artist page's is (renderArtist)
+  async function renderGenre(root, genreId, said = null) {
     const screen = document.createElement('div');
     screen.className = 'detail-screen';
     root.replaceChildren(screen);
@@ -8963,11 +8977,14 @@
     let d;
     try {
       const url = '/api/genres/' + encodeURIComponent(genreId);
-      const resp = await fetch(url);
-      if (!resp.ok) throw httpError(resp);
-      const text = await resp.text();
+      let text = said;
+      if (text === null) {
+        const resp = await fetch(url);
+        if (!resp.ok) throw httpError(resp);
+        text = await resp.text();
+      }
       d = JSON.parse(text);
-      followPlaces(screen, ['genre_artists'], url, text, () => renderGenre(root, genreId));
+      followPlaces(screen, ['genre_artists'], url, text, t => renderGenre(root, genreId, t));
     } catch (err) {
       screen.innerHTML = `<div class="placeholder-screen">
         <p class="placeholder-body">${unreachableCopy(err, 'Genre not found.')}</p>

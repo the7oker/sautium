@@ -198,16 +198,21 @@ def tell_console(place) -> None:
 # What the last `phantoms` word said (_tell_phantoms): a connect reads the
 # switches themselves, so this is only what changed after a stream was there
 _phantoms_said: Optional[dict] = None
+_phantoms_telling = threading.Lock()
 
 
-def _tell_phantoms(said: dict) -> None:
+def _tell_phantoms() -> None:
     """The owner moved a switch of music beyond his library (put_phantom_prefs):
     every page is told the switches (`phantoms`), and a page showing a place
-    whose value moved asks it again."""
+    whose value moved asks it again. The switches are read at the telling, one
+    telling at a time: of two moves that overlap (two devices), the last word
+    said holds both."""
     global _phantoms_said
-    with _library_sse_lock:
-        _phantoms_said = said
-    _tell_library_streams("phantoms")
+    with _phantoms_telling:
+        said = phantom_places()
+        with _library_sse_lock:
+            _phantoms_said = said
+        _tell_library_streams("phantoms")
 
 
 # Past this many ids `albums` says "every one": a dump job's or a first
@@ -4492,7 +4497,7 @@ def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
     moved = req.enabled is not None and _write("discovery.phantom_layer", bool(req.enabled))
     after = phantom_places()
     if after != before:
-        _tell_phantoms(after)
+        _tell_phantoms()
     if phantoms_shown("recommendations", after) != phantoms_shown("recommendations", before):
         # The ranking under the new value is built by its listener; a Home
         # visit before that builds it itself (home._Ranking.album_ids)
