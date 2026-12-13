@@ -236,7 +236,10 @@ function page({ status, links, made, copies = true, revoked = true }) {
     notices: { toast: (t) => toasts.push(t), ownChange: () => `act-${++named}` },
     copyText: async (text) => { copied.push(text); return copies; },
     navigate: () => {},
-    fetch: async (url, init) => { posted.push([url, init.method]); return { ok: true, json: async () => ({ revoked }) }; },
+    fetch: async (url, init) => {
+      posted.push([url, init.method, init.body]);
+      return { ok: true, json: async () => (revoked === true ? { revoked } : { revoked: false, why: revoked }) };
+    },
   };
   vm.createContext(ctx);
   vm.runInContext(input.code + '\nthis.open = openDeviceLinksSheet; this.revoke = revokeSignInLink;', ctx);
@@ -310,11 +313,12 @@ const out = {};
   await settle();
   out.noAddress = p.view();
 
-  // the report's Revoke
-  for (const revoked of [true, false]) {
+  // the report's Revoke: the link it names, and how one had ended
+  for (const revoked of [true, 'used', 'expired', 'replaced', 'ended']) {
     p = page({ status: {}, links: {}, made: MADE, revoked });
-    await p.ctx.revoke();
-    out[`revoke_${revoked}`] = { posted: p.posted, toasts: p.toasts.map(t => [t.kind, t.title, t.action && t.action.label]) };
+    await p.ctx.revoke('a1b2c3d4e5f60718');
+    out[`revoke_${revoked}`] = { posted: p.posted,
+                                 toasts: p.toasts.map(t => [t.kind, t.title, t.text, t.action && t.action.label]) };
   }
   console.log(JSON.stringify(out));
 })();
@@ -385,6 +389,13 @@ def test_add_a_device_offers_a_copy_per_link_and_makes_a_sign_in_link_where_one_
     assert no_address["make"] == [] and no_address["copies"] == []
     assert "the other device signs in with a pairing code from the computer that runs Sautium" in no_address["text"]
 
-    assert out["revoke_true"] == {"posted": [["/api/auth/sign-in-link/revoke", "POST"]],
-                                  "toasts": [["info", "Sign-in link revoked", None]]}
-    assert out["revoke_false"]["toasts"] == [["info", "Nothing to revoke", "Profile"]]
+    assert out["revoke_true"] == {
+        "posted": [["/api/auth/sign-in-link/revoke", "POST", '{"link":"a1b2c3d4e5f60718"}']],
+        "toasts": [["info", "Sign-in link revoked", "It signs no device in now.", None]]}
+    used = out["revoke_used"]["toasts"][0]
+    assert used[1] == "Nothing to revoke" and used[2].startswith("It was used: a device signed in with it")
+    assert used[3] == "Profile"
+    for why, said in (("expired", "Its minutes ran out"), ("replaced", "A newer sign-in link ended it"),
+                      ("ended", "It had ended already")):
+        toast = out[f"revoke_{why}"]["toasts"][0]
+        assert toast[1] == "Nothing to revoke" and toast[2].startswith(said) and toast[3] is None, why

@@ -626,6 +626,7 @@ def link_node(node, monkeypatch):
         {"address": "192.168.7.20", "kind": "lan"}, {"address": "100.64.0.10", "kind": "tailnet"}])
     monkeypatch.delenv("UVICORN_PORT", raising=False)
     monkeypatch.setattr(device_auth, "_link", None)
+    monkeypatch.setattr(device_auth, "_link_ends", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_epoch_cache", None)
     monkeypatch.setattr(device_auth, "_pin_recorded", 0)
@@ -636,12 +637,13 @@ def link_node(node, monkeypatch):
 
 
 def _make_link(node, act="page-1"):
-    """A sign-in link made through the box: the answer, and the code its links carry."""
+    """A sign-in link made through the box: the answer, the code its links
+    carry, and the link's id as its report names it."""
     r, answer = _send(node.client, "POST", "/api/auth/sign-in-link", {"act": act})
     assert r.status_code == 200
     code = answer["links"][0]["url"].split("#pair=")[1]
     assert code not in r.text                                # sealed
-    return answer, code
+    return answer, code, _report(node, "change.sign_in_link")["data"]["link"]
 
 
 def _pair(node, code):
@@ -649,70 +651,105 @@ def _pair(node, code):
     return r.status_code, answer
 
 
-def test_a_sign_in_link_pairs_one_browser_once_and_is_said(link_node):
+def _revoke(node, link_id):
+    return node.client.post("/api/auth/sign-in-link/revoke", json={"link": link_id}).json()
+
+
+def test_a_sign_in_link_pairs_one_browser_once_and_each_is_said(link_node, monkeypatch):
     node = link_node
-    answer, code = _make_link(node)
+    answer, code, link_id = _make_link(node)
     assert [l["url"] for l in answer["links"]] == [f"http://192.168.7.20:8800/#pair={code}",
                                                   f"http://100.64.0.10:8800/#pair={code}"]
     assert answer["pair_seconds"] == device_auth.PIN_TTL_SECONDS
     assert len(code.replace("-", "")) == 28                  # 140 bits, as the host's
     said = _report(node, "change.sign_in_link")
     assert said["report"] and said["domain"] == "account"
-    assert said["data"]["act"] == _act("page-1") and said["data"]["count"] == 1
+    assert said["data"]["change"] == "made" and said["data"]["act"] == _act("page-1")
+    assert said["data"]["count"] == 1 and len(link_id) == 16
     assert said["data"]["minutes"] == device_auth.PIN_TTL_SECONDS // 60 and said["data"]["address"] is None
     assert code not in json.dumps(said)
+    # its use is said too, with the address the node sees: whether a device got in is the news
+    monkeypatch.setattr(settings_router, "_said_address", lambda request: "192.0.2.47")
     status, paired = _pair(node, code.lower())
     assert status == 200 and paired == {"token": device_auth.current_token(auth_router._secret()), "host": False}
+    used = _report(node, "change.sign_in_link")
+    assert used["data"]["change"] == "used" and used["data"]["address"] == "192.0.2.47"
+    assert used["data"]["act"] == "" and used["data"]["count"] == 2      # no page's own: every page tells it
     assert _pair(node, code) == (401, None)                  # once
+    assert _report(node, "change.sign_in_link")["data"]["count"] == 2    # a refusal is no use
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None    # a spent link is no guess
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("SELECT 1 FROM pairing_codes WHERE digest = %s", (device_auth._digest(code),))
         assert cur.fetchone()                                # the node's record of what it minted
     assert code not in node.caplog.text and code.lower() not in node.caplog.text
-    assert "sign-in link made" in node.caplog.text
+    assert "sign-in link made" in node.caplog.text and "a sign-in link paired a browser" in node.caplog.text
 
 
 def test_a_new_link_ends_the_one_before_at_once(link_node):
     node = link_node
-    _, first = _make_link(node, "page-1")
-    _, second = _make_link(node, "page-2")
-    assert first != second
+    _, first, first_id = _make_link(node, "page-1")
+    _, second, second_id = _make_link(node, "page-2")
+    assert first != second and first_id != second_id
     assert _pair(node, first) == (401, None)                 # no grace: nothing redraws a link
-    assert _pair(node, second)[0] == 200
+    assert _revoke(node, first_id) == {"revoked": False, "why": "replaced"}    # the later one stands
     said = _report(node, "change.sign_in_link")
     assert said["data"]["count"] == 2 and said["data"]["act"] == _act("page-2")
+    assert said["data"]["link"] == second_id
+    assert _pair(node, second)[0] == 200
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None
 
 
 def test_a_link_past_its_minutes_pairs_nothing_and_is_no_guess(link_node, monkeypatch):
     node = link_node
-    _, code = _make_link(node)
+    _, code, link_id = _make_link(node)
     monkeypatch.setitem(device_auth._link, "expires_at", device_auth.time.time() - 1)
     assert _pair(node, code) == (401, None)
+    assert _revoke(node, link_id) == {"revoked": False, "why": "expired"}
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None
     assert _pair(node, "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG") == (401, None)
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY)["count"] == 1      # a code never minted is told
 
 
-def test_the_reports_revoke_ends_the_link_before_its_use(link_node):
+def test_the_reports_revoke_ends_its_link_before_its_use_and_says_how_one_ended(link_node):
     node = link_node
-    _, code = _make_link(node)
-    assert node.client.post("/api/auth/sign-in-link/revoke").json() == {"revoked": True}
+    _, code, link_id = _make_link(node)
+    assert _revoke(node, "0" * 16) == {"revoked": False, "why": "ended"}      # not this link: it stands
+    assert _revoke(node, link_id) == {"revoked": True}
     assert _pair(node, code) == (401, None)
-    assert node.client.post("/api/auth/sign-in-link/revoke").json() == {"revoked": False}
-    _, used = _make_link(node)
+    assert _revoke(node, link_id) == {"revoked": False, "why": "ended"}      # revoked already
+    _, used, used_id = _make_link(node)
     assert _pair(node, used)[0] == 200
-    assert node.client.post("/api/auth/sign-in-link/revoke").json() == {"revoked": False}
+    assert _revoke(node, used_id) == {"revoked": False, "why": "used"}
     assert used not in node.caplog.text and code not in node.caplog.text
+    assert node.client.post("/api/auth/sign-in-link/revoke", json={"link": "x" * 33}).status_code == 422
 
 
 def test_signing_out_every_other_device_ends_the_link(link_node):
     node = link_node
-    _, code = _make_link(node)
+    _, code, link_id = _make_link(node)
     r, _ = _send(node.client, "POST", "/api/auth/logout-all", {})
     assert r.status_code == 200
     assert _pair(node, code) == (401, None)
-    assert node.client.post("/api/auth/sign-in-link/revoke").json() == {"revoked": False}
+    assert _revoke(node, link_id) == {"revoked": False, "why": "ended"}
+
+
+def test_a_link_pairs_into_the_token_it_was_checked_against(link_node, monkeypatch):
+    """The token a link hands out is the grant's it matched, never one read
+    after it: a new account landing between the two reads pairs nothing
+    into it."""
+    node = link_node
+    _, code, _ = _make_link(node)
+    made_under = device_auth._link["grant"]
+    taken = device_auth.take_link
+
+    def account_lands_after_the_check(given):
+        grant = taken(given)
+        monkeypatch.setattr(device_auth, "_account_id_cache", "a-new-account")
+        return grant
+    monkeypatch.setattr(device_auth, "take_link", account_lands_after_the_check)
+    status, paired = _pair(node, code)
+    assert status == 200 and paired["token"] == device_auth.token_of(auth_router._secret(), made_under)
+    assert paired["token"] != device_auth.current_token(auth_router._secret())
 
 
 def test_a_link_is_never_the_hosts_word(link_node, monkeypatch):
@@ -720,7 +757,7 @@ def test_a_link_is_never_the_hosts_word(link_node, monkeypatch):
     refuses it as the host's code — and spends nothing of it — and the
     links "Add a device" draws from the code a page holds never carry it."""
     node = link_node
-    _, code = _make_link(node)
+    _, code, _ = _make_link(node)
     monkeypatch.setattr(device_auth, "key_state", lambda: "ready")
     monkeypatch.setattr(device_auth, "_create_lock", asyncio.Lock())
     monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: pytest.fail("rotated on a browser's link"))
@@ -734,11 +771,12 @@ def test_a_link_is_never_the_hosts_word(link_node, monkeypatch):
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None
 
 
-def test_the_hosts_code_pairs_as_the_hosts(link_node):
+def test_the_hosts_code_pairs_as_the_hosts_and_is_not_said(link_node):
     node = link_node
     code = device_auth.issue_pin()
     assert _pair(node, code) == (200, {"token": device_auth.current_token(auth_router._secret()), "host": True})
     assert _pair(node, code)[0] == 200                       # the host's pairs until it expires
+    assert _report(node, "change.sign_in_link") is None
     _make_link(node)
     assert device_auth.pin_state()["code"] == code           # a link leaves the host's code as it was
 
@@ -753,13 +791,13 @@ def test_a_node_that_knows_no_address_of_its_own_mints_nothing(link_node, monkey
 
 def test_of_two_browsers_sending_one_link_at_once_one_pairs(link_node):
     import threading
-    _, code = _make_link(link_node)
+    _, code, _ = _make_link(link_node)
     start = threading.Barrier(8)
     took = []
 
     def send():
         start.wait()
-        took.append(device_auth.take_link(code))
+        took.append(device_auth.take_link(code) is not None)
     threads = [threading.Thread(target=send) for _ in range(8)]
     for t in threads:
         t.start()

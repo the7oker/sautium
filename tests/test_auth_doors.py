@@ -1085,20 +1085,25 @@ def test_a_sign_in_link_is_made_and_revoked_by_a_signed_caller_alone(tmp_path, m
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     monkeypatch.setattr(device_auth, "mint_link", lambda: pytest.fail("minted for an unsigned caller"))
     monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))      # no database here
-    live = {"code": "ABCD-EFGH", "expires_at": time.time() + 60, "grant": (0, "the account")}
+    monkeypatch.setattr(device_auth, "_link_ends", collections.OrderedDict())
+    live = {"id": "a1b2c3d4e5f60718", "code": "ABCD-EFGH", "expires_at": time.time() + 60,
+            "grant": (0, "the account")}
     monkeypatch.setattr(device_auth, "_link", live)
     app = FastAPI()
     app.include_router(auth.router)
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
     client = TestClient(app)
     assert client.post("/api/auth/sign-in-link", json={}).status_code == 401
-    assert client.post("/api/auth/sign-in-link/revoke").status_code == 401
+    assert client.post("/api/auth/sign-in-link/revoke", json={"link": live["id"]}).status_code == 401
     assert device_auth._link is live
     body = json.dumps({"act": "x"}).encode()
     r = client.post("/api/auth/sign-in-link", content=body,
                     headers={**signed("POST", "/api/auth/sign-in-link", body), "Content-Type": "application/json"})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"      # past the door
-    r = client.post("/api/auth/sign-in-link/revoke", headers=signed("POST", "/api/auth/sign-in-link/revoke"))
+    body = json.dumps({"link": live["id"]}).encode()
+    r = client.post("/api/auth/sign-in-link/revoke", content=body,
+                    headers={**signed("POST", "/api/auth/sign-in-link/revoke", body),
+                             "Content-Type": "application/json"})
     assert r.json() == {"revoked": True} and device_auth._link is None
 
 

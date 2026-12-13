@@ -307,18 +307,23 @@ async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dic
         return reply({"links": [], "pair_seconds": 0})
     made = await asyncio.to_thread(device_auth.mint_link)
     await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request), act=req.act,
-                            minutes=made["seconds"] // 60)
+                            change="made", link=made["id"], minutes=made["seconds"] // 60)
     return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
                   "pair_seconds": made["seconds"]})
 
 
+class RevokeLinkRequest(BaseModel):
+    # The link's id, as its report names it (no secret: device_auth.mint_link)
+    link: str = Field(max_length=32)
+
+
 @router.post("/sign-in-link/revoke")
-async def revoke_sign_in_link() -> dict:
-    """The sign-in link's report undone: the link ends before its use.
-    `revoked` false — it was used, its minutes ran out, or it was ended
-    already; a browser it paired stays, until Sign out › "All other
-    devices"."""
-    return {"revoked": device_auth.revoke_link()}
+async def revoke_sign_in_link(req: RevokeLinkRequest) -> dict:
+    """The sign-in link's report undone: that link ends before its use.
+    `revoked` false says how it had ended (`why`: device_auth.revoke_link) —
+    a browser it paired stays, until Sign out › "All other devices"."""
+    why = device_auth.revoke_link(req.link)
+    return {"revoked": why is None, **({"why": why} if why else {})}
 
 
 class CreateAccountRequest(BaseModel):
@@ -529,17 +534,25 @@ async def login(opened=boxed(LoginRequest)) -> dict:
 
 
 @router.post("/pair")
-async def pair(opened=boxed(PairRequest)) -> dict:
+async def pair(request: Request, opened=boxed(PairRequest)) -> dict:
     """Exchange a pairing code for a device token: the host's, which pairs
     until it expires, or a paired browser's sign-in link, which pairs once
-    (device_auth.pair_with); a wrong one is told to the owner. `host` says
-    which: only the host's code is a word for a change of who the node is
-    (auth.js keeps it for that, vouch_identity takes no other)."""
+    (device_auth.pair_with) into the token it was made under — and its use
+    is said in its report, with the address where the node sees the real
+    one: whether a device got in by a link is what its owner needs to know.
+    A wrong code is told to the owner. `host` says which: only the host's
+    code is a word for a change of who the node is (auth.js keeps it for
+    that, vouch_identity takes no other)."""
+    from routers.settings import _said_address, report_change
     req, reply = opened
-    door = await device_auth.pair_with(req.code)
-    if door is None:
+    opened_by = await device_auth.pair_with(req.code)
+    if opened_by is None:
         raise HTTPException(status_code=401, detail="invalid or expired code")
-    return reply({"token": device_auth.current_token(_secret()), "host": door == "host"})
+    door, grant = opened_by
+    if door == "host":
+        return reply({"token": device_auth.current_token(_secret()), "host": True})
+    await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request), change="used")
+    return reply({"token": device_auth.token_of(_secret(), grant), "host": False})
 
 
 @router.post("/change-identity")

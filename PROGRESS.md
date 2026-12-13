@@ -1592,7 +1592,9 @@ user brings.
   nothing to give. A paired browser holds the token already, so a code it
   makes gives nothing it could not: Profile › Add a device makes a sign-in
   link — the host's code's length and minutes, one use, one at a time,
-  bound to the token of its making, said as a change with its Revoke. It
+  bound to the token of its making; its making and its use are said as
+  changes, the making's Revoke ending that link (a use is the news that
+  matters: the link escaping is what it adds to the threat model). It
   stays a pairing and nothing more: `vouch_identity` takes the host's code
   alone, so a link never changes who the node is.
 

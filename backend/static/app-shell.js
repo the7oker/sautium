@@ -15962,20 +15962,30 @@
       action: { label: 'Invite links', run: () => openInviteTokensSheet() },
     };
   };
-  // A sign-in link made for another device (routers/auth.py sign_in_link,
-  // B-424): who made it holds this node's token already, so the words say
-  // that too; Revoke ends the link while it still pairs
+  // A sign-in link for another device (routers/auth.py sign_in_link, B-424),
+  // made or used: who made it holds this node's token already, so the words
+  // say that too. Revoke ends the link the report names while it still pairs;
+  // once one signed a device in, signing out the others is the undo
   NOTICE_COPY['change.sign_in_link'] = n => {
     const d = n.data || {};
-    const minutes = Number(d.minutes) || 5;
     const several = (Number(d.count) || 1) > 1;
+    const notYou = 'Not you? Then a device you did not pair is signed in here: ';
+    if (d.change === 'used') {
+      return {
+        title: 'A sign-in link was used',
+        text: (several ? `Sign-in links were made or used ${changeWhen(d)}, when one signed a device in. `
+                       : `A sign-in link signed a device in ${changeWhen(d)}. `)
+            + `${notYou}sign out every other device in Profile.`,
+        action: { label: 'Profile', run: () => navigate('more/profile') },
+      };
+    }
+    const lasts = `signs in one device, once, within <span class="num">${Number(d.minutes) || 5}</span> minutes`;
     return {
       title: several ? 'Sign-in links made' : 'Sign-in link made',
-      text: `${several ? 'Sign-in links for another device were made' : 'A sign-in link for another device was made'} `
-          + `${changeWhen(d)}. A link signs in one device, once, within <span class="num">${minutes}</span> `
-          + `minutes${several ? '; only the latest can still' : ''}. Not you? Then a device you did not pair is `
-          + 'signed in here: revoke the link, and sign out every other device in Profile.',
-      action: { label: 'Revoke', run: () => revokeSignInLink() },
+      text: (several ? `Sign-in links were made or used ${changeWhen(d)}: the link made then ${lasts}. `
+                     : `A sign-in link for another device was made ${changeWhen(d)}. It ${lasts}. `)
+          + `${notYou}revoke the link, and sign out every other device in Profile.`,
+      action: { label: 'Revoke', run: () => revokeSignInLink(d.link) },
     };
   };
   // The machine restarted or turned off, or Sautium stopped, from a page
@@ -19521,26 +19531,33 @@
       shown.innerHTML = p('Could not read this node\'s addresses.');
     });
   }
-  // The sign-in link's report undone (its toast's Revoke): the link ends
-  // before its use; one used or past its minutes has nothing to revoke, and
-  // the device it signed in stays until every other device is signed out
-  async function revokeSignInLink() {
-    let revoked;
+  // The sign-in link's report undone (its toast's Revoke): the link it names
+  // ends before its use, never a later one; how it had ended otherwise is
+  // said — one used signed a device in, which stays until every other device
+  // is signed out
+  const LINK_ENDED = {
+    used: 'It was used: a device signed in with it, and stays signed in until you sign out every other device '
+        + 'in Profile.',
+    expired: 'Its minutes ran out: it signs no device in.',
+    replaced: 'A newer sign-in link ended it; that one has its own Revoke.',
+    ended: 'It had ended already: it was revoked, every other device was signed out, or Sautium restarted.',
+  };
+  async function revokeSignInLink(link) {
+    let answer;
     try {
-      const r = await fetch('/api/auth/sign-in-link/revoke', { method: 'POST' });
+      const r = await fetch('/api/auth/sign-in-link/revoke', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link }) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      revoked = (await r.json()).revoked;
+      answer = await r.json();
     } catch (e) {
       notices.toast({ kind: 'error', key: 'sign-in-link', title: 'The link was not revoked',
                       text: `${escapeHtml(e.message)}. Try again.` });
       return;
     }
-    notices.toast(revoked
+    notices.toast(answer.revoked
       ? { kind: 'info', key: 'sign-in-link', title: 'Sign-in link revoked', text: 'It signs no device in now.' }
-      : { kind: 'info', key: 'sign-in-link', title: 'Nothing to revoke',
-          text: 'The link was used, or its minutes ran out. A device it signed in stays signed in until you sign '
-              + 'out every other device in Profile.',
-          action: { label: 'Profile', run: () => navigate('more/profile') } });
+      : { kind: 'info', key: 'sign-in-link', title: 'Nothing to revoke', text: LINK_ENDED[answer.why],
+          ...(answer.why === 'used' ? { action: { label: 'Profile', run: () => navigate('more/profile') } } : {}) });
   }
 
   /* The host's diagnostics (a node with a host agent): what the machine
