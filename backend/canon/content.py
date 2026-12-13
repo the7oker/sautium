@@ -1890,8 +1890,9 @@ def decide_residue(groups: list, total: int, titled: bool, band: bool) -> dict:
     some of it, which the residue then leaves to a later tier. Either binds
     only clearly ahead of every rival carrying other recordings
     (_residue_near): a group carrying the pick's own recordings is a
-    duplicate, never a rival, and of duplicates the one with more official
-    releases, then the closest in size, studio, the MBID."""
+    duplicate, never a rival, and of the duplicates that pass the tier's own
+    gate the one with more official releases, then the closest in size,
+    studio, the MBID."""
     named = [g for g in groups if _residue_named(g)]
     if named:
         tier = "named"
@@ -1919,7 +1920,8 @@ def decide_residue(groups: list, total: int, titled: bool, band: bool) -> dict:
         if _residue_near(best, rival):
             return {"reason": "near_tie", "pick": best, "rival": rival}
     dups = [g for g in ranked if g["pairs"] == best["pairs"] and g["namesim"] == best["namesim"]
-            and (not g["is_comp"] or _residue_whole(g, total))]
+            and (not g["is_comp"] or _residue_whole(g, total))
+            and (tier == "named" or _residue_content(g, total))]
     pick = min(dups, key=lambda g: (-g["n_off"], abs(g["rel_total"] - total), g["is_comp"], g["rg"]))
     return {"reason": None, "pick": pick, "rival": None, "rivals": rivals, "tier": tier}
 
@@ -1968,9 +1970,12 @@ SELECT dg.album_id::text AS album_id, dg.title, dg.digest, aa.artist_id::text AS
  ORDER BY ar.name, aa.artist_id, dg.title"""
 _RESIDUE_SCOPE = "AND (aa.artist_id = ANY(%(artists)s::uuid[]) OR a.id = ANY(%(albums)s::uuid[]))"
 
+# An album of two primary artists is asked under each: what one bound, the
+# other's abstention leaves alone.
 _RESIDUE_ABSTAIN_SQL = """
     INSERT INTO album_residue_asked (album_id, digest, reason, best_group, rival_group)
-    VALUES (%(album)s, %(digest)s, %(reason)s, %(best)s, %(rival)s)
+    SELECT %(album)s, %(digest)s, %(reason)s, %(best)s, %(rival)s
+     WHERE EXISTS (SELECT 1 FROM albums WHERE id = %(album)s AND musicbrainz_id IS NULL)
     ON CONFLICT (album_id) DO UPDATE SET digest = EXCLUDED.digest, reason = EXCLUDED.reason,
         best_group = EXCLUDED.best_group, rival_group = EXCLUDED.rival_group, asked_at = now()"""
 
@@ -2009,6 +2014,10 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
           "failed": 0, "abstained": Counter(), "examples": []}
     checked = confirm.required()
     cache: dict = {}
+    if not dry_run:
+        # the list a later tier reads holds only albums still without a group
+        db_execute("DELETE FROM album_residue_asked w USING albums a "
+                   "WHERE a.id = w.album_id AND a.musicbrainz_id IS NOT NULL")
     for (aid, name), albums in by_artist.items():
         try:
             _residue_artist(aid, name, albums, dry_run, checked, cache, st)
@@ -2052,44 +2061,14 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
                 cur.execute(_RESIDUE_ALBUMS_SQL, {"nmin": _RESIDUE_NAME_MIN})
                 facts = {r["album_id"]: r for r in cur.fetchall()}
                 for a in albums:
-                    album = a["album_id"]
-                    f = facts.get(album) or {"total": 0, "titled": False, "band": False}
-                    d = decide_residue(groups.get(album, []), f["total"], f["titled"], f["band"])
-                    if d["reason"] is None and checked:
-                        asks = mb_answers.Asks("album_residue", album, mb_answers.PRIORITY_OWNED)
-                        ok = _residue_confirmed(a, aid, name, mbids, d, f["total"], asks, cache)
-                        if ok is confirm.WAIT:
-                            if not dry_run:
-                                asks.flush()
-                            st["waiting"] += 1
-                            continue
-                        if not ok:
-                            d = {"reason": "unconfirmed", "pick": d["pick"], "rival": None}
-                    if d["reason"] is not None:
-                        st["abstained"][d["reason"]] += 1
-                        cur.execute(_RESIDUE_ABSTAIN_SQL, {
-                            "album": album, "digest": a["digest"], "reason": d["reason"],
-                            "best": d["pick"]["rg"] if d["pick"] else None,
-                            "rival": d["rival"]["rg"] if d["rival"] else None})
-                        continue
-                    pick = d["pick"]
-                    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
-                                "WHERE id = %s AND musicbrainz_id IS NULL", (pick["rg"], album))
-                    if not cur.rowcount:
-                        continue
-                    if len(mbids) == 1:
-                        cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s AND artist_id = %s "
-                                    "AND role = 'primary' AND mbid IS NULL", (mbids[0], album, aid))
-                    if checked:
-                        # the release that covered it: the evidence the editions re-check (apply_artist)
-                        cur.execute("UPDATE album_variants SET release_mbid = %s "
-                                    "WHERE album_id = %s AND release_mbid IS NULL", (pick["rel"], album))
-                    cur.execute("DELETE FROM album_residue_asked WHERE album_id = %s", (album,))
-                    st["bound"] += 1
-                    if len(st["examples"]) < 80:
-                        st["examples"].append("%s — %r -> %r (%s, sim=%.2f cov=%d/%d rel=%d)" % (
-                            name, a["title"], pick["rg_name"], d["tier"], pick["namesim"], pick["cov"],
-                            f["total"], pick["rel_total"]))
+                    cur.execute("SAVEPOINT residue_album")
+                    try:
+                        _residue_album(cur, a, facts, groups, aid, name, mbids, dry_run, checked, cache, st)
+                    except Exception:
+                        cur.execute("ROLLBACK TO SAVEPOINT residue_album")
+                        st["failed"] += 1
+                        logger.error("album residue: %s — %r failed — asked again next pass", name,
+                                     a["title"], exc_info=True)
                 cur.execute("DROP TABLE IF EXISTS _recs")
                 cur.execute(_RESIDUE_DROP)
             if dry_run:
@@ -2101,6 +2080,51 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
             raise
         finally:
             conn.autocommit = True
+
+
+def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str, mbids: list,
+                   dry_run: bool, checked: bool, cache: dict, st: dict) -> None:
+    album = a["album_id"]
+    f = facts.get(album) or {"total": 0, "titled": False, "band": False}
+    d = decide_residue(groups.get(album, []), f["total"], f["titled"], f["band"])
+    release = d["pick"]["rel"] if d["pick"] else None
+    if d["reason"] is None and checked:
+        asks = mb_answers.Asks("album_residue", album, mb_answers.PRIORITY_OWNED)
+        release = _residue_confirmed(a, aid, name, mbids, d, f["total"], asks, cache)
+        if release is confirm.WAIT:
+            if not dry_run:
+                asks.flush()
+            st["waiting"] += 1
+            return
+        if not release:
+            d = {"reason": "unconfirmed", "pick": d["pick"], "rival": None}
+    if d["reason"] is not None:
+        cur.execute(_RESIDUE_ABSTAIN_SQL, {
+            "album": album, "digest": a["digest"], "reason": d["reason"],
+            "best": d["pick"]["rg"] if d["pick"] else None,
+            "rival": d["rival"]["rg"] if d["rival"] else None})
+        if cur.rowcount:
+            st["abstained"][d["reason"]] += 1
+        return
+    pick = d["pick"]
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                "WHERE id = %s AND musicbrainz_id IS NULL", (pick["rg"], album))
+    if not cur.rowcount:
+        return
+    if len(mbids) == 1:
+        cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s AND artist_id = %s "
+                    "AND role = 'primary' AND mbid IS NULL", (mbids[0], album, aid))
+    if checked:
+        # the release that covered it, as MusicBrainz names it now: the
+        # evidence the editions re-check (apply_artist)
+        cur.execute("UPDATE album_variants SET release_mbid = %s "
+                    "WHERE album_id = %s AND release_mbid IS NULL", (release, album))
+    cur.execute("DELETE FROM album_residue_asked WHERE album_id = %s", (album,))
+    st["bound"] += 1
+    if len(st["examples"]) < 80:
+        st["examples"].append("%s — %r -> %r (%s, sim=%.2f cov=%d/%d rel=%d)" % (
+            name, a["title"], pick["rg_name"], d["tier"], pick["namesim"], pick["cov"],
+            f["total"], pick["rel_total"]))
 
 
 # The pick's tracks as MusicBrainz answered them, against the album's files:
@@ -2141,8 +2165,9 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
     track of its recording (or the recording a merge made of it) whose title
     is the file's and whose length fits — a track with no length fits
     nothing. The margin is the node's: the answered lengths must still leave
-    the pick clearly ahead of every rival the node's rows hold. WAIT while an
-    answer is missing; False when they refute it."""
+    the pick clearly ahead of every rival the node's rows hold. The release's
+    MBID as MusicBrainz answered it (a merge's target) when they bear it out;
+    WAIT while an answer is missing; False when they refute it."""
     pick = d["pick"]
     verdicts = {}
     for m in mbids:
@@ -2194,7 +2219,7 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
     if set(fits) != set(pick["best"]):
         return False
     answered["best"] = {track: (fits[track], rec) for track, (_d, rec) in pick["best"].items()}
-    return not any(_residue_near(answered, rival) for rival in d["rivals"])
+    return False if any(_residue_near(answered, rival) for rival in d["rivals"]) else rel.mbid
 
 
 def rename_to_canonical(artist_ids: list = None, dry_run: bool = False,

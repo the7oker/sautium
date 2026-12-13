@@ -804,10 +804,11 @@ the album's name) binds by content, unless a group of the album's own
 title holds some of it. The pick binds only clearly ahead of every rival carrying
 other recordings: no position the rival covers alone, and where both cover
 one, its summed difference a second a position less and at most half the
-rival's. A group of the same recordings is a duplicate, never a rival: the
-one with more official releases binds. An abstention keeps its reason, the
-group it would have taken and its rival (`album_residue_asked`, local,
-private to the assistant) and is asked again only when its digest changes
+rival's. A group of the same recordings is a duplicate, never a rival: of
+those the tier itself would take, the one with more official releases
+binds. An abstention keeps its reason, the group it would have taken and
+its rival (`album_residue_asked`, local, private to the assistant; only
+albums still without a group) and is asked again only when its digest changes
 — the rule's version, `MB_DATA_MARK_SQL`, the album's title, its artists'
 MBIDs, its files' titles and lengths —; a group already set is never
 replaced. On a node fed by slices the pick is re-made on MusicBrainz's

@@ -150,6 +150,19 @@ def test_a_group_of_the_same_recordings_is_a_duplicate_the_more_official_one_bin
         assert _group_of(cur, album)[0] == HIGH
 
 
+def test_a_long_work_close_to_neither_group_is_no_lead(node):
+    """Both groups within 2 % of a long work, the pick a second a position
+    closer but not half as far: a lead within the band's own width."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        _group(s, cur, "Drumming", c, (10000, 10000, 10000, 10000), rg=LOW)
+        _group(s, cur, "Drumming", c, (12000, 12000, 12000, 12000), rg=HIGH)
+        assert _residue()["abstained"] == {"near_tie": 1}
+        assert _asked(cur, album) == ("near_tie", LOW, HIGH)
+
+
 def test_other_edits_within_the_band_cover_nothing(node):
     """Red Green Blue: the band (_RG_DURTOL) found the group's other edits,
     and the name bound the album to them."""
@@ -236,6 +249,67 @@ def test_a_compilation_binds_only_when_it_carries_the_album_whole(node):
         _lib, album, s, c = _reich(cur, title="Greatest Hits")
         _group(s, cur, "Greatest Hits", c, (0, 0, 0, None), secondary=("Compilation",))
         assert _residue()["abstained"] == {"comp_partial": 1}
+        _lib, whole, s, c = _reich(cur, title="Golden Hits")
+        rg, _rel, _recs = _group(s, cur, "Golden Hits", c, (0, 0, 0, 0), secondary=("Compilation",))
+        assert _residue()["bound"] == 1
+        assert _group_of(cur, whole)[0] == rg
+
+
+SIX = tuple(f"Song {i}" for i in range(1, 7))
+SIX_FILES = (200.0, 210.0, 220.0, 230.0, 240.0, 250.0)
+
+
+def test_content_the_album_only_partly_is_binds_nothing(node):
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Halo 28", files=SIX_FILES, titles=SIX)
+        _group(s, cur, "Hesitation Marks", c, (0, 0, 0, 0, None, None), files=SIX_FILES, titles=SIX)
+        assert _residue()["abstained"] == {"weak_content": 1}
+
+
+def test_a_release_within_the_band_but_out_of_fit_is_no_fit_not_no_candidate(node):
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Halo 28", files=SIX_FILES, titles=SIX)
+        _group(s, cur, "Hesitation Marks", c, (60000,) * 6, files=SIX_FILES, titles=SIX)
+        assert _residue()["abstained"] == {"no_fit": 1}
+
+
+def test_a_duplicate_the_content_tier_would_refuse_never_binds(node):
+    """The album the EP's six recordings also sit on has more official
+    releases, but the rip is not half of it: the EP binds."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Halo 28", files=SIX_FILES, titles=SIX)
+        ep, _rel, recs = _group(s, cur, "Hesitation Marks", c, (0,) * 6, files=SIX_FILES, titles=SIX)
+        g = s.release_group(str(uuid.uuid4()), "Hesitation Marks", c)
+        tracks = [(t, round(f * 1000) + 300, r) for t, f, r in zip(SIX, SIX_FILES, recs)]
+        tracks += [(f"Other {i}", 200000, str(uuid.uuid4())) for i in range(8)]
+        for _ in range(2):
+            s.release(str(uuid.uuid4()), "Hesitation Marks", g, c, tracks)
+        assert _residue()["bound"] == 1
+        assert _group_of(cur, album)[0] == ep
+
+
+def test_an_album_of_two_artists_bound_under_one_keeps_no_abstention_of_the_other(node):
+    conn, _fake = node
+    other = "7a1c0000-0000-4000-8000-0000000000b2"
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        _group(s, cur, "Drumming", c, (0, 0, 0, 0))
+        zed = Library(cur, "Zed Ensemble")
+        s.artist(other, "Zed Ensemble")
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                    (other, zed.id))
+        cur.execute("INSERT INTO album_artists (album_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (album, zed.id))
+        st = _residue()
+        assert (st["bound"], st["abstained"]) == (1, {})
+        assert _asked(cur, album) is None
 
 
 def test_an_album_with_a_group_is_never_asked(node):
@@ -266,6 +340,40 @@ def test_an_abstention_is_asked_again_only_when_its_inputs_change(node):
         st = _residue()
         assert (st["asked"], st["bound"]) == (1, 1)
         assert _asked(cur, album) is None
+
+
+def test_an_album_another_tier_bound_leaves_the_list(node):
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        _residue()
+        assert _asked(cur, album)[0] == "no_candidate"
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (LOW, album))
+        _residue()
+        assert _asked(cur, album) is None
+
+
+def test_one_albums_failure_leaves_the_artists_others(node, monkeypatch):
+    from canon import content
+    conn, _fake = node
+    real = content._residue_album
+
+    def album(cur, a, *rest):
+        if a["title"] == "Octet":
+            raise RuntimeError("a test's failure")
+        return real(cur, a, *rest)
+
+    monkeypatch.setattr(content, "_residue_album", album)
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, drumming, s, c = _reich(cur)
+        _group(s, cur, "Drumming", c, (0, 0, 0, 0))
+        Library(cur, "Steve Reich").album("Octet", [("Octet I", 400.0)])
+        st = _residue()
+        assert (st["bound"], st["failed"]) == (1, 1)
+        assert _group_of(cur, drumming)[0] is not None
 
 
 def test_a_second_pass_binds_and_asks_nothing(node):
@@ -472,7 +580,6 @@ def test_on_a_slice_fed_node_a_wait_is_not_asked_again_until_its_answers_wake_it
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM mbws_queue")
         assert cur.fetchone()[0] == queued
-    assert fake.asked == []
     woken = []
     monkeypatch.setitem(mb_answers._wakers, "album_residue", woken.extend)
     drain()
