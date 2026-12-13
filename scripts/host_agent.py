@@ -59,6 +59,7 @@ import errno
 import fcntl
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import json
 import os
@@ -85,6 +86,16 @@ STARTER_API = 1
 VERBS = ("check", "update", "diagnostics",
          "hqplayer", "hqplayer-start", "hqplayer-stop", "hqplayer-restart", "hqplayer-set", "power",
          "stop", "reboot", "poweroff")
+# An update's stages, each said to the node as the update enters it while the
+# node still runs (UPDATE-STAGES-1, B-412): the release's signature checked,
+# its image downloaded or built here, the node stopped for the database's
+# copy. The node's host_update_stage ENUM (001_initial.sql) and
+# backend/host_channel.py hold the same (a test holds the three together)
+STAGES = ("verify", "download", "build", "stop")
+# The state's record of what the last update measured here — the database's
+# copy (its size, its time) and the rest of the node's time away — said with
+# every answer of an update: the next one's expected length
+UPDATE_TIMES = "update_times"
 # The machine itself restarted or turned off (PI-POWER-1, B-361) — logind's
 # acts — and the node alone stopped for a person to power the machine by
 # hand: each stops the node first, each container within its own grace
@@ -822,16 +833,18 @@ def _copy_room(root: Path, env: Dict[str, str]) -> Tuple[int, int, int]:
     return int(size), int(kept), free
 
 
-def _room_for_copy(root: Path, env: Dict[str, str]) -> None:
+def _room_for_copy(root: Path, env: Dict[str, str]) -> int:
     """The copy needs the database's size again on the volume, with room to
     spare: a full disk would stop PostgreSQL, the node's and the way back's.
     What earlier updates left beside the database counts as room: the update
     drops it before its copy. Asked before the build, where a refusal costs
-    none, and again after it: the image lands on the same disk."""
+    none, and again after it: the image lands on the same disk. The
+    database's size."""
     size, kept, free = _copy_room(root, env)
     if free + kept < size * 1.2 + (1 << 30):
         raise NoRoom("refused", f"the database ({size >> 20} MB) has no room for its copy beside it "
                                 f"({(free + kept) >> 20} MB free): nothing moved")
+    return size
 
 
 def _there(ask, name: str) -> Optional[bool]:
@@ -1156,7 +1169,8 @@ def _go_back(state: dict, root: Path, env: Dict[str, str], moving: dict, now: fl
     return outcome, f"Sautium {moving['name'][1:]} {why}: {back}", moving["name"], None
 
 
-def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, Optional[str], Optional[str]]:
+def verb_update(state: dict, now: float, root: Path = None,
+                say=None) -> Tuple[str, str, Optional[str], Optional[str]]:
     """C4's update, unattended once the person asked: verify, take the
     image the verified release names by digest — pulled, or already here —
     or build it from a tree git made of that commit where the release names
@@ -1172,8 +1186,14 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
     for a day, nor is an update that found nothing to do. The outgoing container's log is kept before the
     container goes, and PostgreSQL's lines of .env follow the machine's
     memory — by this body's own table, read before the checkout moves; the
-    way back leaves them: they are the machine's, not a release's."""
+    way back leaves them: they are the machine's, not a release's.
+
+    `say(stage, size=None)` tells the node each stage of STAGES as the
+    update enters it, while the node still runs to hear it (B-412); what
+    the update measured of the node's time away is kept for the next one's
+    expected length (UPDATE_TIMES), and said with every answer."""
     root = root or ROOT
+    say = say or (lambda stage, size=None: None)
     if state.get("moving"):
         return "floor", "an update is still being put back; the agent tries again at its next start", None, None
     noop = state.get("update_noop_at")
@@ -1197,6 +1217,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             if not _drop_unused(state, root):
                 raise
             _database_ready(root, env)
+        say("verify")
         found = survey(root)
         state["check_at"] = now
         if not found["offered"]:
@@ -1236,6 +1257,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 short = room_refusal(planned, root, max(0, int(size * 1.2) - kept))
                 if short:
                     return "refused", f"{short}: free some space and ask again. Nothing moved", name, None
+                say("download", planned.size)
                 reference, unpulled = images.pull(planned, docker(root), anonymous_config(root), log)
         if reference:
             # Remembered before anything can stop the update: an image whose
@@ -1256,6 +1278,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                                    f"{refusal}: this machine takes the next release that has one. Nothing "
                                    "moved"), name, None
             log(f"building {tag} from {name} ({commit}) on this machine: {unpulled}")
+            say("build")
             # A build is the heaviest thing a forged request asks for: once a day,
             # whatever ends it
             state["update_failed"] = {"commit": commit, "at": now}
@@ -1281,7 +1304,7 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             if archive.returncode != 0:
                 return "failed", f"git archive of {name} failed: nothing moved", name, None
         try:
-            _room_for_copy(root, env)
+            database_bytes = _room_for_copy(root, env)
         except NoRoom as e:
             # The image took the room the copy needs (the two were sized
             # together before the pull; the sizes are estimates). Left there
@@ -1316,12 +1339,21 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
             # Nothing moved: a node that was stopped whole stays so
             compose("stop", "postgres", root=root, check=False)
     healthy, why = False, None
+    times = state.setdefault(UPDATE_TIMES, {})
     try:
+        say("stop")
         log("stopping the node, then the copy of its database")
+        # Lengths on the monotonic clock: a Pi with no RTC steps its wall
+        # clock at boot, never this one
+        stopping = time.monotonic()
         stop_backend(root)
         keep_log(root, "update")
+        copying = time.monotonic()
         moving["copy"] = _snapshot(root, env)
+        copied = time.monotonic()
+        times.update(copied_bytes=database_bytes, copy_seconds=round(copied - copying, 1))
         save_state(state, root)
+        log(f"the database's copy ({database_bytes >> 20} MB) took {copied - copying:.0f} s")
         log(f"moving the checkout to {name} and starting it")
         git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, root=root)
         set_env(root / ".env", "SAUTIUM_BACKEND_IMAGE", tag)
@@ -1331,11 +1363,14 @@ def verb_update(state: dict, now: float, root: Path = None) -> Tuple[str, str, O
                 [f"{key}={postgres[key]}" for key in changed] + [f"{key} removed" for key in removed]))
         said = _healthy(root)
         if said is not None:
+            # A start that failed ran out its wait: it measures no start
             why = f"did not come up healthy ({said})"
-        elif _body_answers(root):
-            healthy = True
         else:
-            why = "came up, but its host agent does not start"
+            times["restart_seconds"] = round(copying - stopping + time.monotonic() - copied, 1)
+            if _body_answers(root):
+                healthy = True
+            else:
+                why = "came up, but its host agent does not start"
     except Exception as e:                # whatever stopped it, the way back below runs
         why = f"could not be put in place ({getattr(e, 'detail', None) or f'{type(e).__name__}: {e}'})"
         log(f"the update stopped: {why}")
@@ -2405,16 +2440,36 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def answer(verb: str, outcome: str, detail: str, release: Optional[str], report: Optional[str],
-           key: bytes, api: str = NODE_API, replayed: bool = False, root: Path = None) -> bool:
+           key: bytes, api: str = NODE_API, replayed: bool = False, root: Path = None,
+           times: Optional[dict] = None) -> bool:
     """The answer through the node's API, signed as auth_hmac's canonical
     string has it with the channel's key: False when the node did not take it
-    (logged). The node may be hostile: no redirect, ten seconds, its body
-    unread. `replayed`: an earlier run's answer the node missed, said again
+    (logged). `replayed`: an earlier run's answer the node missed, said again
     — no answer to what the node asks now. `root`, this checkout's folder:
-    what the node's words say a console command with (B-303)."""
-    body = json.dumps({"verb": verb, "outcome": outcome, "detail": detail[:DETAIL_MAX],
-                       "release": release, "report": report, "replayed": replayed,
-                       "root": str(root or ROOT)}).encode()
+    what the node's words say a console command with (B-303). `times`, an
+    update's: what the last update measured here (UPDATE_TIMES)."""
+    said = {"verb": verb, "outcome": outcome, "detail": detail[:DETAIL_MAX], "release": release,
+            "report": report, "replayed": replayed, "root": str(root or ROOT)}
+    if times:
+        said["times"] = times
+    return _post(said, key, api, f"the answer to {verb}")
+
+
+def tell_stage(stage: str, size: Optional[int], key: bytes, api: str = NODE_API, root: Path = None) -> bool:
+    """An update's stage, told to the node as the update enters it (B-412):
+    `size`, a download's bytes at most. Said once, never again in a later
+    run — a stage told late is no longer the stage — and never the update's
+    failure: a node that does not take it is logged, and the update goes on."""
+    return _post({"verb": "update", "stage": stage, "size": size, "root": str(root or ROOT)}, key, api,
+                 f"the update's stage {stage}")
+
+
+def _post(said: dict, key: bytes, api: str, what: str) -> bool:
+    """`said` through the node's API on the answer's path, signed as
+    auth_hmac's canonical string has it with the channel's key: False when
+    the node did not take it (logged). The node may be hostile: no
+    redirect, ten seconds, its body unread."""
+    body = json.dumps(said).encode()
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     digest = hashlib.sha256(body).hexdigest()
     sig = hmac.new(key, f"POST\n{ANSWER_PATH}\n{ts}\n{nonce}\n{digest}".encode(), hashlib.sha256).hexdigest()
@@ -2433,8 +2488,10 @@ def answer(verb: str, outcome: str, detail: str, release: Optional[str], report:
     try:
         with opener.open(request, timeout=10) as response:
             return 200 <= response.status < 300
-    except (urllib.error.URLError, OSError) as e:
-        log(f"the node did not take the answer to {verb}: {e}")
+    # A status line http.client cannot parse (BadStatusLine) is no OSError:
+    # a hostile node must not fail an update by a stage's answer
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        log(f"the node did not take {what}: {e!r}")
         return False
     finally:
         signal.alarm(0)
@@ -2527,7 +2584,8 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
             # agent"): the checkout a refusal says the command in stays out
             log(f"{verb}: {outcome} — {detail.replace(str(root), '<checkout>')}")
             unsent = state.setdefault("unsent", {})
-            if answer(verb, outcome, detail, release, report, key, api, replayed, root):
+            if answer(verb, outcome, detail, release, report, key, api, replayed, root,
+                      times=state.get(UPDATE_TIMES) if verb == "update" else None):
                 unsent.pop(verb, None)
             elif verb != "power" and verb not in MACHINE_ACTS:
                 # The node was down (an update that could not start it): the
@@ -2575,8 +2633,13 @@ def run(root: Path = None, api: str = NODE_API, now: Optional[float] = None,
                 continue                    # answered with its lead's act, below
             moment = time.time() if now is None else now
             table = verbs or VERB
-            act = table[verb] if verb != "hqplayer-set" else (
-                lambda s, m, r: table["hqplayer-set"](s, m, r, names=settings))
+            if verb == "hqplayer-set":
+                act = lambda s, m, r: table["hqplayer-set"](s, m, r, names=settings)
+            elif verb == "update":
+                act = lambda s, m, r: table["update"](
+                    s, m, r, say=lambda stage, size=None: tell_stage(stage, size, key, api, root))
+            else:
+                act = table[verb]
             try:
                 outcome, detail, release, report = act(state, moment, root)
             except Refusal as r:
