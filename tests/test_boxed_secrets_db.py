@@ -630,6 +630,7 @@ def link_node(node, monkeypatch):
     monkeypatch.delenv("UVICORN_PORT", raising=False)
     monkeypatch.setattr(device_auth, "_link", None)
     monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
+    monkeypatch.setattr(device_auth, "_links_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_epoch_cache", None)
     monkeypatch.setattr(device_auth, "_pin_recorded", 0)
     monkeypatch.setattr(device_auth, "_pin_unrecorded", 0)
@@ -639,6 +640,7 @@ def link_node(node, monkeypatch):
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key IN (%s, 'auth.token_epoch')", (device_auth.PIN_FAILURES_KEY,))
+        cur.execute("TRUNCATE pairing_codes, sign_in_link_codes")
     app = FastAPI()
     for module in (auth_router, settings_router):
         app.include_router(module.router)
@@ -698,8 +700,10 @@ def test_a_sign_in_link_pairs_one_browser_once_and_its_use_is_said(link_node, mo
     assert _report(node, "change.sign_in_link")["data"]["count"] == 1    # a refusal is no use
     assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None    # a spent link is no guess
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
-        cur.execute("SELECT 1 FROM pairing_codes WHERE digest = %s", (device_auth._digest(code),))
-        assert cur.fetchone()                                # the node's record of what it minted
+        cur.execute("SELECT 1 FROM sign_in_link_codes WHERE digest = %s", (device_auth._digest(code),))
+        assert cur.fetchone()                                # the node's record of the links it made
+        cur.execute("SELECT count(*) FROM pairing_codes")
+        assert cur.fetchone()[0] == 0                        # the host's record is the host's codes alone
     assert code not in json.dumps(used)
     assert code not in node.caplog.text and code.lower() not in node.caplog.text
     assert "sign-in link made" in node.caplog.text and "a sign-in link paired a browser" in node.caplog.text
@@ -743,7 +747,7 @@ def test_a_token_signed_out_while_its_request_was_on_its_way_makes_no_link(link_
     of the live link or the minted record is spent."""
     node = link_node
     _, live = _make_link(node)
-    minted = list(device_auth._minted)
+    minted = list(device_auth._minted), list(device_auth._links_minted)
     made = device_auth.mint_link
 
     def signed_out_on_the_way(*args):
@@ -752,7 +756,7 @@ def test_a_token_signed_out_while_its_request_was_on_its_way_makes_no_link(link_
     monkeypatch.setattr(device_auth, "mint_link", signed_out_on_the_way)
     r, _ = _signed(node, "/api/auth/sign-in-link", {})
     assert r.status_code == 401 and r.headers["x-sautium-auth-error"] == "bad-sig"
-    assert list(device_auth._minted) == minted
+    assert (list(device_auth._minted), list(device_auth._links_minted)) == minted
     assert _pair(node, live) == (401, None)                  # the epoch's move ended the one before
     monkeypatch.setattr(device_auth, "mint_link", made)
     _, code = _make_link(node)                               # the token of now makes one
@@ -834,3 +838,164 @@ def test_the_link_is_made_on_the_box_alone_and_for_a_signer_alone(link_node):
     r = _signed_post(link_node, "/api/auth/sign-in-link", b"{}")
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     assert device_auth._link is None
+
+
+# -- Sign out › "All other devices", bound to the token that signed it (B-427 F2) --
+
+class _BothChecked:
+    """Between the signing middleware and the routes: a request to `path`
+    waits here until `count` of them have been checked, so each was checked
+    before any acts — two sign-outs sent at once, signed by the one token
+    every paired browser holds."""
+
+    def __init__(self, app, path: str, count: int):
+        self.app, self.path, self.count = app, path, count
+        self.arrived = 0
+        self.all_in = asyncio.Event()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] == self.path:
+            self.arrived += 1
+            if self.arrived == self.count:
+                self.all_in.set()
+            await self.all_in.wait()
+        await self.app(scope, receive, send)
+
+
+def _at_once(node, path, count):
+    """`count` sealed requests to `path`, each signed with the device token
+    of now, sent at once through the signing middleware, each checked before
+    any acts (_BothChecked): `(status, opened answer)` of each."""
+    import httpx
+
+    import auth_hmac
+    from test_request_signing import signed
+    key = device_auth.current_token(auth_router._secret()).encode()
+    sent = []
+    for _ in range(count):
+        envelope, open_ = _seal(node.client, {})
+        body = json.dumps(envelope).encode()
+        sent.append((body, {**signed("POST", path, body, key=key), "Content-Type": "application/json"}, open_))
+    app = FastAPI()
+    app.include_router(auth_router.router)
+    app.add_middleware(_BothChecked, path=path, count=count)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+
+    async def send_all():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+            return await asyncio.gather(*(c.post(path, content=body, headers=headers)
+                                          for body, headers, _ in sent))
+    answers = asyncio.run(send_all())
+    return [(r.status_code, open_(r) if r.status_code == 200 else None)
+            for r, (_, _, open_) in zip(answers, sent)]
+
+
+def _signs(node, token):
+    """Whether a request `token` signs passes the signing middleware."""
+    from test_request_signing import signed
+    body = b"{}"
+    r = node.signed_client.post("/api/auth/sign-in-link", content=body,
+                                headers={**signed("POST", "/api/auth/sign-in-link", body, key=token.encode()),
+                                         "Content-Type": "application/json"})
+    return r.headers.get("x-sautium-auth-error") != "bad-sig"
+
+
+def test_two_sign_outs_signed_by_one_token_at_once_move_the_epoch_once(link_node):
+    """Two "All other devices" from browsers that hold the one token — two
+    tabs of a browser, or the owner's phone and another device — are both
+    checked under the epoch of now. The first to act moves it and takes the
+    new token; the second moves nothing and takes none (`already`): it never
+    ends the token the first was just handed, and no answer is a 401 a page
+    reads as its own token's death."""
+    node = link_node
+    old = device_auth.current_token(auth_router._secret())
+    answers = _at_once(node, "/api/auth/logout-all", 2)
+    new = device_auth.current_token(auth_router._secret())
+    assert [status for status, _ in answers] == [200, 200]
+    assert new != old
+    assert sorted((a for _, a in answers), key=lambda a: "token" in a) == [{"already": True}, {"token": new}]
+    assert _setting(node.dsn, "auth.token_epoch") == 1                 # moved once
+    assert _signs(node, new) and not _signs(node, old)
+
+
+def test_a_sign_out_whose_token_ended_on_its_way_moves_nothing_and_takes_nothing(link_node, monkeypatch):
+    """B-427 F2, as PAIR-LINK-1's F1: another sign-out lands between this
+    one's check and its act. Before, this one moved the epoch again and its
+    signer took the newest token, so a device the owner had just signed out
+    stayed signed in, and the owner was out. Now it moves nothing and is
+    handed no token: the token the first sign-out handed out stays the one
+    that signs."""
+    node = link_node
+    acted = device_auth.sign_out_others
+    landed = []
+
+    def another_landed_first(*args):
+        device_auth.bump_epoch()
+        landed.append(device_auth.current_token(auth_router._secret()))
+        return acted(*args)
+    monkeypatch.setattr(device_auth, "sign_out_others", another_landed_first)
+    r, answer = _signed(node, "/api/auth/logout-all", {})
+    assert r.status_code == 200 and answer == {"already": True}
+    assert device_auth.current_token(auth_router._secret()) == landed[0]
+    assert _setting(node.dsn, "auth.token_epoch") == 1
+    assert _signs(node, landed[0])
+    monkeypatch.setattr(device_auth, "sign_out_others", acted)
+    r, answer = _signed(node, "/api/auth/logout-all", {})          # the token of now signs the others out
+    assert answer == {"token": device_auth.current_token(auth_router._secret())}
+    assert _setting(node.dsn, "auth.token_epoch") == 2
+
+
+def test_the_hosts_own_key_signs_every_other_device_out_bound_to_no_token(link_node):
+    """The launcher and the MCP server sign with the server secret, which no
+    epoch ends: their sign-out moves the epoch, and the token comes back."""
+    from test_request_signing import signed
+    node = link_node
+    envelope, open_ = _seal(node.client, {})
+    body = json.dumps(envelope).encode()
+    r = node.signed_client.post("/api/auth/logout-all", content=body,
+                                headers={**signed("POST", "/api/auth/logout-all", body, key=auth_router._secret()),
+                                         "Content-Type": "application/json"})
+    assert r.status_code == 200
+    assert open_(r) == {"token": device_auth.current_token(auth_router._secret())}
+    assert _setting(node.dsn, "auth.token_epoch") == 1
+
+
+# -- the links' own record of what they minted (B-427 F3) -------------------------
+
+@pytest.mark.parametrize("node", ["anonymous"], indirect=True)
+def test_more_opens_of_add_a_device_than_the_hosts_record_keeps_leave_the_hosts_codes_alone(node, link_node,
+                                                                                            monkeypatch):
+    """Every open of Add a device makes a link. In one record with the
+    host's codes, _MINTED_KEEP opens pushed the host's older codes out, and
+    an expired QR's code was then told as a guess. The links have a record
+    of their own: after _MINTED_KEEP + 1 opens, the host's expired code is
+    still no guess, and the host's record holds the host's code alone. The
+    links' record keeps its newest _LINKS_KEEP, so a link older than that is
+    told. A restart reads both records back. The opens go through the act
+    the route runs (mint_link, under the token of now), the last through
+    the signed route itself: a thousand round trips through the box would
+    take half a minute and test the box no further."""
+    node = link_node
+    expired = device_auth.issue_pin()
+    monkeypatch.setattr(device_auth, "_pin", None)                      # its minutes ran out
+    secret = auth_router._secret()
+    token_digest = hashlib.sha256(device_auth.current_token(secret).encode()).digest()
+    codes = [device_auth.mint_link(secret, token_digest)["code"] for _ in range(device_auth._MINTED_KEEP)]
+    codes.append(_make_link(node)[1])
+    assert _pair(node, expired) == (401, None)
+    assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT digest FROM pairing_codes")
+        assert [bytes(d) for d, in cur.fetchall()] == [device_auth._digest(expired)]
+        cur.execute("SELECT count(*) FROM sign_in_link_codes")
+        assert cur.fetchone()[0] == device_auth._LINKS_KEEP
+    device_auth._minted.clear()                                         # the restart: a new process
+    device_auth._links_minted.clear()
+    device_auth._load_minted()
+    assert list(device_auth._minted) == [device_auth._digest(expired)]
+    assert list(device_auth._links_minted) == [device_auth._digest(c) for c in codes[-device_auth._LINKS_KEEP:]]
+    assert _pair(node, expired) == (401, None)
+    assert _pair(node, codes[-2]) == (401, None)                        # replaced: no guess
+    assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY) is None
+    assert _pair(node, codes[0]) == (401, None)                         # past the links' keep: told
+    assert _setting(node.dsn, device_auth.PIN_FAILURES_KEY)["count"] == 1

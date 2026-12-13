@@ -183,8 +183,9 @@ const session = {};
 const asked = [], sent = {}, sealed = {}, how = {};
 const ctx = {
   // The page's listeners by event, for a scenario to fire (storage)
+  // `dispatched`: the events the page sent its window (auth-required: the gate)
   window: { listeners: {}, addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
-            dispatchEvent() {} },
+            dispatched: [], dispatchEvent(e) { this.dispatched.push(e.type); } },
   localStorage: {
     getItem: (k) => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -201,7 +202,7 @@ const ctx = {
   document: { readyState: 'complete', addEventListener() {},
               getElementById: (id) => (cfg.gate && id === 'auth-gate' ? {} : null) },
   history: { replaced: [], replaceState(state, title, url) { this.replaced.push(url); } },
-  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout,
+  crypto: globalThis.crypto, Headers, URL, TextEncoder, TextDecoder, console, setTimeout, clearTimeout, CustomEvent,
   Request: class extends Request { constructor(input, init) { super(new URL(String(input), origin), init); } },
   btoa, atob, Uint8Array, BigInt, DataView, JSON,
 };
@@ -269,6 +270,7 @@ ctx.fetch = ctx.window.fetch;      // the page's global is its window
   }
   process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, store, session,
                                          reloads: ctx.location.reloads, replaced: ctx.history.replaced,
+                                         dispatched: ctx.window.dispatched,
                                          node: hex(identity.publicKey) }));
 })();
 """
@@ -489,7 +491,7 @@ def test_an_account_without_a_password_changes_on_the_code_its_host_shows(rotati
     for the change by the pairing code it shows now, carried in the box."""
     change, done = rotations
     monkeypatch.setattr(device_auth, "account_anonymous", lambda: True)
-    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda *record: None)    # no database here
     code = device_auth.issue_pin()
     for wrong in ({}, {"pin": ""}, {"pin": "AAAA-AAAA"}, {"current_password": "the right one"}):
         assert change(username="named", password="a password now amber lanterns ford", **wrong).status_code == 403, wrong
@@ -936,6 +938,37 @@ def test_signing_out_every_other_device_keeps_this_one_on_the_fresh_token():
     assert out["store"]["sautium.device_token"] == "old token"
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_sign_out_the_node_found_done_already_is_done_only_where_the_newer_token_is_here():
+    """B-427 F2: another sign-out ended the token this one was signed with
+    while it was on its way, and the node answers `already`, with no token.
+    If that sign-out was another tab of this browser, its answer has put the
+    newer token in storage: this one is done, and the page stays. If another
+    device made it, this browser's token died with the rest: it goes, and
+    the gate stands, as for any dead token (no toast: app-shell
+    signOutOthersSaid). A tab whose answer lands later is put right by the
+    storage listener."""
+    already = {"/api/auth/logout-all": [[200, {}, {"already": True}]]}
+    other_tab_first = ("window.onTaken = async (path) => { if (path === '/api/auth/logout-all') "
+                       "localStorage.setItem('sautium.device_token', 'newer token'); }; ")
+    out = _page(other_tab_first + "return await window.Sautium.auth.logoutEverywhere()",
+                store=dict(_SIGNED_IN), replies=already)
+    assert out["result"] is True and out["store"]["sautium.device_token"] == "newer token"
+    assert out["dispatched"] == [] and out["reloads"] == 0
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN), replies=already)
+    assert out["result"] is None and "sautium.device_token" not in out["store"]
+    assert out["dispatched"] == ["sautium:auth-required"] and out["reloads"] == 0
+    other_tab_dropped_it = ("window.onTaken = async (path) => { if (path === '/api/auth/logout-all') "
+                            "localStorage.removeItem('sautium.device_token'); }; ")
+    out = _page(other_tab_dropped_it + "return await window.Sautium.auth.logoutEverywhere()",
+                store=dict(_SIGNED_IN), replies=already)
+    assert out["result"] is None and out["dispatched"] == ["sautium:auth-required"]
+    out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[200]]})
+    assert out["result"] is True and out["store"]["sautium.device_token"] == "fresh token"
+    assert out["dispatched"] == []
+
+
 # Profile's Sign out sheet (app-shell.js signOutWords + askSignOut) under node,
 # beside stand-ins for what it calls: the host's place as a marker, the
 # sheet's shell (openModal: its dismissal resolves the value it was given)
@@ -966,7 +999,8 @@ eval(shell.slice(a, b));
     if (act === 'dismiss') sheet.dismiss(); else sheet.els[act].click();
     acts[act] = await asked;
   }
-  console.log(JSON.stringify({ words, acts, html: sheet.html, cancelFocused: sheet.els['[data-cancel]'].focused }));
+  const said = [true, false, null].map(signOutOthersSaid);
+  console.log(JSON.stringify({ words, acts, said, html: sheet.html, cancelFocused: sheet.els['[data-cancel]'].focused }));
 })();
 """
 
@@ -997,6 +1031,10 @@ def test_the_sign_out_sheet_says_the_way_back_before_the_tap():
         assert words["others"].endswith("This one stays signed in.")
     assert out["acts"] == {"[data-here]": "here", "[data-others]": "others", "[data-cancel]": None, "dismiss": None}
     assert out["cancelFocused"] is True
+    done, refused, signed_out = out["said"]
+    assert done["kind"] == "success" and done["title"] == "Other devices signed out"
+    assert refused["kind"] == "error" and refused["text"] == "The node did not take it. Try again."
+    assert signed_out is None                    # signed out here meanwhile: the gate speaks
     assert ">This device<" in out["html"] and ">All other devices<" in out["html"] and ">Cancel<" in out["html"]
     assert "you need the account password.|Signing out here revokes nothing" in out["html"]
 
@@ -1052,7 +1090,7 @@ def test_the_pairing_code_is_the_hosts_to_read(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_hmac, "_seen_wall", [])
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     monkeypatch.setattr(device_auth, "_pin", None)
-    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda *record: None)    # no database here
     app = FastAPI()
     app.include_router(auth.router)
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
@@ -1204,7 +1242,7 @@ def test_a_try_let_in_holds_the_door_until_its_answer_however_long_it_takes(logi
 def test_a_change_without_the_hosts_code_costs_its_code_nothing(rotations, monkeypatch):
     change, _done = rotations
     monkeypatch.setattr(device_auth, "account_anonymous", lambda: True)
-    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda *record: None)    # no database here
     code = device_auth.issue_pin()
     told = []
 

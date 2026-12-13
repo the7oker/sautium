@@ -1624,6 +1624,24 @@ user brings.
   the address (the link escaping is what it adds to the threat model). It
   stays a pairing and nothing more: `vouch_identity` takes the host's code
   alone, so a link never changes who the node is.
+- **"All other devices" acts under the token that signed it, and the
+  links keep a record of their own (2026-12-13, AUTH-LOWS-1, B-427,
+  PAIR-LINK-1's review round 2).** Before, a sign-out checked under the old
+  epoch could reach its act after another had moved it: it moved the epoch
+  again, and its signer took the newest token. Every paired browser holds
+  the one token, and the middleware checks the headers before it reads the
+  body, so a device the owner had just signed out could stay in that way.
+  Now the act is bound to the token's digest the middleware checked, as
+  the link's making is (`device_auth.sign_out_others`). A request whose
+  token ended on its way moves nothing and gets `already`, a 200 with no
+  token. It is a 200 and not a 401 because the browser's other tab that
+  came first may hold the new token. The page reads `already` as done
+  where its stored token moved on, and as signed out (the gate) where it
+  did not. A second tap on one page never reaches the node: `onceInFlight`
+  holds the whole flow. The link codes moved from `pairing_codes` to
+  `sign_in_link_codes`, which keeps the newest 256. In the shared record,
+  about 1 024 opens of Add a device pushed the host's older codes out, and
+  a stale QR's code was then counted as a guess.
 
 ### Streaming is a demo channel (2026-09-17)
 

@@ -258,6 +258,14 @@ def _runs_no_model() -> bool:
     return not hardware_profile.resolve().ml_available
 
 
+def _signed_by(request: Request):
+    """The digest of the device token the signing middleware checked this
+    request against (auth_hmac: state.token_digest), or None for the host's
+    own key: what an act that hands out a credential or ends the others'
+    binds to (device_auth._signed_grant)."""
+    return request.state.token_digest if request.state.signer == "device" else None
+
+
 @router.post("/sign-in-link")
 async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
     """Profile › "Add a device" (B-424): as it opens, a paired browser has
@@ -280,8 +288,7 @@ async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
     port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
     if not await asyncio.to_thread(links._own_addresses):
         return reply({"links": [], "pair_seconds": 0})
-    signed_by = request.state.token_digest if request.state.signer == "device" else None
-    made = await asyncio.to_thread(device_auth.mint_link, _secret(), signed_by)
+    made = await asyncio.to_thread(device_auth.mint_link, _secret(), _signed_by(request))
     if made is None:
         raise HTTPException(status_code=401, detail="this device was signed out",
                             headers={"X-Sautium-Auth-Error": "bad-sig"})
@@ -588,14 +595,23 @@ async def change_identity(opened=boxed(ChangeIdentityRequest)) -> dict:
 
 
 @router.post("/logout-all")
-async def logout_all(opened=boxed(EmptyPayload)) -> dict:
+async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     """Invalidate every device token, including the caller's — then hand the
     caller a fresh one so the browser that pressed the button stays signed in.
     Requires a valid signature, so only an already-authenticated client (or
-    the host) can trigger it. The fresh token rides back in the box."""
+    the host) can trigger it. The fresh token rides back in the box.
+
+    Bound to the token that signed it (device_auth.sign_out_others). If
+    another sign-out or an identity change ended that token while this
+    request was on its way, the answer is `already`: no bump and no token.
+    The others are out already. It is a 200, not the middleware's 401: the
+    sign-out that came first may be another tab of this same browser, which
+    shares its storage and so the new token. auth.js reads `already` as
+    done where the stored token moved on, and as signed out where it did
+    not."""
     _, reply = opened
-    device_auth.bump_epoch()
-    return reply({"token": device_auth.current_token(_secret())})
+    token = device_auth.sign_out_others(_secret(), _signed_by(request))
+    return reply({"token": token} if token else {"already": True})
 
 
 def _host_only(request: Request) -> None:
