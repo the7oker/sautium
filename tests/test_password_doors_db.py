@@ -448,6 +448,7 @@ def test_a_code_this_node_minted_before_a_restart_is_not_told(db, monkeypatch):
     with db.cursor() as cur:
         cur.execute("DELETE FROM pairing_codes")
     monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
+    monkeypatch.setattr(device_auth, "_links_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_pin", None)
     monkeypatch.setattr(device_auth, "_pin_prev", None)
     monkeypatch.setattr(device_auth, "_MINTED_KEEP", 3)
@@ -470,7 +471,7 @@ def test_a_code_the_record_did_not_take_changes_nothing(monkeypatch):
     """A code is in the node's record before it exists (B-161): a record that
     cannot be written fails the rotation and leaves the outstanding code and
     its predecessor's grace as they were (RELEASE-FIXES-2, L8)."""
-    def refused(digest):
+    def refused(table, keep, digest):
         raise psycopg2.OperationalError("the database went away")
     live = {"code": "LIVE", "expires_at": device_auth.time.time() + 60}
     grace = {"code": "BEFORE", "valid_until": device_auth.time.time() + 10}

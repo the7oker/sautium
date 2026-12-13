@@ -79,6 +79,14 @@
     } catch { /* nothing to do — auth degrades to "log in every load" */ }
   }
 
+  // The token this browser holds is dead (an epoch bumped by a password
+  // change or "All other devices", or a different node answering on this
+  // address now): it goes, and the gate stands
+  function tokenDied() {
+    setToken("");
+    window.dispatchEvent(new CustomEvent("sautium:auth-required"));
+  }
+
   // A pin is a node's identity key, 32 bytes in hex, or nothing: an empty or
   // malformed value pins no node, and is never written.
   const KEY_FORM = /^[0-9a-f]{64}$/;
@@ -254,12 +262,9 @@
       }
     } else if (authError === "bad-sig") {
       // The token the browser still holds is the one the server refused, so
-      // it is genuinely dead (epoch bumped by a password change or "log out
-      // everywhere", or a different node answering on this address now).
-      // Any other 401 is the route's own verdict (e.g. an expired media URL)
-      // and says nothing about the token.
-      setToken("");
-      window.dispatchEvent(new CustomEvent("sautium:auth-required"));
+      // it is genuinely dead. Any other 401 is the route's own verdict (e.g.
+      // an expired media URL) and says nothing about the token.
+      tokenDied();
     }
     return resp;
   };
@@ -606,18 +611,42 @@
       return true;
     },
     // The server hands back a fresh token so the browser that pressed the
-    // button is not logged out by its own action.
+    // button is not logged out by its own action. Resolves true (done, this
+    // browser on the newest token), false (the node did not take it), or
+    // null: this browser was signed out itself, and the gate stands, which
+    // a refusal of its dead token (the fetch wrapper's tokenDied) says too.
+    // The node answers `already` when another sign-out or an identity change
+    // ended the token this request was signed with while it was on its way
+    // (routers/auth.logout_all): it moves nothing and hands back no token.
+    // Where storage still holds that token, or none, this browser's token
+    // died with the rest. Where it holds another (another tab of this
+    // browser signed out first, or signed in again since), that token is
+    // not known to be the newest, nor its making to have signed the others
+    // out: the tap is sent once more under it, and that answer decides. A
+    // tab whose own answer lands after the gate is put right by the storage
+    // listener, which reloads a gated tab once a token is back.
     logoutEverywhere: rotates(async () => {
-      let r;
-      try {
-        r = await boxedPost("/api/auth/logout-all", {}, true);
-      } catch (e) {
-        if (e instanceof NodeChanged || e instanceof NodeUnset) return false;
-        throw e;
+      for (let again = true; ; again = false) {
+        const signedWith = storedToken();
+        let r;
+        try {
+          r = await boxedPost("/api/auth/logout-all", {}, true);
+        } catch (e) {
+          if (e instanceof NodeChanged || e instanceof NodeUnset) return false;
+          throw e;
+        }
+        if (!r.ok) return storedToken() ? false : null;
+        if (!r.data.already) {
+          setToken(r.data.token);
+          return true;
+        }
+        const now = storedToken();
+        if (!now || now === signedWith) {
+          tokenDied();
+          return null;
+        }
+        if (!again) return false;
       }
-      if (!r.ok) return false;
-      setToken(r.data.token);
-      return true;
     }),
     changeIdentity: rotates(async (username, password, currentPassword, keep = false) => {
       // A new name or password is a new key, and the token is bound to the

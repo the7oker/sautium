@@ -15036,6 +15036,18 @@
     });
   }
 
+  /* What All other devices says of its outcome (auth.js logoutEverywhere):
+     done, or not taken; nothing where this browser was signed out itself
+     meanwhile (another device's sign-out came first) — the gate stands,
+     and its words are the way back. */
+  function signOutOthersSaid(done) {
+    if (done === null) return null;
+    return done
+      ? { kind: 'success', key: 'auth.logout_all', title: 'Other devices signed out', text: '' }
+      : { kind: 'error', key: 'auth.logout_all', title: 'Devices not signed out',
+          text: 'The node did not take it. Try again.' };
+  }
+
   /* ====== My gear — #more/gear (MORE-IA-2 § 3.2) ======
      The audio chain: the gear list and Add gear, each device's page under
      it, and — with a device in it — the chain as a whole (System analysis,
@@ -15388,11 +15400,8 @@
       const choice = await askSignOut(st);
       if (choice === 'here') { window.Sautium.auth.signOutHere(); return; }
       if (choice !== 'others') return;
-      const done = await window.Sautium.auth.logoutEverywhere();
-      notices.toast(done
-        ? { kind: 'success', key: 'auth.logout_all', title: 'Other devices signed out', text: '' }
-        : { kind: 'error', key: 'auth.logout_all', title: 'Devices not signed out',
-            text: 'The node did not take it. Try again.' });
+      const said = signOutOthersSaid(await window.Sautium.auth.logoutEverywhere());
+      if (said) notices.toast(said);
     }));
 
     const scrobBtn = root.querySelector('[data-action="scrobble-toggle"]');

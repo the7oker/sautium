@@ -21,10 +21,13 @@ is a neighbour's link: in 500 random dimensions, or on a rim, the farther rows
 are every row's last neighbour and no row's link, and no scan of the graph
 reaches them, whatever its gate. The points stand apart at half precision, as
 lyrics keep them.
+Owned 1 and 4 are held as MP3s alone, Owned 2 as a FLAC and an MP3, so the
+CLI's --lossless and --lossy refuse owned tracks inside the walk too (B-423).
 The encoders answer e0 and no model loads. Skipped without a cluster."""
 
 import json
 import math
+import re
 import sys
 import types
 import uuid
@@ -46,6 +49,9 @@ import psycopg2.pool  # noqa: E402
 IMPORTED = 1000
 AHEAD = (16.5 / 20) ** 2  # the share of an even cap's rows nearer e0 than the first owned row
 OWNED = 5
+# An owned track's files, lossless and/or lossy (an MP3 in a variant of its
+# own); one not named is a FLAC alone
+HELD = {"own1": (False,), "own2": (True, False), "own4": (False,)}
 
 
 def _at(deg: float, turn: float, dim: int) -> str:
@@ -84,6 +90,9 @@ def library(scratch_dsn):
     cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/lib/mine') "
                 "RETURNING id", (mine,))
     variant = cur.fetchone()[0]
+    cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/lib/mine-mp3') "
+                "RETURNING id", (mine,))
+    mp3 = cur.fetchone()[0]
     # The owned rows go in after the imported ones, as a library's grow into the
     # graph a network's tracks already fill: the graph's first rows, here on a
     # regular lattice, lose every inbound link to the rows built after them.
@@ -100,9 +109,11 @@ def library(scratch_dsn):
         rows["artists"].append((aid, f"Artist of {title}"))
         rows["tracks"].append((tid, title))
         rows["credits"].append((tid, aid, "primary"))
-        if owned:
-            rows["files"].append((tid, variant, f"/lib/mine/{n}.flac", n + 1, "FLAC", 200))
-        else:
+        for lossless in HELD.get(key, (True,)) if owned else ():
+            rows["files"].append((tid, variant, f"/lib/mine/{n}.flac", n + 1, "FLAC", True, 200)
+                                 if lossless else
+                                 (tid, mp3, f"/lib/mine-mp3/{n}.mp3", n + 1, "MP3", False, 200))
+        if not owned:
             rows["listed"].append((theirs, tid, n + 1))
         if key == "seed":
             rows["means"].append((n + 1, CLAP_Q, clap, tid, 2))
@@ -118,7 +129,7 @@ def library(scratch_dsn):
             ("tracks", "id, title", "tracks"),
             ("track_artists", "track_id, artist_id, role", "credits"),
             ("media_files", "track_id, album_variant_id, file_path, track_number, file_format, "
-                            "duration_seconds", "files"),
+                            "is_lossless, duration_seconds", "files"),
             ("album_tracks", "album_id, track_id, position", "listed"),
             ("embeddings", "id, vector, model_id, track_id, analysis_version", "means"),
             ("embedding_segments", "embedding_id, segment_index, vector", "segments"),
@@ -295,6 +306,43 @@ def test_the_cli_similar_search_finds_the_owned_tracks_past_nearer_imported_mean
         _held_to_the_index(db)
         r = search.search_similar_tracks(db, seed_file, limit=20)
     assert [titles[x["id"]] for x in r["results"]] == [f"Owned {i}" for i in range(OWNED)]
+
+
+# a row of the CLI's search table: '#', Sim, Artist, Title, Album, Format
+_ROW = re.compile(r"^\d+\s+\S+\s+Artist of .+?\s{2,}(?P<title>\S.*?)\s{2,}Mine\s+(?P<fmt>Lossless|Lossy)\s*$")
+
+
+@pytest.mark.parametrize("flag", ["--lossless", "--lossy"])
+@pytest.mark.parametrize("command", ["search-text", "search-similar"])
+def test_the_cli_searches_show_the_files_of_the_format_asked_past_nearer_imported_means(
+        node, command, flag, monkeypatch):
+    """The format is the file's, which only the LATERAL that picks a track's
+    file names: there a track is shown by its best file of that format, and
+    one with none drops out inside the walk. Three rows: the nearest three
+    owned of any format would hold a track of the other (B-423)."""
+    from click.testing import CliRunner
+    from sqlalchemy.orm import sessionmaker
+    import cli
+    import database
+    import model_cache
+    monkeypatch.setattr(model_cache, "get_model", lambda key, loader: types.SimpleNamespace(
+        text_to_embedding=lambda q: [1.0] + [0.0] * 511))
+    seed_file = next(i for i, t in _titles(node).items() if t == "Seed")
+    held = database.make_engine(node.dsn, pool_size=1, max_overflow=0, connect_args={
+        "options": "-c enable_seqscan=off -c enable_sort=off"})
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=held))
+    asked = ["-q", "slow strings"] if command == "search-text" else ["-t", str(seed_file)]
+    try:
+        out = CliRunner().invoke(cli.cli, [command, *asked, "-l", "3", flag])
+    finally:
+        held.dispose()
+    assert out.exit_code == 0, out.output
+    lossless = flag == "--lossless"
+    nearest = ([("seed", "Seed")] if command == "search-text" else []) + [
+        (f"own{i}", f"Owned {i}") for i in range(OWNED)]
+    want = [title for key, title in nearest if lossless in HELD.get(key, (True,))][:3]
+    shown = [m.group("title", "fmt") for m in map(_ROW.match, out.output.splitlines()) if m]
+    assert shown == [(title, "Lossless" if lossless else "Lossy") for title in want], out.output
 
 
 def test_radio_of_the_owners_tracks_finds_them_past_nearer_imported_means(node, monkeypatch):
