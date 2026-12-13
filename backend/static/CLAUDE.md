@@ -673,7 +673,7 @@ and stop for the design session.
   (`tag` = its onset), gone with the snapshot that no longer carries it,
   and **its standing state shows on its own domain's screen as that
   screen's state**: the folder's row and the disks in Settings › Library,
-  the media tools under Analyse library, the providers on the Streaming
+  the media tools under Analyse library, the providers on Beyond your
   library, the Benchmark's marks and Diagnostics on HQPlayer, the
   sign-in on AI assistant, the Update on This machine, Support's
   Review, the services' pauses on Background enrichment's line. A state

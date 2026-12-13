@@ -827,7 +827,7 @@ class AlbumCredits:
                 import artist_kin
                 artist_kin.kin.wake()
                 import library_counts
-                library_counts.moved()      # who is owned: the Streaming library's artists
+                library_counts.moved()      # who is owned: Beyond your library's artists
 
 
 album_credits = AlbumCredits()

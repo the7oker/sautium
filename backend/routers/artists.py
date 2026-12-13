@@ -265,6 +265,8 @@ PAGE_LINK_TILES = 6
 # stored. Owned first; in each group the links, the most attested first, then
 # the ranking. A link to a bare name (a compound credit's part with no track
 # and no MBID) is no tile: its page would be empty, as Last.fm's list has it.
+# `phantoms` false (the place's switch, routers.settings.phantoms_shown): the
+# owned neighbours alone.
 _KIN_TILES_SQL = f"""
     WITH tiles AS (
         SELECT kin_artist_id, l.reason AS link_reason, l.position AS link_position,
@@ -292,8 +294,9 @@ _KIN_TILES_SQL = f"""
       JOIN artists a ON a.id = t.kin_artist_id
       LEFT JOIN performs p ON p.artist_id = a.id
      CROSS JOIN LATERAL (SELECT {artist_owned_given("p.artist_id IS NOT NULL")} AS owned) o
-     WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
-        OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+     WHERE (%(phantoms)s OR o.owned)
+       AND (EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
+            OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id))
      ORDER BY o.owned DESC, t.link_position NULLS LAST, t.link_reason, t.position, a.name"""
 
 # Last.fm's list for a page ours does not answer, whole, by its match score
@@ -305,7 +308,8 @@ _KIN_TILES_SQL = f"""
 # A away — e.g. Submotion Orchestra→Hidden Orchestra at 0.95 with no
 # reverse edge). Similarity is mutual, so both screens must surface
 # the pair; max(score) wins when both directions exist. Its `is_owned` is
-# the performing arm alone, as it always was.
+# the performing arm alone, as it always was, and `phantoms` false keeps the
+# tiles it calls owned.
 _LASTFM_TILES_SQL = f"""
         WITH edges AS (
             SELECT sa.similar_artist_id AS other_id, sa.match_score
@@ -332,8 +336,9 @@ _LASTFM_TILES_SQL = f"""
         LEFT JOIN performs p ON p.artist_id = a.id
         -- Show only owned or phantom-CANONIZED similars; hide bare phantom-
         -- uncanonized rows (no tracks, no MBID — just a Last.fm name).
-        WHERE EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
-           OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+        WHERE (%(phantoms)s OR p.artist_id IS NOT NULL)
+          AND (EXISTS (SELECT 1 FROM track_artists ta4 WHERE ta4.artist_id = a.id)
+               OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id))
         ORDER BY e.match_score DESC NULLS LAST, a.name
 """
 
@@ -365,6 +370,14 @@ def get_artist(
     if not artist:
         raise HTTPException(status_code=404, detail="artist not found")
     page_owned = artist.pop("page_owned")
+    # Music beyond his library on this page, by each place's switch
+    # (PHANTOM-PLACES-1): a page of an artist he does not own is what he
+    # opened, so its discography and its popular tracks show whole; only
+    # its neighbours follow their switch
+    from routers.settings import phantom_places, phantoms_shown
+    said = phantom_places()
+    beyond = {place: phantoms_shown(place, said) or (place != "similar_artists" and not page_owned)
+              for place in ("similar_artists", "missing_albums", "popular_tracks")}
     # Various Artists' page is its owned compilations: no shelf of
     # MusicBrainz's, no neighbours (sql_queries.ARTIST_VARIOUS)
     various = artist.pop("various")
@@ -854,7 +867,7 @@ def get_artist(
             JOIN track_artists ta ON ta.track_id = t.id
             LEFT JOIN local_play_stats lps ON lps.track_id = t.id
             LEFT JOIN track_pop tp ON tp.track_id = t.id
-            WHERE ta.artist_id = %(id)s::uuid
+            WHERE %(phantoms)s AND ta.artist_id = %(id)s::uuid
               AND NOT EXISTS (SELECT 1 FROM owned_files mf WHERE mf.track_id = t.id)
             {album_filter_at}
             ORDER BY t.id, COALESCE(tp.listens, 0) DESC,
@@ -873,7 +886,8 @@ def get_artist(
             local_plays DESC,
             title
         LIMIT 5
-    """, {"id": artist_id, "album_ids": album_ids, "hqp_id": hqp_id, "gone": gone_prefixes()})
+    """, {"id": artist_id, "album_ids": album_ids, "hqp_id": hqp_id, "gone": gone_prefixes(),
+          "phantoms": beyond["popular_tracks"]})
     # The credit line names ListenBrainz only where its numbers actually
     # ranked something on this page (the Popularity sort counts too).
     artist["listenbrainz_used"] = (
@@ -889,7 +903,8 @@ def get_artist(
     # only on the namesake it describes (artists.lastfm_mbid) — the others
     # get no similar block rather than a misattributed one.
     ours = [] if split or various else db_query(_KIN_TILES_SQL, {"id": artist_id, "top": PAGE_LIBRARY_TILES,
-                                                       "links": PAGE_LINK_TILES})
+                                                       "links": PAGE_LINK_TILES,
+                                                       "phantoms": beyond["similar_artists"]})
     ranked = any([t.pop("position") is not None for t in ours])
     if not ranked:
         # the two groups are the ranking's; a page with links alone, and
@@ -897,7 +912,8 @@ def get_artist(
         for t in ours:
             t["group"] = None
     lastfm_similar = ([] if ranked or various or (split and not is_external)
-                      else db_query(_LASTFM_TILES_SQL, {"id": artist_id}))
+                      else db_query(_LASTFM_TILES_SQL, {"id": artist_id,
+                                                        "phantoms": beyond["similar_artists"]}))
     named = {t["id"] for t in ours}
     artist["similar_artists"] = ours + [t for t in lastfm_similar if t["id"] not in named]
     # A not-owned artist's first list is computed when its page is first
@@ -911,14 +927,19 @@ def get_artist(
     # user picked for the owned shelf (recently-added falls back to release
     # year: a phantom album was never "added"). `stale` lets the screen fire
     # a fetch-on-view refresh (once a day) after rendering what's cached.
-    if split:
+    # The place's switch keeping his own artist's page to his library: no
+    # shelf, so no fetch and no note on a card that is not drawn.
+    shelved = beyond["missing_albums"]
+    if not shelved:
+        artist["new_albums"] = []
+    elif split:
         artist["new_albums"] = fetch_new_albums(
             artist_id, mbid=selected_mbid, include_unattributed=is_dominant, sort=sort)
     else:
         artist["new_albums"] = fetch_new_albums(artist_id, sort=sort)
     artist["new_albums_sort"] = phantom_sort(sort)
     _format_album_tiles(artist["new_albums"], artist["new_albums_sort"])
-    artist["new_albums_stale"] = not various and _is_discography_stale(last_album_sync)
+    artist["new_albums_stale"] = shelved and not various and _is_discography_stale(last_album_sync)
     # A dump-less node shelves an artist only once a peer served its MB
     # slice; until then the discography sync answers no_source and the
     # card stays bare. Say so on the card instead of looking broken — the
@@ -927,10 +948,11 @@ def get_artist(
     # him — engages nothing, so no slice of his name is ever asked for: the
     # card promises nothing it will not get.
     from discography import _mb_source_covers
-    unperformed = db_query_one(f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a "
-                               "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
-    artist["discography_pending"] = (not various and not unperformed
-                                     and not _mb_source_covers(artist["name"]))
+    artist["discography_pending"] = (
+        shelved and not various
+        and not db_query_one(f"SELECT {ARTIST_UNPERFORMED} AS x FROM artists a "
+                             "WHERE a.id = %(id)s::uuid", {"id": artist_id})["x"]
+        and not _mb_source_covers(artist["name"]))
 
     # Namesake split metadata for the screen: the selected namesake's caption +
     # flags (dominant landing? owns the external photo/similar block?), plus the
@@ -967,9 +989,12 @@ def sync_discography(artist_id: str,
     inline — pure local-DB work, a few indexed joins — and returns the
     refreshed list for an in-place shelf update on the client (no full
     re-render). Non-canonized artists reconcile to an empty shelf and stay
-    unstamped, so the first view after canonization syncs immediately."""
-    row = db_query_one("""
-        SELECT a.name, a.last_album_sync
+    unstamped, so the first view after canonization syncs immediately.
+    His own artist's page while the place's switch keeps it to his library
+    has no shelf (get_artist): a page drawn before the switch moved is
+    answered an empty one, and nothing is fetched."""
+    row = db_query_one(f"""
+        SELECT a.name, a.last_album_sync, {ARTIST_OWNED} AS owned
         FROM artists a
         WHERE a.id = %(id)s::uuid
     """, {"id": artist_id})
@@ -979,6 +1004,9 @@ def sync_discography(artist_id: str,
     if sort not in _ALBUM_SORTS:
         sort = "release_year"
     shelf_sort = phantom_sort(sort)
+    from routers.settings import phantoms_shown
+    if row["owned"] and not phantoms_shown("missing_albums"):
+        return {"new_albums": [], "new_albums_sort": shelf_sort, "synced": False}
 
     def _shelf() -> list:
         return _format_album_tiles(fetch_new_albums(artist_id, sort=sort), shelf_sort)

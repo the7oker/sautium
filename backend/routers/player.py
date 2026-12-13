@@ -4400,7 +4400,7 @@ def _fills(items: list) -> list:
 
 def _radio_streams() -> bool:
     """Whether radio (and Play similar) mixes in tracks the owner does not
-    own: his switch, while streaming is up — the streaming library on."""
+    own: his switch, while streaming is up — Discover new on."""
     from routers.settings import _read as read_setting
     from streaming import service as streaming_service
     return streaming_service.is_enabled() and bool(read_setting("radio.streamed"))
@@ -4410,8 +4410,8 @@ def _radio_owned_only_words(what: str) -> str:
     """What radio's start (or Play similar) says when nothing of the owner's
     is like the seed and streamed tracks are not radio's (QUEUE-STREAM §7):
     it names the switch that would mix others
-    in — the ones of the two that are off (Discover new, while the
-    streaming library is off)."""
+    in — the ones of the two that are off (Discover new, while streaming
+    is off)."""
     from config import settings as app_settings
     from routers.settings import _read as read_setting
     from streaming import service as streaming_service
@@ -4422,12 +4422,12 @@ def _radio_owned_only_words(what: str) -> str:
     layer_off = not streaming_service.is_enabled() and not bool(
         read_setting("discovery.phantom_layer"))
     if layer_off and radio_off:
-        return (f"{head} Turn on Discover new and “Radio plays tracks you don't own” "
-                "in Streaming library to mix others in.")
+        return (f"{head} Turn on Discover new and “Radio and Play similar” "
+                "in Beyond your library to mix others in.")
     if layer_off:
-        return f"{head} Turn on Discover new in Streaming library to mix others in."
+        return f"{head} Turn on Discover new in Beyond your library to mix others in."
     if radio_off and streaming_service.is_enabled():
-        return (f"{head} Turn on “Radio plays tracks you don't own” in Streaming library "
+        return (f"{head} Turn on “Radio and Play similar” in Beyond your library "
                 "to mix others in.")
     return head
 
@@ -4599,8 +4599,13 @@ def similar_tracks(track_uuid: str, limit: int = 7):
     owned ones carry media_file_id (play by file), phantom ones track_id +
     cover_url (stream). `similarity` is 1 - the ranking score (chamfer +
     BPM/energy/genre continuity), so the shown numbers are monotonic with
-    the list order — the bare chamfer cosine wasn't."""
-    rows = track_similarity.similar_tracks(track_uuid, limit=limit)
+    the list order — the bare chamfer cosine wasn't. The place's switch
+    keeping it to the library (PHANTOM-PLACES-1): the owner's own rows that
+    open here, as radio's owned station plays them (`served`), whatever
+    plays now."""
+    from routers.settings import phantoms_shown
+    rows = track_similarity.similar_tracks(
+        track_uuid, limit=limit, served=None if phantoms_shown("similar_tracks") else True)
     for r in rows:
         del r["file_path"], r["file_format"], r["phantom_album"], r["length_ms"]
     return {"results": rows}

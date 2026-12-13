@@ -26,7 +26,7 @@ import numpy as np
 import psycopg2.extras
 from scipy.optimize import linear_sum_assignment
 
-from db_pool import get_conn
+from db_pool import transaction
 
 logger = logging.getLogger(__name__)
 
@@ -88,12 +88,17 @@ def _load_album_vectors(cur, album_ids) -> dict[str, np.ndarray]:
     return {aid: np.vstack(vecs) for aid, vecs in grouped.items()}
 
 
-def _candidate_albums(cur, album_id) -> list[str]:
+def _candidate_albums(cur, album_id, phantoms: bool) -> list[str]:
     """Per-track CLAP KNN → candidate albums ranked by hit count (self excluded),
-    a phantom one only when its analysis covers its tracklist.
+    a phantom one only when its analysis covers its tracklist — and none
+    while `phantoms` is false: the KNN walks the owner's tracks alone and
+    the albums are his.
 
     The LATERAL k-NN is a parameterized `ORDER BY vector <=> :v LIMIT k` per
     source track, which pgvector serves from the HNSW index on `embeddings`.
+    The owner's gate sits inside it, and hnsw.iterative_scan (compute_similar)
+    walks the graph on past the rows it refuses — never a filter after the
+    LIMIT, which leaves a handful of his among the phantom neighbours.
     """
     cur.execute(
         f"""
@@ -110,6 +115,8 @@ def _candidate_albums(cur, album_id) -> list[str]:
                 SELECT e2.track_id
                 FROM embeddings e2
                 WHERE e2.track_id <> src.track_id
+                  AND (%(phantoms)s OR EXISTS (SELECT 1 FROM owned_files own
+                                               WHERE own.track_id = e2.track_id))
                 ORDER BY e2.vector <=> src.vector
                 LIMIT %(k)s
             ) nn
@@ -124,7 +131,7 @@ def _candidate_albums(cur, album_id) -> list[str]:
                     WHERE mf.track_id = nn.track_id
                     UNION ALL
                     SELECT atr.album_id FROM album_tracks atr
-                    WHERE atr.track_id = nn.track_id
+                    WHERE %(phantoms)s AND atr.track_id = nn.track_id
                 ) x
             ) cm
             WHERE cm.album_id <> %(id)s::uuid
@@ -153,7 +160,7 @@ def _candidate_albums(cur, album_id) -> list[str]:
         LIMIT %(n)s
         """,
         {"id": str(album_id), "k": PER_TRACK_K, "n": TOP_N_CANDIDATES,
-         "max_missing": MAX_UNANALYSED_PHANTOM_TRACKS},
+         "max_missing": MAX_UNANALYSED_PHANTOM_TRACKS, "phantoms": phantoms},
     )
     return [r["album_id"] for r in cur.fetchall()]
 
@@ -174,21 +181,25 @@ def _assignment_score(a: np.ndarray, b: np.ndarray) -> float:
     return max(0.0, min(1.0, score))
 
 
-def compute_similar(album_id) -> list[dict]:
-    """Top-K audio-similar albums for `album_id` (computed, not persisted).
+def compute_similar(album_id, phantoms: bool) -> list[dict]:
+    """Top-K audio-similar albums for `album_id` (computed, not persisted);
+    `phantoms` false (the place's switch), the owner's albums alone.
 
     Returns ``[{"similar_album_id", "score"}]`` desc. Empty when the album has
     no CLAP embeddings yet (so the caller can retry once it's analysed).
     """
-    with get_conn() as conn:
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            source = _load_album_vectors(cur, [album_id]).get(str(album_id))
-            if source is None:
-                return []
-            candidate_ids = _candidate_albums(cur, album_id)
-            if not candidate_ids:
-                return []
-            candidate_vecs = _load_album_vectors(cur, candidate_ids)
+    with transaction(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        source = _load_album_vectors(cur, [album_id]).get(str(album_id))
+        if source is None:
+            return []
+        if not phantoms:
+            # SET LOCAL: the transaction's end takes it back before the
+            # connection returns to the pool
+            cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+        candidate_ids = _candidate_albums(cur, album_id, phantoms)
+        if not candidate_ids:
+            return []
+        candidate_vecs = _load_album_vectors(cur, candidate_ids)
 
     scored = [
         {"similar_album_id": cid, "score": _assignment_score(source, candidate_vecs[cid])}

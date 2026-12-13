@@ -583,9 +583,9 @@ structural half, which is held whole. Each import is an attempt on record
 bundle is read, closed at its end, with the marker when complete. One a
 start finds open — its process killed in it — is not run again under the
 same release, so a node never restarts into the same kill: the log, the
-support event `migration.waiting` and the owner's notice on the Streaming
+support event `migration.waiting` and the owner's notice on Beyond your
 library say it, and it runs on his Load again or once at the first start
-under another release. A start that finds the streaming library off imports
+under another release. A start that finds Discover new off imports
 nothing; since 2026-12-09 (NODE-FIXES-4, B-317) turning it on runs the
 start's import at once, in the Load again's worker (one at a time) under the
 start's rule — an attempt cut off under this release still waits for his

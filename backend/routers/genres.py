@@ -55,7 +55,10 @@ ARTISTS_SHOWN = 60
 # discography is in track_artists, and walking it from the artist read 450 k
 # rows for Electronic on the master's copy. is_owned is the product's one rule
 # (ARTIST_OWNED_SET): a composer or an artist MusicBrainz credits an owned
-# album to is owned here as on his own page.
+# album to is owned here as on his own page. `phantoms` false (the place's
+# switch, routers.settings.phantoms_shown) keeps the owned artists alone,
+# before the page's cut and its count: his own fill the grid, and the stat
+# line counts what the grid holds.
 _COHORT_CTES = """
     WITH g AS (
         SELECT id, name_key FROM genres WHERE id = %(id)s::uuid
@@ -108,20 +111,21 @@ def _page_sql(with_counts: bool) -> str:
     counts_cte, counts_cols, counts_join = (
         (_COUNTS_CTE, ", k.tracks, k.albums", " CROSS JOIN counts k") if with_counts else ("", "", ""))
     return f"""{_COHORT_CTES}{counts_cte},
+    owned AS ({ARTIST_OWNED_SET}),
     page AS (
         SELECT c.artist_id, a.name, c.weight, c.track_count, c.plays,
-               COUNT(*) OVER () AS total
+               o.artist_id IS NOT NULL AS is_owned, COUNT(*) OVER () AS total
           FROM cohort c JOIN artists a ON a.id = c.artist_id
+          LEFT JOIN owned o ON o.artist_id = c.artist_id
+         WHERE %(phantoms)s OR o.artist_id IS NOT NULL
          ORDER BY c.weight DESC, c.track_count DESC, c.plays DESC, a.name, c.artist_id
          LIMIT %(limit)s OFFSET %(offset)s
-    ),
-    owned AS ({ARTIST_OWNED_SET})
+    )
     SELECT p.artist_id::text AS id, p.name,
            p.weight::int AS weight, p.track_count::int AS track_count,
-           p.plays::int AS plays, o.artist_id IS NOT NULL AS is_owned,
+           p.plays::int AS plays, p.is_owned,
            p.total{counts_cols}
-      FROM page p
-      LEFT JOIN owned o ON o.artist_id = p.artist_id{counts_join}
+      FROM page p{counts_join}
      ORDER BY p.weight DESC, p.track_count DESC, p.plays DESC, p.name, p.artist_id
 """
 
@@ -134,8 +138,10 @@ def _cohort(genre_id: str, limit, offset: int, with_counts: bool = False) -> dic
     """A page of the genre's artists ({id, name, weight, track_count, plays,
     is_owned}) from `offset`, `limit` None for all the rest; with_counts adds
     the cohort's size and its owned tracks and albums (the stat line)."""
+    from routers.settings import phantoms_shown
     rows = db_query(_FIRST_PAGE_SQL if with_counts else _PAGE_SQL,
-                    {"id": genre_id, "limit": limit, "offset": offset})
+                    {"id": genre_id, "limit": limit, "offset": offset,
+                     "phantoms": phantoms_shown("genre_artists")})
     first = rows[0] if rows else {}
     out = {"artists": [{k: r[k] for k in ("id", "name", "weight", "track_count", "plays", "is_owned")}
                        for r in rows]}

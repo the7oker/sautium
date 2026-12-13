@@ -331,4 +331,4 @@ def test_an_owned_pick_heard_by_its_files_leaves_the_seed_rotation(cur):
                 (albums["Heard Pick"],))
     cur.execute("SELECT count(*) FROM album_tracks")
     assert cur.fetchone() == (0,)
-    assert [a["title"] for a in home._seed_fill(10, set())] == ["Fresh Pick"]
+    assert [a["title"] for a in home._seed_fill(10, set(), phantoms=True)] == ["Fresh Pick"]

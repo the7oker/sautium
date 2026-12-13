@@ -202,6 +202,7 @@ def test_both_tool_surfaces_give_the_same_answer(monkeypatch):
 def _no_db(monkeypatch):
     monkeypatch.setattr(assistant_prompt, "_describe_library_size", lambda: "~41,000 tracks")
     monkeypatch.setattr(assistant_prompt, "_describe_user_language", lambda: "")
+    monkeypatch.setattr(assistant_prompt, "_describe_beyond_library", lambda: "")
 
 
 @pytest.mark.parametrize("provider", ["claude_code", "codex", "anthropic"])

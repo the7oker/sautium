@@ -58,7 +58,7 @@ and interaction patterns for the mobile-first Sautium web UI. It is
 | 🏠 | Home | Personalised entry: favourite artists, recommendations, new in library, listening history |
 | 🔍 | Discovery | Search + advanced filters + shuffle-mosaic |
 | 👥 | Friends | Chat + invite flows (MVP == current interface) |
-| ☰ | More | HQPlayer / Audio output / Profile / My gear / Library / Streaming library / Offline databases / AI assistant / Network / This machine / Support — bottom-sheet drawer |
+| ☰ | More | HQPlayer / Audio output / Profile / My gear / Library / Beyond your library / Offline databases / AI assistant / Network / This machine / Support — bottom-sheet drawer |
 
 ### AI — FAB only
 
@@ -214,21 +214,37 @@ Library for `music_folder` and `analyse_library`, AI assistant for
   restore stays the launcher's and the CLI's.) Since 2026-12-08 its
   Enrichment holds "Re-analyze synced audio" where sharing is on and this
   machine analyses, and its line leads to This machine › Background work.
-- Streaming library (`#more/phantoms`) — the catalog the node knows but
+- Beyond your library (`#more/phantoms`) — the catalog the node knows but
   does not own; its own screen because it is its own catalog, with the
-  owner's `discovery.phantom_layer` switch ("Discover new"), under it — since
-  2026-11-22 — radio's `radio.streamed` ("Radio plays tracks you don't own",
-  disabled while Discover new is off), and the one explicit removal.
-  **"Streaming library" is the user-facing name only** — "phantom" stays
-  the internal term in the route, the API, the settings key and the CSS,
-  and everywhere else in the docs
+  owner's `discovery.phantom_layer` switch ("Discover new": off, nothing new
+  is added, nothing streams, and no place shows it — since 2026-12-13), and
+  under it — since 2026-12-13 (PHANTOM-PLACES-1, B-425) — where it shows:
+  one switch per place (`phantoms.<place>`), under a small heading per
+  screen in the order of use — Home (Favourite artists, Recommendations),
+  Now Playing (Similar tracks), Artist page (Similar artists, Missing
+  albums, Popular tracks), Album page (Similar albums), Genre page
+  (Artists), Discovery (its search and MusicBrainz), Radio ("Radio and Play
+  similar", radio's `radio.streamed` of 2026-11-22, its label until
+  2026-12-13 "Radio plays tracks you don't own") and Assistant — each shown
+  off and disabled while Discover new is off; one line over them says what
+  off means: the place lists his own music, filled from his library. The
+  server answers each place by its switch (`routers/settings.phantoms_shown`),
+  in the query, before its cut; the page's stream says the switches
+  (`phantoms`) and a page showing a place whose switch moved asks it again.
+  Listening history and the queue have no switch: they are his own acts. A
+  page of music he does not own opened by a link opens whole; only its
+  neighbours follow their switch. Then the figures, and the one explicit
+  removal. **"Beyond your library" is the user-facing name only** (the
+  owner's pick of 2026-12-13; "Streaming library" until then) — "phantom"
+  stays the internal term in the route, the API, the settings keys and the
+  CSS, and everywhere else in the docs
 - Offline databases (`#more/databases`) — the bulk open-data dumps a node
   may hold locally instead of asking the network for every fact: the
   MusicBrainz catalogue and the ListenBrainz listening statistics
   (2026-09-21), lyrics later. Each is opt-in, sized in gigabytes, and runs
   the same `dump_job.DumpJob` shape, so the screen is one block renderer
   over `DUMP_FAMILIES`. Its own section rather than rows on Library or
-  Streaming library: the dumps are neither the user's files nor a catalog
+  Beyond your library: the dumps are neither the user's files nor a catalog
   of music — they are reference data the whole node reads, and the set of
   them grows. A Nano node holding none is not offered them (since
   2026-11-25): the drawer has no tile there (`/api/settings/hardware`'s
@@ -285,7 +301,7 @@ address ever reaching a server log or a Referer (`rel="noreferrer"` on the
 links plus the page-wide `no-referrer` policy). The same `siteLink()`
 helper feeds the header link and the three contextual "Learn more" rows:
 Audio output → the phone-as-speaker guide, Network → the privacy page,
-Streaming library → the streaming-library guide. A link to sautium.net
+Beyond your library → the streaming-library guide. A link to sautium.net
 navigates in place — the site is the other half of this system, and its
 "Open my Sautium" brings the user back; any other outbound link opens a
 new tab (since 2026-09-22). The drawer never grows
@@ -346,7 +362,7 @@ into `history.state`. The routes:
 #more/gear-system            → System analysis (pair matrix), from My gear
 #more/gear-advisor           → Upgrade advisor, from My gear
 #more/library                → Library (owned counts, enrichment, scan)
-#more/phantoms               → Streaming library (phantom counts, enrichment)
+#more/phantoms               → Beyond your library (its switches, phantom counts, enrichment)
 #more/databases              → Offline databases (MusicBrainz, ListenBrainz)
 #more/ai                     → AI assistant (agent, sign-in)
 #more/network                → Network (the network's lines, sharing, relay, its state now)
@@ -395,7 +411,7 @@ current tab stack (changes hash).
 | **Home** | `#home` | Four horizontal-scroll shelves in this order: Favourite artists · Recommendations · New in my collection (hidden while the node owns nothing) · Listening history (the queues this node played and, since 2026-09-24, cards generated from the imported Last.fm history; hidden while empty). No "See all": a shelf pages along its own row. |
 | **Discovery** | `#discovery` | Search bar (default visible), advanced filters (collapsed), below: horizontal-scroll shuffle mosaic (infinite, random albums from library) |
 | **Friends** | `#friends` | Identity card (invite code), add-by-code form, email-invite form, "Added you" (whoever added our code by plain code: Add back, or dismiss; since 2026-11-07), friends list. (Chat is a pushed detail per-friend.) |
-| **More** | — (a drawer, not a route) | Bottom-up sheet: the HQPlayer and Audio output rows, then the tiles Library · Streaming library · Offline databases · Profile · My gear · AI assistant · Network · This machine · Support |
+| **More** | — (a drawer, not a route) | Bottom-up sheet: the HQPlayer and Audio output rows, then the tiles Library · Beyond your library · Offline databases · Profile · My gear · AI assistant · Network · This machine · Support |
 
 ### Pushed detail screens (within a tab stack)
 
@@ -505,7 +521,7 @@ streamed.
 
 | Action | What happens to the queue |
 |--------|---------------------------|
-| **Radio on** | The playing track plays on, uninterrupted. Every other slot of the queue, before it and behind it, is replaced by similar tracks, which arrive in the background a batch of ten at a time: the owner's own and — while "Radio plays tracks you don't own" (Streaming library) is on — a few streamed ones, each played whole, whose rows show their state as their streams come. When more than the current track would be lost, a confirm asks first ("Start radio?" — the replaced queue is archived to Listening history like any replace). |
+| **Radio on** | The playing track plays on, uninterrupted. Every other slot of the queue, before it and behind it, is replaced by similar tracks, which arrive in the background a batch of ten at a time: the owner's own and — while "Radio and Play similar" (Beyond your library) is on — a few streamed ones, each played whole, whose rows show their state as their streams come. When more than the current track would be lost, a confirm asks first ("Start radio?" — the replaced queue is archived to Listening history like any replace). |
 | **While on** | Three or fewer tracks ahead of the playhead, another batch is appended, seeded from the track playing at that moment — the station drifts and never repeats a track. |
 | **"+" / Queue album while on** | Appends as usual; radio stays on. |
 | **Any "play now, replace queue"** (a track, an album, a session, the assistant's pick) | Replaces the queue and turns radio off. |
@@ -554,7 +570,7 @@ row.
 | Section | Content | Source |
 |---------|---------|--------|
 | **Favourite artists** | Artists with the most recent listening time: a completed listen weighs its duration × exp(−age / 90 days), age counted from the newest listen, two years at most (since 2026-09-24) — imported Last.fm listens included; seed-pick artists trail | Aggregated from listening history |
-| **Recommendations** | Albums, owned and streaming-library alike, nearest in CLAP space to the records listened to in the 60 days before the newest listen; never played first, then not played for 90 days. Every clock runs from the newest listen, so the shelf a listener left is the shelf they return to (2026-09-24). Rebuilt when the listening history changes (a `sautium_listens` NOTIFY, since 2026-09-26), not per visit; seed picks fill a cold start. An album with no owned file is dimmed as every phantom tile is (`is_owned`, since 2026-12-12, B-416) | CLAP embeddings + `listening_history` |
+| **Recommendations** | Albums, owned and beyond the library alike (his own alone while its switch in Beyond your library is off, since 2026-12-13 — the ranking kept per switch value), nearest in CLAP space to the records listened to in the 60 days before the newest listen; never played first, then not played for 90 days. Every clock runs from the newest listen, so the shelf a listener left is the shelf they return to (2026-09-24). Rebuilt when the listening history changes (a `sautium_listens` NOTIFY, since 2026-09-26), not per visit; seed picks fill a cold start. An album with no owned file is dimmed as every phantom tile is (`is_owned`, since 2026-12-12, B-416) | CLAP embeddings + `listening_history` |
 | **New in my collection** *(hidden while the node owns nothing)* | Albums by when their newest copy here entered the library — what was scanned later is newer, whatever its files say of themselves; the copies one scan made in the order their files came onto the disk. An album held only in the HQPlayer's library is dated by its copy's sync and wears an HQPlayer badge (since 2026-09-27) — a copy of an album already on disk is not news | `album_variants.entered_at` (the start of the scan round or HQPlayer sync that made the copy; since 2026-11-24), then `album_variants.arrived_at` (the files' birth on this disk, else their first read — never the mtime a copy keeps from its source; since 2026-11-18, the only key until 2026-11-24) |
 | **Listening history** *(hidden while empty)* | Queues this node played, newest first, consecutive replays collapsed (a run is one card however long, never split by a page); cards generated from imported Last.fm and ListenBrainz listens (sittings, album runs). Older cards come as the row is scrolled, by a keyset cursor, the oldest card ending the row (since 2026-12-06, B-270; before it the 20 newest alone) | `listening_sessions` (`source` sautium / lastfm / listenbrainz) |
 
@@ -1085,7 +1101,7 @@ All Genre blocks roll up into a single `(new endpoint)` GET
 | HQPlayer screen | GET `/api/hqplayer/state?dsp=1` (with the headroom marks, the Benchmark block and, since 2026-10-17, each filter and shaper row's `facts` — HQPlayer's own and, with an atlas file, the measured ones (`hqp_atlas`), the sheets' head lines in `atlas`; since 2026-10-18 `rate_check`, the rate check's phrases for the queue at this setting; the drawer row and the Output picker's dot read the plain state, which carries neither); a name's card GET `/api/hqplayer/facts?kind=&name=` (since 2026-10-17); knobs POST `/api/hqplayer/config`, `/volume`, a filter into a slot POST `/api/hqplayer/filter` (since 2026-12-05; the state's `in_use` names the slot in use, read again when the player status's `src_rate` — the rate HQPlayer decodes — moves, or, stopped, the slot the queue rests on); the benchmark POST/GET `/api/hqplayer/benchmark` (since 2026-11-17 also for one picker entry alone, the sheet row's Measure), `/benchmark/cancel`, PUT `/api/hqplayer/cuda`; comparing by ear (since 2026-11-17): GET/POST `/api/hqplayer/ab`, POST `/ab/ask`, `/ab/close`, `/ab/adopt`, the sheet woken by the player status's `hold.progress.seq`, and the state's `ab` block (the context and the picks); HQPlayer's active configuration profile, the row "Profile", from the player status's `configuration` (since 2026-11-17); the peak meter: PUT `/api/hqplayer/meter` (the page's wish), its readings as `meter` messages on `/api/events?tab=` (since 2026-10-07); which HQPlayer is driven is chosen in Audio output (`PUT /api/settings/output`, the registry is `hqp_endpoints`, since 2026-09-28); its library block: `/api/settings/library/hqp-sync`, `/hqp-rescan`, `/hqp-forget` | + per-genre auto-profile |
 | Audio output | POST `/api/player/outputs/scan` (one sweep for DLNA renderers and HQPlayers), POST `/api/player/outputs/add` (by address), `PUT /api/settings/output` | — |
 | Library | `/api/settings/library` — owned counts + enrichment coverage (since 2026-12-11, UI-READS-1, state: counted when the library says they moved — `library_counts`, one listener on its channels and the writes that move them in this process — at the next read that wants them, never per wake; the count's end wakes the page), the Last.fm row over the artists the background asks ahead (`sql_queries.LASTFM_TOP_SET`, since 2026-12-09), so the ratio names the same population the pipeline queues; the audio rows count a track analysed by its pass's own rule (`provenance.pending_sql`), `analyse_again` the tracks whose sonic record the pass makes anew (since 2026-12-06); `scan.prune_plan` is a Rescan's plan of removals, asked with `confirmDestructive` and answered at `POST /api/settings/library/scan/prune` (since 2026-11-09); `away` counts the copies a Rescan found none of the files of and, of them, the albums no other copy holds (`copies`, `albums` — `sql_queries.album_away`'s rule; since 2026-11-25) and those whose folder is not connected (`waiting`; since 2026-11-26), with the Away row's removal at `POST /api/settings/library/away/remove`, asked through the same plan; `folders` (each with `connected`, `albums`, `tracks`, `forgettable`), `new_disks`, `elsewhere` and `streams` since 2026-11-26 (LIBRARY-FOLDERS-1), a folder added at `POST /api/settings/library/folders` (the sheet's listing at `GET /api/settings/library/places`) and forgotten at `POST /api/settings/library/folders/{id}/forget` (`/elsewhere/forget`), asked through the same plan (kind `folder`); `lyrics_whole_library`, Enrichment's "Lyrics for the whole library" switch, written at `PUT /api/settings/library/lyrics` (since 2026-12-11, LYRICS-2) | — |
-| Streaming library | `/api/settings/phantoms` — its own endpoint, so the Library screen's reads never want its counts; they are state as the Library's are (since 2026-12-11, UI-READS-1, `library_counts`). Enrichment there is a COUNT, never a ratio: a phantom track has no file, so audio analysis only arrives over P2P and there is no total to complete | + per-source breakdown (MB vs Last.fm) |
+| Beyond your library | `/api/settings/phantoms` — its own endpoint, so the Library screen's reads never want its counts; they are state as the Library's are (since 2026-12-11, UI-READS-1, `library_counts`). Enrichment there is a COUNT, never a ratio: a phantom track has no file, so audio analysis only arrives over P2P and there is no total to complete | + per-source breakdown (MB vs Last.fm) |
 | Offline databases | `/api/settings/databases` — every dump family's section in one round-trip, so the screen's wake refresh is one request; writes go to `/api/settings/{musicbrainz,listenbrainz}/*` (auto-update toggle, download/update/delete) and `/api/settings/databases/window` (the night's window both families update in, since 2026-11-30). `/{family}/status` adds the disk budget and exists for the assistant's `*_dump_status` tools | + a lyrics dump |
 
 ### Profile (own)

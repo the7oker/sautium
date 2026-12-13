@@ -286,9 +286,10 @@ The records behind CLAUDE.md's rule "Streaming is a demo channel; an
 excerpt is nothing" — moved here from CLAUDE.md on 2026-12-05. The audition
 itself is D4 above.
 
-### Streaming follows the streaming library's switch
+### Streaming follows Discover new
 
-**Streaming follows the streaming library's switch** (since 2026-11-19):
+**Streaming follows Discover new**, the master switch of Beyond your
+library (since 2026-11-19):
 `streaming.service.follow_switch` brings the providers, yt-dlp's build and
 its refresh loop up and down with `discovery.phantom_layer`, at the start
 and when the switch moves; `STREAMING_PREVIEW_ENABLED=false` is a
@@ -333,6 +334,26 @@ lies — and gone at its job's end.
   - `[Buy on Bandcamp]` (D5).
 - **Local artist screen → new releases**: a "New albums you don't
   own" shelf, diffed from the fetched discography (see Phase 1).
+- **Where it shows is the owner's, place by place** (since 2026-12-13,
+  PHANTOM-PLACES-1, B-425): More › Beyond your library holds a switch per
+  place (`phantoms.<place>`): Home's Favourite artists and Recommendations,
+  Now Playing's Similar tracks, the artist page's Similar artists, Missing
+  albums and Popular tracks, the album page's Similar albums, the genre
+  page's artists, Discovery (its search's corpus and MusicBrainz), Radio and
+  Play similar (`radio.streamed`, one row: both draw from
+  `_radio_streams()`), the assistant. A place's value is Discover new AND
+  its own switch (`routers/settings.phantoms_shown`), answered in the query
+  before its cut — off, the place lists owned rows filled from the library,
+  never a short list — and the vector ones keep their owned gate inside the
+  HNSW scan (`hnsw.iterative_scan = relaxed_order`, OWNED-KNN-1's pattern).
+  Listening history and the queue have no switch: they hold the owner's own
+  acts. A page of music he does not own, opened from a link, opens whole
+  (its Missing albums and Popular tracks); only its neighbours follow their
+  switches. The assistant's raw SQL is gated by its prompt alone (the
+  owner's answer Q5): its search tools keep to the library, and
+  `mb_resolve` answers `kept_to_library`. The page's stream says the
+  switches (`phantoms`); a page showing a place whose value moved asks it
+  again and redraws only where the answer differs.
 
 ## Phases
 

@@ -86,6 +86,11 @@ def search(scratch_dsn, library):
     engine = database.make_engine(scratch_dsn)
     mp = pytest.MonkeyPatch()
     mp.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    # the place's switch (routers.settings.phantoms_shown) is read from the pool
+    import db_pool
+    import psycopg2.pool
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=scratch_dsn)
+    mp.setattr(db_pool, "_pool", pool)
     mp.setattr(discovery_engine, "_model_ready", lambda key: False)
     mp.setattr(discovery_engine, "_kick_model", lambda key: None)
     from routers import discovery
@@ -95,6 +100,7 @@ def search(scratch_dsn, library):
     yield run
     mp.undo()
     engine.dispose()
+    pool.closeall()
 
 
 _KEY = {"artist": "artist", "album": "album", "genre": "genre"}

@@ -77,7 +77,7 @@ def follow_switch(settings, loop: Optional[asyncio.AbstractEventLoop] = None) ->
             _stop()
         elif not up:
             logger.info("streaming is off: %s",
-                        "the streaming library is switched off"
+                        "Discover new is switched off"
                         if getattr(settings, "streaming_preview_enabled", False)
                         else "streaming_preview_enabled=false")
         return up
@@ -165,7 +165,7 @@ def _stop() -> None:
     if _loop is not None:
         _loop.call_soon_threadsafe(_stop_refresh_loop)
     stop_enrichers()
-    logger.info("streaming stopped: the streaming library was switched off")
+    logger.info("streaming stopped: Discover new was switched off")
 
 
 def _start_enrichers(settings) -> None:

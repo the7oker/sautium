@@ -970,7 +970,8 @@
      edge; `host`, a request to the host agent asked or answered;
      `listeners`, a listener of the node stopped until a restart; `stream`,
      a connection's name at its connect; `console`, what the node is and
-     the checkout the host agent said — and is no wake: only who asked for
+     the checkout the host agent said; `phantoms`, the switches of music
+     beyond the library (followPlaces) — and is no wake: only who asked for
      it by name hears it.
 
      The node sends `load` only to a connection whose page shows it: the
@@ -1869,16 +1870,22 @@
     // shared with radio (segment chamfer + BPM/energy/genre continuity over a
     // mean-KNN recall pool) — mean↔mean ranking alone is concentrated and
     // near-noise. Rows come in renderSimilar's mixed contract already.
+    // Its place's switch (More › Beyond your library › Now Playing) moved:
+    // the same track's rows asked again (followPlaces), drawn again where
+    // they differ.
     async fetchSimilarSeed(tid) {
       if (!tid) return;
       this._similarTid = tid;
       try {
-        const resp = await fetch('/api/player/similar/'
-          + encodeURIComponent(tid) + '?limit=7');
+        const url = '/api/player/similar/' + encodeURIComponent(tid) + '?limit=7';
+        const resp = await fetch(url);
         if (!resp.ok) return;
-        const data = await resp.json();
+        const text = await resp.text();
         if (this._similarTid !== tid) return;   // the deck moved on meanwhile
-        this.renderSimilar(data.results || []);
+        this.renderSimilar(JSON.parse(text).results || []);
+        if (this.similarList) followPlaces(this.similarList, ['similar_tracks'], url, text, t => {
+          if (this._similarTid === tid) this.renderSimilar(JSON.parse(t).results || []);
+        });
       } catch (err) {
         console.warn('similar fetch failed:', err);
       }
@@ -4151,10 +4158,10 @@
       })
       .catch(sectionFailure(histSec, 'listening-history')),
 
-    fetch('/api/home/favourite-artists?limit=100')
-      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(data => fillHomeRow(favSec.row, data.artists, 'artist'))
-      .catch(sectionFailure(favSec, 'favourite-artists')),
+    homeShelf(favSec, '/api/home/favourite-artists?limit=100', data => {
+      fillHomeRow(favSec.row, data.artists, 'artist');
+      return null;
+    }, { albums: false, place: 'favourite_artists' }).catch(sectionFailure(favSec, 'favourite-artists')),
 
     homeShelf(newSec, '/api/home/new-in-library?limit=20', data => {
       if (!data.albums.length) {
@@ -4170,18 +4177,24 @@
     homeShelf(recSec, '/api/home/recommendations?limit=20', data => {
       fillHomeRow(recSec.row, data.albums, 'album');
       return null;
-    }).catch(sectionFailure(recSec, 'recommendations')),
+    }, { place: 'recommendations' }).catch(sectionFailure(recSec, 'recommendations')),
     ]);
   }
 
-  // A Home shelf of albums: its first page drawn by `fill(data)`, which
-  // also starts its paging; its marks follow what opens here
-  // (followAlbumMarks).
-  async function homeShelf(sec, url, fill) {
+  // A Home shelf: its first page drawn by `fill(data)`, which also starts
+  // its paging. An album shelf's marks follow what opens here
+  // (followAlbumMarks); the shelf of a place follows its switch
+  // (followPlaces): its row drawn again from the new answer.
+  async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {
     const r = await fetch(url);
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    fill(await r.json());
-    followAlbumMarks(sec.row);
+    const text = await r.text();
+    fill(JSON.parse(text));
+    if (albums) followAlbumMarks(sec.row);
+    if (place) followPlaces(sec.row, [place], url, text, t => {
+      sec.row.replaceChildren();
+      fill(JSON.parse(t));
+    });
   }
 
   /* ---------- Discovery screen (Step 1.5b) ----------
@@ -4605,11 +4618,23 @@
           if (chip) chip.hidden = true;
         }
       });
-    const mbStatus = fetch('/api/discovery/mb-status')
-      .then(r => r.ok ? r.json() : { available: false, state: 'none' })
-      .then(s => {
-        const chip = screen.querySelector('#discoveryMbChip');
-        if (chip) applyMbChipState(chip, s);
+    // The same answer says whether Discovery offers MusicBrainz at all
+    // (`offered`, its switch in Beyond your library), and is asked again when
+    // the switch moves (followPlaces) — the search shown runs again with it.
+    const mbStatusUrl = '/api/discovery/mb-status';
+    const applyMbStatus = s => {
+      const chip = screen.querySelector('#discoveryMbChip');
+      if (chip) applyMbChipState(chip, s);
+      applyMbOffered(screen, s.offered !== false);
+    };
+    const mbStatus = fetch(mbStatusUrl)
+      .then(r => r.ok ? r.text() : null)
+      .then(text => {
+        applyMbStatus(text ? JSON.parse(text) : { available: false, state: 'none' });
+        followPlaces(screen, ['discovery'], mbStatusUrl, text, t => {
+          applyMbStatus(JSON.parse(t));
+          triggerDiscoverySearch(screen);
+        });
       })
       .catch(err => console.warn('mb-status failed:', err));
     // The screen is painted once the shuffle shelf and the chip have
@@ -4660,6 +4685,26 @@
     // mid-probe — the pulse says "working on it", the tap explains.
     chip.classList.toggle('is-disabled', !s.available);
     chip.classList.toggle('is-searching', s.state === 'searching');
+  }
+
+  // Discovery's switch for music beyond the library (mb-status's `offered`):
+  // off, the page offers no MusicBrainz — its chip, the scope it held and
+  // the two buttons of an empty result go, and the search is the library's.
+  function applyMbOffered(screen, offered) {
+    const chip = screen.querySelector('#discoveryMbChip');
+    if (!chip) return;
+    chip.hidden = !offered;
+    if (offered) return;
+    for (const id of ['#dEmptyMbBtn', '#dMbNetBtn']) {
+      const btn = screen.querySelector(id);
+      if (btn) btn.hidden = true;
+    }
+    if ((screen._filters || {}).scope !== 'mb') return;
+    chip.classList.remove('is-active');
+    const names = screen.querySelector('#discoveryScopeRow .f-chip[data-value="names"]');
+    if (names) names.classList.add('is-active');
+    screen._filters.scope = 'names';
+    updateSearchScopeUi(screen);
   }
 
   // Minimum query length before fanning out the target-block search.
@@ -5222,7 +5267,7 @@
               const mbBtn = empty.querySelector('#dEmptyMbBtn');
               if (mbBtn) {
                 const chip = screen.querySelector('#discoveryMbChip');
-                mbBtn.hidden = !(query && chip
+                mbBtn.hidden = !(query && chip && !chip.hidden
                   && !chip.classList.contains('is-disabled')
                   && (filters.scope || 'names') !== 'mb');
               }
@@ -5935,24 +5980,60 @@
     if (!screen._reach) _reachScreens.add(new WeakRef(screen));
     screen._reach = { ask, text, rerender };
   }
-  async function refreshReach(screen) {
-    const reach = screen._reach;
-    if (!reach) return false;
+  function refreshReach(screen) {
+    return askAgain(screen, '_reach');
+  }
+  // A follower's payload asked again (`slot`: what it follows, `_reach` or
+  // `_places`), drawn again only where the answer differs.
+  async function askAgain(el, slot) {
+    const follow = el[slot];
+    if (!follow) return false;
     let text;
     try {
-      if (typeof reach.ask === 'function') {
-        text = await reach.ask();
+      if (typeof follow.ask === 'function') {
+        text = await follow.ask();
       } else {
-        const resp = await fetch(reach.ask);
+        const resp = await fetch(follow.ask);
         if (!resp.ok) return false;
         text = await resp.text();
       }
     } catch (_) { return false; }      // the node is away: the page's own reconnect repaints
-    if (text == null || !screen.isConnected || screen._reach !== reach || text === reach.text) return false;
-    reach.text = text;
-    reach.rerender(text);
+    if (text == null || !el.isConnected || el[slot] !== follow || text === follow.text) return false;
+    follow.text = text;
+    follow.rerender(text);
     return true;
   }
+
+  /* Music beyond the owner's library follows each place's switch
+     (PHANTOM-PLACES-1; More › Beyond your library): the node answers each
+     place by its switch, and says the switches on the page's stream
+     (`phantoms`: {enabled, radio_streamed, places — his wishes, shown — what
+     each place shows}) at every connect and whenever the owner moves one,
+     here or on another device. What shows a place follows it as a screen
+     follows what opens here (followReach): it names its places, how its
+     payload is asked, the text it was drawn from and how it is drawn again;
+     a word that moves one of its places asks it again, drawn again only
+     where the answer differs. The first word a page hears is the state it
+     loaded in; a later, other one — a change, or what moved while the page
+     slept — asks the followers. Held weakly, as the reach followers are. */
+  const _placeFollowers = new Set();
+  let _phantomsSaid = null;
+  function followPlaces(el, places, ask, text, rerender) {
+    if (!el._places) _placeFollowers.add(new WeakRef(el));
+    el._places = { places, ask, text, rerender };
+  }
+  libraryWake.onEvent('phantoms', said => {
+    const before = _phantomsSaid;
+    _phantomsSaid = said;
+    if (!before) return;
+    const moved = Object.keys(said.shown).filter(p => said.shown[p] !== before.shown[p]);
+    if (!moved.length) return;
+    _placeFollowers.forEach(ref => {
+      const el = ref.deref();
+      if (!el) _placeFollowers.delete(ref);
+      else if (el.isConnected && el._places.places.some(p => moved.includes(p))) askAgain(el, '_places');
+    });
+  });
   // The key the node last said (the `reach` message of the page's stream:
   // at every connect, and when the recorded answer changes). The first one
   // a page hears is the state it loaded in; a later, other one — a change,
@@ -6001,7 +6082,9 @@
       if (!resp.ok) throw httpError(resp);
       const text = await resp.text();
       d = JSON.parse(text);
-      followReach(screen, url, text, () => renderArtist(root, artistId, selectedMbid));
+      const again = () => renderArtist(root, artistId, selectedMbid);
+      followReach(screen, url, text, again);
+      followPlaces(screen, ['similar_artists', 'missing_albums', 'popular_tracks'], url, text, again);
       screen.dataset.creditsOf = artistId;
     } catch (err) {
       screen.innerHTML = `<div class="placeholder-screen">
@@ -6662,14 +6745,22 @@
         <div class="section-head"><h3>Similar albums</h3></div>
         <div class="shuffle-row d-album-row">${SIMILAR_SKELETON}</div>`;
       const asked = _reachKey;
+      const url = '/api/albums/' + encodeURIComponent(albumId) + '/similar';
+      let text = null;
       try {
-        const resp = await fetch('/api/albums/' + encodeURIComponent(albumId) + '/similar');
-        similarItems = resp.ok ? ((await resp.json()).results || []) : [];
-      } catch (_) {
-        similarItems = [];
-      }
+        const resp = await fetch(url);
+        if (resp.ok) text = await resp.text();
+      } catch (_) {}
+      similarItems = text ? (JSON.parse(text).results || []) : [];
       similarReach = asked;
       fillSimilar(slot);
+      // the place's switch moved: its albums asked again, the shelf redrawn
+      // with its marks as they came
+      followPlaces(slot, ['similar_albums'], url, text, t => {
+        similarItems = JSON.parse(t).results || [];
+        similarReach = _reachKey;
+        fillSimilar(slot);
+      });
     };
 
     let loadSeq = 0;
@@ -8293,23 +8384,33 @@
   async function loadPhantomSimilar(screen, albumId) {
     const slot = screen && screen.querySelector('[data-similar-slot]');
     if (!slot || !albumId) return;
-    let items;
+    const url = '/api/albums/' + encodeURIComponent(albumId) + '/similar';
+    let text;
     try {
-      const resp = await fetch('/api/albums/' + encodeURIComponent(albumId) + '/similar');
-      items = resp.ok ? ((await resp.json()).results || []) : [];
+      const resp = await fetch(url);
+      if (!resp.ok) return;
+      text = await resp.text();
     } catch (_) { return; }
-    if (!screen.isConnected || !items.length) return;
-    const sig = items.map(a => a.album_id).join(',');
-    if (slot.dataset.simSig === sig) return;
-    slot.dataset.simSig = sig;
-    slot.hidden = false;
-    slot.innerHTML = `<div class="section-sep"></div>
-      <div class="section-head"><h3>Similar albums</h3></div>
-      ${renderAlbumRow(items)}`;
-    slot.querySelectorAll('[data-album-id]').forEach(el =>
-      el.addEventListener('click', () =>
-        navigateToEntity('album', el.getAttribute('data-album-id'))));
-    followAlbumMarks(slot);
+    if (!screen.isConnected) return;
+    const draw = t => {
+      const items = JSON.parse(t).results || [];
+      const sig = items.map(a => a.album_id).join(',');
+      if (slot.dataset.simSig === sig) return;
+      slot.dataset.simSig = sig;
+      slot.hidden = !items.length;
+      slot.innerHTML = items.length ? `<div class="section-sep"></div>
+        <div class="section-head"><h3>Similar albums</h3></div>
+        ${renderAlbumRow(items)}` : '';
+      slot.querySelectorAll('[data-album-id]').forEach(el =>
+        el.addEventListener('click', () =>
+          navigateToEntity('album', el.getAttribute('data-album-id'))));
+      followAlbumMarks(slot);
+    };
+    // analysis still landing: an empty answer leaves what the shelf shows,
+    // and the text it was drawn from is what the place's switch compares
+    if (!(JSON.parse(text).results || []).length) return;
+    draw(text);
+    followPlaces(slot, ['similar_albums'], url, text, draw);
   }
 
   // One global listener (registered once): a preview-changed ping re-fetches
@@ -8861,9 +8962,12 @@
 
     let d;
     try {
-      const resp = await fetch('/api/genres/' + encodeURIComponent(genreId));
+      const url = '/api/genres/' + encodeURIComponent(genreId);
+      const resp = await fetch(url);
       if (!resp.ok) throw httpError(resp);
-      d = await resp.json();
+      const text = await resp.text();
+      d = JSON.parse(text);
+      followPlaces(screen, ['genre_artists'], url, text, () => renderGenre(root, genreId));
     } catch (err) {
       screen.innerHTML = `<div class="placeholder-screen">
         <p class="placeholder-body">${unreachableCopy(err, 'Genre not found.')}</p>
@@ -10612,7 +10716,7 @@
             <div class="more-tiles">
               ${[
                 ['library',  'more/library',   ICON_LIBRARY, 'Library',           'music_folder analyse_library'],
-                ['phantoms', 'more/phantoms',  ICON_PHANTOM, 'Streaming library', ''],
+                ['phantoms', 'more/phantoms',  ICON_PHANTOM, 'Beyond your library', ''],
                 ['db',       'more/databases', ICON_DB,      'Offline databases', ''],
                 ['profile',  'more/profile',   ICON_PROFILE, 'Profile',           'verify_email'],
                 ['gear',     'more/gear',      ICON_GEAR,    'My gear',           ''],
@@ -15988,12 +16092,12 @@
   });
   // The curated albums' import cut off before its end (backend/seed_import.py
   // notice): a lasting toast at its onset, its standing state on the
-  // Streaming library screen (NOTICE_STATES.seed); Load again runs it now
+  // Beyond your library screen (NOTICE_STATES.seed); Load again runs it now
   NOTICE_COPY['seed.interrupted'] = n => {
     const tries = Number((n.data && n.data.attempts) || 1);
     return {
       title: 'The curated albums did not finish loading',
-      text: 'Sautium brings a set of curated albums, with their sound analysis, into your Streaming library. ' +
+      text: "Sautium brings a set of curated albums you don't own, with their sound analysis, to discover beyond your library. " +
             `Loading them stopped part-way on ${fmtDayHm(n.since)}: this machine may not have had the memory ` +
             'for it then, or it was switched off. Sautium tries again after its next update, or now with ' +
             `Load again; until then it starts as usual.${tries > 1 ? ` It has been tried ${tries} times.` : ''}`,
@@ -16210,7 +16314,7 @@
       return;
     }
     if (res.complete) {
-      notices.toast({ kind: 'success', title: 'The curated albums are in your Streaming library',
+      notices.toast({ kind: 'success', title: 'The curated albums are in Beyond your library',
                       text: '', key });
       return;
     }
@@ -16764,7 +16868,7 @@
     // This machine › Sautium, while an update runs: its stage, or the page's
     // own line while the node is away (updateWatch)
     update: () => (notices.get('update.running') ? updateWatch.row() : ''),
-    // Streaming library, above its Library: the curated albums' import cut
+    // Beyond your library, above its switches: the curated albums' import cut
     // off, with its Load again (NOTICE_COPY['seed.interrupted'])
     seed: () => {
       const n = notices.get('seed.interrupted');
@@ -16779,7 +16883,7 @@
           </div>
         </div>`;
     },
-    // Streaming library › Providers: each provider not answering, or that
+    // Beyond your library › Providers: each provider not answering, or that
     // stepped aside in its own words with its Check again; none, no block
     providers: () => {
       const rows = notices.list().filter(n => n.domain === 'streaming').map(n => {
@@ -22481,20 +22585,24 @@
     });
   }
 
-  /* ====== Streaming library screen — #more/phantoms ======
+  /* ====== Beyond your library screen — #more/phantoms ======
      The catalog the node knows but does not own: MusicBrainz discographies
-     and Last.fm neighbours, streamable next to the library — which is what
-     the user-facing name says. "Streaming library" is that name only;
-     "phantom" stays the internal term in the route, the API, the settings
-     key and the CSS. Rename copy, not identifiers.
-     Its own screen because it is its own catalog — the same Library /
-     Enrichment shape, plus the owner's switch and the one explicit removal.
-     Nothing on the backend removes it (CLAUDE.md: a hardware profile governs
-     compute, never retention), so this screen is the only place it can go.
+     and Last.fm neighbours, streamable next to the library — what the
+     user-facing name says ("Beyond your library", the owner's pick of
+     2026-12-13; "Streaming library" until then). "Phantom" stays the
+     internal term in the route, the API, the settings keys and the CSS.
+     Rename copy, not identifiers.
+     Its own screen because it is its own catalog: Discover new (the
+     master switch), then where it shows — one switch per place, under the
+     screen it is on, in the order of use (PHANTOM-PLACES-1) — then the same
+     Library / Enrichment figures as the library's, and the one explicit
+     removal. Nothing on the backend removes it (CLAUDE.md: a hardware
+     profile governs compute, never retention), so this screen is the only
+     place it can go.
 
      In-place contract, same as the dump blocks: no full render() on a click,
      a toggle or job completion — the delegated listener survives the swap. */
-  // The Streaming library's figures are counted when the library says they
+  // Beyond your library's figures are counted when the library says they
   // moved, and the count's end wakes the screen (library_counts): a wake
   // patches these cells and the storage line in place.
   function _phantomEmpty(ph) {
@@ -22510,6 +22618,80 @@
         + _statCell('Albums', fmtNum(ph.albums)) + _statCell('Genres', fmtNum(ph.genres))
       : _statCell('Embeddings', fmtNum(enr.embeddings)) + _statCell('Features', fmtNum(enr.features))
         + _statCell('Last.fm', fmtNum(enr.lastfm)) + _statCell('Lyrics', fmtNum(enr.lyrics));
+  }
+
+  /* Where music beyond the library shows: the places by the screen they are
+     on, the screens in the order of use, each row its place's own switch
+     (`phantoms.<place>`, routers/settings.py PHANTOM_PLACES) — Radio's its
+     switch of before (`radio.streamed`). A sub-line only where the label
+     alone does not say what the row does; the line over them all says what
+     off means. */
+  const PHANTOM_RADIO_LINE = "Off: they play your own tracks. On: they mix in tracks beyond your library — always whole, never a 30-second excerpt. A demo track radio plays to its end has had its one full listen: from then on it plays as a 30-second excerpt, and radio leaves it out.";
+  const PHANTOM_PLACE_GROUPS = [
+    ['Home', [['favourite_artists', 'Favourite artists'], ['recommendations', 'Recommendations']]],
+    ['Now Playing', [['similar_tracks', 'Similar tracks']]],
+    ['Artist page', [['similar_artists', 'Similar artists'], ['missing_albums', 'Missing albums'],
+                     ['popular_tracks', 'Popular tracks']]],
+    ['Album page', [['similar_albums', 'Similar albums']]],
+    ['Genre page', [['genre_artists', 'Artists']]],
+    ['Discovery', [['discovery', 'Search beyond your library',
+                    'Off: search finds your own music, and MusicBrainz is not offered.']]],
+    ['Radio', [['radio', 'Radio and Play similar', PHANTOM_RADIO_LINE]]],
+    ['Assistant', [['assistant', "Music you don't own", 'Off: it searches and suggests your own music alone.']]],
+  ];
+  function _phantomPlacesLine(layerOn) {
+    return layerOn
+      ? "Off in a place: it lists your own music, filled from your library. A page of music you don't own still opens whole from a link."
+      : 'Discover new is off: only your library shows. Turn it on above to choose where music beyond it shows.';
+  }
+  // A place's wish: its own switch, radio's its switch of before
+  const _phantomWish = (ph, place) => !!(place === 'radio' ? ph.radio_streamed : (ph.places || {})[place]);
+  // The key a place's writes are chained on (serialized), and what a write sends
+  const _placeKey = place => (place === 'radio' ? 'radio.streamed' : 'phantoms.' + place);
+  const _placeBody = (place, want) => (place === 'radio' ? { radio_streamed: want } : { places: { [place]: want } });
+
+  // A place's switch: shown on while Discover new is on and its own wish is,
+  // disabled while Discover new is off; its wish kept in data-want
+  // (_paintPlaces paints it in place when Discover new flips).
+  function _placeToggleHTML(ph, place) {
+    const wish = _phantomWish(ph, place);
+    const on = !!ph.enabled && wish;
+    return `<button class="toggle ${on ? 'on' : ''}${ph.enabled ? '' : ' disabled'}" data-action="place-toggle" data-place="${place}" data-want="${wish ? '1' : ''}" aria-pressed="${on ? 'true' : 'false'}"${ph.enabled ? '' : ' disabled'}><span class="knob"></span></button>`;
+  }
+  function _phantomPlacesHTML(ph) {
+    return PHANTOM_PLACE_GROUPS.map(([screen, places]) => settingsGroup({
+      label: screen,
+      rows: places.map(([place, label, sub]) => `
+        <div class="form-row"><span class="form-label">${label}</span>${_placeToggleHTML(ph, place)}</div>
+        ${sub ? `<div class="form-row stacked"><div class="row-stack-sub">${sub}</div></div>` : ''}`).join(''),
+    })).join('');
+  }
+  // Every place's switch from Discover new's state and its own wish, both
+  // as drawn now: no render.
+  function _paintPlaces(block, layerOn) {
+    block.querySelectorAll('[data-action="place-toggle"]').forEach(el => {
+      const on = layerOn && el.dataset.want === '1';
+      el.classList.toggle('on', on);
+      el.classList.toggle('disabled', !layerOn);
+      el.disabled = !layerOn;
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const line = block.querySelector('[data-phantom-places-line]');
+    if (line) line.textContent = _phantomPlacesLine(layerOn);
+  }
+  // The node's word of the switches (`phantoms`: a write here or on another
+  // device), drawn in place. A switch with a write of this page in flight
+  // shows that write's intent, newer than any word heard before its own.
+  function _paintSaid(block, said) {
+    const master = block.querySelector('[data-action="phantom-toggle"]');
+    if (master && !_writeChains.has('phantom.layer')) {
+      master.classList.toggle('on', !!said.enabled);
+      master.setAttribute('aria-pressed', said.enabled ? 'true' : 'false');
+    }
+    block.querySelectorAll('[data-action="place-toggle"]').forEach(el => {
+      if (!_writeChains.has(_placeKey(el.dataset.place))) el.dataset.want = _phantomWish(said, el.dataset.place) ? '1' : '';
+    });
+    _paintPlaces(block, !!(master && master.classList.contains('on')));
   }
 
   function _phantomBlockHTML(ph) {
@@ -22529,7 +22711,7 @@
       <div class="enrich-bar${pct == null ? ' indeterminate' : ''}" data-phantom-bar><div class="fill"${pct == null ? '' : ` style="width:${pct}%;"`}></div></div>
     ` : `
       ${err ? `<div class="action-progress failed">${escapeProfileHtml('Failed: ' + err)}</div>` : ''}
-      ${empty ? '' : `<div class="btn-row single"><button class="btn btn-secondary" data-action="phantom-prune">Remove streaming library</button></div>`}`;
+      ${empty ? '' : `<div class="btn-row single"><button class="btn btn-secondary" data-action="phantom-prune">Remove everything beyond your library</button></div>`}`;
 
     const stats = empty ? '' : `
       <section class="settings-group">
@@ -22549,47 +22731,22 @@
 
     return `
       ${noticeState('seed')}
+      ${settingsGroup({ rows: `
+        <div class="form-row"><span class="form-label">Discover new</span><button class="toggle ${ph.enabled ? 'on' : ''}" data-action="phantom-toggle" aria-pressed="${ph.enabled ? 'true' : 'false'}"><span class="knob"></span></button></div>
+        <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added, nothing streams, and only your library shows anywhere. What is here stays until you remove it.</div></div>
+        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">${demoRuntimeMissingHtml()}</div></div>` : ''}`,
+        line: `<div class="helper-line" data-phantom-places-line>${_phantomPlacesLine(!!ph.enabled)}</div>` })}
+      ${_phantomPlacesHTML(ph)}
       ${stats}
       <section class="settings-group">
       <div class="profile-group-label">Footprint</div>
       <div class="form-group">
         <div class="form-row stacked"><div class="row-stack-sub">Albums and tracks you don't have — MusicBrainz discographies and Last.fm neighbours — browsable and streamable next to your library. Grows with what you listen to; never removed on its own.</div></div>
         <div class="form-row"><span class="form-label">Storage</span><span class="form-value mono" data-phantom-size>${_phantomSize(ph)}</span></div>
-        <div class="form-row"><span class="form-label">Discover new</span><button class="toggle ${ph.enabled ? 'on' : ''}" data-action="phantom-toggle" aria-pressed="${ph.enabled ? 'true' : 'false'}"><span class="knob"></span></button></div>
-        <div class="form-row stacked"><div class="row-stack-sub">Off: nothing new is added and nothing streams; what is here stays until you remove it.</div></div>
-        <div class="form-row"><span class="form-label">Radio plays tracks you don't own</span>${_radioStreamedToggleHTML(ph)}</div>
-        <div class="form-row stacked"><div class="row-stack-sub" data-radio-streamed-line>${_radioStreamedLine(!!ph.enabled)}</div></div>
-        ${ph.demo_runtime === false ? `<div class="form-row stacked"><div class="row-stack-sub">${demoRuntimeMissingHtml()}</div></div>` : ''}
       </div>
       <div class="stack-holder" data-phantom-actions>${actions}</div>
       </section>
       ${noticeState('providers')}`;
-  }
-
-  /* "Radio plays tracks you don't own" (radio.streamed, QUEUE-STREAM Q12):
-     under Discover new, which it needs — off there, it is shown off and
-     disabled, its line saying why. Painted in place when Discover new flips
-     (no render, as that toggle's own flip; QUEUE-STREAM-DESIGN §7, with
-     Q11's consequence). */
-  function _radioStreamedToggleHTML(ph) {
-    const on = !!ph.enabled && !!ph.radio_streamed;
-    return `<button class="toggle ${on ? 'on' : ''}${ph.enabled ? '' : ' disabled'}" data-action="radio-streamed-toggle" data-want="${ph.radio_streamed ? '1' : ''}" aria-pressed="${on ? 'true' : 'false'}"${ph.enabled ? '' : ' disabled'}><span class="knob"></span></button>`;
-  }
-  function _radioStreamedLine(layerOn) {
-    return layerOn
-      ? "Off: radio and Play similar play your own tracks. On: they mix in tracks from the Streaming library — always whole, never a 30-second excerpt. A demo track radio plays to its end has had its one full listen: from then on it plays as a 30-second excerpt, and radio leaves it out."
-      : 'Streaming is off — turn on Discover new above.';
-  }
-  function _paintRadioStreamed(block, layerOn) {
-    const el = block.querySelector('[data-action="radio-streamed-toggle"]');
-    if (!el) return;
-    const on = layerOn && el.dataset.want === '1';
-    el.classList.toggle('on', on);
-    el.classList.toggle('disabled', !layerOn);
-    el.disabled = !layerOn;
-    el.setAttribute('aria-pressed', on ? 'true' : 'false');
-    const line = block.querySelector('[data-radio-streamed-line]');
-    if (line) line.textContent = _radioStreamedLine(layerOn);
   }
 
   // Latest phantoms payload — the confirm dialog quotes its numbers.
@@ -22602,6 +22759,7 @@
     const block = root.querySelector('[data-phantom-block]');
     if (!block || block.dataset.wired) return;
     block.dataset.wired = '1';
+    const put = body => fetch('/api/settings/phantoms', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     block.addEventListener('click', async (e) => {
       const el = e.target.closest('[data-action]');
       if (!el || !block.contains(el)) return;
@@ -22614,22 +22772,23 @@
         const want = !el.classList.contains('on');
         el.classList.toggle('on', want);                 // optimistic flip, no render
         el.setAttribute('aria-pressed', want ? 'true' : 'false');
-        _paintRadioStreamed(block, want);
-        await serialized('phantom.layer', () => fetch('/api/settings/phantoms', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: want }) }));
-      } else if (action === 'radio-streamed-toggle') {
+        _paintPlaces(block, want);
+        await serialized('phantom.layer', () => put({ enabled: want }));
+      } else if (action === 'place-toggle') {
+        const place = el.dataset.place;
         const want = !el.classList.contains('on');
         el.dataset.want = want ? '1' : '';
         el.classList.toggle('on', want);                 // optimistic flip, no render
         el.setAttribute('aria-pressed', want ? 'true' : 'false');
-        await serialized('radio.streamed', () => fetch('/api/settings/phantoms', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ radio_streamed: want }) }));
+        await serialized(_placeKey(place), () => put(_placeBody(place, want)));
       } else if (action === 'phantom-prune') {
         await onceInFlight(el, async () => {
         const ph = _phantomsLast || {};
         const ok = await window.confirmDestructive({
-          title: 'Remove the streaming library?',
+          title: 'Remove everything beyond your library?',
           message: `Deletes up to <b>${fmtNum(ph.albums)}</b> albums and <b>${fmtNum(ph.tracks)}</b> tracks you don't have (${escapeProfileHtml(fmtBytes(ph.size_bytes))}). `
                  + 'Kept: everything you own, albums you streamed from a provider tile, tracks that carry audio analysis, and similar-artist entries. '
-                 + 'Bringing the layer back later needs the MusicBrainz catalogue or Last.fm and takes hours.',
+                 + 'Bringing it back later needs the MusicBrainz catalogue or Last.fm and takes hours.',
           confirmText: 'Remove',
         });
         if (!ok) return;
@@ -22662,7 +22821,7 @@
   }
 
   async function renderPhantoms(root) {
-    const body = sectionFrame(root, 'Streaming library');
+    const body = sectionFrame(root, 'Beyond your library');
     const ph = await _fetchPhantoms();
     if (!ph) {
       paintBody(body, '<div class="placeholder">Could not load the statistics.</div>');
@@ -22671,25 +22830,31 @@
     _phantomsLast = ph;
     paintBody(body, `
         <div class="stack-holder" data-phantom-block>${_phantomBlockHTML(ph)}</div>
-        ${settingsGroup({ label: 'Learn more', rows: linkRow('Audition, then buy — how the Streaming library works', siteLink(SITE_PATHS.streaming), 'Guide') })}`);
+        ${settingsGroup({ label: 'Learn more', rows: linkRow('Audition, then buy — music beyond your library', siteLink(SITE_PATHS.streaming), 'Guide') })}`);
     _wirePhantoms(root);
     _subscribePhantomStream(root);
   }
 
   /* Live prune progress. Rides the same wake channel as the Library screen —
      the prune worker already calls notify_library_subscribers() — and pulls
-     its own endpoint on each wake. */
+     its own endpoint on each wake. The switches ride the node's `phantoms`
+     word: a write here, or one on another device, painted in place. */
   let _phantomStreamCtrl = null;
+  let _phantomWordCtrl = null;
 
   function _subscribePhantomStream(root) {
     if (_phantomStreamCtrl) { _phantomStreamCtrl.abort(); _phantomStreamCtrl = null; }
+    if (_phantomWordCtrl) { _phantomWordCtrl.abort(); _phantomWordCtrl = null; }
+    const left = () => {
+      if (parseHash().startsWith('more/phantoms')) return false;
+      _phantomStreamCtrl && _phantomStreamCtrl.abort();
+      _phantomWordCtrl && _phantomWordCtrl.abort();
+      _phantomStreamCtrl = _phantomWordCtrl = null;
+      return true;
+    };
 
     async function refresh() {
-      if (!parseHash().startsWith('more/phantoms')) {
-        _phantomStreamCtrl && _phantomStreamCtrl.abort();
-        _phantomStreamCtrl = null;
-        return;
-      }
+      if (left()) return;
       const ph = await _fetchPhantoms();
       if (!ph) return;
       _phantomsLast = ph;
@@ -22729,6 +22894,11 @@
     }
 
     _phantomStreamCtrl = libraryWake.on(refresh);
+    _phantomWordCtrl = libraryWake.onEvent('phantoms', said => {
+      if (left()) return;
+      const block = root.querySelector('[data-phantom-block]');
+      if (block) _paintSaid(block, said);
+    });
   }
 
   /* ============ Library screen — #more/library ============ */

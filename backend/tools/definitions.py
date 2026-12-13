@@ -99,6 +99,10 @@ def _h_search_tracks(query: str = "", artist: str = "", album: str = "",
     try:
         if not any([query, artist, composer, album, genre]):
             return "Provide at least one of query / artist / composer / album / genre."
+        from routers.settings import phantoms_shown
+        # the owner's switch keeping the assistant to his library narrows
+        # what the model asked, as the engine's searches are (run_search)
+        corpus = corpus if phantoms_shown("assistant") else "owned"
         rows = aq.search_tracks(_db_query, query=query, artist=artist, composer=composer,
                                 album=album, genre=genre, limit=limit, corpus=corpus)
         scope = "" if corpus == "all" else " in the library"
@@ -116,7 +120,7 @@ def _search_noted(target: str, **params) -> tuple:
     from routers.discovery import run_search
     # The tool waits for its models to load: it has no page to run the
     # search again once they are in (run_search's `wait`)
-    data = run_search(target, wait=True, **params)
+    data = run_search(target, wait=True, place="assistant", **params)
     return data.get("results", []), aq.search_note(data)
 
 
@@ -783,7 +787,7 @@ def register_all():
         name="play_similar",
         description="Play a station of tracks acoustically similar to the seed track "
                     "(replaces the queue). Owned files, and — when the owner's switch "
-                    "\"Radio plays tracks you don't own\" is on — streamed tracks, each played whole.",
+                    "\"Radio and Play similar\" is on — streamed tracks, each played whole.",
         parameters=[
             ToolParam("track_id", "string", "Track UUID of the seed", required=True),
             ToolParam("limit", "integer", "Number of similar tracks to queue (default 10)", required=False, default=10),

@@ -27,7 +27,7 @@ def cli():
 
 def _say_the_figures_moved() -> None:
     """What a command wrote (an analysis pass, lyrics, genres), said to the
-    node: its Library and Streaming library figures are counted again
+    node: its Library and Beyond your library figures are counted again
     (library_counts). The database gone by then is the command's to report,
     not this word's."""
     import psycopg2

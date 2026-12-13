@@ -102,7 +102,7 @@ def similar(scratch_dsn, library, monkeypatch):
     titles = {v: k for k, v in library.items()}
 
     def run():
-        return {titles[r["similar_album_id"]] for r in album_similarity.compute_similar(library["Source"])}
+        return {titles[r["similar_album_id"]] for r in album_similarity.compute_similar(library["Source"], True)}
     yield run
     pool.closeall()
 

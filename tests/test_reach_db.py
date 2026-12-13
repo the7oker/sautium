@@ -2220,7 +2220,7 @@ def _tiles(node) -> dict:
     New in my collection, the Recommendations ranking, the cold start and
     the random fill."""
     from routers import home
-    node["monkeypatch"].setattr(home._ranking, "album_ids", lambda: [node["owned"]])
+    node["monkeypatch"].setattr(home._ranking, "album_ids", lambda phantoms: [node["owned"]])
     shelves = {
         "new": home.get_new_in_library(limit=20, before=None, before_arrived=None, before_id=None)["albums"],
         "ranked": home.get_recommendations(limit=20)["albums"],

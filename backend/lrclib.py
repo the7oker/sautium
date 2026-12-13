@@ -335,7 +335,7 @@ class LrclibService:
             )
         )
         self._store_external_metadata(db, track_id_str, "success", data.get("id"))
-        # the Lyrics rows of Settings › Library and the Streaming library
+        # the Lyrics rows of Settings › Library and Beyond your library
         import library_counts
         library_counts.moved()
         return {"status": status, "data": data}

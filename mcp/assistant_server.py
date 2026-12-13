@@ -142,7 +142,9 @@ def _discovery_noted(target: str, **params) -> tuple:
     of "(0 results)"."""
     if "limit" in params:
         params["limit"] = min(int(params["limit"]), 30)
-    data = _backend_get("/api/discovery/search", {"target": target, "wait": 1, **params},
+    # place: the owner's switch for the assistant narrows the corpus there
+    data = _backend_get("/api/discovery/search",
+                        {"target": target, "wait": 1, "place": "assistant", **params},
                         timeout=SEARCH_LOAD_TIMEOUT_S)
     return data.get("results", []), aq.search_note(data)
 # -- MCP Server ---------------------------------------------------------------
@@ -415,6 +417,10 @@ def search_tracks(
     try:
         if not any([query, artist, composer, album, genre]):
             return "Provide at least one of query / artist / composer / album / genre."
+        # the owner's switch keeping the assistant to his library narrows
+        # what was asked, as the engine's searches are (place=assistant)
+        if not _backend_get("/api/settings/phantoms/places", {})["shown"]["assistant"]:
+            corpus = "owned"
         rows = aq.search_tracks(_db_query, query=query, artist=artist, composer=composer,
                                 album=album, genre=genre, limit=limit, corpus=corpus)
         scope = "" if corpus == "all" else " in the library"
@@ -663,6 +669,10 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
       status "no_dump"  -> no local dump AND peer discovery found nothing;
                            payload carries download_gb/required_gb/free_gb/
                            can_fit for quoting the user before any download.
+      status "kept_to_library" -> the owner keeps the assistant to his own
+                           library (his switch, More › Beyond your library):
+                           nothing beyond it is looked up. Say so; never
+                           claim the artist is missing.
 
     Costs seconds per artist (mints the whole discography; a peer slice fetch
     adds more) — call it for at most ~3 artists per reply, only after library
@@ -678,7 +688,13 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
     if not q:
         return json.dumps({"status": "error", "detail": "artist_name required"})
     try:
-        data = _backend_get("/api/discovery/mb-search", {"q": q, "limit": 5})
+        try:
+            data = _backend_get("/api/discovery/mb-search",
+                                {"q": q, "limit": 5, "place": "assistant"})
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 409:
+                raise
+            return json.dumps({"status": "kept_to_library", "note": e.response.json()["detail"]})
         if data.get("cooldown"):
             # Every known peer is inside its burst budget — a retry-later,
             # not a miss. Collapsing this into not_found made the agent
@@ -691,7 +707,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
             # Same state machine the Discovery chip renders: 'searching'
             # (the pulsing button) = P2P is up but the first peer-probe
             # round hasn't completed — a retry-later, not "no catalog".
-            mb_state = (_backend_get("/api/discovery/mb-status", {})
+            mb_state = (_backend_get("/api/discovery/mb-status", {"place": "assistant"})
                         or {}).get("state")
             if mb_state == "off":
                 return json.dumps({
@@ -760,7 +776,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
                 pass
             else:
                 alb = _backend_get("/api/discovery/mb-search",
-                                   {"q": album_title.strip(), "limit": 10})
+                                   {"q": album_title.strip(), "limit": 10, "place": "assistant"})
                 match = next((r for r in alb.get("albums") or []
                               if r.get("artist_gid") == best["gid"]), None)
                 if match:
@@ -776,7 +792,7 @@ def mb_resolve(artist_name: str, album_title: str = "") -> str:
         # unknown_artist.
         # asked_name: what the person asked for — a node without the dump
         # mints the top result only when MusicBrainz knows it by that name.
-        minted = _backend_post("/api/discovery/mb-mint",
+        minted = _backend_post("/api/discovery/mb-mint?place=assistant",
                                {"artist_gid": best["gid"], "rg_gid": rg_gid,
                                 "artist_name": best["name"], "asked_name": artist_name},
                                timeout=180.0)
@@ -1066,7 +1082,7 @@ def play_album(album: str, artist_name: str = "") -> str:
 def play_similar(track_id: str, limit: int = 10) -> str:
     """Play a station of tracks acoustically similar to the seed, on the user's
     chosen output (replaces the queue). Owned files, and — when the owner's
-    switch "Radio plays tracks you don't own" is on — not-owned tracks, each
+    switch "Radio and Play similar" is on — not-owned tracks, each
     streamed whole (never a 30 s excerpt).
 
     Args:

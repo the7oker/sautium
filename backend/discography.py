@@ -1685,7 +1685,7 @@ def sync_artist_discography(artist_id, artist_name: str,
     _reconcile_phantoms(artist_id, list(missing.keys())
                         + (held_elsewhere if asks is not None else []))
     import library_counts
-    library_counts.moved()          # the Streaming library's figures
+    library_counts.moved()          # Beyond your library's figures
     if asks is not None and asks.waiting:
         asks.flush()
         stats["status"] = "waiting"

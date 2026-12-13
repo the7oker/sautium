@@ -71,6 +71,10 @@ LIFE_TABLES = (
 # here wins.
 SETTINGS_ALLOWLIST = frozenset({
     "discovery.phantom_layer", "radio.streamed",
+    # where music beyond his library shows (routers.settings.PHANTOM_PLACES)
+    "phantoms.favourite_artists", "phantoms.recommendations", "phantoms.similar_tracks",
+    "phantoms.similar_artists", "phantoms.missing_albums", "phantoms.popular_tracks",
+    "phantoms.similar_albums", "phantoms.genre_artists", "phantoms.discovery", "phantoms.assistant",
     "sync.p2p_enabled", "sync.auto_interval_min", "sync.announce_limit", "sync.carry_limit",
     "p2p.gate_mode",
     "enrichment.background_enabled", "enrichment.lyrics_whole_library", "enrichment.after_music_min",

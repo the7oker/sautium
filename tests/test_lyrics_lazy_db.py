@@ -270,7 +270,7 @@ def test_an_excerpt_is_never_asked_and_a_stream_only_where_streams_are_enriched(
         cur, lrclib_fake, asked_later, monkeypatch):
     """An excerpt is nothing (CLAUDE.md). A stream with no copy here is
     asked only where STREAMING_PREVIEW_ANALYZE lets the node enrich one
-    (PHANTOM-DISCOVERY § Streaming follows the streaming library's switch)."""
+    (PHANTOM-DISCOVERY § Streaming follows Discover new)."""
     from config import settings
     track, _ = _owned(cur, "A Streamed Song")
     _play(types.SimpleNamespace(_lyrics_key=None), track, None, "A Streamed Song", excerpt=True)
