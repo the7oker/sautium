@@ -160,8 +160,20 @@ implementation details live in the code, DB and git history.
     is the smallest that turned every wrong pick in the replay of the
     copy's 3,205 bound albums into an abstention (the closest, a
     whole-second single against a deluxe edition, 887 ms on one position).
-  - **On the copy:** 10 binds of 516 residue albums, all read right; 506
-    abstentions; the replay 0 wrong; a second pass asks nothing.
+  - **On the copy, under CANON-BIND-2's rule:** 10 binds of 516 residue
+    albums, all read right; 506 abstentions; the replay 0 wrong; a second
+    pass asks nothing.
+  - **Another artist's position (2026-12-13, CANON-COVER-1, B-429).**
+    Counting every position had left three right binds unbound: the
+    soundtrack Curdled, credited to The Blazers and one of its sixteen
+    songs theirs, a two-band tour sampler, a four-remix EP. Such a position
+    now counts as covered when a release the artist's own recordings made a
+    candidate carries a track credited there to that position's artist,
+    within the same fit; a node fed by slices checks the credit on
+    MusicBrainz's answers. Never a release reached through the others'
+    songs alone, so Flashdance still binds nothing. On the copy: 18 binds,
+    all read right, the three among them; the replay over 3,203 bound
+    albums 13 more binds, every one the held group, 0 wrong.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is
