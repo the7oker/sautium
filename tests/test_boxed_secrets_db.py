@@ -617,10 +617,10 @@ def test_a_re_accept_signs_only_the_snapshot_and_a_token_the_node_knows_the_frie
 
 @pytest.fixture
 def link_node(node, monkeypatch):
-    """`node` behind the signing middleware, as a node runs — the link's
-    route acts under the token that signed it — with two addresses of its
-    own, no sign-in link yet, no wrong code recorded, its minted codes and
-    its epoch its own."""
+    """`node`, and its routes behind the signing middleware as a node runs
+    them (`signed_client`: the link's route acts under the token that signed
+    it), with two addresses of its own, no sign-in link yet, no wrong code
+    recorded, its minted codes and its epoch its own."""
     import collections
 
     import auth_hmac
@@ -643,7 +643,7 @@ def link_node(node, monkeypatch):
     for module in (auth_router, settings_router):
         app.include_router(module.router)
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
-    return SimpleNamespace(**{**vars(node), "client": TestClient(app)})
+    return SimpleNamespace(**vars(node), signed_client=TestClient(app))
 
 
 def _signed_post(node, path, body: bytes):
@@ -651,7 +651,7 @@ def _signed_post(node, path, body: bytes):
     paired browser's request."""
     from test_request_signing import signed
     key = device_auth.current_token(auth_router._secret()).encode()
-    return node.client.post(path, content=body,
+    return node.signed_client.post(path, content=body,
                             headers={**signed("POST", path, body, key=key), "Content-Type": "application/json"})
 
 
@@ -830,7 +830,7 @@ def test_of_two_browsers_sending_one_link_at_once_one_pairs(link_node):
 
 
 def test_the_link_is_made_on_the_box_alone_and_for_a_signer_alone(link_node):
-    assert link_node.client.post("/api/auth/sign-in-link", json={}).status_code == 401
+    assert link_node.signed_client.post("/api/auth/sign-in-link", json={}).status_code == 401
     r = _signed_post(link_node, "/api/auth/sign-in-link", b"{}")
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"
     assert device_auth._link is None
