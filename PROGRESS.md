@@ -1586,6 +1586,22 @@ user brings.
   shows. Still asked: a change of who the node is (`vouch_identity`) — a
   token every paired browser shares and that never expires must not rotate
   the identity.
+- **A paired browser hands the node to another browser (2026-12-13, B-424,
+  the owner's word).** His iPhone: a QR opened Chrome, and Safari got in
+  only because that node had a password; on a node with none the phone had
+  nothing to give. A paired browser holds the token already, so a code it
+  makes gives nothing it could not: Profile › Add a device makes a sign-in
+  link as it opens — the host's code's length and minutes, one use, one at
+  a time, bound to the token that signed its request (one "All other
+  devices" ended on the way makes none: review round 2). One way on every node, his
+  word of the same day: a friend scans the QR on the owner's phone, listens,
+  and the owner signs every other device out after (the friend's own Sign
+  out › This device only makes his browser forget the token) — the sheet never says whether the node has a
+  password, never shows the host's own code (nor copies it), and its
+  making is not reported (the owner is looking at it); its use is, with
+  the address (the link escaping is what it adds to the threat model). It
+  stays a pairing and nothing more: `vouch_identity` takes the host's code
+  alone, so a link never changes who the node is.
 
 ### Streaming is a demo channel (2026-09-17)
 

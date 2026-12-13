@@ -517,7 +517,7 @@ class HMACAuthMiddleware:
         """(None, the signature's entry) for a signature that verifies and is
         new — taken now (_take) — else (the refusal's detail and kind, None).
         Which key signed is the request's `state.signer`: "host", "device"
-        or "host-agent".
+        or "host-agent"; a device token's digest is `state.token_digest`.
 
         Two keys are accepted, for two kinds of caller:
           * the DEVICE TOKEN — what a browser gets after logging in. The page
@@ -531,7 +531,8 @@ class HMACAuthMiddleware:
         answer (host_channel.ANSWER_PATH), which takes no other signer — a
         key a container knows signs nothing else here."""
         secret = self._get_secret()
-        keys = [("device", device_auth.current_token(secret).encode()), ("host", secret)]
+        device_key = device_auth.current_token(secret).encode()
+        keys = [("device", device_key), ("host", secret)]
         if path == host_channel.ANSWER_PATH:
             channel = host_channel.channel_key()
             keys = [("host-agent", channel)] if channel else []
@@ -544,7 +545,13 @@ class HMACAuthMiddleware:
         if taken is None:
             logger.warning("request signature used again: %s %s", method, path)
             return ("signature already used", "replayed"), None
-        scope.setdefault("state", {})["signer"] = signer
+        state = scope.setdefault("state", {})
+        state["signer"] = signer
+        if signer == "device":
+            # Which token it was, as its digest: a route that hands out a
+            # credential acts under that token alone, never under one an epoch
+            # bump made while the request was on its way (routers/auth.sign_in_link)
+            state["token_digest"] = hashlib.sha256(device_key).digest()
         return None, taken
 
     async def _admit(self, scope, receive, send, budget: BodyBudget, *,

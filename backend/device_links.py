@@ -1,11 +1,12 @@
 """"Add a device" (PI-NODE-2B §4.2): this node's own addresses as links, each
 with its QR code, for the device that is not signed in yet.
 
-The link is the address alone: the other device signs in with the account's
-nickname and password, as any browser does — or, on a node with no password
-whose page was opened from its host, the address with the pairing code that
-page holds (`#pair=`, as the host's own QR carries it). No code is minted
-here — a second way to make devices belongs with per-device tokens.
+Since 2026-12-13 (B-424) each link carries the code of a sign-in link the
+page had the node make as it opened (`#pair=`, as the host's own QR carries
+its code; routers/auth.sign_in_link, device_auth.mint_link): the other
+device signs in at once, on every node, whatever the account. The console's
+`python -m pairing` reads the same addresses for the host's own code.
+Nothing here mints: `links` draws the code it is given.
 
 An address is one of this machine's own, read from its interfaces: where
 the backend runs on the host's network (the Linux compose file) or under the
@@ -70,12 +71,12 @@ def qr_rows(text: str) -> List[str]:
     return ["".join("1" if dark else "0" for dark in row) for row in code.get_matrix()]
 
 
-def links(port: int, pair: str = "") -> List[Dict[str, object]]:
+def links(port: int, pair: str) -> List[Dict[str, object]]:
     """A link per own address, on the port the page itself reached the node
     on (what a bridge publishes is not the port the node listens on), with
-    `pair` — a pairing code that pairs now — in its fragment."""
+    `pair` — a code that pairs now — in its fragment."""
     out = []
     for item in _own_addresses():
-        url = f"http://{item['address']}:{port}/" + (f"#pair={pair}" if pair else "")
+        url = f"http://{item['address']}:{port}/#pair={pair}"
         out.append({"url": url, "kind": item["kind"], "qr": qr_rows(url)})
     return out

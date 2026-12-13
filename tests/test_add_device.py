@@ -1,12 +1,13 @@
 """"Add a device" and the first-run form's conveniences (PI-NODE-2B §4.2,
 §5.6, Q20).
 
-- The node's own addresses as links: a private address is "in this network";
-  100.64.0.0/10 is a tailnet's only on an interface named tailscale* (it is
-  also a phone tether's); a bridged container offers the addresses its
-  compose file was told, never its bridge. The link is on the port the page
-  itself reached the node on. Its QR code is a square of modules, and the
-  route is a signed one.
+- The node's own addresses as links carrying a sign-in link's code (B-424): a
+  private address is "in this network"; 100.64.0.0/10 is a tailnet's only on
+  an interface named tailscale* (it is also a phone tether's); a bridged
+  container offers the addresses its compose file was told, never its
+  bridge. The link is on the port the page itself reached the node on. Its
+  QR code is a square of modules, and the route is a signed one.
+- The sheet, on a page (tests/dom_page.js): the link made as it opens.
 - auth.js's own functions under Node: `#setup=` fills the form's code and
   leaves the address bar at once, other fragments kept; the setup code is
   grouped as it is typed, and a pasted line is left as it is.
@@ -57,9 +58,9 @@ def links(monkeypatch):
 
 
 def test_a_nodes_links_are_its_own_addresses_named_for_what_they_are(links):
-    found = links.links(8800)
+    found = links.links(8800, "ABCD-EFGH")
     assert [(l["url"], l["kind"]) for l in found] == [
-        ("http://10.1.2.3:8800/", "lan"), ("http://100.64.0.10:8800/", "tailnet")]
+        ("http://10.1.2.3:8800/#pair=ABCD-EFGH", "lan"), ("http://100.64.0.10:8800/#pair=ABCD-EFGH", "tailnet")]
     # 192.0.2.0/24 is documentation space, not a private address: no link — as
     # for the tether's CGNAT address, the public one and loopback
     for link in found:
@@ -71,50 +72,37 @@ def test_a_bridged_container_offers_the_addresses_it_was_told_never_its_bridge(l
     from config import settings
     monkeypatch.setattr(settings, "sautium_host_network", False)
     monkeypatch.setenv("SAUTIUM_HOST_IPS", "192.168.7.20, my-host.example, 100.64.0.10, 127.0.0.1")
-    assert [l["url"] for l in links.links(8800)] == ["http://192.168.7.20:8800/"]
+    assert [l["url"] for l in links.links(8800, "ABCD-EFGH")] == ["http://192.168.7.20:8800/#pair=ABCD-EFGH"]
     monkeypatch.delenv("SAUTIUM_HOST_IPS")
-    assert links.links(8800) == []
+    assert links.links(8800, "ABCD-EFGH") == []
 
 
-def _device_links(port, pair=""):
+def test_the_link_route_is_signed_and_uses_the_port_the_page_came_by(links, monkeypatch):
+    """The sign-in link's route draws this node's links carrying the code it
+    made, on the port the page reached the node on, under the token that
+    signed the request."""
     import asyncio
+    import collections
+    import hashlib
 
-    from routers import auth
-    request = types.SimpleNamespace(url=types.SimpleNamespace(port=port))
-    return asyncio.run(auth.device_links(request, opened=(auth.DeviceLinksRequest(pair=pair),
-                                                          lambda answer: answer)))
-
-
-def test_the_links_route_is_signed_and_uses_the_port_the_page_came_by(links, monkeypatch):
     import auth_hmac
-    assert "/api/auth/device-links" not in auth_hmac.WHITELIST_EXACT
-    assert not any("/api/auth/device-links".startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
-    answer = _device_links(18800)
-    assert [l["url"] for l in answer["links"]][0] == "http://10.1.2.3:18800/"
-    assert answer["pair_seconds"] == 0
-
-
-def test_a_code_that_pairs_rides_the_links_and_no_other_does(links, monkeypatch):
-    """B-204: a node with no password has no password to sign in with. A page
-    opened from its host holds the host's pairing code; while that code still
-    pairs, every link carries it (`#pair=`, as the host's own QR), and its QR
-    with it; a code that does not pair, or none, gives the plain address and
-    records no refusal (it is read, not redeemed). Nothing is minted."""
     import device_auth
-    monkeypatch.setattr(device_auth, "_pin", None)
-    monkeypatch.setattr(device_auth, "_pin_prev", None)
-    refused = []
-    monkeypatch.setattr(device_auth, "pin_refused", lambda: refused.append(1))
+    from routers import auth
+    assert "/api/auth/sign-in-link" not in auth_hmac.WHITELIST_EXACT
+    assert not any("/api/auth/sign-in-link".startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
+    monkeypatch.setattr(device_auth, "_link", None)
+    monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
     monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
-    code = device_auth.issue_pin()
-    answer = _device_links(8800, code.lower())
-    assert [l["url"] for l in answer["links"]] == [f"http://10.1.2.3:8800/#pair={code}",
-                                                  f"http://100.64.0.10:8800/#pair={code}"]
-    assert 0 < answer["pair_seconds"] <= device_auth.PIN_TTL_SECONDS
-    assert answer["links"][0]["qr"] != _device_links(8800)["links"][0]["qr"]
-    stale = _device_links(8800, "AAAA-BBBB-CCCC")
-    assert stale["pair_seconds"] == 0 and all("#" not in l["url"] for l in stale["links"])
-    assert refused == [] and device_auth.pin_state()["code"] == code
+    monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))
+    monkeypatch.setattr(auth, "_secret", lambda: b"s" * 32)
+    token = device_auth.token_of(b"s" * 32, (0, "the account"))
+    request = types.SimpleNamespace(url=types.SimpleNamespace(port=18800), state=types.SimpleNamespace(
+        signer="device", token_digest=hashlib.sha256(token.encode()).digest()))
+    answer = asyncio.run(auth.sign_in_link(request, opened=(auth.EmptyPayload(), lambda answer: answer)))
+    code = device_auth._link["code"]
+    assert [l["url"] for l in answer["links"]] == [f"http://10.1.2.3:18800/#pair={code}",
+                                                  f"http://100.64.0.10:18800/#pair={code}"]
+    assert answer["pair_seconds"] == device_auth.PIN_TTL_SECONDS
 
 
 # -- the page's own functions ----------------------------------------------------------------
@@ -194,3 +182,172 @@ def test_the_first_run_form_offers_the_email_and_hands_it_to_the_account():
         "let res = await window.Sautium.auth.createAccount(...given, keep, email);")
     assert "rememberEmail" not in AUTH and "EMAIL_GRANT_KEY" not in AUTH
     assert "takeFirstRunEmailGrant" not in SHELL
+
+
+# -- the sheet, on a page (tests/dom_page.js) -------------------------------------------------
+
+def _between(src: str, start: str, end: str) -> str:
+    at = src.index(start)
+    return src[at:src.index(end, at)]
+
+
+SHEET_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+
+// One page: the sheet's code as written, beside stand-ins for what it asks —
+// the sign-in link's making, held until the test answers it, and the
+// clipboard; what it toasts and copies is kept
+function page({ copies = true } = {}) {
+  const win = new Window();
+  const document = win.document;
+  const toasts = [], copied = [], asked = [];
+  win.Sautium = {
+    say: (text, more) => `${text}${more ? ` [${more}]` : ''}`,
+    auth: { signInLink: (...args) => new Promise((resolve, reject) => asked.push({ args, resolve, reject })) },
+  };
+  const ctx = {
+    window: win, document, console, setImmediate,
+    escapeHtml: s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`),
+    escapeProfileHtml: s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`),
+    PROFILE_ICONS: { close: '×' },
+    notices: { toast: (t) => toasts.push(t) },
+    copyText: async (text) => { copied.push(text); return copies; },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(input.code + '\nthis.open = openDeviceLinksSheet;', ctx);
+  const sheets = () => document.querySelectorAll('[data-device-sheet]');
+  const view = () => {
+    const el = sheets()[0];
+    return {
+      copies: el.querySelectorAll('[data-copy-text]').map(b => b.getAttribute('data-copy-text')),
+      urls: el.querySelectorAll('.mono').map(e => e.textContent),
+      qrs: el.querySelectorAll('svg').length,
+      labels: el.querySelectorAll('div').filter(d => /^(In this network|From anywhere \(Tailscale\))$/.test(d.textContent))
+        .map(d => d.textContent),
+      text: el.textContent.replace(/\s+/g, ' ').trim(),
+    };
+  };
+  const close = () => sheets()[0].querySelector('[data-cancel]').click();
+  return { win, ctx, toasts, copied, asked, sheets, view, close };
+}
+
+const LAN = (pair) => ({ url: `http://192.168.7.20:8800/#pair=${pair}`, kind: 'lan', qr: ['101', '010', '111'] });
+const NET = (pair) => ({ url: `http://100.64.0.10:8800/#pair=${pair}`, kind: 'tailnet', qr: ['11', '01'] });
+const CODE = 'ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345';
+const made = (links) => ({ ok: true, data: { links, pair_seconds: links.length ? 300 : 0 } });
+const out = {};
+(async () => {
+  // opened: a link is asked for at once; a double open, and a sheet closed and
+  // opened again while the node has not answered, ask for no second one
+  let p = page();
+  p.ctx.open();
+  p.ctx.open();
+  out.whileMaking = { sheets: p.sheets().length, asked: p.asked.length, args: p.asked[0].args, text: p.view().text };
+  p.close();
+  p.ctx.open();
+  out.reopenedWhileMaking = { sheets: p.sheets().length, asked: p.asked.length };
+  p.asked[0].resolve(made([NET(CODE), LAN(CODE)]));
+  await settle();
+  out.shown = p.view();
+  p.sheets()[0].querySelector('[data-copy-text]').click();
+  await settle();
+  out.copied = { copied: p.copied, toasts: p.toasts.map(t => [t.kind, t.title]) };
+  // opened again once the node answered: a new link (it ends the one before, at the node)
+  p.close();
+  p.ctx.open();
+  out.reopened = { sheets: p.sheets().length, asked: p.asked.length };
+  p.asked[1].resolve(made([LAN('NEXT-CODE')]));
+  await settle();
+  out.lanOnly = p.view();
+
+  // the clipboard refused: said
+  p = page({ copies: false });
+  p.ctx.open();
+  p.asked[0].resolve(made([LAN(CODE)]));
+  await settle();
+  p.sheets()[0].querySelector('[data-copy-text]').click();
+  await settle();
+  out.notCopied = { copied: p.copied, toasts: p.toasts.map(t => [t.kind, t.title]) };
+
+  // the node refused, or did not answer: said in the sheet
+  p = page();
+  p.ctx.open();
+  p.asked[0].resolve({ ok: false, status: 0, error: 'The node answering is not the one this browser signed in to — reload the page.' });
+  await settle();
+  out.refused = p.view();
+  p = page();
+  p.ctx.open();
+  p.asked[0].reject(new Error('Failed to fetch'));
+  await settle();
+  out.failed = p.view();
+
+  // no address of its own: no link to carry a code
+  p = page();
+  p.ctx.open();
+  p.asked[0].resolve(made([]));
+  await settle();
+  out.noAddress = p.view();
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def _sheet_code() -> str:
+    return "\n".join([
+        _between(SHELL, "  async function onceInFlight(el, fn) {", "\n  /* Per-key write chain"),
+        _between(SHELL, "  function copyButtonHtml(attr, label) {", "\n  // The demo channel's runtime"),
+        _between(SHELL, "  function readAsShown(el) {", "\n  /* ---------- Notices: toasts"),
+        _between(SHELL, "  /* Profile's \"Add a device\"", "\n  /* The host's diagnostics"),
+    ])
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_add_a_device_shows_a_sign_in_link_made_as_it_opens_with_a_copy_per_link():
+    """B-424, round 2 (the owner's word: one way on every node), on a page
+    that runs the sheet as written: opening it asks the node for a sign-in
+    link at once — one, for a double open or a sheet reopened before the
+    node answered — and draws this node's addresses carrying it, this
+    network's first, each with its QR, its URL and a Copy (the page's one
+    copy handler, said by a toast whether it copied or not), then one line
+    with its more, then what pairing gives. Nothing is said of a password.
+    Opened again after the answer, it asks for a new one. A refusal, a
+    failure and a node with no address of its own are said in the sheet."""
+    proc = subprocess.run([NODE, "-e", SHEET_DRIVER, str(REPO / "tests" / "dom_page.js")],
+                          input=json.dumps({"code": _sheet_code()}), capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    code = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345"
+    coded = [f"http://192.168.7.20:8800/#pair={code}", f"http://100.64.0.10:8800/#pair={code}"]
+
+    assert out["whileMaking"] == {"sheets": 1, "asked": 1, "args": [], "text": "Add a device × …"}
+    assert out["reopenedWhileMaking"] == {"sheets": 1, "asked": 1}
+
+    shown = out["shown"]
+    assert shown["copies"] == coded and shown["urls"] == coded and shown["qrs"] == 2
+    assert shown["labels"] == ["In this network", "From anywhere (Tailscale)"]
+    line = ("Scan this on the other device — it signs in at once. [It signs in one device, once, within 5 minutes; "
+            "anyone who can read it in that time can sign in. The device must be on the same Wi-Fi — a VPN on it "
+            "must allow local network access or be off — or, for the Tailscale address, have Tailscale on (a phone "
+            "runs one VPN at a time).]")
+    paired = "A paired device can do everything you can here."
+    assert shown["text"].index(coded[1]) < shown["text"].index(line) < shown["text"].index(paired)
+    assert "password" not in shown["text"]
+    assert out["copied"] == {"copied": [coded[0]], "toasts": [["info", "Copied"]]}
+
+    assert out["reopened"] == {"sheets": 1, "asked": 2}
+    lan_only = out["lanOnly"]
+    assert lan_only["copies"] == ["http://192.168.7.20:8800/#pair=NEXT-CODE"]
+    assert lan_only["labels"] == ["In this network"]
+    assert "Tailscale" not in lan_only["text"] and "must allow local network access or be off." in lan_only["text"]
+
+    assert out["notCopied"] == {"copied": ["http://192.168.7.20:8800/#pair=" + code],
+                                "toasts": [["error", "Could not copy"]]}
+    assert out["refused"]["copies"] == [] and out["refused"]["text"].endswith(
+        "No sign-in link was made: The node answering is not the one this browser signed in to — reload the page.")
+    assert out["failed"]["copies"] == [] and out["failed"]["text"].endswith("No sign-in link was made.")
+    assert out["noAddress"]["copies"] == [] and out["noAddress"]["text"].endswith(
+        "This node does not know an address another device could open. Use the address this page was opened at.")

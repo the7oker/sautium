@@ -126,6 +126,8 @@ process.stdout.write(JSON.stringify({
   made: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message', 'can_search'] }),
   widened: say('change.invite_link', { change: 'widened', label: '', rights: [] }),
   several: say('change.invite_link', { change: 'made', label: 'club', rights: ['can_message'], count: 3 }),
+  linkUsed: say('change.sign_in_link', { address: '192.0.2.8' }),
+  linksUsed: say('change.sign_in_link', { count: 2 }),
   lbOn: say('change.listenbrainz', { change: 'connected', user: 'x<y', submit: true }),
   lbOff: say('change.listenbrainz', { change: 'disconnected', user: 'z' }),
   reboot: say('change.machine', { change: 'reboot', address: '192.0.2.7' }),
@@ -166,9 +168,18 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
         f"A turn-off of this machine was asked {when}. Not you? Sign out every other device in Profile.")}
     assert out["stop"] == {"title": "Sautium was stopped", "label": "Profile", "text": (
         f"A stop of Sautium was asked {when}. Not you? Sign out every other device in Profile.")}
+    # a sign-in link signed a device in (B-424): signing every other device out is the undo
+    assert out["linkUsed"] == {"title": "A sign-in link was used", "label": "Profile", "text": (
+        'A sign-in link signed a device in on [2026-12-01T10:00:00+00:00] (from <span class="num">192.0.2.8'
+        '</span>). Not you? Then a device you did not pair is signed in here: sign out every other device in '
+        'Profile.')}
+    assert out["linksUsed"]["title"] == "Sign-in links were used"
+    assert out["linksUsed"]["text"].startswith(
+        'Sign-in links signed a device in <span class="num">2</span> times since [2026-11-30T09:00:00+00:00], the '
+        'last on [2026-12-01T10:00:00+00:00]. Not you?')
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
                            "invite-links", "invite-links", "invite-links", "more/profile", "more/profile",
-                           "more/profile", "more/profile", "more/profile"]
+                           "more/profile", "more/profile", "more/profile", "more/profile", "more/profile"]
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():

@@ -2186,6 +2186,9 @@ def _end_reached(at) -> None:
 CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assistant",
                   "change.signin.codex": "assistant", "change.email": "account",
                   "change.invite_link": "account", "change.listenbrainz": "account",
+                  # a sign-in link signed a device in (routers/auth.pair, B-424):
+                  # signing out every other device is its undo
+                  "change.sign_in_link": "account",
                   # the machine restarted or turned off from a page (PI-POWER-1):
                   # nothing undoes it, so its words say who may have asked
                   "change.machine": "node"}
