@@ -424,6 +424,8 @@ _SHADOWS = ("text-shadow", "--own-filter")
 _RUNTIME_PX_KEPT = {
     "puck.offsetHeight / 2) + 'px'": "the guide's puck, placed from two measured boxes",
     "row.style.top = dy + 'px'": "the queue row under the finger: the finger's own travel",
+    "setProperty('--sheet-drag', `${y}px`)": "a sheet under the finger: the finger's own travel, or the screen's "
+                                             "height it leaves by",
     "rootMargin: '0px 200px 0px 0px'": "the shelf observer's prefetch distance, never drawn",
     "`${strip.offsetHeight}px`": "the status strip's measured height",
 }

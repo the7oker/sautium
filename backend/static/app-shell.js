@@ -1308,6 +1308,119 @@
     return energyLevelFromDb(db);
   }
 
+  // A drag down dismisses a sheet on a touch screen: Now Playing and the
+  // More drawer (B-418). One pointer stream, a finger's or a pen's; the mouse
+  // keeps the chevron, the scrim, the close button and Escape.
+  // - The sheet follows the finger by `--sheet-drag`, a transform the
+  //   stylesheet puts on the box that moves in each layout: no layout runs.
+  // - Released past a quarter of its visible height, or flung down at
+  //   SHEET_FLING px/ms over its last SHEET_FLING_MS whatever the distance,
+  //   it leaves by `close`, the chevron's own; otherwise, or flung back up,
+  //   it springs back. Both are CSS transitions ended by their transitionend;
+  //   where the stylesheet runs none (reduced motion) the end is at once.
+  // - Scrolling wins: a touch is the sheet's only on its header (`zone`) or
+  //   where nothing between the finger and the sheet is scrolled off its top
+  //   as it lands; a control that drags (the seek bar, a range) keeps its
+  //   own — a field, or `data-own-drag`.
+  // - A move the sheet takes is refused to the browser by touchmove's
+  //   preventDefault — once a touch has landed, a page's only say in it:
+  //   touch-action is read at the landing, and WebKit has no pan-down to let
+  //   a list scroll up but not down. So neither the list nor the page beneath
+  //   moves, nor pulls to refresh. SHEET_CLAIM sits under the browsers' own
+  //   pan slop (Chrome's 8 dp, WebKit's 10 pt): the claim comes on the move a
+  //   pan would start on, never after it.
+  // - A drag the sheet took is no tap, as a native sheet's pan cancels the
+  //   touches under it: the click the browser still makes of it — a finger's
+  //   under the tap slop, on the control it landed on; a pen's, on the sheet
+  //   that held it — reaches nothing.
+  const SHEET_CLAIM = 6, SHEET_SHARE = 0.25, SHEET_FLING = 0.5, SHEET_FLING_MS = 100;
+
+  function sheetDrag(root, { card, zone, close }) {
+    const cardEl = root.matches(card) ? root : root.querySelector(card);
+    let drag = null;        // the touch under way: where it landed, whether the sheet took it
+    let dragged = false;    // the last touch was the sheet's: the click it ends in is no tap
+    let settling = null;    // the box a settle moves and what its end does
+    const offset = y => root.style.setProperty('--sheet-drag', `${y}px`);
+    const rest = () => {
+      settling = null;
+      root.classList.remove('is-dragged', 'is-settling');
+      root.style.removeProperty('--sheet-drag');
+    };
+    const settle = (y, then) => {
+      root.classList.add('is-settling');
+      offset(y);
+      const moving = root.getAnimations({ subtree: true }).find(a => a.transitionProperty === 'transform'
+        && (a.effect.target === root || a.effect.target === cardEl));
+      if (moving) settling = { box: moving.effect.target, then };
+      else then();
+    };
+    const ends = e => settling && e.target === settling.box && e.propertyName === 'transform';
+    root.addEventListener('transitionend', e => { if (ends(e)) settling.then(); });
+    // closed another way meanwhile: a hidden sheet's transition is cancelled
+    root.addEventListener('transitioncancel', e => { if (ends(e)) rest(); });
+
+    // Capture phase, so neither a control's own handler nor the sheet's runs
+    // first; a click from the keyboard (detail 0) is a click
+    root.addEventListener('pointerdown', () => { dragged = false; }, true);
+    root.addEventListener('click', e => {
+      if (!dragged || !e.detail) return;
+      dragged = false;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }, true);
+    root.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' || !e.isPrimary || settling) return;
+      const at = e.target;
+      if (!at.closest(card) || at.closest('input, select, textarea, [data-own-drag]')) return;
+      const header = !!at.closest(zone);
+      if (!header) {
+        for (let n = at; n !== root.parentElement; n = n.parentElement) if (n.scrollTop > 0) return;
+      }
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, header, taken: false, moves: [[e.timeStamp, e.clientY]] };
+    });
+    root.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.taken) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < SHEET_CLAIM) return;
+        // the header's whichever way it goes; on the content only a move down
+        if (Math.abs(dx) > Math.abs(dy) || (dy < 0 && !drag.header)) { drag = null; return; }
+        drag.taken = true;
+        root.setPointerCapture(e.pointerId);
+        root.classList.add('is-dragged');
+      }
+      drag.moves.push([e.timeStamp, e.clientY]);
+      offset(Math.max(0, dy));
+    });
+    root.addEventListener('touchmove', e => {
+      if (drag && drag.taken && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    root.addEventListener('pointerup', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const { taken, y, moves } = drag;
+      drag = null;
+      if (!taken) return;
+      dragged = true;
+      moves.push([e.timeStamp, e.clientY]);
+      const [t1, y1] = moves[moves.length - 1];
+      const [t0, y0] = moves.find(([t]) => t1 - t <= SHEET_FLING_MS);
+      const speed = t1 > t0 ? (y1 - y0) / (t1 - t0) : 0;
+      const height = Math.min(cardEl.getBoundingClientRect().height, window.innerHeight);
+      if (speed >= SHEET_FLING || (y1 - y >= SHEET_SHARE * height && speed > -SHEET_FLING)) {
+        settle(window.innerHeight, () => { close(); rest(); });
+      } else {
+        settle(0, rest);
+      }
+    });
+    root.addEventListener('pointercancel', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const { taken } = drag;
+      drag = null;
+      if (taken) settle(0, rest);
+    });
+    return { rest };
+  }
+
   // The transport button spins while a start is in flight — a slow output's
   // track change (a renderer's `loading`), HQPlayer making a start before
   // any sound leaves (`starting`), a renderer attached again where it
@@ -1328,6 +1441,7 @@
     playPause: null, playPauseIcon: null,
     prev: null, next: null, close: null, lyricsBtn: null,
     similar: null, similarList: null, similarCount: null,
+    drag: null,
     isOpen: false,
     lastTrackKey: null,
     // What is playing has ONE identity per status tick — 'mf:<media_file_id>'
@@ -1378,6 +1492,8 @@
       this.similarList = document.getElementById('npSimilarList');
       this.similarCount = document.getElementById('npSimilarCount');
 
+      // first: the click a drag ends in goes no further (sheetDrag)
+      this.drag = sheetDrag(this.el, { card: '.np-screen', zone: '.np-control-bar', close: () => this.hide() });
       this.close.addEventListener('click', () => this.hide());
       this.el.addEventListener('click', e => { if (e.target === this.el) this.hide(); });
       this.playPause.addEventListener('click', e => {
@@ -1544,6 +1660,7 @@
 
     show() {
       if (!this.el) return;
+      this.drag.rest();     // a drag's leaving under way, if any, gives way to the open
       this.el.hidden = false;
       this.isOpen = true;
       if (this.lastDetail && this._detailKey === this._identity) {
@@ -10220,12 +10337,14 @@
   // Drawer overlay (More tab handler). Built lazily on first open,
   // reused across opens, content (the connection-status chip on
   // the HQPlayer row) refreshed every time. Closed by tapping the
-  // scrim, the More tab again, the handle, or any other tab.
+  // scrim, the More tab again, the handle, or any other tab, and on a
+  // touch screen by a drag down (sheetDrag).
   // Composition B (MORE-IA-2 § 4.1): the two daily rows, HQPlayer and Audio
   // output, with their live values; then the other sections as tiles,
   // three a line, each with a state line where it has something to say.
   const moreDrawer = {
     el: null,
+    drag: null,
     isOpen: false,
     init() {
       const overlay = document.createElement('div');
@@ -10240,6 +10359,8 @@
         .addEventListener('click', () => this.close());
       overlay.querySelector('.drawer-close')
         .addEventListener('click', () => this.close());
+      this.drag = sheetDrag(overlay.querySelector('.drawer'),
+        { card: '.drawer', zone: '.drawer-handle, .drawer-title-row', close: () => this.close() });
       overlay.querySelectorAll('[data-go]').forEach(btn => {
         btn.addEventListener('click', () => {
           this.close();
@@ -10263,6 +10384,7 @@
     },
     open() {
       if (!this.el) this.init();
+      this.drag.rest();     // a drag's leaving under way, if any, gives way to the open
       this.el.hidden = false;
       this.isOpen = true;
       // Highlight the More tab visually so the user knows the

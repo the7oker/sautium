@@ -117,8 +117,14 @@ field of the status stream, never the tap — see "Radio" under Play vs
 Queue semantics.
 
 Dismiss: the chevron-down in the header or Escape (on the tablet also a
-tap on the scrim). Sheet collapses back to mini-player bar. A drag-down
-gesture was designed and is not built.
+tap on the scrim). Sheet collapses back to mini-player bar. On a touch
+screen a drag down dismisses it too (since 2026-12-13, SWIPE-SHEETS-1,
+B-418): from the header row, or from anywhere on the sheet while it sits
+at its top — in a sheet scrolled down the drag scrolls it, and one that
+lands on the seek bar seeks. Released past a quarter of the sheet's
+visible height, or flung down, it leaves; otherwise it springs back. The
+mouse keeps the chevron, and the page under an open sheet never pulls to
+refresh.
 
 ### More drawer
 
@@ -297,7 +303,9 @@ browser's bars kept (Chromium's installable_evaluator; MORE-IA-2's
 frames, 2026-12-07); a TLS front with a real name installs it.
 
 The drawer is dismissed by a tap on the scrim, its handle or its close
-button, by the More tab again, or by any other tab. A row closes the
+button, by the More tab again, or by any other tab — and on a touch screen
+by a drag down from its handle or title row, or from its list at the
+list's top (since 2026-12-13, as Now Playing's). A row closes the
 drawer and navigates to its section; on the tablet, Back from a section
 reopens the menu. The HQPlayer row is listed only while HQPlayer is the
 selected output.
@@ -409,7 +417,7 @@ current tab stack (changes hash).
 | Modal | Trigger | Behaviour |
 |-------|---------|-----------|
 | **Now Playing mini** | `queue.length > 0 OR hqp active` | Persistent bar above tabs, always visible in valid state, tap → expand |
-| **Now Playing expanded** | Tap mini-player bar | Full-screen modal sheet (a centred card on the tablet); the chevron or Escape collapses it to mini |
+| **Now Playing expanded** | Tap mini-player bar | Full-screen modal sheet (a centred card on the tablet); the chevron, Escape or a drag down collapses it to mini |
 | **Queue sheet** | Tap Queue button on Now Playing expanded | Full-screen overlay stacked over Now Playing (a centred card on the tablet); closed by its × or Escape. It owns no URL |
 | **AI FAB chat** | Tap FAB | Sheet with chat messages + session list; closes tap-outside or chevron-down |
 | **"+" inline bar** | Tap "+" on a track row, or + Queue on an album | "Add to: [Next] · [End]" inside the row; the same "+", turned ×, closes it |
@@ -908,7 +916,7 @@ Chrome mapping:
 | More sections (`#more/*`) | full screens | **windows** (form sheets) that replace the More card: the phone screen in a centred window — 360px for the first-level sections, wider (~560px) for the gear screens reached from Profile; back returns to the menu, close dismisses, the content behind stays. These routes are *modal* on the tablet: the underlying screen stays mounted and Back removes the window |
 | Mini-player | bar above the nav | bar at the bottom, right of the rail |
 | AI FAB | bottom-right | bottom-right, above the bar |
-| Now Playing | full-screen sheet | the same sheet at its native 360px as a centred card over a scrim; the chevron, a scrim tap or Escape closes it; it scrolls as a whole, cover included, exactly like the phone |
+| Now Playing | full-screen sheet | the same sheet at its native 360px as a centred card over a scrim; the chevron, a scrim tap, Escape or a drag down closes it; it scrolls as a whole, cover included, exactly like the phone |
 | Queue | full-screen over Now Playing | centred card in the same slot, stacked over Now Playing |
 | AI (master-detail) | full-screen, list ⇄ chat | centred card, list ⇄ chat unchanged |
 | Bottom sheets (add-gear style, HQP pickers) | bottom sheet | centred dialog |

@@ -1,0 +1,614 @@
+"""A drag down dismisses Now Playing and the More drawer on a touch screen
+(SWIPE-SHEETS-1, B-418), run under Node on a page that runs app-shell's sheets
+as written (tests/dom_page.js, B-242): the drawer's `moreDrawer` and Now
+Playing's `sheet` objects with `sheetDrag`, the nav's highlight and the
+assistant button's rule, against the markup of index.html and the drawer's
+own. A finger is delivered as Chrome and WebKit deliver one, and the browser's
+own pan starts where nobody refused it and style.css lets it.
+
+What it holds: the drawer opens and closes by each of its ways; a drag
+leaves past a quarter of the sheet's visible height or at a downward fling,
+through the sheet's own close, and springs back otherwise; scrolling wins in a
+list scrolled off its top, the header zone does not wait for it; a control that
+drags keeps its drag; a mouse drags nothing; a settle ends at its
+transitionend, never sooner; and the stylesheet gives the browser no pan where
+the sheet takes the drag. Skipped where Node is not."""
+
+import json
+import re
+import shutil
+import subprocess
+
+import pytest
+
+from tests.conftest import REPO_ROOT
+
+NODE = shutil.which("node")
+STATIC = REPO_ROOT / "backend" / "static"
+SHELL = (STATIC / "app-shell.js").read_text(encoding="utf-8")
+INDEX = (STATIC / "index.html").read_text(encoding="utf-8")
+CSS = re.sub(r"/\*.*?\*/", "", (STATIC / "style.css").read_text(encoding="utf-8"), flags=re.S)
+
+
+def _between(src: str, start: str, end: str) -> str:
+    at = src.index(start)
+    return src[at:src.index(end, at)]
+
+
+def _object(name: str) -> str:
+    start = SHELL.index(f"\n  const {name} = {{\n") + 1
+    return SHELL[start:SHELL.index("\n  };\n", start) + len("\n  };")]
+
+
+def _function(head: str) -> str:
+    start = SHELL.index(f"\n  function {head}(") + 1
+    return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+
+
+def _blocks(css: str):
+    """The stylesheet's top-level blocks as (prelude, body), a media block's body unparsed."""
+    out, depth, start, head = [], 0, 0, ""
+    for i, ch in enumerate(css):
+        if ch == "{":
+            if depth == 0:
+                head, start = css[start:i].strip(), i + 1
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                out.append((head, css[start:i]))
+                start = i + 1
+    return out
+
+
+def _rules(css: str, media: str | None = None) -> dict:
+    """Each selector's declarations, merged over its rules at the top level or in the media blocks named."""
+    out = {}
+    for head, body in _blocks(css):
+        if head.startswith("@"):
+            if media and head == f"@media {media}":
+                for selector, decls in _rules(body).items():
+                    out.setdefault(selector, {}).update(decls)
+            continue
+        if media is None and not head.startswith(":root:has("):
+            decls = {k.strip(): v.strip() for k, v in (d.split(":", 1) for d in body.split(";") if ":" in d)}
+            for selector in head.split(","):
+                out.setdefault(selector.strip(), {}).update(decls)
+    return out
+
+
+def _no_pan(media: str | None = None) -> list:
+    """The selectors that give the browser no pan: the phone's, or with a media block's rules over them."""
+    rules = _rules(CSS)
+    for selector, decls in (_rules(CSS, media) if media else {}).items():
+        rules.setdefault(selector, {}).update(decls)
+    return [s for s, d in rules.items() if d.get("touch-action") in ("none", "pinch-zoom")]
+
+
+TABLET = "(min-width: 600px)"
+
+DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window, Ev, finger } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+
+// The shell's code as written, cut by the test: sheetDrag, the two sheets'
+// objects, the nav's highlight and the assistant button's rule
+const CODE = input.code;
+function page({ width = 360, height = 800, panNone = input.panNone } = {}) {
+  const win = new Window({ innerWidth: width, innerHeight: height });
+  const document = win.document;
+  document.body.innerHTML = `
+    <nav class="bottom-nav"><button class="nav-tab" data-route="home"></button><button class="nav-tab" data-route="more"></button></nav>
+    <button id="aiFab" class="ai-fab"></button>` + input.npMarkup;
+  const navigated = [], seeks = [];
+  const ctx = {
+    window: win, document, console,
+    escapeHtml: s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`),
+    escapeProfileHtml: s => String(s),
+    siteLink: p => 'https://sautium.net' + p, SITE_PATHS: { home: '/' },
+    navigate: h => navigated.push(h), navigateToEntity: (k, id) => navigated.push(k + '/' + id),
+    parseHash: () => 'home', currentRoute: 'home',
+    ENTITY_KINDS: new Set(['artist', 'album', 'release-group', 'chat', 'genre', 'session']),
+    _aiProviderCount: 1, ai: { isOpen: false }, _windowRoot: null,
+    hqpHere: { hear() {}, read() {} }, hqpHereState: () => null, supplyWeak: () => false, _hardware: null,
+    dumpsOffered: () => false, nodeHardware: async () => null,
+    notices: { list: () => [], get: () => null, toast() {} },
+    guide: { paint() {} },
+    fetch: async () => ({ ok: false }),
+    modalIsOpen: () => false, onceInFlight() {}, queue: { show() {} },
+    openQueueConfirm() {}, closeQueueConfirm() {}, reportPlaybackResult: async () => {},
+    reportOutputUnavailable: async () => {}, coverPlaceholderColors: () => ({ bg1: '', bg2: '' }),
+    paintCoverImg() {},
+  };
+  win.playerSeek = pos => seeks.push(pos);
+  vm.createContext(ctx);
+  vm.runInContext(CODE + '\nthis.__more = moreDrawer; this.__np = sheet; this.__fab = updateFabVisibility;', ctx);
+  return { win, document, ctx, navigated, seeks, more: ctx.__more, np: ctx.__np,
+           finger: (el, x, y, o = {}) => finger(win, el, x, y, { panNone, ...o }) };
+}
+
+// A finger from (x, y0) down to y1 in `steps` frames of `ms`, lifted `hold` ms after its last move
+function drag(p, el, y0, y1, { steps = 10, ms = 16, hold = 16, x = 100, dx = 0, type = 'touch' } = {}) {
+  const f = p.finger(el, x, y0, { type });
+  for (let i = 1; i <= steps; i++) f.move(x + dx * i / steps, y0 + (y1 - y0) * i / steps, ms);
+  f.up(hold);
+  return f;
+}
+const more = p => {
+  p.more.open();
+  const q = s => p.document.querySelector(s);
+  q('.more-overlay .drawer')._rect = { y: 360, height: 400 };      // a quarter: 100
+  q('.more-list')._scrollMax = 120;
+  const m = { overlay: p.more.el, drawer: q('.more-overlay .drawer'), list: q('.more-list'),
+              row: q('.more-row'), title: q('.drawer-title-row'), tile: q('.more-tile') };
+  m.drawn = () => drawn(m.drawer, m.overlay);
+  return m;
+};
+// What a sheet shows: open or not (its overlay's [hidden]), its classes, the finger's offset
+const drawn = (el, box = el) => ({ open: !box.hidden, classes: el.className, offset: el.style.getPropertyValue('--sheet-drag') });
+const out = {};
+
+// -- the drawer's ways to open and close, as written
+{
+  const p = page();
+  const fab = p.document.getElementById('aiFab');
+  const tab = p.document.querySelector('.nav-tab[data-route="more"]');
+  const ways = {};
+  for (const [way, sel] of [['scrim', '.more-scrim'], ['handle', '.drawer-handle'], ['close', '.drawer-close']]) {
+    p.more.open();
+    const opened = { overlay: !p.more.el.hidden, isOpen: p.more.isOpen, tab: tab.getAttribute('aria-current'), fab: !fab.hidden };
+    p.more.el.querySelector(sel).click();
+    ways[way] = { opened, closed: { overlay: !p.more.el.hidden, isOpen: p.more.isOpen,
+                                    tab: tab.getAttribute('aria-current'), fab: !fab.hidden } };
+  }
+  p.more.open();
+  p.more.el.querySelector('[data-go="more/network"]').click();
+  ways.row = { overlay: !p.more.el.hidden, navigated: p.navigated };
+  p.more.toggle(); const toggledOpen = p.more.isOpen; p.more.toggle();
+  ways.toggle = [toggledOpen, p.more.isOpen];
+  out.ways = ways;
+}
+
+// -- the thresholds, on the drawer's list at its top (a quarter: 100 px)
+{
+  const cases = {
+    'slow to 96, rested': { y1: 96, steps: 24, hold: 200 },
+    'slow to 104, rested': { y1: 104, steps: 26, hold: 200 },
+    'a flick of 40': { y1: 40, steps: 3, ms: 16 },
+    'a flick of 40, rested': { y1: 40, steps: 3, ms: 16, hold: 200 },
+    'a slow 40': { y1: 40, steps: 12, ms: 33 },
+    'to 160, then flung back up': null,
+    'on the header to 104': { y1: 104, steps: 26, hold: 200, on: 'title' },
+  };
+  out.thresholds = {};
+  for (const [name, c] of Object.entries(cases)) {
+    const p = page();
+    const m = more(p);
+    if (c === null) {
+      const f = p.finger(m.row, 100, 420);
+      for (let i = 1; i <= 20; i++) f.move(100, 420 + i * 10, 16);
+      for (let i = 1; i <= 3; i++) f.move(100, 620 - i * 25, 16);
+      f.up(8);
+    } else {
+      drag(p, c.on === 'title' ? m.title : m.row, 420, 420 + c.y1, c);
+    }
+    out.thresholds[name] = { ...m.drawn(), dismissed: !p.more.isOpen };
+  }
+}
+
+// -- scrolling wins in a list scrolled off its top; the header does not wait for it
+{
+  const p = page();
+  const m = more(p);
+  m.list.scrollTop = 40;
+  const f = drag(p, m.tile, 420, 520, { steps: 10 });
+  out.scrolled = { panned: f.panning, scrollTop: m.list.scrollTop, ...m.drawn(), isOpen: p.more.isOpen };
+  m.list.scrollTop = 40;
+  drag(p, m.title, 380, 520, { steps: 14 });
+  out.scrolledHeader = { scrollTop: m.list.scrollTop, isOpen: p.more.isOpen };
+}
+
+// -- on the content only a drag that starts down is the sheet's; the header's either way
+{
+  const p = page();
+  const m = more(p);
+  const up = drag(p, m.tile, 520, 420, { steps: 10 });
+  out.contentUp = { panned: up.panning, scrollTop: m.list.scrollTop, ...m.drawn(), isOpen: p.more.isOpen };
+  m.list.scrollTop = 0;
+  const side = drag(p, m.tile, 420, 430, { steps: 10, dx: 80 });
+  out.contentSideways = { panned: side.panning, ...m.drawn(), isOpen: p.more.isOpen };
+  const headerUp = p.finger(m.title, 100, 380);
+  const prevented = [];
+  for (let i = 1; i <= 8; i++) {
+    const seen = [];
+    const spy = e => seen.push(e.defaultPrevented);
+    p.document.addEventListener('touchmove', spy);
+    headerUp.move(100, 380 - i * 4, 16);
+    p.document.removeEventListener('touchmove', spy);
+    prevented.push(seen[0]);
+  }
+  headerUp.up();
+  out.headerUp = { prevented, ...m.drawn(), isOpen: p.more.isOpen };
+}
+
+// -- the browser is refused only the moves the sheet took: none under the claim
+{
+  const p = page();
+  const m = more(p);
+  const f = p.finger(m.row, 100, 420);
+  const prevented = [];
+  for (const y of [422, 424, 427, 440, 470]) {
+    const seen = [];
+    const spy = e => seen.push(e.defaultPrevented);
+    p.document.addEventListener('touchmove', spy);
+    f.move(100, y, 16);
+    p.document.removeEventListener('touchmove', spy);
+    prevented.push(seen[0]);
+  }
+  out.claim = { prevented, panned: f.panning, mid: m.drawn() };
+  f.up();
+}
+
+// -- a mouse drags nothing; a pointer cancelled mid-drag springs back
+{
+  const p = page();
+  const m = more(p);
+  drag(p, m.title, 380, 600, { type: 'mouse' });
+  out.mouse = { ...m.drawn(), isOpen: p.more.isOpen };
+  const f = p.finger(m.title, 100, 380);
+  for (let i = 1; i <= 8; i++) f.move(100, 380 + i * 20, 16);
+  const mid = m.drawn();
+  f.cancel();
+  out.cancelled = { mid, after: m.drawn(), isOpen: p.more.isOpen };
+}
+
+// -- Now Playing: its cover at the top leaves by its own hide; its seek bar keeps its drag
+{
+  const p = page();
+  const npEl = p.document.getElementById('npSheet');
+  const fab = p.document.getElementById('aiFab');
+  p.np.init();
+  p.np.show();
+  npEl._scrollMax = 650;
+  p.document.querySelector('.np-screen')._rect = { height: 1450 };    // taller than the screen: a quarter of 800
+  const cover = p.document.querySelector('.np-cover-wrap');
+  const bar = p.document.getElementById('npProgressTrack');
+  bar._rect = { x: 16, y: 600, width: 328, height: 3 };
+  const shown = { open: !npEl.hidden, fab: !fab.hidden };
+
+  p.np._trackLength = 300;     // a track whose length is known: the scrub takes the pointer itself
+  drag(p, bar, 601, 901, { steps: 20, x: 180 });
+  const scrub = { ...drawn(npEl), isOpen: p.np.isOpen, seeks: p.seeks.slice() };
+  p.np._trackLength = 0;       // nothing to scrub: the bar's handler lets the pointer pass, the sheet still leaves it
+  drag(p, bar, 601, 901, { steps: 20, x: 180 });
+  const idleBar = { ...drawn(npEl), isOpen: p.np.isOpen };
+
+  npEl.scrollTop = 300;
+  const scrolled = drag(p, cover, 300, 600, { steps: 20 });
+  const scrolledOut = { panned: scrolled.panning, scrollTop: npEl.scrollTop, isOpen: p.np.isOpen };
+  npEl.scrollTop = 0;
+  drag(p, cover, 200, 420, { steps: 22, hold: 150 });
+  out.np = { shown, scrub, idleBar, scrolled: scrolledOut,
+             dismissed: { ...drawn(npEl), isOpen: p.np.isOpen, fab: !fab.hidden } };
+}
+
+// -- a settle ends at its transitionend, never sooner
+{
+  const p = page();
+  const m = more(p);
+  // the CSS transition the stylesheet runs while the drawer settles: on the drawer's transform
+  p.document.animations = (el, opts) => (opts.subtree && el === m.drawer && m.drawer.classList.contains('is-settling')
+    ? [{ transitionProperty: 'transform', effect: { target: m.drawer } }] : []);
+  const end = (target, propertyName, type = 'transitionend') =>
+    target.dispatchEvent(new Ev(type, { bubbles: true, propertyName }));
+  drag(p, m.row, 420, 470, { steps: 10, hold: 200 });
+  const back = { released: m.drawn() };
+  end(m.drawer, 'opacity');
+  end(m.tile, 'transform');
+  back.others = m.drawn();
+  end(m.drawer, 'transform');
+  back.ended = m.drawn();
+
+  drag(p, m.row, 420, 620, { steps: 20, hold: 200 });
+  const leave = { released: { ...m.drawn(), isOpen: p.more.isOpen } };
+  const grabbed = p.finger(m.title, 100, 380);       // a touch while it settles is not a drag
+  grabbed.move(100, 420); grabbed.up();
+  leave.grabbed = m.drawn();
+  end(m.drawer, 'transform');
+  leave.ended = { ...m.drawn(), isOpen: p.more.isOpen };
+
+  p.more.open();
+  drag(p, m.row, 420, 620, { steps: 20, hold: 200 });
+  p.more.open();                                    // opened again while it leaves: the open wins
+  const reopened = { ...m.drawn(), isOpen: p.more.isOpen };
+  end(m.drawer, 'transform', 'transitioncancel');
+  end(m.drawer, 'transform');
+  reopened.after = { ...m.drawn(), isOpen: p.more.isOpen };
+
+  drag(p, m.row, 420, 620, { steps: 20, hold: 200 });
+  p.more.close();                                   // closed another way while it leaves
+  end(m.drawer, 'transform', 'transitioncancel');
+  const closedMeanwhile = { ...m.drawn(), isOpen: p.more.isOpen };
+  out.settle = { back, leave, reopened, closedMeanwhile };
+}
+
+// -- a drag the sheet took is no tap; a tap is, and a click from the keyboard
+{
+  const p = page();
+  const m = more(p);
+  const go = m.tile.getAttribute('data-go');
+  const f = p.finger(m.tile, 100, 420);
+  f.move(100, 424, 16);
+  f.move(100, 427, 16);                                 // 7 px: past the claim, under the browser's tap slop
+  const mid = m.drawn();
+  f.up(16);
+  const drift = { mid, ...m.drawn(), isOpen: p.more.isOpen, navigated: p.navigated.slice() };
+  p.finger(m.tile, 100, 420).up(80);
+  const tap = { isOpen: p.more.isOpen, navigated: p.navigated.slice() };
+
+  // after a drag the browser made no click of (it went past the slop): the next tap's click, and a keyboard's
+  const after = click => {
+    const q = page();
+    const n = more(q);
+    drag(q, n.tile, 420, 470, { steps: 10, ms: 33 });   // springs back
+    const sprang = n.drawn();
+    click(q, n.tile);
+    return { sprang, isOpen: q.more.isOpen, navigated: q.navigated.slice() };
+  };
+  out.tap = { go, drift, tap,
+              tapAfter: after((q, el) => q.finger(el, 100, 420).up(80)),
+              keyboard: after((q, el) => el.dispatchEvent(new Ev('click', { bubbles: true, cancelable: true, detail: 0 }))) };
+}
+
+// -- a pen's drag: its click lands on the sheet that held it
+{
+  const p = page();
+  const npEl = p.document.getElementById('npSheet');
+  p.np.init();
+  p.np.show();
+  npEl._scrollMax = 650;
+  p.document.querySelector('.np-screen')._rect = { height: 1450 };
+  let hides = 0;
+  const hide = p.np.hide;
+  p.np.hide = function () { hides++; return hide.call(this); };
+  const cover = p.document.querySelector('.np-cover-wrap');
+  drag(p, cover, 200, 260, { steps: 10, type: 'pen' });
+  const back = { ...drawn(npEl), isOpen: p.np.isOpen, hides };
+  drag(p, cover, 200, 420, { steps: 22, hold: 150, type: 'pen' });
+  out.pen = { back, leave: { ...drawn(npEl), isOpen: p.np.isOpen, hides } };
+}
+
+// -- the tablet: Now Playing's card scrolls and leaves, its scrim takes no drag
+{
+  const p = page({ width: 950, height: 700, panNone: input.panNoneTablet });
+  const npEl = p.document.getElementById('npSheet');
+  const card = p.document.querySelector('.np-screen');
+  p.np.init();
+  p.np.show();
+  card._scrollMax = 700;                                // the card is the scroller, the sheet its scrim
+  card._rect = { y: 40, height: 620 };                  // a quarter: 155
+  p.document.animations = (el, opts) => (opts.subtree && el === npEl && npEl.classList.contains('is-settling')
+    ? [{ transitionProperty: 'transform', effect: { target: card } }] : []);
+  const cover = p.document.querySelector('.np-cover-wrap');
+  card.scrollTop = 300;
+  const scrolled = drag(p, cover, 200, 400, { steps: 20 });
+  const scrolledOut = { panned: scrolled.panning, scrollTop: card.scrollTop, ...drawn(npEl), isOpen: p.np.isOpen };
+  const scrim = drag(p, npEl, 100, 500, { steps: 20 });
+  const scrimOut = { panned: scrim.panning, ...drawn(npEl), isOpen: p.np.isOpen };
+  card.scrollTop = 0;
+  drag(p, cover, 200, 400, { steps: 20, hold: 150 });
+  const released = { ...drawn(npEl), isOpen: p.np.isOpen };
+  npEl.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));   // the scrim's: not it
+  const scrimEnd = { isOpen: p.np.isOpen };
+  card.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));
+  out.tablet = { scrolled: scrolledOut, scrim: scrimOut, released, scrimEnd, ended: { ...drawn(npEl), isOpen: p.np.isOpen } };
+}
+
+console.log(JSON.stringify(out));
+"""
+
+
+def _run() -> dict:
+    code = "\n".join([
+        _between(SHELL, "  const SHEET_CLAIM", "\n  // The transport button spins"),
+        _function("updateNavActive"),
+        "  const FAB_HIDDEN_ROUTES = new Set(['friends']);",
+        _function("updateFabVisibility"),
+        _object("sheet"),
+        _object("moreDrawer"),
+    ])
+    markup = _between(INDEX, '  <div id="npSheet"', "  <!-- Queue sheet")
+    payload = json.dumps({"code": code, "npMarkup": markup, "panNone": _no_pan(), "panNoneTablet": _no_pan(TABLET)})
+    result = subprocess.run([NODE, "-e", DRIVER, str(REPO_ROOT / "tests" / "dom_page.js")],
+                            input=payload, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def run():
+    if NODE is None:
+        pytest.skip("node not installed")
+    return _run()
+
+
+REST = {"classes": "drawer", "offset": ""}
+
+
+def test_the_more_drawer_opens_and_closes_by_each_of_its_ways(run):
+    """The scrim, the handle and the close button each close what the More tab
+    opened: the tab lit and the assistant's button away while it is open, the
+    route's own state back after. A row closes it and goes to its section."""
+    for way in ("scrim", "handle", "close"):
+        assert run["ways"][way] == {"opened": {"overlay": True, "isOpen": True, "tab": "page", "fab": False},
+                                    "closed": {"overlay": False, "isOpen": False, "tab": None, "fab": True}}, way
+    assert run["ways"]["row"] == {"overlay": False, "navigated": ["more/network"]}
+    assert run["ways"]["toggle"] == [True, False]
+
+
+def test_a_drag_leaves_past_a_quarter_or_at_a_fling_and_springs_back_otherwise(run):
+    """A quarter of the sheet's visible height (100 of a 400 drawer) or a
+    downward fling of 0.5 px/ms over the last 100 ms: a flick leaves at any
+    distance, a finger rested before it lifts is no fling, and a drag past
+    the quarter flung back up at the end stays. Either way the drag's offset
+    and classes are gone once it settles (no transition here: the page's
+    stylesheet runs none, as with reduced motion)."""
+    t = run["thresholds"]
+    assert t["slow to 96, rested"] == {"open": True, "dismissed": False, **REST}
+    assert t["slow to 104, rested"] == {"open": False, "dismissed": True, **REST}
+    assert t["a flick of 40"]["dismissed"] is True          # 40 px in three frames, lifted at the next
+    assert t["a flick of 40, rested"]["dismissed"] is False  # the same, lifted 200 ms after
+    assert t["a slow 40"]["dismissed"] is False             # the same 40 px over 400 ms
+    assert t["to 160, then flung back up"] == {"open": True, "dismissed": False, **REST}
+    assert t["on the header to 104"]["dismissed"] is True
+
+
+def test_scrolling_wins_in_a_list_scrolled_off_its_top_and_the_header_does_not_wait(run):
+    """A drag down that lands in the drawer's list scrolled 40 px down is the
+    list's: the browser pans it to its top and the drawer never moves. The
+    same drag from the title row is the drawer's, the list as it was."""
+    assert run["scrolled"] == {"panned": True, "scrollTop": 0, "open": True, "isOpen": True, **REST}
+    assert run["scrolledHeader"] == {"scrollTop": 40, "isOpen": False}
+
+
+def test_the_content_takes_only_a_drag_that_starts_down(run):
+    """At the list's top a drag that starts up scrolls the list, one that
+    starts sideways is nobody's; the header takes a drag up too (it has no
+    pan of the browser's) and never moves the sheet above its rest."""
+    assert run["contentUp"] == {"panned": True, "scrollTop": 100, "open": True, "isOpen": True, **REST}
+    assert run["contentSideways"]["isOpen"] is True and run["contentSideways"]["classes"] == "drawer"
+    assert run["headerUp"]["prevented"] == [False, True, True, True, True, True, True, True]
+    assert run["headerUp"]["isOpen"] is True and run["headerUp"]["classes"] == "drawer"
+
+
+def test_the_browser_is_refused_only_the_moves_the_sheet_took(run):
+    """Under the 6 px claim the touchmoves are the browser's (a tap's wobble
+    stays a tap); from the move that crosses it the sheet takes the drag and
+    refuses the browser every move — no pan, no pull to refresh — and the
+    sheet follows the finger."""
+    assert run["claim"]["prevented"] == [False, False, True, True, True]
+    assert run["claim"]["panned"] is False
+    assert run["claim"]["mid"] == {"open": True, "classes": "drawer is-dragged", "offset": "50px"}
+
+
+def test_a_mouse_drags_nothing_and_a_cancelled_drag_springs_back(run):
+    assert run["mouse"] == {"open": True, "isOpen": True, **REST}
+    assert run["cancelled"]["mid"] == {"open": True, "classes": "drawer is-dragged", "offset": "160px"}
+    assert run["cancelled"]["after"] == {"open": True, **REST} and run["cancelled"]["isOpen"] is True
+
+
+def test_now_playing_leaves_by_its_hide_and_its_seek_bar_keeps_its_drag(run):
+    """Now Playing at its top leaves by `hide` (the chevron's), the
+    assistant's button back. A drag that lands on the seek bar scrubs and
+    never moves the sheet — whether the bar takes the pointer itself (a
+    track's length known) or lets it pass (none: `data-own-drag`). Scrolled
+    down, the sheet's own scroll wins."""
+    np = run["np"]
+    assert np["shown"] == {"open": True, "fab": False}
+    assert np["scrub"]["isOpen"] is True and np["scrub"]["classes"] == "np-sheet" and len(np["scrub"]["seeks"]) == 1
+    assert np["idleBar"] == {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True}
+    assert np["scrolled"] == {"panned": True, "scrollTop": 0, "isOpen": True}
+    assert np["dismissed"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False, "fab": True}
+
+
+def test_a_settle_ends_at_its_transitionend(run):
+    """Where the stylesheet runs a transition, a release settles through it:
+    the drawer stays open, `is-settling`, until the transitionend of its own
+    transform (another property's or another box's end is not it); a
+    spring-back keeps its classes until then. A touch while it settles is no
+    drag. Opened again while it leaves, the open wins and the leaving's end
+    closes nothing; closed another way, the cancelled transition leaves it at
+    rest."""
+    s = run["settle"]
+    assert s["back"]["released"] == {"open": True, "classes": "drawer is-dragged is-settling", "offset": "0px"}
+    assert s["back"]["others"] == s["back"]["released"]
+    assert s["back"]["ended"] == {"open": True, **REST}
+    assert s["leave"]["released"] == {"open": True, "classes": "drawer is-dragged is-settling", "offset": "800px",
+                                      "isOpen": True}
+    assert s["leave"]["grabbed"] == {"open": True, "classes": "drawer is-dragged is-settling", "offset": "800px"}
+    assert s["leave"]["ended"] == {"open": False, **REST, "isOpen": False}
+    assert s["reopened"] == {"open": True, **REST, "isOpen": True,
+                             "after": {"open": True, **REST, "isOpen": True}}
+    assert s["closedMeanwhile"] == {"open": False, **REST, "isOpen": False}
+
+
+def test_a_drag_the_sheet_took_is_no_tap(run):
+    """A finger that lands on a tile and drifts 7 px — past the sheet's claim,
+    under the browser's tap slop — moved the drawer, so the click the browser
+    still makes of it reaches nothing, as a native sheet's pan cancels the
+    touches under it: the drawer springs back and stays, the tile goes
+    nowhere. The next tap is a tap, and after a drag the browser made no
+    click of so are the next tap and a click from the keyboard. A pen's drag, whose click lands on
+    the sheet that held it — Now Playing's scrim tap — closes nothing by it:
+    it springs back, or leaves once, by the sheet's own close."""
+    t = run["tap"]
+    assert t["drift"]["mid"] == {"open": True, "classes": "drawer is-dragged", "offset": "7px"}
+    assert {k: v for k, v in t["drift"].items() if k != "mid"} == {"open": True, "isOpen": True, "navigated": [],
+                                                                   **REST}
+    assert t["tap"] == {"isOpen": False, "navigated": [t["go"]]}
+    for after in ("tapAfter", "keyboard"):
+        assert t[after] == {"sprang": {"open": True, **REST}, "isOpen": False, "navigated": [t["go"]]}, after
+    assert run["pen"]["back"] == {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True, "hides": 0}
+    assert run["pen"]["leave"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False, "hides": 1}
+
+
+def test_on_the_tablet_now_playing_moves_its_card_and_its_scrim_takes_no_drag(run):
+    """With the tablet's rules the sheet is the card's scrim and gives the
+    browser no pan, yet the card it holds still scrolls: a drag in the card
+    scrolled down pans it, the pan rule stopping at the nearest scroller as
+    Chrome's does. A drag on the scrim moves nothing. At the card's top a
+    drag leaves through the card's own transition, the screen's height away;
+    the scrim's end is not it."""
+    tb = run["tablet"]
+    at_rest = {"open": True, "classes": "np-sheet", "offset": "", "isOpen": True}
+    assert tb["scrolled"] == {"panned": True, "scrollTop": 100, **at_rest}
+    assert tb["scrim"] == {"panned": False, **at_rest}
+    assert tb["released"] == {"open": True, "classes": "np-sheet is-dragged is-settling", "offset": "700px",
+                              "isOpen": True}
+    assert tb["scrimEnd"] == {"isOpen": True}
+    assert tb["ended"] == {"open": False, "classes": "np-sheet", "offset": "", "isOpen": False}
+
+
+def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag():
+    """The zones the script names are the stylesheet's touch-action: none,
+    and so is the drawer's scrim; on the tablet Now Playing's is pinch-zoom
+    (no pan either, a pinch still the card's); every
+    scroller of the two sheets contains its overscroll, and the page beneath
+    an open sheet does not overscroll at all — no pull to refresh. The finger
+    moves the sheet by --sheet-drag alone (a transform: no layout), mapped onto
+    the card on the tablet; a settle's duration is --sheet-settle, none under
+    reduced motion. The seek bar owns its drag in the markup."""
+    zones = set(re.findall(r"zone: '([^']+)'", SHELL))
+    assert zones == {".np-control-bar", ".drawer-handle, .drawer-title-row"}
+    phone = set(_no_pan())
+    for zone in zones:
+        assert set(s.strip() for s in zone.split(",")) <= phone, zone
+    assert {".more-scrim", ".np-progress-track"} <= phone
+    assert ".np-sheet" not in phone                          # the phone's sheet is its own scroller
+    rules = _rules(CSS)
+    tablet = _rules(CSS, TABLET)
+    assert tablet[".np-sheet"]["touch-action"] == "pinch-zoom"  # the tablet's is the card's scrim, a pinch still its
+
+    assert rules[".np-sheet"]["overscroll-behavior-y"] == "contain"
+    assert tablet[".np-sheet > .np-screen"]["overscroll-behavior-y"] == "contain"
+    assert rules[".more-list"]["overscroll-behavior"] == "contain"
+    assert ":root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden])) { overscroll-behavior-y: contain; }" in CSS
+
+    assert rules[".np-sheet.is-dragged"] == {"transform": "translateY(var(--sheet-drag))"}
+    assert rules[".more-overlay .drawer.is-dragged"] == {"transform": "translateY(var(--sheet-drag))"}
+    assert tablet[".np-sheet.is-dragged"] == {"transform": "none"}
+    assert tablet[".np-sheet.is-dragged > .np-screen"] == {"transform": "translateY(var(--sheet-drag))"}
+    assert tablet[".more-overlay .drawer.is-dragged"] == {
+        "transform": "translate(-50%, calc(-50% + var(--sheet-drag)))"}
+    settle = "transform var(--sheet-settle) var(--ease-standard)"
+    assert rules[".np-sheet.is-settling"] == rules[".more-overlay .drawer.is-settling"] == {"transition": settle}
+    assert tablet[".np-sheet.is-settling > .np-screen"] == {"transition": settle}
+    assert rules[".np-sheet"]["--sheet-settle"] == "var(--dur-base)"
+    assert _rules(CSS, "(prefers-reduced-motion: reduce)")[".np-sheet"] == {"--sheet-settle": "0s"}
+    # the script moves the sheet by the property alone and never by a length of its own
+    drag = _between(SHELL, "  function sheetDrag(", "\n  // The transport button spins")
+    assert re.findall(r"\.style\.(\w+)", drag) == ["setProperty", "removeProperty"]
+
+    assert '<div class="np-progress-track" id="npProgressTrack" data-own-drag>' in INDEX
