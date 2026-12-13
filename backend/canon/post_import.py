@@ -62,14 +62,12 @@ def run(state: Dict[str, Any], result: Dict[str, Any], since: datetime,
             with algo_canon() as _ok:   # priority over AI; holds the dump lock
                 if _ok:
                     canon_stats = canonicalize_pending(take_arriving=take_arriving)
-                    # Catch the NULL-rg owned-album residue the main matcher
-                    # rejects on its bidirectional size gate — first by
-                    # edition-stripped name, then the content-only studio
-                    # uniques the name pass can't reach (cross-script /
-                    # reworded titles). Free, algorithmic, event-driven.
-                    from canon.content import distill_album_residue, distill_album_coverage
-                    bound = distill_album_residue(take_arriving=take_arriving).get("bound", 0)
-                    bound += distill_album_coverage(take_arriving=take_arriving).get("bound", 0)
+                    # The owned albums every tier left without a group: bound
+                    # by their positions' lengths where the residue's rule is
+                    # sure, the rest kept with the reason.
+                    from canon.content import distill_album_residue
+                    bound = distill_album_residue(dry_run=False,
+                                                  take_arriving=take_arriving).get("bound", 0)
                     if bound:
                         canon_stats["album_residue_bound"] = bound
             if canon_stats.get("artists") or canon_stats.get("album_residue_bound"):

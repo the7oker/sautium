@@ -878,7 +878,7 @@ def test_the_canon_triggers_wait_is_said_in_the_log(monkeypatch, caplog):
     monkeypatch.chdir(BACKEND)
     import main
     runs = []
-    monkeypatch.setattr(main, "_canon_run", lambda full, owned, phantom: runs.append(owned))
+    monkeypatch.setattr(main, "_canon_run", lambda full, owned, phantom, residue: runs.append(owned))
     wanted = {k: (set(v) if isinstance(v, set) else v) for k, v in main._canon_wanted.items()}
     switch = load_meter.listening
     switch.set_quiet("08:00")

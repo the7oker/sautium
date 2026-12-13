@@ -381,7 +381,7 @@ def test_a_canon_run_waits_while_hqplayer_plays_here_and_takes_what_was_asked_me
                                                                                         monkeypatch):
     runs = []
     monkeypatch.setattr(main_module, "_canon_run",
-                        lambda full, owned, phantom: runs.append((time.monotonic(), full, owned)))
+                        lambda full, owned, phantom, residue: runs.append((time.monotonic(), full, owned)))
     load_meter.listening.set(True)
     main_module._start_canon_trigger(owned=["artist-a"])
     main_module._start_canon_trigger(owned=["artist-b"])

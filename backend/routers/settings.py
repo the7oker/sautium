@@ -1136,12 +1136,11 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
     with algo_canon() as _ok:   # priority over AI; dump lock already released here
         if _ok:
             canon = canonicalize_pending()
-            # A fresh dump may expose release-groups the matcher couldn't reach;
-            # catch the NULL-rg owned-album residue (deluxe/multi-disc, fragments) by
-            # name, then the content-only studio uniques (cross-script / reworded).
-            from canon.content import distill_album_residue, distill_album_coverage
-            canon["album_residue_bound"] = (distill_album_residue().get("bound", 0)
-                                            + distill_album_coverage().get("bound", 0))
+            # A fresh dump may expose release groups the cascade could not
+            # reach, and its version is in every residue abstention's digest:
+            # the residue is asked again whole.
+            from canon.content import distill_album_residue
+            canon["album_residue_bound"] = distill_album_residue(dry_run=False).get("bound", 0)
     logger.info(f"Post-load MB canon: {canon}")
     library_counts.moved()
     # A new dump is new MB data for every imported Last.fm name still waiting.
