@@ -55,6 +55,12 @@ DO $$ BEGIN
     CREATE TYPE ai_abstention AS ENUM ('skip', 'unsure', 'guard', 'binding');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+-- Why the album residue tier left an owned album unbound (album_residue_asked)
+DO $$ BEGIN
+    CREATE TYPE album_residue_reason AS ENUM ('no_candidate', 'no_fit', 'weak_content', 'titled_group',
+                                              'comp_partial', 'near_tie', 'unconfirmed');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 DO $$ BEGIN
     CREATE TYPE artist_type AS ENUM ('unknown', 'solo', 'band', 'collaboration', 'orchestra', 'other');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -1069,6 +1075,26 @@ CREATE INDEX IF NOT EXISTS idx_album_variants_hqp_endpoint
     ON album_variants(hqp_endpoint_id) WHERE hqp_endpoint_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_album_variants_absent
     ON album_variants(album_id) WHERE absent_since IS NOT NULL;
+
+-- The album residue tier's abstentions (canon.content.distill_album_residue,
+-- CANON-BIND-2, 2026-12-13): an owned album no tier gave a group, that the
+-- rule was not sure of — the reason (no candidate release, none fitting its
+-- lengths, a content-only candidate too weak, a group named like the album
+-- that does not fit, a compilation that does not carry it whole, two groups
+-- of different recordings too close to tell apart, MusicBrainz's answers
+-- refuting the pick), the group it would have taken and its rival. Asked
+-- again only when `digest` — the rule's version, the MB rows' mark, the
+-- album's title, its artists' MBIDs, its files — changes. The list a later
+-- tier (AI-CANON-ALBUM) reads. Derived and local: no seal, no sync; a bind
+-- removes the row.
+CREATE TABLE IF NOT EXISTS album_residue_asked (
+    album_id    UUID PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    digest      TEXT NOT NULL,
+    reason      album_residue_reason NOT NULL,
+    best_group  UUID,
+    rival_group UUID,
+    asked_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 -- Phantom-album tracklists (Phantom Discovery, Stage B). Owned albums keep
 -- the authoritative albums → album_variants → media_files → tracks chain;
@@ -5547,7 +5573,8 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     CREATE TYPE mbws_subject AS ENUM ('owned_artist', 'discography', 'phantom', 'credit_head',
-                                      'scrobble_name', 'slice_check', 'ai_canon', 'album_credit');
+                                      'scrobble_name', 'slice_check', 'ai_canon', 'album_credit',
+                                      'album_residue');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS mbws_answers (

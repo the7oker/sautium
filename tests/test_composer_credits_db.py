@@ -613,7 +613,7 @@ def test_a_canon_run_after_the_last_slice_row_dropped_derives_the_written_form(
     _scan()
     assert _credits(cur) == {"Aria": [BACH]}
     cur.execute("DELETE FROM mb_artist")
-    main_module._canon_run(True, [], [])
+    main_module._canon_run(True, [], [], [])
     assert _credits(cur) == {"Aria": ["Bach, Johann Sebastian"]}
 
 

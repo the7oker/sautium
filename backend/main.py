@@ -2691,7 +2691,7 @@ _canon_trigger_running = False
 # endpoint) or the subjects MusicBrainz's answers woke. A trigger that lands
 # during a run is taken by the next one — the run started before what it
 # brought.
-_canon_wanted = {"full": False, "owned": set(), "phantom": set()}
+_canon_wanted = {"full": False, "owned": set(), "phantom": set(), "residue": set()}
 
 
 def _wake_ai_canon(keys) -> None:
@@ -2709,6 +2709,7 @@ def _register_mb_wakers() -> None:
     from canon import scrobbles
     mb_answers.on_ready("owned_artist", lambda keys: _start_canon_trigger(owned=keys))
     mb_answers.on_ready("phantom", lambda keys: _start_canon_trigger(phantom=keys))
+    mb_answers.on_ready("album_residue", lambda keys: _start_canon_trigger(residue=keys))
     mb_answers.on_ready("credit_head",
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
     mb_answers.on_ready("discography",
@@ -2895,17 +2896,19 @@ def _canon_trigger_worker():
         with _canon_trigger_lock:
             full = _canon_wanted["full"]
             owned, phantom = sorted(_canon_wanted["owned"]), sorted(_canon_wanted["phantom"])
-            if not (full or owned or phantom):
+            residue = sorted(_canon_wanted["residue"])
+            if not (full or owned or phantom or residue):
                 _canon_trigger_running = False
                 return
-            _canon_wanted.update(full=False, owned=set(), phantom=set())
-        _canon_run(full, owned, phantom)
+            _canon_wanted.update(full=False, owned=set(), phantom=set(), residue=set())
+        _canon_run(full, owned, phantom, residue)
 
 
-def _canon_run(full: bool, owned: list, phantom: list) -> None:
-    """One canon run: the whole pass, or only the owned artists and the
-    similar-artist stubs whose answers just came (`owned`, `phantom`) — a
-    woken subject re-decides itself, not the library."""
+def _canon_run(full: bool, owned: list, phantom: list, residue: list) -> None:
+    """One canon run: the whole pass, or only the owned artists, the
+    similar-artist stubs and the residue albums whose answers just came
+    (`owned`, `phantom`, `residue`) — a woken subject re-decides itself, not
+    the library."""
     try:
         if full:
             # A whole pass follows slices landed or dropped (the slice cycle,
@@ -2943,8 +2946,7 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
             import mb_answers
             mb_answers.ask_genre_list()
         from canon import algo_canon, canonize_phantom_similars
-        from canon.content import (canonicalize_pending, distill_album_residue,
-                                   distill_album_coverage)
+        from canon.content import canonicalize_pending, distill_album_residue
         canon = {}
         with algo_canon() as _ok:
             if _ok and full:
@@ -2953,9 +2955,8 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
                 # An album still arriving waits for its files or an explicit
                 # scan (canon.content.arriving_albums): a trigger is neither.
                 canon = canonicalize_pending(woken=owned, take_arriving=False)
-                canon["album_residue_bound"] = (
-                    distill_album_residue().get("bound", 0)
-                    + distill_album_coverage().get("bound", 0))
+                canon["album_residue_bound"] = distill_album_residue(
+                    dry_run=False, take_arriving=False).get("bound", 0)
                 # Slice-fed phantoms (similar-artist stubs, streaming mints)
                 # are consumed here — their only other chance is the slow
                 # background distill loop.
@@ -2963,6 +2964,12 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
             elif _ok:
                 if owned:
                     canon = canonicalize_pending(artist_ids=owned, take_arriving=False)
+                if owned or residue:
+                    # what the woken artists' canon left, and the albums that
+                    # waited on the residue's own answers
+                    canon["album_residue_bound"] = distill_album_residue(
+                        dry_run=False, take_arriving=False, artist_ids=owned,
+                        album_ids=residue).get("bound", 0)
                 if phantom:
                     canon["phantom"] = canonize_phantom_similars(dry_run=False, artist_ids=phantom)
         logger.info(f"Triggered canon: {canon}")
@@ -2984,18 +2991,20 @@ def _canon_run(full: bool, owned: list, phantom: list) -> None:
         logger.exception("canonicalize trigger worker crashed")
 
 
-def _start_canon_trigger(owned: Optional[list] = None, phantom: Optional[list] = None) -> bool:
+def _start_canon_trigger(owned: Optional[list] = None, phantom: Optional[list] = None,
+                         residue: Optional[list] = None) -> bool:
     """Start the canon trigger worker unless one runs (single flight) —
     the MB slice cycle's after-import hook on this surface, the endpoint
     below for the launcher's (a whole pass), and MusicBrainz's answers for
-    the owned artists and stubs that waited on them (a run of those alone).
-    A trigger during a run is taken by the run after it."""
+    the owned artists, stubs and residue albums that waited on them (a run
+    of those alone). A trigger during a run is taken by the run after it."""
     global _canon_trigger_running
     with _canon_trigger_lock:
-        if owned is None and phantom is None:
+        if owned is None and phantom is None and residue is None:
             _canon_wanted["full"] = True
         _canon_wanted["owned"].update(owned or ())
         _canon_wanted["phantom"].update(phantom or ())
+        _canon_wanted["residue"].update(residue or ())
         if _canon_trigger_running:
             return False
         _canon_trigger_running = True
