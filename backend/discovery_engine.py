@@ -152,9 +152,10 @@ class Source:
     knn: str = ""              # HNSW-served distance ORDER expr (e.g. "es.vector <=> CAST(:q AS vector)"):
                                # the retrieve branch becomes inner-KNN-first — a bare
                                # `ORDER BY vector <=> q LIMIT n` uses the index, the wrapped
-                               # `1-(...)` score form never does. pgvector 0.5 returns at most
-                               # hnsw.ef_search rows, so executors SET LOCAL hnsw.ef_search=1000.
-    knn_limit: int = 1000      # inner-KNN overscan; must stay <= the executor's ef_search.
+                               # `1-(...)` score form never does. The gates and the corpus
+                               # filter inside it (_retrieve_branch); executors SET LOCAL
+                               # hnsw.ef_search=1000 and hnsw.iterative_scan.
+    knn_limit: int = 1000      # inner-KNN overscan, within the executor's ef_search (its first wave).
                                # Sources with an expensive per-row score (seed's chamfer
                                # subquery) trim it to bound the rerank cost.
     expand: Optional[Callable[[Any], Any]] = None
@@ -707,21 +708,32 @@ def _retrieve_branch(src: Source, entity: EntityDef, corpus: str, gates: list, K
         conds.append(cg)
     if src.knn:
         # Inner KNN first — HNSW serves only the bare `ORDER BY vector <=> q`
-        # form, never the wrapped score expression. Gates + floor prune the
-        # ≤1000-row overscan OUTSIDE the KNN (pgvector 0.5 caps the result at
-        # hnsw.ef_search rows — the executor SET LOCALs it to 1000). The bridge
-        # path back to the target is walked OUTSIDE the KNN subquery too —
-        # each hop is a pkey/unique-index lookup over ≤1000 rows (segments
-        # reach tracks via their embeddings row).
+        # form, never the wrapped score expression. The gates and the corpus
+        # filter INSIDE the KNN, as an EXISTS up the bridge path: the executor's
+        # hnsw.iterative_scan walks the graph on past the rows they refuse, so
+        # the overscan is the nearest knn_limit rows that pass them. Applied
+        # after the LIMIT they kept only what the nearest rows of the whole
+        # table held: where imported vectors outnumber the owned ones 100 to 1,
+        # an owned-only search lost most of its true top 20 (OWNED-KNN-1,
+        # B-421). The floor stays outside: a distance bound inside would walk
+        # the graph to hnsw.max_scan_tuples whenever fewer rows clear it. The
+        # bridge path back to the target is walked outside the KNN subquery
+        # too — each hop is a pkey/unique-index lookup over ≤knn_limit rows
+        # (segments reach tracks via their embeddings row).
         path = _route(src.table, entity, corpus)
         alias = _ALIAS[src.table]
-        frm = f"(SELECT * FROM {src.table} {alias} ORDER BY {src.knn} LIMIT {src.knn_limit}) {alias}"
+        where = ""
+        if conds:
+            hops = entity.table + "".join(f" JOIN {t} {_ALIAS[t]} ON {js}" for t, js in path[:-1])
+            where = (f" WHERE EXISTS (SELECT 1 FROM {hops} "
+                     f"WHERE {path[-1][1]} AND {' AND '.join(conds)})")
+        frm = (f"(SELECT * FROM {src.table} {alias}{where} "
+               f"ORDER BY {src.knn} LIMIT {src.knn_limit}) {alias}")
         for i in range(len(path) - 1, 0, -1):
             tbl = path[i - 1][0]
             frm += f" JOIN {tbl} {_ALIAS[tbl]} ON {path[i][1]}"
         frm += f" JOIN {entity.table} ON {path[0][1]}"
-        conds.append(f"({src.score_sql}) >= {src.floor}")
-        return (f"SELECT {entity.pk} AS id FROM {frm} WHERE {' AND '.join(conds)} "
+        return (f"SELECT {entity.pk} AS id FROM {frm} WHERE ({src.score_sql}) >= {src.floor} "
                 f"ORDER BY ({src.score_sql}) DESC, {_tie_break(entity)} LIMIT {K}")
     conds.append(src.retrieve or f"({src.score_sql}) >= {src.floor}")
     if src.table == et:
