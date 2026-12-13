@@ -2300,6 +2300,16 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
     seq BIGINT GENERATED ALWAYS AS IDENTITY
 );
 
+-- The sign-in links paired browsers made (device_auth.mint_link; AUTH-LOWS-1,
+-- 2026-12-13): the same record as pairing_codes' for the links, with a keep of
+-- its own (device_auth._LINKS_KEEP). Profile › Add a device makes a link at
+-- every open, and in the host's record about 1 024 opens pushed the host's
+-- older codes out, which were then told as guesses.
+CREATE TABLE IF NOT EXISTS sign_in_link_codes (
+    digest BYTEA PRIMARY KEY,
+    seq BIGINT GENERATED ALWAYS AS IDENTITY
+);
+
 -- The library's folders (LIBRARY-FOLDERS-1, 2026-11-26): every folder the
 -- person has given the library — picked under the roots in the Web UI, added
 -- in the launcher's window, or named in the node's .env — several at once.

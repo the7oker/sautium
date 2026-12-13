@@ -69,8 +69,8 @@ BRUTE FORCE. The two doors need different locks:
     neighbour pulled to kill the code being scanned — and a wrong one is
     told to the owner (pin_refused), a code this node minted and let
     expire excepted — before a restart too (pairing_codes). A sign-in
-    link's code is one of the same length and record; its one use spends
-    it (take_link).
+    link's code is one of the same length, in a record of its own
+    (sign_in_link_codes: _record); its one use spends it (take_link).
   * password — the sign-in hash's 128 MiB makes each try a memory cost, so
     an unbounded login endpoint would be a memory DoS: checks run in one of
     MEMORY_SLOTS (the key's derivation holds one for its whole run), and past
@@ -113,10 +113,18 @@ PIN_TTL_SECONDS = 5 * 60
 # How long a just-rotated code stays acceptable. Covers the gap between a
 # camera reading the QR and the phone finishing the request.
 PIN_ROTATE_GRACE = 30
-# The codes this node minted, by digest (the table pairing_codes, read into
-# _minted at the start): a wrong code among them is one that expired (a QR in
-# a photo, an old tab, a link from before a restart) — not a guess, not told.
+# The codes this node minted, by digest, read into the process at the start
+# (_load_minted): a wrong code among them is one that expired (a QR in a
+# photo, an old tab, a link from before a restart) — not a guess, not told.
+# Two records, each with its own keep (_record): the host's codes
+# (pairing_codes) and the sign-in links paired browsers made
+# (sign_in_link_codes). Every open of Add a device makes a link, so in one
+# record about 1 024 opens pushed the host's older codes out, and those were
+# then told as guesses (AUTH-LOWS-1, B-427). A link is one-use and one-alive,
+# but a spent link's address lives on in a browser's history and its address
+# bar's suggestions, so its record still keeps the newest 256, not one.
 _MINTED_KEEP = 1024
+_LINKS_KEEP = 256
 
 # Every Argon2 call over a password here is 128 MiB — a sign-in's check, the
 # account's key (desktop/identity_birth, for its whole run); two at once is
@@ -194,7 +202,8 @@ _pin: Optional[dict] = None          # {"code", "expires_at"}
 _pin_prev: Optional[dict] = None     # {"code", "valid_until"} — rotation grace
 _link: Optional[dict] = None         # {"code", "expires_at", "grant"} — a paired browser's sign-in link
 _link_lock = threading.Lock()        # its swap and its use: never held across I/O
-_minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()
+_minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()        # the host's codes
+_links_minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()  # the sign-in links'
 _pin_issuing = threading.Lock()      # one code minted at a time (current_pin, mint_link, from route threads)
 _pin_unrecorded = 0                  # wrong codes not yet in the record (pin_refused)
 _pin_recorded = 0                    # the record's count as this process last wrote it
@@ -291,6 +300,21 @@ def token_of(server_secret: bytes, grant: tuple) -> str:
                     "sha256").hexdigest()
 
 
+def _signed_grant(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[tuple]:
+    """The grant now (_grant) when the token that signed a request is its
+    token, else None. The signing middleware checks the signature, but a
+    route acts later: an epoch bump, or a new account, may end that token
+    between the two. `signed_by` is the token's SHA-256 as the middleware
+    checked it (auth_hmac: state.token_digest), or None for the host's own
+    key, which no bump ends. The acts that hand out a credential or end the
+    other devices' tokens act only under it (mint_link, sign_out_others)."""
+    grant = _grant()
+    if signed_by is not None and not hmac.compare_digest(
+            hashlib.sha256(token_of(server_secret, grant).encode()).digest(), signed_by):
+        return None
+    return grant
+
+
 def bump_epoch() -> int:
     """Invalidate every issued token. Returns the new epoch."""
     global _epoch_cache
@@ -300,6 +324,26 @@ def bump_epoch() -> int:
     _epoch_cache = nxt
     logger.info("device tokens invalidated (epoch %d)", nxt)
     return nxt
+
+
+def sign_out_others(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[str]:
+    """Sign out › "All other devices": the epoch moves on and the token of
+    the new one is the caller's (routers/auth.logout_all). The act is bound
+    to the token that signed the request (_signed_grant). If another sign-out
+    or an identity change ended that token while the request was on its way,
+    nothing moves and no token is handed back (None). The devices this
+    request would have signed out are out already. Before this check, a call
+    that passed the signature check under the old epoch moved it again, and
+    its signer got the token that replaced the owner's. Runs on the loop, as
+    every bump does (_after_rotation's too), with nothing awaited between
+    the check and the bump: two bumps never interleave. The token handed
+    back names the account the check read, as a link's grant does: an
+    account written from a thread meanwhile (the setup's undo) is not
+    handed out."""
+    grant = _signed_grant(server_secret, signed_by)
+    if grant is None:
+        return None
+    return token_of(server_secret, (bump_epoch(), grant[1]))
 
 
 # ---------------------------------------------------------------------------
@@ -1336,35 +1380,46 @@ def _digest(code: str) -> bytes:
     return hashlib.sha256(code.encode()).digest()
 
 
+def _record(kind: str) -> tuple:
+    """The record of the codes of `kind` this node minted: "host", the host's
+    pairing codes, or "link", the sign-in links paired browsers made. Returns
+    its table, how many it keeps, and the process's copy. Read at each call,
+    because tests swap the copies and the keeps."""
+    return {"host": ("pairing_codes", _MINTED_KEEP, _minted),
+            "link": ("sign_in_link_codes", _LINKS_KEEP, _links_minted)}[kind]
+
+
 def _load_minted() -> None:
-    """The codes the node's record keeps, newest last (prime, at the start)."""
+    """The codes each record keeps, newest last (prime, at the start)."""
     from db_pool import db_query
-    rows = db_query("SELECT digest FROM (SELECT digest, seq FROM pairing_codes "
-                    "ORDER BY seq DESC LIMIT %(keep)s) newest ORDER BY seq",
-                    {"keep": _MINTED_KEEP})
-    _minted.clear()
-    _minted.update((bytes(row["digest"]), None) for row in rows)
+    for kind in ("host", "link"):
+        table, keep, held = _record(kind)
+        rows = db_query(f"SELECT digest FROM (SELECT digest, seq FROM {table} "
+                        "ORDER BY seq DESC LIMIT %(keep)s) newest ORDER BY seq", {"keep": keep})
+        held.clear()
+        held.update((bytes(row["digest"]), None) for row in rows)
 
 
-def _remember_minted(digest: bytes) -> None:
-    """A code minted, into the node's record; past _MINTED_KEEP the oldest go."""
+def _remember_minted(table: str, keep: int, digest: bytes) -> None:
+    """A code minted, into its record (`table`); past `keep` the oldest go."""
     from db_pool import db_execute
-    db_execute("INSERT INTO pairing_codes (digest) VALUES (%(d)s) ON CONFLICT DO NOTHING; "
-               "DELETE FROM pairing_codes WHERE digest IN (SELECT digest FROM pairing_codes "
-               "ORDER BY seq DESC OFFSET %(keep)s)", {"d": digest, "keep": _MINTED_KEEP})
+    db_execute(f"INSERT INTO {table} (digest) VALUES (%(d)s) ON CONFLICT DO NOTHING; "
+               f"DELETE FROM {table} WHERE digest IN (SELECT digest FROM {table} "
+               "ORDER BY seq DESC OFFSET %(keep)s)", {"d": digest, "keep": keep})
 
 
-def _mint() -> str:
-    """A new code of PIN_GROUPS, in the node's record before it exists: a
-    link drawn from it is one this node knows, whatever start reads it back.
-    A record that cannot be written mints nothing (the route answers 500).
-    Under `_pin_issuing`, its callers'."""
+def _mint(kind: str) -> str:
+    """A new code of PIN_GROUPS, in the node's record of `kind` (_record)
+    before it exists: a link drawn from it is one this node knows, whatever
+    start reads it back. A record that cannot be written mints nothing (the
+    route answers 500). Under `_pin_issuing`, its callers'."""
+    table, keep, held = _record(kind)
     code = _code(PIN_GROUPS)
     digest = _digest(code)
-    _remember_minted(digest)
-    _minted[digest] = None
-    while len(_minted) > _MINTED_KEEP:
-        _minted.popitem(last=False)
+    _remember_minted(table, keep, digest)
+    held[digest] = None
+    while len(held) > keep:
+        held.popitem(last=False)
     return code
 
 
@@ -1377,7 +1432,7 @@ def issue_pin() -> str:
     stopped existing in between. Keeping the previous one briefly acceptable
     makes that impossible rather than unlikely."""
     global _pin, _pin_prev
-    code = _mint()
+    code = _mint("host")
     # The grace first: a reader between the two lines sees the outgoing
     # code twice, never the new one without the old one's grace
     if _pin and time.time() <= _pin["expires_at"]:
@@ -1464,9 +1519,10 @@ async def pair_with(code: str) -> Optional[tuple]:
 
 async def _refused_unless_minted(code: str) -> None:
     """A code this node minted — let expire, used, replaced — is
-    one the owner was shown, not a guess: told only when it is none of them."""
+    one the owner was shown, not a guess: told only when it is none of them,
+    the host's or a link's (_record)."""
     given = (code or "").strip().upper()
-    if given and _digest(given) not in _minted:
+    if given and _digest(given) not in _minted and _digest(given) not in _links_minted:
         await pin_refused()
 
 
@@ -1475,22 +1531,22 @@ def mint_link(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[dict
     one at a time — it replaces the one before at once, with no grace: a
     grace is the host's redraw's, and nothing redraws a link —; good for
     one pairing (take_link) within the host's code's life; and bound to the
-    token that asked for it (`signed_by`, its SHA-256 as the request's
-    signature was checked against: auth_hmac; None for the host's own key),
-    so Sign out › "All other devices", a new identity or a new account ends
-    it with the browsers it would have joined — and a token one of them
-    ended while its request was on its way makes nothing (None), never a
-    link into the token that replaced it. Closing the sheet that showed it
-    ends nothing: the other device may be signing in with it; its minutes
-    do. The code itself is never logged. Off the loop: the record is
-    written (_mint). `{"code", "seconds"}`."""
+    token that asked for it (`signed_by`: _signed_grant), so Sign out ›
+    "All other devices", a new identity or a new account ends it with the
+    browsers it would have joined — and a token one of them ended while its
+    request was on its way makes nothing (None), never a link into the
+    token that replaced it. Closing the sheet that showed it ends nothing:
+    the other device may be signing in with it; its minutes do. Its digest
+    goes to the links' own record, never the host's: opening the sheet
+    pushes none of the host's codes out of theirs (_record). The code itself
+    is never logged. Off the loop: the record is written (_mint).
+    `{"code", "seconds"}`."""
     global _link
     with _pin_issuing:
-        grant = _grant()
-        if signed_by is not None and not hmac.compare_digest(
-                hashlib.sha256(token_of(server_secret, grant).encode()).digest(), signed_by):
+        grant = _signed_grant(server_secret, signed_by)
+        if grant is None:
             return None
-        code = _mint()
+        code = _mint("link")
         link = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS, "grant": grant}
         with _link_lock:
             _link = link

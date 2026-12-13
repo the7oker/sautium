@@ -91,8 +91,8 @@ def test_the_link_route_is_signed_and_uses_the_port_the_page_came_by(links, monk
     assert "/api/auth/sign-in-link" not in auth_hmac.WHITELIST_EXACT
     assert not any("/api/auth/sign-in-link".startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
     monkeypatch.setattr(device_auth, "_link", None)
-    monkeypatch.setattr(device_auth, "_minted", collections.OrderedDict())
-    monkeypatch.setattr(device_auth, "_remember_minted", lambda digest: None)    # no database here
+    monkeypatch.setattr(device_auth, "_links_minted", collections.OrderedDict())
+    monkeypatch.setattr(device_auth, "_remember_minted", lambda *record: None)    # no database here
     monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))
     monkeypatch.setattr(auth, "_secret", lambda: b"s" * 32)
     token = device_auth.token_of(b"s" * 32, (0, "the account"))
