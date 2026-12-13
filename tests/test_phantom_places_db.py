@@ -207,12 +207,13 @@ def test_the_switches_travel_with_the_persons_settings():
 
 def test_a_move_is_said_on_the_pages_stream_and_at_its_connect(node, monkeypatch):
     s = node.s
+    said = lambda: [w for w in node.told if w == "phantoms"]     # a count's end wakes the pages besides
     _off(node, "popular_tracks")
-    assert node.told == ["phantoms"] and s._phantoms_said == s.phantom_places()
+    assert said() == ["phantoms"] and s._phantoms_said == s.phantom_places()
     _off(node, "popular_tracks")                                  # nothing moved: nothing said
-    assert node.told == ["phantoms"]
+    assert said() == ["phantoms"]
     _put(node, radio_streamed=False)
-    assert node.told == ["phantoms", "phantoms"] and s._phantoms_said["radio_streamed"] is False
+    assert said() == ["phantoms", "phantoms"] and s._phantoms_said["radio_streamed"] is False
     stream = s._LibraryStream(asyncio.new_event_loop())
     stream.take()
     stream._owe("phantoms")

@@ -128,7 +128,7 @@ def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
     lib.owned_track(1)
     lib.phantom_artist(1)
     assert lib.served() == (1, 1, 1)
-    assert sorted(lib.counts) == ["Library", "Beyond your library"]
+    assert sorted(lib.counts) == ["Beyond your library", "Library"]
 
     # the library grew with no word of it: every read, a page's wake among
     # them, serves what was counted
@@ -137,7 +137,7 @@ def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
     for _ in range(3):
         lib.settings.notify_library_subscribers()
         assert lib.served() == (1, 1, 1)
-    assert sorted(lib.counts) == ["Library", "Beyond your library"]
+    assert sorted(lib.counts) == ["Beyond your library", "Library"]
 
 
 @pytest.mark.parametrize("word", ["sautium_scan_done", "the delete trigger", "a CLI command's end"])
