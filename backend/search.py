@@ -16,10 +16,7 @@ from sqlalchemy.orm import Session
 import zero_shot
 from config import settings
 from ensemble_instruments import present_instruments, threshold_for
-from sql_queries import (
-    MEDIA_FILE_SELECT, MEDIA_FILE_FROM,
-    EMBEDDING_SIMILARITY_SELECT, EMBEDDING_SIMILARITY_FROM,
-)
+from sql_queries import EMBEDDING_SIMILARITY_SELECT, embedding_similarity_from
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +27,9 @@ logger = logging.getLogger(__name__)
 # strict_order: that order is the answer's. The min_similarity bound cuts
 # outside the LIMIT, where it keeps the same prefix of that order: inside, the
 # scan would walk to hnsw.max_scan_tuples whenever fewer rows clear it, as a
-# CLAP text query's mostly do. A selective filter (--artist, --genre) still
-# walks to that cap: it is what the answer asks. SET LOCAL ends with the
-# caller's transaction.
+# CLAP text query's mostly do. A selective filter (--artist, --genre, a
+# --lossy of a lossless library) still walks to that cap: it is what the
+# answer asks. SET LOCAL ends with the caller's transaction.
 _WALK_PAST_REFUSED = "SET LOCAL hnsw.iterative_scan = strict_order"
 
 
@@ -53,31 +50,31 @@ def _build_track_result(row) -> Dict[str, Any]:
     return result
 
 
-def _apply_filters(filters: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
+def _apply_filters(filters: Dict[str, Any]) -> tuple[str, str, Dict[str, Any]]:
     """
     Build SQL WHERE clauses and params from filter dict.
 
-    Supported keys: artist, album, genre, is_lossless,
-                    bpm_min, bpm_max, key, mode, instrument, vocalist, gender, danceable, energy_min.
-    Returns (sql_fragment, params_dict).
+    Supported keys: artist, genre, is_lossless,
+                    bpm_min, bpm_max, key, mode, instrument, vocalist, danceable, not_danceable.
+    Returns (track_sql, file_sql, params): each fragment " AND …" or "".
+    file_sql reads the file `mf`, which a similarity query has only inside the
+    LATERAL that picks a track's file: it goes in there, so the file shown is
+    one the filter asks for and a track with none drops out under the LIMIT.
     """
     clauses = []
+    file_clauses = []
     params = {}
 
     if filters.get("artist"):
         clauses.append("a.name ILIKE :f_artist")
         params["f_artist"] = f"%{filters['artist']}%"
 
-    if filters.get("album"):
-        clauses.append("al.title ILIKE :f_album")
-        params["f_album"] = f"%{filters['album']}%"
-
     if filters.get("genre"):
         clauses.append("EXISTS (SELECT 1 FROM media_files mf2 JOIN album_variants av2 ON av2.id = mf2.album_variant_id JOIN album_genres ag ON ag.album_id = av2.album_id JOIN genres g ON g.id = ag.genre_id WHERE mf2.track_id = t.id AND g.name ILIKE :f_genre)")
         params["f_genre"] = f"%{filters['genre']}%"
 
     if filters.get("is_lossless") is not None:
-        clauses.append("mf.is_lossless = :f_lossless")
+        file_clauses.append("mf.is_lossless = :f_lossless")
         params["f_lossless"] = filters["is_lossless"]
 
     # Audio feature filters (require af alias in query)
@@ -111,10 +108,6 @@ def _apply_filters(filters: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
         clauses.append("a.is_vocalist = :f_vocalist")
         params["f_vocalist"] = filters["vocalist"]
 
-    if filters.get("gender"):
-        clauses.append("a.gender = :f_gender")
-        params["f_gender"] = filters["gender"]
-
     if filters.get("danceable"):
         clauses.append(zero_shot.track_gate_sql("t.id", zero_shot.DANCEABLE, ">= :f_danceable_min"))
         params["f_danceable_min"] = zero_shot.DANCEABLE_MIN
@@ -123,31 +116,13 @@ def _apply_filters(filters: Dict[str, Any]) -> tuple[str, Dict[str, Any]]:
         clauses.append(zero_shot.track_gate_sql("t.id", zero_shot.DANCEABLE, "< :f_danceable_min"))
         params["f_danceable_min"] = zero_shot.DANCEABLE_MIN
 
-    if filters.get("energy_min"):
-        clauses.append("af.energy_db >= :f_energy_min")
-        params["f_energy_min"] = filters["energy_min"]
-
-    if filters.get("energy_max"):
-        clauses.append("af.energy_db <= :f_energy_max")
-        params["f_energy_max"] = filters["energy_max"]
-
-    # Pre-filtered track_ids — used by Discovery to scope embedding
-    # searches to a fuzzy-filtered candidate set computed in a fast
-    # first-stage SQL. List elements are stringified UUIDs; the
-    # `::text` cast on `t.id` avoids needing array-element type
-    # binding on the param. The list is bounded by the caller
-    # (Discovery caps at a few thousand rows).
-    if filters.get("track_ids"):
-        clauses.append("t.id::text = ANY(:f_track_ids)")
-        params["f_track_ids"] = [str(x) for x in filters["track_ids"]]
-
-    sql = (" AND " + " AND ".join(clauses)) if clauses else ""
-    return sql, params
+    return ("".join(f" AND {c}" for c in clauses),
+            "".join(f" AND {c}" for c in file_clauses), params)
 
 
 def _needs_audio_features_join(filters: Dict[str, Any]) -> bool:
     """Check if any audio feature filters are present."""
-    af_keys = {"bpm_min", "bpm_max", "key", "mode", "energy_min", "energy_max"}
+    af_keys = {"bpm_min", "bpm_max", "key", "mode"}
     return bool(af_keys & set(filters.keys()))
 
 
@@ -224,11 +199,10 @@ def _similar_by_track_embedding(
     filters: Dict[str, Any],
 ) -> Dict[str, Any]:
     """Embedding KNN from a source track UUID's vector, returning representative
-    OWNED media_files (the legacy contract — shared by the media_file_id entry
-    point, the track-UUID one, and text search). The Now Playing 'Similar' shelf
-    does NOT come through here — it uses the two-tier scorer in
+    OWNED media_files (the CLI's search-similar). The Now Playing 'Similar'
+    shelf does NOT come through here — it uses the two-tier scorer in
     track_similarity.py (mean↔mean ranking is concentrated post-mean-flip)."""
-    filter_sql, filter_params = _apply_filters(filters)
+    filter_sql, file_sql, filter_params = _apply_filters(filters)
     af_join = "LEFT JOIN audio_features af ON t.id = af.track_id" if _needs_audio_features_join(filters) else ""
     similarity_sql = text(f"""
         WITH target AS (
@@ -239,7 +213,7 @@ def _similar_by_track_embedding(
         SELECT * FROM (
             {EMBEDDING_SIMILARITY_SELECT},
                    1 - (e.vector <=> (SELECT vector FROM target)) as similarity
-            {EMBEDDING_SIMILARITY_FROM}
+            {embedding_similarity_from(file_sql)}
             {af_join}
             WHERE t.id != :track_id
               {filter_sql}
@@ -290,14 +264,14 @@ def search_by_text(
 
     qvec = _to_vector_param(text_vector)
 
-    filter_sql, filter_params = _apply_filters(filters)
+    filter_sql, file_sql, filter_params = _apply_filters(filters)
     af_join = "LEFT JOIN audio_features af ON t.id = af.track_id" if _needs_audio_features_join(filters) else ""
 
     similarity_sql = text(f"""
         SELECT * FROM (
             {EMBEDDING_SIMILARITY_SELECT},
                    1 - (e.vector <=> CAST(:qvec AS vector)) as similarity
-            {EMBEDDING_SIMILARITY_FROM}
+            {embedding_similarity_from(file_sql)}
             {af_join}
             WHERE true {filter_sql}
             ORDER BY e.vector <=> CAST(:qvec AS vector)
@@ -357,7 +331,8 @@ def search_by_features(
     """
     limit = limit or settings.default_search_limit
 
-    filter_sql, filter_params = _apply_filters(filters)
+    track_sql, file_sql, filter_params = _apply_filters(filters)
+    filter_sql = track_sql + file_sql
 
     # Remove leading " AND " for WHERE clause
     where_clause = "WHERE " + filter_sql.lstrip(" AND ") if filter_sql else ""
