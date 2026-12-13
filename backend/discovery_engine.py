@@ -408,7 +408,7 @@ TOOLS: dict[str, Tool] = {
     # Lyrics: a chunk's BGE-M3 vector, the node's own or a peer's sealed one
     # (LYRICS-VEC-1) — read alone, so a row with no text here searches the
     # same. Retrieve = chunk KNN over the halfvec HNSW (knn=): 30 ms against
-    # a 133 ms scan of the master's 26k on Legion (2026-12-12), and the scan
+    # a 133 ms scan of a 26k-chunk copy on a desktop (2026-12-12), and the scan
     # grows with every vector the network brings.
     "lyrics": Tool("lyrics", sources=(
         Source("lyrics", "lyrics_embeddings", "1-(le.vector <=> CAST(:qlyr AS halfvec(1024)))",
