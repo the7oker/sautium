@@ -750,6 +750,7 @@ def test_the_connection_asks_for_the_zone_while_the_node_knows_none(routes, monk
     monkeypatch.setattr(s, "_guidance_word", lambda stream: None)
     monkeypatch.setattr(s._guidance, "said", {"seq": 1})
     monkeypatch.setattr(s, "phantom_places", lambda: {})
+    monkeypatch.setattr(s, "terms_state", lambda: {})
     stream = types.SimpleNamespace(id="ab12")
     words = lambda: asyncio.run(s.library_connect_words(stream))[1]
     assert words() == ("stream", {"id": "ab12", "asks_zone": False})      # not resolved yet

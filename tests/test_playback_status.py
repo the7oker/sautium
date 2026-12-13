@@ -269,6 +269,7 @@ def test_the_status_a_connection_opens_with_carries_the_floor_of_its_events(monk
     monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     monkeypatch.setattr(settings_router, "_guidance_state", lambda: {"tasks": []})
     monkeypatch.setattr(settings_router, "phantom_places", lambda: {"shown": {}})
+    monkeypatch.setattr(settings_router, "terms_state", lambda: {"ask": False})
     from playback.base import new_id
     mgr = player_router.manager
     before = new_id()
@@ -285,9 +286,9 @@ def test_the_status_a_connection_opens_with_carries_the_floor_of_its_events(monk
         assert slots["t"] == "slots" and slots["d"] == {"version": mgr.queue.version, "slots": []}
         assert json.loads((await stream.__anext__())[6:])["t"] == "reach"
         # the Library's words at connect: a wake, the connection's name, what the node is (B-318), the switches of
-        # music beyond the library, the trail
-        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(5)] == [
-            "wake", "stream", "console", "phantoms", "guidance"]
+        # music beyond the library, the network's terms, the trail
+        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(6)] == [
+            "wake", "stream", "console", "phantoms", "terms", "guidance"]
         assert json.loads((await stream.__anext__())[6:])["t"] == "notice"
         assert json.loads((await stream.__anext__())[6:])["t"] == "identity"
         mgr._push_status({"state": "stopped", "output": {}, "output_event": {"id": new_id(), "kind": "refused"}})

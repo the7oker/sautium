@@ -532,8 +532,9 @@ def test_a_registered_hqplayer_the_last_scan_did_not_reach_is_not_answering_now(
 def test_each_page_is_told_the_scans_state_by_name(monkeypatch):
     """Every page's stream is told `outputs` among the Library's words, with
     the scan's whole state — the page's one stream, no stream of its own."""
-    from tests.test_library_stream import PHANTOMS, Page
+    from tests.test_library_stream import PHANTOMS, TERMS, Page
     monkeypatch.setattr(settings_router, "phantom_places", lambda: PHANTOMS)
+    monkeypatch.setattr(settings_router, "terms_state", lambda: TERMS)
     trail = settings_router._GuidanceTrail()
     monkeypatch.setattr(settings_router, "_guidance_state", lambda: {"tasks": []})
     monkeypatch.setattr(settings_router, "_guidance", trail)

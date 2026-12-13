@@ -19278,7 +19278,7 @@
   // Data terms (MORE-IA-2 § 3.2; the terms since 2026-12-13, TERMS-1). Background work and Headroom are This machine's,
   // Re-analyze synced audio Library's, the support rows Support's.
   function _renderNetwork(sync) {
-    return noticeState('network') + _renderNetworkSettings(sync) + _renderTermsGroup(sync.terms);
+    return noticeState('network') + _renderNetworkSettings(sync);
   }
 
   // What the switch does, both ways: a node that does not give does not
@@ -19407,7 +19407,7 @@
         <div class="form-row">
           <span class="form-label">Market</span>
           <span class="form-value mono" data-sync-gate title="${escapeProfileHtml(gateDetail(sync.gate))}">${escapeProfileHtml(gateLabel(sync.gate))}</span>
-        </div>` });
+        </div>` }) + _renderTermsGroup(sync.terms);
   }
 
   // Support diagnostics: what left this node for the Sautium master and
