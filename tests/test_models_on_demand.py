@@ -1005,7 +1005,7 @@ def test_the_assistants_tools_wait_for_their_load():
     mcp = (REPO / "mcp" / "assistant_server.py").read_text(encoding="utf-8")
     assert '"wait": 1' in mcp and "timeout=SEARCH_LOAD_TIMEOUT_S" in mcp
     tools = (BACKEND / "tools" / "definitions.py").read_text(encoding="utf-8")
-    assert "run_search(target, wait=True, **params)" in tools
+    assert 'run_search(target, wait=True, place="assistant", **params)' in tools
 
 
 # -- the setting ----------------------------------------------------------------------------

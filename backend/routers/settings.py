@@ -106,6 +106,11 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 #     where no agent said one): at connect, and when an answer says another
 #     folder. The page says a console step by it (`Sautium.consoleCommand`,
 #     B-303, B-318); only a paired page hears it.
+#   `phantoms` — the switches of music beyond the library (phantom_places:
+#     Discover new, radio's, each place's own), whole: at connect, and when
+#     the owner moves one (put_phantom_prefs). A page showing a place whose
+#     value moved asks it again, redrawn only where the answer differs
+#     (app-shell.js followPlaces; PHANTOM-PLACES-1, B-425).
 #   `outputs` — the Output scan's state (routers/player.py scan_said: the
 #     scan under way, its phase and the addresses asked of the total; the
 #     last one's end): at its start, each step of its count, each phase and
@@ -188,6 +193,26 @@ def tell_console(place) -> None:
     with _library_sse_lock:
         _console_said = place._asdict()
     _tell_library_streams("console")
+
+
+# What the last `phantoms` word said (_tell_phantoms): a connect reads the
+# switches themselves, so this is only what changed after a stream was there
+_phantoms_said: Optional[dict] = None
+_phantoms_telling = threading.Lock()
+
+
+def _tell_phantoms() -> None:
+    """The owner moved a switch of music beyond his library (put_phantom_prefs):
+    every page is told the switches (`phantoms`), and a page showing a place
+    whose value moved asks it again. The switches are read at the telling, one
+    telling at a time: of two moves that overlap (two devices), the last word
+    said holds both."""
+    global _phantoms_said
+    with _phantoms_telling:
+        said = phantom_places()
+        with _library_sse_lock:
+            _phantoms_said = said
+        _tell_library_streams("phantoms")
 
 
 # Past this many ids `albums` says "every one": a dump job's or a first
@@ -810,17 +835,36 @@ _DEFAULTS: Dict[str, Any] = {
     "enrichment.instruments":    None,
     # The phantom layer — albums and tracks the owner does not have (MB
     # discographies, Last.fm neighbours), browsable and streamable next to
-    # the library. Its size is the OWNER's call, never the hardware
-    # profile's: on = keep minting, off = nothing new is minted and what
-    # exists stays. Removal is the explicit Settings action
-    # (POST /phantoms/prune) — no startup job ever drops it.
+    # the library ("Discover new", More › Beyond your library). Its size is
+    # the OWNER's call, never the hardware profile's: on = keep minting,
+    # off = nothing new is minted, nothing streams and no place shows it
+    # (phantoms_shown), while what exists stays. Removal is the explicit
+    # Settings action (POST /phantoms/prune) — no startup job ever drops it.
     "discovery.phantom_layer":   True,
-    # "Radio plays tracks you don't own": off, radio and Play similar are the
-    # owner's own tracks alone; on, they mix in streamed ones — each played
-    # whole (a full-length link, the demo channel's one listen included),
-    # never a 30 s excerpt. Moot while the streaming library is off. Off by
-    # default for every node (the owner, 2026-11-22, QUEUE-STREAM Q12).
+    # "Radio and Play similar": off, they are the owner's own tracks alone;
+    # on, they mix in streamed ones — each played whole (a full-length link,
+    # the demo channel's one listen included), never a 30 s excerpt. Moot
+    # while Discover new is off. Off by default for every node (the owner,
+    # 2026-11-22, QUEUE-STREAM Q12).
     "radio.streamed":            False,
+    # The places music beyond the library shows in (PHANTOM_PLACES), each the
+    # owner's own switch under Discover new (PHANTOM-PLACES-1, B-425): on,
+    # the place mixes it in with his own; off, it lists his own alone, filled
+    # from his library. On by default, which is what every place did before
+    # its switch. Radio and Play similar keep theirs of before
+    # (`radio.streamed`); listening history and the queue are his own acts
+    # and have none. A place's switch decides what it shows, never what the
+    # node adds or keeps: that is Discover new's.
+    "phantoms.favourite_artists": True,    # Home
+    "phantoms.recommendations":   True,
+    "phantoms.similar_tracks":    True,    # Now Playing
+    "phantoms.similar_artists":   True,    # an artist's page
+    "phantoms.missing_albums":    True,
+    "phantoms.popular_tracks":    True,
+    "phantoms.similar_albums":    True,    # an album's page
+    "phantoms.genre_artists":     True,    # a genre's page
+    "phantoms.discovery":         True,    # Discovery's search and MusicBrainz
+    "phantoms.assistant":         True,    # the assistant's tools and prompt
     # "AI models on this machine" (hardware_profile.MODELS_SETTING): off, the
     # node loads no model and analyses nothing — the state a small board is
     # born with (db_migrate's birth preset). Read once at the process's
@@ -928,11 +972,40 @@ _DEFAULTS: Dict[str, Any] = {
 }
 
 
+PHANTOM_PLACES = tuple(key.split(".", 1)[1] for key in _DEFAULTS if key.startswith("phantoms."))
+
+
 def _read(key: str) -> Any:
     row = db_query_one("SELECT value FROM user_settings WHERE key = %(k)s", {"k": key})
     if row is None:
         return _DEFAULTS.get(key)
     return row.get("value")
+
+
+_PHANTOM_KEYS = ["discovery.phantom_layer", "radio.streamed", *(f"phantoms.{p}" for p in PHANTOM_PLACES)]
+
+
+def phantom_places() -> Dict[str, Any]:
+    """The switches of music beyond the owner's library, in one read:
+    Discover new (`enabled`), radio's, each place's own (`places`, his
+    wish) and what each place shows (`shown`: its wish while Discover new
+    is on, the one rule — phantoms_shown). What the screen draws and the
+    `phantoms` word says."""
+    stored = {r["key"]: r["value"] for r in db_query(
+        "SELECT key, value FROM user_settings WHERE key = ANY(%(k)s)", {"k": _PHANTOM_KEYS})}
+    on = lambda key: bool(stored.get(key, _DEFAULTS[key]))
+    enabled = on("discovery.phantom_layer")
+    places = {p: on(f"phantoms.{p}") for p in PHANTOM_PLACES}
+    return {"enabled": enabled, "radio_streamed": on("radio.streamed"), "places": places,
+            "shown": {p: enabled and wish for p, wish in places.items()}}
+
+
+def phantoms_shown(place: str, said: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether `place` (PHANTOM_PLACES) shows music beyond the owner's
+    library — Discover new and the place's own switch both on — read at
+    each request, as radio reads its switch at each batch; `said`, the
+    switches read already."""
+    return (said or phantom_places())["shown"][place]
 
 
 def instruments_on() -> bool:
@@ -1191,7 +1264,7 @@ def _phantom_worker() -> None:
 
 
 def _count_phantoms() -> Dict[str, Any]:
-    """The Streaming library screen's footprint ("phantom" is the internal
+    """The Beyond your library screen's footprint ("phantom" is the internal
     term for the same thing, and stays), counted at the library's word
     (library_counts), never at the screen's wake.
 
@@ -1251,17 +1324,16 @@ def _count_phantoms() -> Dict[str, Any]:
     return dict(row)
 
 
-_phantom_counts = library_counts.counted("Streaming library", _count_phantoms)
+_phantom_counts = library_counts.counted("Beyond your library", _count_phantoms)
 
 
 def _phantom_section() -> Dict[str, Any]:
-    """Footprint (as counted last) + switch + live job state for the
-    Streaming library screen."""
+    """Footprint (as counted last) + the switches + live job state for the
+    Beyond your library screen."""
     row = _phantom_counts.read()
     from streaming import service as streaming_service
     return {
-        "enabled":    bool(_read("discovery.phantom_layer")),
-        "radio_streamed": bool(_read("radio.streamed")),
+        **phantom_places(),
         # False on an install set up without the demo channel's runtime
         # (deno): what streams there is the 30 s excerpt
         "demo_runtime": streaming_service.demo_runtime(),
@@ -2597,7 +2669,7 @@ def _notice_items() -> List[Dict[str, Any]]:
                                "running": _software()["version"]}})
     # The seed's import cut off before its end (killed for memory, a power
     # cut), which no start runs again under the same release: Load again on
-    # the Streaming library screen (seed_import)
+    # the Beyond your library screen (seed_import)
     import seed_import
     seed = seed_import.notice()
     if seed is not None:
@@ -2749,11 +2821,13 @@ async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]
     """What a connection is told at its start: a wake (it may have missed
     some), its name — and, while the node knows no zone for the person's
     hours, that it asks the page's (put_quiet_zone) —, the place its console
-    steps are said in, the trail."""
+    steps are said in, the switches of music beyond the library, the
+    trail."""
     from routers.host import console_place
     words: List[Tuple[str, Any]] = [("wake", None),
                                     ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False}),
-                                    ("console", (await asyncio.to_thread(console_place))._asdict())]
+                                    ("console", (await asyncio.to_thread(console_place))._asdict()),
+                                    ("phantoms", await asyncio.to_thread(phantom_places))]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -2796,6 +2870,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
                       else {"ids": sorted(owed_ids)}))
     if "console" in owed:
         words.append(("console", _console_said))
+    if "phantoms" in owed:
+        words.append(("phantoms", _phantoms_said))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))
@@ -4388,25 +4464,47 @@ async def forget_elsewhere() -> Dict[str, Any]:
 class PhantomPrefs(BaseModel):
     enabled:        Optional[bool] = None
     radio_streamed: Optional[bool] = None
+    # a place's own switch, by its name (PHANTOM_PLACES): any other is refused
+    places:         Dict[Literal[PHANTOM_PLACES], bool] = Field(default_factory=dict)
 
 
 @router.get("/phantoms")
 def get_phantom_state() -> Dict[str, Any]:
-    """Read for the Streaming library screen. Its own endpoint rather than a
+    """Read for the Beyond your library screen. Its own endpoint rather than a
     field on /library: its counts are counted only when a read wants them
     after the library's word (library_counts), and the Library screen's
     reads would otherwise want them at every word."""
     return _phantom_section()
 
 
+@router.get("/phantoms/places")
+def get_phantom_places() -> Dict[str, Any]:
+    """The switches alone (phantom_places), without the screen's counts: what
+    the assistant's MCP tools read for their own SQL (search_tracks) — the
+    pages hear them on their stream (`phantoms`)."""
+    return phantom_places()
+
+
 @router.put("/phantoms")
 def put_phantom_prefs(req: PhantomPrefs) -> Dict[str, Any]:
+    before = phantom_places()
     if req.radio_streamed is not None:
         # Read at each radio batch: a station playing takes it at its next fill
         _write("radio.streamed", bool(req.radio_streamed))
+    for place, on in req.places.items():
+        # Read at each request of the place: its pages ask again at the word
+        _write(f"phantoms.{place}", on)
+    moved = req.enabled is not None and _write("discovery.phantom_layer", bool(req.enabled))
+    after = phantom_places()
+    if after != before:
+        _tell_phantoms()
+    if phantoms_shown("recommendations", after) != phantoms_shown("recommendations", before):
+        # The ranking under the new value is built by its listener; a Home
+        # visit before that builds it itself (home._Ranking.album_ids)
+        from routers import home
+        db_execute(f"NOTIFY {home.PLACE_CHANNEL}")
     if req.enabled is None:
         return _phantom_section()
-    moved = _write("discovery.phantom_layer", bool(req.enabled))
     # Streaming follows the library: its providers, yt-dlp's build and the
     # refresh loop start and stop here
     from config import settings as app_settings

@@ -113,7 +113,8 @@ def test_what_the_channel_carries_reaches_the_stream_that_shows_the_load(db, hea
     monkeypatch.setattr(settings_router, "_load_said", None)
     monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
     monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
-    from tests.test_library_stream import WAKE, Page
+    from tests.test_library_stream import PHANTOMS, WAKE, Page
+    monkeypatch.setattr(settings_router, "phantom_places", lambda: PHANTOMS)
     stored = dict(SNAP, headroom=0.9)
     main._publish_load(stored)                               # a band change before any page was open
     heard()

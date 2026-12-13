@@ -87,6 +87,36 @@ _HQPLAYER_FILTERS = (
 _HQPLAYER_TOOLS = "\n".join(f"- **{t.name}({', '.join(p.name for p in t.params)})**: {t.description}"
                             for t in hqp_assistant.TOOLS)
 
+# The owner's switch for the assistant (routers.settings.phantoms_shown,
+# More › Beyond your library › Assistant, PHANTOM-PLACES-1): on, music he
+# does not own is first-class; off, the rule keeps the assistant to his own,
+# over everything below that speaks of not-owned music. The search tools
+# and mb_resolve are narrowed by the backend; the raw SQL tool only by this
+# rule. Read at every turn (get_system_prompt).
+_BEYOND_LIBRARY_ON = """\
+- NOT-OWNED music is FIRST-CLASS, both to recommend and to PLAY. Besides the files on disk the \
+catalog holds ~22k artists and hundreds of thousands of albums the user does not own (discovered \
+from MusicBrainz/Last.fm/similar-artists — see the schema's Phantom section). Every playback tool \
+takes the canonical UUID and routes on what exists: a track with an owned file plays it (from this \
+node's disk, or natively from the HQPlayer's own library when that HQPlayer is the output), one \
+without STREAMS through a configured provider on the same output. So "queue her ten albums" \
+works whether or not any of them is ripped — add_to_queue takes album UUIDs. Find not-owned rows \
+with SQL gating on the ABSENCE of owned files (NOT EXISTS ... owned_files). Only two things are owned-only, \
+and by nature: FILE facts (bit depth, sample rate, path) and search_tracks' default corpus — pass \
+corpus='all' there to include not-owned tracks. Recommend them freely and emit them in the output \
+blocks like anything else.
+"""
+_BEYOND_LIBRARY_OFF = """\
+- The user keeps you to HIS OWN LIBRARY (his switch: More › Beyond your library › Assistant): \
+search, recommend and play only music he owns — a track with an owned_files row, an album with \
+album_variants. The catalog also holds artists, albums and tracks he does not own; while this rule \
+stands, do not query, name, tile, queue or play them, and do not call mb_resolve (it answers \
+kept_to_library). This rule outranks every other line of these instructions that speaks of \
+not-owned music, the Phantom schema, its SQL patterns or the MusicBrainz catalog. The search tools \
+already keep to his library. If he asks for music he does not own, tell him he can turn it on in \
+More › Beyond your library.
+"""
+
 _RULES_COMMON = """\
 - IMPORTANT: Always respond in the same language as the user's query. \
 If they write in Ukrainian, respond in Ukrainian. If in English, respond in English.{user_language}
@@ -115,17 +145,7 @@ Combine with `a.gender` for queries like "female vocal jazz".
 - For "recently added" queries: order by `album_variants.entered_at` — when the copy entered this library (the scan \
 or the HQPlayer sync that found it) — and inside one scan by `owned_files.arrived_at`, when the file came onto the \
 disk (`ORDER BY av.entered_at DESC, f.arrived_at DESC`).
-- NOT-OWNED music is FIRST-CLASS, both to recommend and to PLAY. Besides the files on disk the \
-catalog holds ~22k artists and hundreds of thousands of albums the user does not own (discovered \
-from MusicBrainz/Last.fm/similar-artists — see the schema's Phantom section). Every playback tool \
-takes the canonical UUID and routes on what exists: a track with an owned file plays it (from this \
-node's disk, or natively from the HQPlayer's own library when that HQPlayer is the output), one \
-without STREAMS through a configured provider on the same output. So "queue her ten albums" \
-works whether or not any of them is ripped — add_to_queue takes album UUIDs. Find not-owned rows \
-with SQL gating on the ABSENCE of owned files (NOT EXISTS ... owned_files). Only two things are owned-only, \
-and by nature: FILE facts (bit depth, sample rate, path) and search_tracks' default corpus — pass \
-corpus='all' there to include not-owned tracks. Recommend them freely and emit them in the output \
-blocks like anything else.
+{beyond_library}
 - GEAR / hardware / upgrade questions ("what should I upgrade", "does X pair with my amp", \
 "pick me an electrostatic headphone"): you have three tools — gear_advisor_report (plateau diagnosis, \
 listening axes, candidate deltas vs owned gear), gear_system_report (pair-compatibility matrix), \
@@ -706,7 +726,7 @@ of the queue with each slot's track UUID — the only source of what plays.
 - **play_track(track_id)**: Play a single track by UUID. A track with no file streams instead.
 - **play_album(album, artist_name)**: Play a whole album — pass its UUID (works owned or not), or a \
 title to fuzzy-match among owned albums.
-- **play_similar(track_id, limit)**: Play a station similar to the seed track UUID: owned tracks, and streamed ones (each whole) only while the owner's switch "Radio plays tracks you don't own" is on.
+- **play_similar(track_id, limit)**: Play a station similar to the seed track UUID: owned tracks, and streamed ones (each whole) only while the owner's switch "Radio and Play similar" is on.
 - **build_playlist(ids)**: Assemble a NEW queue from these tracks and/or albums, in order, and \
 leave it ready without playing — this is "put together a playlist". ids are track/album UUIDs.
 - **play_all(ids)**: The same new queue, started — for "play these".
@@ -874,6 +894,13 @@ def _describe_user_language() -> str:
             f"suggestion, a status line — use {os_locale.resolve(explicit)}.")
 
 
+def _describe_beyond_library() -> str:
+    """The rule of music the owner does not own, by his switch for the
+    assistant, read at every turn."""
+    from routers.settings import phantoms_shown
+    return (_BEYOND_LIBRARY_ON if phantoms_shown("assistant") else _BEYOND_LIBRARY_OFF).rstrip("\n")
+
+
 def get_system_prompt(provider: str) -> str:
     """The system prompt for `provider` ("claude_code", "codex" or any API
     provider). It carries the product's own text alone: what plays, and every
@@ -886,4 +913,5 @@ def get_system_prompt(provider: str) -> str:
     else:
         template = API_SYSTEM_PROMPT
     template = template.replace("{library_size}", _describe_library_size())
+    template = template.replace("{beyond_library}", _describe_beyond_library())
     return template.replace("{user_language}", _describe_user_language())

@@ -18,7 +18,8 @@ code disagree, the code is what this file records and § 14 names the doc.
 - **Node** — one installation, one account. **Owned** — a row in the
   `owned_files` view: a file on this node's disk or a copy in the library of
   the HQPlayer the node drives. **Phantom** — an artist, album or track the
-  node knows and does not own; together they are the **Streaming library**.
+  node knows and does not own; together they are **Beyond your library**
+  ("Streaming library" until 2026-12-13).
 - **Output** — where the sound goes (HQPlayer, local device, DLNA renderer,
   browser), chosen in the **Output picker** (More drawer › Audio output).
 - Hardware tiers are Lite / Standard / Curator (`lite` / `standard` / `full`).
@@ -86,7 +87,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI] "Shuffle your library": an endless mosaic of random owned albums — a way to browse, not a queue mode — `GET /api/discovery/shuffle`
 - [UI] Similar tracks on Now Playing (7 rows, owned and phantom mixed); tap plays, "+" queues — `GET /api/player/similar/{track_uuid}`; `track_similarity.py: similar_tracks`
 - [AI] Play similar: a fixed list from the same scorer replaces the queue — `POST /api/player/play-similar`
-- [UI] Radio: a station from the track that is playing; batches of 10 seeded from the track playing at refill time, no track twice in a station; streamed tracks (at most 4, each played whole, never a 30 s excerpt) only while the owner's switch "Radio plays tracks you don't own" (`radio.streamed`, Streaming library; off by default since 2026-11-22) is on, which Play similar follows too — `POST /api/player/radio/start`, `/radio/stop`; `routers/player.py: _radio_build_batch`, `_radio_played`; `playback/manager.py: set_radio_mode`
+- [UI] Radio: a station from the track that is playing; batches of 10 seeded from the track playing at refill time, no track twice in a station; streamed tracks (at most 4, each played whole, never a 30 s excerpt) only while the owner's switch "Radio and Play similar" (`radio.streamed`, Beyond your library; off by default since 2026-11-22) is on, which Play similar follows too — `POST /api/player/radio/start`, `/radio/stop`; `routers/player.py: _radio_build_batch`, `_radio_played`; `playback/manager.py: set_radio_mode`
 - [UI] Similar albums shelf on owned and phantom album pages — `GET /api/albums/{album_id}/similar`; `album_similarity.py: compute_similar`
 - [UI] Home: Favourite artists (listening time, 90-day decay), Recommendations (nearest in sound to the last 60 days of listening, rebuilt when a listen lands), New in my collection, Listening history — `routers/home.py: get_favourite_artists`, `_rank_recommendations`, `get_new_in_library`, `get_listening_history`
 - [UI] A past listening session can be played or queued again: the only restorable list — `POST /api/player/play-session`, `/queue-session`; it shows where its listen stopped (a blue dot, the track and its second; since 2026-11-25) and Resume plays it from there, a tap moving the dot — `session_tracks.stop_seconds`; `playback/tracker.py: stop_in`
@@ -94,10 +95,11 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI][AI] Previous restarts the track past its first 3 s, else goes to the track before — every output, the lock screen and the assistant alike — `playback/manager.py: PlaybackManager.previous`
 - [UI][AI] Lyrics are searchable by meaning (BGE-M3 over lyric chunks, the node's own and peers' sealed vectors, over a halfvec HNSW index) — `discovery_engine.py: TOOLS["lyrics"]`; `mcp/assistant_server.py: search_lyrics`
 
-## 4. Streaming library
+## 4. Beyond your library
 
 - [auto] Phantoms are minted from MusicBrainz discographies, Last.fm similar artists, the MusicBrainz search and the cold-start picks — `discography.py: sync_artist_discography`; `lastfm.py: _store_similar_artists`; `mb_discovery.py: mint`; `seed_import.py: apply_seed`
 - [UI] The layer is the owner's switch ("Discover new"); removal is one explicit, confirmed action — `PUT /api/settings/phantoms`; `POST /api/settings/phantoms/prune`
+- [UI] Where it shows is a switch per place (since 2026-12-13): Home's Favourite artists and Recommendations, Now Playing's Similar tracks, the artist page's Similar artists, Missing albums and Popular tracks, the album page's Similar albums, the genre page's artists, Discovery's search and MusicBrainz, Radio and Play similar, the assistant; off, the place lists owned music, filled from the library, and Discover new off is every place off — `PUT /api/settings/phantoms` (`places`); `GET /api/settings/phantoms/places`; `routers/settings.py: phantom_places`, `phantoms_shown`
 - [UI] A phantom album or track plays and queues like an owned one — `POST /api/player/play-phantom-album`, `/play-phantom-track`, `/queue-phantom-album`, `/queue-phantom-track`
 - [auto] Core ships two providers: the demo channel — a provider whose manifest carries `demo_limited`, governed by the demo policy in the next line — and the catalogue's 30 s excerpt — `streaming/service.py: init`; `streaming/base.py: ProviderManifest` (`demo_limited`); `streaming/deezer_preview.py: DeezerPreviewProvider`
 - [auto] Demo policy: a track streams in full from the demo channel once (spent past 90 %), then as the excerpt; no setting turns it off — `streaming/demo.py: CONSUMED_FRACTION`, `consumed`, `link_admissible`

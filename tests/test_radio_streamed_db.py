@@ -1,6 +1,6 @@
 """Radio's switch and its rule of the whole track (QUEUE-STREAM-DESIGN §6,
 §12 Q11/Q12; B-121): radio — and Play similar — mixes in tracks the owner
-does not own only while his switch "Radio plays tracks you don't own"
+does not own only while his switch "Radio and Play similar"
 (`radio.streamed`, off by default) is on, a streamed candidate enters a
 batch only when its chain plays it whole (a full-length head: a full
 provider, or the demo channel while the track's one listen is unspent), the
@@ -434,7 +434,7 @@ def test_radio_start_with_the_switch_off_and_nothing_owned_names_the_switch(node
     with pytest.raises(HTTPException) as e:
         player.radio_start(player.RadioStartRequest(track_uuid=seed))
     assert e.value.status_code == 409
-    assert "Radio plays tracks you don't own" in e.value.detail
+    assert "Radio and Play similar" in e.value.detail
     assert [it.title for it in mgr.queue.snapshot()] == ["Owned 1"]
     assert mgr.radio_mode is False
     # with owned tracks like it, the station starts — owned only
@@ -465,7 +465,7 @@ def test_play_similar_follows_the_switch(node):
     node["pool"][:] = s[:3]
     with pytest.raises(HTTPException) as e:
         player.play_similar(player.PlaySimilarRequest(track_id=s[7]["track_id"], limit=6))
-    assert e.value.status_code == 404 and "Radio plays tracks you don't own" in e.value.detail
+    assert e.value.status_code == 404 and "Radio and Play similar" in e.value.detail
 
 
 def test_play_similar_leaves_out_what_the_node_knows_plays_only_as_an_excerpt(node):

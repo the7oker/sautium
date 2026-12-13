@@ -351,7 +351,8 @@ def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_non
 REACH = "\n".join([
     "const _reachScreens = new Set();",
     _block("function followReach(screen, ask, text, rerender) {"),
-    _block("async function refreshReach(screen) {"),
+    _block("function refreshReach(screen) {"),
+    _block("async function askAgain(el, slot) {"),
     "let _reachKey = null;",
     _block("function reachChanged(said) {"),
 ])
@@ -389,7 +390,9 @@ def test_a_new_word_of_what_is_reachable_asks_the_open_screens_payload_again_and
     assert _node(REACH_DRIVER) == [[0, 0], [0, 0], [1, 0], [1, 0], [2, 1], [3, 2]]     # [asked, drawn]
     # the album and the artist screens name their payload
     assert "followReach(screen, url, text, loadAndRender);" in SOURCE
-    assert "followReach(screen, url, text, () => renderArtist(root, artistId, selectedMbid));" in SOURCE
+    artist = _block("async function renderArtist(root, artistId, selectedMbid, said = null) {")
+    assert "const again = t => renderArtist(root, artistId, selectedMbid, t);\n" \
+           "      followReach(screen, url, text, again);" in artist      # the new answer drawn as it came
     assert "window.addEventListener('sautium:reach', e => reachChanged(e.detail));" in SOURCE
     assert "reachNoticeChanged" not in SOURCE
     player = (REPO_ROOT / "backend" / "static" / "player.js").read_text(encoding="utf-8")
@@ -453,14 +456,15 @@ def test_a_recommended_album_none_of_whose_files_is_his_is_dimmed_as_a_phantom()
 SHELF_DRIVER = WORDS + "\n" + "\n".join([
     "const _reachScreens = new Set();",
     _block("function followReach(screen, ask, text, rerender) {"),
-    _block("async function refreshReach(screen) {"),
+    _block("function refreshReach(screen) {"),
+    _block("async function askAgain(el, slot) {"),
     _block("function markAlbumTile(tile, why) {"),
     _block("function albumTiles(root) {"),
     _block("async function askAlbumMarks(tiles) {"),
     _block("function setAlbumMarks(tiles, said) {"),
     _block("async function markShownAlbums(root, onSaid) {"),
     _block("function followAlbumMarks(row, onSaid) {"),
-    _block("async function homeShelf(sec, url, fill) {"),
+    _block("async function homeShelf(sec, url, fill, { albums = true, place = null } = {}) {"),
 ]) + r"""
 // A row of album tiles as the page holds it: each tile its id, its class
 // and its mark's word — set in place, never made again.
@@ -485,7 +489,7 @@ const row = { isConnected: true,
 let away = {};
 const asked = [];
 const fetch = (url, opts) => {
-  if (!opts) return Promise.resolve({ ok: true, json: () => Promise.resolve({ albums: [{ id: 'a' }, { id: 'b' }] }) });
+  if (!opts) return Promise.resolve({ ok: true, text: () => Promise.resolve(JSON.stringify({ albums: [{ id: 'a' }, { id: 'b' }] })) });
   if (url !== '/api/home/albums-away' || opts.method !== 'POST') throw new Error(url);
   const ids = JSON.parse(opts.body).ids;
   asked.push(ids);
@@ -558,7 +562,7 @@ def test_every_row_of_album_tiles_draws_the_mark_and_follows_it_in_place():
            "      followAlbumMarks(slot, noteSimilarMarks);" in album
     group = _block("async function renderReleaseGroup(root, groupId) {")
     assert "notHereWords(e.not_here).mark" in group and "followAlbumMarks(screen.querySelector('.h-scroll'));" in group
-    artist = _block("async function renderArtist(root, artistId, selectedMbid) {")
+    artist = _block("async function renderArtist(root, artistId, selectedMbid, said = null) {")
     assert "notHereWords(a.not_here).mark" in artist and "${editionsBadge}${outBadge}</div>" in artist
     for draw in ("function renderAlbumTile(item) {", "function renderSessionTile(item) {",
                  "function renderAlbumRow(items) {", "function renderMosaicTile(item) {"):
@@ -569,7 +573,8 @@ MEMO_DRIVER = WORDS + "\n" + "\n".join([
     "const _reachScreens = new Set();",
     "let _reachKey = 'k1';",
     _block("function followReach(screen, ask, text, rerender) {"),
-    _block("async function refreshReach(screen) {"),
+    _block("function refreshReach(screen) {"),
+    _block("async function askAgain(el, slot) {"),
     _block("function markAlbumTile(tile, why) {"),
     _block("function albumTiles(root) {"),
     _block("async function askAlbumMarks(tiles) {"),

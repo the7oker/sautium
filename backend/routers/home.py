@@ -17,6 +17,11 @@ phantom albums — a node can live entirely on streamed phantoms. The
 ranking is rebuilt when the listening history changes, not per visit
 (see _Ranking). Cold start (no listened track with CLAP analysis to seed
 from) leads with the seed-pick rotation, then the newest in the collection.
+
+Each shelf has the owner's switch for music beyond his library
+(routers.settings.phantoms_shown, PHANTOM-PLACES-1): off, the shelf is his
+own albums or artists alone, cut before its limit so it fills from his
+library.
 """
 
 import logging
@@ -150,7 +155,9 @@ def get_favourite_artists(
     limit: int = Query(100, ge=1, le=200),
 ) -> dict[str, list[dict[str, Any]]]:
     """Primary artists by recency-weighted listening time, then the
-    seed-pick artists not heard in the window at the tail."""
+    seed-pick artists not heard in the window at the tail — the owned ones
+    alone while the place's switch keeps it to the library."""
+    from routers.settings import phantoms_shown
 
     # A completed listen weighs its duration × exp(-age / FAVOURITE_TAU_DAYS)
     # and counts only for the primary artist of its track — a featured row
@@ -178,7 +185,9 @@ def get_favourite_artists(
     # The name and is_owned (the phantom tile styling) are resolved after the
     # cut: in the select list of the ranking query the planner hashes the
     # ownership of every artist in the catalogue instead of probing the
-    # emitted ones.
+    # emitted ones. The place's switch off keeps the shelf to the artists
+    # is_owned calls his, before the cut so his own fill it: a literal
+    # `true` folds the gate away.
     newest = db_query_one(
         "SELECT MAX(started_at) AS at FROM listening_history WHERE completed")["at"]
     artists = db_query(f"""
@@ -216,6 +225,9 @@ def get_favourite_artists(
                 SELECT id, 0, 1, tier, rank
                 FROM seed_tail
             ) u
+            WHERE %(phantoms)s OR EXISTS (SELECT 1 FROM track_artists ta
+                                          JOIN owned_files mf ON mf.track_id = ta.track_id
+                                          WHERE ta.artist_id = u.id)
             ORDER BY pos
             LIMIT %(limit)s
         )
@@ -226,7 +238,8 @@ def get_favourite_artists(
         FROM shelf s
         JOIN artists a ON a.id = s.id
         ORDER BY s.pos
-    """, {"newest": newest, "tau_sec": FAVOURITE_TAU_DAYS * 86400, "limit": limit})
+    """, {"newest": newest, "tau_sec": FAVOURITE_TAU_DAYS * 86400, "limit": limit,
+          "phantoms": phantoms_shown("favourite_artists")})
 
     return {"artists": artists}
 
@@ -381,10 +394,13 @@ def get_recommendations(
 
     The tiles are read now, not stored with the ranking: names and covers
     stay current, and an album that left the catalog since the rebuild
-    gives its place to the next one in line."""
-    ranking = _ranking.album_ids()
+    gives its place to the next one in line. While the place's switch keeps
+    it to the library, every step is his own albums alone."""
+    from routers.settings import phantoms_shown
+    phantoms = phantoms_shown("recommendations")
+    ranking = _ranking.album_ids(phantoms)
     if ranking is None:
-        albums = _seed_fill(limit, exclude=set())
+        albums = _seed_fill(limit, exclude=set(), phantoms=phantoms)
         if len(albums) < limit:
             albums.extend(_cold_start_albums(
                 limit - len(albums), exclude={a["id"] for a in albums}))
@@ -403,7 +419,7 @@ def get_recommendations(
 
     if len(albums) < limit:
         existing = {a["id"] for a in albums}
-        albums.extend(_seed_fill(limit - len(albums), exclude=existing))
+        albums.extend(_seed_fill(limit - len(albums), exclude=existing, phantoms=phantoms))
     if len(albums) < limit:
         existing = {a["id"] for a in albums}
         albums.extend(_random_fill(limit - len(albums), exclude=existing))
@@ -423,38 +439,50 @@ class _Ranking:
     CLI. Computed per visit, Home ran eight HNSW walks each time it opened,
     and the first visit after a background pass paid their cold index reads
     (~1 s on the master). One build runs at a time; a visit that comes before
-    the first one builds it itself."""
+    the first one builds it itself.
+
+    It is built under the place's switch (`phantoms`: whether it folds to
+    albums he does not own), and kept with the value it was built under: a
+    visit under the other value builds it first, as a first visit does, and
+    the switch's move (PLACE_CHANNEL) starts that build without one."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._built = False
-        self._album_ids: list[str] | None = None
+        # (the switch's value it was built under, its album ids), one
+        # assignment so a visit reads the pair a build left whole
+        self._said: tuple[bool, list[str] | None] | None = None
 
     def rebuild(self) -> None:
+        from routers.settings import phantoms_shown
         with self._lock:
-            self._build()
+            self._build(phantoms_shown("recommendations"))
 
-    def album_ids(self) -> list[str] | None:
-        if not self._built:
+    def album_ids(self, phantoms: bool) -> list[str] | None:
+        said = self._said
+        if said is None or said[0] != phantoms:
             with self._lock:
-                if not self._built:    # else: the build this visit waited on
-                    self._build()
-        return self._album_ids
+                said = self._said
+                if said is None or said[0] != phantoms:    # else: the build this visit waited on
+                    said = self._build(phantoms)
+        return said[1]
 
-    def _build(self) -> None:
+    def _build(self, phantoms: bool) -> tuple[bool, list[str] | None]:
         started = time.monotonic()
-        album_ids = _rank_recommendations()
+        album_ids = _rank_recommendations(phantoms)
         took = time.monotonic() - started
         # Every listen rebuilds it, and a listen is any write of the history
         # (a two-second tone is one): news is the first build, the ranking
-        # leaving or reaching a cold start, and a build that took over a second
-        news = (not self._built or (album_ids is None) != (self._album_ids is None)
-                or took > 1.0)
-        self._album_ids = album_ids
-        self._built = True
+        # leaving or reaching a cold start, the switch's move, and a build
+        # that took over a second
+        before = self._said
+        news = (before is None or (album_ids is None) != (before[1] is None)
+                or before[0] != phantoms or took > 1.0)
+        self._said = (phantoms, album_ids)
         logger.log(logging.INFO if news else logging.DEBUG,
-                   "Recommendations ranking rebuilt in %.0f ms: %s", took * 1000,
+                   "Recommendations ranking rebuilt in %.0f ms (%s): %s", took * 1000,
+                   "with music beyond the library" if phantoms else "the library alone",
                    "cold start" if album_ids is None else f"{len(album_ids)} albums")
+        return self._said
 
 
 _ranking = _Ranking()
@@ -466,16 +494,22 @@ def _listens_written(_notifies) -> None:
     master) while the next track plays: the listener's thread waits for the
     stop instead, and the listens that came meanwhile are one rebuild
     (LISTEN-YIELD-1). A Home visit meanwhile reads the ranking built
-    before."""
+    before — or, the place's switch moved (PLACE_CHANNEL), builds the one
+    under its new value itself."""
     from desktop.p2p import load_meter
     load_meter.listening.hold(stop=lambda: _stopping.is_set())
     if not _stopping.is_set():
         _ranking.rebuild()
 
 
-# Rebuilds the ranking on sautium_listens and on every (re)connect. A burst —
-# the scrobble canon places thousands of listens — folds into few rebuilds.
-_listener = Listener("recommendations-listener", ("sautium_listens",),
+# The owner moved the Recommendations place's switch, or Discover new
+# (routers.settings.put_phantom_prefs): the ranking under the new value.
+PLACE_CHANNEL = "sautium_recommendations_place"
+
+# Rebuilds the ranking on sautium_listens, on the place's switch and on every
+# (re)connect. A burst — the scrobble canon places thousands of listens —
+# folds into few rebuilds.
+_listener = Listener("recommendations-listener", ("sautium_listens", PLACE_CHANNEL),
                      on_notify=_listens_written, on_connect=_ranking.rebuild)
 
 
@@ -494,7 +528,7 @@ def stop_recommendations_listener() -> None:
     _listener.stop()
 
 
-def _rank_recommendations() -> list[str] | None:
+def _rank_recommendations(phantoms: bool) -> list[str] | None:
     """
     CLAP multi-seed ranking from recent listening — one SQL pass; None on a
     cold start (no completed listen of an embedded track in the window).
@@ -513,6 +547,11 @@ def _rank_recommendations() -> list[str] | None:
          the +3 is the same Bayesian shrink the search engine's roll-ups use.
          Folds to owned albums (via owned_files) AND phantom albums (via
          album_tracks) — a node can live entirely on streamed phantoms.
+         `phantoms` false (the place's switch, or Discover new, off): the kNN
+         walks his own tracks alone — the gate inside the scan, which
+         hnsw.iterative_scan walks on past (track_similarity's
+         _SERVED_RECALL), never a filter after the LIMIT — and the fold
+         takes his albums alone.
       5. Two-tier ordering — never-played (tier 0) before forgotten albums
          whose last play came FORGOTTEN_THRESHOLD_DAYS or more before the
          newest listen (tier 1) — then one edition per release group and one
@@ -624,6 +663,8 @@ def _rank_recommendations() -> list[str] | None:
                 SELECT e.track_id, 1 - (e.vector <=> s.vector) AS sim
                 FROM embeddings e
                 WHERE e.track_id <> s.track_id
+                  AND (%(phantoms)s OR EXISTS (SELECT 1 FROM owned_files own
+                                               WHERE own.track_id = e.track_id))
                 ORDER BY e.vector <=> s.vector
                 LIMIT {KNN_PER_SEED}
             ) nn
@@ -643,6 +684,7 @@ def _rank_recommendations() -> list[str] | None:
             SELECT at2.album_id, h.w, h.track_id, h.sim
             FROM hits h
             JOIN album_tracks at2 ON at2.track_id = h.track_id
+            WHERE %(phantoms)s
         ),
         -- Tier state derives from the SAME source as the seed
         -- (listening_history, completed plays) so an album that seeds the
@@ -722,7 +764,7 @@ def _rank_recommendations() -> list[str] | None:
         ORDER BY tier ASC, score DESC
         LIMIT {RANKING_DEPTH}
         """,
-        {"newest": newest["at"], "tau_sec": RECENCY_TAU_HOURS * 3600},
+        {"newest": newest["at"], "tau_sec": RECENCY_TAU_HOURS * 3600, "phantoms": phantoms},
         ef_search=HNSW_EF_SEARCH,
     )
     return [r["id"] for r in rows]
@@ -976,9 +1018,10 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
 
 
 
-def _seed_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
+def _seed_fill(needed: int, exclude: set[str], phantoms: bool) -> list[dict[str, Any]]:
     """Curated-pick filler: unplayed seed albums in a deterministic daily
-    rotation, tier-weighted by SEED_TIER_QUOTAS with overflow refill.
+    rotation, tier-weighted by SEED_TIER_QUOTAS with overflow refill — his
+    own picks alone when `phantoms` is false (the place's switch).
 
     md5(album_id || current_date) is the rotation primitive — stable within
     a day, different tomorrow (hashtext is internal API, md5 is documented).
@@ -1010,6 +1053,9 @@ def _seed_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
                                   WHERE av.album_id = sp.album_id) x
                   JOIN listening_history lh
                        ON lh.track_id = x.track_id AND lh.completed)
+              AND (%(phantoms)s OR EXISTS (SELECT 1 FROM album_variants avo
+                                           JOIN owned_files fo ON fo.album_variant_id = avo.id
+                                           WHERE avo.album_id = sp.album_id))
         ),
         ranked AS (
             SELECT album_id, tier, shuffle,
@@ -1026,7 +1072,8 @@ def _seed_fill(needed: int, exclude: set[str]) -> list[dict[str, Any]]:
         ORDER BY (r.rn > r.cap), r.tier, r.shuffle
         LIMIT %(needed)s
         """,
-        {"exclude": list(exclude), "needed": needed, "gone": gone_prefixes()},
+        {"exclude": list(exclude), "needed": needed, "gone": gone_prefixes(),
+         "phantoms": phantoms},
     )
 
 

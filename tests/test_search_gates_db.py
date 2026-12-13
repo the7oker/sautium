@@ -108,10 +108,16 @@ def node(scratch_dsn, library):
     engine = database.make_engine(scratch_dsn)
     mp = pytest.MonkeyPatch()
     mp.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    # the place's switch (routers.settings.phantoms_shown) is read from the pool
+    import db_pool
+    import psycopg2.pool
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 2, dsn=scratch_dsn)
+    mp.setattr(db_pool, "_pool", pool)
     from routers import discovery
     yield discovery, sessionmaker(bind=engine)
     mp.undo()
     engine.dispose()
+    pool.closeall()
 
 
 def _titles(node, target="track", **params) -> set:

@@ -772,13 +772,16 @@ def get_similar_albums(
     tracklist but for 1–2 tracks (album_similarity, B-395) rank together
     purely by similarity; tiles hydrate via the shared phantom-aware hydrator, so a phantom neighbour
     renders with its CAA cover and routes to the streamable album page.
+    The place's switch keeping it to the library: his own albums alone,
+    whichever album the page is (PHANTOM-PLACES-1).
     """
     from album_similarity import compute_similar
+    from routers.settings import phantoms_shown
 
     cap = limit * 3 if exclude_same_artist else limit
     rows = [
         {"album_id": r["similar_album_id"], "sim": r["score"]}
-        for r in compute_similar(album_id)
+        for r in compute_similar(album_id, phantoms_shown("similar_albums"))
         if r["score"] >= min_similarity
     ][:cap]
     if not rows:

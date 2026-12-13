@@ -463,7 +463,7 @@ def plan_import(path: Path, db_dsn: str, *, progress: Optional[ProgressFn] = Non
     """Pass one plus what the node thinks of it: the header and summary, how
     much of the file's structure is already here, the carry budget, and
     whether the file needs an explicit yes (more analysed tracks than the
-    budget, or the streaming library switched off)."""
+    budget, or Discover new switched off)."""
     import seed_import
 
     info = verify_export(path, progress=progress)
@@ -499,7 +499,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
     cancel = cancel or threading.Event()
     plan = plan_import(path, db_dsn, progress=progress)
     if plan["phantom_layer_off"] and not existing_only:
-        raise ShareError("the streaming library (discovery.phantom_layer) is switched off "
+        raise ShareError("Discover new (Beyond your library, discovery.phantom_layer) is off "
                          "— albums you do not own could not be added; switch it on, or "
                          "import into what you already have (--existing-only)")
     if plan["needs_confirm"] and not confirmed:

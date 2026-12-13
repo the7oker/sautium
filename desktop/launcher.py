@@ -1613,14 +1613,14 @@ class LauncherApp(ctk.CTk):
         mode = ctk.StringVar(value="existing" if layer_off else "add")
         ctk.CTkRadioButton(
             dialog, variable=mode, value="add",
-            text="Add new artists and albums to my streaming library",
+            text="Add new artists and albums beyond my library",
             state="disabled" if layer_off else "normal").pack(padx=24, anchor="w", pady=(10, 0))
         ctk.CTkRadioButton(
             dialog, variable=mode, value="existing",
             text="Enrich only what I already have").pack(padx=24, anchor="w", pady=(6, 0))
         if layer_off:
-            ctk.CTkLabel(dialog, text="The streaming library is switched off, so nothing new "
-                                      "can be added.", text_color="gray",
+            ctk.CTkLabel(dialog, text="Discover new is off (More › Beyond your library), so "
+                                      "nothing new can be added.", text_color="gray",
                          font=ctk.CTkFont(size=11), wraplength=430,
                          justify="left").pack(padx=24, anchor="w", pady=(6, 0))
         btns = ctk.CTkFrame(dialog, fg_color="transparent")

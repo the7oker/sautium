@@ -105,6 +105,9 @@ def codex(shared, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setenv("SAUTIUM_TEST_MODEL_KEY", "test-key")
     monkeypatch.setattr(codex_cli, "auth", claude_code.AgentAuth("Codex", codex_cli._cli_status))
+    # the prompt's rule of music beyond the library, read off a switch: no database here
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "phantoms_shown", lambda place, said=None: True)
     apis = []
     flags = codex_runner._base_flags
 

@@ -1,11 +1,11 @@
 """The library's counted figures — Settings › Library's counts and coverage,
-the Streaming library screen's footprint, This machine's text-embedding rows
+the Beyond your library screen's footprint, This machine's text-embedding rows
 — counted again when what they count moved, never at a page's wake
 (BG-ROWS-1, UI-READS-1).
 
 A page reads them at every Library wake, and the Library wakes several times
 a second during a scan or an analysis run; on the master's copy one count is
-1.3 s (Library) and 2.8 s (Streaming library) warm, 9 s cold (QUERY-AUDIT-1
+1.3 s (Library) and 2.8 s (Beyond your library) warm, 9 s cold (QUERY-AUDIT-1
 § 3.6). So the figures are state, and the library's own word that they moved
 is the only thing that counts them again:
 
@@ -25,7 +25,7 @@ is the only thing that counts them again:
   go, each batch of an AI canon run, the canon after an MB dump's load, the
   albums' MusicBrainz genres derived again, album credits derived again, an
   HQPlayer library job's end, an artist page's Last.fm ask, lyrics fetched
-  for a track, each batch of the Streaming library's removal, a preview's
+  for a track, each batch of Beyond your library's removal, a preview's
   analysis, the owner's switch for re-analysing synced audio.
 
 A word marks the screens' figures (`Counted`) moved and wakes the pages; a

@@ -940,6 +940,9 @@ def test_the_assistant_finds_music_by_its_composer_on_both_surfaces(cur, library
             c.execute(sql, params)
             return [dict(r) for r in c.fetchall()]
     monkeypatch.setattr(server, "_db_query", q)
+    # the backend's word of the owner's switches (PHANTOM-PLACES-1)
+    monkeypatch.setattr(server, "_backend_get", lambda path, params: {
+        "/api/settings/phantoms/places": {"shown": {"assistant": True}}}[path])
     try:
         assert server.search_tracks(composer="Bach") == api
         cur.execute("SELECT id::text FROM tracks WHERE title = 'Air'")

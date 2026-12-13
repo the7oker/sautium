@@ -76,7 +76,7 @@ Website and guides: https://sautium.net · Downloads: https://sautium.net/downlo
   station from the track that is playing, and the station drifts: each
   refill is seeded from what plays at that moment, is the owner's own files —
   mixed with a few streamed tracks, each played whole, while the switch
-  "Radio plays tracks you don't own" is on (off by default since
+  "Radio and Play similar" in Beyond your library is on (off by default since
   2026-11-22) — and never repeats a track. One scorer ranks every
   "similar" — radio, the Now Playing shelf, Discovery's "Similar to now
   playing" and the assistant's `play_similar`: CLAP segment matching (for
@@ -243,9 +243,9 @@ as a line below says. What leaves, and where:
   each track you play, by its title, artist, album and length — of every track in your library once you switch
   **Lyrics for the whole library** on, in **More → Library**). The MusicBrainz and ListenBrainz dumps are offered by the desktop app's setup wizard,
   ticked when the disk has room (untick them to skip), and on any node in **More → Offline databases**.
-- **The Streaming library** — music you do not own plays through the demo channel (YouTube: one full listen a
-  track, then a 30-second excerpt). On by default (off on a Nano node); its switch is the Streaming library's
-  own, in **More**.
+- **Beyond your library** — music you do not own plays through the demo channel (YouTube: one full listen a
+  track, then a 30-second excerpt). On by default (off on a Nano node); its switch, Discover new, is in
+  **More → Beyond your library**, with a switch for each place it shows.
 - **Your AI provider** — the assistant's questions and the rows it looks up, to the provider you signed in
   with; nothing without one. **AI canonization**, on by default with a Claude Code sign-in, sends Anthropic
   (through Claude Code or an Anthropic key, even when Codex answers the assistant) the artist names the matcher

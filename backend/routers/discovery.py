@@ -18,7 +18,7 @@ tells the client the semantic channels weren't all live yet.
 import logging
 import random
 import threading
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
 from sqlalchemy import text
@@ -281,23 +281,54 @@ _SHAPERS = {"artist": _artist_results, "album": _album_results,
             "track": _track_results, "genre": _genre_results}
 
 
+# The two places these routes serve, each with the owner's switch for music
+# beyond his library (routers.settings.phantoms_shown, PHANTOM-PLACES-1): the
+# Discovery screen, which names none, and the assistant's tools.
+Place = Annotated[str, Query(pattern="^(discovery|assistant)$")]
+_KEPT_TO_LIBRARY = {
+    "discovery": "Discovery searches your library only: turn on Discovery in Beyond your library.",
+    "assistant": "The owner keeps the assistant to his library (More › Beyond your library › Assistant).",
+}
+
+
+def _beyond_library(place: str) -> None:
+    """MusicBrainz is music beyond his library: refused where the place's
+    switch keeps it to the library — the page offers it no more (mb-status's
+    `offered`), so only a page drawn before the switch moved asks."""
+    from routers.settings import phantoms_shown
+    if not phantoms_shown(place):
+        raise HTTPException(status_code=409, detail=_KEPT_TO_LIBRARY[place])
+
+
+def _corpus(place: str, asked: Optional[str]) -> str:
+    """What a search runs over: what the caller asked, narrowed to the
+    owner's own while the place's switch keeps it to his library — never
+    widened; nothing asked, all that the place shows."""
+    from routers.settings import phantoms_shown
+    return (asked or "all") if phantoms_shown(place) else "owned"
+
+
 @router.get("/mb-status")
-def mb_status():
+def mb_status(place: Place = "discovery"):
     """Live MB-scope capability: 'local' | 'remote' | 'searching' | 'none'
     (see mb_discovery.state). The UI chip renders enabled / pulsing /
-    disabled from it and stays current via {"t": "mb"} events."""
+    disabled from it and stays current via {"t": "mb"} events. `offered`:
+    whether the place offers it at all — its switch for music beyond the
+    library; the page asks again at the switch's word (`phantoms`)."""
     import mb_discovery
-    return mb_discovery.state()
+    from routers.settings import phantoms_shown
+    return {**mb_discovery.state(), "offered": phantoms_shown(place)}
 
 
 @router.get("/mb-search")
 def mb_search(q: str = Query(..., min_length=2, max_length=255),
-              limit: int = Query(20, ge=1, le=30)):
+              limit: int = Query(20, ge=1, le=30), place: Place = "discovery"):
     """MusicBrainz-scope search: artists + release groups from the local
     dump, or — dump-less — artist candidates from a remote dump node
     (rotated; artist-only by design, so albums stay empty). No engine
     involvement — filters don't apply to dump rows."""
     import mb_discovery
+    _beyond_library(place)
     if mb_discovery.available():
         return {"available": True, **mb_discovery.search(q.strip(), limit=limit)}
     res = mb_discovery.remote_search(q.strip(), limit=limit)
@@ -317,7 +348,7 @@ _SHARING_OFF = ("P2P sharing is off, so this node asks no other node about artis
 
 
 @router.post("/mb-mint")
-def mb_mint(body: dict = Body(...)):
+def mb_mint(body: dict = Body(...), place: Place = "discovery"):
     """Mint a clicked MB entity: the artist's whole slice materializes as
     phantom entities (canon pipeline), the response carries local ids to
     navigate to — album_id when an album row was clicked and survived
@@ -325,6 +356,7 @@ def mb_mint(body: dict = Body(...)):
     artist's rows first via the P2P slice protocol (artist_name is the
     slice key), then run the same pipeline."""
     import mb_discovery
+    _beyond_library(place)
     if not (mb_discovery.available() or mb_discovery.remote_available()):
         if mb_discovery.state()["state"] == "off":
             raise HTTPException(status_code=409, detail=_SHARING_OFF)
@@ -390,7 +422,8 @@ def discovery_search(
     genres: list[str] = Query(default_factory=list),
     seed_track_id: Optional[str] = Query(None),
     artists: list[str] = Query(default_factory=list),
-    corpus: str = Query("all"),
+    corpus: Optional[str] = Query(None, pattern="^(owned|phantom|all)$"),
+    place: Place = "discovery",
     wait: bool = Query(False),
 ):
     """One composite query → one target block. Text + chips build the engine's
@@ -412,6 +445,10 @@ def discovery_search(
 
     `wait=1` (the assistant's MCP tools): the query's models load before it
     answers, instead of `warming` (run_search).
+
+    `corpus` (owned | phantom | all) is narrowed by the `place`'s switch
+    (_corpus); none asked, the place's whole reach — the Discovery screen
+    sends none.
     """
     return run_search(
         target=target, q=q, scope=scope, sound=sound, lyrics=lyrics, limit=limit,
@@ -419,7 +456,7 @@ def discovery_search(
         year_to=year_to, quality=quality, key=key, mode=mode,
         vocalist=vocalist, gender=gender, danceable=danceable, energy=energy,
         instruments=instruments, genres=genres, seed_track_id=seed_track_id,
-        artists=artists, corpus=corpus, wait=wait)
+        artists=artists, corpus=corpus, place=place, wait=wait)
 
 
 def run_search(
@@ -445,7 +482,8 @@ def run_search(
     genres: Optional[list] = None,
     seed_track_id: Optional[str] = None,
     artists: Optional[list] = None,
-    corpus: str = "all",
+    corpus: Optional[str] = None,
+    place: str = "discovery",
     wait: bool = False,
 ) -> dict[str, Any]:
     """The search itself, callable in-process. The assistant's tool surface runs
@@ -457,7 +495,9 @@ def run_search(
     `wait`: the models the query needs are loaded before it answers, never
     answered `warming` — the assistant's tools, which have no page to run
     the search again when the model is in (`warming_for` names what a page
-    waits for; `failed`, a load that did not succeed)."""
+    waits for; `failed`, a load that did not succeed). `place`: whose
+    switch narrows `corpus` (_corpus) — the screen's, or the assistant's."""
+    corpus = _corpus(place, corpus)
     instruments = list(instruments or [])
     genres = list(genres or [])
     artists = list(artists or [])

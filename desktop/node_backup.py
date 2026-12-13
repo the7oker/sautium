@@ -187,6 +187,10 @@ PERSON_SETTINGS = frozenset({
     # with a pause, his word (B-417)
     "enrichment.after_music_min",
     "discovery.phantom_layer", "radio.streamed",
+    # where music beyond his library shows (routers.settings.PHANTOM_PLACES)
+    "phantoms.favourite_artists", "phantoms.recommendations", "phantoms.similar_tracks",
+    "phantoms.similar_artists", "phantoms.missing_albums", "phantoms.popular_tracks",
+    "phantoms.similar_albums", "phantoms.genre_artists", "phantoms.discovery", "phantoms.assistant",
     "ai.provider", "ai.model", "ai.api_key", "ai.canonization_enabled",
     "albums.sort", "ui.language",
     "support.diagnostics_enabled", "support.last_report_at", "support.last_bundle_at",

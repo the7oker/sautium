@@ -1,4 +1,4 @@
-"""Settings › Library's figures and the Streaming library's footprint are
+"""Settings › Library's figures and Beyond your library's footprint are
 state (UI-READS-1, library_counts): counted again when the library says they
 moved — a scan's end, files removed, and the rest of library_counts.CHANNELS
 — and only at a read that wants them; a page's wake reads them as counted
@@ -128,7 +128,7 @@ def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
     lib.owned_track(1)
     lib.phantom_artist(1)
     assert lib.served() == (1, 1, 1)
-    assert sorted(lib.counts) == ["Library", "Streaming library"]
+    assert sorted(lib.counts) == ["Beyond your library", "Library"]
 
     # the library grew with no word of it: every read, a page's wake among
     # them, serves what was counted
@@ -137,7 +137,7 @@ def test_a_wake_reads_the_figures_counted_last_and_counts_nothing(lib):
     for _ in range(3):
         lib.settings.notify_library_subscribers()
         assert lib.served() == (1, 1, 1)
-    assert sorted(lib.counts) == ["Library", "Streaming library"]
+    assert sorted(lib.counts) == ["Beyond your library", "Library"]
 
 
 @pytest.mark.parametrize("word", ["sautium_scan_done", "the delete trigger", "a CLI command's end"])
@@ -170,7 +170,7 @@ def test_the_librarys_word_counts_the_figures_again_at_the_next_read(lib, word):
     lib.counted_after_the_word()
     # both screens counted again (a delete is two words: files removed, and the
     # listening history its rows set to NULL — one count each or one for both)
-    assert set(lib.counts) == {"Library", "Streaming library"}
+    assert set(lib.counts) == {"Library", "Beyond your library"}
     assert lib.served() == expected
     # the figures served are the counts the screens made per wake before
     figures = asyncio.run(lib.settings._library_state())
