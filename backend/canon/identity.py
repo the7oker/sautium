@@ -289,7 +289,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
 
     Merge moves EVERYTHING the old row holds that the target lacks — files,
     listens, play stats, tracklist slots, recording bindings, stats, lyrics,
-    text embeddings, session rows, a spent demo play — and, per analysis kind, the
+    text embeddings, session rows, a spent demo play, the kinds withheld from
+    serving — and, per analysis kind, the
     better-provenance analysis of the two (a phantom's sealed lossless-stream
     analysis merging into an owned track that was never analyzed moves
     rather than dies: GPU work nobody re-derives without the audio). Seals
@@ -388,6 +389,12 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason, refused_at)
             SELECT :new, seal_digest, gate_rev, reason, refused_at FROM sync_refusals WHERE track_id = :old
             ON CONFLICT (track_id, seal_digest) DO NOTHING"""), p)
+        # the kinds the owner withheld (TERMS-1): a rightholder's stop holds
+        # for the survivor, which now carries the old track's records
+        db.execute(text("""
+            INSERT INTO withheld_records (track_id, kind, note, withheld_at)
+            SELECT :new, kind, note, withheld_at FROM withheld_records WHERE track_id = :old
+            ON CONFLICT (track_id, kind) DO NOTHING"""), p)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
         # The demo channel's ledger: one full stream per track, ever

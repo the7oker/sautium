@@ -46,7 +46,7 @@ PRIVATE = {
     "slice_evidence", "slice_index", "slice_penalties", "slice_tally",
     "stream_providers", "support_bundles", "support_reports",
     "support_warrants", "sync_refusals", "terms_accepted", "track_rewrites", "user_profile",
-    "user_settings",
+    "user_settings", "withheld_records",
 }
 
 

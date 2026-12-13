@@ -83,7 +83,11 @@ and overwrite authoritative first-party rows. The only bound was the
 friends-only (mutual-invite) topology. All three are closed: records carry
 author seals and an unsealed one is dropped on import (2026-07-11), the
 Last.fm tables left the protocol (2026-09-19), and sync pulls are open by
-design because the seal, not the topology, is the bound.
+design because the seal, not the topology, is the bound — lyric vectors'
+alone ask the asker's signed acceptance of the network's data terms
+besides (since 2026-12-13, TERMS-1: P2P_NETWORK.md § Lyric vectors), and
+a holder serves none of a kind its owner withheld for a track
+(`withheld_records`).
 
 ## Threat model
 

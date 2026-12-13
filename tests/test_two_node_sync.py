@@ -416,21 +416,22 @@ def _lyric_sets(conn, track) -> list:
 
 def test_lyric_vectors_travel_only_to_a_node_that_searches_them(world, scratch_dsn, launcher_dsn,
                                                                   monkeypatch):
-    """LYRICS-VEC-1: both owners accepted the test terms; the Docker node
-    holds C's sealed lyric set, the launcher E's. The launcher searches
-    lyrics: its walk takes C's set beside the analysis, its pull carrying its
-    owner's signed statement. The Docker node is a Nano: its walk never asks
-    for one. A pull with no statement, or one another key signed, is refused
-    by both surfaces."""
+    """LYRICS-VEC-1: both owners accepted version 1 of the network's terms —
+    the release's own text (TERMS-1); the Docker node holds C's sealed lyric
+    set, the launcher E's. The launcher searches lyrics: its walk takes C's
+    set beside the analysis, its pull carrying its owner's signed statement.
+    The Docker node is a Nano: its walk never asks for one. A pull with no
+    statement, one another key signed, or one of a text this release does
+    not hold, is refused by both surfaces; a set its holder withheld is
+    served to no one."""
     w = world
     C, E, t = w["C"], w["E"], w["tracks"]
     say = lambda msg: None                                      # noqa: E731
-    monkeypatch.setattr(terms, "TEXTS", {1: TERMS_TEXT})
+    text = terms.TEXTS[1]
     ldb, ddb = w["launcher_db"], w["docker_db"]
     for conn, author in ((ddb, C), (ldb, E)):
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)",
-                        (TERMS_TEXT,))
+            cur.execute("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)", (text,))
             item, batches = lyric_set(author.key, t[author.name], chunks=2)
             hold_lyric_set(cur, item, batches)
     asked = []
@@ -460,14 +461,22 @@ def test_lyric_vectors_travel_only_to_a_node_that_searches_them(world, scratch_d
     to_docker = BackendAPIClient(w["docker"].url, peer=w["manager"]._peer_identity())
     to_launcher = BackendAPIClient(w["launcher"].url, peer=p2p_identity.peer_identity(settings))
     stranger = Ed25519PrivateKey.generate()
-    forged = {terms.HEADER: terms.header_value(stranger.sign, [(1, TERMS_TEXT, 1765500000)])}
-    for api, track in ((to_docker, t["C"]), (to_launcher, t["E"])):
-        for headers in (None, forged):
+    forged = {terms.HEADER: terms.header_value(stranger.sign, [(1, text, 1765500000)])}
+    launcher_key, docker_key = w["manager"]._peer_identity(), p2p_identity.peer_identity(settings)
+    for api, track, key in ((to_docker, t["C"], launcher_key), (to_launcher, t["E"], docker_key)):
+        unknown = {terms.HEADER: terms.header_value(key.sign, [(1, TERMS_TEXT, 1765500000)])}
+        for headers in (None, forged, unknown):
             answer = api.sync_pull("lyrics-vectors", [track], headers)
             assert "items" not in (answer or {}), (api.base_url, headers)
-    own = {terms.HEADER: terms.header_value(w["manager"]._peer_identity().sign,
-                                            [(1, TERMS_TEXT, 1765500000)])}
-    assert len(to_docker.sync_pull("lyrics-vectors", [t["C"]], own)["items"]) == 1
+    for api, track, key, holder in ((to_docker, t["C"], launcher_key, ddb),
+                                    (to_launcher, t["E"], docker_key, ldb)):
+        own = {terms.HEADER: terms.header_value(key.sign, [(1, text, 1765500000)])}
+        assert len(api.sync_pull("lyrics-vectors", [track], own)["items"]) == 1, api.base_url
+        with holder.cursor() as cur:
+            cur.execute("INSERT INTO withheld_records (track_id, kind) VALUES (%s, 'lyrics_vector')", (track,))
+        assert api.sync_pull("lyrics-vectors", [track], own)["items"] == [], api.base_url
+        with holder.cursor() as cur:
+            cur.execute("DELETE FROM withheld_records WHERE track_id = %s", (track,))
 
 
 def test_each_surface_serves_its_carry_filters(world, monkeypatch):

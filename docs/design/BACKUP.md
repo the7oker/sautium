@@ -283,7 +283,9 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   this node's own observations; Valerii's call (2026-09-14): "what I know"
   is more than "what I analysed" — the file carries every sealed record
   the node holds, own and received, each under its author's seal, exactly
-  what the node serves on the network. The pull handlers are untouched.
+  what the node serves on the network. The pull handlers are untouched;
+  so a kind the owner withheld for a track (since 2026-12-13,
+  `withheld_records`, P2P_NETWORK § Lyric vectors) is in no file either.
   "Every sealed record" is the seed bundle's analysis categories —
   `segments` / `audio_features` / `instruments` (since 2026-11-10) /
   `track_mbids` per track (`seed_export.ANALYSIS_CATEGORIES`). Until 2026-09-19 the file also

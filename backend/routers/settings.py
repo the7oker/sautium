@@ -1817,6 +1817,8 @@ def _sync_state() -> Dict[str, Any]:
     return {
         "p2p_enabled":             bool(_read("sync.p2p_enabled")),
         "pass_on":                 bool(_read("sync.pass_on")),
+        # The network's data terms, Network's Terms row
+        "terms":                   terms_state(),
         # The pass-on switch is shown where it matters: off, or on a node
         # that was born small (hardware_profile.nano)
         "nano":                    _nano(),
@@ -2262,7 +2264,10 @@ CHANGE_REPORTS = {"change.ai_key": "assistant", "change.signin.claude": "assista
                   "change.sign_in_link": "account",
                   # the machine restarted or turned off from a page (PI-POWER-1):
                   # nothing undoes it, so its words say who may have asked
-                  "change.machine": "node"}
+                  "change.machine": "node",
+                  # the network's data terms accepted (TERMS-1): an assent
+                  # nothing undoes, so its words say who may have given it
+                  "change.terms": "account"}
 _REPORTS = ("hqplayer.run_restored", "hqplayer.ab_refused", "hqplayer.ab_left_on", "auth.login_failures",
             "auth.pin_failures", "power.undervoltage", "update.result", *CHANGE_REPORTS)
 _change_lock = threading.Lock()
@@ -2821,12 +2826,14 @@ async def library_connect_words(stream: _LibraryStream) -> List[Tuple[str, Any]]
     some), its name — and, while the node knows no zone for the person's
     hours, that it asks the page's (put_quiet_zone) —, the place its console
     steps are said in, the switches of music beyond the library, the
+    network's terms (`terms`: the sheet asks where they are unanswered), the
     trail."""
     from routers.host import console_place
     words: List[Tuple[str, Any]] = [("wake", None),
                                     ("stream", {"id": stream.id, "asks_zone": _hours_zone_known is False}),
                                     ("console", (await asyncio.to_thread(console_place))._asdict()),
-                                    ("phantoms", await asyncio.to_thread(phantom_places))]
+                                    ("phantoms", await asyncio.to_thread(phantom_places)),
+                                    ("terms", await asyncio.to_thread(terms_state))]
     # What the trail last said stands until its thread says a change, to
     # every connection registered by then, this one included: computed here
     # only while nothing was ever said (a process's first page). A compute
@@ -2871,6 +2878,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
         words.append(("console", _console_said))
     if "phantoms" in owed:
         words.append(("phantoms", _phantoms_said))
+    if "terms" in owed:
+        words.append(("terms", _terms_said))
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))
@@ -2965,6 +2974,99 @@ def get_ai_state() -> Dict[str, Any]:
 @router.get("/sync")
 def get_sync_state() -> Dict[str, Any]:
     return _sync_state()
+
+
+# ============================================================
+# The network's data terms (TERMS.md; TERMS-1, 2026-12-13)
+# ============================================================
+#
+# The owner accepts a version of the terms here, once: a paired browser is
+# the owner, so the device token is the whole of it. The act reaches outside
+# the node — its key signs the statement each lyric pull carries, and its
+# lyric vectors are sealed and served under that version (the ones made
+# before it included: the notary signs them at its wake) — so it is said as
+# a change report. "Not now" keeps the node as it was, without lyric vectors,
+# and asks again only for a newer version. Every page is told on its stream
+# (`terms`): the sheet asks wherever the newest version is unanswered and
+# leaves every page once it is answered on one.
+
+TERMS_NOT_NOW = "terms.not_now"
+
+
+def terms_state() -> Dict[str, Any]:
+    """The terms as the page needs them: the newest version whose text the
+    node holds (None where TERMS.md is missing or not that version's —
+    nothing is then asked or accepted), whether to ask (`ask`: that version
+    neither accepted nor put off with "Not now"), and every version
+    accepted, newest first, with its time."""
+    from desktop.p2p import terms
+    shown = terms.current_text()
+    accepted = [{"version": r["version"], "at": r["accepted_at"].isoformat()}
+                for r in db_query("SELECT version, accepted_at FROM terms_accepted ORDER BY version DESC")]
+    version = shown["version"] if shown else None
+    not_now = _read(TERMS_NOT_NOW)
+    return {"version": version, "accepted": accepted, "not_now": not_now,
+            "ask": version is not None and not any(a["version"] == version for a in accepted)
+                   and not_now != version}
+
+
+# What the last `terms` word said (_tell_terms): a connect reads the state
+# itself, so this is only what changed after a stream was there
+_terms_said: Optional[dict] = None
+
+
+def _tell_terms() -> None:
+    """The terms were answered on a page: every page is told the state
+    (`terms`) — an open sheet that asked leaves, the Network row redraws."""
+    global _terms_said
+    said = terms_state()
+    with _library_sse_lock:
+        _terms_said = said
+    _tell_library_streams("terms")
+
+
+@router.get("/terms")
+def get_terms() -> Dict[str, Any]:
+    """The newest version's text as TERMS.md holds it, each language a
+    section (desktop/p2p/terms.sections), with the state; 404 where the
+    node holds no text it could show."""
+    from desktop.p2p import terms
+    shown = terms.current_text()
+    if shown is None:
+        raise HTTPException(status_code=404, detail="This node holds no text of the network's terms")
+    return {**shown, **terms_state()}
+
+
+class TermsAnswer(BaseModel):
+    answer: Literal["accept", "not_now"]
+    # the text the sheet showed: an answer is to that text, and to no other
+    version: int = Field(..., ge=1)
+    sha256: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+    act: str = Field("", max_length=64)
+
+
+@router.post("/terms")
+def answer_terms(req: TermsAnswer, request: Request) -> Dict[str, Any]:
+    """The owner's answer to the text he was shown (409 when the node holds
+    another now): Accept writes the acceptance (terms_accepted), said as a
+    change report, and wakes the notary to sign the lyric vectors waiting
+    for it; Not now keeps the node as it was until a newer version."""
+    from desktop.p2p import terms
+    shown = terms.current_text()
+    if shown is None or (req.version, req.sha256) != (shown["version"], shown["sha256"]):
+        raise HTTPException(status_code=409,
+                            detail="These are not the terms this node holds now. Open them again.")
+    if req.answer == "accept":
+        with get_conn() as conn:
+            accepted = terms.accept(conn, req.version, req.sha256)
+        if accepted:
+            report_change("change.terms", _said_address(request), act=req.act, version=req.version)
+            import notary
+            notary.wake("terms accepted")
+    else:
+        _write(TERMS_NOT_NOW, req.version)
+    _tell_terms()
+    return terms_state()
 
 
 @router.get("")

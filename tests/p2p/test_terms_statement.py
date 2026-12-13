@@ -45,9 +45,3 @@ def test_no_statement_checks_out_for_another_key_or_another_text(key):
 
 def test_no_accepted_version_makes_no_header(key):
     assert terms.header_value(key.sign, []) is None
-
-
-def test_the_code_holds_no_terms_text_until_the_terms_slice():
-    """Until LEGAL-TERMS-1 ships its text no owner can accept one: no node
-    signs, serves or pulls a lyric vector."""
-    assert terms.TEXTS == {}

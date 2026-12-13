@@ -3052,6 +3052,44 @@ LYRICS-2, the owner's decisions on LYRICS-1's R1–R4 ("Погоджую про�
   owner decided on 2026-12-11 that they will travel without their text
   (B-401), a slice of its own.
 
+### The network's data terms, version 1 (2026-12-13)
+
+TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
+(LEGAL-TERMS-1 § 9, in the private records, verbatim):
+
+- **Option A**: one network-use licence for every record a node publishes,
+  binding everyone who accepts — the maintainer too; no licence of the
+  network's records to anyone outside it (Option B) without a plan, a new
+  version, its own tick and a lawyer.
+- **An acceptance covers the node's earlier records**, for network use
+  only: vectors computed before it are sealed at the notary's wake after
+  it, naming version 1.
+- **Ukraine's law; the court of Ukraine for the maintainer's place of
+  residence**, a consumer keeping the law and the courts of where he lives;
+  no arbitration (Ukraine bars it for consumer disputes).
+- **Two languages, the English prevailing** (clause 13): one file,
+  `desktop/p2p/TERMS.md`, English then Ukrainian, its sha256 in the code
+  (`terms.TEXTS`), unconverted by git (`-text`) so a Windows checkout hashes
+  the same; the app and the site show that file, never a second copy. It
+  sits beside `terms.py` and not at the root because a Docker node reaches
+  it through the `./desktop` mount it already has: a file mount of its own
+  let Docker Desktop make an empty folder where the file was missing (its
+  engine passes `create_host_path: false` over).
+- **No lawyer read the clauses LEGAL-TERMS-1 § 10 marks**: version 1 ships
+  as rules whose force is unknown, the owner's accepted risk.
+- **One answer, in the Web UI, through one route.** A sheet asks at the
+  first page that finds the newest version unanswered — a new account's
+  reload and a launcher's first Open Web UI land there, so the launcher's
+  Tk wizard, which runs before the node has a database or a key, holds no
+  copy; Network's Terms row reads it, accepts it later and says when.
+  "Not now" leaves the node as it was, without lyric vectors, until a newer
+  version. The Accept is said as a change report: the node's key signs a
+  statement of it with every lyric pull, and nothing undoes it.
+- **Clause 8's stop is a local list** (`withheld_records`), per track and
+  kind of record, honoured by every serve path of the kind and deleting
+  nothing; a CLI writes it (`python -m withhold`), no page: rightholder
+  letters reach the maintainer, not a node's owner.
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts

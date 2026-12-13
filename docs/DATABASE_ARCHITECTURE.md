@@ -739,8 +739,14 @@ lyrics step chooses for their track. One set per track and model: an
 imported set is replaced whole (P2P_NETWORK § Lyric vectors), the node's
 own pass deletes the imported set of a track it encodes, and a canon merge
 moves a set only onto a track that holds none. `terms_accepted` records the
-versions of the network's terms the owner accepted (empty until
-LEGAL-TERMS-1); the assistant's login does not read it.
+versions of the network's terms the owner accepted — written by his Accept
+in the Web UI since 2026-12-13 (TERMS-1), the text `desktop/p2p/TERMS.md`;
+"Not now" is the setting `terms.not_now`, the version put off. The
+assistant's login reads neither it nor `withheld_records`: the kinds of
+record (`withheld_kind`: lyric vectors, segments, audio features,
+instruments) the owner stopped serving for a track (`python -m withhold`,
+P2P_NETWORK § Lyric vectors), one row per track and kind with his note and
+its time, moved to the survivor by a canon merge; it deletes nothing.
 
 ### A binding names its matcher
 

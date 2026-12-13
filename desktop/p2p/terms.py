@@ -13,26 +13,117 @@ the texts' hashes this code holds, and keeps no state ("requester pays").
 The header names every version the owner accepted, newest first, so a
 holder whose release knows only an older text still finds one it can check.
 
+The text is one file, TERMS.md beside this module (since 2026-12-13,
+TERMS-1): the newest version, in English and then in Ukrainian, each a
+section under a `# ` heading, its paragraphs one line each. It is here, not
+at the checkout's root, because every runtime already holds this folder —
+the launcher's checkout and payload, and a Docker node through its
+read-only `./desktop` mount — while a file mount of its own would let
+Docker Desktop make an empty folder in its place. TEXTS holds the sha256 of
+each version's bytes; `.gitattributes` keeps them unconverted on every
+checkout (`desktop/p2p/TERMS.md -text`), a Windows one included. The Web UI shows
+the file and nothing else (routers/settings.py, GET /api/settings/terms),
+the site renders the same bytes (sautium-site `npm run terms`), and a file
+whose bytes are not the newest version's is no text at all: no sheet, no
+acceptance — the node stays as before, without lyric vectors.
+
 Shared by the launcher and the Docker backend; no backend import.
 """
 
+import hashlib
+import logging
 import re
+from pathlib import Path
 from typing import Callable, Optional
 
 import psycopg2.extensions
 
+logger = logging.getLogger(__name__)
+
 HEADER = "X-Sautium-Terms"
 
-# version -> sha256 (hex) of that version's text. Empty until the terms
-# slice (LEGAL-TERMS-1) ships the first text: until then no owner can have
-# accepted one, so no node signs, serves or pulls a lyric vector. Tests put
-# a version of their own here.
-TEXTS: dict = {}
+# version -> sha256 (hex) of that version's text, TERMS.md's bytes. A new
+# version adds its line and replaces the file; the older lines stay, so a
+# statement of an older version still checks out (they are cumulative: an
+# owner who accepted a newer one keeps every older). A wording change before
+# a version ships changes only its hash here (tests/p2p/test_terms_text.py
+# says the file's). Tests put a version of their own here.
+TEXTS: dict = {
+    1: "f344f976d483eb626f0e16622751b66f12f84aa927e57598b9db05eb58c9461e",
+}
+
+FILE_NAME = "TERMS.md"
+
+# The file's sections in their order: the language each is written in, and
+# its name as the language switch says it (clause 13: the English prevails)
+LANGUAGES = (("en", "English"), ("uk", "Українська"))
 
 # The most statements a header is read for: one per version ever accepted
 MAX_STATEMENTS = 8
 
 _STATEMENT_RE = re.compile(r"([1-9][0-9]{0,4}):([0-9a-f]{64}):([0-9]{1,12}):([0-9a-f]{128})")
+
+
+def current_version() -> Optional[int]:
+    """The newest version this code holds the text of: the one TERMS.md is."""
+    return max(TEXTS) if TEXTS else None
+
+
+def path() -> Path:
+    """TERMS.md, beside this module."""
+    return Path(__file__).with_name(FILE_NAME)
+
+
+def sections(text: str) -> list:
+    """The file's language sections, in LANGUAGES' order, as
+    {code, name, title, body}: the title is the section's `# ` heading, the
+    body every line after it up to the next one. None when the file does
+    not have one section a language."""
+    parts: list = []
+    for line in text.split("\n"):
+        if line.startswith("# "):
+            parts.append([line[2:].strip(), []])
+        elif parts:
+            parts[-1][1].append(line)
+    if len(parts) != len(LANGUAGES):
+        return None
+    return [{"code": code, "name": name, "title": title, "body": "\n".join(body).strip("\n")}
+            for (code, name), (title, body) in zip(LANGUAGES, parts)]
+
+
+def current_text() -> Optional[dict]:
+    """The newest version's text as the file holds it — {version, sha256,
+    languages: sections()} — or None where the file is missing or its bytes
+    are not that version's (said once a call at error: a node that cannot
+    show the text its owner would accept accepts nothing)."""
+    version = current_version()
+    if version is None:
+        return None
+    try:
+        raw = path().read_bytes()
+    except OSError as e:
+        logger.error("The network's terms are not readable at %s (%s): no acceptance is offered",
+                     path(), e)
+        return None
+    sha = hashlib.sha256(raw).hexdigest()
+    languages = sections(raw.decode("utf-8")) if sha == TEXTS[version] else None
+    if languages is None:
+        logger.error("%s is not version %d of the network's terms (sha256 %s, not %s): "
+                     "no acceptance is offered", path(), version, sha, TEXTS[version])
+        return None
+    return {"version": version, "sha256": sha, "languages": languages}
+
+
+def accept(conn, version: int, text_sha256: str) -> bool:
+    """The owner's acceptance of `version`, whose text's hash this code
+    holds: one row, kept as first written (accepting again changes nothing).
+    True when this call wrote it."""
+    if TEXTS.get(version) != text_sha256:
+        raise ValueError(f"version {version} is not the text {text_sha256}")
+    with conn.cursor(cursor_factory=psycopg2.extensions.cursor) as cur:
+        cur.execute("""INSERT INTO terms_accepted (version, text_sha256) VALUES (%s, %s)
+                       ON CONFLICT (version) DO NOTHING""", (version, text_sha256))
+        return cur.rowcount == 1
 
 
 def statement(version: int, text_sha256: str, accepted_at: int) -> bytes:
