@@ -796,11 +796,13 @@ an album left unbound is a later tier's, a wrong edition or performance is
 no one's). A position is covered by a release when its track's length
 (the recording's where the track has none) is within 2 s or 2 % of the
 file, whichever is larger; a track with no length covers nothing, and
-every owned position counts, whoever sings it. A position whose primary
-artist is another is covered the same way by a track of a release the
-artist's own recordings made a candidate, credited there to that position's
-artist (since 2026-12-13, CANON-COVER-1: a soundtrack under one of its
-artists binds as the soundtrack). A group named like the album binds first
+every owned position counts, whoever sings it. A position none of whose
+primary artists is the album's is covered the same way by a track credited
+to that position's artist, on a release where one of the artist's own
+recordings fits — never a release reached through the others' songs alone
+(since 2026-12-13, CANON-COVER-1: a soundtrack filed under one of its
+artists binds as the soundtrack; on a node fed by slices one credited to
+Various Artists waits for the dump). A group named like the album binds first
 (a compilation only when one release carries the album whole); without
 one, a studio group one release of which covers 80 % of
 the album and half its own tracks (under six positions, only with some of
@@ -818,9 +820,9 @@ MBIDs, its files' titles and lengths, its tracks' primary artists and their
 MBIDs —; a group already set is never replaced. On a node fed by slices the
 pick is re-made on MusicBrainz's answers by MBID (the artist's binding, the
 release's group, type, status and size, the name on MusicBrainz's title,
-every covered position on its tracklist — another artist's credited there
-to that artist, or to the album's as its own recordings found it —, the
-margin on the node's rows with the answered lengths); a wait queues its
+every covered position on its tracklist, and one the node's rows covered
+through another artist's credit credited there to that artist; the margin
+on the node's rows with the answered lengths); a wait queues its
 asks once, under subject `album_residue`, whose arrival wakes the
 trigger's run for that album.
 

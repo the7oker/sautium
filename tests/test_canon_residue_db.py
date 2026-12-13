@@ -414,10 +414,10 @@ OST = ("Cumbia Del Sol", "El Talisman", "Lunas Rotas", "Obsession Confession")
 OST_FILES = (303.0, 217.9, 274.7, 340.0)
 
 
-def _soundtrack(cur, bound=True):
-    """Curdled: Steve Reich's one song and three of Rosana's, under Reich —
+def _soundtrack(cur, bound=True, title="Curdled"):
+    """Steve Reich's one song and three of Rosana's, under Reich —
     (album, slice, Reich's credit, Rosana's credit, Rosana's library)."""
-    _lib, album, s, c = _reich(cur, title="Curdled", files=OST_FILES, titles=OST)
+    _lib, album, s, c = _reich(cur, title=title, files=OST_FILES, titles=OST)
     rosana = Library(cur, "Rosana")
     cur.execute("""UPDATE track_artists ta SET artist_id = %s FROM tracks t
                     WHERE t.id = ta.track_id AND t.title <> %s""", (rosana.id, OST[0]))
@@ -427,13 +427,15 @@ def _soundtrack(cur, bound=True):
     return album, s, c, s.credit((s.artist(ROSANA, "Rosana"), "Rosana")), rosana
 
 
-def _ost(s, cur, c, credits, offsets=(0, 0, 0, 0), title="Curdled"):
+def _ost(s, cur, c, credits, offsets=(0, 0, 0, 0), title="Curdled", rg=None, recs=None):
     """The soundtrack's group of one release, each track credited as
-    `credits` says; (group, release, recordings)."""
-    rg = str(uuid.uuid4())
+    `credits` says (an offset of None: no track); (group, release,
+    recordings)."""
+    rg = rg or str(uuid.uuid4())
     g = s.release_group(rg, title, c)
-    recs = [str(uuid.uuid4()) for _ in OST]
-    tracks = [(t, round(f * 1000) + o, r, cr) for t, f, o, r, cr in zip(OST, OST_FILES, offsets, recs, credits)]
+    recs = recs or [str(uuid.uuid4()) for _ in OST]
+    tracks = [(t, round(f * 1000) + o, r, cr)
+              for t, f, o, r, cr in zip(OST, OST_FILES, offsets, recs, credits) if o is not None]
     rel = s.release(str(uuid.uuid4()), title, g, c, tracks)
     cur.execute("SELECT gid::text FROM mb_release WHERE id = %s", (rel,))
     return rg, cur.fetchone()[0], recs
@@ -455,26 +457,57 @@ def test_another_artists_positions_are_covered_by_their_own_credit_on_the_releas
 
 def test_another_artists_position_the_release_credits_to_someone_else_stays_uncovered(node):
     """The release's tracks of those titles are another performer's (a
-    cover, a namesake song): they are no position of Rosana's."""
+    cover, a namesake song): no position of Rosana's — the release carries
+    one position of four."""
     conn, _fake = node
     with conn.cursor() as cur:
         _dump_node(cur)
-        album, s, c, _rc, _rosana = _soundtrack(cur)
+        album, s, c, _rc, _rosana = _soundtrack(cur, title="Score")
         zc = s.credit((s.artist(ZED, "Zed Ensemble"), "Zed Ensemble"))
         _ost(s, cur, c, (c, zc, zc, zc))
         st = _residue()
-        assert (st["bound"], st["abstained"]) == (0, {"no_fit": 1})
+        assert (st["bound"], st["abstained"]) == (0, {"no_candidate": 1})
         assert _group_of(cur, album) == (None, None)
 
 
 def test_another_artists_position_fits_by_length_as_the_artists_own(node):
-    """Credited right but 45 s off: within the band, out of the fit."""
+    """Credited right but 45 s off: carried within the band, out of the fit."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur, title="Score")
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 45000, -45000, 45000))
+        assert _residue()["abstained"] == {"no_fit": 1}
+        assert _group_of(cur, album) == (None, None)
+
+
+@pytest.mark.parametrize("own, reason", [(60000, "no_fit"), (None, "no_candidate")])
+def test_a_release_is_never_reached_through_the_others_songs_alone(node, own, reason):
+    """Rosana's three songs credited to her and fitting exactly, Reich's own
+    60 s off (within the band, out of the fit) or not on the release at all:
+    the release is no candidate of Reich's album."""
     conn, _fake = node
     with conn.cursor() as cur:
         _dump_node(cur)
         album, s, c, rc, _rosana = _soundtrack(cur)
-        _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 45000, -45000, 45000))
-        assert _residue()["abstained"] == {"no_fit": 1}
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(own, 0, 0, 0))
+        st = _residue()
+        assert (st["bound"], st["abstained"]) == (0, {reason: 1})
+        assert _group_of(cur, album) == (None, None)
+
+
+def test_another_artists_positions_make_a_rival_of_a_group_with_other_recordings_of_them(node):
+    """Two groups of the album's name, the same recording of Reich's song,
+    other recordings of Rosana's within a second of each other: no lead."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        _rg, _rel, recs = _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 300, 300, 300), rg=LOW)
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 800, -800, 800), rg=HIGH,
+             recs=[recs[0]] + [str(uuid.uuid4()) for _ in OST[1:]])
+        assert _residue()["abstained"] == {"near_tie": 1}
+        assert _asked(cur, album) == ("near_tie", LOW, HIGH)
 
 
 def test_another_artists_binding_and_the_rules_version_ask_an_abstention_again(node, monkeypatch):
@@ -714,15 +747,17 @@ def test_on_a_slice_fed_node_another_artists_position_binds_as_musicbrainz_credi
         assert _group_of(cur, album)[0] == rg
 
 
-def test_on_a_slice_fed_node_musicbrainz_crediting_another_performer_refutes_the_position(node):
-    """The slice credits Rosana's positions to her, MusicBrainz to someone
-    else: the content check sees the same rule on its answers."""
+@pytest.mark.parametrize("who", [(("Zed Ensemble", ZED),), (("Steve Reich", REICH),)])
+def test_on_a_slice_fed_node_musicbrainz_crediting_another_performer_refutes_the_position(node, who):
+    """The slice credits Rosana's positions to her, MusicBrainz two of them
+    to someone else — another performer, or the album's own artist: the
+    content check sees the same rule on its answers."""
     conn, fake = node
     with conn.cursor() as cur:
         album, s, c, rc, _rosana = _soundtrack(cur)
         rg, rel, recs = _ost(s, cur, c, (c, rc, rc, rc))
-    zed = credit(("Zed Ensemble", ZED))
-    _answered_ost(fake, rg, rel, recs, (credit(("Steve Reich", REICH)), zed, credit(("Rosana", ROSANA)), zed))
+    other = credit(*who)
+    _answered_ost(fake, rg, rel, recs, (credit(("Steve Reich", REICH)), other, credit(("Rosana", ROSANA)), other))
     _residue()
     drain()
     st = _residue()

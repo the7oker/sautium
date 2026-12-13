@@ -165,15 +165,17 @@ implementation details live in the code, DB and git history.
     pass asks nothing.
   - **Another artist's position (2026-12-13, CANON-COVER-1, B-429).**
     Counting every position had left three right binds unbound: the
-    soundtrack Curdled, credited to The Blazers and one of its sixteen
-    songs theirs, a two-band tour sampler, a four-remix EP. Such a position
-    now counts as covered when a release the artist's own recordings made a
-    candidate carries a track credited there to that position's artist,
-    within the same fit; a node fed by slices checks the credit on
-    MusicBrainz's answers. Never a release reached through the others'
-    songs alone, so Flashdance still binds nothing. On the copy: 18 binds,
-    all read right, the three among them; the replay over 3,203 bound
-    albums 13 more binds, every one the held group, 0 wrong.
+    soundtrack Curdled, filed under The Blazers and one of its sixteen
+    songs theirs, a two-band tour sampler, a four-remix EP. A position none
+    of whose primary artists is the album's now counts as covered when a
+    release on which one of the artist's own recordings fits carries a
+    track credited there to that position's artist, within the same fit;
+    a node fed by slices checks that credit on MusicBrainz's answers (a
+    soundtrack credited to Various Artists is in no artist's slice: it
+    waits for the dump). Never a release reached through the others' songs
+    alone. On the copy: 18 binds, all read right, the three among them; the
+    replay over 3,203 bound albums 14 new binds, each the held group, one
+    right bind lost to a near tie, 0 wrong.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is

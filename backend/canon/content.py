@@ -561,10 +561,11 @@ FROM (                            -- owned title (tie-break, never a gate: a reg
 # close one whose numbers agree, among the artist's recordings within the
 # _RG_DURTOL band) is within TRACK_LENGTH_FIT_S or _RESIDUE_FIT_SHARE of the
 # file's length, whichever is larger — the band only finds candidates, and a
-# track with no length covers nothing. A position whose primary artist is
-# another is covered the same way by a track of a release the artist's own
-# recordings made a candidate, credited on that release to the position's
-# artist (CANON-COVER-1: the soundtrack Curdled, credited to The Blazers, is
+# track with no length covers nothing. A position none of whose primary
+# artists is the album's is covered the same way by a track credited on the
+# release to the position's artist — only on a release where one of the
+# artist's own recordings fits, never one reached through the others' songs
+# alone (CANON-COVER-1: the soundtrack Curdled, filed under The Blazers, is
 # its other artists' songs as much as the Blazers' one). A release that
 # covers half the album is a candidate; a group stands by its best such
 # release (most covered, the least summed difference in whole milliseconds,
@@ -580,7 +581,8 @@ _RESIDUE_FIT_MS = round(TRACK_LENGTH_FIT_S * 1000)
 # empty array); _rrows, each candidate release's tracks for them, of the
 # album types, no bootleg or pseudo-release: by the artist's recordings
 # (_recs), then, on those releases, by the tracks credited to another
-# artist's position.
+# artist's position (`by_credit`, which MusicBrainz's answers must credit
+# alike on a node fed by slices).
 _RESIDUE_ROWS_SQL = f"""
 CREATE TEMP TABLE _rowned AS
 SELECT a.id::text AS album_id, t.id::text AS track_id, {_norm('t.title')} AS ntitle,
@@ -608,7 +610,7 @@ WITH cand AS (
        AND (r.length IS NULL OR abs(r.length / 1000.0 - o.dur) <= {_RG_DURTOL})
        AND NOT title_numbers_disagree(r.nums, o.nums))
 SELECT c.album_id, c.track_id, md.release AS rel_id, r.release_group AS group_id, rc.gid AS rec_gid,
-       coalesce(mt.length, rc.length) AS len, round(c.dur * 1000)::int AS dms
+       coalesce(mt.length, rc.length) AS len, round(c.dur * 1000)::int AS dms, FALSE AS by_credit
   FROM cand c
   JOIN mb_recording rc ON rc.id = c.rec_id
   JOIN mb_track mt ON mt.recording = c.rec_id
@@ -628,13 +630,15 @@ np AS (
     SELECT album_id, count(DISTINCT track_id) AS total,
            count(DISTINCT track_id) FILTER (WHERE cardinality(others) > 0) AS others
       FROM _rowned GROUP BY album_id),
--- the releases that could still cover half the album with every position of
--- another artist's — the rest the rule never counts
+-- the releases where one of the artist's own recordings fits and that could
+-- still cover half the album with every position of another artist's — the
+-- rest the rule never counts
 c AS (
     SELECT x.album_id, x.rel_id, x.group_id
       FROM _rrows x JOIN np ON np.album_id = x.album_id AND np.others > 0
      GROUP BY x.album_id, x.rel_id, x.group_id, np.others, np.total
-    HAVING count(DISTINCT x.track_id) + np.others >= 0.5 * np.total),
+    HAVING count(DISTINCT x.track_id) + np.others >= 0.5 * np.total
+       AND bool_or(abs(x.len - x.dms) <= greatest({_RESIDUE_FIT_MS}, {_RESIDUE_FIT_SHARE} * x.dms))),
 -- their tracks credited to an artist of another's position, under the
 -- track's name and its recording's; each name normalized once
 ct AS MATERIALIZED (
@@ -654,7 +658,10 @@ hit AS (
     SELECT DISTINCT nm.album_id, nm.gid, nm.name, o.track_id, o.dur
       FROM nm JOIN _rowned o ON o.album_id = nm.album_id AND nm.gid = ANY(o.others)
      WHERE nm.nt = o.ntitle OR (nm.nt %% o.ntitle AND NOT title_numbers_disagree(nm.nums, o.nums)))
-SELECT DISTINCT h.album_id, h.track_id, ct.rel_id, ct.group_id, ct.rec_gid, ct.len, round(h.dur * 1000)::int
+-- the band on the release's own track (_recs holds a track's length where it
+-- is not its recording's)
+SELECT DISTINCT h.album_id, h.track_id, ct.rel_id, ct.group_id, ct.rec_gid, ct.len, round(h.dur * 1000)::int,
+       TRUE
   FROM hit h JOIN ct ON ct.album_id = h.album_id AND ct.gid = h.gid AND ct.name = h.name
  WHERE ct.len IS NULL OR abs(ct.len / 1000.0 - h.dur) <= {_RG_DURTOL}"""
 _RESIDUE_DROP = "DROP TABLE IF EXISTS _rowned; DROP TABLE IF EXISTS _rrows; DROP TABLE IF EXISTS _rtitle"
@@ -670,10 +677,10 @@ _RESIDUE_GROUPS_SQL = f"""
 WITH nt AS (SELECT album_id, count(DISTINCT track_id) AS total FROM _rowned GROUP BY album_id),
 fit AS (
     SELECT DISTINCT ON (album_id, rel_id, track_id)
-           album_id, rel_id, group_id, track_id, rec_gid, abs(len - dms) AS d
+           album_id, rel_id, group_id, track_id, rec_gid, abs(len - dms) AS d, by_credit
       FROM _rrows
      WHERE len IS NOT NULL AND abs(len - dms) <= greatest({_RESIDUE_FIT_MS}, {_RESIDUE_FIT_SHARE} * dms)
-     ORDER BY album_id, rel_id, track_id, abs(len - dms), rec_gid),
+     ORDER BY album_id, rel_id, track_id, abs(len - dms), rec_gid, by_credit),
 rel AS (
     SELECT f.album_id, f.rel_id, f.group_id, count(*) AS cov, sum(f.d) AS d_sum, nt.total
       FROM fit f JOIN nt ON nt.album_id = f.album_id
@@ -705,7 +712,9 @@ SELECT b.album_id, g.gid::text AS rg, b.rel_gid::text AS rel, g.name AS rg_name,
        ARRAY(SELECT f.rec_gid::text FROM fit f WHERE f.album_id = b.album_id AND f.rel_id = b.rel_id
               ORDER BY f.track_id) AS recs,
        ARRAY(SELECT f.d FROM fit f WHERE f.album_id = b.album_id AND f.rel_id = b.rel_id
-              ORDER BY f.track_id) AS ds
+              ORDER BY f.track_id) AS ds,
+       ARRAY(SELECT f.by_credit FROM fit f WHERE f.album_id = b.album_id AND f.rel_id = b.rel_id
+              ORDER BY f.track_id) AS by_credit
   FROM best b
   JOIN mb_release_group g ON g.id = b.group_id
   JOIN _rtitle at ON at.album_id = b.album_id"""
@@ -1896,6 +1905,7 @@ def _residue_group(row: dict) -> dict:
     g = dict(row)
     g["best"] = {t: (d, r) for t, r, d in zip(row["tracks"], row["recs"], row["ds"])}
     g["pairs"] = frozenset((t, r) for t, r in zip(row["tracks"], row["recs"]))
+    g["by_credit"] = frozenset(t for t, c in zip(row["tracks"], row["by_credit"]) if c)
     return g
 
 
@@ -2229,9 +2239,9 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
     check on MusicBrainz's tracklist: every position the slice covered is a
     track of its recording (or the recording a merge made of it) whose title
     is the file's and whose length fits — a track with no length fits
-    nothing — and a position of another artist's (`others`, its artists'
-    MBIDs) a track MusicBrainz credits to that artist, or to this one as the
-    artist's own recordings found it. The margin is the node's: the answered
+    nothing — and a position the node's rows covered by another artist's
+    credit (`by_credit`; `others`, its artists' MBIDs) a track MusicBrainz
+    credits to that artist. The margin is the node's: the answered
     lengths must still leave the pick clearly ahead of every rival the
     node's rows hold. The release's
     MBID as MusicBrainz answered it (a merge's target) when they bear it out;
@@ -2270,8 +2280,8 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
             if a is None:
                 return confirm.WAIT
             theirs = [t for t in tracks if a.known and t["recording"] == a.target]
-        if track in others:
-            theirs = [t for t in theirs if confirm.credited(t["credit"], others[track] + mbids)]
+        if track in pick["by_credit"]:
+            theirs = [t for t in theirs if confirm.credited(t["credit"], others[track])]
         for t in theirs:
             rows += [(track, t["length_ms"], title) for title in {t["title"], t.get("recording_title")} if title]
     title = album["title"] or ""
