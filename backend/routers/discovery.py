@@ -538,7 +538,7 @@ def _answer(target: str, active: dict, corpus: str, limit: int, offset: int,
         return {"status": "ok", "results": [], **state, "next_cursor": None}
     sql, params = built[target]
     with get_db_context() as db:
-        # The segment-KNN retrieve branch overscans to 1000 rows (see Source.knn):
+        # The knn retrieve branches overscan to 1000 rows (a seed's means 600; see Source.knn):
         # ef_search covers the LIMIT, and iterative_scan (pgvector 0.8+) walks
         # the graph on past the rows the gates and the corpus refuse inside the
         # KNN (discovery_engine._retrieve_branch) — the exact ORDER BY in the

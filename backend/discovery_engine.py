@@ -155,7 +155,8 @@ class Source:
                                # `1-(...)` score form never does. The gates and the corpus
                                # filter inside it (_retrieve_branch); executors SET LOCAL
                                # hnsw.ef_search=1000 and hnsw.iterative_scan.
-    knn_limit: int = 1000      # inner-KNN overscan, within the executor's ef_search (its first wave).
+    knn_limit: int = 1000      # inner-KNN overscan, within the executor's ef_search: one wave
+                               # of the graph serves it where no gate refuses a row.
                                # Sources with an expensive per-row score (seed's chamfer
                                # subquery) trim it to bound the rerank cost.
     expand: Optional[Callable[[Any], Any]] = None
@@ -710,13 +711,17 @@ def _retrieve_branch(src: Source, entity: EntityDef, corpus: str, gates: list, K
         # Inner KNN first — HNSW serves only the bare `ORDER BY vector <=> q`
         # form, never the wrapped score expression. The gates and the corpus
         # filter INSIDE the KNN, as an EXISTS up the bridge path: the executor's
-        # hnsw.iterative_scan walks the graph on past the rows they refuse, so
-        # the overscan is the nearest knn_limit rows that pass them. Applied
-        # after the LIMIT they kept only what the nearest rows of the whole
-        # table held: where imported vectors outnumber the owned ones 100 to 1,
-        # an owned-only search lost most of its true top 20 (OWNED-KNN-1,
-        # B-421). The floor stays outside: a distance bound inside would walk
-        # the graph to hnsw.max_scan_tuples whenever fewer rows clear it. The
+        # hnsw.iterative_scan walks the graph on past the rows they refuse, up
+        # to hnsw.max_scan_tuples (20 000) rows walked. Applied after the LIMIT
+        # they kept only what the nearest rows of the whole table held: where
+        # imported vectors outnumber the owned ones 100 to 1, an owned-only
+        # search lost most of its true top 20 (OWNED-KNN-1, B-421). Owned rows
+        # that few would outrun the walk's cap too, but there the planner
+        # drives the knn from them, an exact plan (measured on 16 500 tracks'
+        # real vectors: from 10 to 1 on, every time); a chip as narrow as a
+        # small genre still outruns it on a full-size table (PROGRESS §
+        # "Embeddings & search"). The floor stays outside: a distance bound
+        # inside would walk to the cap whenever fewer rows clear it. The
         # bridge path back to the target is walked outside the KNN subquery
         # too — each hop is a pkey/unique-index lookup over ≤knn_limit rows
         # (segments reach tracks via their embeddings row).

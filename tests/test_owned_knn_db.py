@@ -43,8 +43,8 @@ pytest.importorskip("sqlalchemy")
 import psycopg2.extras  # noqa: E402
 import psycopg2.pool  # noqa: E402
 
-IMPORTED = 1000         # 68 % nearer than any owned row: 680 means past the 600-mean pool,
-                        # 1 360 segments and chunks past the 1 000-row knn
+IMPORTED = 1000
+AHEAD = (16.5 / 20) ** 2  # the share of an even cap's rows nearer e0 than the first owned row
 OWNED = 5
 
 
@@ -58,7 +58,7 @@ def _at(deg: float, turn: float, dim: int) -> str:
 
 def _cap(imported: int, owned: int, dim: int) -> tuple:
     """(the imported rows' vectors, spread evenly over the cap; the owned
-    rows', among them past the nearest 68 %)"""
+    rows', among them past the nearest AHEAD of them)"""
     golden = math.pi * (3 - math.sqrt(5))
     return ([_at(20 * math.sqrt((i + 0.5) / imported), i * golden, dim) for i in range(imported)],
             [_at(16.5 + 3 * k / (owned - 1), 2 * math.pi * k / owned + 0.3, dim)
@@ -79,7 +79,8 @@ def library(scratch_dsn):
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap-test', 512), "
                 "(%s, 'lyrics-test', 1024)", (clap, lyr))
     mine, theirs = str(uuid.uuid4()), str(uuid.uuid4())
-    cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Mine'), (%s, 'Theirs')", (mine, theirs))
+    cur.execute("INSERT INTO albums (id, title, release_year) VALUES (%s, 'Mine', 1999), "
+                "(%s, 'Theirs', 2020)", (mine, theirs))
     cur.execute("INSERT INTO album_variants (album_id, directory_path) VALUES (%s, '/lib/mine') "
                 "RETURNING id", (mine,))
     variant = cur.fetchone()[0]
@@ -127,6 +128,11 @@ def library(scratch_dsn):
                                        page_size=500)
     cur.execute("ANALYZE")
     conn.close()
+    import discovery_engine
+    nearer = {"seed": IMPORTED * AHEAD, "sound": 2 * IMPORTED * AHEAD, "lyrics": 2 * IMPORTED * AHEAD}
+    for tool, ahead in nearer.items():
+        knn_limit = discovery_engine.TOOLS[tool].sources[0].knn_limit
+        assert ahead > knn_limit, f"{tool}: {ahead} imported rows ahead do not fill its {knn_limit}-row knn"
     return {"seed": ids["seed"],
             "owned": {ids[f"own{i}"]: f"Owned {i}" for i in range(OWNED)}}
 
@@ -187,6 +193,13 @@ def test_an_owned_seed_search_finds_the_owned_tracks_past_nearer_imported_means(
     assert _search(seed_track_id=node.seed, corpus="owned") == set(node.owned)
 
 
+def test_a_gate_of_a_search_of_every_layer_filters_inside_the_knn_too(node):
+    # the year chip refuses the phantom album: its EXISTS walks the bridge of
+    # both layers inside the scan, as the corpus clause does
+    found = _search(q="slow strings", scope="sound", corpus="all", year_from=1990, year_to=2000)
+    assert found == set(node.owned) | {node.seed}
+
+
 def test_a_search_of_every_layer_still_answers_the_nearest_first(node):
     # no gate, no corpus: the knn is the bare index order it was
     found = _search(q="the river took her", scope="lyrics", corpus="all")
@@ -200,27 +213,32 @@ def _plan_nodes(plan: dict, path=()):
         yield from _plan_nodes(child, path + (plan,))
 
 
-@pytest.mark.parametrize("scope, index", [("lyrics", "idx_lyrics_embeddings_vector"),
-                                          ("sound", "idx_embedding_segments_vector")])
-def test_on_the_index_the_gate_filters_inside_the_knn_and_the_scan_walks_on(node, scope, index):
+@pytest.mark.parametrize("tool, index", [("lyrics", "idx_lyrics_embeddings_vector"),
+                                         ("sound", "idx_embedding_segments_vector"),
+                                         ("seed", "idx_embeddings_vector")])
+def test_on_the_index_the_gate_filters_inside_the_knn_and_the_scan_walks_on(node, tool, index):
     """The planner takes the exact scan on a table this small; held to the
-    index (no seq scan, no sort), the owned gate is a semi join between the
-    HNSW scan and the knn's LIMIT, and the router's iterative scan walks the
-    graph past the 1 400 imported rows to the owned ones."""
+    index (no seq scan, no sort), the owned gate is a join between the HNSW
+    scan and the knn's LIMIT — a semi join, or an inner one over its
+    uniquified side — and the router's iterative scan walks the graph past
+    the imported rows to the owned ones."""
     from sqlalchemy import text
     import database
     import discovery_engine
-    sql, params = discovery_engine.build({scope: "a query"}, {}, corpus="owned", limit=30)["track"]
+    active = {tool: node.seed if tool == "seed" else "a query"}
+    sql, params = discovery_engine.build(active, {}, corpus="owned", limit=30)["track"]
     held = database.make_engine(node.dsn, pool_size=1, max_overflow=0)
-    with held.begin() as c:
-        c.execute(text("SET LOCAL enable_seqscan = off"))
-        c.execute(text("SET LOCAL enable_sort = off"))
-        # the router's own (routers.discovery._answer)
-        c.execute(text("SET LOCAL hnsw.ef_search = 1000"))
-        c.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
-        plan = c.execute(text("EXPLAIN (FORMAT JSON) " + sql), params).scalar()[0]["Plan"]
-        found = {str(r.id) for r in c.execute(text(sql), params)}
-    held.dispose()
+    try:
+        with held.begin() as c:
+            c.execute(text("SET LOCAL enable_seqscan = off"))
+            c.execute(text("SET LOCAL enable_sort = off"))
+            # the router's own (routers.discovery._answer)
+            c.execute(text("SET LOCAL hnsw.ef_search = 1000"))
+            c.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+            plan = c.execute(text("EXPLAIN (FORMAT JSON) " + sql), params).scalar()[0]["Plan"]
+            found = {str(r.id) for r in c.execute(text(sql), params)}
+    finally:
+        held.dispose()
     scans = [(n, p) for n, p in _plan_nodes(plan) if n.get("Index Name") == index]
     assert scans, json.dumps(plan)[:2000]
     for scan, path in scans:
@@ -229,9 +247,24 @@ def test_on_the_index_the_gate_filters_inside_the_knn_and_the_scan_walks_on(node
             if ancestor["Node Type"] == "Limit":
                 break
             below_limit.append(ancestor)
-        assert scan.get("Filter") or any("Semi" in a.get("Join Type", "") for a in below_limit), \
+        assert scan.get("Filter") or any("Join Type" in a for a in below_limit), \
             "the owned gate is not between the HNSW scan and the knn's LIMIT"
     assert set(node.owned) <= found
+
+
+def _held_to_the_index(db) -> None:
+    """The planner's exact scan of a table this small would hide the index's
+    wave; a node's table is past it."""
+    from sqlalchemy import text
+    db.execute(text("SET LOCAL enable_seqscan = off"))
+    db.execute(text("SET LOCAL enable_sort = off"))
+
+
+def _titles(node) -> dict:
+    from sqlalchemy import text
+    with node.engine.connect() as c:
+        return dict(c.execute(text("SELECT mf.id, t.title FROM media_files mf "
+                                   "JOIN tracks t ON t.id = mf.track_id")).all())
 
 
 def test_the_cli_text_search_finds_the_owned_tracks_past_nearer_imported_means(node, monkeypatch):
@@ -242,17 +275,26 @@ def test_the_cli_text_search_finds_the_owned_tracks_past_nearer_imported_means(n
     monkeypatch.setattr(model_cache, "get_model", lambda key, loader: types.SimpleNamespace(
         text_to_embedding=lambda q: e0))
     with get_db_context() as db:
+        _held_to_the_index(db)
         r = search.search_by_text(db, "slow strings", limit=20)
         # owned 0 lies at 16.5°, owned 1 at 17.25°, owned 2 at 18°: the bound
         # still cuts the nearest-first answer, from outside the walk
         cut = search.search_by_text(db, "slow strings", limit=20,
                                     min_similarity=math.cos(math.radians(17.6)))
-    with node.engine.connect() as c:
-        from sqlalchemy import text
-        titles = dict(c.execute(text("SELECT mf.id, t.title FROM media_files mf "
-                                     "JOIN tracks t ON t.id = mf.track_id")).all())
+    titles = _titles(node)
     assert {titles[x["id"]] for x in r["results"]} == set(node.owned.values()) | {"Seed"}
     assert [titles[x["id"]] for x in cut["results"]] == ["Seed", "Owned 0", "Owned 1"]
+
+
+def test_the_cli_similar_search_finds_the_owned_tracks_past_nearer_imported_means(node):
+    import search
+    from database import get_db_context
+    titles = _titles(node)
+    seed_file = next(i for i, t in titles.items() if t == "Seed")
+    with get_db_context() as db:
+        _held_to_the_index(db)
+        r = search.search_similar_tracks(db, seed_file, limit=20)
+    assert [titles[x["id"]] for x in r["results"]] == [f"Owned {i}" for i in range(OWNED)]
 
 
 def test_radio_of_the_owners_tracks_finds_them_past_nearer_imported_means(node, monkeypatch):

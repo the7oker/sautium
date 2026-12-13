@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 # strict_order: that order is the answer's. The min_similarity bound cuts
 # outside the LIMIT, where it keeps the same prefix of that order: inside, the
 # scan would walk to hnsw.max_scan_tuples whenever fewer rows clear it, as a
-# CLAP text query's mostly do. SET LOCAL ends with the caller's transaction.
+# CLAP text query's mostly do. A selective filter (--artist, --genre) still
+# walks to that cap: it is what the answer asks. SET LOCAL ends with the
+# caller's transaction.
 _WALK_PAST_REFUSED = "SET LOCAL hnsw.iterative_scan = strict_order"
 
 
