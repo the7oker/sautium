@@ -2229,6 +2229,13 @@ DO $$ BEGIN
                                       'done', 'refused', 'floor', 'failed');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
+DO $$ BEGIN
+    -- An update's stages the host agent says while the node still runs
+    -- (scripts/host_agent.verb_update): the release's signature checked, its
+    -- image downloaded or built here, the node stopped for the database's copy
+    CREATE TYPE host_update_stage AS ENUM ('verify', 'download', 'build', 'stop');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
 CREATE TABLE IF NOT EXISTS host_requests (
     verb host_verb PRIMARY KEY,
     asked_at TIMESTAMPTZ,
@@ -2239,7 +2246,19 @@ CREATE TABLE IF NOT EXISTS host_requests (
     answered_at TIMESTAMPTZ,
     -- The checkout the agent ran from when it answered (SAUTIUM-WHERE-1,
     -- B-303): the folder the page's words say a `./sautium` command in
-    root TEXT
+    root TEXT,
+    -- The update's row alone (UPDATE-STAGES-1, B-412). The stage the agent
+    -- said it entered, as it entered it, since the last ask (an ask clears
+    -- it); `stage_bytes`, the download's size at most
+    stage host_update_stage,
+    stage_at TIMESTAMPTZ,
+    stage_bytes BIGINT CHECK (stage_bytes > 0),
+    -- What the agent measured of its last update on this machine: the
+    -- database's copy (its size, its time) and the rest of the time the
+    -- node was away (its stop, its start): the expected length of the next
+    copied_bytes BIGINT CHECK (copied_bytes >= 0),
+    copy_seconds REAL CHECK (copy_seconds >= 0),
+    restart_seconds REAL CHECK (restart_seconds >= 0)
 );
 
 -- The pairing codes this node minted (device_auth.issue_pin; SEC-LOWS-1,

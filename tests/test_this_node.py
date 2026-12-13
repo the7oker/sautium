@@ -304,34 +304,46 @@ const fetch = async () => ({ ok: true, json: async () => ({ restarting: true }) 
 def test_the_updates_question_says_the_stops_wait_where_the_answer_carries_one():
     """The Web UI's Update stops the backend through the host agent, not
     the restart route: its question says the wait the hardware answer
-    carries too (review L6), and nothing more with none."""
+    carries too (review L6), and nothing more with none; and how long
+    Sautium is away on this node, where the host's answer says (B-412)."""
     start = SOURCE.index("      'host-update': async el => {")
     action = SOURCE[start:SOURCE.index("\n      },\n", start) + len("\n      },\n")]
+    question = _block("function updateAbout(s) {") + _block("function updateQuestion(release, plan) {")
     driver = r"""
 'use strict';
 const escapeHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const escapeProfileHtml = escapeHtml;
+const fmtBytes = n => (n / 1024 ** 3).toFixed(1) + ' GB';
 const asked = [];
 const confirmDestructive = async q => { asked.push(q.message); return false; };
-let hw = null;
+let hw = null, host = null;
+%(question)s
 const ACTIONS = {
 %(action)s
 };
 (async () => {
-  for (const wait of ['If an analysis is running, it first finishes the track it is on: this can take a few '
-                      + 'minutes on this machine.', null]) {
-    hw = { stop_wait: wait };
-    await ACTIONS['host-update']({ dataset: { release: 'v0.3.8' } });
+  for (const plan of [null, { database_bytes: 2 * 1024 ** 3, copy_s: 43, restart_s: 150, measured: false }]) {
+    for (const wait of ['If an analysis is running, it first finishes the track it is on: this can take a few '
+                        + 'minutes on this machine.', null]) {
+      hw = { stop_wait: wait };
+      host = { update_plan: plan };
+      await ACTIONS['host-update']({ dataset: { release: 'v0.3.8' } });
+    }
   }
   process.stdout.write(JSON.stringify(asked));
 })();
 """
-    proc = subprocess.run([NODE, "-e", driver % {"action": action}], capture_output=True, text=True, timeout=30)
+    proc = subprocess.run([NODE, "-e", driver % {"action": action, "question": question}], capture_output=True,
+                          text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     wait = "If an analysis is running, it first finishes the track it is on: this can take a few minutes on this machine."
+    planned = ("The update downloads first; music plays on. Then Sautium stops for about 3 min: it copies its "
+               "database (2.0 GB), its way back if v0.3.8 does not start, and starts again on v0.3.8. Music stops "
+               "meanwhile.")
     assert json.loads(proc.stdout) == [
         f"Sautium stops for a few minutes and restarts on v0.3.8. Music stops. {wait}",
-        "Sautium stops for a few minutes and restarts on v0.3.8. Music stops."]
+        "Sautium stops for a few minutes and restarts on v0.3.8. Music stops.",
+        f"{planned} {wait}", planned]
 
 
 def test_a_restart_ends_the_process_only_after_its_answer_and_only_in_the_image(monkeypatch):
@@ -494,11 +506,43 @@ def test_an_offered_release_and_an_updates_end_are_notices(agent, monkeypatch):
     assert "update.result" not in notices()
 
 
+def test_an_update_under_way_is_a_notice_with_its_stage_and_expected_length(agent):
+    """B-412: asked and not yet answered, the update is a notice of the
+    node's own — the stage the agent told, the release it moves to, the
+    one it runs, and how long the node is expected away — which a page keeps
+    on screen while the node is away. Its answer ends it."""
+    settings_router = pytest.importorskip("routers.settings")
+    c, _ = agent
+
+    def notices() -> dict:
+        return {n["key"]: n for n in settings_router._notices_state()["items"] if n["key"].startswith("update.")}
+    _answered(c, "check", "offered", "v0.3.1")
+    c.execute("INSERT INTO host_requests (verb, asked_at) VALUES ('update', now())")
+    assert "update.running" not in notices()                 # an agent that tells no stage: the page's old words
+    c.execute("UPDATE host_requests SET stage = 'verify', stage_at = now() WHERE verb = 'update'")
+    running = notices()["update.running"]
+    assert (running["domain"], running["kind"], running["until"]) == ("node", "info", None)
+    assert running["data"]["stage"] == "verify"
+    c.execute("UPDATE host_requests SET stage = 'stop', stage_at = now() WHERE verb = 'update'")
+    again = notices()["update.running"]
+    assert again["since"] == running["since"]                # one onset while it lasts: its toast is amended
+    data = again["data"]
+    assert (data["release"], data["running"], data["stage"], data["size"]) == ("v0.3.1", "0.3.0", "stop", None)
+    assert set(data["plan"]) == {"database_bytes", "copy_s", "restart_s", "measured"} and data["since_s"] >= 0
+    _answered(c, "update", "updated", "v0.3.1")
+    assert "update.running" not in notices() and "update.result" in notices()
+
+
 # -- the block's words --------------------------------------------------------------------------------
 
 def _block(head: str, end: str = "\n  }\n") -> str:
     start = SOURCE.index(f"\n  {head}") + 1
     return SOURCE[start:SOURCE.index(end, start) + len(end)]
+
+
+def _until(head: str, before: str) -> str:
+    start = SOURCE.index(f"\n  {head}") + 1
+    return SOURCE[start:SOURCE.index(before, start)]
 
 
 DRIVER = r"""
@@ -510,7 +554,11 @@ const escapeHtml = escapeProfileHtml;
 const SITE_URL = 'https://sautium.net';
 const SITE_PATHS = { download: '/download/' };
 const location = { origin: 'http://192.0.2.7:8800' };
-const window = { Sautium: {} };
+const window = { Sautium: {}, addEventListener() {} };
+const document = { addEventListener() {}, hidden: false };
+const notices = { get: () => null };
+const NOTICE_COPY = {};
+const NOTICE_STATES = { update: () => (notices.get('update.running') ? updateWatch.row() : '') };
 %(console)s
 window.Sautium.consoleCommand = consoleCommand;
 %(fns)s
@@ -583,7 +631,9 @@ def test_the_blocks_rows_say_each_state_in_its_words():
                          "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
                          "function hwModelsRow(hw) {", "function siteLink(path) {",
                          "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
-                         "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {"))])
+                         "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {",
+                         "function noticeState(name) {")),
+                     _until("NOTICE_COPY['update.running'] = ", "/* ---------- end of the update under way")])
     profiles = [{"nano": True, "profile": "lite"}, {"nano": False, "profile": "lite"},
                 {"nano": False, "profile": "full"}]
     models = {

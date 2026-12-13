@@ -318,7 +318,7 @@ def test_a_run_answers_each_asked_verb_once_in_its_order(checkout, node, monkeyp
     ran = []
 
     def verb(name):
-        def go(state, now, root):
+        def go(state, now, root, **_):
             ran.append(name)
             return ("done", "made", None, "report") if name == "diagnostics" else ("current", name, None, None)
         return go
@@ -433,6 +433,8 @@ def test_the_agent_and_the_node_agree_on_the_verbs_and_their_answers():
     assert outcomes == set(re.findall(r"'([a-z]+)'", enum))
     sql_verbs = re.search(r"CREATE TYPE host_verb AS ENUM \(([^)]*)\)", sql).group(1)
     assert set(ha.VERBS) == set(re.findall(r"'([a-z-]+)'", sql_verbs))
+    stages = re.search(r"CREATE TYPE host_update_stage AS ENUM \(([^)]*)\)", sql).group(1)
+    assert ha.STAGES == host_channel.UPDATE_STAGES == tuple(re.findall(r"'([a-z]+)'", stages))
     source = BODY.read_text()
 
     def returned(name):
@@ -1162,7 +1164,7 @@ def test_an_answer_the_node_did_not_take_is_said_first_at_the_next_run(checkout,
     handler, api = node
     monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
     (checkout / "run" / "requests" / "update").write_text("")
-    ha.run(checkout, "http://127.0.0.1:9", now=10.0, verbs={"update": lambda s, n, r: ("undone", "back", "v0.3.0", None)},
+    ha.run(checkout, "http://127.0.0.1:9", now=10.0, verbs={"update": lambda s, n, r, **_: ("undone", "back", "v0.3.0", None)},
            start_probe=lambda: None)
     assert ha.load_state(checkout)["unsent"] == {"update": ["undone", "back", "v0.3.0"]}
     (checkout / "run" / "requests" / "check").write_text("")
@@ -1411,6 +1413,111 @@ def test_an_update_moves_with_its_database_copied_first(checkout, monkeypatch):
     assert up.calls == ["room", "status", "build", "room", "clear", "stop", "copy", "move"]
     assert "moving" not in state and state["installed"]["commit"] == "c" * 40
     assert ha.read_env(checkout / ".env")["SAUTIUM_BACKEND_IMAGE"] == "sautium-backend:v0.3.0-cccccccccccc"
+
+
+def _telling(up):
+    return lambda stage, size=None: up.calls.append(f"say {stage}" + (f" {size}" if size else ""))
+
+
+def test_an_update_tells_each_stage_as_it_enters_it_and_measures_the_nodes_time_away(checkout, monkeypatch):
+    """B-412: the node hears each stage while it runs — the signature
+    checked, the image built here, the stop, said before the node goes — and
+    the update keeps what it measured of the database's copy and of the rest
+    of the node's time away, the next update's expected length."""
+    up = _Update(checkout, monkeypatch)
+    state = {}
+    assert ha.verb_update(state, 1000.0, checkout, say=_telling(up))[0] == "updated"
+    assert up.calls == ["room", "say verify", "status", "say build", "build", "room", "clear", "say stop", "stop",
+                        "copy", "move"]
+    times = state[ha.UPDATE_TIMES]
+    assert set(times) == {"copied_bytes", "copy_seconds", "restart_seconds"}
+    assert times["copied_bytes"] == 10 << 30 and times["copy_seconds"] >= 0 and times["restart_seconds"] >= 0
+
+
+def test_a_download_is_told_with_its_size_at_most(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, images=_image_list(), served=[NAMED])
+    assert ha.verb_update({}, 1000.0, checkout, say=_telling(up))[0] == "updated"
+    size = json.loads(_image_list())["images"]["m1-a1-s1"]["bytes"][ha.release_images().architecture()]
+    assert up.calls[up.calls.index(f"say download {size}") + 1] == f"pull {REGISTRY}"
+    assert "say build" not in up.calls
+
+
+def test_a_start_that_failed_measures_no_start_and_keeps_the_last_one(checkout, monkeypatch):
+    up = _Update(checkout, monkeypatch, healthy=(False, True))
+    state = {ha.UPDATE_TIMES: {"copied_bytes": 1 << 30, "copy_seconds": 9.0, "restart_seconds": 61.0}}
+    assert ha.verb_update(state, 1000.0, checkout, say=_telling(up))[0] == "undone"
+    times = state[ha.UPDATE_TIMES]
+    assert times["copied_bytes"] == 10 << 30 and times["copy_seconds"] < 9.0
+    assert times["restart_seconds"] == 61.0
+
+
+def test_an_update_refused_before_the_stop_tells_no_stop(checkout, monkeypatch):
+    """The room for the copy gone with the image built: refused with the
+    node running — it was told the build, never the stop."""
+    up = _Update(checkout, monkeypatch, free=(1 << 40, 1 << 30))
+    with pytest.raises(ha.Refusal, match="no room for its copy"):
+        ha.verb_update({}, 1000.0, checkout, say=_telling(up))
+    assert up.calls[:5] == ["room", "say verify", "status", "say build", "build"]
+    assert "say stop" not in up.calls and "stop" not in up.calls
+
+
+def test_the_stages_reach_the_node_signed_and_one_it_did_not_take_is_never_said_again(checkout, node, monkeypatch):
+    """A stage is told on the answer's path, signed with the channel's key;
+    one the node did not take is lost, never replayed nor the update's
+    failure; the update's answer says what it measured here."""
+    handler, api = node
+    monkeypatch.setenv("SAUTIUM_HOST_STARTER_API", "1")
+    (checkout / "run" / "requests" / "update").write_text("")
+    measured = {"copied_bytes": 1 << 30, "copy_seconds": 6.0, "restart_seconds": 70.0}
+
+    def update(state, now, root, say):
+        say("download", 2_700_000_000)
+        handler.status = 500
+        say("stop")
+        handler.status = 200
+        state[ha.UPDATE_TIMES] = measured
+        return "updated", "moved to Sautium 0.3.0", "v0.3.0", None
+    assert ha.run(checkout, api, now=10.0, verbs={"update": update}, start_probe=lambda: None) == 0
+    bodies = [json.loads(body) for _, _, body in handler.seen]
+    assert bodies[:2] == [{"verb": "update", "stage": "download", "size": 2_700_000_000, "root": str(checkout)},
+                          {"verb": "update", "stage": "stop", "size": None, "root": str(checkout)}]
+    assert (bodies[2]["outcome"], bodies[2]["times"]) == ("updated", measured)
+    path, headers, body = handler.seen[0]
+    sys.path.insert(0, str(REPO / "backend"))
+    import auth_hmac
+    assert path == ha.ANSWER_PATH and hmac.compare_digest(headers["X-Sautium-Sig"], auth_hmac.sign(
+        KEY.encode(), "POST", ha.ANSWER_PATH, headers["X-Sautium-Ts"], body, headers["X-Sautium-Nonce"]))
+    state = ha.load_state(checkout)
+    assert "unsent" not in state and "failed_since_installed" not in state
+    # the next run says nothing of the stage it lost
+    handler.seen.clear()
+    (checkout / "run" / "requests" / "check").write_text("")
+    ha.run(checkout, api, now=20.0, verbs={"check": lambda s, n, r: ("current", "x", None, None)},
+           start_probe=lambda: None)
+    assert [json.loads(body).get("stage") for _, _, body in handler.seen] == [None]
+
+
+def test_a_node_that_answers_a_stage_with_no_http_never_fails_the_update(tmp_path):
+    """Review round 1 (M1): the node may be hostile — a status line
+    http.client cannot parse is no OSError, and a stage it garbles is lost,
+    never raised into the update."""
+    import socket
+    import threading
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+
+    def garble():
+        conn, _ = server.accept()
+        conn.recv(65536)
+        conn.sendall(b"NOT-HTTP garbage\r\n\r\n")
+        conn.close()
+    threading.Thread(target=garble, daemon=True).start()
+    try:
+        assert ha.tell_stage("stop", None, KEY.encode(), f"http://127.0.0.1:{server.getsockname()[1]}",
+                             tmp_path) is False
+    finally:
+        server.close()
 
 
 @pytest.mark.parametrize("fail_at", ["copy", "move"])
@@ -2488,7 +2595,7 @@ def machine(checkout, monkeypatch):
     monkeypatch.setattr(ha, "boot_id", lambda: "boot-1")
     monkeypatch.setattr(ha, "machine_up", lambda: 3600.0)
 
-    def answer(verb, outcome, detail, release, report, key, api, replayed=False, root=None):
+    def answer(verb, outcome, detail, release, report, key, api, replayed=False, root=None, times=None):
         line.append(("answer", verb, outcome, detail))
         return True
     monkeypatch.setattr(ha, "answer", answer)
@@ -2583,7 +2690,7 @@ def test_an_act_asked_with_an_update_or_with_the_other_act(checkout, machine):
     (checkout / "run" / "requests" / "poweroff").write_text("")
     (checkout / "run" / "requests" / "update").write_text("")
     ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None,
-           verbs={**ha.VERB, "update": lambda s, n, r: ("current", "nothing newer", None, None)})
+           verbs={**ha.VERB, "update": lambda s, n, r, **_: ("current", "nothing newer", None, None)})
     assert [entry[:3] for entry in line if entry[0] == "answer"] == [
         ("answer", "update", "current"), ("answer", "poweroff", "refused")]
     assert not any(entry[0] in ("systemctl", "stop") for entry in line)
@@ -2634,7 +2741,7 @@ def test_stop_sautium_asked_with_an_update_or_with_a_machines_act(checkout, mach
     (checkout / "run" / "requests" / "stop").write_text("")
     (checkout / "run" / "requests" / "update").write_text("")
     ha.run(checkout, "http://127.0.0.1:9", now=60.0, start_probe=lambda: None,
-           verbs={**ha.VERB, "update": lambda s, n, r: ("current", "nothing newer", None, None)})
+           verbs={**ha.VERB, "update": lambda s, n, r, **_: ("current", "nothing newer", None, None)})
     assert [entry for entry in line if entry[0] == "answer"] == [
         ("answer", "update", "current", "nothing newer"),
         ("answer", "stop", "refused", "asked together with an update: the update went first, and Sautium is "

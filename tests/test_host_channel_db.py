@@ -95,7 +95,7 @@ def test_a_node_without_an_agent_says_so_and_writes_nothing(node, monkeypatch):
     state = client.get("/api/host", headers=_get_headers("/api/host"))
     from routers import host as host_router
     assert state.json() == {"available": False, "run": host_router._RUN, "requests": {}, "offered": None,
-                            "machine": None}
+                            "update_plan": None, "machine": None}
     assert len(host_router._RUN) == 16                # this process's run: another after a restart
 
 
@@ -730,3 +730,101 @@ def test_a_backups_maker_says_its_taking_and_letting_go_and_the_pages_are_told(n
     settings_router._on_sync_notify([Notify()])
     assert woken == ["backup"]
     assert backup.MAKING_CHANNEL in settings_router._sync_listener.channels
+
+
+# -- an update's stages and its expected length (UPDATE-STAGES-1, B-412) -------------------------
+
+def _stage(client, stage, size=None, **extra):
+    return _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "stage": stage, "size": size, **extra},
+                   KEY.encode())
+
+
+def _update_row(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT stage::text, stage_at IS NOT NULL, stage_bytes, outcome::text, copied_bytes, "
+                    "copy_seconds, restart_seconds FROM host_requests WHERE verb = 'update'")
+        return cur.fetchone()
+
+
+def test_a_stage_is_kept_on_the_updates_row_and_is_no_answer(node):
+    from routers import host
+    client, _, conn, woken = node
+    assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
+    assert host.update_running() is None     # asked, no stage told yet: the page's own words (an older agent tells none)
+    woken.clear()
+    assert _stage(client, "download", 2_700_000_000).status_code == 200
+    assert _update_row(conn) == ("download", True, 2_700_000_000, None, None, None, None)
+    assert woken == ["host"]                                # This machine reads it; the notices hear it by NOTIFY
+    running = host.update_running()
+    assert (running["stage"], running["size"]) == ("download", 2_700_000_000) and 0 <= running["stage_s"] <= 1
+    assert _stage(client, "stop", 5).status_code == 200      # a size is a download's alone
+    assert _update_row(conn)[:3] == ("stop", True, None)
+    # never another verb's, never beside an outcome, never a stage the agent does not tell, never another signer
+    for body in ({"verb": "check", "stage": "stop"}, {"verb": "update", "stage": "stop", "outcome": "updated"},
+                 {"verb": "update", "stage": "copy"}):
+        assert _signed(client, host_channel.ANSWER_PATH, body, KEY.encode()).status_code == 422, body
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "stage": "stop"},
+                   TOKEN.encode()).status_code == 401
+    # the answer ends it, and keeps what the update measured here until one measures it again
+    times = {"copied_bytes": 32_000_000_000, "copy_seconds": 185.6, "restart_seconds": 81.5}
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "outcome": "updated", "detail": "moved",
+                                                      "release": "v0.3.1", "times": times},
+                   KEY.encode()).status_code == 200
+    assert host.update_running() is None
+    assert _update_row(conn)[3:] == ("updated", 32_000_000_000, 185.6, 81.5)
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "outcome": "floor", "detail": "a day"},
+                   KEY.encode()).status_code == 200
+    assert _update_row(conn)[4:] == (32_000_000_000, 185.6, 81.5)
+    # a new ask clears the stages the one before told; asked again while it waits (another page), it is the
+    # same update: its stage stays
+    assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
+    assert _update_row(conn)[:3] == (None, False, None)
+    assert _stage(client, "verify").status_code == 200
+    assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
+    assert _update_row(conn)[:3] == ("verify", True, None) and host.update_running()["stage"] == "verify"
+
+
+def test_an_update_asked_before_this_run_is_under_way_only_past_its_stop(node, monkeypatch):
+    """The run the update's own start began says `finishing` until the
+    agent's answer; an ask of an earlier run with no stop told (the node
+    restarted on its own) is none this node knows to be under way."""
+    from datetime import datetime, timedelta, timezone
+    from routers import host
+    client, _, conn, _ = node
+    assert _signed(client, "/api/host/update", {}, TOKEN.encode()).status_code == 200
+    assert _stage(client, "download", 1 << 30).status_code == 200
+    later = datetime.now(timezone.utc) + timedelta(seconds=5)
+    monkeypatch.setattr(host, "_STARTED", later)
+    assert host.update_running() is None
+    monkeypatch.setattr(host, "_STARTED", datetime.now(timezone.utc) - timedelta(hours=1))
+    assert _stage(client, "stop").status_code == 200
+    monkeypatch.setattr(host, "_STARTED", later)
+    assert host.update_running()["stage"] == "finishing"
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "outcome": "undone", "detail": "back"},
+                   KEY.encode()).status_code == 200
+    assert host.update_running() is None
+
+
+def test_the_expected_length_is_this_databases_size_at_the_rate_measured_here(node, monkeypatch):
+    from routers import host
+    import math
+    client, _, conn, _ = node
+    plan = host.update_plan()
+    size = plan["database_bytes"]
+    assert size > 0 and plan == {"database_bytes": size, "copy_s": math.ceil(size / host.COPY_BYTES_PER_S),
+                                 "restart_s": host.RESTART_S, "measured": False}
+    # the last copy here copied three times this size in 10 s: this one, about 3.3 s
+    times = {"copied_bytes": 3 * size, "copy_seconds": 10.0, "restart_seconds": 70.2}
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "update", "outcome": "updated", "detail": "moved",
+                                                      "times": times}, KEY.encode()).status_code == 200
+    plan = host.update_plan()
+    assert (plan["copy_s"], plan["restart_s"], plan["measured"]) == (4, 71, True)
+    # said with an offer alone: the question before the update says it
+    state = client.get("/api/host", headers=_get_headers("/api/host")).json()
+    assert state["offered"] is None and state["update_plan"] is None
+    from desktop import updater
+    monkeypatch.setattr(updater, "installer_version", lambda: (0, 3, 0))
+    assert _signed(client, host_channel.ANSWER_PATH, {"verb": "check", "outcome": "offered", "detail": "",
+                                                      "release": "v0.3.1"}, KEY.encode()).status_code == 200
+    state = client.get("/api/host", headers=_get_headers("/api/host")).json()
+    assert state["offered"] == "v0.3.1" and state["update_plan"]["copy_s"] == 4

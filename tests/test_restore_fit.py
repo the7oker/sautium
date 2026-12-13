@@ -387,9 +387,14 @@ def test_the_host_agents_answers_are_the_machines(admin, tmp_path):
     _dump_node(admin)
     path = _backup(tmp_path, MACHINE_A)
     _fresh(admin, TARGET)
-    _exec(TARGET, [("INSERT INTO host_requests (verb, asked_at, release) VALUES ('check', now(), 'v0.3.2')", None)])
+    _exec(TARGET, [("INSERT INTO host_requests (verb, asked_at, release) VALUES ('check', now(), 'v0.3.2')", None),
+                   # what the last update measured on this machine (UPDATE-STAGES-1): its next one's length
+                   ("INSERT INTO host_requests (verb, answered_at, outcome, copied_bytes, copy_seconds, "
+                    "restart_seconds) VALUES ('update', now(), 'updated', 32000000000, 185.5, 81)", None)])
     _restore(path, machine=MACHINE_B)
-    assert _one(TARGET, "SELECT verb::text, release FROM host_requests") == [("check", "v0.3.2")]
+    assert _one(TARGET, "SELECT verb::text, release, copied_bytes, copy_seconds, restart_seconds FROM host_requests "
+                        "ORDER BY verb") == [("check", "v0.3.2", None, None, None),
+                                             ("update", None, 32000000000, 185.5, 81.0)]
 
 
 def _before_host_root(dbname: str) -> None:

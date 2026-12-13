@@ -72,6 +72,10 @@ OUTCOMES = {
     "stop": {"done", "refused", "failed"},
     **{verb: _HQP_OUTCOMES for verb in HQP_VERBS},
 }
+# An update's stages the agent tells as the update enters each, while the node
+# still runs (UPDATE-STAGES-1, B-412; the host_update_stage ENUM, and
+# scripts/host_agent.STAGES — a test holds them together)
+UPDATE_STAGES = ("verify", "download", "build", "stop")
 # The settings of HQPlayer's the agent writes to its files: the one list the
 # HQPlayer screen's "HQPlayer's own settings" draws (each row: the key, the
 # label HQPlayer's Settings dialog gives it, and its values with their

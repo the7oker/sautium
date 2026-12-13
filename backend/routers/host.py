@@ -19,8 +19,15 @@
   checkout the agent runs from (`root`, B-303); one that says another is
   told to the pages (the Library's word `console`, with what the node is:
   console_place, B-318).
+  The same path takes an update's STAGE as the agent enters it, while the
+  node still runs (UPDATE-STAGES-1, B-412): kept on the update's row, the
+  pages woken; it is no answer. An update's answer carries what the update
+  measured here (the database's copy, the rest of the node's time away),
+  kept for the next one's expected length (update_plan); the notices say an
+  update under way (update_running) with it.
 - GET /api/host — whether this node has an agent, and every verb's last
-  request and answer.
+  request and answer; with a release offered, the update's expected length
+  on this node (update_plan), which the question before it says.
 - GET /api/host/diagnostics/report — the last report as text for the page,
   and when it was made.
 - POST /api/host/reboot, /api/host/poweroff, /api/host/stop — the machine
@@ -72,9 +79,22 @@ _STARTED = datetime.now(timezone.utc)
 router = APIRouter(prefix="/api/host", tags=["host"])
 
 
+class UpdateTimes(BaseModel):
+    """What the agent's last update measured on this machine
+    (scripts/host_agent.UPDATE_TIMES)."""
+    copied_bytes: Optional[int] = Field(None, ge=0, lt=1 << 50)
+    copy_seconds: Optional[float] = Field(None, ge=0, le=7 * 86400)
+    restart_seconds: Optional[float] = Field(None, ge=0, le=7 * 86400)
+
+
 class Answer(BaseModel):
     verb: str
-    outcome: str
+    # None in an update's stage, which is no answer (scripts/host_agent.tell_stage)
+    outcome: Optional[str] = None
+    stage: Optional[str] = None
+    # A stage's bytes: a download's size at most
+    size: Optional[int] = Field(None, gt=0, lt=1 << 50)
+    times: Optional[UpdateTimes] = None
     detail: str = Field("", max_length=host_channel.DETAIL_MAX)
     release: Optional[str] = Field(None, max_length=host_channel.RELEASE_MAX)
     report: Optional[str] = Field(None, max_length=host_channel.REPORT_MAX)
@@ -88,13 +108,16 @@ class Answer(BaseModel):
 async def host_state() -> dict:
     rows = db_query("SELECT verb::text, asked_at, outcome::text, detail, release, report IS NOT NULL AS has_report, "
                     "answered_at FROM host_requests ORDER BY verb")
+    offered = offered_release()
     return {"available": host_channel.available(),
             # Which run of the node answers: another after a restart or an
             # update, and what a page drew of the node before is then old
             "run": _RUN,
             "requests": {row.pop("verb"): row for row in rows},
             # The release a check offered while this node still runs an older one
-            "offered": (offered_release() or {}).get("release"),
+            "offered": offered and offered["release"],
+            # How long the update offered keeps the node away: its question says it
+            "update_plan": update_plan() if offered else None,
             "machine": machine_state()}
 
 
@@ -164,6 +187,61 @@ def update_report() -> Optional[dict]:
             "since": row[0]["answered_at"].isoformat()}
 
 
+# The database's copy before this machine has measured one: a rate a slow
+# disk keeps (an SD card's), so a first estimate errs long, never short. The
+# master's Pi 5 copied ~32 GB in 3 min 05 s (UPDATE-TIMES-1, 2026-12-12)
+COPY_BYTES_PER_S = 50_000_000
+# The node's stop and start around the copy before one was measured: the
+# master's 0.3.9 took about 70 s of each with a 59 s delta
+RESTART_S = 150
+
+
+def update_plan() -> dict:
+    """The expected length of the node's time away in an update on this
+    machine: `copy_s`, this database's size at the rate the agent's last copy
+    here measured (COPY_BYTES_PER_S before one), `restart_s`, its stop and
+    start as the last update measured them (RESTART_S before one) — a
+    release's own delta can make its start longer, which no estimate knows.
+    `database_bytes`, `measured`: whether a copy here gave the rate."""
+    return db_query("""
+        SELECT pg_database_size(current_database()) AS database_bytes,
+               ceil(pg_database_size(current_database()) / coalesce(
+                   nullif(h.copied_bytes / nullif(h.copy_seconds, 0), 0), %(rate)s))::bigint AS copy_s,
+               ceil(coalesce(h.restart_seconds, %(restart)s))::int AS restart_s,
+               coalesce(h.copied_bytes / nullif(h.copy_seconds, 0) > 0, false) AS measured
+          FROM (SELECT 1) AS one LEFT JOIN host_requests h ON h.verb = 'update'""",
+                    {"rate": COPY_BYTES_PER_S, "restart": RESTART_S})[0]
+
+
+def update_running() -> Optional[dict]:
+    """The update under way, as the notices say it (`update.running`,
+    B-412): asked in this run and not yet answered, from the first stage
+    the agent told (an agent that tells none — one older than the stages —
+    leaves the words the page always had), with the last one —
+    or, in the run the update's own start began, `finishing` until the
+    agent's answer: the stop it told came before this run. An update asked
+    before this run with no stop told is none this node knows to be under
+    way. `since`: the ask, the condition's onset; every `_s` is seconds at
+    this moment, which a page counts on from by its own clock."""
+    if not host_channel.available():
+        return None
+    row = db_query("""
+        SELECT asked_at, CASE WHEN stage_at < %(started)s THEN 'finishing' ELSE stage::text END AS stage,
+               stage_bytes, floor(extract(epoch FROM now() - asked_at))::int AS since_s,
+               floor(extract(epoch FROM now() - stage_at))::int AS stage_s
+          FROM host_requests
+         WHERE verb = 'update' AND stage IS NOT NULL
+           AND asked_at IS NOT NULL AND (answered_at IS NULL OR answered_at < asked_at)
+           AND (asked_at >= %(started)s OR stage = 'stop')""", {"started": _STARTED})
+    if not row:
+        return None
+    row = row[0]
+    from routers.settings import _software
+    return {"since": row["asked_at"].isoformat(), "release": (offered_release() or {}).get("release"),
+            "running": _software()["version"], "stage": row["stage"], "stage_s": row["stage_s"],
+            "size": row["stage_bytes"], "since_s": row["since_s"], "plan": update_plan()}
+
+
 # The node asks for a check itself when nobody looks: at its start and once
 # a day (the agent's own floor is hourly). No timer of the host's.
 CHECK_EVERY_S = 24 * 3600
@@ -228,11 +306,19 @@ def leave_request(verb: str) -> None:
 
 
 def _asked(verb: str) -> None:
+    # A new ask: the stages an update before it told are no longer its —
+    # but one asked again while it waits (another page's press) is the same
+    # update, its stage kept
+    kept = "CASE WHEN host_requests.answered_at >= host_requests.asked_at THEN NULL ELSE host_requests.{0} END"
     db_execute("INSERT INTO host_requests (verb, asked_at) VALUES (%s, now()) "
-               "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at", (verb,))
+               "ON CONFLICT (verb) DO UPDATE SET asked_at = EXCLUDED.asked_at, "
+               + ", ".join(f"{c} = {kept.format(c)}" for c in ("stage", "stage_at", "stage_bytes")), (verb,))
     from routers.settings import _tell_library_streams, notify_library_subscribers
     notify_library_subscribers()
     _tell_library_streams("host")
+    if verb == "update":
+        # The update under way, on every page (update.running)
+        db_execute("NOTIFY sautium_notices")
     if verb in host_channel.HQP_VERBS:
         _tell_library_streams("hqplayer_here")
 
@@ -241,14 +327,26 @@ def _asked(verb: str) -> None:
 async def answer(body: Answer, request: Request) -> dict:
     if getattr(request.state, "signer", None) != "host-agent":
         raise HTTPException(status_code=403, detail="the host agent's own")
+    if body.stage is not None:
+        if body.verb != "update" or body.outcome is not None or body.stage not in host_channel.UPDATE_STAGES:
+            raise HTTPException(status_code=422, detail=f"no stage {body.stage!r} for {body.verb!r}")
+        _stage_told(body.stage, body.size)
+        return {"ok": True}
     if body.outcome not in host_channel.OUTCOMES.get(body.verb, ()):
         raise HTTPException(status_code=422, detail=f"no outcome {body.outcome!r} for {body.verb!r}")
     folder_before = host_folder()
+    times = body.times.model_dump() if body.times and body.verb == "update" else {}
     db_execute(
-        "INSERT INTO host_requests (verb, outcome, detail, release, report, answered_at, root) "
-        "VALUES (%(verb)s, %(outcome)s, %(detail)s, %(release)s, %(report)s, now(), %(root)s) "
+        "INSERT INTO host_requests (verb, outcome, detail, release, report, answered_at, root, "
+        "copied_bytes, copy_seconds, restart_seconds) "
+        "VALUES (%(verb)s, %(outcome)s, %(detail)s, %(release)s, %(report)s, now(), %(root)s, "
+        "%(copied_bytes)s, %(copy_seconds)s, %(restart_seconds)s) "
         "ON CONFLICT (verb) DO UPDATE SET outcome = EXCLUDED.outcome, detail = EXCLUDED.detail, "
         "release = EXCLUDED.release, answered_at = EXCLUDED.answered_at, root = EXCLUDED.root, "
+        # What an update measured here, kept until one measures it again
+        "copied_bytes = coalesce(EXCLUDED.copied_bytes, host_requests.copied_bytes), "
+        "copy_seconds = coalesce(EXCLUDED.copy_seconds, host_requests.copy_seconds), "
+        "restart_seconds = coalesce(EXCLUDED.restart_seconds, host_requests.restart_seconds), "
         # An answer the agent sends again after the node missed it carries no
         # report: the one kept stays
         "report = CASE WHEN EXCLUDED.verb = 'diagnostics' AND EXCLUDED.outcome = 'done' "
@@ -259,7 +357,8 @@ async def answer(body: Answer, request: Request) -> dict:
         "WHEN EXCLUDED.verb = 'power' AND EXCLUDED.outcome = 'done' "
         "AND EXCLUDED.report IS NOT NULL THEN EXCLUDED.report "
         "ELSE host_requests.report END",
-        body.model_dump(exclude={"replayed"}))
+        {**body.model_dump(include={"verb", "outcome", "detail", "release", "report", "root"}),
+         "copied_bytes": None, "copy_seconds": None, "restart_seconds": None, **times})
     if body.verb == "check" and body.outcome in ("current", "rewrite", "refused"):
         # An offer that stopped (a check that did not run, or ran within the
         # hour, says nothing of it): one made again later is a new onset
@@ -328,6 +427,17 @@ async def answer(body: Answer, request: Request) -> dict:
         # it says (hqplayer.dac_gone)
         db_execute("NOTIFY sautium_notices")
     return {"ok": True}
+
+
+def _stage_told(stage: str, size: Optional[int]) -> None:
+    """An update's stage, kept on its row as the agent told it; every page
+    hears it (update.running), This machine reads it at `host`."""
+    db_execute("UPDATE host_requests SET stage = %s, stage_at = now(), stage_bytes = %s WHERE verb = 'update'",
+               (stage, size if stage == "download" else None))
+    logger.info("the host agent's update: %s", stage)
+    from routers.settings import _tell_library_streams
+    _tell_library_streams("host")
+    db_execute("NOTIFY sautium_notices")
 
 
 @router.get("/hqplayer")

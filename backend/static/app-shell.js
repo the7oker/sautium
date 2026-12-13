@@ -16017,6 +16017,128 @@
       : { title: `The update to ${release} did not start`,
           text: `Sautium is back on ${escapeHtml(d.running || 'the release before')}, with its data as before.` };
   };
+  NOTICE_COPY['update.running'] = n => updateWords(n.data || {}, null);
+
+  /* ---------- The update under way (UPDATE-STAGES-1, B-412) ----------
+     The host agent tells an update's stages while the node runs
+     (`update.running`: the stage, a download's size, how long the node is
+     expected away — this database's size at the last copy's rate here, and
+     the last update's stop and start). From the stop until the node answers
+     again nothing can speak: the page keeps the last word it heard and counts
+     on from it by its own monotonic clock, and the link's strip names the
+     update and its expected length instead of a lost connection. Nothing is
+     read while the node is away: the stream's own reconnect ends it, and its
+     first snapshot says the outcome (`update.result`). One timer at most —
+     the moment the expected length runs out — armed only while the link is
+     down and the page is seen. An agent that tells no stage (one older than
+     the stages, which runs the update that brings them) leaves the words
+     the page always had. */
+  const LINK_LOST = 'Connection to the node lost — reconnecting…';
+  function updateAbout(s) {
+    return s < 60 ? 'under a minute' : `about ${Math.round(s / 60)} min`;
+  }
+  // `away`: null while the node answers; else { over } — whether the time
+  // it is expected away has run out — where the page heard its stop
+  function updateWords(d, away, since) {
+    const release = d.release ? escapeHtml(d.release.replace(/^v/, '')) : null;
+    const back = escapeHtml(d.running || 'the release it runs');
+    const plan = d.plan || {};
+    const length = updateAbout((plan.copy_s || 0) + (plan.restart_s || 0));
+    const at = since ? ` (since ${since})` : '';
+    const title = `Sautium is updating${release ? ` to ${release}` : ''}${at}`;
+    if (away && d.stage === 'stop') {
+      return { title, text: away.over
+        ? `It was expected back in ${length}; a change to its database can take longer. If `
+          + `${release || 'the new release'} does not start, Sautium goes back to ${back} by itself.`
+        : `It is away for ${length}: it copies its database, then starts again.` };
+    }
+    if (away) return { title, text: 'This page reconnects by itself when it is back.' };
+    if (d.stage === 'finishing') {
+      // No release named: one that did not come up healthy may answer a moment before the way back
+      return { title: 'The update is finishing', text: 'Sautium is back; the update finishes in a moment.' };
+    }
+    const size = d.size ? ` (up to ${fmtBytes(d.size)})` : '';
+    return { title, text: {
+      verify: 'Checking the release\'s signature. Music plays on.',
+      download: `Downloading the update${size}. Music plays on.`,
+      build: 'Building the update on this machine: this can take most of an hour. Music plays on.',
+      stop: `Music stops, and Sautium is away for ${length}: it copies its database, then starts again.`,
+    }[d.stage] || 'Sautium will stop and come back.' };
+  }
+  const updateWatch = {
+    heard: null,      // { n: the last update.running, at: the page's clock at its snapshot, wall: Date.now() then }
+    down: null,       // the page's clock when the link went down; null while it is up
+    timer: null,
+    said: null,       // the strip's words as last put: a snapshot that changes none redraws none
+    // A snapshot: the update as the node says it now (none: no update, or it ended)
+    take() {
+      const n = notices.get('update.running');
+      this.heard = n ? { n, at: performance.now(), wall: Date.now() } : null;
+      this.paint();
+    },
+    link(up) {
+      if (up) this.down = null;
+      else if (this.down === null) {
+        this.down = performance.now();
+        // Away for the update: the strip speaks for it from here, the toast's
+        // words being the node's last
+        if (this.heard && (this.heard.n.data || {}).stage === 'stop') {
+          notices.resolve('update.running', this.heard.n.since);
+        }
+      }
+      this.paint();
+    },
+    // Where the node was heard to stop (its stage told), the page's clock
+    // runs on from that word; the time expected away counts from it
+    away() {
+      if (this.down === null || !this.heard) return null;
+      const d = this.heard.n.data || {};
+      if (d.stage !== 'stop') return { over: false, left: null };
+      const plan = d.plan || {};
+      const end = this.heard.at + ((plan.copy_s || 0) + (plan.restart_s || 0) - (d.stage_s || 0)) * 1000;
+      const left = end - performance.now();
+      return { over: left <= 0, left };
+    },
+    since() {
+      if (!this.heard) return null;
+      const d = this.heard.n.data || {};
+      return new Date(this.heard.wall - (d.since_s || 0) * 1000)
+        .toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    },
+    // The row on This machine: the update's words while there is one
+    row() {
+      if (!this.heard) return '';
+      const w = updateWords(this.heard.n.data || {}, this.away(), this.since());
+      return `${w.title}. ${w.text}`;
+    },
+    paint() {
+      clearTimeout(this.timer);
+      this.timer = null;
+      const away = this.away();
+      let strip = null;
+      if (away) {
+        const w = updateWords(this.heard.n.data || {}, away, this.since());
+        strip = `${w.title}. ${w.text}`;
+        if (!away.over && away.left !== null && !document.hidden) {
+          // A browser fires a longer delay at once (2^31 − 1 ms)
+          this.timer = setTimeout(() => this.paint(), Math.min(away.left, 2 ** 31 - 1));
+        }
+      } else if (this.down !== null) {
+        strip = LINK_LOST;
+      }
+      if (strip !== this.said) notices.strip('link', strip);
+      this.said = strip;
+      document.querySelectorAll('[data-notice-state="update"]').forEach(el => {
+        const html = NOTICE_STATES.update();
+        if (el.dataset.drawn !== html) { el.innerHTML = html; el.dataset.drawn = html; }
+      });
+    },
+  };
+  window.addEventListener('sautium:notices-changed', () => updateWatch.take());
+  window.addEventListener('sautium:link', e => updateWatch.link(!!(e.detail && e.detail.up)));
+  // Its one timer: none while the page is hidden, judged again as it shows
+  document.addEventListener('visibilitychange', () => updateWatch.paint());
+  /* ---------- end of the update under way ---------- */
   // The vendor no longer accepts the version of the CLI this release carries
   // (backend/claude_code.py AgentAuth.version_refused), raised while
   // something needs it. Where a newer release is offered, its Update is the
@@ -16639,6 +16761,9 @@
     },
     // Network, first: the network's own lines (_renderNoticeRows)
     network: () => settingsGroup({ card: _renderNoticeRows() }),
+    // This machine › Sautium, while an update runs: its stage, or the page's
+    // own line while the node is away (updateWatch)
+    update: () => (notices.get('update.running') ? updateWatch.row() : ''),
     // Streaming library, above its Library: the curated albums' import cut
     // off, with its Load again (NOTICE_COPY['seed.interrupted'])
     seed: () => {
@@ -21352,7 +21477,10 @@
       const waits = r => r.asked_at && (!r.answered_at || r.answered_at < r.asked_at);
       const offered = host.offered ? host.offered.replace(/^v/, '') : null;
       if (waits(update)) {
-        sub = 'Updating… Sautium will stop and come back.';
+        // The node's word on the update under way; none (an ask before this
+        // run that told no stop), the words the row always had
+        subHtml = notices.get('update.running') ? noticeState('update')
+          : 'Updating… Sautium will stop and come back.';
       } else {
         control = offered
           ? `<button class="profile-btn primary" type="button" data-action="host-update" data-guide="update" data-guide-scroll data-release="${escapeProfileHtml(offered)}">Update to ${escapeProfileHtml(offered)}</button>`
@@ -22020,8 +22148,7 @@
         const release = el.dataset.release;
         const ok = await confirmDestructive({
           title: `Update to ${release}?`,
-          message: `Sautium stops for a few minutes and restarts on ${escapeProfileHtml(release)}. Music stops.`
-                 + (hw.stop_wait ? ` ${escapeHtml(hw.stop_wait)}` : ''),
+          message: updateQuestion(release, host.update_plan) + (hw.stop_wait ? ` ${escapeHtml(hw.stop_wait)}` : ''),
           confirmText: 'Update', confirmKind: 'primary',
         });
         if (!ok) return;
@@ -22082,6 +22209,18 @@
 
     hqpHere.read();
     await Promise.all([readHw(), readSync()]);
+  }
+
+  // The question before an update: how long Sautium is away on this node,
+  // from this database's size and the last update's lengths here
+  // (routers/host.update_plan), and what the copy is for
+  function updateQuestion(release, plan) {
+    const to = escapeProfileHtml(release);
+    if (!plan) return `Sautium stops for a few minutes and restarts on ${to}. Music stops.`;
+    return `The update downloads first; music plays on. Then Sautium stops for `
+      + `${updateAbout(plan.copy_s + plan.restart_s)}: it copies its database `
+      + `(${escapeProfileHtml(fmtBytes(plan.database_bytes))}), its way back if ${to} does not start, and starts `
+      + `again on ${to}. Music stops meanwhile.`;
   }
 
   // "Restart Sautium" on a node its image holds: the backend ends its own
@@ -24216,10 +24355,6 @@
     window.addEventListener('sautium:identity', () => {
       const line = document.querySelector('[data-email-line]');
       if (line && !line.hidden) paintEmailLine(document, { verified: false });
-    });
-    window.addEventListener('sautium:link', e => {
-      notices.strip('link', e.detail && e.detail.up ? null
-        : 'Connection to the node lost — reconnecting…');
     });
     // The strip's height is the one measurement the frame takes: the page,
     // the toast lane and programmatic scrolls start beneath it (CSS owns
