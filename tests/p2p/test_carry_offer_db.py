@@ -98,7 +98,8 @@ def _no_pass_left() -> None:
     the next test (UniqueViolation in its seeding, 2026-12-13)."""
     thread = sync_queries._carry_filters["thread"]
     if thread is not None:
-        thread.join()
+        thread.join(60)
+        assert not thread.is_alive(), "the carry filters' upkeep did not end"
 
 
 @pytest.fixture

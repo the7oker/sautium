@@ -81,6 +81,7 @@ _dht_service: DHTService | None = None
 _dht_reannounce_task: asyncio.Task | None = None
 _dht_online_task: asyncio.Task | None = None
 _p2p_server_task: asyncio.Task | None = None
+_peer_server = None
 _mailbox_stop: threading.Event | None = None
 _mailbox_task: asyncio.Task | None = None
 _load_meter = None
@@ -724,8 +725,10 @@ async def _serve_p2p(port: int) -> None:
             http=peer_protocol(AutoHTTPProtocol, per_address=_PEER_PER_ADDRESS,
                                shared=serving.SHARED_ADDRESSES, tls=tls, **bounds),
         )
+    global _peer_server
+    _peer_server = Server(config, what="the peer surface", ready=_peer_ready)
     try:
-        await Server(config, what="the peer surface", ready=_peer_ready).serve()
+        await _peer_server.serve()
     except asyncio.CancelledError:
         raise
     except SystemExit as e:
@@ -1510,13 +1513,17 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     if _p2p_server_task:
-        _p2p_server_task.cancel()
+        # uvicorn's own stop (a SIGTERM's has made it already): the requests
+        # let go, then the surface's lifespan ends its contact log's writer —
+        # a cancel skipped both, and the writer flushed after the pool closed
+        if _peer_server is not None:
+            _peer_server.should_exit = True
+        else:
+            _p2p_server_task.cancel()        # never began: it made its server with no await before
         try:
             await _p2p_server_task
         except asyncio.CancelledError:
             pass
-        import p2p_app
-        await asyncio.to_thread(p2p_app.stop_contact_log)
     for _task in (_dht_online_task, _dht_reannounce_task):
         if _task:
             _task.cancel()

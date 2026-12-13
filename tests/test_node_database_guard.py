@@ -151,7 +151,7 @@ def test_a_pool_a_leftover_thread_is_making_never_replaces_a_tests_own(leftover,
     assert db_pool._pool is mine
 
 
-def test_a_close_of_the_pool_waits_for_one_a_leftover_thread_is_making_and_closes_it(leftover):
+def test_a_close_of_the_pool_waits_for_one_a_leftover_thread_is_making_and_closes_it(leftover, monkeypatch):
     """A fixture that binds the pool by the settings and a close
     (db_pool.close_pool) while the leftover makes its pool from the settings
     as they were — the peer surface's contact log flushing after the file
@@ -159,6 +159,7 @@ def test_a_close_of_the_pool_waits_for_one_a_leftover_thread_is_making_and_close
     too, so the next one is made from the fixture's settings
     (test_invite_acceptance_db read the session's database, `relation
     "friends" does not exist`, in a block of files, 2026-12-13)."""
+    monkeypatch.setattr(db_pool, "_lane_pools", {})        # the session's lanes are not this close's
     close = threading.Thread(target=db_pool.close_pool, daemon=True)
     try:
         assert leftover.meets(close), "the close of the pool did not wait for the pool's lock"
@@ -167,3 +168,22 @@ def test_a_close_of_the_pool_waits_for_one_a_leftover_thread_is_making_and_close
         leftover.end()
     assert not close.is_alive()
     assert db_pool._pool is None and all(pool.closed for pool in leftover.pools)
+
+
+def test_the_peer_surfaces_contact_log_writes_only_while_a_server_serves_it(monkeypatch):
+    """The writer that flushes the Docker surface's contact log through the
+    pool is the app's lifespan's (p2p_app._serving): started with a server,
+    ended — its last rows written — at the server's stop, before the node's
+    pool closes. A request no server serves, or one cut short past the stop,
+    records and starts nothing: a writer a request started flushed every
+    5 s past its file, and made the pool on the session's database."""
+    TestClient = pytest.importorskip("fastapi.testclient").TestClient
+    import p2p_app
+    said = []
+    monkeypatch.setattr(p2p_app, "_log", types.SimpleNamespace(
+        start=lambda: said.append("start"), stop=lambda: said.append("stop"),
+        record=lambda **row: said.append(row["endpoint"])))
+    with TestClient(p2p_app.app) as served:
+        served.get("/nowhere")
+    TestClient(p2p_app.app).get("/nowhere")
+    assert said == ["start", "other", "stop", "other"]

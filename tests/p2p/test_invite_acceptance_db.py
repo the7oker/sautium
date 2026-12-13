@@ -457,10 +457,12 @@ def test_a_message_keeps_its_senders_signature_and_an_unsigned_one_is_refused(sc
 @pytest.fixture
 def docker_db(scratch_dsn, monkeypatch):
     """db_pool on the module's database, as the Docker node's services reach
-    it: the settings, then a close of the pool — the last word on it, a pool
-    another thread was making from the settings before them closed with it
-    (db_pool.close_pool) — and at the end a close before the settings go
-    back."""
+    it: the settings, then a close of the pool — a pool another thread was
+    making from the settings before them is closed with it (db_pool.
+    close_pool) — and at the end a close before the settings go back. The
+    lock covers the start only: a thread still reading the database past the
+    end would make a pool on this one, so nothing the module starts outlives
+    its test (the peer surface's contact log ends with its server)."""
     import db_pool
     from config import settings
     from urllib.parse import urlparse

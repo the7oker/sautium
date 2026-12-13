@@ -216,7 +216,7 @@ def test_encodes_run_so_many_at_once_with_a_fixed_set_of_locks(tmp_path, monkeyp
             moved.notify_all()
         for t in threads:
             t.join(10)
-        assert peak[0] == transcode.ENCODES
+        assert not any(t.is_alive() for t in threads) and peak[0] == transcode.ENCODES
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     # one buffer at eight offsets a request names, as a token holder may ask
     at_most_so_many([threading.Thread(target=transcode.opus_path_for_bytes, args=("tok", b"pcm", "opus_96", ss))
@@ -241,7 +241,7 @@ def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path,
     def encode(args_in, out_args, out_path, stdin_bytes):
         if out_path.suffix == ".ogg":
             holding.release()
-            release.wait(10)
+            release.wait()                     # the finally lets them go, whatever the cut did
         out_path.write_bytes(b"x")
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     image = tmp_path / "image.flac"
@@ -262,7 +262,7 @@ def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path,
         for _ in held:                         # each encode in its place, holding its locks
             assert holding.acquire(timeout=10)
         cut.start()
-        cut.join(10)                           # the encodes are held until the test lets them go
+        cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two encodes
     finally:
         release.set()
@@ -278,7 +278,7 @@ def test_a_cue_cut_runs_beside_the_lossless_copies_a_request_names(tmp_path, mon
     def encode(args_in, out_args, out_path, stdin_bytes):
         if "-ss" not in args_in:               # a whole file's copy, not a cut
             holding.release()
-            release.wait(10)
+            release.wait()                     # the finally lets them go, whatever the cut did
         out_path.write_bytes(b"x")
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
     files = [tmp_path / f"t{i}.dsf" for i in range(transcode.ENCODES)]
@@ -301,7 +301,7 @@ def test_a_cue_cut_runs_beside_the_lossless_copies_a_request_names(tmp_path, mon
         for _ in held:                         # each copy in its place, holding its locks
             assert holding.acquire(timeout=10)
         cut.start()
-        cut.join(10)                           # the copies are held until the test lets them go
+        cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two copies
     finally:
         release.set()
