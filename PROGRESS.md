@@ -1591,10 +1591,13 @@ user brings.
   only because that node had a password; on a node with none the phone had
   nothing to give. A paired browser holds the token already, so a code it
   makes gives nothing it could not: Profile › Add a device makes a sign-in
-  link — the host's code's length and minutes, one use, one at a time,
-  bound to the token of its making; its making and its use are said as
-  changes, the making's Revoke ending that link (a use is the news that
-  matters: the link escaping is what it adds to the threat model). It
+  link as it opens — the host's code's length and minutes, one use, one at
+  a time, bound to the token of its making. One way on every node, his
+  word of the same day: a friend scans the QR on the owner's phone, listens,
+  and is signed out after (by himself, or by "All other devices") — the sheet never says whether the node has a
+  password, never shows the host's own code (nor copies it), and its
+  making is not reported (the owner is looking at it); its use is, with
+  the address (the link escaping is what it adds to the threat model). It
   stays a pairing and nothing more: `vouch_identity` takes the host's code
   alone, so a link never changes who the node is.
 

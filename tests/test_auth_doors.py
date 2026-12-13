@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -1029,8 +1028,7 @@ def test_the_gate_and_the_sign_out_sheet_name_one_place_for_the_hosts_code():
     js = (ROOT / "backend" / "static" / "auth.js").read_text(encoding="utf-8")
     assert ('"This node has no account password. " + pairingPlace(launcherHost) + " " +\n'
             '                          LINK_ELSEWHERE;') in js
-    assert ('const LINK_ELSEWHERE = "Or, on a device already signed in here, make a sign-in link: Profile › '
-            'Add a device.";') in js
+    assert 'const LINK_ELSEWHERE = "Or open Profile › Add a device on a device already signed in here.";' in js
 
 
 def test_a_refusal_at_the_credential_doors_names_the_field_never_its_value(doors):
@@ -1066,45 +1064,33 @@ def test_the_pairing_code_is_the_hosts_to_read(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.json()["code"] == device_auth._pin["code"]
 
 
-def test_a_sign_in_link_is_made_and_revoked_by_a_signed_caller_alone(tmp_path, monkeypatch):
+def test_a_sign_in_link_is_made_by_a_signed_caller_alone(tmp_path, monkeypatch):
     """B-424: the sign-in link is a paired browser's to make — no whitelist
-    holds its routes, an unsigned caller is refused before anything is
-    minted or revoked, and a device token's signature reaches the route."""
+    holds its route, an unsigned caller is refused before anything is
+    minted, and a device token's signature reaches the route."""
     import collections
 
     import auth_hmac
     from routers import auth
     from test_request_signing import TOKEN, signed
-    for path in ("/api/auth/sign-in-link", "/api/auth/sign-in-link/revoke"):
-        assert path not in auth_hmac.WHITELIST_EXACT
-        assert not any(path.startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
+    assert "/api/auth/sign-in-link" not in auth_hmac.WHITELIST_EXACT
+    assert not any("/api/auth/sign-in-link".startswith(p) for p in auth_hmac.WHITELIST_PREFIX)
     monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
     monkeypatch.setattr(auth_hmac, "_allowed_hosts", {"testserver"})
     monkeypatch.setattr(auth_hmac, "_seen", type(auth_hmac._seen)())
     monkeypatch.setattr(auth_hmac, "_seen_wall", [])
     monkeypatch.setattr(auth_hmac, "_seen_order", collections.deque())
     monkeypatch.setattr(device_auth, "mint_link", lambda: pytest.fail("minted for an unsigned caller"))
-    monkeypatch.setattr(device_auth, "_grant", lambda: (0, "the account"))      # no database here
-    monkeypatch.setattr(device_auth, "_link_ends", collections.OrderedDict())
-    live = {"id": "a1b2c3d4e5f60718", "code": "ABCD-EFGH", "expires_at": time.time() + 60,
-            "grant": (0, "the account")}
-    monkeypatch.setattr(device_auth, "_link", live)
     app = FastAPI()
     app.include_router(auth.router)
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=tmp_path / ".api_secret")
     client = TestClient(app)
     assert client.post("/api/auth/sign-in-link", json={}).status_code == 401
-    assert client.post("/api/auth/sign-in-link/revoke", json={"link": live["id"]}).status_code == 401
-    assert device_auth._link is live
-    body = json.dumps({"act": "x"}).encode()
+    body = json.dumps({}).encode()
     r = client.post("/api/auth/sign-in-link", content=body,
                     headers={**signed("POST", "/api/auth/sign-in-link", body), "Content-Type": "application/json"})
     assert r.status_code == 400 and r.headers["x-sautium-auth-error"] == "unboxed"      # past the door
-    body = json.dumps({"link": live["id"]}).encode()
-    r = client.post("/api/auth/sign-in-link/revoke", content=body,
-                    headers={**signed("POST", "/api/auth/sign-in-link/revoke", body),
-                             "Content-Type": "application/json"})
-    assert r.json() == {"revoked": True} and device_auth._link is None
+    assert [r.path for r in app.routes if r.path.startswith("/api/auth/sign-in-link")] == ["/api/auth/sign-in-link"]
 
 
 def test_tries_at_once_past_the_free_failures_are_let_in_one_at_a_time(login_door, doors):

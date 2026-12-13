@@ -258,72 +258,33 @@ def _runs_no_model() -> bool:
     return not hardware_profile.resolve().ml_available
 
 
-class DeviceLinksRequest(BaseModel):
-    # The pairing code the page was opened with (the host's QR or link), if
-    # it was: each link then carries it, and the other device signs in at once
-    pair: str = Field(default="", max_length=PIN_MAX)
-
-
-@router.post("/device-links")
-async def device_links(request: Request, opened=boxed(DeviceLinksRequest)) -> dict:
-    """"Add a device": this node's own addresses as links with their QR
-    codes (device_links.py). A signed route — the page of a device already
-    signed in shows them; the other device then signs in with the account's
-    password, or, where the page holds a pairing code that still pairs, by
-    that code the link carries (`pair_seconds`: how long it still does).
-    Nothing is minted; the code rides the box, as every secret does."""
-    import device_links as links
-    req, reply = opened
-    # The port the page reached the node on; a page that came through a
-    # front (a name, the scheme's own port) is given the node's own door
-    port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
-    seconds = device_auth.pin_seconds_left(req.pair)
-    pair = req.pair.strip().upper() if seconds else ""
-    return reply({"links": await asyncio.to_thread(links.links, port, pair), "pair_seconds": seconds})
-
-
 class SignInLinkRequest(BaseModel):
-    # The name the page gave this change (routers/settings.report_change)
-    act: str = Field(default="", max_length=64)
+    """Nothing to send: the box carries the key the link comes back sealed to."""
 
 
 @router.post("/sign-in-link")
 async def sign_in_link(request: Request, opened=boxed(SignInLinkRequest)) -> dict:
-    """"Add a device" › a sign-in link (B-424): a paired browser makes a
-    code for another browser — the owner's own other browser, on a node with
-    no password, where no host is in reach — and gets this node's links
-    carrying it, as device-links draws them. A signed route: the token is
-    the owner (CLAUDE.md Security Posture rule 8), so the link gives nothing
-    the browser could not give already. The code comes back sealed alone;
-    one use, the host's code's minutes, one at a time (device_auth.mint_link);
-    the making is said on every page (report_change), whose Revoke ends it
-    before its use. A node that knows no address of its own mints nothing:
-    no link would carry it."""
+    """Profile › "Add a device" (B-424): as it opens, a paired browser has
+    the node make a sign-in link for another device — the owner's other
+    browser, a friend's phone — and gets this node's own addresses as links
+    carrying it, with their QR codes (device_links.py), on every node: one
+    way, whatever the account. A signed route: the token is the owner
+    (CLAUDE.md Security Posture rule 8), so the link gives nothing the
+    browser could not give already. The code comes back sealed alone; one
+    use, the host's code's minutes, one at a time (device_auth.mint_link).
+    Its making is the owner's own look at the sheet, not news; its use is
+    (pair). A node that knows no address of its own mints nothing: no link
+    would carry it."""
     import device_links as links
-    from routers.settings import _said_address, report_change
-    req, reply = opened
+    _, reply = opened
+    # The port the page reached the node on; a page that came through a
+    # front (a name, the scheme's own port) is given the node's own door
     port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
     if not await asyncio.to_thread(links._own_addresses):
         return reply({"links": [], "pair_seconds": 0})
     made = await asyncio.to_thread(device_auth.mint_link)
-    await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request), act=req.act,
-                            change="made", link=made["id"], minutes=made["seconds"] // 60)
     return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
                   "pair_seconds": made["seconds"]})
-
-
-class RevokeLinkRequest(BaseModel):
-    # The link's id, as its report names it (no secret: device_auth.mint_link)
-    link: str = Field(max_length=32)
-
-
-@router.post("/sign-in-link/revoke")
-async def revoke_sign_in_link(req: RevokeLinkRequest) -> dict:
-    """The sign-in link's report undone: that link ends before its use.
-    `revoked` false says how it had ended (`why`: device_auth.revoke_link) —
-    a browser it paired stays, until Sign out › "All other devices"."""
-    why = device_auth.revoke_link(req.link)
-    return {"revoked": why is None, **({"why": why} if why else {})}
 
 
 class CreateAccountRequest(BaseModel):
@@ -551,7 +512,7 @@ async def pair(request: Request, opened=boxed(PairRequest)) -> dict:
     door, grant = opened_by
     if door == "host":
         return reply({"token": device_auth.current_token(_secret()), "host": True})
-    await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request), change="used")
+    await asyncio.to_thread(report_change, "change.sign_in_link", _said_address(request))
     return reply({"token": device_auth.token_of(_secret(), grant), "host": False})
 
 

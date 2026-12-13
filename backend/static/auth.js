@@ -444,9 +444,9 @@
       ": it shows a QR code to scan and the link to open.";
   };
   // The other way in for a browser not signed in, said beside the host's
-  // where a node has no password (the gate, Profile's Sign out): a sign-in
-  // link a device already signed in makes (B-424)
-  const LINK_ELSEWHERE = "Or, on a device already signed in here, make a sign-in link: Profile › Add a device.";
+  // where a node has no password (the gate, Profile's Sign out): the sign-in
+  // link a device already signed in shows in Add a device (B-424)
+  const LINK_ELSEWHERE = "Or open Profile › Add a device on a device already signed in here.";
   // Where the node wrote its setup code: a launcher's node has its identity
   // folder there, a Docker node its log. The status says which (`launcher`);
   // the gate reads it before any form.
@@ -546,17 +546,11 @@
     hasHostCode: () => !!hostCode,
     // The node's words for its forms (pageWords), as the last status said
     words: () => pageWords,
-    // "Add a device": this node's addresses as links with their QR codes —
-    // `withCode`, carrying the code this page was opened with while that
-    // still pairs (a node with no password). The code rides the box, as
-    // every secret does; nothing is minted.
-    deviceLinks: (withCode) => window.Sautium.auth.boxed("/api/auth/device-links",
-                                                         { pair: withCode ? hostCode : "" }),
-    // "Add a device" › a sign-in link (B-424): the node makes a code that
-    // signs one more browser in, once, within minutes, and answers this
-    // node's links carrying it — sealed, as the code is a secret. `act`
-    // names the change for its report (notices.ownChange).
-    signInLink: (act) => window.Sautium.auth.boxed("/api/auth/sign-in-link", { act }),
+    // "Add a device" (B-424): the node makes a sign-in link — a code that
+    // signs one more browser in, once, within minutes — and answers this
+    // node's addresses as links carrying it, with their QR codes: sealed,
+    // as the code is a secret
+    signInLink: () => window.Sautium.auth.boxed("/api/auth/sign-in-link", {}),
     async login(password) {
       const r = await boxedPost("/api/auth/login", { password });
       if (!r.ok) return failure(r);
@@ -1230,7 +1224,7 @@
           const res = await window.Sautium.auth.pair(linked ? linked[1] : typed);
           ok = res === true;
           why = typeof res === "string" ? res
-            : "That code is wrong, used or expired — get a new one on the host, or a new sign-in link.";
+            : "That code is wrong, used or expired — get a new one on the host, or open Add a device again.";
         }
       } catch (e) {
         submit.disabled = false;

@@ -19,10 +19,11 @@ once, by proving one of three things:
     `python -m pairing`), the QR's value printed under it — for the
     accounts with no password, whose key is random.
   * possession of a sign-in link a paired browser made (since 2026-12-13,
-    B-424): its code pairs one browser, once, within the host's code's
-    minutes. A paired browser is the owner and holds the token already, so
-    the link gives nothing it could not; it never vouches for a change of
-    who the node is (vouch_identity takes the host's code alone).
+    B-424: Profile › Add a device makes one as it opens): its code pairs one
+    browser, once, within the host's code's minutes. A paired browser is
+    the owner and holds the token already, so the link gives nothing it
+    could not; it never vouches for a change of who the node is
+    (vouch_identity takes the host's code alone).
 
 THE PASSWORD ITSELF. The key is derived from the nickname and the password,
 and an invite code fixes it: whoever holds one tests guesses at home, unseen
@@ -191,10 +192,8 @@ _failures_lock = threading.Lock()
 
 _pin: Optional[dict] = None          # {"code", "expires_at"}
 _pin_prev: Optional[dict] = None     # {"code", "valid_until"} — rotation grace
-_link: Optional[dict] = None         # {"id", "code", "expires_at", "grant"} — a paired browser's sign-in link
-_link_ends: "collections.OrderedDict[str, str]" = collections.OrderedDict()   # id → how it ended (revoke_link)
-_LINK_ENDS_KEEP = 64
-_link_lock = threading.Lock()        # its swap, its use, its end and its revocation: never held across I/O
+_link: Optional[dict] = None         # {"code", "expires_at", "grant"} — a paired browser's sign-in link
+_link_lock = threading.Lock()        # its swap and its use: never held across I/O
 _minted: "collections.OrderedDict[bytes, None]" = collections.OrderedDict()
 _pin_issuing = threading.Lock()      # one code minted at a time (current_pin, mint_link, from route threads)
 _pin_unrecorded = 0                  # wrong codes not yet in the record (pin_refused)
@@ -1418,8 +1417,7 @@ def pin_state() -> Optional[dict]:
 
 def pin_seconds_left(code: str) -> int:
     """How long `code` still pairs a browser: the outstanding code's life, or
-    the grace of the one it replaced; 0 for any other. Reads only — a page
-    that holds the code asks it to draw it (routers/auth.device_links).
+    the grace of the one it replaced; 0 for any other. Reads only.
     Each of the two read once, the outstanding one first: issue_pin may
     replace them from another thread meanwhile, and sets the grace before
     the code, so the code read here is never newer than the grace."""
@@ -1465,7 +1463,7 @@ async def pair_with(code: str) -> Optional[tuple]:
 
 
 async def _refused_unless_minted(code: str) -> None:
-    """A code this node minted — let expire, used, revoked, replaced — is
+    """A code this node minted — let expire, used, replaced — is
     one the owner was shown, not a guess: told only when it is none of them."""
     given = (code or "").strip().upper()
     if given and _digest(given) not in _minted:
@@ -1479,36 +1477,18 @@ def mint_link() -> dict:
     one pairing (take_link) within the host's code's life; and bound to the
     token of its making (_grant), so Sign out › "All other devices", a new
     identity or a new account ends it with the browsers it would have
-    joined. Its `id` is no secret: it names the link in its report, whose
-    Revoke ends that link and no later one (revoke_link). The code itself
-    is never logged. Off the loop: the record is written (_mint).
-    `{"id", "code", "seconds"}`."""
+    joined. Closing the sheet that showed it ends nothing: the other device
+    may be signing in with it; its minutes do. The code itself is never
+    logged. Off the loop: the record is written (_mint). `{"code",
+    "seconds"}`."""
     global _link
     with _pin_issuing:
         code = _mint()
-        grant = _grant()
-        link = {"id": secrets.token_hex(8), "code": code, "expires_at": time.time() + PIN_TTL_SECONDS,
-                "grant": grant}
+        link = {"code": code, "expires_at": time.time() + PIN_TTL_SECONDS, "grant": _grant()}
         with _link_lock:
-            if _link is not None:
-                _ended(_link, "replaced", grant)
             _link = link
     logger.info("sign-in link made (one pairing, %d min)", PIN_TTL_SECONDS // 60)
-    return {"id": link["id"], "code": code, "seconds": PIN_TTL_SECONDS}
-
-
-def _ended(link: dict, why: str, grant: tuple) -> str:
-    """`link` ends, kept by its id with how it did: `why`, unless its own
-    end came first — its minutes, or the token it was bound to (`grant`, the
-    current one). Under `_link_lock`."""
-    if time.time() > link["expires_at"]:
-        why = "expired"
-    elif link["grant"] != grant:
-        why = "ended"
-    _link_ends[link["id"]] = why
-    while len(_link_ends) > _LINK_ENDS_KEEP:
-        _link_ends.popitem(last=False)
-    return why
+    return {"code": code, "seconds": PIN_TTL_SECONDS}
 
 
 def take_link(code: str) -> Optional[tuple]:
@@ -1526,31 +1506,9 @@ def take_link(code: str) -> Optional[tuple]:
         if (not given or link is None or time.time() > link["expires_at"] or link["grant"] != grant
                 or not hmac.compare_digest(link["code"].encode(), given.encode())):
             return None
-        _ended(link, "used", grant)
         _link = None
     logger.info("a sign-in link paired a browser")
     return grant
-
-
-def revoke_link(link_id: str) -> Optional[str]:
-    """End the sign-in link `link_id` before its use: the undo of its report
-    (routers/auth.revoke_sign_in_link) — that link, never a later one. None
-    when it ended now; else how it had ended: "used", "expired", "replaced"
-    by a newer one, or "ended" (revoked already, every other device signed
-    out, a new identity, a restart)."""
-    global _link
-    grant = _grant()
-    with _link_lock:
-        link = _link
-        if link is None or link["id"] != link_id:
-            why = _link_ends.get(link_id, "ended")
-            return "ended" if why == "revoked" else why
-        _link = None
-        why = _ended(link, "revoked", grant)
-    if why != "revoked":
-        return why
-    logger.info("sign-in link revoked")
-    return None
 
 
 async def pin_refused() -> None:
