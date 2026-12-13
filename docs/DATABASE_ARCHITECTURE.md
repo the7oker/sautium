@@ -796,9 +796,15 @@ an album left unbound is a later tier's, a wrong edition or performance is
 no one's). A position is covered by a release when its track's length
 (the recording's where the track has none) is within 2 s or 2 % of the
 file, whichever is larger; a track with no length covers nothing, and
-every owned position counts, whoever sings it. A group named like the
-album binds first (a compilation only when one release carries the album
-whole); without one, a studio group one release of which covers 80 % of
+every owned position counts, whoever sings it. A position none of whose
+primary artists is the album's is covered the same way by a track credited
+to that position's artist, on a release where one of the artist's own
+recordings fits — never a release reached through the others' songs alone
+(since 2026-12-13, CANON-COVER-1: a soundtrack filed under one of its
+artists binds as the soundtrack; on a node fed by slices one credited to
+Various Artists waits for the dump). A group named like the album binds first
+(a compilation only when one release carries the album whole); without
+one, a studio group one release of which covers 80 % of
 the album and half its own tracks (under six positions, only with some of
 the album's name) binds by content, unless a group of the album's own
 title holds some of it. The pick binds only clearly ahead of every rival carrying
@@ -810,13 +816,15 @@ binds. An abstention keeps its reason, the group it would have taken and
 its rival (`album_residue_asked`, local, private to the assistant; only
 albums still without a group) and is asked again only when its digest changes
 — the rule's version, `MB_DATA_MARK_SQL`, the album's title, its artists'
-MBIDs, its files' titles and lengths —; a group already set is never
-replaced. On a node fed by slices the pick is re-made on MusicBrainz's
-answers by MBID (the artist's binding, the release's group, type, status
-and size, the name on MusicBrainz's title, every covered position on its
-tracklist, the margin on the node's rows with the answered lengths); a
-wait queues its asks once, under subject `album_residue`, whose arrival
-wakes the trigger's run for that album.
+MBIDs, its files' titles and lengths, its tracks' primary artists and their
+MBIDs —; a group already set is never replaced. On a node fed by slices the
+pick is re-made on MusicBrainz's answers by MBID (the artist's binding, the
+release's group, type, status and size, the name on MusicBrainz's title,
+every covered position on its tracklist, and one the node's rows covered
+through another artist's credit credited there to that artist; the margin
+on the node's rows with the answered lengths); a wait queues its
+asks once, under subject `album_residue`, whose arrival wakes the
+trigger's run for that album.
 
 ### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
 
