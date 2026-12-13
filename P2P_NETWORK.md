@@ -775,6 +775,10 @@ node serves none of a kind its owner withheld for a track
 on every path of that kind — the pulls (so the carry's push, the seed and
 the share file, which read them), the inventory, the holdings filter and
 the carry's offer; nothing is deleted, and taking it back serves it again.
+Withheld means not served, not unsaid: the carry's filter still names the
+track as held, so no carrier pushes it back, and a peer's cached holdings may
+name it for up to five minutes. A withheld track is never an orphan
+(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row.
 Written by hand, `python -m withhold` (`docker exec sautium-backend python
 -m withhold …`, or the launcher's backend interpreter in its backend
 folder); no page shows it. It stops this node alone.

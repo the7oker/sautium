@@ -3058,8 +3058,10 @@ def answer_terms(req: TermsAnswer, request: Request) -> Dict[str, Any]:
                             detail="These are not the terms this node holds now. Open them again.")
     if req.answer == "accept":
         with get_conn() as conn:
-            accepted = terms.accept(conn, req.version, req.sha256)
-        if accepted:
+            written = terms.accept(conn, req.version, req.sha256)
+        # The acceptance commits before its report is written: one whose
+        # report did not land is said at the next Accept, as nothing undoes it
+        if written or (_read("change.terms") or {}).get("version") != req.version:
             report_change("change.terms", _said_address(request), act=req.act, version=req.version)
             import notary
             notary.wake("terms accepted")

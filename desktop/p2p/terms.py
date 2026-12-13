@@ -91,26 +91,38 @@ def sections(text: str) -> list:
             for (code, name), (title, body) in zip(LANGUAGES, parts)]
 
 
+# What current_text last found wrong: every page's connect reads the text,
+# and the log says a fault once, until the file reads right again
+_wrong: Optional[str] = None
+
+
+def _said_wrong(what: Optional[str]) -> None:
+    global _wrong
+    if what is not None and what != _wrong:
+        logger.error(what)
+    _wrong = what
+
+
 def current_text() -> Optional[dict]:
     """The newest version's text as the file holds it — {version, sha256,
     languages: sections()} — or None where the file is missing or its bytes
-    are not that version's (said once a call at error: a node that cannot
-    show the text its owner would accept accepts nothing)."""
+    are not that version's (said at error: a node that cannot show the text
+    its owner would accept accepts nothing)."""
     version = current_version()
     if version is None:
         return None
     try:
         raw = path().read_bytes()
     except OSError as e:
-        logger.error("The network's terms are not readable at %s (%s): no acceptance is offered",
-                     path(), e)
+        _said_wrong(f"The network's terms are not readable at {path()} ({e}): no acceptance is offered")
         return None
     sha = hashlib.sha256(raw).hexdigest()
     languages = sections(raw.decode("utf-8")) if sha == TEXTS[version] else None
     if languages is None:
-        logger.error("%s is not version %d of the network's terms (sha256 %s, not %s): "
-                     "no acceptance is offered", path(), version, sha, TEXTS[version])
+        _said_wrong(f"{path()} is not version {version} of the network's terms (sha256 {sha}, "
+                    f"not {TEXTS[version]}): no acceptance is offered")
         return None
+    _said_wrong(None)
     return {"version": version, "sha256": sha, "languages": languages}
 
 

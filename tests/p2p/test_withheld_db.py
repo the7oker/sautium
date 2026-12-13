@@ -8,6 +8,7 @@ deletes nothing; served again once taken back; the holdings version moves
 both ways; the CLI says what it did; a canon merge keeps the stop on the
 survivor; delta 117 brings an older database to 001's and runs twice."""
 
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -203,6 +204,36 @@ def test_the_cli_says_what_it_did(conn, cli, capsys):
     assert cli(["find", "nothing like it"]) == 1
     with pytest.raises(SystemExit):
         cli(["add", track, "lyrics"])                        # no such kind
+
+
+def test_a_name_reaches_the_terminal_with_nothing_it_would_act_on(conn, cli, capsys):
+    """Titles come from tags and from other nodes' signed slices."""
+    with conn.cursor() as cur:
+        track = _track(cur, "Bad\x1b[2J\u202eSong", "Odd Artist")
+    assert cli(["find", "odd artist"]) == 0
+    out = capsys.readouterr().out
+    assert f"Odd Artist — Bad\ufffd[2J\ufffdSong ({track})" in out and "\x1b" not in out
+
+
+def test_outside_a_container_it_runs_only_on_the_launchers_database(monkeypatch, tmp_path):
+    import withhold
+    from desktop import config_manager
+
+    class NoContainer:
+        def __init__(self, path):
+            pass
+
+        def exists(self):
+            return False
+
+    monkeypatch.setattr(withhold, "Path", NoContainer)
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path)
+    with pytest.raises(SystemExit, match="No launcher node here"):
+        withhold._bootstrap_launcher_env()
+    (tmp_path / "backend.env").write_text("SAUTIUM_WITHHOLD_PROBE=launcher\n", encoding="utf-8")
+    monkeypatch.delenv("SAUTIUM_WITHHOLD_PROBE", raising=False)
+    withhold._bootstrap_launcher_env()
+    assert os.environ["SAUTIUM_WITHHOLD_PROBE"] == "launcher"
 
 
 def test_a_canon_merge_keeps_the_stop_on_the_survivor(conn, scratch_dsn):

@@ -95,6 +95,17 @@ def test_a_node_whose_file_is_not_the_text_offers_nothing(tmp_path, monkeypatch,
     elif spoil == "folder":
         where.mkdir()
     monkeypatch.setattr(terms, "path", lambda: where)
+    monkeypatch.setattr(terms, "_wrong", None)
     with caplog.at_level(logging.ERROR, logger="desktop.p2p.terms"):
         assert terms.current_text() is None
-    assert "no acceptance is offered" in caplog.text
+        assert terms.current_text() is None
+    # said once, not at every page's connect
+    assert caplog.text.count("no acceptance is offered") == 1
+    # read right again, a later fault is said again
+    monkeypatch.setattr(terms, "path", lambda: Path(terms.__file__).with_name(terms.FILE_NAME))
+    assert terms.current_text() is not None
+    monkeypatch.setattr(terms, "path", lambda: where)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="desktop.p2p.terms"):
+        assert terms.current_text() is None
+    assert caplog.text.count("no acceptance is offered") == 1

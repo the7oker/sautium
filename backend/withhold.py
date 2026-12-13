@@ -21,12 +21,16 @@ holds is that node's.
 
 Two runtimes, one module, as backup.py: under the launcher the backend's
 generated environment (`<data_dir>/backend.env`) is loaded before `config`
-reads it; in a container compose has set it.
+reads it; in a container compose has set it. Outside a container with no
+such file it refuses: `config`'s default database would be another node's
+on a host running both (the Docker node's), and it would say it stopped
+serving there.
 """
 
 import argparse
 import os
 import sys
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import List, Optional
@@ -38,14 +42,13 @@ def _bootstrap_launcher_env() -> None:
     environment win; a container has no such file."""
     if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
         return
-    try:
-        from desktop.config_manager import get_data_dir, load_env_file
-    except ImportError:
-        return
+    from desktop.config_manager import get_data_dir, load_env_file
     path = get_data_dir() / "backend.env"
-    if path.exists():
-        for key, value in load_env_file(path).items():
-            os.environ.setdefault(key, value)
+    if not path.exists():
+        raise SystemExit(f"No launcher node here: {path} is missing. On a Docker node run "
+                         "`docker exec sautium-backend python -m withhold …`.")
+    for key, value in load_env_file(path).items():
+        os.environ.setdefault(key, value)
 
 
 _bootstrap_launcher_env()
@@ -80,8 +83,14 @@ def _kinds(given: str) -> List[str]:
     return list(WITHHELD_KINDS) if given == "all" else [given]
 
 
+def _plain(name: str) -> str:
+    """A name as tags or other nodes' catalogue slices wrote it, with no
+    character a terminal would act on (an escape sequence, a direction mark)."""
+    return "".join("\ufffd" if unicodedata.category(ch)[0] == "C" else ch for ch in name)
+
+
 def _named(row) -> str:
-    return f"{row[2] or 'unknown artist'} — {row[1] or 'untitled'} ({row[0]})"
+    return f"{_plain(row[2] or 'unknown artist')} — {_plain(row[1] or 'untitled')} ({row[0]})"
 
 
 def _track(cur, given: str):

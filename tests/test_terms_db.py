@@ -130,6 +130,17 @@ def test_the_sheet_asks_until_answered_and_not_now_keeps_the_node_as_it_was(node
     assert node.woken == ["terms accepted"]
 
 
+def test_an_acceptance_whose_report_did_not_land_is_said_at_the_next_accept(node):
+    with psycopg2.connect(node.dsn) as c:
+        assert terms.accept(c, 1, TEXTS[1])          # the row, and then no report
+    assert _report(node) is None
+    _answer(node, "accept")
+    assert _report(node)["data"]["version"] == 1 and _report(node)["data"]["count"] == 1
+    assert node.woken == ["terms accepted"]
+    _answer(node, "accept")
+    assert _report(node)["data"]["count"] == 1 and node.woken == ["terms accepted"]
+
+
 def test_an_answer_to_another_text_is_refused_and_writes_nothing(node):
     assert _answer(node, "accept", sha="00" * 32).status_code == 409
     assert _answer(node, "accept", version=2, sha=TEXTS[1]).status_code == 409
