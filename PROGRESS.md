@@ -141,6 +141,27 @@ implementation details live in the code, DB and git history.
     an answer the digest does not hold.
   - The reading's own rules (`_ArtistReading`) were not loosened: the
     algorithm stays strict, the owner's word.
+- **The album residue binds only what it is sure of (2026-12-13,
+  CANON-BIND-2, B-112).** The owner's word: "Надійність краща за покриття.
+  MB теж має не повне покриття. Якщо алгоритм плаває - може краще вибір
+  залишити ai канонізації" (reliability is better than coverage; MB's own
+  coverage is incomplete; where the algorithm wavers, leave the choice to
+  the AI canon). So the rule binds only clear cases; a doubtful album is
+  kept, with its reason, for an album-grain AI tier (AI-CANON-ALBUM); what
+  neither is sure of stays unbound. CANON-BIND-1's replay had found the
+  residue passes binding a tie between two performances arbitrarily, other
+  edits a 120 s band let in, a soundtrack by a quarter of its positions.
+  - **The fit is max(2 s, 2 %)**, never 2 s alone: on the master's copy 2 s
+    alone moved three bound albums to another edition (a "+" reissue, a
+    compilation of the same name, a vinyl rip's other group). A turntable
+    scale fit (one speed factor per rip, ±3 %) was measured on the
+    pre-move library and bound nothing the 2 % leg did not: not built.
+  - **The margin** — a second a position and half the rival's difference —
+    is the smallest that turned every wrong pick in the replay of the
+    copy's 3,205 bound albums into an abstention (the closest, a
+    whole-second single against a deluxe edition, 887 ms on one position).
+  - **On the copy:** 10 binds of 516 residue albums, all read right; 506
+    abstentions; the replay 0 wrong; a second pass asks nothing.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is

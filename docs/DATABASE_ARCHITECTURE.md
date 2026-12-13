@@ -787,6 +787,36 @@ an album still arriving waits as in the cascade, and a copy it abstained
 on is asked again only when what it was asked with changes
 (`album_variants.positional_asked`).
 
+The **album residue** (`content.distill_album_residue`, since 2026-12-13,
+CANON-BIND-2; the import's canon, the canon trigger and the dump's
+post-load) takes an owned album still without a group, under an artist
+with an MBID, and binds it — `mb_match_confidence = 'overlap_verified'` —
+only where the rule is sure (the owner's word: reliability over coverage;
+an album left unbound is a later tier's, a wrong edition or performance is
+no one's). A position is covered by a release when its track's length
+(the recording's where the track has none) is within 2 s or 2 % of the
+file, whichever is larger; a track with no length covers nothing, and
+every owned position counts, whoever sings it. A group named like the
+album binds first (a compilation only when one release carries the album
+whole); without one, a studio group one release of which covers 80 % of
+the album and half its own tracks (under six positions, only with some of
+the album's name) binds by content, unless a group of the album's own
+title holds some of it. The pick binds only clearly ahead of every rival carrying
+other recordings: no position the rival covers alone, and where both cover
+one, its summed difference a second a position less and at most half the
+rival's. A group of the same recordings is a duplicate, never a rival: the
+one with more official releases binds. An abstention keeps its reason, the
+group it would have taken and its rival (`album_residue_asked`, local,
+private to the assistant) and is asked again only when its digest changes
+— the rule's version, `MB_DATA_MARK_SQL`, the album's title, its artists'
+MBIDs, its files' titles and lengths —; a group already set is never
+replaced. On a node fed by slices the pick is re-made on MusicBrainz's
+answers by MBID (the artist's binding, the release's group, type, status
+and size, the name on MusicBrainz's title, every covered position on its
+tracklist, the margin on the node's rows with the answered lengths); a
+wait queues its asks once, under subject `album_residue`, whose arrival
+wakes the trigger's run for that album.
+
 ### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
 
 **A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`.**
