@@ -143,8 +143,9 @@ def test_start_opens_the_web_flow_with_this_node_as_the_callback():
     assert auth_hmac._is_whitelisted(lastfm_auth.CALLBACK_PREFIX + nonce)
     assert not auth_hmac._is_whitelisted("/lastfm/auth/start")
     assert not auth_hmac._is_whitelisted("/lastfm/auth/status")
+    # The page names the nonce: the starter's alone, never a reader's of /status
     assert lastfm_auth.status() == {
-        "authorized": False, "username": "", "pending": True, "auth_url": url, "error": None}
+        "authorized": False, "username": "", "pending": True, "error": None}
 
 
 def test_a_live_flow_is_handed_back_to_the_address_that_started_it():
@@ -247,7 +248,7 @@ def test_the_callback_finishes_the_flow(flow):
                          ("lastfm.ticket", "v1.ticket-granted")]
     assert lastfm_auth.held() == {"username": "listener", "sk": "sk-granted", "ticket": "v1.ticket-granted"}
     assert lastfm_auth.status() == {
-        "authorized": True, "username": "listener", "pending": False, "auth_url": None, "error": None}
+        "authorized": True, "username": "listener", "pending": False, "error": None}
     # the history's walk begins, and the scrobbles that waited go
     assert wakes == [1] and walks == ["connected", "scrobbles"]
     assert FakeTimer.armed[0].cancelled
@@ -310,7 +311,7 @@ def test_another_address_mid_exchange_gets_its_own_flow(flow):
         "http://192.168.1.5:18000/lastfm/auth/callback/" + _nonce()]
     # The launcher's refusal is not the phone's: its flow is still open.
     status = lastfm_auth.status()
-    assert status["pending"] is True and status["auth_url"] == phone[0]
+    assert status["pending"] is True and lastfm_auth._flow.auth_url == phone[0]
     assert status["error"] is None
 
 

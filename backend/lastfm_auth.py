@@ -439,6 +439,11 @@ def callback(nonce: str, token: str) -> str:
 
 
 def status() -> Dict[str, Any]:
+    """How the flow stands, for every signed reader. Never its page: the
+    page carries the callback's nonce, which is the starter's alone (the
+    start's answer) — handed to every reader, a device that read it while
+    paired could finish a flow it did not start after a sign-out, the
+    host's own (which no change of the grant ends) among them."""
     with _lock:
         flow = _flow
         error = _last_error
@@ -446,7 +451,6 @@ def status() -> Dict[str, Any]:
         "authorized": held() is not None,
         "username": _account["username"] or "",
         "pending": flow is not None,
-        "auth_url": flow.auth_url if flow else None,
         "error": error,
     }
 

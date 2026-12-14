@@ -694,18 +694,18 @@ def link_node(node, monkeypatch):
     return SimpleNamespace(**vars(node), signed_client=TestClient(app))
 
 
-def _signed_post(node, path, body: bytes):
+def _signed_post(node, path, body: bytes, key: bytes = None):
     """POST `body` signed with the node's device token as it is now — a
-    paired browser's request."""
+    paired browser's request — or with `key` (the host's: the launcher's)."""
     from test_request_signing import signed
-    key = device_auth.current_token(auth_router._secret()).encode()
+    key = key or device_auth.current_token(auth_router._secret()).encode()
     return node.signed_client.post(path, content=body,
                             headers={**signed("POST", path, body, key=key), "Content-Type": "application/json"})
 
 
-def _signed(node, path, payload):
+def _signed(node, path, payload, key: bytes = None):
     envelope, open_ = _seal(node.client, payload)
-    r = _signed_post(node, path, json.dumps(envelope).encode())
+    r = _signed_post(node, path, json.dumps(envelope).encode(), key)
     return r, (open_(r) if r.status_code == 200 else None)
 
 
@@ -1474,6 +1474,41 @@ def test_a_sign_in_under_way_at_a_sign_out_ends_said_on_the_ai_screen_and_as_no_
     assert _report(node, "change.signin.codex")["data"]["act"] == _act("page-2")
 
 
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("spawned_by, ends", [("device", True), ("host", False)])
+def test_a_sign_in_keeps_the_key_that_spawned_it_whoever_asks_for_it_again(node, link_node, codex, monkeypatch,
+                                                                            spawned_by, ends):
+    """A start while a sign-in runs answers that run, and the run keeps the
+    key that spawned it: one a paired browser spawned ends at the sign-out
+    though the launcher (the host's key) asked for it again meanwhile, and
+    one the launcher spawned outlasts it — the host's key is ended by no
+    change of the grant — though a browser asked for it again."""
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", "wait")
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda agent: None)
+    over, heard = threading.Event(), settings_router._signin_changed
+
+    def ended(agent, snap):
+        heard(agent, snap)
+        if not snap["running"]:
+            over.set()
+    monkeypatch.setattr(settings_router, "_signin_changed", ended)
+    host = auth_router._secret()
+    keys = {"device": None, "host": host}
+    again = "host" if spawned_by == "device" else "device"
+    r, first = _signed(link_node, "/api/settings/ai/codex/signin", {"device": True}, keys[spawned_by])
+    assert r.status_code == 200 and first["running"]
+    r, answered = _signed(link_node, "/api/settings/ai/codex/signin", {"device": True}, keys[again])
+    assert r.status_code == 200 and answered["started_at"] == first["started_at"]
+    r, _ = _signed(link_node, "/api/auth/logout-all", {})
+    assert r.status_code == 200
+    # Said before the sign-out answers: the run is ended by then, or never
+    assert codex_cli.signin_snapshot()["cancelled_by"] == ("sign_out" if ends else None)
+    if not ends:
+        assert codex_cli.signin_snapshot()["running"]
+        codex_cli.cancel_signin()
+    assert over.wait(30)
+
+
 @pytest.fixture
 def lastfm_flow(link_node, monkeypatch):
     """The Last.fm flow's routes behind the signing middleware, over the
@@ -1481,8 +1516,9 @@ def lastfm_flow(link_node, monkeypatch):
     and no call leaves the test: a page for every callback, a session for
     every token (`during` runs inside the exchange). The history walk and
     the scrobbles that a connection starts are recorded. `start()` is a
-    paired browser's Connect, giving the nonce Last.fm sends back.
-    `back(nonce)` is the browser's return from Last.fm."""
+    paired browser's Connect, giving the nonce Last.fm sends back — the
+    launcher's with `key` the host's. `read()` is a paired browser's read of
+    /status. `back(nonce)` is the browser's return from Last.fm."""
     import auth_hmac
     import lastfm
     import lastfm_auth
@@ -1518,17 +1554,25 @@ def lastfm_flow(link_node, monkeypatch):
     app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
     client = TestClient(app)
 
-    def start():
+    def device():
+        return device_auth.current_token(auth_router._secret()).encode()
+
+    def start(key=None):
         body = json.dumps({"origin": "http://testserver"}).encode()
-        key = device_auth.current_token(auth_router._secret()).encode()
-        r = client.post("/lastfm/auth/start", content=body, headers=_headers("POST", "/lastfm/auth/start", body, key))
+        r = client.post("/lastfm/auth/start", content=body,
+                        headers=_headers("POST", "/lastfm/auth/start", body, key or device()))
         assert r.status_code == 200, r.text
         return parse_qs(urlsplit(r.json()["auth_url"]).query)["cb"][0].rsplit("/", 1)[1]
 
+    def read():
+        r = client.get("/lastfm/auth/status", headers=_headers("GET", "/lastfm/auth/status", b"", device()))
+        assert r.status_code == 200, r.text
+        return r.text
+
     def back(nonce):
         return client.get(f"/lastfm/auth/callback/{nonce}", params={"token": "granted"})
-    yield SimpleNamespace(start=start, back=back, worker=Worker, exchanged=exchanged, connected=connected,
-                          status=lastfm_auth.status)
+    yield SimpleNamespace(start=start, read=read, back=back, worker=Worker, exchanged=exchanged,
+                          connected=connected, status=lastfm_auth.status)
     if lastfm_auth._flow is not None:
         lastfm_auth._flow.deadline.cancel()
 
@@ -1577,6 +1621,24 @@ def test_a_lastfm_link_whose_token_is_signed_out_during_its_exchange_is_refused_
     assert lastfm_flow.exchanged == ["granted"] and _lastfm_rows(node.dsn) == [] and lastfm_flow.connected == []
     assert lastfm_flow.status() == {**lastfm_flow.status(), "pending": False, "authorized": False,
                                     "error": "The Last.fm page expired."}
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_lastfm_link_the_hosts_key_started_outlasts_a_sign_out_and_no_reader_is_told_its_nonce(node, lastfm_flow,
+                                                                                                link_node):
+    """The launcher's dialog starts the flow with the host's key, which no
+    change of the grant ends: it outlasts Sign out › "All other devices" and
+    links. Its nonce is the dialog's alone. /status, which every paired
+    browser reads, named the flow's page and with it the nonce: a device
+    that read it while paired could finish, after its sign-out, a flow that
+    no sign-out ends, and link the node to a Last.fm account of its choosing."""
+    nonce = lastfm_flow.start(key=auth_router._secret())
+    assert nonce not in lastfm_flow.read()
+    r, _ = _signed(link_node, "/api/auth/logout-all", {})
+    assert r.status_code == 200
+    page = lastfm_flow.back(nonce)
+    assert page.status_code == 200 and "<b>listener</b>" in page.text
+    assert [k for k, _v in _lastfm_rows(node.dsn)] == ["lastfm.session_key", "lastfm.ticket", "lastfm.username"]
 
 
 # -- the links' own record of what they minted (B-427 F3) -------------------------

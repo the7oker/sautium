@@ -1959,11 +1959,15 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
         from providers import reset as _reset_providers
         _reset_providers()
     if snap.get("completed"):
-        started = _signin_started.get(agent) or {}
-        if started.get("started_at") == snap.get("started_at"):
-            _signin_started.pop(agent, None)
-        else:
-            started = {}              # a run this node's pages did not start, or one a newer start replaced
+        # Under the lock a start writes its record under (_started): a start
+        # landing between this read and the removal would lose its record, and
+        # with it the token its run ends with
+        with device_auth._grant_lock:
+            started = _signin_started.get(agent) or {}
+            if started.get("started_at") == snap.get("started_at"):
+                del _signin_started[agent]
+            else:
+                started = {}          # a run this node's pages did not start, or one a newer start replaced
         report_change(f"change.signin.{agent}", started.get("address"), act=started.get("act", ""))
     _diag_observe_agent(agent, state)
     if snap.get("timed_out") or snap.get("error"):

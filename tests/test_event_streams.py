@@ -301,6 +301,41 @@ def test_a_stream_whose_token_is_signed_out_on_its_way_to_starting_ends_at_once(
     assert state["closed"] == ["late"]
 
 
+def test_an_account_placed_ends_the_streams_the_one_before_it_opened(served, grant, tmp_path):
+    """The account's id is in the token: a new account placed (a node made
+    again, device_auth._place_account) ends a stream the token of the one
+    before it opened, as a sign-out does."""
+    import device_auth
+    run, state = served
+
+    async def scenario(port, server):
+        reader, writer = await _open(port, "/events", _signed_with(device_auth.current_token(grant.secret)))
+        assert (await reader.readuntil(b"data: {}\n\n")).startswith(b"HTTP/1.1 200")
+        await asyncio.to_thread(device_auth._place_account, tmp_path / "identity", {"account_id": "another"})
+        rest = await _rest(reader)
+        writer.close()
+        server.should_exit = True
+        return rest
+
+    rest = run(scenario, app=grant.app)
+    assert rest.endswith(b"0\r\n\r\n"), rest
+
+
+def test_a_listener_of_the_grant_that_fails_leaves_the_others_their_word(monkeypatch, caplog):
+    """The change is made whatever a listener does: one that fails is
+    logged with its traceback, and the ones after it still hear the word."""
+    import device_auth
+    heard = []
+
+    def fails():
+        raise RuntimeError("a listener's own fault")
+    monkeypatch.setattr(device_auth, "_grant_listeners", [fails, lambda: heard.append("next")])
+    with caplog.at_level(logging.ERROR):
+        device_auth._grant_changed()
+    assert heard == ["next"]
+    assert [r.exc_info[1].args for r in caplog.records if r.exc_info] == [("a listener's own fault",)]
+
+
 # -- A chat generation's stream (routers/chat.py, _run_event_stream) ----------
 # Its subscriber was a queue.Queue its stream waited on in a worker thread, for
 # up to the keepalive's 15 s: a stop's cancel waited for that wait to end.
