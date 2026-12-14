@@ -1314,7 +1314,7 @@ class SetupWizard(ctk.CTkToplevel):
         if login is None:
             return
         try:
-            login.submit_code(self._claude_code_entry.get())
+            login.take_code(self._claude_code_entry.get())()
         except (ValueError, RuntimeError) as e:
             self._claude_signin_status.configure(text=str(e), text_color="orange")
             return

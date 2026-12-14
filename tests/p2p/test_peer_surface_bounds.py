@@ -278,7 +278,7 @@ def test_a_lane_takes_its_connections_from_its_own_pool(monkeypatch):
             return threading.current_thread().name
 
     assert asyncio.run(db_pool.in_chat_lane(take)).startswith("chat-lane")
-    assert made == [2 * db_pool.PEER_LANES["chat"]]          # the lane's pool, not the Web UI's
+    assert made == [2 * db_pool.LANES["chat"]]               # the lane's pool, not the Web UI's
     assert db_pool._pool is None
 
 

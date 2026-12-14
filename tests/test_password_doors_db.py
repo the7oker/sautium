@@ -318,7 +318,10 @@ def _changing(tmp_path, monkeypatch):
     async def stepped(password, pin):
         return None
     monkeypatch.setattr(device_auth, "vouch_identity", stepped)
-    monkeypatch.setattr(device_auth, "_after_rotation", lambda pubkey: None)
+
+    async def followed(pubkey):
+        return None
+    monkeypatch.setattr(device_auth, "_after_rotation", followed)
     # The new key's end, on a loop of its own as the backend's would be
     monkeypatch.setattr(device_auth, "_on_loop", lambda follow: asyncio.run(follow()))
     return d

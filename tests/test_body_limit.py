@@ -53,11 +53,11 @@ def _gate(budget, app):
     return gate
 
 
-def _scope(length=None, path="/api/x", headers=()):
+def _scope(length=None, path="/api/x", headers=(), method="POST"):
     head = [(b"host", b"localhost"), *headers]
     if length is not None:
         head.append((b"content-length", str(length).encode()))
-    return {"type": "http", "method": "POST", "path": path, "raw_path": path.encode(),
+    return {"type": "http", "method": method, "path": path, "raw_path": path.encode(),
             "query_string": b"", "headers": head}
 
 
@@ -194,10 +194,10 @@ def door(tmp_path, monkeypatch):
         open_bodies={"cap": 100, "budget": 150, "deadline": 5})
 
 
-def _signed_headers(body: bytes, *, digest=True, key: bytes = TOKEN.encode(), path="/api/x"):
+def _signed_headers(body: bytes, *, digest=True, key: bytes = TOKEN.encode(), path="/api/x", method="POST"):
     ts, nonce = str(int(time.time())), secrets.token_hex(16)
     head = [(b"x-sautium-ts", ts.encode()), (b"x-sautium-nonce", nonce.encode()),
-            (b"x-sautium-sig", auth_hmac.sign(key, "POST", path, ts, body, nonce).encode())]
+            (b"x-sautium-sig", auth_hmac.sign(key, method, path, ts, body, nonce).encode())]
     if digest:
         head.append((b"x-sautium-body-sha256", hashlib.sha256(body).hexdigest().encode()))
     return head
@@ -387,6 +387,93 @@ def test_a_signature_refused_while_the_large_budget_is_full_stays_spent(door):
         await gate(_scope(length=600, headers=headers), _feed(body), sends[2])
         return [_status(s.box) for s in sends], _auth_error(sends[2].box)
     assert asyncio.run(scenario()) == ([200, 503, 401], "replayed")
+
+
+# -- the token asked again once the body is in (B-431) ---------------------------
+
+def _ends_on_its_way(tokens: list, body: bytes):
+    """A receive that hands `body` out in two halves and, between them, ends
+    the device token of now as an epoch bump does: `tokens` gets the next."""
+    halves = [body[:len(body) // 2], body[len(body) // 2:]]
+
+    async def receive():
+        if len(halves) == 1:
+            tokens.append(secrets.token_hex(32))
+        chunk = halves.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(halves)}
+    return receive
+
+
+def test_a_token_ended_while_its_body_is_on_its_way_never_reaches_the_app(door, monkeypatch, caplog):
+    """B-431: the headers are checked before the body is read, and a body
+    may take up to the deadline. A token Sign out › "All other devices"
+    ended in that time used to have its request run after the sign-out; now
+    it is refused as a dead token is at the headers, and the app never sees
+    it — a page from before declared digests had its token checked once its
+    body was read already."""
+    app, gate = door
+    tokens = [TOKEN]
+    monkeypatch.setattr(device_auth, "current_token", lambda secret: tokens[-1])
+    body = b"x" * 80
+    for digest in (True, False):
+        headers = _signed_headers(body, digest=digest, key=tokens[-1].encode())
+        sent = _run(gate, _scope(length=80, headers=headers), _ends_on_its_way(tokens, body))
+        assert _status(sent) == 401 and _auth_error(sent) == "bad-sig", digest
+    assert not app.calls
+    assert "ended while its body was read" in caplog.text
+
+
+def test_a_body_held_under_a_token_that_lives_or_the_hosts_key_reaches_the_app(door, monkeypatch):
+    """What the second check leaves as it was: a slow body under a token
+    that lives, and the host's own key (the launcher, the MCP server), which
+    no epoch ends, across a token's end."""
+    app, gate = door
+    tokens = [TOKEN]
+    monkeypatch.setattr(device_auth, "current_token", lambda secret: tokens[-1])
+    body = b"x" * 80
+    assert _status(_run(gate, _scope(length=80, headers=_signed_headers(body)),
+                        _feed(body[:40], body[40:], gap=0.05))) == 200
+    host = _signed_headers(body, key=gate._get_secret())
+    assert _status(_run(gate, _scope(length=80, headers=host), _ends_on_its_way(tokens, body))) == 200
+    assert len(app.calls) == 2 and len(tokens) == 2
+
+
+def test_a_request_with_no_body_is_asked_twice_in_one_moment(door, monkeypatch):
+    """A read, an event stream: its body — none — comes with its headers, so
+    between its two checks the door awaits nothing another request could
+    run in: the second costs one more derivation of the token and no wait."""
+    app, gate = door
+
+    async def scenario():
+        ticks = [0]
+
+        async def ticker():
+            while True:
+                ticks[0] += 1
+                await asyncio.sleep(0)
+        running = asyncio.ensure_future(ticker())
+        await asyncio.sleep(0)
+        asked = []
+        monkeypatch.setattr(device_auth, "current_token", lambda secret: asked.append(ticks[0]) or TOKEN)
+        send = _box()
+        await gate(_scope(method="GET", headers=_signed_headers(b"", method="GET")), _feed(b""), send)
+        running.cancel()
+        return _status(send.box), asked
+    status, asked = asyncio.run(scenario())
+    assert status == 200 and len(asked) == 2 and asked[0] == asked[1]
+    assert app.calls == [{"type": "http.request", "body": b"", "more_body": False}]
+
+
+def test_the_media_prefix_and_the_doors_read_no_token(door, monkeypatch):
+    """Unchanged: <audio> bytes are admitted on their own signed query
+    (media_urls), the credential doors on their own checks; neither is asked
+    for a device token, at the headers or after."""
+    app, gate = door
+    monkeypatch.setattr(device_auth, "current_token",
+                        lambda secret: pytest.fail("a device token asked of a whitelisted path"))
+    for method, path in (("GET", "/api/player/media/track/1"), ("POST", "/api/auth/status")):
+        assert _status(_run(gate, _scope(path=path, method=method), _feed(b""))) == 200
+    assert len(app.calls) == 2
 
 
 def test_what_is_not_http_passes_through(tmp_path):

@@ -19,7 +19,7 @@ from sqlalchemy import text
 from covers import ingest_cover
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one
-from routers.auth import boxed
+from routers.auth import act_as_signer, boxed
 from uuid_utils import gear_brand_uuid, gear_model_uuid
 
 
@@ -380,6 +380,20 @@ def get_listenbrainz() -> Dict[str, Any]:
     return _listenbrainz_state()
 
 
+def _connect_listenbrainz(token: str, name: str, submit: bool) -> None:
+    import listenbrainz_auth
+    import listenbrainz_history
+    listenbrainz_history.stop()
+    listenbrainz_auth.connect(token, name, submit)
+
+
+def _disconnect_listenbrainz() -> None:
+    import listenbrainz_auth
+    import listenbrainz_history
+    listenbrainz_history.stop()
+    listenbrainz_auth.disconnect()
+
+
 @router.put("/listenbrainz")
 async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnect)) -> Dict[str, Any]:
     """Connect the person's ListenBrainz account by its user token, which
@@ -390,7 +404,6 @@ async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnec
     page (report_change), disconnected in Profile."""
     import asyncio
     import listenbrainz_api as api
-    import listenbrainz_auth
     import listenbrainz_history
     import listenbrainz_submit
     from routers.settings import _said_address, report_change
@@ -405,8 +418,7 @@ async def connect_listenbrainz(request: Request, opened=boxed(ListenBrainzConnec
         name = None
     if name is None:
         raise HTTPException(status_code=422, detail="ListenBrainz does not accept this token")
-    listenbrainz_history.stop()
-    await asyncio.to_thread(listenbrainz_auth.connect, token, name, req.submit)
+    await asyncio.to_thread(act_as_signer, request, _connect_listenbrainz, token, name, req.submit)
     await asyncio.to_thread(report_change, "change.listenbrainz", _said_address(request), act=req.act,
                             change="connected", user=name, submit=req.submit)
     await asyncio.to_thread(listenbrainz_history.start, "connected")
@@ -420,13 +432,11 @@ def disconnect_listenbrainz(request: Request, act: str = "") -> Dict[str, Any]:
     import's cursor. The imported listens stay (Remove imported is their
     own act). Said on every page, as the connection is."""
     import listenbrainz_auth
-    import listenbrainz_history
     from routers.settings import _said_address, report_change
     name = listenbrainz_auth.user()
     if name is None:
         return _listenbrainz_state()
-    listenbrainz_history.stop()
-    listenbrainz_auth.disconnect()
+    act_as_signer(request, _disconnect_listenbrainz)
     report_change("change.listenbrainz", _said_address(request), act=act[:64],
                   change="disconnected", user=name)
     return _listenbrainz_state()

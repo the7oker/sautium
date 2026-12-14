@@ -76,6 +76,24 @@ def signed(method: str, target: str, body: bytes = b"", *, nonce: str | None = "
     return headers
 
 
+class SignedNow:
+    """An app as the signing middleware hands it a request a paired browser
+    signed with the device token of now (auth_hmac: state.signer,
+    state.token_digest): for the tests of what a route does, not of the
+    signing, which run behind the middleware itself."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            from routers import auth as auth_router
+            token = device_auth.current_token(auth_router._secret())
+            scope.setdefault("state", {}).update(signer="device",
+                                                 token_digest=hashlib.sha256(token.encode()).digest())
+        await self.app(scope, receive, send)
+
+
 def _url_says(monkeypatch, url: str) -> None:
     """Every Request's `url` names `url`, whatever was routed — what an
     affected Starlette made of a Host header carrying a path."""

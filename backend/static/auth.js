@@ -616,8 +616,10 @@
     // null: this browser was signed out itself, and the gate stands, which
     // a refusal of its dead token (the fetch wrapper's tokenDied) says too.
     // The node answers `already` when another sign-out or an identity change
-    // ended the token this request was signed with while it was on its way
-    // (routers/auth.logout_all): it moves nothing and hands back no token.
+    // ended the token this request was signed with after the signing
+    // middleware checked it (routers/auth.logout_all): it moves nothing and
+    // hands back no token. One ended while the body was still on its way is
+    // the middleware's own refusal, read by the fetch wrapper as any request's.
     // Where storage still holds that token, or none, this browser's token
     // died with the rest. Where it holds another (another tab of this
     // browser signed out first, or signed in again since), that token is

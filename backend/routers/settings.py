@@ -43,7 +43,7 @@ from database import get_db_context
 from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
                      on_listen_stopped, transaction)
 from desktop.p2p import load_meter
-from routers.auth import EmptyPayload, boxed
+from routers.auth import EmptyPayload, act_as_signer, boxed
 from sql_queries import ARTIST_OWNED_SET
 
 logger = logging.getLogger(__name__)
@@ -1928,8 +1928,12 @@ def _diag_observe_agent(agent: str, state: str) -> None:
         diag_events.observe_agent_state(conn, agent, state)
 
 
-def _diag_signin_opened(agent: str, state: str, flow: str) -> None:
+def _diag_signin_opened(agent: str, flow: str) -> None:
+    """A sign-in opened, with the state its CLI says it was in — a look
+    that may run the CLI (`claude auth status`), so after the act."""
     from desktop.p2p import diag_events
+    cli = claude_code if agent == "claude" else codex_cli
+    state = cli.get_state()
     with get_conn() as conn:
         diag_events.record(conn, "agent.signin_opened",
                            {"agent": agent, "state": state, "flow": flow,
@@ -3047,20 +3051,27 @@ class TermsAnswer(BaseModel):
     act: str = Field("", max_length=64)
 
 
+def _accept_terms(version: int, sha256: str) -> bool:
+    from desktop.p2p import terms
+    with get_conn() as conn:
+        return terms.accept(conn, version, sha256)
+
+
 @router.post("/terms")
 def answer_terms(req: TermsAnswer, request: Request) -> Dict[str, Any]:
     """The owner's answer to the text he was shown (409 when the node holds
     another now): Accept writes the acceptance (terms_accepted), said as a
     change report, and wakes the notary to sign the lyric vectors waiting
-    for it; Not now keeps the node as it was until a newer version."""
+    for it; Not now keeps the node as it was until a newer version. An
+    acceptance is an assent nothing undoes and the notary signs under it:
+    it is made only under the token of now (act_as_signer)."""
     from desktop.p2p import terms
     shown = terms.current_text()
     if shown is None or (req.version, req.sha256) != (shown["version"], shown["sha256"]):
         raise HTTPException(status_code=409,
                             detail="These are not the terms this node holds now. Open them again.")
     if req.answer == "accept":
-        with get_conn() as conn:
-            written = terms.accept(conn, req.version, req.sha256)
+        written = act_as_signer(request, _accept_terms, req.version, req.sha256)
         # The acceptance commits before its report is written: one whose
         # report did not land is said at the next Accept, as nothing undoes it
         if written or (_read("change.terms") or {}).get("version") != req.version:
@@ -3196,13 +3207,12 @@ def _apply_api_key_to_runtime(key: Optional[str]) -> None:
         pass
 
 
-def _store_ai_key(key: Optional[str]) -> Dict[str, Any]:
+def _store_ai_key(key: Optional[str]) -> None:
     _write("ai.api_key", key)
     provider = _read("ai.provider")
     if provider:
         _write(f"ai.{provider}.api_key", key)
     _apply_api_key_to_runtime(key)
-    return _ai_state()
 
 
 @router.put("/ai/key")
@@ -3219,15 +3229,17 @@ async def put_ai_key(request: Request, opened=boxed(AiKeySubmit)) -> Dict[str, A
     key = req.api_key.strip()
     if not key:
         raise HTTPException(status_code=422, detail="Paste a key first")
-    state = await asyncio.to_thread(_store_ai_key, key)
+    await asyncio.to_thread(act_as_signer, request, _store_ai_key, key)
     await asyncio.to_thread(report_change, "change.ai_key", _said_address(request), act=req.act,
                             provider=_read("ai.provider"))
-    return reply(state)
+    # After the act: the state may ask a CLI how it is signed in
+    return reply(await asyncio.to_thread(_ai_state))
 
 
 @router.delete("/ai/key")
 def delete_ai_key() -> Dict[str, Any]:
-    return _store_ai_key(None)
+    _store_ai_key(None)
+    return _ai_state()
 
 
 class AiCanonUpdate(BaseModel):
@@ -3433,12 +3445,10 @@ class SigninCode(BaseModel):
     code: str = Field(max_length=512)
 
 
-def _start_claude_signin() -> Dict[str, Any]:
+def _prepare_claude_signin():
     if claude_code.get_claude_executable() is None:
         raise HTTPException(status_code=400, detail="Claude Code is not installed.")
-    snap = claude_code.start_signin(lambda s: _signin_changed("claude", s))
-    _diag_signin_opened("claude", claude_code.get_state(), snap["flow"])
-    return snap
+    return claude_code.prepare_signin(lambda s: _signin_changed("claude", s))
 
 
 @router.post("/ai/claude/signin")
@@ -3447,22 +3457,29 @@ async def post_claude_signin(request: Request, opened=boxed(SigninStart)) -> Dic
     Returns, sealed, the sign-in snapshot; every later change — the link and
     the paste prompt, the exit — is said as the Library's word `claude`.
     Idempotent while a sign-in runs (the latest start's page is the one its
-    end is told to as its own)."""
+    end is told to as its own). The CLI is resolved and checked first; the
+    act under the token that asked is its spawn alone (act_as_signer)."""
     req, reply = opened
-    snap = await asyncio.to_thread(_start_claude_signin)
+    start = await asyncio.to_thread(_prepare_claude_signin)
+    snap = await asyncio.to_thread(act_as_signer, request, start)
     _signin_started["claude"] = {"started_at": snap.get("started_at"), "act": req.act,
                                  "address": _said_address(request)}
+    await asyncio.to_thread(_diag_signin_opened, "claude", snap["flow"])
     return reply(snap)
 
 
 @router.post("/ai/claude/signin/code")
-async def post_claude_signin_code(opened=boxed(SigninCode)) -> Dict[str, Any]:
+async def post_claude_signin_code(request: Request, opened=boxed(SigninCode)) -> Dict[str, Any]:
     """The code the platform page showed (a browser that could not reach
     the CLI's localhost callback), into the CLI's stdin — sealed: it is a
-    way into the account being signed into."""
+    way into the account being signed into, and the act that signs it in:
+    taken under the token that asked (act_as_signer), written to the CLI
+    under no lock, since a CLI that stopped reading would block the write."""
     req, reply = opened
     try:
-        snap = await asyncio.to_thread(claude_code.submit_signin_code, req.code)
+        write = await asyncio.to_thread(act_as_signer, request, claude_code.take_signin_code, req.code)
+        await asyncio.to_thread(write)
+        snap = claude_code.signin_snapshot()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
@@ -3571,31 +3588,33 @@ def _public_signin(snap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return {**snap, "code": None, "code_ready": bool(snap.get("code"))}
 
 
-def _start_codex_signin(device: bool) -> Dict[str, Any]:
+def _prepare_codex_signin(device: bool):
     if codex_cli.get_codex_executable() is None:
         raise HTTPException(status_code=400, detail="Codex is not installed.")
-    snap = codex_cli.start_signin(lambda s: _signin_changed("codex", s), device=device)
-    _diag_signin_opened("codex", codex_cli.get_state(), snap["flow"])
-    return snap
+    return codex_cli.prepare_signin(lambda s: _signin_changed("codex", s), device=device)
 
 
 @router.post("/ai/codex/signin")
 async def post_codex_signin(request: Request, opened=boxed(SigninStart)) -> Dict[str, Any]:
     """Start the headless `codex login` — mirror of /ai/claude/signin: the
-    snapshot sealed in the reply."""
+    snapshot sealed in the reply, the spawn alone under the token that asked."""
     req, reply = opened
-    snap = await asyncio.to_thread(_start_codex_signin, req.device)
+    start = await asyncio.to_thread(_prepare_codex_signin, req.device)
+    snap = await asyncio.to_thread(act_as_signer, request, start)
     _signin_started["codex"] = {"started_at": snap.get("started_at"), "act": req.act,
                                 "address": _said_address(request)}
+    await asyncio.to_thread(_diag_signin_opened, "codex", snap["flow"])
     return reply(snap)
 
 
 @router.post("/ai/codex/signin/code")
-async def post_codex_signin_code(opened=boxed(EmptyPayload)) -> Dict[str, Any]:
+async def post_codex_signin_code(request: Request, opened=boxed(EmptyPayload)) -> Dict[str, Any]:
     """The device code of the sign-in that runs, sealed — the code the
-    public state leaves out (_public_signin): it travels only in a box."""
+    public state leaves out (_public_signin): it travels only in a box, and
+    only to the token of now, since it signs the node's Codex in to whoever
+    types it."""
     _, reply = opened
-    snap = codex_cli.signin_snapshot()
+    snap = await asyncio.to_thread(act_as_signer, request, codex_cli.signin_snapshot)
     return reply({"code": snap.get("code") if snap and snap["running"] else None})
 
 

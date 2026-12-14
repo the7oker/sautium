@@ -431,7 +431,7 @@ def get_state(fresh: bool = False) -> str:
 
     Signed out, the CLI's presence decides: a present CLI is
     'not_authed' on every runtime, because the sign-in runs headless
-    from here (start_signin). Only the install needs the native host,
+    from here (prepare_signin). Only the install needs the native host,
     so a container WITHOUT the CLI is 'host_unsupported' and native
     mode walks through node/install."""
     claude = get_claude_executable()
@@ -481,15 +481,16 @@ def install_claude_runtime() -> Tuple[bool, str]:
 _signin = None
 
 
-def start_signin(on_change) -> dict:
-    """Start `claude auth login` with the chat turns' own spawn setup, so
-    the credentials land where they read them (the demoted agent user's
-    HOME in Docker). A sign-in already running is returned as is. Its
-    exit reaches the verdict (`auth.signin_finished`) before `on_change`
-    hears it — while it is still this process's sign-in."""
-    global _signin
-    if _signin is not None and _signin.running:
-        return _signin.snapshot()
+def prepare_signin(on_change) -> Callable[[], dict]:
+    """`claude auth login` made ready with the chat turns' own spawn setup,
+    so the credentials land where they read them (the demoted agent user's
+    HOME in Docker): the binary resolved and checked (claude_to_run — on an
+    image that fetched it, the install's whole check, seconds the first
+    time). Returns the start, the spawn alone, which a route runs under the
+    token that asked (routers/auth.act_as_signer); a sign-in already
+    running is returned as is. Its exit reaches the verdict
+    (`auth.signin_finished`) before `on_change` hears it — while it is still
+    this process's sign-in."""
     from desktop.agent_login import AgentLogin, claude_login_command
     from claude_code_runner import spawn_kwargs
     claude = claude_to_run()
@@ -501,20 +502,28 @@ def start_signin(on_change) -> dict:
             auth.signin_finished(snap["completed"])
         on_change(snap)
 
-    driver = _signin = AgentLogin("claude", claude_login_command(claude),
-                                  spawn_kwargs(os.environ.copy()), on_change=changed)
-    return driver.start()
+    driver = AgentLogin("claude", claude_login_command(claude),
+                        spawn_kwargs(os.environ.copy()), on_change=changed)
+
+    def start() -> dict:
+        global _signin
+        if _signin is not None and _signin.running:
+            return _signin.snapshot()
+        _signin = driver
+        return driver.start()
+    return start
 
 
 def signin_snapshot() -> Optional[dict]:
     return _signin.snapshot() if _signin is not None else None
 
 
-def submit_signin_code(code: str) -> dict:
+def take_signin_code(code: str) -> Callable[[], None]:
+    """The pasted code taken for the running sign-in; its write is the
+    caller's, under no lock (AgentLogin.take_code)."""
     if _signin is None:
         raise RuntimeError("No sign-in is in progress")
-    _signin.submit_code(code)
-    return _signin.snapshot()
+    return _signin.take_code(code)
 
 
 def cancel_signin() -> Optional[dict]:

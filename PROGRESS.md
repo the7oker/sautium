@@ -1763,6 +1763,65 @@ user brings.
   `sign_in_link_codes`, which keeps the newest 256. In the shared record,
   about 1 024 opens of Add a device pushed the host's older codes out, and
   a stale QR's code was then counted as a guess.
+- **Every signed request asks its token again once its body is in
+  (2026-12-14, AUTH-LOWS-2, B-431, AUTH-LOWS-1's review F4).** The
+  middleware checked the device token at the headers and read the body
+  afterwards, within up to 120 s, so a device about to be signed out
+  could hold a change open across "All other devices" (a setting, an
+  invite link with rights, the AI key, an agent's sign-in) and have it
+  land after. Now `auth_hmac._admit` checks the token again after the body
+  and before the app; a token that ended in between gets the headers'
+  refusal of a dead token (401 bad-sig), so the page needs no new word:
+  the signed-out device meets the gate, and the owner's own tab, holding
+  the new token, sends the request once more under it. One more derivation
+  from process memory per signed request, about 2 µs; no database (on a
+  node with no account yet, one more look for its account file, as the
+  first check makes). A request with no body is checked twice in one
+  moment. That check is the general guard of every signed route; past it
+  is the app's way to the act — a middleware's task, a thread pool, the
+  route's own awaits — which no body holds open, but which a device
+  flooding the node's threads with slow requests can stretch (the review's
+  F1), and two requests signed by one token can both pass it before
+  either acts.
+- **A change that outlasts a sign-out asks its token at its write
+  (2026-12-14, AUTH-LOWS-2, the review's F1, the design session's word).**
+  The AI key, an agent's sign-in (its start, the Claude code's paste, the
+  Codex device code's read), the account email, an invite link with
+  rights or a widening (every link and every edit pass through it), the
+  ListenBrainz token (connect and disconnect), Accept of the network's
+  terms (an assent nothing undoes, which the notary signs under) and the
+  machine's stop, restart and turn-off (the node stays down until someone
+  at the machine starts it) each write through
+  `routers/auth.act_as_signer` → `device_auth.act_under`: under one
+  process lock (`_grant_lock`) the token that signed the request is
+  checked against the token of now and the write runs, and every epoch
+  bump (`bump_epoch`, `sign_out_others`' check and bump) and every
+  account written or taken back (`_place_account`, `_undo_account`) takes
+  the same lock. A sign-out is therefore wholly before an act's check or
+  wholly after its write; a refused act gets the door's 401 bad-sig. A
+  lock, not a transaction: the epoch lives in the database, but half the
+  writes are not (a file, a process spawned, a request to the host agent).
+  Under it runs only the act's commit (the second review, 2026-12-14):
+  what is slow comes before — a CLI resolved and its install checked, the
+  ListenBrainz token validated, the machine's refusal read — or after —
+  the AI state, the sign-in's diagnostics event, the Worker's word on a
+  new email, whose write keeps the flag only while the file still names
+  that address. The Claude code is taken under the lock and written to
+  the CLI under none, one code per prompt the CLI shows, so a CLI that
+  stopped reading blocks no lock and its pipe never fills (on Windows a
+  pipe blocked its writer after 3.6 KB, eight pastes). Measured holds: a
+  few rows or a file, 0.6–2 ms; a spawn, 0.6 ms median on Linux and 3 ms
+  on Windows (claude.exe's first, 15 ms). The loop never takes the lock:
+  the sign-out, a rotation's epoch bump and an account's creation run on
+  the grant lane (`db_pool.in_grant_lane`), one thread and a pool of their
+  own, so neither the node's busy threads nor its full pool hold a
+  sign-out back, and an act's hold delays that sign-out alone (an act held
+  2 s: the loop's longest gap 2.4 ms). A boxed change
+  refused there had its box opened: the page's resend under the new token
+  meets `channel` and is sealed afresh (`boxedPost`), so no new word.
+  `mint_link` needs no lock: its link carries the grant, which `take_link`
+  compares. Each of these routes is signed; an open route never reaches
+  the helper.
 
 ### Streaming is a demo channel (2026-09-17)
 

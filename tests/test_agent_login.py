@@ -107,6 +107,19 @@ FAKE_CLI = textwrap.dedent("""\
             sys.exit(0)
         sys.stdout.write("Login failed: Request failed with status code 400\\n")
         sys.exit(1)
+    if mode == "claude-again":
+        for _ in range(2):
+            sys.stdout.write("Paste code here if prompted > ")
+            sys.stdout.flush()
+            if sys.stdin.readline().strip() == "good#code":
+                sys.stdout.write("Login successful\\n")
+                sys.exit(0)
+            sys.stdout.write("Invalid code\\n")
+        sys.exit(1)
+    if mode == "claude-deaf":
+        sys.stdout.write("Paste code here if prompted > ")
+        sys.stdout.flush()
+        time.sleep(60)
     if mode == "codex-device":
         sys.stdout.write("1. Open this link in your browser and sign in to your account\\n")
         sys.stdout.write("   https://auth.openai.com/codex/device\\n")
@@ -160,7 +173,7 @@ def test_claude_flow_accepts_a_pasted_code(fake_cli):
     ready = changes.wait_for(lambda s: s["accepts_code"])
     assert ready["url"] == "https://claude.com/cai/oauth/authorize?code=true&state=x"
     assert not ready["code_sent"]
-    login.submit_code(" good#code \n")
+    login.take_code(" good#code \n")()
     done = changes.wait_for(lambda s: not s["running"])
     assert done["exit_code"] == 0 and done["error"] is None and not done["cancelled"]
     # Ended by the pasted code, not a browser callback: the screen says which.
@@ -177,7 +190,7 @@ def test_pipes_stay_binary_under_a_text_mode_spawn_setup(fake_cli):
                        on_change=changes)
     login.start()
     changes.wait_for(lambda s: s["accepts_code"])
-    login.submit_code("good#code")
+    login.take_code("good#code")()
     done = changes.wait_for(lambda s: not s["running"])
     assert done["exit_code"] == 0 and done["error"] is None
 
@@ -187,18 +200,44 @@ def test_claude_flow_reports_a_rejected_code(fake_cli):
     login = AgentLogin("claude", fake_cli + ["claude"], {}, on_change=changes)
     login.start()
     changes.wait_for(lambda s: s["accepts_code"])
-    login.submit_code("bogus")
+    login.take_code("bogus")()
     done = changes.wait_for(lambda s: not s["running"])
     assert done["exit_code"] == 1
     assert done["error"] == "Login failed: Request failed with status code 400"
     with pytest.raises(RuntimeError):
-        login.submit_code("late")
+        login.take_code("late")
 
 
-def test_submit_code_needs_a_running_prompt(fake_cli):
+def test_a_second_code_waits_for_the_prompt_after_the_first(fake_cli):
+    """The pipe holds at most one code the CLI has not read: a CLI that
+    stopped reading is handed no second (on Windows a pipe blocks its writer
+    past a few KB), and a CLI that asks again takes the next."""
+    changes = Changes()
+    login = AgentLogin("claude", fake_cli + ["claude-deaf"], {}, on_change=changes)
+    login.start()
+    changes.wait_for(lambda s: s["accepts_code"])
+    login.take_code("first")()
+    assert login.snapshot()["code_sent"] and not login.snapshot()["accepts_code"]
+    with pytest.raises(RuntimeError, match="does not take a pasted code"):
+        login.take_code("second")
+    login.cancel()
+    assert changes.wait_for(lambda s: not s["running"])["cancelled"]
+
+    changes = Changes()
+    login = AgentLogin("claude", fake_cli + ["claude-again"], {}, on_change=changes)
+    login.start()
+    changes.wait_for(lambda s: s["accepts_code"])
+    login.take_code("bogus")()
+    changes.wait_for(lambda s: s["accepts_code"] and s["code_sent"])     # asked again
+    login.take_code("good#code")()
+    done = changes.wait_for(lambda s: not s["running"])
+    assert done["exit_code"] == 0 and done["completed"]
+
+
+def test_a_code_needs_a_running_prompt(fake_cli):
     login = AgentLogin("codex", fake_cli + ["codex-device"], {}, flow="device")
     with pytest.raises(RuntimeError):
-        login.submit_code("x")
+        login.take_code("x")
     changes = Changes()
     login = AgentLogin("codex", fake_cli + ["codex-device"], {}, on_change=changes, flow="device")
     login.start()
@@ -206,9 +245,9 @@ def test_submit_code_needs_a_running_prompt(fake_cli):
     assert seen["url"] == "https://auth.openai.com/codex/device"
     assert seen["code"] == "3S7N-O960X"
     with pytest.raises(RuntimeError):
-        login.submit_code("x")
+        login.take_code("x")
     with pytest.raises(ValueError):
-        login.submit_code("   ")
+        login.take_code("   ")
     login.cancel()
     done = changes.wait_for(lambda s: not s["running"])
     assert done["cancelled"] and done["error"] is None

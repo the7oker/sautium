@@ -43,6 +43,7 @@ from desktop.p2p import record_sig as rs  # noqa: E402
 from desktop.p2p import sync_queries, terms  # noqa: E402
 from tests.p2p.sealed_records import lyric_vector, pub  # noqa: E402
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
+from tests.test_request_signing import SignedNow  # noqa: E402
 
 # The release's own texts, as the module holds them before any test
 TEXTS = dict(terms.TEXTS)
@@ -50,7 +51,7 @@ ADDRESS = "192.0.2.47"
 
 
 @pytest.fixture
-def node(scratch_dsn, monkeypatch):
+def node(scratch_dsn, tmp_path, monkeypatch):
     import db_pool
     import notary
     from config import settings
@@ -59,6 +60,7 @@ def node(scratch_dsn, monkeypatch):
     for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
         monkeypatch.setattr(settings, key, value)
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
     db_pool.close_pool()
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
@@ -73,6 +75,7 @@ def node(scratch_dsn, monkeypatch):
     monkeypatch.setattr(notary, "wake", woken.append)
     app = FastAPI()
     app.include_router(settings_router.router)
+    app.add_middleware(SignedNow)            # an Accept is made under the token of now
     yield types.SimpleNamespace(client=TestClient(app), conn=conn, s=settings_router, told=told,
                                 woken=woken, dsn=scratch_dsn)
     conn.close()

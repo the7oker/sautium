@@ -21,6 +21,11 @@ serve mode):
 - the Codex device code leaves the state every browser reads in the clear;
 - the ListenBrainz user token lands on the box alone, is said as a change
   of the account, and no route serves it back;
+- a change a device holds open across Sign out › "All other devices" never
+  runs: its token is asked again once its body is in (B-431); and each change
+  that outlasts a sign-out asks it once more at its write, so one queued
+  behind the node's busy threads past both checks is refused there too
+  (AUTH-LOWS-2);
 - no secret appears in a log line at any level."""
 
 import asyncio
@@ -33,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +69,7 @@ from routers import auth as auth_router  # noqa: E402
 from routers import p2p  # noqa: E402
 from routers import profile as profile_router  # noqa: E402
 from routers import settings as settings_router  # noqa: E402
+from test_request_signing import SignedNow  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "p2p" / "worker_harness.mjs"
 
@@ -129,7 +136,9 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     account "owner" — with the password PASSWORD, checked by its sign-in hash
     (Argon2 made cheap) at the signed door, or with none, its host's code its
     word — whose key is in place; a node_info.json in a tmp identity folder;
-    no change reported yet; every log line kept at DEBUG."""
+    no change reported yet; every log line kept at DEBUG. Every request
+    reaches the routes as signed by the device token of now (SignedNow);
+    `link_node` puts them behind the signing middleware itself."""
     url = urlparse(scratch_dsn)
     for key, value in dict(postgres_host=url.hostname, postgres_port=url.port, postgres_user=url.username,
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
@@ -166,6 +175,7 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
     app = FastAPI()
     for module in (auth_router, settings_router, p2p, profile_router):
         app.include_router(module.router)
+    app.add_middleware(SignedNow)
     client = TestClient(app)
     yield SimpleNamespace(client=client, dsn=scratch_dsn, dir=tmp_path, caplog=caplog, anonymous=anonymous)
     db_pool.close_pool()
@@ -370,6 +380,10 @@ def test_the_submit_switch_needs_an_account_listenbrainz_accepts(node, listenbra
 
 # -- who the node is: still asked ------------------------------------------------
 
+async def _followed_nothing(pubkey):
+    """device_auth._after_rotation, stood in for: nothing here follows a new key."""
+
+
 def test_a_change_of_identity_still_takes_the_password_or_the_hosts_code(node, monkeypatch):
     monkeypatch.setattr(device_auth, "key_state", lambda: "ready")
     monkeypatch.setattr(device_auth, "_create_lock", asyncio.Lock())
@@ -385,7 +399,7 @@ def test_a_change_of_identity_still_takes_the_password_or_the_hosts_code(node, m
         monkeypatch.setattr(device_auth, "_rotate_to", lambda *a: rotated.append(a[1]) or {
             "username": a[1], "invite_code": "renamed#AAAA-BBBB-CCCC", "public_key_hex": "cd" * 32,
             "anonymous": True})
-        monkeypatch.setattr(device_auth, "_after_rotation", lambda pubkey: None)
+        monkeypatch.setattr(device_auth, "_after_rotation", _followed_nothing)
         r, _ = _send(node.client, "POST", "/api/auth/change-identity",
                      {"username": "renamed", "password": "", "pin": code})
         assert r.status_code == 200 and rotated == ["renamed"]
@@ -399,28 +413,28 @@ def agents(monkeypatch):
     accepting a pasted code, the Codex one in the device flow with its code
     parsed; `end(agent, snap)` is the driver's exit, said to the route's
     callback as the CLI's reader thread says it."""
-    started, pasted, callbacks = [], [], {}
+    started, pasted, callbacks, code_reads = [], [], {}, []
     snap = {"running": True, "flow": "browser", "url": "https://example.test/authorize", "code": None,
             "accepts_code": True, "started_at": 1.0, "error": None}
     monkeypatch.setattr(claude_code, "get_claude_executable", lambda: Path("/bin/claude"))
     monkeypatch.setattr(claude_code, "get_state", lambda fresh=False: "not_authed")
-    monkeypatch.setattr(claude_code, "start_signin",
-                        lambda cb: callbacks.update(claude=cb) or started.append("claude") or dict(snap))
-    monkeypatch.setattr(claude_code, "submit_signin_code", lambda code: pasted.append(code) or dict(snap))
+    monkeypatch.setattr(claude_code, "prepare_signin", lambda cb: lambda: (
+        callbacks.update(claude=cb) or started.append("claude") or dict(snap)))
+    monkeypatch.setattr(claude_code, "take_signin_code", lambda code: lambda: pasted.append(code))
+    monkeypatch.setattr(claude_code, "signin_snapshot", lambda: dict(snap))
     codex = {**snap, "flow": "device", "code": DEVICE_CODE, "accepts_code": False, "started_at": 2.0}
     monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: Path("/bin/codex"))
     monkeypatch.setattr(codex_cli, "get_state", lambda fresh=False: "not_authed")
-    monkeypatch.setattr(codex_cli, "start_signin",
-                        lambda cb, device: callbacks.update(codex=cb) or started.append(("codex", device))
-                        or dict(codex))
-    monkeypatch.setattr(codex_cli, "signin_snapshot", lambda: dict(codex))
+    monkeypatch.setattr(codex_cli, "prepare_signin", lambda cb, device: lambda: (
+        callbacks.update(codex=cb) or started.append(("codex", device)) or dict(codex)))
+    monkeypatch.setattr(codex_cli, "signin_snapshot", lambda: code_reads.append(1) or dict(codex))
     monkeypatch.setattr(codex_cli, "codex_auth_method", lambda: None)
     monkeypatch.setattr(codex_cli.auth, "verdict", lambda: None)
     monkeypatch.setattr(settings_router, "_tell_library_streams", lambda agent: None)
 
     def end(agent, ended):
         callbacks[agent]({**(snap if agent == "claude" else codex), "accepts_code": False, **ended})
-    return SimpleNamespace(started=started, pasted=pasted, end=end)
+    return SimpleNamespace(started=started, pasted=pasted, code_reads=code_reads, end=end)
 
 
 @pytest.mark.parametrize("agent", ["claude", "codex"])
@@ -535,6 +549,36 @@ def test_the_email_moves_on_the_box_alone_is_said_and_its_code_needs_no_grant(no
         cur.execute("SELECT email_verified FROM user_profile WHERE id = 1")
         assert cur.fetchone()[0] is True
     assert code not in node.caplog.text
+
+
+def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(node, monkeypatch):
+    """The second review's F5: the Worker is asked after the address's
+    write, and its yes is written only while node_info.json still names that
+    address under that key — read then, never a copy read before the act."""
+    info = node.dir / "node_info.json"
+    pub = "ab" * 32
+    info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub}))
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub})
+    meanwhile = {}
+
+    async def mapped(identity):
+        if meanwhile:                                 # the owner's next address, or a rotation, landing meanwhile
+            info.write_text(json.dumps({**json.loads(info.read_text()), **meanwhile}))
+        return {"verified": True, "birth_cert": {"pubkey": pub}}
+    monkeypatch.setattr(p2p, "_check_email_upgrade", mapped)
+
+    def put(address):
+        r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
+        assert r.status_code == 200
+        data = json.loads(info.read_text())
+        return saved["email_verified"], (data["email"], data["email_verified"], data["public_key_hex"])
+
+    assert put("first@example.org") == (True, ("first@example.org", True, pub))
+    meanwhile.update(email="next@example.org")
+    assert put("second@example.org") == (False, ("next@example.org", False, pub))
+    meanwhile.clear()
+    meanwhile.update(public_key_hex="cd" * 32)
+    assert put("third@example.org") == (False, ("third@example.org", False, "cd" * 32))
 
 
 # -- invite links ----------------------------------------------------------------
@@ -975,6 +1019,337 @@ def test_the_hosts_own_key_signs_every_other_device_out_bound_to_no_token(link_n
     assert r.status_code == 200
     assert open_(r) == {"token": device_auth.current_token(auth_router._secret())}
     assert _setting(node.dsn, "auth.token_epoch") == 1
+
+
+# -- a change held open across a sign-out (B-431) ---------------------------------
+
+def _headers(method, path, body, key):
+    from test_request_signing import signed
+    return {**signed(method, path, body, key=key), "Content-Type": "application/json"}
+
+
+def _held_across(node, method, path, body: bytes, key: bytes, meanwhile=None):
+    """`body` to `path`, signed with `key`, through the signing middleware
+    over the node's routes (`signed_client`'s app), its body sent in two
+    halves. Between them — its headers checked, the rest of its body on its
+    way — `meanwhile`, a POST `(path, body, key)`, is sent whole on the same
+    node. The held request's answer, and `meanwhile`'s."""
+    import httpx
+
+    async def run():
+        on_its_way, go_on = asyncio.Event(), asyncio.Event()
+
+        async def halves():
+            yield body[:len(body) // 2]
+            on_its_way.set()
+            await go_on.wait()
+            yield body[len(body) // 2:]
+        transport = httpx.ASGITransport(app=node.signed_client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            held = asyncio.ensure_future(c.request(method, path, content=halves(),
+                                                   headers=_headers(method, path, body, key)))
+            await asyncio.wait_for(on_its_way.wait(), 10)
+            other = None
+            if meanwhile is not None:
+                other_path, other_body, other_key = meanwhile
+                other = await c.post(other_path, content=other_body,
+                                     headers=_headers("POST", other_path, other_body, other_key))
+            go_on.set()
+            return await held, other
+    return asyncio.run(run())
+
+
+def _change(node, kind):
+    """A change a paired browser makes: its path, its body, and whether it
+    landed — the AI key through the box, the AI model in the clear."""
+    if kind == "ai_key":
+        envelope, _ = _seal(node.client, {"api_key": API_KEY, "act": "page-1"})
+        return ("/api/settings/ai/key", json.dumps(envelope).encode(),
+                lambda: _setting(node.dsn, "ai.api_key") == API_KEY)
+    return ("/api/settings/ai/model", json.dumps({"model": "held"}).encode(),
+            lambda: _setting(node.dsn, "ai.model") == "held")
+
+
+@pytest.mark.parametrize("kind", ["ai_key", "ai_model"])
+def test_a_change_held_open_across_a_sign_out_never_runs(link_node, kind):
+    """B-431 (AUTH-LOWS-1's review F4): the middleware checked the token at
+    the headers, and the route ran once the body was in, up to two minutes
+    later. A device about to be signed out could hold a change open — the AI
+    key, a setting — while the owner signed every other device out, and the
+    change landed after. Now the token is asked again once the body is in:
+    the change is refused as a dead token is, the route never runs, and
+    nothing is said. The owner's own page, which holds the new token, sends
+    the same body once more (its fetch wrapper's way with a refusal of a
+    token it no longer holds), and it lands: the box was never opened."""
+    node = link_node
+    old = device_auth.current_token(auth_router._secret()).encode()
+    path, body, landed = _change(node, kind)
+    sign_out, open_out = _seal(node.client, {})
+    held, out = _held_across(node, "PUT", path, body, old,
+                             meanwhile=("/api/auth/logout-all", json.dumps(sign_out).encode(), old))
+    assert out.status_code == 200
+    new = open_out(out)["token"]
+    assert new == device_auth.current_token(auth_router._secret())
+    assert held.status_code == 401 and held.headers["x-sautium-auth-error"] == "bad-sig"
+    assert not landed()
+    assert _report(node, "change.ai_key") is None
+    assert _setting(node.dsn, "auth.token_epoch") == 1
+    assert "ended while its body was read" in node.caplog.text
+    again = node.signed_client.put(path, content=body, headers=_headers("PUT", path, body, new.encode()))
+    assert again.status_code == 200 and landed()
+    _no_secret_in(node)
+
+
+def test_a_change_held_open_lands_under_a_token_that_lives_or_the_hosts_key(link_node):
+    """What the second check leaves as it was: a slow body under a token that
+    lives lands, and so does one the host's own key signed (the launcher, the
+    MCP server) across a sign-out, which ends no such key."""
+    node = link_node
+    secret = auth_router._secret()
+    token = device_auth.current_token(secret).encode()
+    body = json.dumps({"model": "slow"}).encode()
+    held, _ = _held_across(node, "PUT", "/api/settings/ai/model", body, token)
+    assert held.status_code == 200 and _setting(node.dsn, "ai.model") == "slow"
+    sign_out, _ = _seal(node.client, {})
+    body = json.dumps({"model": "the host's"}).encode()
+    held, out = _held_across(node, "PUT", "/api/settings/ai/model", body, secret,
+                             meanwhile=("/api/auth/logout-all", json.dumps(sign_out).encode(), token))
+    assert out.status_code == 200 and _setting(node.dsn, "auth.token_epoch") == 1
+    assert held.status_code == 200 and _setting(node.dsn, "ai.model") == "the host's"
+
+
+# -- a change that outlasts a sign-out asks its token at its write (AUTH-LOWS-2) --
+
+def test_a_change_queued_behind_the_nodes_busy_threads_meets_the_sign_out_at_its_write(link_node):
+    """AUTH-LOWS-2's review F1: past the middleware's two checks a change
+    still has the app's own way to its write — a thread of the node's — and
+    a device whose token lives can keep every thread busy, so its change
+    waits in their queue while the owner signs every other device out. The
+    sign-out runs on the grant lane, at once, the Web UI's pool exhausted as
+    well (the second review's F3, F4); the change, run after it, asks its
+    token at its write and is refused as a dead token is, nothing written and
+    nothing said. The owner's own page, which holds the new token, sends it
+    again: its box was opened (`channel`), so it is sealed afresh, and it
+    lands (auth.js: the fetch wrapper's resend, then boxedPost's)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx
+    node = link_node
+    old = device_auth.current_token(auth_router._secret()).encode()
+    key_path, sign_out_path = "/api/settings/ai/key", "/api/auth/logout-all"
+    envelope, _ = _seal(node.client, {"api_key": API_KEY, "act": "page-1"})
+    key_body = json.dumps(envelope).encode()
+    sign_out, open_out = _seal(node.client, {})
+    out_body = json.dumps(sign_out).encode()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        queued, gate = asyncio.Event(), threading.Event()
+
+        class Busy(ThreadPoolExecutor):
+            """The node's threads, the one there is busy; the change's write
+            said as it joins their queue."""
+
+            def submit(self, fn, *args, **kwargs):
+                if getattr(fn, "args", (None,))[0] is auth_router.act_as_signer:
+                    queued.set()
+                return super().submit(fn, *args, **kwargs)
+        loop.set_default_executor(Busy(max_workers=1))
+        busy = loop.run_in_executor(None, gate.wait, 30)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=node.signed_client.app),
+                                     base_url="http://testserver") as c:
+            change = asyncio.ensure_future(c.put(key_path, content=key_body,
+                                                 headers=_headers("PUT", key_path, key_body, old)))
+            await asyncio.wait_for(queued.wait(), 10)
+            pool, held = db_pool._get_pool(), []
+            try:
+                while True:
+                    held.append(pool.getconn())
+            except psycopg2.pool.PoolError:
+                pass
+            try:
+                out = await asyncio.wait_for(c.post(sign_out_path, content=out_body,
+                                                    headers=_headers("POST", sign_out_path, out_body, old)), 10)
+            finally:
+                for conn in held:
+                    pool.putconn(conn)
+            assert not change.done()
+            gate.set()
+            await busy
+            return await asyncio.wait_for(change, 10), out
+    change, out = asyncio.run(run())
+    assert out.status_code == 200
+    new = open_out(out)["token"]
+    assert new == device_auth.current_token(auth_router._secret())
+    assert _setting(node.dsn, device_auth._EPOCH_KEY) == device_auth._epoch()      # by the lane's own pool
+    assert change.status_code == 401 and change.headers["x-sautium-auth-error"] == "bad-sig"
+    assert _setting(node.dsn, "ai.api_key") is None and _report(node, "change.ai_key") is None
+    assert "ended while its body was read" not in node.caplog.text     # past the middleware: the write refused it
+    again = node.signed_client.put(key_path, content=key_body, headers=_headers("PUT", key_path, key_body,
+                                                                                new.encode()))
+    assert again.status_code == 400 and again.headers["x-sautium-auth-error"] == "channel"
+    envelope, _ = _seal(node.client, {"api_key": API_KEY, "act": "page-1"})
+    key_body = json.dumps(envelope).encode()
+    again = node.signed_client.put(key_path, content=key_body, headers=_headers("PUT", key_path, key_body,
+                                                                                new.encode()))
+    assert again.status_code == 200 and _setting(node.dsn, "ai.api_key") == API_KEY
+    _no_secret_in(node, change.text)
+
+
+def test_a_sign_out_waits_for_the_act_in_its_commit_and_the_act_after_it_meets_it(monkeypatch):
+    """The second review's F8, the lock itself: a bound act in its commit
+    holds _grant_lock, so a sign-out from another thread moves the epoch
+    only after that commit — the act landed under the token it checked —
+    and the same token's next act is refused."""
+    from routers import settings as settings_router
+    secret, stored = b"a node secret", {}
+    monkeypatch.setattr(settings_router, "_write", stored.__setitem__)
+    monkeypatch.setattr(device_auth, "_epoch_cache", 0)
+    monkeypatch.setattr(device_auth, "_account_id_cache", "an-account")
+    signed_by = hashlib.sha256(device_auth.current_token(secret).encode()).digest()
+    inside, release, landed, out = threading.Event(), threading.Event(), [], []
+
+    def commit():
+        inside.set()
+        assert release.wait(10)
+        landed.append(device_auth._epoch())
+
+    act = threading.Thread(target=device_auth.act_under, args=(secret, signed_by, commit))
+    act.start()
+    assert inside.wait(10)
+    sign_out = threading.Thread(target=lambda: out.append(device_auth.sign_out_others(secret, signed_by)))
+    sign_out.start()
+    sign_out.join(0.3)
+    assert sign_out.is_alive() and stored == {}                   # held at the commit's lock
+    release.set()
+    act.join(10)
+    sign_out.join(10)
+    assert landed == [0]
+    assert out == [device_auth.current_token(secret)] and stored == {device_auth._EPOCH_KEY: 1}
+    with pytest.raises(device_auth.SignedOut):
+        device_auth.act_under(secret, signed_by, commit)
+    assert landed == [0]
+
+
+class _EndsPastTheDoor:
+    """Between the signing middleware and the routes: the token that signed
+    the first request ends once the middleware has let it through — a
+    sign-out landing on the app's own way to the route's act."""
+
+    def __init__(self, app):
+        self.app, self.ended = app, False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not self.ended:
+            self.ended = True
+            device_auth.bump_epoch()
+        await self.app(scope, receive, send)
+
+
+def _terms_now():
+    from desktop.p2p import terms
+    shown = terms.current_text()
+    return {"answer": "accept", "version": shown["version"], "sha256": shown["sha256"]}
+
+
+# Every change that outlasts a sign-out (routers/settings.CHANGE_REPORTS but
+# the machine's: tests/test_host_channel_db), as a page asks it: what is
+# made first under the token of now, its method, its path, its payload
+# (sealed unless the route takes it plain), and whether it landed.
+_ACTS = {
+    "ai_key": (None, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-1"}, True,
+               lambda node, agents: _setting(node.dsn, "ai.api_key") is not None),
+    "claude_signin": (None, "POST", "/api/settings/ai/claude/signin", {"act": "page-1"}, True,
+                      lambda node, agents: bool(agents.started)),
+    "claude_code": (("POST", "/api/settings/ai/claude/signin", {}), "POST", "/api/settings/ai/claude/signin/code",
+                    {"code": CLAUDE_CODE}, True, lambda node, agents: bool(agents.pasted)),
+    "codex_signin": (None, "POST", "/api/settings/ai/codex/signin", {"device": True, "act": "page-1"}, True,
+                     lambda node, agents: bool(agents.started)),
+    "codex_code": (("POST", "/api/settings/ai/codex/signin", {"device": True}), "POST",
+                   "/api/settings/ai/codex/signin/code", {}, True, lambda node, agents: bool(agents.code_reads)),
+    "email": (None, "PUT", "/api/p2p/account/email", {"email": "owner-b431@example.org", "act": "page-1"}, True,
+              lambda node, agents: _email(node) != ""),
+    "invite_link": (None, "POST", "/api/p2p/tokens", {"label": "club", "rights": ["can_message"], "act": "page-1"},
+                    True, lambda node, agents: _tokens(node.dsn) != []),
+    "invite_widened": (("POST", "/api/p2p/tokens", {"label": "plain", "rights": [], "max_uses": 2}), "PATCH",
+                       "/api/p2p/tokens/{id}", {"rights": ["can_message"], "max_uses": 10, "act": "page-1"}, True,
+                       lambda node, agents: _tokens(node.dsn) != [("plain", 2, [])]),
+    "listenbrainz": (None, "PUT", "/api/profile/listenbrainz", {"token": LB_TOKEN, "submit": True, "act": "page-1"},
+                     True, lambda node, agents: _setting(node.dsn, "listenbrainz.token") is not None),
+    "listenbrainz_off": (("PUT", "/api/profile/listenbrainz", {"token": LB_TOKEN, "submit": True}), "DELETE",
+                         "/api/profile/listenbrainz", None, False,
+                         lambda node, agents: _setting(node.dsn, "listenbrainz.token") != LB_TOKEN),
+    "terms": (None, "POST", "/api/settings/terms", _terms_now, False,
+              lambda node, agents: _terms_accepted(node.dsn) != 0),
+}
+
+
+def _terms_accepted(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM terms_accepted")
+        return cur.fetchone()[0]
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("act", list(_ACTS))
+def test_a_change_whose_token_ended_past_the_door_is_refused_at_its_write(node, link_node, agents, listenbrainz,
+                                                                          monkeypatch, act):
+    """Each change that outlasts a sign-out, its token ended once the signing
+    middleware let it through: refused at its write as a dead token is at
+    the door (routers/auth.act_as_signer), nothing written, started or
+    handed out, nothing said; then sent again, as the owner's page holding
+    the new token sends it, it lands."""
+    import auth_hmac
+    import notary
+    node = link_node
+    first, method, path, payload, sealed, landed = _ACTS[act]
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("TRUNCATE terms_accepted")
+    monkeypatch.setattr(notary, "wake", lambda reason: None)
+
+    async def no_mapping(identity):                # the Worker's word on an address that landed
+        return None
+    monkeypatch.setattr(p2p, "_check_email_upgrade", no_mapping)
+    if first is not None:
+        r, made = _send(node.client, *first)
+        assert r.status_code == 200
+        path = path.format(**made)
+    agents.code_reads.clear()                     # the device code's reads from here on: the act's
+    reports = _reports(node.dsn)
+    if callable(payload):
+        payload = payload()
+    app = FastAPI()
+    for module in (settings_router, p2p, profile_router):
+        app.include_router(module.router)
+    app.add_middleware(_EndsPastTheDoor)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+    client = TestClient(app)
+
+    def send():
+        if payload is None:
+            body = b""
+        elif sealed:
+            body = json.dumps(_seal(node.client, payload)[0]).encode()
+        else:
+            body = json.dumps(payload).encode()
+        key = device_auth.current_token(auth_router._secret()).encode()
+        return client.request(method, path, content=body, headers=_headers(method, path, body, key))
+    r = send()
+    assert (r.status_code, r.headers["x-sautium-auth-error"]) == (401, "bad-sig")
+    assert not landed(node, agents)
+    assert _reports(node.dsn) == reports                                  # nothing said
+    assert _setting(node.dsn, "auth.token_epoch") == 1
+    assert "ended while its body was read" not in node.caplog.text
+    _no_secret_in(node, r.text)
+    again = send()                                                        # the new token, past a door that lets it be
+    assert again.status_code == 200, again.text
+    assert landed(node, agents)
+
+
+def _reports(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT key, value::text FROM user_settings WHERE key LIKE 'change.%%' ORDER BY key")
+        return cur.fetchall()
 
 
 # -- the links' own record of what they minted (B-427 F3) -------------------------
