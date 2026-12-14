@@ -314,7 +314,7 @@ implementation details live in the code, DB and git history.
   own words for a folder ("other", "best", "Singles") stay albums (Q2); a
   Various Artists pile counts as an artist's when its folder names one of
   its artists (Q3). Not built: the track-only canon for loose tracks (D2,
-  B-442), B-105's split (D1).
+  B-445), B-105's split (D1).
 
 ### CUE images
 
