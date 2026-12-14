@@ -996,13 +996,13 @@ def test_a_sign_out_hands_back_the_token_of_the_account_it_checked(link_node, mo
     read, never one written from a thread meanwhile (the setup's undo)."""
     node = link_node
     checked = device_auth._grant()
-    bumped = device_auth.bump_epoch
+    bumped = device_auth._next_epoch
 
     def an_account_lands_meanwhile():
         epoch = bumped()
         monkeypatch.setattr(device_auth, "_account_id_cache", "another account")
         return epoch
-    monkeypatch.setattr(device_auth, "bump_epoch", an_account_lands_meanwhile)
+    monkeypatch.setattr(device_auth, "_next_epoch", an_account_lands_meanwhile)
     r, answer = _signed(node, "/api/auth/logout-all", {})
     assert answer == {"token": device_auth.token_of(auth_router._secret(), (checked[0] + 1, checked[1]))}
     assert answer["token"] != device_auth.current_token(auth_router._secret())
