@@ -793,13 +793,15 @@ def recanonicalize_artist(db: Session, source_id, canonical_name: str, rekey: bo
     for tid, title, occurrence in tracks:
         _update_track_uuid(db, tid, str(track_uuid(title, canonical_name, occurrence)))
 
+    # an album's kind is an input of its id: the artist's loose tracks are
+    # re-keyed under the new name, never minted from their display title
     albums = db.execute(text("""
-        SELECT a.id::text, a.title FROM albums a
+        SELECT a.id::text, a.title, a.loose FROM albums a
         JOIN album_artists aa ON aa.album_id = a.id
         WHERE aa.artist_id = :aid AND aa.role = 'primary'
     """), {"aid": source_str}).fetchall()
-    for aid_, title in albums:
-        _update_album_uuid(db, aid_, str(album_uuid(title, canonical_name)))
+    for aid_, title, loose in albums:
+        _update_album_uuid(db, aid_, str(album_uuid(title, canonical_name, loose)))
 
     # Repoint every association (any role) source → canonical, skipping
     # rows that would duplicate an existing (entity, canonical, role).
@@ -835,17 +837,19 @@ def recanonicalize_album(db: Session, album_id, canonical_title: str,
     variant(s) BEFORE the move, so "Super Deluxe" / "Remaster" survive the
     collapse as named variants of the one album. Returns the final album id
     (unchanged when the title was already canonical). MB-independent (Tier-0).
+    An artist's loose tracks have no canonical title: left as they are.
     """
     from transliterate import latinize
     aid = str(album_id)
     row = db.execute(text("""
         SELECT ar.name FROM album_artists aa
         JOIN artists ar ON ar.id = aa.artist_id
+        JOIN albums al ON al.id = aa.album_id AND NOT al.loose
         WHERE aa.album_id = :aid AND aa.role = 'primary'
         LIMIT 1
     """), {"aid": aid}).fetchone()
     if not row:
-        return aid  # no primary artist → album UUID isn't recomputable; leave as-is
+        return aid  # no primary artist (or loose tracks) → no title to recompute from; leave as-is
     new_id = str(album_uuid(canonical_title, row[0]))
 
     if edition:
@@ -874,7 +878,8 @@ def recanonicalize_album_variants(db: Session, src_album_id, variant_ids: List[i
     destination album id; it EQUALS the source when `canonical_title` is already
     the source's identity (the primary edition stays in place, only relabelled).
     `album_variants.raw_title` is the immutable scan-time title, so the split
-    reverses; albums are local-only, never synced.
+    reverses; albums are local-only, never synced. An artist's loose tracks
+    have no editions: left as they are.
     """
     from transliterate import latinize
     src = str(src_album_id)
@@ -883,11 +888,12 @@ def recanonicalize_album_variants(db: Session, src_album_id, variant_ids: List[i
         return src
     row = db.execute(text("""
         SELECT ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+        JOIN albums al ON al.id = aa.album_id AND NOT al.loose
         WHERE aa.album_id = :a AND aa.role = 'primary'
         ORDER BY ar.id LIMIT 1
     """), {"a": src}).fetchone()
     if not row:
-        return src  # no primary artist → album UUID isn't recomputable; leave as-is
+        return src  # no primary artist (or loose tracks) → no title to recompute from; leave as-is
     new_id = str(album_uuid(canonical_title, row[0]))
 
     if new_id == src:

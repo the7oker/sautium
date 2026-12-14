@@ -249,6 +249,15 @@ sets once the text's source and hash of every lyric vector made before
 either was kept, from the text the lyrics step would choose
 (_lyrics_text_hashes): what a vector's sealed record names it by.
 
+The loose-tracks step (`loose_tracks_v1`, 2026-12-14, SINGLES-1 B-400)
+moves once the rows the folder rule makes an artist's loose tracks — groups
+it titles by a folder named after their artist or by a bracketed mark —
+into that artist's one album of them, through the scanner's own mover, from
+the rows' stored tags (scanner.move_loose_tracks): the state a re-read of
+every folder would reach. No track id changes (each folder stays one copy,
+so every title's place in it stays), and no album id travels; announced
+like an identity step, `IDENTITY_RULE` stays 2: `normalize` did not change.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -1624,6 +1633,15 @@ def apply_pending() -> dict:
             logger.info("the text's source and hash of the lyric vectors made before either was "
                         "kept, once: %s tracks", out["lyrics_text_hashes"])
             _mark(conn, "lyrics_text_hashes_v1")
+
+        # After the copies' raw groups (variant_raw_group_v1), which the
+        # folder rule finds a folder's copies by
+        if not _marked(conn, "loose_tracks_v1"):
+            from scanner import move_loose_tracks
+            out["loose_tracks"] = move_loose_tracks()
+            logger.info("rows the folder rule makes an artist's loose tracks, moved there once: %s",
+                        out["loose_tracks"])
+            _mark(conn, "loose_tracks_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):

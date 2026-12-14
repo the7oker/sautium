@@ -353,6 +353,21 @@
     tryNext();
   }
 
+  // An album tile's <img>, hidden when nothing loads (the tile's gradient
+  // shows): an artist's loose tracks (`loose_artist_id`, SINGLES-1) have no
+  // sleeve of their own and wear the artist's photo, else their first file's
+  // art — artistAvatarInner's chain; any other album its own cover. `attrs`:
+  // the renderer's own attributes.
+  function albumCoverImg(item, attrs = '') {
+    const own = coverUrl(item);
+    const photo = item && item.loose_artist_id
+      ? '/api/covers/by-artist/' + encodeURIComponent(item.loose_artist_id) : '';
+    if (!photo && !own) return '';
+    const hide = `this.onerror=null;this.style.display='none'`;
+    const onError = photo && own ? `this.onerror=function(){${hide}};this.src='${own}'` : hide;
+    return `<img src="${photo || own}" alt="" ${attrs} onerror="${onError}">`;
+  }
+
   // Artist avatar layered HTML: an initials backdrop with an <img>
   // overlay on top. The <img> covers the initials when it loads
   // (artist photo from Last.fm); on 404/error it removes itself or
@@ -3776,13 +3791,10 @@
     // is of an owned album's files (album_away is NULL for one with none).
     if (item.is_owned === false) tile.classList.add('is-phantom');
     const c = coverPlaceholderColors(title || artist || 'x');
-    const url = coverUrl(item);
-    // onerror hides the <img>, revealing the parent's gradient + label.
-    const cover = url
-      ? `<img src="${url}" alt="" loading="lazy"
-              onerror="this.style.display='none'"
-              style="width:100%;height:100%;object-fit:cover;display:block;">`
-      : `<div class="placeholder-badge">${escapeHtml(title || '')}</div>`;
+    // a hidden <img> reveals the parent's gradient + label
+    const cover = albumCoverImg(item, `loading="lazy"
+              style="width:100%;height:100%;object-fit:cover;display:block;"`)
+      || `<div class="placeholder-badge">${escapeHtml(title || '')}</div>`;
     const sim = (similarity != null)
       ? `<div class="album-similarity">${similarity.toFixed(2)}</div>`
       : '';
@@ -5575,10 +5587,9 @@
       items.map(a => {
         const c = coverPlaceholderColors(a.album || a.title || a.album_id || '');
         const phantom = a.is_owned === false ? ' is-phantom' : '';
-        const url = coverUrl({cover_url: a.cover_url, cover_id: a.cover_id, media_file_id: a.media_file_id});
-        const cover = url
-          ? `<img src="${url}" alt="" loading="lazy" onerror="this.style.display='none'">`
-          : '';
+        const cover = albumCoverImg({cover_url: a.cover_url, cover_id: a.cover_id,
+                                     media_file_id: a.media_file_id,
+                                     loose_artist_id: a.loose_artist_id}, 'loading="lazy"');
         // Relevance score (cosine), shown when the item carries one — e.g. the
         // album page's "Similar albums" shelf. Mono+blue per the DS token for
         // cosine-similarity readouts. Absent on Discovery shelves.
@@ -5663,14 +5674,11 @@
   // plugs into attachInfiniteScroll's renderer signature.
   function renderMosaicTile(item) {
     const c = coverPlaceholderColors(item.title || item.id || '');
-    const url = coverUrl(item);
     const tile = document.createElement('button');
     tile.type = 'button';
     tile.className = 'mosaic-tile';
     if (item.id) tile.dataset.albumId = item.id;
-    const cover = url
-      ? `<img src="${url}" alt="" loading="lazy" onerror="this.style.display='none'">`
-      : '';
+    const cover = albumCoverImg(item, 'loading="lazy"');
     const out = item.not_here
       ? `<span class="album-tile-feat album-tile-out">${escapeHtml(notHereWords(item.not_here).mark)}</span>` : '';
     if (out) tile.classList.add('is-not-here');
@@ -6165,11 +6173,8 @@
     const albumsList = d.albums || [];
     function ownedAlbumTileHtml(a) {
       const c = coverPlaceholderColors(a.title || a.id);
-      const url = coverUrl(a);
-      const inner = url
-        ? `<img src="${url}" alt="" loading="lazy"
-                onerror="this.style.display='none'">`
-        : `<div class="placeholder-badge"
+      const inner = albumCoverImg(a, 'loading="lazy"')
+        || `<div class="placeholder-badge"
               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">${
                 escapeHtml(a.title || '')}</div>`;
       // is_primary === false = artist appears only as featured /
@@ -6205,7 +6210,9 @@
     }
     const albumsHtml = albumsList.map((a, i) => {
       const prev = i > 0 ? albumsList[i - 1] : null;
-      const gap = prev && prev.is_primary !== false && a.is_primary === false
+      // his loose tracks close the list, a group of their own (SINGLES-1)
+      const gap = prev && ((prev.is_primary !== false && a.is_primary === false)
+                           || (!prev.loose_artist_id && a.loose_artist_id))
         ? '<span class="group-gap" aria-hidden="true"></span>'
         : '';
       return gap + ownedAlbumTileHtml(a);
@@ -6831,10 +6838,8 @@
       const streamQualLabel = streamQual === 'lossless' ? 'Lossless' : 'Lossy';
 
       const c = coverPlaceholderColors(d.title || d.id);
-      const heroUrl = coverUrl(d);
-      const heroImg = heroUrl
-        ? `<img src="${heroUrl}" alt="" onerror="this.style.display='none'">`
-        : `<div class="album-hero-fallback"
+      const heroImg = albumCoverImg(d)
+        || `<div class="album-hero-fallback"
               style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
 
       const qual = d.quality || 'lossy';
@@ -6965,7 +6970,8 @@
       const shownVid = d.selected_variant_id ?? null;
       if (selectedVariantId == null) defaultMixed = shownVid == null;
       let variantHtml = '';
-      if (variants.length > 1) {
+      // an artist's loose tracks: their copies are folders, not editions
+      if (variants.length > 1 && !d.loose_artist_id) {
         const active = variants.find(v => v.variant_id === shownVid);
         variantHtml = `
           <button class="album-variant-toggle" type="button" data-action="pick-variant">

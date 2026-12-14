@@ -627,6 +627,7 @@ def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
                 JOIN owned_files f ON f.track_id = tc.track_id
                 JOIN album_variants av ON av.id = f.album_variant_id
                WHERE tc.artist_id = :id) att ON att.album_id = al.id
+        WHERE NOT al.loose   -- an artist's loose tracks: no title a catalogue carries
         GROUP BY COALESCE(al.musicbrainz_id::text, al.id::text)
         ORDER BY bool_or(al.musicbrainz_id IS NOT NULL) DESC, count(*) DESC
         LIMIT 40

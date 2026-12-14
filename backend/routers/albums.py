@@ -27,7 +27,8 @@ from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
 from genre_queries import album_genre_chips
 from playback import substitute
 from playback.manager import active_hqp_endpoint
-from sql_queries import ALBUM_FILES, ARTIST_OWNED, album_away, best_rip_order, not_here_why, owned_rank, rip_quality
+from sql_queries import (ALBUM_FILES, ARTIST_OWNED, album_away, best_rip_order, loose_artist, not_here_why,
+                         owned_rank, rip_quality)
 
 
 router = APIRouter(prefix="/api/albums", tags=["albums"])
@@ -586,7 +587,7 @@ def get_album(
     from scanner import gone_prefixes
     params = {"id": album_id, "vid": variant_id, "hqp_id": hqp_id, "gone": gone_prefixes()}
 
-    album = db_query_one("""
+    album = db_query_one(f"""
         SELECT al.id::text AS id,
                al.title,
                al.release_year AS year,
@@ -610,13 +611,18 @@ def get_album(
                CASE WHEN NOT EXISTS (SELECT 1 FROM media_files mf3
                                      JOIN album_variants av3 ON av3.id = mf3.album_variant_id
                                      WHERE av3.album_id = al.id AND mf3.cover_id IS NOT NULL)
-                    THEN al.cover_url END AS cover_url
+                    THEN al.cover_url END AS cover_url,
+               {loose_artist('al')} AS loose_artist_id
         FROM albums al
         WHERE al.id = %(id)s::uuid
     """, params)
 
     if not album:
         raise HTTPException(status_code=404, detail="album not found")
+    # An artist's loose tracks (SINGLES-1 §3.5): no positions — each
+    # folder's numbers are its own — so A–Z, and no copy to pick: its
+    # copies are folders, not editions
+    params["loose"] = album["loose_artist_id"] is not None
 
     # Quality + total duration over the picked files (one per track, so a
     # second variant never double-counts). `variant_id` is the one variant
@@ -644,8 +650,8 @@ def get_album(
                CASE WHEN p.location = 'hqplayer' THEN p.id END AS hqp_file_id,
                p.location::text AS location,
                t.title,
-               p.disc_number,
-               p.track_number,
+               CASE WHEN NOT %(loose)s THEN p.disc_number END AS disc_number,
+               CASE WHEN NOT %(loose)s THEN p.track_number END AS track_number,
                p.duration_seconds AS duration,
                p.here,
                p.why,
@@ -655,7 +661,8 @@ def get_album(
         FROM picked p
         JOIN tracks t ON t.id = p.track_id
         LEFT JOIN audio_features af ON af.track_id = t.id
-        ORDER BY p.disc_number NULLS LAST, p.track_number NULLS LAST, t.title
+        ORDER BY CASE WHEN %(loose)s THEN lower(t.title) END,
+                 p.disc_number NULLS LAST, p.track_number NULLS LAST, t.title
     """, params)
     # An album no picked file of which opens here now — its disk out, its
     # copy away — is still the owner's: `away` says why and whether this

@@ -293,6 +293,28 @@ implementation details live in the code, DB and git history.
   off stops minting and keeps what exists) and removal is the explicit,
   confirmed "Remove phantom layer" job in Settings › Library. Nothing
   tier-driven deletes rows.
+- **An artist's loose tracks are one album, and the canon has the last word
+  (2026-12-14, SINGLES-1, B-400).** A folder titled by its folder's name
+  (`Asaph Sánchez/`, `Aero Chord/[TR24]/`) made one folder album per
+  folder, titled by the artist's own name or a format mark: 76 files on the
+  owner's copy in 13 such albums, none a release. The folder rule now makes
+  them the artist's one album of loose tracks ("Other tracks", last on his
+  page, his photo for a cover, no year, A–Z, no copy picker), its id the
+  artist's alone and its kind an input of it (DATABASE_ARCHITECTURE § UUID
+  v5). A name is no evidence of a release; MusicBrainz's answer is: a copy
+  the cascade binds to one release by the same gates as any album leaves the
+  bucket as that album, moved and grouped in one transaction, and the
+  folder rule reads that verdict — the cascade's, the positional tier's, the
+  person's, never the AI canon's or the mint's — so a later re-read keeps it
+  out and a later dump or slice lifts it then. The positional tier does not
+  lift (a bucket copy is no release's tracklist), the AI tier and the
+  residue pass never see a bucket. Moved once by `loose_tracks_v1`, through
+  the scanner's own mover, only the rows the new rule makes loose (an older
+  scan's other credit drift is each folder's next re-read's). The owner's
+  own words for a folder ("other", "best", "Singles") stay albums (Q2); a
+  Various Artists pile counts as an artist's when its folder names one of
+  its artists (Q3). Not built: the track-only canon for loose tracks (D2,
+  B-442), B-105's split (D1).
 
 ### CUE images
 

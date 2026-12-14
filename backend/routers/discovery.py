@@ -27,7 +27,7 @@ import model_cache
 from database import get_db_context
 from db_pool import Listener, db_query
 from discovery_engine import RETRIEVE_K
-from sql_queries import album_away
+from sql_queries import album_away, loose_artist
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,8 @@ def shuffle_albums(
                 ORDER BY mf4.disc_number, mf4.track_number
                 LIMIT 1) AS media_file_id,
                -- none of its files opens here now: the tile's mark (B-152)
-               {album_away('al.id')} AS not_here
+               {album_away('al.id')} AS not_here,
+               {loose_artist('al')} AS loose_artist_id
         FROM albums al
         WHERE EXISTS (
             SELECT 1 FROM album_variants av
@@ -243,6 +244,7 @@ def _album_results(rows) -> list:
         "cover_id": r.cover_id,
         "cover_url": r.cover_url,
         "media_file_id": r.media_file_id,
+        "loose_artist_id": r.loose_artist_id,
         "is_owned": bool(r.is_owned),
         "similarity": round(float(r.score), 4) if r.score is not None else None,
     } for r in rows]

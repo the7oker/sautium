@@ -30,7 +30,7 @@ import artist_kin
 import track_similarity
 import zero_shot
 from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, QUALITY_GATE, YEAR_GATE,
-                         best_rip_order, owned_rank, word_arm, word_retrieve,
+                         best_rip_order, loose_artist, owned_rank, word_arm, word_retrieve,
                          quality_params, year_params)
 from uuid_utils import artist_uuid
 
@@ -76,7 +76,7 @@ ENTITIES: dict[str, EntityDef] = {
                         "(SELECT mf.id FROM album_variants av JOIN media_files mf ON mf.album_variant_id=av.id "
                         "WHERE av.album_id=al.id ORDER BY (av.absent_since IS NOT NULL), "
                         "mf.disc_number NULLS FIRST, mf.track_number "
-                        "LIMIT 1) AS media_file_id"),
+                        f"LIMIT 1) AS media_file_id, {loose_artist('al')} AS loose_artist_id"),
     # Genre is a CATEGORY level above the containment chain: reachable as a
     # roll-up target from any atom ("romantic saxophone" → smooth jazz), plus two
     # own-level identity sources (name trigram, description vector). Its albums
@@ -225,7 +225,14 @@ _SEED_KIN_PRED = f"""EXISTS (
         ON kk.artist_id = kta.artist_id
     WHERE kta.track_id = e.track_id AND kta.role = 'primary')"""
 
-
+# An artist's loose tracks are named by their artist too (SINGLES-1 §3.5):
+# "kino other tracks" finds Kino's, where the title alone names every
+# artist's. The partial index on albums.loose keeps the arm to those few.
+_LOOSE_NAMED = (
+    "(SELECT max(GREATEST(similarity(lar.name_latin || ' ' || al.title_latin, :ql), "
+    "CASE WHEN lar.name_latin || ' ' || al.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END)) "
+    "FROM album_artists laa JOIN artists lar ON lar.id = laa.artist_id "
+    "WHERE laa.album_id = al.id AND laa.role = 'primary')")
 
 
 TOOLS: dict[str, Tool] = {
@@ -265,9 +272,11 @@ TOOLS: dict[str, Tool] = {
                         f"OR {word_retrieve(':ql', 'ana.alias_latin')})"),
         Source("album_title", "albums",
                "GREATEST(similarity(al.title_latin,:ql), "
-               "CASE WHEN al.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END)",
+               "CASE WHEN al.title_latin LIKE :qlpfx THEN 0.85 ELSE 0 END, "
+               f"CASE WHEN al.loose THEN {_LOOSE_NAMED} END)",
                targets=("album",), floor=0.3, ceil=1.0, weight=1.0,
-               retrieve="(al.title_latin % :ql OR al.title_latin LIKE :qlpfx)"),
+               retrieve="(al.title_latin % :ql OR al.title_latin LIKE :qlpfx "
+                        f"OR (al.loose AND {_LOOSE_NAMED} >= 0.3))"),
         # album/artist in targets = the lexical CONTAINER lift: "Casanova" surfaces
         # Zorya (the album that HAS the track) and Floex. Genre stays out — "genres
         # having a track with this name" is noise. Containers ride the MAX channel

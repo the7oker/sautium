@@ -168,14 +168,14 @@ def normalize_compound_artist(
 
     # ── Process albums ────────────────────────────────────────────────────
     albums = [] if named else db.execute(text("""
-        SELECT a.id::text, a.title
+        SELECT a.id::text, a.title, a.loose
         FROM albums a
         JOIN album_artists aa ON aa.album_id = a.id
         WHERE aa.artist_id = :aid AND aa.role = 'primary'
     """), {"aid": compound_str}).fetchall()
 
-    for old_album_str, title in albums:
-        new_album_id = album_uuid(title, primary_name)
+    for old_album_str, title, loose in albums:
+        new_album_id = album_uuid(title, primary_name, loose)
         new_album_str = str(new_album_id)
 
         will_merge = (

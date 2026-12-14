@@ -28,6 +28,7 @@ from db_pool import db_execute, db_query
 from canon.content import apply_editions
 from canon.identity import recanonicalize_album_variants
 from sqlalchemy import text as _sql
+from album_identity import LOOSE
 from uuid_utils import album_uuid
 
 logger = logging.getLogger(__name__)
@@ -36,9 +37,12 @@ logger = logging.getLogger(__name__)
 def revert_editions(dry_run: bool = False) -> dict:
     """Reset every owned album to ``album_uuid(raw_title, primary artist)`` — the
     scan-time identity — undoing all canon renames/splits. Deterministic and
-    content-preserving; re-run ``canonicalize_pending`` afterwards to rebuild."""
+    content-preserving; re-run ``canonicalize_pending`` afterwards to rebuild.
+    A copy of an artist's loose tracks (raw title LOOSE) is at its scan-time
+    identity already: no canon rename moves one."""
     vids = [r["vid"] for r in db_query(
-        "SELECT id AS vid FROM album_variants WHERE raw_title IS NOT NULL ORDER BY id")]
+        "SELECT id AS vid FROM album_variants WHERE raw_title IS NOT NULL AND raw_title <> %(loose)s "
+        "ORDER BY id", {"loose": LOOSE})]
     st = {"scanned": len(vids), "reverted": 0}
     db = SessionLocal()
     try:

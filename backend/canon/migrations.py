@@ -76,12 +76,12 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
 
                 # Recalculate album UUIDs
                 albums = db.execute(text("""
-                    SELECT a.id::text, a.title FROM albums a
+                    SELECT a.id::text, a.title, a.loose FROM albums a
                     JOIN album_artists aa ON aa.album_id = a.id
                     WHERE aa.artist_id = :aid AND aa.role = 'primary'
                 """), {"aid": artist_id}).fetchall()
-                for old_album_id, title in albums:
-                    new_album_id_str = str(album_uuid(title, cleaned))
+                for old_album_id, title, loose in albums:
+                    new_album_id_str = str(album_uuid(title, cleaned, loose))
                     _update_album_uuid(db, old_album_id, new_album_id_str)
                     albums_updated += 1
 
@@ -137,12 +137,12 @@ def _clean_all_artist_names(db: Session, dry_run: bool = False) -> Dict:
 
                 # Recalculate album UUIDs
                 albums = db.execute(text("""
-                    SELECT a.id::text, a.title FROM albums a
+                    SELECT a.id::text, a.title, a.loose FROM albums a
                     JOIN album_artists aa ON aa.album_id = a.id
                     WHERE aa.artist_id = :aid AND aa.role = 'primary'
                 """), {"aid": artist_id}).fetchall()
-                for old_album_id, title in albums:
-                    new_album_id_str = str(album_uuid(title, cleaned))
+                for old_album_id, title, loose in albums:
+                    new_album_id_str = str(album_uuid(title, cleaned, loose))
                     _update_album_uuid(db, old_album_id, new_album_id_str)
                     albums_updated += 1
 
@@ -324,11 +324,11 @@ def unsplit_pass2_compounds(db: Session, dry_run: bool = False) -> Dict:
             stats["tracks_moved"] += 1
 
     for cur_album, name in album_targets.items():
-        row = db.execute(text("SELECT title FROM albums WHERE id = :id"),
+        row = db.execute(text("SELECT title, loose FROM albums WHERE id = :id"),
                          {"id": cur_album}).fetchone()
         if not row:
             continue
-        target = str(album_uuid(row[0], name))
+        target = str(album_uuid(row[0], name, row[1]))
         merged = target != cur_album and db.execute(
             text("SELECT 1 FROM albums WHERE id = :id"), {"id": target}).fetchone() is not None
         final = _update_album_uuid(db, cur_album, target)
@@ -571,14 +571,15 @@ def _renormalize_artists(db: Session, dry_run: bool) -> Dict:
 
 def _renormalize_albums(db: Session, dry_run: bool) -> Dict:
     rows = db.execute(text("""
-        SELECT al.id::text, al.title, a.name, count(*) OVER (PARTITION BY al.id) AS nprim
+        SELECT al.id::text, al.title, a.name, count(*) OVER (PARTITION BY al.id) AS nprim, al.loose
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id AND aa.role = 'primary'
         JOIN artists a ON a.id = aa.artist_id""")).fetchall()
     # A multi-primary album's uuid was minted from the compound credit
     # string ("A & B") that nothing stores; albums are local-only, canon
-    # re-merges any duplicate by release-group, so they keep their id.
-    single = [(i, str(album_uuid(t, n)), t) for i, t, n, np in rows if np == 1]
+    # re-merges any duplicate by release-group, so they keep their id. An
+    # artist's loose tracks are keyed by the artist alone (their kind).
+    single = [(i, str(album_uuid(t, n, lo)), t) for i, t, n, np, lo in rows if np == 1]
     changed = [r for r in single if r[0] != r[1]]
     groups = _collision_groups(single)
     stats = {"total": len({r[0] for r in rows}), "single_primary": len(single),
@@ -885,11 +886,11 @@ def _verify_identities(db: Session) -> Dict:
     out["tags"] = sum(1 for i, n in db.execute(text("SELECT id::text, name FROM tags"))
                       if str(tag_uuid(n)) != i)
     out["albums_single_primary"] = sum(
-        1 for i, t, n, np in db.execute(text("""
-            SELECT al.id::text, al.title, a.name, count(*) OVER (PARTITION BY al.id)
+        1 for i, t, n, np, lo in db.execute(text("""
+            SELECT al.id::text, al.title, a.name, count(*) OVER (PARTITION BY al.id), al.loose
             FROM albums al JOIN album_artists aa ON aa.album_id = al.id AND aa.role = 'primary'
             JOIN artists a ON a.id = aa.artist_id"""))
-        if np == 1 and str(album_uuid(t, n)) != i)
+        if np == 1 and str(album_uuid(t, n, lo)) != i)
     drift = 0
     for i, t, n, k in db.execute(text("""
             SELECT t.id::text, t.title, a.name, t.occurrence FROM tracks t

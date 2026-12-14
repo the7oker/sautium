@@ -119,13 +119,17 @@ _STRUCTURAL_INSERTS = [
      "NULLIF(%s, 'unknown')::artist_gender, %s::artist_vocalist)",
      ("id", "name", "raw_name", "name_latin", "artist_type", "mb_gender", "gender", "gender",
       "mb_gender", "gender", "mb_gender", "is_vocalist")),
+    # a bundle made before an album's kind travelled carries none: no album
+    # in it is an artist's loose tracks (SINGLES-1)
     ("albums",
      """INSERT INTO albums (id, title, title_latin, release_year, label, catalog_number,
-                            total_tracks, musicbrainz_id, mb_match_confidence, cover_url, imported)
+                            total_tracks, musicbrainz_id, mb_match_confidence, cover_url, loose,
+                            imported)
         VALUES %s ON CONFLICT DO NOTHING""",
-     "(%s::uuid, %s, %s, %s, %s, %s, %s, %s::uuid, %s::mb_match_confidence, %s, TRUE)",
+     "(%s::uuid, %s, %s, %s, %s, %s, %s, %s::uuid, %s::mb_match_confidence, %s, "
+     "coalesce(%s::boolean, FALSE), TRUE)",
      ("id", "title", "title_latin", "release_year", "label", "catalog_number",
-      "total_tracks", "musicbrainz_id", "mb_match_confidence", "cover_url")),
+      "total_tracks", "musicbrainz_id", "mb_match_confidence", "cover_url", "loose")),
     # a bundle made before tracks.occurrence carries none: every track a first
     ("tracks",
      "INSERT INTO tracks (id, title, title_latin, occurrence) VALUES %s ON CONFLICT DO NOTHING",

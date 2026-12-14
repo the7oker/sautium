@@ -1,0 +1,112 @@
+"""An artist's loose tracks on an album tile, in the Web UI (SINGLES-1 §3.5),
+run under Node on a page that runs app-shell's code as written
+(tests/dom_page.js): the tile wears the artist's photo, and where the node
+has none, the first file's art; where neither loads the tile's gradient
+shows. Any other album's tile is drawn as before. Skipped where Node is
+not."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from tests.conftest import REPO_ROOT
+
+NODE = shutil.which("node")
+pytestmark = pytest.mark.skipif(NODE is None, reason="node not installed")
+
+SHELL = (REPO_ROOT / "backend" / "static" / "app-shell.js").read_text(encoding="utf-8")
+PAGE = REPO_ROOT / "tests" / "dom_page.js"
+
+
+def _function(head: str) -> str:
+    start = SHELL.index(f"\n  function {head}(") + 1
+    return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
+
+
+CODE = "\n".join([
+    SHELL[SHELL.index("  const CAA_FRONT = "):SHELL.index("\n", SHELL.index("  const CAA_FRONT = "))],
+    _function("artSrc"),
+    _function("coverUrl"),
+    _function("albumCoverImg"),
+    _function("renderAlbumTile"),
+    _function("renderAlbumRow"),
+    _function("renderMosaicTile"),
+])
+
+DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+
+const win = new Window({ innerWidth: 360, innerHeight: 800 });
+const document = win.document;
+const ctx = {
+  window: win, document, console, JSON, Object, String, Number,
+  escapeHtml: s => String(s ?? ''),
+  coverPlaceholderColors: () => ({ bg1: '#111', bg2: '#222' }),
+  notHereWords: () => ({ mark: 'out' }),
+  navigateToEntity() {},
+};
+vm.createContext(ctx);
+vm.runInContext(input.code + `
+  this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile };`, ctx);
+const api = ctx.__api;
+
+// what the browser does when an image fails: its onerror, the attribute
+// as written the first time, the handler it set after that
+function fail(img) {
+  if (typeof img.onerror === 'function') { img.onerror(); return; }
+  vm.runInContext('(function () {' + img.getAttribute('onerror') + '})', ctx).call(img);
+}
+function chain(img) {
+  const seen = [img.getAttribute('src')];
+  for (let i = 0; i < 3 && img.style.display !== 'none'; i++) {
+    fail(img);
+    if (img.style.display !== 'none') seen.push(img.src);
+  }
+  return { seen, hidden: img.style.display === 'none' };
+}
+const wrap = html => { const d = document.createElement('div'); d.innerHTML = html; return d; };
+
+const loose = { id: 'b1', album_id: 'b1', title: 'Other tracks', album: 'Other tracks', artist: 'Aero Chord',
+                media_file_id: 7, loose_artist_id: 'a-1' };
+const bare = { ...loose, media_file_id: null };
+const release = { id: 'r1', album_id: 'r1', title: 'Surface', album: 'Surface', artist: 'Aero Chord',
+                  cover_id: 'c-9' };
+const out = {};
+for (const [name, item] of Object.entries({ loose, bare, release })) {
+  out[name] = {
+    mosaic: chain(api.renderMosaicTile(item).querySelector('img')),
+    tile: chain(api.renderAlbumTile(item).querySelector('img')),
+    row: chain(wrap(api.renderAlbumRow([item])).querySelector('img')),
+  };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.fixture(scope="module")
+def drawn():
+    proc = subprocess.run([NODE, "-e", DRIVER, str(PAGE)], input=json.dumps({"code": CODE}),
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
+    for kind in ("mosaic", "tile", "row"):
+        assert drawn["loose"][kind] == {"seen": ["/api/covers/by-artist/a-1", "/api/covers/by-media/7"],
+                                        "hidden": True}, kind
+
+
+def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
+    for kind in ("mosaic", "tile", "row"):
+        assert drawn["bare"][kind] == {"seen": ["/api/covers/by-artist/a-1"], "hidden": True}, kind
+
+
+def test_any_other_album_wears_its_own_cover_as_before(drawn):
+    for kind in ("mosaic", "tile", "row"):
+        assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True}, kind

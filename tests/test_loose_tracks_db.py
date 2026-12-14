@@ -1,0 +1,325 @@
+"""An artist's loose tracks form one album (SINGLES-1, B-400), on a real
+PostgreSQL built from the migrations, from real FLAC files a scan reads
+(test_library_reread_db's fixtures): the folder rule makes one album of an
+artist's loose folders, each folder one copy; an album the files number,
+a folder named like a release and a pile that names no artist stay; the data
+step (loose_tracks_v1) moves what the rule makes loose, once, and no track
+id; the id follows an artist's rename and survives a re-normalisation; the
+canon's last word — a copy the cascade binds to one release leaves the loose
+tracks, under its folder's name, and stays out; an AI-tier group keeps no
+copy out; a later bind lifts — and a share carries the kind. Skipped
+without a cluster or ffmpeg."""
+
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for p in (REPO, REPO / "backend", REPO / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+pytest.importorskip("psycopg2")
+pytest.importorskip("mutagen.flac")
+
+import scanner  # noqa: E402
+from album_identity import LOOSE, LOOSE_NAME, VARIOUS_ARTISTS  # noqa: E402
+from tests.test_library_reread_db import _clean, _flac, _scan, _tag, pytestmark, template  # noqa: E402,F401
+from tests.test_scan_unreachable import cur, library  # noqa: E402,F401
+from uuid_utils import album_uuid, artist_uuid, loose_album_uuid  # noqa: E402
+
+ARTIST_MBID = "51e60000-0000-4000-8000-000000000001"
+RG = "51e60000-0000-4000-8000-0000000000a1"
+
+
+def _copies(cur):
+    """{directory leaf path: (album id, album title, loose, group, confidence, raw title, raw artist)}."""
+    cur.execute("""SELECT av.directory_path, al.id::text, al.title, al.loose, al.musicbrainz_id::text,
+                          al.mb_match_confidence::text, av.raw_title, av.raw_artist
+                     FROM album_variants av JOIN albums al ON al.id = av.album_id
+                    WHERE EXISTS (SELECT 1 FROM media_files mf WHERE mf.album_variant_id = av.id)""")
+    return {"/".join(r[0].split("/")[-2:]): r[1:] for r in cur.fetchall()}
+
+
+def _track_ids(cur):
+    cur.execute("SELECT mf.file_path, mf.track_id::text, t.occurrence FROM media_files mf "
+                "JOIN tracks t ON t.id = mf.track_id ORDER BY mf.file_path")
+    return cur.fetchall()
+
+
+def _aero_chord(template, library):
+    """An artist's folder of loose files and its [TR24] folder of more."""
+    for name in ("Surface", "Boundless"):
+        _flac(template, library / "Aero Chord" / f"{name}.flac", name, "Aero Chord")
+    for name in ("Ghost", "Shadows"):
+        _flac(template, library / "Aero Chord" / "[TR24]" / f"{name}.flac", name, "Aero Chord")
+
+
+def _old_rule(monkeypatch):
+    """The folder rule before SINGLES-1: no group is nominated."""
+    real = scanner.assign_dir_albums
+    monkeypatch.setattr(scanner, "assign_dir_albums",
+                        lambda d, files, bound=frozenset(), nominate=True: real(d, files, bound, nominate=False))
+    return real
+
+
+def test_an_artist_folder_and_its_bracketed_folder_are_one_album_of_two_copies(cur, library, template):
+    _clean(cur)
+    _aero_chord(template, library)
+    assert _scan()["added"] == 4
+    bucket = str(loose_album_uuid("Aero Chord"))
+    copies = _copies(cur)
+    assert copies == {
+        "Music/Aero Chord": (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord"),
+        "Aero Chord/[TR24]": (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord"),
+    }
+    cur.execute("SELECT release_year, title_latin FROM albums WHERE id = %s", (bucket,))
+    assert cur.fetchone() == (None, "other tracks")
+    cur.execute("SELECT artist_id::text FROM album_artists WHERE album_id = %s AND role = 'primary'", (bucket,))
+    assert cur.fetchall() == [(str(artist_uuid("Aero Chord")),)]
+    # a third loose file read later joins the copy its folder holds
+    _flac(template, library / "Aero Chord" / "Ascend.flac", "Ascend", "Aero Chord")
+    assert _scan()["added"] == 1
+    assert _copies(cur) == copies
+    cur.execute("SELECT count(*) FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id "
+                "WHERE av.album_id = %s", (bucket,))
+    assert cur.fetchone() == (5,)
+
+
+def test_a_numbered_untagged_album_a_release_folder_and_a_pile_naming_no_artist_stay(cur, library, template):
+    _clean(cur)
+    for n, name in enumerate(("Kukushka", "Gruppa Krovi", "Zvezda"), 1):
+        _flac(template, library / "Kino" / f"{n:02d}.flac", name, "Kino", track=n)
+    for name in ("Surface", "Ghost"):
+        _flac(template, library / "Aero Chord" / "Surface EP" / f"{name}.flac", name, "Aero Chord")
+    for a in ("Ana", "Bo", "Cy"):
+        _flac(template, library / "Trap" / "[VA]" / f"{a}.flac", f"{a} Song", a, album=f"{a} EP", track=1)
+    _scan()
+    copies = _copies(cur)
+    assert copies["Music/Kino"][:3] == (str(album_uuid("Kino", "Kino")), "Kino", False)
+    assert copies["Aero Chord/Surface EP"][:3] == (str(album_uuid("Surface EP", "Aero Chord")), "Surface EP",
+                                                    False)
+    assert copies["Trap/[VA]"][:3] == (str(album_uuid("[VA]", VARIOUS_ARTISTS)), "[VA]", False)
+    cur.execute("SELECT count(*) FROM albums WHERE loose")
+    assert cur.fetchone() == (0,)
+
+
+def test_the_data_step_moves_what_the_rule_makes_loose_once_and_no_track_id(cur, library, template,
+                                                                             monkeypatch):
+    """loose_tracks_v1 on a library an older scan read: the copies the rule
+    now makes loose go to the bucket through the one mover; a copy whose
+    album the canon bound, a release's folder and the rest stay; the tracks
+    keep their ids; a session's album follows the rename; a second run
+    moves nothing."""
+    _clean(cur)
+    _aero_chord(template, library)
+    for name in ("North", "South"):
+        _flac(template, library / "Bo" / f"{name}.flac", name, "Bo")
+    for name in ("Surface", "Ghost"):
+        _flac(template, library / "Aero Chord" / "Surface EP" / f"{name}.flac", name, "Aero Chord")
+    real = _old_rule(monkeypatch)
+    _scan()
+    monkeypatch.setattr(scanner, "assign_dir_albums", real)
+    before = _copies(cur)
+    old = before["Music/Aero Chord"][0]
+    assert before["Music/Aero Chord"][:3] == (str(album_uuid("Aero Chord", "Aero Chord")), "Aero Chord", False)
+    assert before["Aero Chord/[TR24]"][1] == "[TR24]"
+    # Bo's folder album the canon bound stays; Aero Chord's the AI canon
+    # judged keeps no copy out (§9)
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' WHERE id = %s",
+                (RG, before["Music/Bo"][0]))
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai', release_year = 2016 "
+                "WHERE id = %s", (str(uuid.uuid4()), old))
+    session = str(uuid.uuid4())
+    cur.execute("INSERT INTO listening_sessions (id, origin, title, origin_album_id) "
+                "VALUES (%s, 'album', 'Aero Chord', %s)", (session, old))
+    ids = _track_ids(cur)
+
+    assert scanner.move_loose_tracks() == {"copies": 2, "files": 4, "albums_touched": 3}
+    bucket = str(loose_album_uuid("Aero Chord"))
+    after = _copies(cur)
+    assert after["Music/Aero Chord"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
+    assert after["Aero Chord/[TR24]"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
+    assert after["Music/Bo"] == before["Music/Bo"]
+    assert after["Aero Chord/Surface EP"] == before["Aero Chord/Surface EP"]
+    cur.execute("SELECT count(*) FROM albums WHERE id = ANY(%s::uuid[])",
+                ([old, before["Aero Chord/[TR24]"][0]],))
+    assert cur.fetchone() == (0,)
+    cur.execute("SELECT release_year FROM albums WHERE id = %s", (bucket,))
+    assert cur.fetchone() == (None,)
+    cur.execute("SELECT origin_album_id::text FROM listening_sessions WHERE id = %s", (session,))
+    assert cur.fetchone() == (bucket,)
+    assert _track_ids(cur) == ids
+
+    assert scanner.move_loose_tracks() == {"copies": 0, "files": 0, "albums_touched": 0}
+    # a re-read of the folders places every file where the step did
+    for f in sorted((library / "Aero Chord").rglob("*.flac")):
+        _tag(f, genre="Trap")
+    _scan()
+    assert _copies(cur) == after
+
+
+def test_an_artist_rename_rekeys_the_bucket_and_a_renormalisation_keeps_it(cur, library, template):
+    from canon.identity import recanonicalize_artist
+    from canon.migrations import _renormalize_albums, _verify_identities
+    from database import SessionLocal
+    _clean(cur)
+    _aero_chord(template, library)
+    _scan()
+    with SessionLocal() as db:
+        assert _verify_identities(db)["albums_single_primary"] == 0
+        assert _renormalize_albums(db, dry_run=True)["changing"] == 0
+        recanonicalize_artist(db, artist_uuid("Aero Chord"), "Aero Chord Music", rekey=True)
+        db.commit()
+    renamed = str(loose_album_uuid("Aero Chord Music"))
+    assert {v[:3] for v in _copies(cur).values()} == {(renamed, LOOSE_NAME, True)}
+    with SessionLocal() as db:
+        assert _verify_identities(db)["albums_single_primary"] == 0
+        assert _renormalize_albums(db, dry_run=True)["changing"] == 0
+
+
+# -- the canon's last word (§9) ------------------------------------------------
+
+@pytest.fixture
+def node(cur, library, scratch_dsn, monkeypatch):
+    import mb_fakes
+    from desktop.p2p import mb_asks
+    conn, pool, engine = mb_fakes.slice_fed(scratch_dsn, monkeypatch)
+    mb_fakes.FakeMusicBrainz().install(monkeypatch)
+    with conn.cursor() as c:
+        c.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"20261121-002203\"') "
+                  "ON CONFLICT DO NOTHING", (mb_asks.DUMP_MARKER,))
+    _clean(cur)
+    yield conn
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+TITLES = ("Northern Lights", "Glass Harbour", "Quiet Engines")
+
+
+def _release(cur, titles=TITLES):
+    """MusicBrainz's "Album Title" by Artist: `titles`, 3 s each, as the files."""
+    from mb_fakes import Slice
+    s = Slice(cur)
+    credit = s.credit((s.artist(ARTIST_MBID, "Artist"), "Artist"))
+    s.release(str(uuid.uuid4()), "Album Title", s.release_group(RG, "Album Title", credit), credit,
+              [(t, 3000, str(uuid.uuid4())) for t in titles])
+
+
+def _apply():
+    from canon import content
+    return content.apply_artist(str(artist_uuid("Artist")), "Artist")
+
+
+def _layout(template, library):
+    """Artist/Album Title/[TR24]: a whole album with no album tag and no
+    numbers; and a stray single in the artist's own folder."""
+    for t in TITLES:
+        _flac(template, library / "Artist" / "Album Title" / "[TR24]" / f"{t}.flac", t, "Artist")
+    _flac(template, library / "Artist" / "Stray.flac", "Stray", "Artist")
+
+
+def test_a_copy_the_cascade_binds_leaves_the_loose_tracks_under_its_folder_s_name(node, cur, library, template):
+    _layout(template, library)
+    _scan()
+    bucket = str(loose_album_uuid("Artist"))
+    assert {v[0] for v in _copies(cur).values()} == {bucket}
+
+    # no MusicBrainz row names the artist yet: nothing is lifted
+    assert _apply()["lifted"] == 0
+    with node.cursor() as c:
+        _release(c)
+    st = _apply()
+    assert st["lifted"] == 1
+    lifted = str(album_uuid("Album Title", "Artist"))
+    copies = _copies(cur)
+    assert copies["Album Title/[TR24]"] == (lifted, "Album Title", False, RG, "overlap_verified",
+                                           "Album Title", "Artist")
+    assert copies["Music/Artist"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Artist")
+    cur.execute("""SELECT count(*) FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                    WHERE av.album_id = %s AND mf.recording_mbid IS NOT NULL""", (lifted,))
+    assert cur.fetchone() == (3,)
+
+    # it stays out: a re-read of its folder, and the canon again
+    for t in TITLES:
+        _tag(library / "Artist" / "Album Title" / "[TR24]" / f"{t}.flac", genre="Ambient")
+    assert _scan()["reread"] == 3
+    assert _copies(cur) == copies
+    assert _apply()["lifted"] == 0
+    assert _copies(cur) == copies
+
+
+def test_a_copy_the_cascade_does_not_bind_stays_in_the_loose_tracks(node, cur, library, template):
+    _layout(template, library)
+    _scan()
+    with node.cursor() as c:
+        _release(c, ("Other One", "Other Two", "Other Three"))
+    assert _apply()["lifted"] == 0
+    bucket = str(loose_album_uuid("Artist"))
+    assert {v[:4] for v in _copies(cur).values()} == {(bucket, LOOSE_NAME, True, None)}
+
+
+def test_the_canon_never_gives_the_loose_tracks_a_group(node, cur, library, template):
+    """Two folders of singles whose tracks together are one release: the
+    bucket's tracks bind their recordings as any album's do, but neither
+    copy covers the release alone, so nothing lifts, and no tier gives the
+    bucket the group its tracks cover — the cascade, the positional tier;
+    and it is never arriving, whatever its files' totals say."""
+    from canon import content, positional
+    four = TITLES + ("Low Tide",)
+    for n, t in enumerate(four):
+        folder = library / "Artist" if n < 2 else library / "Artist" / "[TR24]"
+        _flac(template, folder / f"{t}.flac", t, "Artist", album=f"{t} (Single)", track=n % 2 + 1, totals=9)
+    _scan()
+    bucket = str(loose_album_uuid("Artist"))
+    assert {v[0] for v in _copies(cur).values()} == {bucket}
+    with node.cursor() as c:
+        _release(c, four)
+    plan = content.resolve_artist(str(artist_uuid("Artist")), "Artist")
+    entry = next(a for a in plan["albums"] if a["album_id"] == bucket)
+    assert entry["verified"] and entry["rg_mbid"] is None and plan["lifts"] == []
+    content.apply_artist(str(artist_uuid("Artist")), "Artist", plan)
+    assert content.arriving_albums([bucket]) == set()
+    assert positional.run()["copies"] == 0
+    cur.execute("SELECT musicbrainz_id, mb_match_confidence, loose FROM albums WHERE id = %s", (bucket,))
+    assert cur.fetchone() == (None, None, True)
+    cur.execute("""SELECT count(*) FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                    WHERE av.album_id = %s AND mf.recording_mbid IS NOT NULL""", (bucket,))
+    assert cur.fetchone() == (4,)
+    with pytest.raises(Exception, match="chk_albums_loose_ungrouped"):
+        cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (RG, bucket))
+
+
+# -- a share carries the kind (D3) ----------------------------------------------
+
+def test_a_share_carries_the_kind_and_a_scan_corrects_a_row_from_before(cur, library, template, scratch_dsn):
+    import psycopg2
+    import seed_export
+    import seed_import
+    _clean(cur)
+    _aero_chord(template, library)
+    _scan()
+    bucket = str(loose_album_uuid("Aero Chord"))
+    conn = psycopg2.connect(scratch_dsn)
+    try:
+        rows = dict(seed_export.structural_sections(conn, [bucket], [], []))["albums"]
+        conn.rollback()
+        assert [(r["id"], r["title"], r["loose"], r["musicbrainz_id"]) for r in rows] == \
+            [(bucket, LOOSE_NAME, True, None)]
+        for before_the_kind in (False, True):
+            cur.execute("TRUNCATE tracks, albums, artists CASCADE")
+            row = {k: v for k, v in rows[0].items() if not (before_the_kind and k == "loose")}
+            seed_import.insert_structural(conn, {"albums": [row]}, fold=False)
+            cur.execute("SELECT loose, imported FROM albums WHERE id = %s", (bucket,))
+            assert cur.fetchone() == (not before_the_kind, True)
+    finally:
+        conn.close()
+    # a row a bundle from before the kind brought takes it from the files' scan
+    _scan()
+    cur.execute("SELECT loose, title FROM albums WHERE id = %s", (bucket,))
+    assert cur.fetchone() == (True, LOOSE_NAME)
+    assert {v[0] for v in _copies(cur).values()} == {bucket}

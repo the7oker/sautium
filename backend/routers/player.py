@@ -3663,14 +3663,15 @@ def _album_rows(album_id: str) -> list[dict]:
     with nothing else streams like a phantom. A track none of whose copies
     opens here now has `id` None and `why` ('disk' | 'away'); the others
     carry `id` + `location` (queue.items_for_owned_rows). All carry the
-    track UUID and the album's."""
+    track UUID and the album's. An artist's loose tracks play A–Z, as their
+    page lists them: no position is theirs (SINGLES-1)."""
     return _db_query(f"""
         SELECT CASE WHEN here THEN id END AS id, location, track_id, %(id)s AS album_id,
                title, track_number, artist, album, why
         FROM (
             SELECT DISTINCT ON (f.track_id)
                    f.id, f.location::text AS location, f.track_id::text AS track_id,
-                   f.disc_number, f.track_number, t.title,
+                   f.disc_number, f.track_number, t.title, al.loose,
                    a.name AS artist, al.title AS album, f.here, {not_here_why('f')} AS why
             FROM ({ALBUM_FILES}) f
             JOIN tracks t ON t.id = f.track_id
@@ -3682,7 +3683,7 @@ def _album_rows(album_id: str) -> list[dict]:
             ORDER BY f.track_id, {owned_rank('f')}, (f.absent_since IS NOT NULL),
                      {best_rip_order('f')}
         ) picked
-        ORDER BY disc_number NULLS FIRST, track_number
+        ORDER BY CASE WHEN loose THEN lower(title) END, disc_number NULLS FIRST, track_number
     """, {"id": album_id, "hqp_id": active_hqp_endpoint(), "gone": _gone()})
 
 

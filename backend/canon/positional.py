@@ -106,12 +106,13 @@ def _norm(col: str) -> str:
 # The copies of albums no release group holds whose files (here or at an
 # HQPlayer) give each position once: (disc, track) numbered on every file.
 # A group the AI canon gave holds none: a judgment, which a sure fit
-# replaces (`musicbrainz_id` is this tier's own group alone).
+# replaces (`musicbrainz_id` is this tier's own group alone). An artist's
+# loose tracks are no release: never a copy of this tier's (SINGLES-1).
 _COPIES_SQL = """
 WITH al AS (
     SELECT id, CASE WHEN mb_match_confidence = 'positional' THEN musicbrainz_id END AS musicbrainz_id
       FROM albums
-     WHERE musicbrainz_id IS NULL OR mb_match_confidence IN ('positional', 'ai')),
+     WHERE (musicbrainz_id IS NULL OR mb_match_confidence IN ('positional', 'ai')) AND NOT loose),
 f AS (
     SELECT av.id AS v, av.album_id, 'media_files' AS tbl, mf.id AS fid, mf.track_id,
            coalesce(mf.disc_number, 1) AS dn, mf.track_number AS tn,

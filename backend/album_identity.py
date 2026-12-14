@@ -16,6 +16,13 @@ directory maps to albums depends on its shape (``assign_dir_albums``):
 * Otherwise (one group, not a fold) the directory is a plain single album and is
   left to the caller's default per-file path.
 
+A group a fold or a missing album tag would title by its folder is an
+artist's LOOSE tracks instead when the folder's name says no album is there
+(SINGLES-1, B-400): all of an artist's such groups, in whatever folders, are
+one album (`uuid_utils.loose_album_uuid`), each folder one copy of it. The
+canon's binding of a copy to a release is an input here, never a second
+writer: a copy it bound stays, or leaves the loose tracks, as that album.
+
 Per-track artist/title stay from each file's own tags, so track identity and
 dedupe are unchanged; a VA-credited fold falls out of the MB release-group canon,
 which is what stops a mix from stealing a real album's identity. Best-effort:
@@ -34,6 +41,19 @@ from discography import release_match_key
 from uuid_utils import normalize
 
 VARIOUS_ARTISTS = "Various Artists"
+
+# An artist's loose tracks (SINGLES-1, B-400): the groups the folder rule
+# would title by a folder whose name says no album is there — the artist's
+# own name, or a bracketed mark (`[TR24]`, `[MP3]`, `[bandcamp]`) — form ONE
+# album per artist, whatever folders they sit in (uuid_utils.
+# loose_album_uuid). LOOSE is such a group's raw title (album_variants.
+# raw_title): group_key keeps it as itself, and no tag's key is it (_album_key
+# folds every '#' away), so an album tagged "Loose" never meets it.
+# LOOSE_NAME is what the album is called (the owner's Q1, 2026-12-14); it is
+# not in the id, so renaming it is an UPDATE of the rows' titles.
+LOOSE = "#loose"
+LOOSE_NAME = "Other tracks"
+_BRACKET_MARK_RE = re.compile(r"^\[[^\]]*\]$")
 
 # A disc/CD/part marker plus the descriptive subtitle and catalog junk that
 # trails it, to END of string: "Ummagumma CD1 Live Album (2011, 50999…)",
@@ -71,8 +91,68 @@ def group_key(album_title: Optional[str], album_credit: Optional[str]) -> Tuple[
     (_album_key: disc and part markers folded) and the album credit's
     identity. A file whose assignment has the key of a copy its folder — or,
     for a disc folder, a sibling disc folder — already holds belongs to that
-    copy's album, wherever the canon has moved it since."""
-    return _album_key(album_title), normalize((album_credit or "").strip())
+    copy's album, wherever the canon has moved it since. A loose group's
+    title (LOOSE) is its own key."""
+    key = LOOSE if album_title == LOOSE else _album_key(album_title)
+    return key, normalize((album_credit or "").strip())
+
+
+def bracket_mark(name: Optional[str]) -> bool:
+    """A folder named by a bracketed mark (`[TR24]`, `[MP3]`, `[VA]`): a
+    format, a source or a pile, never an album's title."""
+    return bool(_BRACKET_MARK_RE.match((name or "").strip()))
+
+
+def _folder_names(directory_path: str) -> List[str]:
+    """The folder names of a path, its leaf first."""
+    parts = (directory_path or "").replace("\\", "/").rstrip("/").split("/")
+    return [p for p in reversed(parts) if p]
+
+
+def lifted_title(directory_path: str) -> str:
+    """The title a copy the rule nominated takes when the canon binds it to
+    a release (SINGLES-1 §9): its folder's name — for a bracketed leaf
+    (`Album Title/[TR24]`) the nearest ancestor's that is no bracket mark,
+    which names the release where a mark names its format."""
+    names = _folder_names(directory_path)
+    return next((n for n in names if not bracket_mark(n)), names[0] if names else "")
+
+
+def _numbered_tracklist(group: List[dict]) -> bool:
+    """The group's files number a tracklist of their own: every file
+    numbered, each disc a run 1..N, two files at least — an untagged
+    self-titled album, never a pile of loose tracks."""
+    if len(group) < 2 or any(f["track"] is None for f in group):
+        return False
+    per_disc: dict = defaultdict(list)
+    for f in group:
+        per_disc[f["disc"] or 1].append(f["track"])
+    return all(sorted(nums) == list(range(1, len(nums) + 1)) for nums in per_disc.values())
+
+
+def _loose_credit(folder_name: str, container: str, credit: str, group: List[dict],
+                  untagged: bool) -> Optional[str]:
+    """The artist whose loose tracks a group titled by its folder is
+    (SINGLES-1 §3.1), else None. Its folder's name says no album is here —
+    the group's one credited artist's name, or a bracketed mark — or, for a
+    group credited to Various Artists, its container folder (the folder, or
+    a bracketed leaf's parent) names an artist credited on one of its files
+    (an artist's remixes and features, the owner's Q3), who is then the
+    credit. An untagged group that numbers a tracklist of its own stays an
+    album (an untagged self-titled rip). The owner's own words for a folder
+    ("other", "best", "Singles") name no artist and are no mark: they stay."""
+    if untagged and _numbered_tracklist(group):
+        return None
+    if credit != VARIOUS_ARTISTS:
+        if bracket_mark(folder_name) or normalize(folder_name) == normalize(credit):
+            return credit
+        return None
+    want = normalize(container)
+    for f in group:
+        for name in (f["artist_key"], f.get("artist")):
+            if name and name.strip() and normalize(name) == want:
+                return name.strip()
+    return None
 
 
 def _album_key(title: Optional[str]) -> str:
@@ -177,16 +257,42 @@ def _rep_artist(group: List[dict]) -> str:
 
 
 def assign_dir_albums(
-    folder_name: str, files: List[dict]
+    directory_path: str, files: List[dict], bound: frozenset = frozenset(), nominate: bool = True,
 ) -> Optional[Dict[str, Tuple[str, str, Optional[int], Optional[int]]]]:
     """Map each file in a directory to ``(album_title, album_artist,
     track_override, disc_override)``, or ``None`` when the directory is a plain
     single album that needs no reshaping (the caller keeps each file's own tags).
 
-    ``files`` is a list of ``{album, disc, track, artist_key, path}``. A
+    ``files`` is a list of ``{album, disc, track, artist_key, artist, path}``
+    (``artist``, the track artist, is read only by the loose rule). A
     ``track``/``disc`` override of ``None`` means "keep the file's own value".
     See the module docstring for the FOLD vs SPLIT decision.
+
+    A group the folder would title (a fold, or a group with no album tag) is
+    an artist's loose tracks when its folder's name says no album is here
+    (_loose_credit): it takes the title LOOSE and that artist as its credit.
+    The canon has the last word (SINGLES-1 §9): ``bound`` holds the groups
+    (group_key) of the folder's copies whose album the canon bound to a
+    release — a copy found as a folder album, or one the canon lifted out of
+    the artist's loose tracks under its lifted_title — and such a group keeps
+    that assignment. ``nominate`` False is the rule before SINGLES-1: what an
+    older copy was minted under (scanner.backfill_variant_groups).
     """
+    folder_name = os.path.basename((directory_path or "").replace("\\", "/").rstrip("/"))
+    names = _folder_names(directory_path)
+    container = names[1] if bracket_mark(folder_name) and len(names) > 1 else folder_name
+
+    def placed(title: str, credit: str, group: List[dict], untagged: bool) -> Tuple[str, str]:
+        if not nominate:
+            return title, credit
+        loose = _loose_credit(folder_name, container, credit, group, untagged)
+        if loose is None or group_key(title, credit) in bound:
+            return title, credit
+        lifted = lifted_title(directory_path)
+        if group_key(lifted, loose) in bound:
+            return lifted, loose
+        return LOOSE, loose
+
     groups: Dict[str, List[dict]] = defaultdict(list)
     for f in files:
         groups[_album_key(f["album"])].append(f)
@@ -209,21 +315,22 @@ def assign_dir_albums(
             return None
 
     if fold:
-        artist = folder_album_artist(akeys)
+        title, artist = placed(folder_name, folder_album_artist(akeys), files, untagged=False)
         renumber = has_duplicate_positions([(f["disc"], f["track"]) for f in files])
         order: Dict[str, int] = {}
         if renumber:
             for i, f in enumerate(sorted(files, key=lambda x: _basename(x["path"]).lower()), 1):
                 order[f["path"]] = i
-        return {f["path"]: (folder_name, artist,
+        return {f["path"]: (title, artist,
                             order.get(f["path"]) if renumber else None,
                             1 if renumber else None)
                 for f in files}
 
     out: Dict[str, Tuple[str, str, Optional[int], Optional[int]]] = {}
     for g in groups.values():
-        title = _rep_title(g) or folder_name
-        artist = _rep_artist(g)
+        tagged = _rep_title(g)
+        title, artist = (tagged, _rep_artist(g)) if tagged else \
+            placed(folder_name, _rep_artist(g), g, untagged=True)
         # A sub-album that occupies one non-1 disc within the box reads as disc 1
         # once it stands alone; a genuinely multi-disc group keeps its numbering.
         discs = {(f["disc"] or 1) for f in g}

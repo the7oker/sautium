@@ -18,7 +18,8 @@ silently dropped (logged at debug level by the caller if needed).
 
 from db_pool import db_query
 from playback.manager import active_hqp_endpoint
-from sql_queries import ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_away, best_rip_order, owned_rank
+from sql_queries import (ARTIST_COMPOSER_ONLY, ARTIST_OWNED, HERE, album_away, best_rip_order, loose_artist,
+                         owned_rank)
 
 
 def hydrate_artists(artist_ids: list[str]) -> list[dict]:
@@ -106,7 +107,8 @@ def hydrate_albums(album_ids: list[str]) -> list[dict]:
                EXISTS (SELECT 1 FROM album_variants av5
                        WHERE av5.album_id = al.id) AS is_owned,
                -- his album none of whose files opens here now: the tile's mark (B-152)
-               {album_away('al.id')} AS not_here
+               {album_away('al.id')} AS not_here,
+               {loose_artist('al')} AS loose_artist_id
         FROM albums al
         WHERE al.id::text = ANY(%(ids)s)
     """, {"ids": list(album_ids), "gone": gone_prefixes()})

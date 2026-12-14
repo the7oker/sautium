@@ -37,7 +37,7 @@ from pydantic import BaseModel, Field
 from db_pool import Listener, db_query, db_query_one, db_query_with_ef_search
 from playback import substitute
 from playback.queue import gone_prefixes
-from sql_queries import album_away, not_here_why, track_files
+from sql_queries import album_away, loose_artist, not_here_why, track_files
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,9 @@ FAVOURITE_WINDOW_DAYS = 730
 
 
 # Subqueries shared by the album shelves to fetch the album-tile-row
-# contract: {is_owned, artist, cover_url, cover_id, media_file_id, not_here}.
+# contract: {is_owned, artist, cover_url, cover_id, media_file_id, not_here,
+# loose_artist_id}. `loose_artist_id`: the artist whose loose tracks the
+# album is (sql_queries.loose_artist), whose photo the tile wears.
 # A phantom album has no files, so the artist falls back to the album credit
 # and its art is the CAA cover_url (the frontend's coverUrl() prefers it).
 # `is_owned`: a file of it is the owner's (owned_files: here or in an
@@ -146,7 +148,8 @@ _ALBUM_TILE_SUBQUERIES = f"""
      JOIN album_variants av4 ON av4.id = mf4.album_variant_id
      WHERE av4.album_id = al.id
      ORDER BY mf4.disc_number, mf4.track_number
-     LIMIT 1) AS media_file_id
+     LIMIT 1) AS media_file_id,
+    {loose_artist('al')} AS loose_artist_id
 """
 
 
@@ -355,7 +358,8 @@ def get_new_in_library(
                 JOIN album_variants av4 ON av4.id = mf4.album_variant_id
                 WHERE av4.album_id = ak.album_id
                 ORDER BY mf4.disc_number, mf4.track_number
-                LIMIT 1) AS media_file_id
+                LIMIT 1) AS media_file_id,
+               {loose_artist('al')} AS loose_artist_id
         FROM album_keys ak
         JOIN albums al ON al.id = ak.album_id
         ORDER BY ak.entered DESC, ak.arrived DESC, ak.album_id DESC

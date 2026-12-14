@@ -150,11 +150,11 @@ design records live in their area's doc:
   quote them as totals. LB slices are a family apart from MB's; widening the
   blob means bumping its context AND wiping every node's ledgers.
 - **UUID v5 for all shareable entities**: `uuid5(NAMESPACE,
-  "entity_type:{normalize(identifier)}")`, namespace
-  `adc1ec0b-2c81-5e26-9938-a369c6f7a5e1` (`backend/uuid_utils.py`). Changing
+  "entity_type:{normalize(identifier)}")` (`backend/uuid_utils.py`). Changing
   `normalize`/`normalize_key` is an identity migration: bump
-  `IDENTITY_RULE`. A title's place in its tracklist (`occurrence`) is an
-  input of a track's id; every rule that recomputes an id takes it.
+  `IDENTITY_RULE`. A track's id takes its title's place in its tracklist
+  (`occurrence`), an album's its kind (`loose`); so does every rule that
+  recomputes one.
 - **A file's title and primary artist are a function of the file and
   MusicBrainz alone** (`canon.occurrence.file_identity`, the one writer;
   `occurrence.settle_copies`, the one replay).

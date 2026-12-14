@@ -246,8 +246,16 @@ CREATE TABLE IF NOT EXISTS albums (
     mb_match_confidence mb_match_confidence, -- how musicbrainz_id was matched (NULL = none)
     cover_url TEXT,                         -- external cover (Cover Art Archive) for phantom albums with no local files
     user_rating NUMERIC(3, 2) CHECK (user_rating >= 0 AND user_rating <= 5),
+    -- The album's kind (SINGLES-1, B-400): an artist's loose tracks, the
+    -- groups the folder rule would title by a folder that names no album —
+    -- one album per artist (uuid_utils.loose_album_uuid), whose id holds no
+    -- title. An input of the id as the title is: a rule that recomputes an
+    -- album's id from its row takes it. It is no release, so no tier of the
+    -- canon gives it a group (chk_albums_loose_ungrouped).
+    loose BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT chk_albums_loose_ungrouped CHECK (NOT loose OR musicbrainz_id IS NULL)
 );
 
 CREATE TABLE IF NOT EXISTS tracks (
@@ -3046,6 +3054,9 @@ CREATE INDEX IF NOT EXISTS idx_albums_release_year ON albums(release_year);
 -- release-group MBID lookups: phantom upsert/reconcile and cross-artist
 -- owned checks key on it (~70k phantom rows carry one)
 CREATE INDEX IF NOT EXISTS idx_albums_mbid ON albums(musicbrainz_id) WHERE musicbrainz_id IS NOT NULL;
+-- an artist's loose tracks: a few rows the canon's passes and the loose
+-- rule's step look up among the albums
+CREATE INDEX IF NOT EXISTS idx_albums_loose ON albums(id) WHERE loose;
 CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
 -- The sync walk asks a peer that had nothing new for the tracks written since
 -- (sync_queries.get_incomplete_since).
