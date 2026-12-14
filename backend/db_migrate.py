@@ -147,8 +147,20 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      composer step (`composer_commas_v2`, the same day) derives
      once the comma tracks whose last `&` / `and` is now the list's
      (credits._parts, B-136); the composers left holding nothing go by the
-     derive's own sweep. The MB facts step (`mb_facts_wake_v1`, 2026-12-01,
-     NODE-FIXES-2 B-215) wakes once the owned artists a pass stamped before
+     derive's own sweep. The third (`composer_commas_v3`, 2026-12-14,
+     COMPOSER-SORT-1) derives once the comma tracks the rule now names
+     otherwise — a one-comma value whose turned name the node knows (an
+     artist row something besides a credit holds, or another file's
+     composer) is that name; "Sir" and "Dame" join their name as a
+     generational suffix does ("Bax, Arnold, Sir"); a first part a
+     lower-case particle begins is one surname ("de Falla, Manuel") — and
+     then gives the credits derived before delta 120 the names they were
+     written from (track_credits.written; credits.fill_written), where a
+     track's credits are what a derive would write: the same artists, or
+     names the same folded (an accent the canon merged). A credit the canon
+     moved otherwise keeps NULL and resolves by name, as before. The MB
+     facts step (`mb_facts_wake_v1`, 2026-12-01, NODE-FIXES-2 B-215) wakes
+     once the owned artists a pass stamped before
      their MB facts were here: every one on a node holding the dump (a load
      woke none until then), those whose name no slice has answered on a node
      fed by slices; from then on a dump's arrival wakes every owned artist
@@ -466,6 +478,17 @@ def _rederive_play_stats(conn) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT DISTINCT track_id::text FROM listening_history")
         return refresh_play_stats(cur, [r[0] for r in cur.fetchall()])
+
+
+def _composers_once(step):
+    """A composer step in one session of the derive's own (credits works on
+    the ORM session, this runner on a raw connection), committed whole."""
+    import credits
+    from database import get_db_context
+    with get_db_context() as db:
+        done = step(db, credits)
+        db.commit()
+    return done
 
 
 def _wake_owned_canon(conn) -> int:
@@ -1508,11 +1531,7 @@ def apply_pending() -> dict:
             _mark(conn, "canon_cost2_v1")
 
         if not _marked(conn, "composer_commas_v1"):
-            from credits import rederive_commas
-            from database import get_db_context
-            with get_db_context() as db:
-                out["composer_commas"] = rederive_commas(db)
-                db.commit()
+            out["composer_commas"] = _composers_once(lambda db, credits: credits.rederive_commas(db))
             _mark(conn, "composer_commas_v1")
 
         if not _marked(conn, "track_occurrences_v1"):
@@ -1522,12 +1541,13 @@ def apply_pending() -> dict:
             _mark(conn, "track_occurrences_v1")
 
         if not _marked(conn, "composer_commas_v2"):
-            from credits import rederive_commas
-            from database import get_db_context
-            with get_db_context() as db:
-                out["composer_commas_v2"] = rederive_commas(db)
-                db.commit()
+            out["composer_commas_v2"] = _composers_once(lambda db, credits: credits.rederive_commas(db))
             _mark(conn, "composer_commas_v2")
+
+        if not _marked(conn, "composer_commas_v3"):
+            out["composer_commas_v3"], out["composer_written"] = _composers_once(
+                lambda db, credits: (credits.rederive_commas(db), credits.fill_written(db)))
+            _mark(conn, "composer_commas_v3")
 
         # Before the seed, whose album of the same id would otherwise land
         # on a leftover's row and slots.

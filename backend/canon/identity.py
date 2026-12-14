@@ -352,11 +352,12 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             SELECT :new, artist_id, role FROM track_artists WHERE track_id = :old
             ON CONFLICT DO NOTHING"""), p)
         db.execute(text("""
-            INSERT INTO track_credits (track_id, role, artist_id, source, position)
+            INSERT INTO track_credits (track_id, role, artist_id, source, position, written)
             SELECT :new, o.role, o.artist_id, o.source,
                    o.position + COALESCE((SELECT max(x.position) + 1 FROM track_credits x
                                            WHERE x.track_id = :new AND x.role = o.role
-                                             AND x.source = o.source), 0)
+                                             AND x.source = o.source), 0),
+                   o.written
             FROM track_credits o WHERE o.track_id = :old
             ON CONFLICT DO NOTHING"""), p)
         # a derive the old track still waited for is the survivor's to do:

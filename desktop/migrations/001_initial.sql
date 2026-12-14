@@ -336,6 +336,12 @@ CREATE TABLE IF NOT EXISTS track_credits (
     artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE RESTRICT ON UPDATE CASCADE,
     source track_credit_source NOT NULL,
     position SMALLINT NOT NULL,   -- the order the source names them in
+    -- The name a 'tag' credit was derived from (written by the derive,
+    -- credits._derive; COMPOSER-SORT-1, 2026-12-14): a derive keeps the
+    -- credit's artist while the name it is written from stands, whatever the
+    -- canon renamed or merged that artist into since — raw against raw, as a
+    -- re-read keeps a file's links. NULL where no name was kept.
+    written TEXT,
     PRIMARY KEY (track_id, role, artist_id, source)
 );
 
@@ -1191,6 +1197,10 @@ CREATE INDEX IF NOT EXISTS idx_hqp_library_files_track_id ON hqp_library_files(t
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_path ON hqp_library_files(hqp_path);
 CREATE INDEX IF NOT EXISTS idx_hqp_library_files_recording_mbid
     ON hqp_library_files(recording_mbid) WHERE recording_mbid IS NOT NULL;
+-- Whether any file writes a name as its composer: evidence that an inverted
+-- value turned is that person (credits._known_turned, at every derive that
+-- holds one; COMPOSER-SORT-1)
+CREATE INDEX IF NOT EXISTS idx_hqp_library_files_raw_composers ON hqp_library_files USING gin (raw_composers);
 
 CREATE TABLE IF NOT EXISTS covers (
     id UUID PRIMARY KEY,                             -- uuid5(NS, 'cover:' || hash_hex)
@@ -3101,6 +3111,8 @@ CREATE INDEX IF NOT EXISTS idx_album_variants_entered_desc
 CREATE INDEX IF NOT EXISTS idx_media_files_track_id ON media_files(track_id);
 CREATE INDEX IF NOT EXISTS idx_media_files_album_variant_id ON media_files(album_variant_id);
 CREATE INDEX IF NOT EXISTS idx_media_files_play_count ON media_files(play_count);
+-- as idx_hqp_library_files_raw_composers (credits._known_turned)
+CREATE INDEX IF NOT EXISTS idx_media_files_raw_composers ON media_files USING gin (raw_composers);
 -- One analysis source per track, enforced at the type level. Writers flip the
 -- flag in two statements (clear losers, then set the winner) — a single
 -- UPDATE can transiently hold two TRUE rows mid-statement and trip this.

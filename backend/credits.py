@@ -44,8 +44,19 @@ _JOINERS = re.compile(r"\s*;\s*|\s+/\s+")
 _LIST_COMMA = re.compile(r"\s*,\s+")
 
 # A generational suffix is part of the name before it ("Ray Parker, Jr."),
-# never a writer of its own.
-_SUFFIX = re.compile(r"(?:jr|sr|ii|iii|iv)\.?", re.IGNORECASE)
+# never a writer of its own; so is a title no surname is, as MusicBrainz's
+# sort names write it ("Bax, Arnold, Sir"). The only titles among 9 313
+# classical sort names are Sir, Dame and one Padre (COMPOSER-SORT-1 §2.4);
+# "Lord" or "Count" is also a surname ("Blackmore, Gillan, Glover, Lord,
+# Paice" is five writers).
+_SUFFIX = re.compile(r"(?:jr|sr|ii|iii|iv|sir|dame)\.?", re.IGNORECASE)
+
+# A nobiliary particle in lower case begins a surname ("de Falla, Manuel",
+# "van Dam, José"), never a given name; capitalised, "Van" and "Del" begin
+# given names too ("Van Morrison", "Del Shannon"), so case decides.
+_PARTICLES = frozenset({"de", "del", "della", "delle", "dei", "degli", "di", "da", "das", "do", "dos", "du",
+                        "des", "van", "von", "der", "den", "ter", "ten", "zu", "le", "la", "les", "lo",
+                        "af", "av"})
 
 # Inside a comma list the last part's "&" / "and" is the list's own joiner
 # ("Hans Zimmer, Klaus Badelt & Lisa Gerrard" is three writers; B-136): an
@@ -163,31 +174,64 @@ def _named_by_mb(db: Session, written: Set[str]) -> Dict[str, str]:
     return {r.v: r.name for r in rows}
 
 
+# An artist this node knows by the name `w.v` (identity `w.i`): an artists
+# row of that identity (the UUID v5 rule, or the name itself — a canon
+# rename keeps the id) that something besides a composer credit holds — a
+# performer here, an MBID's, an owned album's MusicBrainz credit, the
+# phantom layer's (an artist Last.fm named as another's similar). A
+# composer row an earlier derive minted, or turned a value to, is no
+# evidence of itself — nor are the similar edges its own page fetched (an
+# edge FROM it), which the owner's look at the row made, not a catalogue.
+_KNOWN_ARTIST = """EXISTS (SELECT 1 FROM artists a
+                    WHERE (a.id = w.i OR a.name = w.v)
+                      AND (EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
+                           OR EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = a.id)
+                           OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+                           OR EXISTS (SELECT 1 FROM similar_artists sa WHERE sa.similar_artist_id = a.id)
+                           OR EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = a.id)))"""
+
+
 def _known_whole(db: Session, values: Set[str]) -> Set[str]:
-    """The comma values that name an artist this node knows whole (Q15): an
-    artists row of that identity (the UUID v5 rule, or the name itself — a
-    canon rename keeps the id) that something besides a composer credit
-    holds — a performer here, the phantom layer's, an MBID's, a similar
-    edge's: a composer row an earlier derive minted is no evidence of
-    itself — or an MB artist's name or sort name among the rows the node
-    holds, the dump's or a slice's, folded as MB's naming folds
+    """The comma values that name an artist this node knows whole (Q15,
+    _KNOWN_ARTIST), or an MB artist's name or sort name among the rows the
+    node holds, the dump's or a slice's, folded as MB's naming folds
     (f_unaccent)."""
     if not values:
         return set()
     vs = sorted(values)
-    return set(db.execute(text("""
+    return set(db.execute(text(f"""
         SELECT w.v FROM unnest(CAST(:v AS text[]), CAST(:i AS uuid[])) AS w(v, i)
-         WHERE EXISTS (SELECT 1 FROM artists a
-                        WHERE (a.id = w.i OR a.name = w.v)
-                          AND (EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = a.id)
-                               OR EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = a.id)
-                               OR EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
-                               OR EXISTS (SELECT 1 FROM similar_artists sa WHERE sa.artist_id = a.id)
-                               OR EXISTS (SELECT 1 FROM similar_artists sa
-                                           WHERE sa.similar_artist_id = a.id)))
+         WHERE {_KNOWN_ARTIST}
             OR EXISTS (SELECT 1 FROM mb_artist m WHERE f_unaccent(m.name) = f_unaccent(w.v))
             OR EXISTS (SELECT 1 FROM mb_artist m WHERE f_unaccent(m.sort_name) = f_unaccent(w.v))"""),
         {"v": vs, "i": [str(artist_uuid(v)) for v in vs]}).scalars())
+
+
+def _known_turned(db: Session, values: Set[str]) -> Dict[str, str]:
+    """{value: its turned name} for the one-comma values whose turned name
+    ("Bach, Johann Sebastian" → "Johann Sebastian Bach") is an artist this
+    node knows (_KNOWN_ARTIST) or a name another file writes as its composer,
+    on any node (COMPOSER-SORT-1 §4.1): the person is here under his own
+    name, and the inverted value would make him a second row. A list turned
+    names nobody ("Loewe, Lerner" → "Lerner Loewe"). Neither evidence is the
+    value's own credit: the files' written names are read, never the rows a
+    derive made, so a turn that loses its evidence reads as written again."""
+    pairs = sorted((v, t) for v in values for t in [_turned(v)] if t)
+    if not pairs:
+        return {}
+    ts = [t for _v, t in pairs]
+    known = set(db.execute(text(f"""
+        SELECT w.v FROM unnest(CAST(:v AS text[]), CAST(:i AS uuid[])) AS w(v, i)
+         WHERE {_KNOWN_ARTIST}
+        UNION
+        SELECT n FROM (SELECT raw_composers FROM media_files WHERE raw_composers && CAST(:v AS text[])
+                       UNION ALL
+                       SELECT raw_composers FROM hqp_library_files
+                        WHERE raw_composers && CAST(:v AS text[])) f,
+                      unnest(f.raw_composers) n
+         WHERE n = ANY(CAST(:v AS text[]))"""),
+        {"v": ts, "i": [str(artist_uuid(t)) for t in ts]}).scalars())
+    return {v: t for v, t in pairs if t in known}
 
 
 def _last_part(value: str) -> str:
@@ -199,8 +243,8 @@ def _last_part(value: str) -> str:
 
 def _parts(value: str, known: Set[str] = frozenset()) -> List[str]:
     """A comma value's parts: the last one split at its "&" / "and" unless
-    it is `known` whole, a generational suffix joined to the part before
-    it."""
+    it is `known` whole, a generational suffix or a title joined to the part
+    before it."""
     split = [p.strip() for p in _LIST_COMMA.split(value)]
     last = _last_part(value)
     split[-1:] = [last] if last in known else [p.strip() for p in _LAST_JOINER.split(last)]
@@ -214,36 +258,45 @@ def _parts(value: str, known: Set[str] = frozenset()) -> List[str]:
 
 
 def _inverted_shape(parts: List[str]) -> bool:
-    """Two parts, the first one word of a spaced script, neither a word no
-    given name is: "Debussy, Claude" or "Loewe, Lerner", which no shape tells
+    """Two parts, the first one surname of a spaced script — one word, or
+    words a lower-case particle begins ("de Falla") — neither a word no given
+    name is: "Debussy, Claude" or "Loewe, Lerner", which no shape tells
     apart."""
-    return (len(parts) == 2 and not re.search(r"\s", parts[0])
+    return (len(parts) == 2
+            and (not re.search(r"\s", parts[0]) or parts[0].split()[0] in _PARTICLES)
             and not _UNSPACED_SCRIPT.search(parts[0])
             and not {normalize(p) for p in parts} & _LIST_WORDS)
 
 
 def _names_of(db: Session, written: Set[str]) -> Dict[str, List[str]]:
     """{written value: the names it stands for, in order}: a one-comma name
-    the MB rows held turn takes MB's name; a comma value the node knows whole
-    is that one name; any other comma value is a list of its parts (Q15) —
-    except a two-part value whose first part is one word on a node without
-    the dump, which is one name as written: there MB's silence says nothing,
-    and a list kept whole shows the file's own text where a split would
-    invent two names ("Debussy" and "Claude"). On a dump node that silence
-    is evidence, and such a value is a list (LIBRARY-FIXES-1 §9 Q1). A name
-    too long for artists.name is no artist's (a tag that pasted liner notes)
-    and names nobody."""
+    the MB rows held turn takes MB's name; a one-comma value whose turned
+    name the node knows is that name (_known_turned); a comma value the node
+    knows whole is that one name; any other comma value is a list of its parts
+    (Q15) — except a two-part value whose first part is one surname on a
+    node without the dump, which is one name as written: there MB's silence
+    says nothing, and a list kept whole shows the file's own text where a
+    split would invent two names ("Debussy" and "Claude"). On a dump node
+    that silence is evidence, and such a value is a list (LIBRARY-FIXES-1 §9
+    Q1). A name too long for artists.name is no artist's (a tag that pasted
+    liner notes) and names nobody."""
     dump = _dump_node(db)
     named = _named_by_mb(db, written)
     lists = {w for w in written if w not in named and _LIST_COMMA.search(w)}
-    whole = _known_whole(db, lists)
-    lasts = {_last_part(w) for w in lists - whole}
+    # the person under his own name before the inverted string: an MB sort
+    # name MB cannot turn ("Sakamoto, Ryuichi" beside a name in its own
+    # script) or a row of the inverted string is the same person twice
+    turned = _known_turned(db, lists)
+    whole = _known_whole(db, lists - set(turned))
+    lasts = {_last_part(w) for w in lists - whole - set(turned)}
     known_lasts = _known_whole(db, {p for p in lasts if _LAST_JOINER.search(p)})
-    parts_of = {w: _parts(w, known_lasts) for w in lists - whole}
+    parts_of = {w: _parts(w, known_lasts) for w in lists - whole - set(turned)}
     out: Dict[str, List[str]] = {}
     for w in written:
         if w in named:
             names = [named[w]]
+        elif w in turned:
+            names = [turned[w]]
         elif (w in parts_of and not dump and len(w) <= NAME_MAX
               and _inverted_shape(parts_of[w]) and all(_is_name(p) for p in parts_of[w])):
             names = [w]
@@ -264,8 +317,10 @@ def derive_composers(db: Session, track_ids: Iterable, *, sweep: bool = True) ->
     nothing, and a track none of whose owned files is read keeps its rows —
     no file left included: the credit is of the music (Q5). A name is the
     artist of the existing UUID v5 rule, so a composer who performs is one
-    row; a written one-comma name takes MusicBrainz's name where the MB rows
-    held say so, and a comma list is its writers unless the node knows it
+    row, unless a credit of the track was written from it, whose artist —
+    the canon's since — it keeps (_plan); a written one-comma name takes
+    MusicBrainz's name where the MB rows held say so, or the name the node
+    knows turned, and a comma list is its writers unless the node knows it
     whole (_names_of).
     Returns the artists a credit of these tracks named before and names no
     longer; with `sweep`, those no other row names are deleted (Q3: a
@@ -332,9 +387,18 @@ def _derive_alone(db: Session, tids: List[str], sweep: bool) -> Set[str]:
 
 
 def _plan(db: Session, tids: List[str]):
-    """What a derive of `tids` would write: ({track: [artist ids in
-    position order]}, {artist id to mint: name}, {artist id: the name that
-    named it}), or None when no owned file of them is read."""
+    """What a derive of `tids` would write: ({track: [(artist id, the name
+    that named it)] in position order}, {artist id to mint: name}), or None
+    when no owned file of them is read.
+
+    A name is compared raw against raw, as a re-read compares a file's tags
+    (scanner.reread_metadata): a credit of the track written from a name of
+    the same identity keeps its artist, whatever the canon renamed or merged
+    that artist into since (track_credits.written; COMPOSER-SORT-1 §4.3) —
+    resolved again, the tag's spelling would be minted beside the canon's
+    row. A name no credit of the track was written from is the row holding
+    it (artists.name is UNIQUE: a canon rename keeps the id), else the
+    artist of the UUID v5 rule."""
     # the best copy first, as best_rip_order ranks rips; a copy here before
     # the HQPlayer's of the same quality, ids last (two tables' serials)
     files = db.execute(text("""
@@ -352,31 +416,44 @@ def _plan(db: Session, tids: List[str]):
         return None
     names_of = _names_of(db, {w for f in files for w in f.raw_composers})
     names = {n for ns in names_of.values() for n in ns}
-    # artists.name is UNIQUE: a row already holding the name is that artist,
-    # whatever name its id was minted from (a canon rename keeps the id)
     held = dict(db.execute(text("SELECT name, id::text FROM artists WHERE name = ANY(:n)"),
                            {"n": sorted(names)}).fetchall())
-    ids = {n: held.get(n) or str(artist_uuid(n)) for n in names}
-    credits: Dict[str, List[str]] = {}
+    # two credits of one track written from names of one identity (a track
+    # merge's copy beside the survivor's own): the first in position order,
+    # and each name resolved below is that identity's for the rest of the
+    # plan, so one derive writes them as one artist
+    kept: Dict[tuple, str] = {}
+    for r in db.execute(text("""
+            SELECT track_id::text AS track_id, written, artist_id::text AS artist_id FROM track_credits
+             WHERE track_id = ANY(CAST(:t AS uuid[])) AND role = 'composer' AND source = 'tag'
+               AND written IS NOT NULL
+             ORDER BY track_id, position"""), {"t": tids}):
+        kept.setdefault((r.track_id, normalize(r.written)), r.artist_id)
+    credits: Dict[str, List[tuple]] = {}
+    mint: Dict[str, str] = {}
     for f in files:
         order = credits.setdefault(f.track_id, [])
         for w in f.raw_composers:
             for n in names_of[w]:
-                if ids[n] not in order:
-                    order.append(ids[n])
-    named: Dict[str, str] = {}
-    for n in sorted(names):
-        named.setdefault(ids[n], n)
-    return credits, {ids[n]: n for n in names if n not in held}, named
+                key = (f.track_id, normalize(n))
+                a = kept.get(key) or held.get(n)
+                if a is None:
+                    a = str(artist_uuid(n))
+                    mint.setdefault(a, n)
+                kept.setdefault(key, a)
+                if a not in (i for i, _n in order):
+                    order.append((a, n))
+    return credits, mint
 
 
 def _derive(db: Session, tids: List[str], before: Set[str], after: Set[str]) -> None:
-    """The credits of `tids` written again; the artists they named go into
-    `before`, those they name now into `after`."""
+    """The credits of `tids` written again, each with the name that named it
+    (written); the artists they named go into `before`, those they name now
+    into `after`."""
     plan = _plan(db, tids)
     if plan is None:
         return
-    credits, mint, _named = plan
+    credits, mint = plan
     before.update(db.execute(text("""
         DELETE FROM track_credits
          WHERE track_id = ANY(CAST(:t AS uuid[])) AND role = 'composer' AND source = 'tag'
@@ -387,14 +464,16 @@ def _derive(db: Session, tids: List[str], before: Set[str], after: Set[str]) -> 
             SELECT * FROM unnest(CAST(:i AS uuid[]), CAST(:n AS text[]), CAST(:l AS text[]))
             ON CONFLICT DO NOTHING"""),
             {"i": list(mint), "n": list(mint.values()), "l": [latinize(n) for n in mint.values()]})
-    rows = [(t, a, p) for t, order in credits.items() for p, a in enumerate(order)]
+    rows = [(t, a, p, n) for t, order in credits.items() for p, (a, n) in enumerate(order)]
     if rows:
         db.execute(text("""
-            INSERT INTO track_credits (track_id, role, artist_id, source, position)
-            SELECT t, 'composer', a, 'tag', p
-              FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:p AS smallint[])) AS x(t, a, p)"""),
-            {"t": [r[0] for r in rows], "a": [r[1] for r in rows], "p": [r[2] for r in rows]})
-    after.update(a for _t, a, _p in rows)
+            INSERT INTO track_credits (track_id, role, artist_id, source, position, written)
+            SELECT t, 'composer', a, 'tag', p, n
+              FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:p AS smallint[]),
+                          CAST(:n AS text[])) AS x(t, a, p, n)"""),
+            {"t": [r[0] for r in rows], "a": [r[1] for r in rows], "p": [r[2] for r in rows],
+             "n": [r[3] for r in rows]})
+    after.update(r[1] for r in rows)
 
 
 def _sweep(db: Session, dropped: Set[str]) -> None:
@@ -415,17 +494,19 @@ def _sweep(db: Session, dropped: Set[str]) -> None:
 
 def rederive_commas(db: Session) -> int:
     """When what the node knows of names changed — the dump loaded or
-    deleted, slices landed or dropped (the canon run they wake), this
-    release's rule (db_migrate's composer_commas_v1) — the tracks whose
+    deleted, slices landed or dropped (the canon run they wake), a release's
+    rule (db_migrate's composer_commas_v1, v2, v3) — the tracks whose
     written comma value now reads otherwise are derived again: 'Bach,
     Johann Sebastian' takes MusicBrainz's name, a list it knows whole is one
     name, and back (§5.3). Only a comma track can change, and only one whose
     composers the rule would now name otherwise is touched — position by
-    position the same artist, or a name the same folded as the canon folds
-    (f_unaccent, then the identity rule): a composer the canon merged into a
-    performer's spelling ("Bjork" into "Björk") is no change, where a derive
-    would mint the tag's spelling again. A run after which nothing that
-    matters arrived derives nothing. Returns how many tracks."""
+    position the same artist (a credit keeps the artist the canon moved it
+    to while its written name stands, _plan), or a name the same folded as
+    the canon folds (f_unaccent, then the identity rule): a credit written
+    before its name was kept (track_credits.written NULL) that the canon
+    merged into a performer's spelling ("Bjork" into "Björk") is no change,
+    where a derive would mint the tag's spelling again. A run after which
+    nothing that matters arrived derives nothing. Returns how many tracks."""
     lock_credits(db)
     tids = [str(t) for t in db.execute(text("""
         SELECT DISTINCT f.track_id FROM (
@@ -437,20 +518,11 @@ def rederive_commas(db: Session) -> int:
     # composers would be is read off the node as it stood
     changed: List[str] = []
     for part in id_batches(sorted(tids)):
-        plan = _plan(db, part)
-        if plan is None:
+        judged = _judged(db, part)
+        if judged is None:
             continue
-        credits, _mint, named = plan
-        stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
-            SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
-                   array_agg(a.name ORDER BY tc.position) AS names
-              FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
-             WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
-             GROUP BY tc.track_id"""), {"t": part})}
-        spelt = sorted(set(named.values()) | {n for row in stored.values() for _i, n in row})
-        folded = {n: normalize(f) for n, f in db.execute(text(
-            "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
-        changed += sorted(t for t, order in credits.items() if not _same(order, stored.get(t, []), named, folded))
+        credits, stored, folded = judged
+        changed += sorted(t for t, order in credits.items() if not _same(order, stored.get(t, []), folded))
     # one derive: it names its set a part at a time itself, and judges an
     # artist one part drops and a later one names again once
     if changed:
@@ -458,10 +530,64 @@ def rederive_commas(db: Session) -> int:
     return len(changed)
 
 
-def _same(order: List[str], row: List[tuple], named: Dict[str, str], folded: Dict[str, str]) -> bool:
+def fill_written(db: Session) -> int:
+    """Once (db_migrate's composer_commas_v3), the names the credits derived
+    before track_credits.written were written from: on a track whose credits
+    are, position by position, what a derive would write now (_same: the
+    same artist, or a name the same folded — the canon's merge of an accent,
+    "Bjork" on Björk's row), each credit takes the name the derive names it
+    by, and so keeps its artist at the next re-read. A credit the canon moved
+    otherwise ("J.S. Bach" onto Johann Sebastian Bach), or a track whose
+    credits read otherwise, keeps NULL and resolves by name at its next
+    derive. Returns how many credits."""
+    lock_credits(db)
+    tids = [str(t) for t in db.execute(text("""
+        SELECT DISTINCT track_id FROM track_credits
+         WHERE role = 'composer' AND source = 'tag' AND written IS NULL""")).scalars()]
+    filled = 0
+    for part in id_batches(sorted(tids)):
+        judged = _judged(db, part)
+        if judged is None:
+            continue
+        credits, stored, folded = judged
+        rows = [(t, i, n) for t, order in credits.items() if _same(order, stored.get(t, []), folded)
+                for (_a, n), (i, _s) in zip(order, stored.get(t, []))]
+        if rows:
+            filled += db.execute(text("""
+                UPDATE track_credits tc SET written = x.n
+                  FROM unnest(CAST(:t AS uuid[]), CAST(:a AS uuid[]), CAST(:n AS text[])) AS x(t, a, n)
+                 WHERE tc.track_id = x.t AND tc.artist_id = x.a AND tc.role = 'composer'
+                   AND tc.source = 'tag' AND tc.written IS NULL"""),
+                {"t": [r[0] for r in rows], "a": [r[1] for r in rows], "n": [r[2] for r in rows]}).rowcount
+    return filled
+
+
+def _judged(db: Session, part: List[str]):
+    """For the tracks of `part`: what a derive would write (_plan), what is
+    stored ({track: [(artist id, its name)] in position order}) and every
+    name of both folded as the canon folds — or None when no owned file of
+    them is read."""
+    plan = _plan(db, part)
+    if plan is None:
+        return None
+    credits, _mint = plan
+    stored = {r.track_id: list(zip(r.ids, r.names)) for r in db.execute(text("""
+        SELECT tc.track_id::text AS track_id, array_agg(a.id::text ORDER BY tc.position) AS ids,
+               array_agg(a.name ORDER BY tc.position) AS names
+          FROM track_credits tc JOIN artists a ON a.id = tc.artist_id
+         WHERE tc.track_id = ANY(CAST(:t AS uuid[])) AND tc.role = 'composer' AND tc.source = 'tag'
+         GROUP BY tc.track_id"""), {"t": part})}
+    spelt = sorted({n for order in credits.values() for _a, n in order}
+                   | {n for row in stored.values() for _i, n in row})
+    folded = {n: normalize(f) for n, f in db.execute(text(
+        "SELECT n, f_unaccent(n) FROM unnest(CAST(:n AS text[])) AS n"), {"n": spelt})}
+    return credits, stored, folded
+
+
+def _same(order: List[tuple], row: List[tuple], folded: Dict[str, str]) -> bool:
     """Position by position the same artist, or a name the same folded."""
     return len(order) == len(row) and all(
-        a == i or folded[named[a]] == folded[n] for a, (i, n) in zip(order, row))
+        a == i or folded[n] == folded[s] for (a, n), (i, s) in zip(order, row))
 
 
 # ─── An album's MusicBrainz credit (ALBUM-CREDITS-1, B-278) ──────────────

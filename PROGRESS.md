@@ -64,7 +64,26 @@ implementation details live in the code, DB and git history.
   Maurice White") splits through it; on a dump node an inverted name MB
   does not know ("Ingrams, Robert Q.") splits; a band learnt later as a
   performer stays split until the next whole canon pass or a re-read; a
-  description split at its commas credits its parts. `Various`, `Various Composers` and `Unknown` are no
+  description split at its commas credits its parts. COMPOSER-SORT-1
+  (2026-12-14, B-130's residue): an inverted name is one name on every node
+  when the node knows it turned. Of the owner's 4 996 credits rewritten in
+  sort form, 2 293 forked the person before and 2 311 now land on the row
+  the node holds, and no owner comma value's turned form is anyone's (0 of
+  491). "Sir" and "Dame" (the only titles among 9 313 classical MusicBrainz
+  sort names, beside one "Padre"; "Lord" is a surname too) and lower-case
+  particles fold 56 of the 206 sort names the dump-less shape split; the
+  150 left (compound surnames, "Van", "Del", "Padre") split unless the node
+  knows them turned, accepted. A turn learnt later (the album artist scanned
+  in a later batch) waits for the next whole canon pass or a re-read, as a
+  band learnt later does. A credit keeps the artist the canon moved it to
+  while its file writes the same name (track_credits.written): the album
+  artist's raw-against-raw rule, so no merge table. Its limits: a new file
+  writing a merged spelling on another track mints it again (the general
+  spelling fork, B-438); a track whose files name both spellings keeps one
+  written name at the merge; a credit the canon moved to another spelling
+  before the release ("J.S. Bach" onto Johann Sebastian Bach) has no
+  written name to keep, and its next re-read mints the tag's spelling (the
+  master had none). `Various`, `Various Composers` and `Unknown` are no
   composer; `Traditional` and `Anonymous` stay. Nothing travels: a credit
   is an unsealed string from someone's tags, and MusicBrainz's work
   relations (CREDITS-MB) are what would give a peer the same thing properly.

@@ -779,6 +779,9 @@ def test_a_composer_the_canon_merged_into_a_performers_spelling_stays_merged(cur
     _flac(templates, library / "D" / "D" / "01.flac", "I've Seen It All", "Someone", "D",
           ["Bjork", "Soren Bebe", "Sjón Sigurdsson, Lars von Trier"], 1)
     _scan()
+    # derived before track_credits.written: the folded comparison alone
+    # holds the merge (COMPOSER-SORT-1 review 1, finding 4)
+    cur.execute("UPDATE track_credits SET written = NULL")
     from database import get_db_context
     for spelt, canon in (("Bjork", "Björk"), ("Soren Bebe", "Søren Bebe")):
         tag, performer = _artist_id(cur, spelt), _artist_id(cur, canon)
@@ -793,6 +796,262 @@ def test_a_composer_the_canon_merged_into_a_performers_spelling_stays_merged(cur
     assert _credits(cur)["I've Seen It All"] == merged
     assert _artist_id(cur, "Bjork") is None and _artist_id(cur, "Soren Bebe") is None
 
+
+
+# -- COMPOSER-SORT-1: a turned name the node knows, titles, particles, merges --
+
+def test_a_turned_name_the_node_knows_is_that_artist_on_every_node(cur, library, templates):
+    """§4.1 (a), Q1: a one-comma value whose turned name the node knows — an
+    album artist here, a performer, an owned album's MusicBrainz credit, or
+    another file's composer written plainly — is that artist, with the dump
+    or without, before an MB sort name keeps it whole (review 1, finding 8:
+    MB's name in another script cannot turn it); a list's turned name names
+    nobody. A composer credit is no evidence, nor are the similar edges the
+    turned row's own page fetched: once the plain writer is gone the value
+    reads as written again. Red before: a dump-less node kept "Bach, Johann
+    Sebastian" and "Pärt, Arvo" as second rows and split "Vaughan Williams,
+    Ralph", a dump node split them all."""
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    cur.execute("DELETE FROM album_credits")
+    _flac(templates, library / "JSB" / "Goldberg" / "01.flac", "Aria", "Glenn Gould", "Goldberg",
+          None, 1, albumartist=BACH)
+    _flac(templates, library / "H" / "Arbos" / "01.flac", "Arbos", "The Hilliard Ensemble", "Arbos",
+          ["Arvo Pärt"], 1)
+    _flac(templates, library / "RS" / "BTTB" / "01.flac", "Energy Flow", "Ryuichi Sakamoto", "BTTB", None, 1)
+    # a slice's row: MB names him in his own script, so it cannot turn him
+    cur.execute("INSERT INTO mb_artist (id, gid, name, sort_name) VALUES (1, %s, %s, %s)",
+                (str(uuid.uuid4()), "坂本龍一", "Sakamoto, Ryuichi"))
+    for i, (title, value) in enumerate((("Air", "Bach, Johann Sebastian"),
+                                        ("Spiegel im Spiegel", "Pärt, Arvo"),
+                                        ("My Fair Lady", "Loewe, Lerner"),
+                                        ("Merry Christmas Mr. Lawrence", "Sakamoto, Ryuichi"),
+                                        ("The Lark Ascending", "Vaughan Williams, Ralph")), 1):
+        _flac(templates, library / "V" / "Mix" / f"0{i}.flac", title, "Someone", "Mix", [value], i)
+    _scan()
+    # MusicBrainz credits the Goldberg album here to Vaughan Williams too (an
+    # owned album's credit, its artist a row of his own)
+    rvw = str(artist_uuid("Ralph Vaughan Williams"))
+    cur.execute("INSERT INTO artists (id, name, name_latin) VALUES (%s, %s, %s)",
+                (rvw, "Ralph Vaughan Williams", "ralph vaughan williams"))
+    cur.execute("""INSERT INTO album_credits (album_id, release_group, position, name, mbid, artist_id)
+                   SELECT id, %s, 0, 'Ralph Vaughan Williams', %s, %s FROM albums WHERE title = 'Goldberg'""",
+                (str(uuid.uuid4()), str(uuid.uuid4()), rvw))
+    assert _rederive() == 1
+    turned = {"Air": [BACH], "Spiegel im Spiegel": ["Arvo Pärt"], "My Fair Lady": ["Loewe, Lerner"],
+              "Merry Christmas Mr. Lawrence": ["Ryuichi Sakamoto"],
+              "The Lark Ascending": ["Ralph Vaughan Williams"]}
+    got = _credits(cur)
+    assert {t: got[t] for t in turned} == turned
+    cur.execute("SELECT tc.artist_id::text FROM track_credits tc JOIN tracks t ON t.id = tc.track_id "
+                "WHERE t.title = 'Air'")
+    assert cur.fetchall() == [(_artist_id(cur, BACH),)]                  # the album artist's row
+    assert _artist_id(cur, "Bach, Johann Sebastian") is None and _artist_id(cur, "Pärt, Arvo") is None
+    assert _artist_id(cur, "Vaughan Williams") is None
+    _dump(cur, True)
+    assert _rederive() == 1                                                # the list alone
+    assert {t: _credits(cur)[t] for t in turned} == dict(turned, **{"My Fair Lady": ["Loewe", "Lerner"]})
+    _dump(cur, False)
+    assert _rederive() == 1
+    # the owner opened the turned row's page (its similar edges fetched),
+    # then retagged the plain writer: "Arvo Pärt" is held by the turn alone
+    seed = str(artist_uuid("Pärt seed"))
+    cur.execute("INSERT INTO artists (id, name, name_latin) VALUES (%s, 'Pärt seed', 'part seed')", (seed,))
+    cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                "VALUES (%s, %s, 0.5, 'lastfm')", (_artist_id(cur, "Arvo Pärt"), seed))
+    _retag(library / "H" / "Arbos" / "01.flac", composer="Tõnu Kõrvits")
+    _scan()
+    assert _credits(cur)["Spiegel im Spiegel"] == ["Arvo Pärt"]
+    assert _rederive() == 1
+    assert _credits(cur)["Spiegel im Spiegel"] == ["Pärt, Arvo"]
+    assert _rederive() == 0
+    cur.execute("DELETE FROM album_credits")
+    cur.execute("DELETE FROM mb_artist")
+
+
+def test_a_title_joins_its_name_and_a_lowercase_particle_begins_a_surname(cur, library, templates):
+    """§4.2 (b): a title is part of the name before it, as a generational
+    suffix is, on both kinds of node; a first part a lower-case particle
+    begins is one surname, so the dump-less shape keeps the value whole; a
+    capitalised "Van" begins a given name. "Lord" is a surname as well
+    (review 1, finding 1: Jon Lord), so only "Sir" and "Dame" join. Red
+    before: "Sir" was a writer and "de Falla, Manuel" two."""
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    for i, (title, value) in enumerate((("Tintagel", "Bax, Arnold, Sir"),
+                                        ("Highway Star", "Blackmore, Gillan, Glover, Lord, Paice"),
+                                        ("The Wreckers", "Smyth, Ethel, Dame"),
+                                        ("El amor brujo", "de Falla, Manuel"),
+                                        ("Don Carlo", "van Dam, José"),
+                                        ("Moondance", "Van Morrison, Mick Cox")), 1):
+        _flac(templates, library / "V" / "Mix" / f"0{i}.flac", title, "Someone", "Mix", [value], i)
+    _scan()
+    without = {"Tintagel": ["Bax, Arnold, Sir"],
+               "Highway Star": ["Blackmore", "Gillan", "Glover", "Lord", "Paice"],
+               "The Wreckers": ["Smyth, Ethel, Dame"],
+               "El amor brujo": ["de Falla, Manuel"], "Don Carlo": ["van Dam, José"],
+               "Moondance": ["Van Morrison", "Mick Cox"]}
+    assert _credits(cur) == without
+    assert _artist_id(cur, "Sir") is None and _artist_id(cur, "Manuel") is None
+    _dump(cur, True)                                         # MB's silence: the shape's other side
+    assert _rederive() == 4
+    assert _credits(cur) == dict(without, **{"Tintagel": ["Bax", "Arnold, Sir"],
+                                             "The Wreckers": ["Smyth", "Ethel, Dame"],
+                                             "El amor brujo": ["de Falla", "Manuel"],
+                                             "Don Carlo": ["van Dam", "José"]})
+    _dump(cur, False)
+    assert _rederive() == 4
+    assert _credits(cur) == without
+
+
+def _merge(cur, spelt, canonical):
+    from canon.identity import recanonicalize_artist
+    from database import get_db_context
+    with get_db_context() as db:
+        recanonicalize_artist(db, _artist_id(cur, spelt), canonical)
+        db.commit()
+
+
+def _reread(cur):
+    cur.execute("UPDATE media_files SET tags_read_rev = %s", (scanner.TAGS_READ_REV - 1,))
+    assert _scan()["reread"] >= 1
+
+
+def _album_artists(cur):
+    cur.execute("SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id ORDER BY 1")
+    return [r[0] for r in cur.fetchall()]
+
+
+@pytest.mark.parametrize("spelt,canonical,performer", [
+    ("J.S. Bach", BACH, "Glenn Gould"),          # an album artist the canon names by MB
+    ("Bjork", "Björk", "Someone"),               # an accent the canon restores
+])
+def test_a_reread_keeps_the_canons_merge_of_a_composers_spelling(cur, library, templates, spelt, canonical,
+                                                                 performer):
+    """§4.3 (c), LIBRARY-FIXES-1 O1: the canon moved the tag's spelling onto
+    its own row; a re-read derives the credit again, and the credit written
+    from the same name keeps the canon's artist — raw against raw, as the
+    album artist beside it does. Red before: the re-read minted the tag's
+    spelling again for the credit alone."""
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    _flac(templates, library / "A" / "A" / "01.flac", "Aria", performer, "Album", [spelt], 1,
+          albumartist=spelt)
+    _scan()
+    assert _credits(cur) == {"Aria": [spelt]}
+    _merge(cur, spelt, canonical)
+    assert _credits(cur) == {"Aria": [canonical]} and _album_artists(cur) == [canonical]
+    _reread(cur)
+    assert _credits(cur) == {"Aria": [canonical]} and _album_artists(cur) == [canonical]
+    assert _artist_id(cur, spelt) is None
+    assert _rederive() == 0
+
+
+def test_a_merge_chain_holds_and_a_changed_tag_resolves_again(cur, library, templates):
+    """A credit follows the canon through two merges (A into B, B into C)
+    and stays on C at a re-read; a tag whose name keeps its identity (case,
+    typography) keeps it; a tag that names someone else resolves as any
+    name does."""
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    _flac(templates, library / "B" / "Post" / "01.flac", "Army of Me", "Björk", "Post", ["Björk"], 1)
+    path = _flac(templates, library / "D" / "D" / "01.flac", "I've Seen It All", "Someone", "D", ["Bjork"], 1)
+    _known_by_an_edge(cur, "Bjørk")
+    _scan()
+    _merge(cur, "Bjork", "Bjørk")
+    _merge(cur, "Bjørk", "Björk")
+    assert _credits(cur)["I've Seen It All"] == ["Björk"]
+    _reread(cur)
+    assert _credits(cur)["I've Seen It All"] == ["Björk"]
+    assert _artist_id(cur, "Bjork") is None
+    _retag(path, composer="BJORK!")
+    _scan()
+    assert _credits(cur)["I've Seen It All"] == ["Björk"] and _artist_id(cur, "BJORK!") is None
+    _retag(path, composer="Sjón")
+    _scan()
+    assert _credits(cur)["I've Seen It All"] == ["Sjón"]
+    assert _credits(cur)["Army of Me"] == ["Björk"]
+
+
+def test_a_track_merge_carries_the_names_its_credits_were_written_from(cur, library, templates):
+    """_update_track_uuid copies the credits of the track it merges away,
+    the name each was written from with them: the merged track's next
+    derive keeps the canon's artist."""
+    from canon.identity import _update_track_uuid
+    from database import get_db_context
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    _flac(templates, library / "B" / "Post" / "01.flac", "Army of Me", "Björk", "Post", ["Björk"], 1)
+    _flac(templates, library / "M" / "A" / "01.flac", "Aria", "Glenn Gould", "A", [BACH], 1)
+    _flac(templates, library / "M" / "B" / "01.flac", "Aria (2)", "Glenn Gould", "B", ["Bjork"], 1)
+    _scan()
+    _merge(cur, "Bjork", "Björk")
+    cur.execute("SELECT t.title, t.id::text FROM tracks t")
+    ids = dict(cur.fetchall())
+    with get_db_context() as db:
+        _update_track_uuid(db, ids["Aria (2)"], ids["Aria"])
+        db.commit()
+    cur.execute("SELECT a.name, tc.written FROM track_credits tc JOIN artists a ON a.id = tc.artist_id "
+                "WHERE tc.track_id = %s ORDER BY tc.position", (ids["Aria"],))
+    assert cur.fetchall() == [(BACH, BACH), ("Björk", "Bjork")]
+    import credits
+    with get_db_context() as db:
+        credits.derive_composers(db, [ids["Aria"]])
+        db.commit()
+    assert sorted(_credits(cur)["Aria"]) == ["Björk", BACH] and _artist_id(cur, "Bjork") is None
+
+
+def test_the_release_derives_the_comma_tracks_the_third_rule_reads_otherwise(
+        cur, library, templates, scratch_dsn, monkeypatch):
+    """db_migrate's composer_commas_v3 on a database the earlier rule
+    credited, before track_credits.written: the particle's surname is one
+    name after the start, the rows the split minted swept; the credits that
+    are what a derive writes take their names — an accent the canon merged
+    among them, which a re-read then keeps — and a credit the canon moved
+    to another spelling keeps none; a second start does nothing."""
+    import db_migrate
+    import seed_import
+    from config import settings
+    from urllib.parse import urlparse
+    _clean(cur)
+    cur.execute("DELETE FROM mb_artist")
+    _flac(templates, library / "F" / "F" / "01.flac", "El amor brujo", "Someone", "F", ["de Falla, Manuel"], 1)
+    _flac(templates, library / "B" / "Post" / "01.flac", "Army of Me", "Björk", "Post", ["Björk"], 1)
+    _flac(templates, library / "D" / "D" / "01.flac", "I've Seen It All", "Someone", "D", ["Bjork"], 1)
+    _flac(templates, library / "G" / "G" / "01.flac", "Aria", "Glenn Gould", "G", ["J.S. Bach"], 1)
+    _scan()
+    _merge(cur, "Bjork", "Björk")
+    _merge(cur, "J.S. Bach", BACH)
+    cur.execute("UPDATE track_credits SET written = NULL")
+    cur.execute("DELETE FROM track_credits WHERE track_id = (SELECT id FROM tracks WHERE title = 'El amor brujo')")
+    for pos, name in enumerate(("de Falla", "Manuel")):
+        cur.execute("INSERT INTO artists (id, name, name_latin) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                    (str(artist_uuid(name)), name, name.lower()))
+        cur.execute("""INSERT INTO track_credits (track_id, role, artist_id, source, position)
+                       SELECT id, 'composer', %s, 'tag', %s FROM tracks WHERE title = 'El amor brujo'""",
+                    (str(artist_uuid(name)), pos))
+    url = urlparse(scratch_dsn)
+    for key, value in dict(postgres_host=url.hostname, postgres_port=url.port,
+                           postgres_user=url.username, postgres_password=url.password,
+                           postgres_db=url.path.lstrip("/")).items():
+        monkeypatch.setattr(settings, key, value)
+    cur.execute("DELETE FROM _schema_migrations WHERE filename = 'composer_commas_v3'")
+    marked = db_migrate._marked
+    monkeypatch.setattr(db_migrate, "_marked", lambda c, name: (
+        marked(c, name) if name == "composer_commas_v3" else True))
+    monkeypatch.setattr(seed_import, "bundle_info", lambda: None)
+    done = db_migrate.apply_pending()
+    assert (done["composer_commas_v3"], done["composer_written"]) == (1, 2)
+    assert _credits(cur) == {"El amor brujo": ["de Falla, Manuel"], "Army of Me": ["Björk"],
+                             "I've Seen It All": ["Björk"], "Aria": [BACH]}
+    assert _artist_id(cur, "de Falla") is None and _artist_id(cur, "Manuel") is None
+    cur.execute("SELECT t.title, tc.written FROM track_credits tc JOIN tracks t ON t.id = tc.track_id")
+    assert dict(cur.fetchall()) == {"El amor brujo": "de Falla, Manuel", "Army of Me": "Björk",
+                                    "I've Seen It All": "Bjork", "Aria": None}
+    assert "composer_commas_v3" not in db_migrate.apply_pending()
+    _reread(cur)
+    assert _credits(cur)["I've Seen It All"] == ["Björk"] and _artist_id(cur, "Bjork") is None
+    assert _credits(cur)["Aria"] == ["J.S. Bach"]                  # the limit PROGRESS states
 
 
 def test_a_name_too_long_for_an_artist_names_nobody_and_a_long_list_its_writers(cur, library, templates):
