@@ -32,7 +32,7 @@ CONTAINER_MARKERS = ("/.dockerenv", "/run/.containerenv")
 _DRIVER = """
 import importlib, pathlib, runpy, sys
 exists = pathlib.Path.exists
-pathlib.Path.exists = lambda p: str(p) not in %r and exists(p)
+pathlib.Path.exists = lambda p, *a, **k: str(p) not in %r and exists(p, *a, **k)
 if sys.argv[1] == "--import":
     importlib.import_module(sys.argv[2])
 else:
@@ -138,13 +138,14 @@ def test_backup_on_the_launcher_reads_the_launchers_database_and_folders(db, scr
 def test_an_import_reads_no_launcher_file(tmp_path, module):
     """The backend imports backup for its locks, with the environment its
     parent gave it: only the command's own run reads the file, or refuses."""
-    run = _run(tmp_path, "--import", module, POSTGRES_HOST="127.0.0.1")
+    run = _run(tmp_path, "--import", module)
     assert (run.returncode, run.stdout, run.stderr) == (0, "", "")
 
 
 def _host(monkeypatch, data_dir: Path, *, container: bool) -> None:
     real = Path.exists
-    monkeypatch.setattr(Path, "exists", lambda p: container if str(p) in CONTAINER_MARKERS else real(p))
+    monkeypatch.setattr(Path, "exists",
+                        lambda p, *a, **k: container if str(p) in CONTAINER_MARKERS else real(p, *a, **k))
     monkeypatch.setattr(config_manager, "get_data_dir", lambda: data_dir)
 
 
@@ -166,7 +167,7 @@ def test_a_value_already_in_the_environment_wins_over_the_file(monkeypatch, tmp_
     assert (os.environ["SAUTIUM_PROBE_A"], os.environ["SAUTIUM_PROBE_B"]) == ("override", "file")
 
 
-def test_in_a_container_the_environment_stays_composes(monkeypatch, tmp_path):
+def test_in_a_container_no_launcher_file_is_read(monkeypatch, tmp_path):
     _host(monkeypatch, tmp_path, container=True)
     _unset(monkeypatch, "SAUTIUM_PROBE_A")
     config_manager.bootstrap_launcher_env("backup")                 # no file: no refusal
