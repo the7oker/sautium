@@ -137,8 +137,11 @@ _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_
 # that blank to this node: its mint, its cascade, its regroup. Until
 # 2026-12-08 (CARRY-BY-ID-1) the test was the author's seal on the row, and
 # only an album with a group was ever sealed (sign_audio): the same rows.
+# A group the AI canon's album tier gave such a row is this node's own: no
+# author ships one (the share and the seed write it as none, AI-CANON-ALBUM).
 # Formatted with the row's alias.
-AUTHORED_ELSEWHERE = "({a}.imported AND {a}.musicbrainz_id IS NOT NULL)"
+AUTHORED_ELSEWHERE = ("({a}.imported AND {a}.musicbrainz_id IS NOT NULL"
+                      " AND {a}.mb_match_confidence IS DISTINCT FROM 'ai')")
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:
@@ -646,11 +649,19 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
         sealed = AUTHORED_ELSEWHERE.format(a="n")
+        # A group the AI canon gave yields to one the old row holds on other
+        # grounds, as it yields to a deterministic tier's verdict: the merge
+        # keeps no judgment over a group, and the old row's MusicBrainz genres
+        # (moved above) stay with the group they came from.
+        o_over_ai = ("(n.mb_match_confidence = 'ai' AND o.musicbrainz_id IS NOT NULL"
+                     " AND o.mb_match_confidence IS DISTINCT FROM 'ai')")
         db.execute(text(f"""
             UPDATE albums n SET
                 musicbrainz_id = CASE WHEN {sealed} THEN n.musicbrainz_id
+                                      WHEN {o_over_ai} THEN o.musicbrainz_id
                                       ELSE COALESCE(n.musicbrainz_id, o.musicbrainz_id) END,
                 mb_match_confidence = CASE WHEN {sealed} THEN n.mb_match_confidence
+                                           WHEN {o_over_ai} THEN o.mb_match_confidence
                                            ELSE COALESCE(n.mb_match_confidence, o.mb_match_confidence) END,
                 release_year = CASE WHEN {sealed} THEN n.release_year
                                     ELSE COALESCE(n.release_year, o.release_year) END,

@@ -73,8 +73,13 @@ def admin(scratch_dsn):
 
 
 def _others(admin) -> set:
-    """The connections to the scratch database but the test's own reader."""
-    admin.cur.execute("SELECT pid FROM pg_stat_activity WHERE datname = %s AND pid <> %s", (admin.name, admin.own))
+    """The connections to the scratch database but the test's own reader:
+    client backends alone. The server's own workers name the database too —
+    an autovacuum worker on the freshly migrated one comes and goes at its
+    own time (one counted beside the store's under the lab's load,
+    12-13)."""
+    admin.cur.execute("SELECT pid FROM pg_stat_activity WHERE datname = %s AND pid <> %s"
+                      " AND backend_type = 'client backend'", (admin.name, admin.own))
     return {pid for (pid,) in admin.cur.fetchall()}
 
 

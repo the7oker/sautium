@@ -2716,6 +2716,8 @@ def _register_mb_wakers() -> None:
                         lambda _keys: background_enrichment.wake_db_steps("MusicBrainz answers"))
     mb_answers.on_ready("scrobble_name", lambda keys: scrobbles.wake(names=keys))
     mb_answers.on_ready("ai_canon", _wake_ai_canon)
+    from canon import ai_album
+    mb_answers.on_ready("ai_album", ai_album.wake)
     from credits import album_credits
     mb_answers.on_ready("album_credit", album_credits.due)
     from canon import on_algo_released
@@ -2948,6 +2950,7 @@ def _canon_run(full: bool, owned: list, phantom: list, residue: list) -> None:
         from canon import algo_canon, canonize_phantom_similars
         from canon.content import canonicalize_pending, distill_album_residue
         canon = {}
+        abstained: list = []
         with algo_canon() as _ok:
             if _ok and full:
                 # The artists a wake named ride along whatever their watermark:
@@ -2955,8 +2958,9 @@ def _canon_run(full: bool, owned: list, phantom: list, residue: list) -> None:
                 # An album still arriving waits for its files or an explicit
                 # scan (canon.content.arriving_albums): a trigger is neither.
                 canon = canonicalize_pending(woken=owned, take_arriving=False)
-                canon["album_residue_bound"] = distill_album_residue(
-                    dry_run=False, take_arriving=False).get("bound", 0)
+                residue_st = distill_album_residue(dry_run=False, take_arriving=False)
+                canon["album_residue_bound"] = residue_st["bound"]
+                abstained = residue_st["abstained_albums"]
                 # Slice-fed phantoms (similar-artist stubs, streaming mints)
                 # are consumed here — their only other chance is the slow
                 # background distill loop.
@@ -2967,12 +2971,17 @@ def _canon_run(full: bool, owned: list, phantom: list, residue: list) -> None:
                 if owned or residue:
                     # what the woken artists' canon left, and the albums that
                     # waited on the residue's own answers
-                    canon["album_residue_bound"] = distill_album_residue(
-                        dry_run=False, take_arriving=False, artist_ids=owned,
-                        album_ids=residue).get("bound", 0)
+                    residue_st = distill_album_residue(
+                        dry_run=False, take_arriving=False, artist_ids=owned, album_ids=residue)
+                    canon["album_residue_bound"] = residue_st["bound"]
+                    abstained = residue_st["abstained_albums"]
                 if phantom:
                     canon["phantom"] = canonize_phantom_similars(dry_run=False, artist_ids=phantom)
         logger.info(f"Triggered canon: {canon}")
+        # What the residue's rule abstained on anew is the AI canon's album
+        # tier's to weigh
+        from canon import ai_album
+        ai_album.wake(abstained, abstained=True)
         # Freshly canonized artists have discographies to reconcile, and
         # that reconcile is what mints the phantom albums the P2P sync then
         # fills — run the DB steps now, not at the interval.

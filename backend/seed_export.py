@@ -96,7 +96,9 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
         aid = str(album_uuid(entry["title"], entry["artist"]))
         row = sq.db_query(
             conn,
-            """SELECT id::text AS id, title, musicbrainz_id::text AS mbid, cover_url,
+            # an AI-given group leaves as none (structural_sections)
+            """SELECT id::text AS id, title, cover_url,
+                      CASE WHEN mb_match_confidence IS DISTINCT FROM 'ai' THEN musicbrainz_id::text END AS mbid,
                       EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = albums.id) AS owned
                FROM albums WHERE id = %s::uuid""",
             [aid],
@@ -306,12 +308,18 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
     (one line per chunk, backend/share.py)."""
     q = sq.db_query
     caa_pre, caa_suf = _CAA_FRONT_URL.split("{rg}")
+    # A group the AI canon's album tier gave is this node's judgment, never
+    # MusicBrainz's word: it leaves as no group, and no cover is read off it
+    # (AI-CANON-ALBUM Q1, 2026-12-14; nothing stored derives from it).
     albums = q(conn, """
         SELECT id::text AS id, title, title_latin, release_year, label,
-               catalog_number, total_tracks, musicbrainz_id::text AS musicbrainz_id,
-               mb_match_confidence::text AS mb_match_confidence,
-               COALESCE(cover_url, %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s) AS cover_url
-        FROM albums WHERE id = ANY(%(ids)s::uuid[]) ORDER BY id""",
+               catalog_number, total_tracks,
+               CASE WHEN NOT x.ai THEN musicbrainz_id::text END AS musicbrainz_id,
+               CASE WHEN NOT x.ai THEN mb_match_confidence::text END AS mb_match_confidence,
+               COALESCE(cover_url, CASE WHEN NOT x.ai THEN %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s
+                                   END) AS cover_url
+        FROM albums CROSS JOIN LATERAL (SELECT mb_match_confidence IS NOT DISTINCT FROM 'ai' AS ai) x
+        WHERE id = ANY(%(ids)s::uuid[]) ORDER BY id""",
         {"ids": album_ids, "caa_pre": caa_pre, "caa_suf": caa_suf})
     album_tracks = q(conn, """
         SELECT album_id::text AS album_id, track_id::text AS track_id,

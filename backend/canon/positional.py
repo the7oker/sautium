@@ -33,7 +33,8 @@ The rule (§3.1, the tolerances of §12.6 Q15):
 What it binds: the group (`mb_match_confidence = 'positional'`), the copy's
 release, each position's recording on its file and in track_mbids. No artist
 binding (§3.1.5). An album it bound is not the cascade's to re-decide
-(resolve_artist leaves it out).
+(resolve_artist leaves it out). A group the AI canon gave ('ai') is no
+group to it: a sure fit replaces it, an abstention leaves it.
 
 Idempotent and resumable: a bound copy leaves the unbound set; a copy it
 abstained on keeps what it was asked with (`album_variants.positional_asked`,
@@ -104,10 +105,13 @@ def _norm(col: str) -> str:
 
 # The copies of albums no release group holds whose files (here or at an
 # HQPlayer) give each position once: (disc, track) numbered on every file.
+# A group the AI canon gave holds none: a judgment, which a sure fit
+# replaces (`musicbrainz_id` is this tier's own group alone).
 _COPIES_SQL = """
 WITH al AS (
-    SELECT id, musicbrainz_id FROM albums
-     WHERE musicbrainz_id IS NULL OR mb_match_confidence = 'positional'),
+    SELECT id, CASE WHEN mb_match_confidence = 'positional' THEN musicbrainz_id END AS musicbrainz_id
+      FROM albums
+     WHERE musicbrainz_id IS NULL OR mb_match_confidence IN ('positional', 'ai')),
 f AS (
     SELECT av.id AS v, av.album_id, 'media_files' AS tbl, mf.id AS fid, mf.track_id,
            coalesce(mf.disc_number, 1) AS dn, mf.track_number AS tn,
@@ -459,7 +463,8 @@ def _apply(cur, copies: dict, decisions: dict, digests: dict, waiting, bound: li
             continue
         if not held:
             cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'positional' "
-                        "WHERE id = %s::uuid AND musicbrainz_id IS NULL", (next(iter(groups)), album))
+                        "WHERE id = %s::uuid AND (musicbrainz_id IS NULL OR mb_match_confidence = 'ai')",
+                        (next(iter(groups)), album))
             if not cur.rowcount:
                 continue
             st["bound_albums"] += 1

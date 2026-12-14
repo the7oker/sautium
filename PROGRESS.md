@@ -160,8 +160,66 @@ implementation details live in the code, DB and git history.
     is the smallest that turned every wrong pick in the replay of the
     copy's 3,205 bound albums into an abstention (the closest, a
     whole-second single against a deluxe edition, 887 ms on one position).
-  - **On the copy:** 10 binds of 516 residue albums, all read right; 506
-    abstentions; the replay 0 wrong; a second pass asks nothing.
+  - **On the copy, under CANON-BIND-2's rule:** 10 binds of 516 residue
+    albums, all read right; 506 abstentions; the replay 0 wrong; a second
+    pass asks nothing.
+  - **Another artist's position (2026-12-13, CANON-COVER-1, B-429).**
+    Counting every position had left three right binds unbound: the
+    soundtrack Curdled, filed under The Blazers and one of its sixteen
+    songs theirs, a two-band tour sampler, a four-remix EP. A position none
+    of whose primary artists is the album's now counts as covered when a
+    release on which one of the artist's own recordings fits carries a
+    track credited there to that position's artist, within the same fit;
+    a node fed by slices checks that credit on MusicBrainz's answers (a
+    soundtrack credited to Various Artists is in no artist's slice: it
+    waits for the dump). Never a release reached through the others' songs
+    alone. On the copy: 18 binds, all read right, the three among them; the
+    replay over 3,203 bound albums 14 new binds, each the held group, one
+    right bind lost to a near tie, 0 wrong.
+- **The AI canon decides the albums the residue's rule could not (2026-12-14,
+  AI-CANON-ALBUM, B-428).** The same word, its second half: what the rule
+  abstains on with candidates in hand is the AI's; what neither is sure of
+  stays unbound.
+  - **The model chooses, the rule's content guards.** The model sees the
+    files (title, folder, positions with lengths) and at most four groups
+    the residue's own SQL found, each by its best release, and answers a
+    GID or SKIP. A pick binds only if it is one of those groups as the
+    files and MusicBrainz's rows stand at the bind; the fit is not
+    loosened. Only `high` binds, as `'ai'`, and the binding is
+    display-only: it shapes no id (the print never reads it), gives no
+    recording stamp, carries no export and no carry anchor, and nothing is
+    derived from it (no Cover Art Archive front, no MusicBrainz genre, no
+    album credit). It shows on the discography shelf (the group is owned,
+    not missing), as an edition on the artist page, in Home's
+    de-duplication and Discovery's link. A deterministic tier's sure
+    verdict replaces it — the cascade's, the residue's, the positional
+    tier's — and nothing clears it; an identity merge keeps the other row's
+    group over it, and a row it grouped whose copy is gone is never taken
+    as the group's phantom (no tracklist minted off the AI's group).
+  - **A judgment is never evidence.** The editions step never renames an
+    `'ai'` album after its group nor folds it into a twin: the renamed
+    title would corroborate the group by name in the cascade's next
+    resolve and launder it into `overlap_verified`. Two copies of one
+    edition may stay two rows until the cascade verifies the group itself.
+    The bind writes no copy's release either: a node fed by slices
+    re-checks its artist's binding on that release. Until 2026-12-14 the
+    ORM's `mb_match_confidence` enum lacked `'phantom'`, `'ai'` and
+    `'user'`: a scan loading an album held at one of them failed each new
+    file of it (`scanner.import_metadata`); no album held one on the
+    copy.
+  - **An album no group fits is never asked** (`no_fit`, `no_candidate`):
+    no pick would pass. Nor one its files say is still arriving, whatever
+    scan took it. A fit of max(3 s, 3 %) was measured: it would
+    reach 2 of the copy's 94 `no_fit` albums, both through the wrong
+    group. Not built.
+  - **On the copy:** 35 of the 498 abstentions can be asked
+    (`weak_content` 27, `titled_group` 6, `comp_partial` 2). Sonnet bound
+    13 at `high`, all read right (141 files); 5 `med` picks wait for the
+    owner's run (3 right, 2 an edition MusicBrainz files apart); 17
+    skipped. A second pass asks nothing. On 64 albums labelled against
+    MusicBrainz (those 35, 26 the replay's, the 3 held bindings): Sonnet
+    32 `high` picks and Opus 34, every one right; 0 wrong at `high` on
+    both.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is

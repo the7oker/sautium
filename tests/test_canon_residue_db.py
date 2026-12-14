@@ -9,7 +9,8 @@ skipped without a cluster. The cases are the copy's (CANON-BIND-2-PROPOSAL):
 two performances of "Drumming" an arbitrary order split, "Red Green Blue"'s
 other edits a 120 s band let in, a soundtrack ("Flashdance") whose songs by
 others did not count, a group of the copy's own title ("Forever and Ever")
-the content pass went past."""
+the content pass went past; and CANON-COVER-1's, a soundtrack under one
+artist ("Curdled") whose other artists' songs the release credits to them."""
 
 import sys
 import uuid
@@ -355,9 +356,37 @@ def test_an_album_another_tier_bound_leaves_the_list(node):
         _lib, album, s, c = _reich(cur)
         _residue()
         assert _asked(cur, album)[0] == "no_candidate"
-        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'positional' WHERE id = %s",
                     (LOW, album))
         _residue()
+        assert _asked(cur, album) is None
+
+
+def test_a_group_the_ai_canon_gave_gives_way_to_a_sure_pick_and_stays_on_an_abstention(node):
+    """AI-CANON-ALBUM R3: a group the AI canon gave is a judgment the rule's
+    sure verdict replaces. Its abstention stands while the album is as it
+    was asked (no second reading, the row kept); asked again, an abstention
+    leaves the AI's group and wakes no AI run (the album has a group); a
+    sure pick replaces it."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        assert _residue()["abstained"] == {"no_candidate": 1}
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (LOW, album))
+        assert _residue()["asked"] == 0
+        assert _asked(cur, album)[0] == "no_candidate"
+        cur.execute("UPDATE media_files SET duration_seconds = duration_seconds + 1 WHERE track_number = 1")
+        st = _residue()
+        assert (st["asked"], st["abstained"], st["abstained_albums"]) == (1, {"no_candidate": 1}, [])
+        assert _group_of(cur, album) == (LOW, "ai")
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '"20261214"')
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""")
+        rg, _rel, _recs = _group(s, cur, "Drumming", c, (0, 0, 0, 0))
+        st = _residue()
+        assert (st["asked"], st["bound"]) == (1, 1)
+        assert _group_of(cur, album) == (rg, "overlap_verified")
         assert _asked(cur, album) is None
 
 
@@ -403,6 +432,134 @@ def test_an_album_still_arriving_waits_unless_the_pass_takes_it(node):
         cur.execute("UPDATE media_files SET track_total = 6")
         assert _residue(take_arriving=False)["asked"] == 0
         assert _residue()["bound"] == 1
+
+
+# ── another artist's position (CANON-COVER-1) ────────────────────────────
+
+ROSANA = "7a1c0000-0000-4000-8000-0000000000c3"
+ZED = "7a1c0000-0000-4000-8000-0000000000d4"
+OST = ("Cumbia Del Sol", "El Talisman", "Lunas Rotas", "Obsession Confession")
+OST_FILES = (303.0, 217.9, 274.7, 340.0)
+
+
+def _soundtrack(cur, bound=True, title="Curdled"):
+    """Steve Reich's one song and three of Rosana's, under Reich —
+    (album, slice, Reich's credit, Rosana's credit, Rosana's library)."""
+    _lib, album, s, c = _reich(cur, title=title, files=OST_FILES, titles=OST)
+    rosana = Library(cur, "Rosana")
+    cur.execute("""UPDATE track_artists ta SET artist_id = %s FROM tracks t
+                    WHERE t.id = ta.track_id AND t.title <> %s""", (rosana.id, OST[0]))
+    if bound:
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                    (ROSANA, rosana.id))
+    return album, s, c, s.credit((s.artist(ROSANA, "Rosana"), "Rosana")), rosana
+
+
+def _ost(s, cur, c, credits, offsets=(0, 0, 0, 0), title="Curdled", rg=None, recs=None):
+    """The soundtrack's group of one release, each track credited as
+    `credits` says (an offset of None: no track); (group, release,
+    recordings)."""
+    rg = rg or str(uuid.uuid4())
+    g = s.release_group(rg, title, c)
+    recs = recs or [str(uuid.uuid4()) for _ in OST]
+    tracks = [(t, round(f * 1000) + o, r, cr)
+              for t, f, o, r, cr in zip(OST, OST_FILES, offsets, recs, credits) if o is not None]
+    rel = s.release(str(uuid.uuid4()), title, g, c, tracks)
+    cur.execute("SELECT gid::text FROM mb_release WHERE id = %s", (rel,))
+    return rg, cur.fetchone()[0], recs
+
+
+def test_another_artists_positions_are_covered_by_their_own_credit_on_the_release(node):
+    """Curdled: the soundtrack carries Rosana's three songs where the album
+    has them, each credited to her — the album is the soundtrack whole, not
+    one song of four."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        rg, _rel, _recs = _ost(s, cur, c, (c, rc, rc, rc))
+        st = _residue()
+        assert (st["bound"], st["abstained"]) == (1, {})
+        assert _group_of(cur, album) == (rg, "overlap_verified")
+
+
+def test_another_artists_position_the_release_credits_to_someone_else_stays_uncovered(node):
+    """The release's tracks of those titles are another performer's (a
+    cover, a namesake song): no position of Rosana's — the release carries
+    one position of four."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, _rc, _rosana = _soundtrack(cur, title="Score")
+        zc = s.credit((s.artist(ZED, "Zed Ensemble"), "Zed Ensemble"))
+        _ost(s, cur, c, (c, zc, zc, zc))
+        st = _residue()
+        assert (st["bound"], st["abstained"]) == (0, {"no_candidate": 1})
+        assert _group_of(cur, album) == (None, None)
+
+
+def test_another_artists_position_fits_by_length_as_the_artists_own(node):
+    """Credited right but 45 s off: carried within the band, out of the fit."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur, title="Score")
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 45000, -45000, 45000))
+        assert _residue()["abstained"] == {"no_fit": 1}
+        assert _group_of(cur, album) == (None, None)
+
+
+@pytest.mark.parametrize("own, reason", [(60000, "no_fit"), (None, "no_candidate")])
+def test_a_release_is_never_reached_through_the_others_songs_alone(node, own, reason):
+    """Rosana's three songs credited to her and fitting exactly, Reich's own
+    60 s off (within the band, out of the fit) or not on the release at all:
+    the release is no candidate of Reich's album."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(own, 0, 0, 0))
+        st = _residue()
+        assert (st["bound"], st["abstained"]) == (0, {reason: 1})
+        assert _group_of(cur, album) == (None, None)
+
+
+def test_another_artists_positions_make_a_rival_of_a_group_with_other_recordings_of_them(node):
+    """Two groups of the album's name, the same recording of Reich's song,
+    other recordings of Rosana's within a second of each other: no lead."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        _rg, _rel, recs = _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 300, 300, 300), rg=LOW)
+        _ost(s, cur, c, (c, rc, rc, rc), offsets=(0, 800, -800, 800), rg=HIGH,
+             recs=[recs[0]] + [str(uuid.uuid4()) for _ in OST[1:]])
+        assert _residue()["abstained"] == {"near_tie": 1}
+        assert _asked(cur, album) == ("near_tie", LOW, HIGH)
+
+
+def test_another_artists_binding_and_the_rules_version_ask_an_abstention_again(node, monkeypatch):
+    """Rosana unbound: her positions cover nothing and the album abstains.
+    Her MBID bound later is an input of the abstention's digest, and so is
+    the rule's version: an album watermarked under the rule before this one
+    is asked once more."""
+    from canon import content
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album, s, c, rc, rosana = _soundtrack(cur, bound=False)
+        rg, _rel, _recs = _ost(s, cur, c, (c, rc, rc, rc))
+        rule = content.RESIDUE_RULE_VERSION
+        monkeypatch.setattr(content, "RESIDUE_RULE_VERSION", 1)
+        assert _residue()["abstained"] == {"no_fit": 1}
+        assert _residue()["asked"] == 0
+        monkeypatch.setattr(content, "RESIDUE_RULE_VERSION", rule)
+        assert (_residue()["asked"], _residue()["asked"]) == (1, 0)
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'overlap_verified')",
+                    (ROSANA, rosana.id))
+        st = _residue()
+        assert (st["asked"], st["bound"]) == (1, 1)
+        assert _group_of(cur, album)[0] == rg
 
 
 # ── the call sites bind ──────────────────────────────────────────────────
@@ -594,3 +751,45 @@ def test_on_a_slice_fed_node_a_wait_is_not_asked_again_until_its_answers_wake_it
     main._canon_run(False, [], [], woken)               # the trigger's scoped run
     with conn.cursor() as cur:
         assert _group_of(cur, album)[0] == rg
+
+
+def _answered_ost(fake, rg, rel, recs, credits, title="Curdled"):
+    who = credit(("Steve Reich", REICH))
+    fake.artist(REICH, "Steve Reich")
+    fake.release_group(rg, title, who)
+    fake.release(rel, title, rg, who, [{"title": t, "length": round(f * 1000), "recording": r, "credit": cr}
+                                       for t, f, r, cr in zip(OST, OST_FILES, recs, credits)])
+
+
+def test_on_a_slice_fed_node_another_artists_position_binds_as_musicbrainz_credits_it(node):
+    conn, fake = node
+    with conn.cursor() as cur:
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        rg, rel, recs = _ost(s, cur, c, (c, rc, rc, rc))
+    rosana = credit(("Rosana", ROSANA))
+    _answered_ost(fake, rg, rel, recs, (credit(("Steve Reich", REICH)), rosana, rosana, rosana))
+    assert _residue()["waiting"] == 1
+    drain()
+    assert _residue()["bound"] == 1
+    with conn.cursor() as cur:
+        assert _group_of(cur, album)[0] == rg
+
+
+@pytest.mark.parametrize("who", [(("Zed Ensemble", ZED),), (("Steve Reich", REICH),)])
+def test_on_a_slice_fed_node_musicbrainz_crediting_another_performer_refutes_the_position(node, who):
+    """The slice credits Rosana's positions to her, MusicBrainz two of them
+    to someone else — another performer, or the album's own artist: the
+    content check sees the same rule on its answers."""
+    conn, fake = node
+    with conn.cursor() as cur:
+        album, s, c, rc, _rosana = _soundtrack(cur)
+        rg, rel, recs = _ost(s, cur, c, (c, rc, rc, rc))
+    other = credit(*who)
+    _answered_ost(fake, rg, rel, recs, (credit(("Steve Reich", REICH)), other, credit(("Rosana", ROSANA)), other))
+    _residue()
+    drain()
+    st = _residue()
+    assert (st["bound"], st["abstained"]) == (0, {"unconfirmed": 1})
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None)
+        assert _asked(cur, album)[0] == "unconfirmed"

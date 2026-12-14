@@ -18687,9 +18687,24 @@
      exists for, so such rows are told one by one, never folded into a
      count; a pick the name guard refused, with the guard's reason; a pick
      the AI was not sure of, which a run does not apply); and the model's own
-     reason, smaller. A row opens its details (openCanonDetails). */
+     reason, smaller. A row opens its details (openCanonDetails). An album's
+     row (AI-CANON-ALBUM: `kind` 'album') names the library's album and the
+     MusicBrainz release group, and says it is an album and whose. */
   let _aiCanonShown = [];
+  function canonAlbumWhat(it) {
+    const whose = `Album by ${it.artist || 'an unknown artist'}`;
+    if (it.verdict === 'guard-rejected') {
+      return `${whose}. Not applied: that release group does not hold enough of the album's tracks at their lengths.`;
+    }
+    if (it.verdict === 'unsure') {
+      return it.conf === 'med'
+        ? `${whose}. Not applied: the AI was not sure. A run including albums it was not sure of applies it.`
+        : `${whose}. Not applied: the AI was far from sure. It stays a suggestion.`;
+    }
+    return `${whose}: linked to its MusicBrainz release group.`;
+  }
   function canonWhat(it) {
+    if (it.kind === 'album') return canonAlbumWhat(it);
     if (it.verdict === 'guard-rejected') {
       return 'Not applied: the name guard found no spelling, transliteration or word the two names share.';
     }
@@ -18734,7 +18749,50 @@
   // it was shown (the albums, genres, one album's folder, the titles), the
   // MusicBrainz artists it weighed with what MusicBrainz holds of each and
   // the one it named marked, and the artist's page on MusicBrainz.
+  // An album's details: what happened, the model's reason, what it was shown
+  // of the album (its folder, its tracks), the release groups it weighed —
+  // each with its best release and how many of the album's tracks it holds,
+  // the one it named marked — and the release group on MusicBrainz.
+  function openCanonAlbumDetails(it) {
+    const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
+    const same = it.from === it.to;
+    const from = `“${escapeProfileHtml(it.from || '')}”`, to = `“${escapeProfileHtml(it.to || '')}”`;
+    const by = it.artist ? ` by ${escapeProfileHtml(it.artist)}` : '';
+    const happened = rej
+      ? `The AI named the release group ${to} for the library's album ${from}${by}. Nothing was changed: a pick is applied only when one of the group's releases holds at least half of the album's tracks at their lengths — within 2 seconds, or 2 % of a long track — and a compilation only when the album is at least half of it.`
+      : unsure ? `The AI suggested the release group ${to} for the library's album ${from}${by}, but was not sure, so nothing was changed. ${
+          it.conf === 'med' ? 'A run including albums it was not sure of applies it.'
+                            : 'A pick this unsure is never applied; it stays a suggestion.'
+        } The album is asked again when what the AI is shown of it changes.`
+      : `The library's album ${from}${by} is now linked to MusicBrainz's release group ${to}.`;
+    const ev = it.evidence || {};
+    const shown = [['Folder', ev.folder], ['Tracks', ev.positions ? String(ev.positions) : '']].filter(([, v]) => v);
+    const cands = it.candidates || [];
+    const holds = c => [c.kind, c.release, `holds ${c.fits} of the album's ${c.of} tracks`,
+                        c.pickable ? '' : 'named like the album; cannot be picked'].filter(Boolean).join(' · ');
+    const mbUrl = it.gid ? `https://musicbrainz.org/release-group/${encodeURIComponent(it.gid)}` : '';
+    const { el, close } = openModal(`
+      <div class="confirm-sheet hqp-diag canon-details">
+        <h2 class="confirm-title${rej ? ' error' : ''}">${same ? '' : `${escapeProfileHtml(it.from || '')} → `}${escapeProfileHtml(it.to || '')}</h2>
+        <p class="confirm-message">${happened}</p>
+        ${it.why ? `<div class="hqp-diag-label">The AI's reason${it.conf ? ` (confidence: ${escapeProfileHtml(it.conf)})` : ''}</div>
+          <p class="hqp-diag-note">${escapeProfileHtml(it.why)}</p>` : ''}
+        ${shown.length ? `<div class="hqp-diag-label">What it was shown of the album</div>
+          <dl class="hqp-diag-facts">${shown.map(([k, v]) => `<dt>${k}</dt><dd>${escapeProfileHtml(v)}</dd>`).join('')}</dl>` : ''}
+        <div class="hqp-diag-label">The MusicBrainz release groups it weighed</div>
+        <ul class="hqp-diag-list">${cands.map(c => `<li${c.gid === it.gid ? ' class="is-picked"' : ''}>${
+          escapeProfileHtml(c.name)}${c.gid === it.gid ? ' · its pick' : ''}<span class="canon-holds">${
+          escapeProfileHtml(holds(c))}</span></li>`).join('')}</ul>
+        ${mbUrl ? `<p class="hqp-diag-note"><a class="btn-link" href="${mbUrl}" target="_blank" rel="noopener">Open the release group on MusicBrainz</a></p>` : ''}
+        <div class="confirm-actions single">
+          <button class="profile-btn primary" type="button" data-close>Close</button>
+        </div>
+      </div>`, () => {}, null);
+    el.querySelector('[data-close]').addEventListener('click', () => close());
+    el.querySelector('[data-close]').focus();
+  }
   function openCanonDetails(it) {
+    if (it.kind === 'album') return openCanonAlbumDetails(it);
     const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
     const same = it.from === it.to;
     const from = `“${escapeProfileHtml(it.from || '')}”`, to = `“${escapeProfileHtml(it.to || '')}”`;
@@ -18788,7 +18846,12 @@
     const pct = job.total ? Math.round((job.processed / job.total) * 100) : 0;
     const noDump = c.mb_dump === false;
     const tally = `canonized ${job.canonized||0} · not sure ${job.unsure||0} · skipped ${job.skipped||0} · guard ${job.guard_rejected||0}${job.errors ? ' · errors '+job.errors : ''}`;
-    const unsureMed = (c.not_sure || {}).med || 0;
+    const unsureNames = (c.not_sure || {}).med || 0, unsureAlbums = (c.albums_not_sure || {}).med || 0;
+    const unsureMed = unsureNames + unsureAlbums;
+    const unsureWhat = [unsureNames && (unsureNames === 1 ? 'the name' : `the ${unsureNames} names`),
+                        unsureAlbums && (unsureAlbums === 1 ? 'the album' : `the ${unsureAlbums} albums`)]
+      .filter(Boolean).join(' and ').replace(' and the ', ' and ');
+    const albumsWaiting = job.albums_waiting || 0;
     _aiCanonShown = (job.items || []).slice(0, 30);
     const log = _aiCanonShown.map(canonRowHtml).join('');
     return `<section class="settings-group">
@@ -18800,7 +18863,7 @@
         </div>
         <div class="form-row stacked">
           <div class="row-stack-sub">
-            Resolves the artist names the deterministic tiers could not settle, against the local MusicBrainz catalogue.${c.free ? '' : ' Runs on a paid API key — billed per token.'}
+            Resolves the artist names and the albums the deterministic tiers could not settle, against the local MusicBrainz catalogue.${c.free ? '' : ' Runs on a paid API key — billed per token.'}
           </div>
         </div>
         ${noDump ? `
@@ -18822,11 +18885,12 @@
         </div>
         ${unsureMed && !noDump ? `
         <div class="btn-row single">
-          <button class="btn btn-secondary" data-action="run-canon-unsure">Run, including ${unsureMed === 1 ? 'the name' : `the ${unsureMed} names`} it was not sure of</button>
+          <button class="btn btn-secondary" data-action="run-canon-unsure">Run, including ${unsureWhat} it was not sure of</button>
         </div>
         <div class="action-progress">A run applies only the AI's surest picks. This one also applies the picks it was fairly sure of; the ones it was far from sure of stay suggestions.</div>` : ''}
         ${seen ? `<div class="action-progress">${tally}</div>` : ''}
         ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${c.enabled ? `${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
+        ${albumsWaiting ? `<div class="action-progress">${albumsWaiting === 1 ? '1 album waits' : `${albumsWaiting} albums wait`} for MusicBrainz's answers; ${c.enabled ? `${albumsWaiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${job.stopped ? `<div class="action-progress failed">${escapeProfileHtml('Stopped: ' + job.stopped)}</div>` : ''}`}
       ${log ? `<div class="form-group canon-log">${log}</div>` : ''}
     </section>`;

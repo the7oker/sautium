@@ -924,7 +924,8 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
            slots AS (
                SELECT m.track_id,
                       coalesce(bool_or(at2.recording_mbid IS NOT NULL
-                                       AND al.musicbrainz_id IS NOT NULL), false) AS mb_native,
+                                       AND al.musicbrainz_id IS NOT NULL
+                                       AND al.mb_match_confidence IS DISTINCT FROM 'ai'), false) AS mb_native,
                       array_remove(array_agg(DISTINCT at2.recording_mbid::text),
                                    NULL) AS slot_recordings
                  FROM mine m

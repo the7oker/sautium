@@ -593,7 +593,8 @@ def _renormalize_albums(db: Session, dry_run: bool) -> Dict:
     def score(aid):
         return tuple(db.execute(text("""
             SELECT (SELECT count(*) FROM album_variants WHERE album_id = :a),
-                   (SELECT count(*) FROM albums WHERE id = :a AND musicbrainz_id IS NOT NULL),
+                   (SELECT count(*) FROM albums WHERE id = :a AND musicbrainz_id IS NOT NULL
+                       AND mb_match_confidence IS DISTINCT FROM 'ai'),
                    (SELECT count(*) FROM album_tracks WHERE album_id = :a),
                    -extract(epoch FROM (SELECT created_at FROM albums WHERE id = :a))
         """), {"a": aid}).fetchone())

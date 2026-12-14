@@ -1096,6 +1096,24 @@ CREATE TABLE IF NOT EXISTS album_residue_asked (
     asked_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- The AI canon's album tier (canon.ai_album, AI-CANON-ALBUM, 2026-12-14): an
+-- album of album_residue_asked the model SKIPped, picked a group the guard
+-- refused (`guard`: none of the candidates the residue's rule lets fit), or
+-- picked at a confidence the run did not apply (`unsure`: the group in
+-- `mbid`, `conf` its level — a run including the picks it was not sure of
+-- applies med). Asked again only when `digest` — what the model is shown
+-- of the album (canon.ai_album._digest) — changes. Derived and local: no
+-- seal, no sync; a binding removes the row.
+CREATE TABLE IF NOT EXISTS ai_album_abstentions (
+    album_id UUID PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    digest   TEXT NOT NULL,
+    kind     ai_abstention NOT NULL,
+    conf     ai_conf NOT NULL,
+    mbid     UUID,                 -- the group of a guarded or unsure pick
+    why      TEXT NOT NULL DEFAULT '',
+    asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Phantom-album tracklists (Phantom Discovery, Stage B). Owned albums keep
 -- the authoritative albums → album_variants → media_files → tracks chain;
 -- this junction links a PHANTOM album (no variants/files) to its canonical
@@ -3105,8 +3123,11 @@ CREATE OR REPLACE VIEW owned_files AS
 -- primary album artist of, the test the canon routes an artist to the track
 -- layer by — is due again (last_mb_sync cleared; canonicalize_pending takes it
 -- by its watermark). The album artists are not woken: their own canon set the
--- group (CANON-COST-2, review rounds 1 M2 and 2). A row trigger on the one
--- column: an UPDATE that leaves the group as it was costs nothing.
+-- group (CANON-COST-2, review rounds 1 M2 and 2). The stamp never reads a
+-- group the AI canon gave ('ai', AI-CANON-ALBUM): the event is the group it
+-- reads changing — the AI's bind is none, another tier's group replacing the
+-- AI's (the same one too) is one. A row trigger on the two columns: an
+-- UPDATE that leaves that group as it was costs nothing.
 CREATE OR REPLACE FUNCTION albums_group_wakes_track_layer() RETURNS trigger AS $$
 BEGIN
     UPDATE artists ar SET last_mb_sync = NULL
@@ -3126,14 +3147,18 @@ END $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_albums_group_wakes_track_layer ON albums;
 CREATE TRIGGER trg_albums_group_wakes_track_layer
-AFTER UPDATE OF musicbrainz_id ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
+AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
 EXECUTE FUNCTION albums_group_wakes_track_layer();
 
 -- An owned album's credit is derived again when its group is set, changed or
 -- cleared, and when an album gains or loses a copy (a variant inserted,
 -- moved, removed): the NOTIFY wakes the derive (credits.AlbumCredits), whose sweep at
--- every (re)connect takes what was said while nobody listened.
+-- every (re)connect takes what was said while nobody listened. A group the AI
+-- canon gave ('ai') is none to it (credits._OWNED_BOUND_SQL): the AI's bind is
+-- no event, another tier's group replacing the AI's (the same one too) is one.
 CREATE OR REPLACE FUNCTION album_credits_due() RETURNS trigger AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = NEW.id) THEN
@@ -3155,8 +3180,10 @@ END $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_albums_group_credits_due ON albums;
 CREATE TRIGGER trg_albums_group_credits_due
-AFTER UPDATE OF musicbrainz_id ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
+AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
 EXECUTE FUNCTION album_credits_due();
 
 DROP TRIGGER IF EXISTS trg_album_variants_credits_due ON album_variants;
@@ -5606,7 +5633,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     CREATE TYPE mbws_subject AS ENUM ('owned_artist', 'discography', 'phantom', 'credit_head',
                                       'scrobble_name', 'slice_check', 'ai_canon', 'album_credit',
-                                      'album_residue');
+                                      'album_residue', 'ai_album');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS mbws_answers (

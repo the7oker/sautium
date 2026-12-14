@@ -683,8 +683,10 @@ def batch_places(entries, dir_albums) -> Dict[Tuple[str, float], int]:
 # made from (file_identity): the file's own tags, as the scanner's import reads
 # them (the track credit, else the album's), the name of the recording it is
 # bound to (`rec_name`) and the titles MusicBrainz prints for that recording
-# where the binding is confident (`printed`); the track each is on, with its
-# title, its occurrence and its primary credit with that artist's MBIDs.
+# where the binding is confident (`printed`: on the copy's release, else on a
+# release of the album's group — never a group the AI canon gave, a judgment
+# that shapes no id); the track each is on, with its title, its occurrence
+# and its primary credit with that artist's MBIDs.
 _FILES_SQL = """
     WITH f AS (
         SELECT 'media_files' AS tbl, mf.id, mf.album_variant_id AS v, mf.track_id,
@@ -711,7 +713,8 @@ _FILES_SQL = """
                AND mt.length IS NOT NULL AND f.duration_seconds IS NOT NULL
                AND abs(mt.length / 1000.0 - f.duration_seconds) <= :fit
                AND (rl.gid = av.release_mbid
-                    OR (av.release_mbid IS NULL AND rg.gid = al.musicbrainz_id))) AS printed
+                    OR (av.release_mbid IS NULL AND rg.gid = al.musicbrainz_id
+                        AND al.mb_match_confidence IS DISTINCT FROM 'ai'))) AS printed
       FROM f JOIN album_variants av ON av.id = f.v JOIN albums al ON al.id = av.album_id
       JOIN tracks t ON t.id = f.track_id
       LEFT JOIN LATERAL (

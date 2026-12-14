@@ -59,6 +59,7 @@ def run(state: Dict[str, Any], result: Dict[str, Any], since: datetime,
             from canon.content import canonicalize_pending
             from canon import algo_canon
             canon_stats: Dict[str, Any] = {}
+            abstained: list = []
             with algo_canon() as _ok:   # priority over AI; holds the dump lock
                 if _ok:
                     canon_stats = canonicalize_pending(take_arriving=take_arriving)
@@ -66,10 +67,10 @@ def run(state: Dict[str, Any], result: Dict[str, Any], since: datetime,
                     # by their positions' lengths where the residue's rule is
                     # sure, the rest kept with the reason.
                     from canon.content import distill_album_residue
-                    bound = distill_album_residue(dry_run=False,
-                                                  take_arriving=take_arriving).get("bound", 0)
-                    if bound:
-                        canon_stats["album_residue_bound"] = bound
+                    residue = distill_album_residue(dry_run=False, take_arriving=take_arriving)
+                    abstained = residue["abstained_albums"]
+                    if residue["bound"]:
+                        canon_stats["album_residue_bound"] = residue["bound"]
             if canon_stats.get("artists") or canon_stats.get("album_residue_bound"):
                 result["mb_canon"] = canon_stats
                 logger.info(f"Post-import MB canon: {canon_stats}")
@@ -78,6 +79,11 @@ def run(state: Dict[str, Any], result: Dict[str, Any], since: datetime,
             ai_since = _ai_since(since, take_arriving)
             if ai_since is not None and start_aicanon_job(since=ai_since):
                 logger.info("Post-import: AI canonization started (new files)")
+            # … and the albums the residue's rule abstained on anew, new files
+            # or not (an artist the canon just bound brings its old albums),
+            # a watcher's run too: the residue left the albums still arriving
+            from canon import ai_album
+            ai_album.wake(abstained, abstained=True)
         except Exception as e:
             logger.error(f"Post-import MB canonicalization failed: {e}")
     if not state["cancel_requested"]:

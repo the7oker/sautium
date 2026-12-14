@@ -65,7 +65,7 @@ VerificationStatusEnum = ENUM(
     create_type=False,
 )
 MbMatchConfidenceEnum = ENUM(
-    "name_fuzzy", "alias_exact", "name_exact", "overlap_verified", "positional",
+    "phantom", "name_fuzzy", "alias_exact", "name_exact", "overlap_verified", "positional", "ai", "user",
     name="mb_match_confidence",
     create_type=False,
 )
