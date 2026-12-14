@@ -3414,7 +3414,7 @@ announced, listed and relayed there.
 - **The verdict keeps its port**: the probe's is the port it dialled, the
   passive tell's the port its request's Host names (`addrs.host_port`),
   counted only at the port the node names and never taking a verdict away
-  (a Host is its sender's to write: narrowed, not closed, B-454).
+  (a Host is its sender's to write: narrowed, not closed, B-459).
   Every consumer asks `ChatClient.reachable_at(port)` at the port it names:
   the DHT's gate (`set_verdict`, asked again at every move of the announce
   port), `_relays()`, the `Volunteer` and the client's own relay need. A

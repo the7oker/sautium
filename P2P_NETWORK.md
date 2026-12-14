@@ -677,7 +677,7 @@ now: a request naming another port, or none, moves nothing and never takes
 a verdict away. A Host is its sender's to write, so the rule narrows the
 proof and does not close it: a stranger who reaches the node at any port can
 name the announced one, and the proof stands there until the next probe, as
-any inbound request's did at any port before (B-454). Every consumer asks
+any inbound request's did at any port before (B-459). Every consumer asks
 "reachable at the port I name" (`ChatClient.reachable_at`): the DHT's own
 announces, the relay role (`_relays`), the directory's listing and the
 client's own relay need. A mapping lost or moved (a renewal refused, a port
