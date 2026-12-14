@@ -18955,12 +18955,31 @@
     return escapeProfileHtml(a.email + plan);
   }
 
+  // A sign-in the node ended because Sign out › "All other devices" ended the
+  // token that started it (routers/settings.py _signins_follow_grant, B-443):
+  // its end, said where a failure is. Draft words, for the owner's yes.
+  const SIGNIN_ENDED_BY_SIGN_OUT = 'Sign out › All other devices ended this sign-in. Start it again.';
+
+  function _signinEndedBySignOut(sg) {
+    return !!(sg && !sg.running && !sg.error && sg.cancelled_by === 'sign_out');
+  }
+
   // The words of a sign-in that ended badly, under a block that still says
   // "signed in": Claude keeps the old credential when a switch fails.
   function _signinFailureLine(sg) {
+    if (_signinEndedBySignOut(sg)) return `<div class="row-stack-sub">${SIGNIN_ENDED_BY_SIGN_OUT}</div>`;
     return sg && !sg.running && sg.error
       ? `<div class="row-stack-sub" style="color:var(--color-negative);">The last sign-in failed: ${escapeProfileHtml(sg.error)}</div>`
       : '';
+  }
+
+  // Under a block that offers the sign-in: how the last one ended, if it
+  // ended without signing in — its failure, or a sign-out's end of it — or
+  // what the agent said refusing its last call; '' for none of them.
+  function _signinEndLine(sg, refused, agentName) {
+    if (_signinEndedBySignOut(sg)) return `<div class="row-stack-sub">${SIGNIN_ENDED_BY_SIGN_OUT}</div>`;
+    if (sg && sg.error) return `<div class="row-stack-sub" style="color:var(--color-negative);">${escapeProfileHtml(sg.error)}</div>`;
+    return refused ? `<div class="row-stack-sub" style="color:var(--color-negative);">${agentName} said: ${escapeProfileHtml(refused)}</div>` : '';
   }
 
   // When a page here signed the agent in (routers/settings.py changed_at):
@@ -19093,7 +19112,7 @@
         </div>`;
     }
     if (s === 'not_authed') {
-      const failed = sg && sg.error;
+      const failed = (sg && sg.error) || _signinEndedBySignOut(sg);
       // A sign-in that was lost rather than never made: the CLI's own words
       // from the call it refused (backend/claude_code.py verdict).
       const refused = cc.auth && cc.auth.refused && cc.auth.reason;
@@ -19109,8 +19128,7 @@
           <div class="row-stack-value" style="${_cliSigninProse}">
             Sign in with your Claude subscription. ${how}
           </div>
-          ${failed ? `<div class="row-stack-sub" style="color:var(--color-negative);">${escapeProfileHtml(sg.error)}</div>`
-            : refused ? `<div class="row-stack-sub" style="color:var(--color-negative);">Claude Code said: ${escapeProfileHtml(refused)}</div>` : ''}
+          ${_signinEndLine(sg, refused, 'Claude Code')}
           <div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
             <button class="btn btn-primary" data-action="cc-signin" data-guide="ai_signin" data-guide-scroll>${failed ? 'Try again' : 'Sign in to Claude'}</button>
           </div>
@@ -19221,7 +19239,7 @@
         </div>`;
     }
     if (s === 'not_authed') {
-      const failed = sg && sg.error;
+      const failed = (sg && sg.error) || _signinEndedBySignOut(sg);
       // A sign-in that was lost rather than never made: the CLI's own words
       // from the turn it refused (backend/codex_cli.py verdict).
       const refused = cx.auth && cx.auth.refused && cx.auth.reason;
@@ -19238,8 +19256,7 @@
             Sign in with your ChatGPT account. ${how} Alternatively, set
             <code style="font-family:var(--font-mono);color:var(--color-blue);">OPENAI_API_KEY</code> in .env.
           </div>
-          ${failed ? `<div class="row-stack-sub" style="color:var(--color-negative);">${escapeProfileHtml(sg.error)}</div>`
-            : refused ? `<div class="row-stack-sub" style="color:var(--color-negative);">Codex said: ${escapeProfileHtml(refused)}</div>` : ''}
+          ${_signinEndLine(sg, refused, 'Codex')}
           <div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
             <button class="btn btn-primary" data-action="cx-signin" data-guide="ai_signin" data-guide-scroll>${failed ? 'Try again' : 'Sign in to ChatGPT'}</button>
           </div>

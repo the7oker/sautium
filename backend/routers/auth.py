@@ -259,15 +259,16 @@ def _runs_no_model() -> bool:
     return not hardware_profile.resolve().ml_available
 
 
-def _signed_by(request: Request):
+def signed_by(request: Request):
     """The digest of the device token the signing middleware checked this
     request against (auth_hmac: state.token_digest), or None for the host's
     own key: what an act that hands out a credential or ends the others'
-    binds to (device_auth._signed_grant)."""
+    binds to (device_auth._signed_grant), and what a flow the request starts
+    keeps, to end with that token (an agent's sign-in, the Last.fm flow)."""
     return request.state.token_digest if request.state.signer == "device" else None
 
 
-def _signed_out() -> HTTPException:
+def signed_out() -> HTTPException:
     """What an act refuses a token that ended before it: the signing
     middleware's own answer to a dead token, which the page reads as one."""
     return HTTPException(status_code=401, detail="this device was signed out",
@@ -280,9 +281,9 @@ def act_as_signer(request: Request, act, *args):
     token's death is at the door: every route of such a change calls its
     write through here, off the loop."""
     try:
-        return device_auth.act_under(_secret(), _signed_by(request), act, *args)
+        return device_auth.act_under(_secret(), signed_by(request), act, *args)
     except device_auth.SignedOut:
-        raise _signed_out() from None
+        raise signed_out() from None
 
 
 @router.post("/sign-in-link")
@@ -307,9 +308,9 @@ async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
     port = request.url.port or int(os.getenv("UVICORN_PORT") or 8800)
     if not await asyncio.to_thread(links._own_addresses):
         return reply({"links": [], "pair_seconds": 0})
-    made = await asyncio.to_thread(device_auth.mint_link, _secret(), _signed_by(request))
+    made = await asyncio.to_thread(device_auth.mint_link, _secret(), signed_by(request))
     if made is None:
-        raise _signed_out()
+        raise signed_out()
     return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
                   "pair_seconds": made["seconds"]})
 
@@ -634,7 +635,7 @@ async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     its full pool: a change a signed-out device queued there meets the new
     epoch at its act (act_as_signer)."""
     _, reply = opened
-    token = await in_grant_lane(device_auth.sign_out_others, _secret(), _signed_by(request))
+    token = await in_grant_lane(device_auth.sign_out_others, _secret(), signed_by(request))
     return reply({"token": token} if token else {"already": True})
 
 

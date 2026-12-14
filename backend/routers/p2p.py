@@ -519,15 +519,15 @@ async def list_friends(cursor: str = "", limit: int = 50,
 
 
 @router.post("/friends/add")
-async def add_friend(opened=boxed(AddFriendRequest)) -> Dict[str, Any]:
+async def add_friend(request: Request, opened=boxed(AddFriendRequest)) -> Dict[str, Any]:
     """The pasted share string rides the credential box: an invite link or a
     mailed invite carries another node's bearer token, which a LAN reader
     could spend first; the answer comes back sealed (add_share_string)."""
     req, reply = opened
-    return reply(await add_share_string(req.invite_code))
+    return reply(await add_share_string(req.invite_code, request))
 
 
-async def add_share_string(string: str) -> Dict[str, Any]:
+async def add_share_string(string: str, request: Request) -> Dict[str, Any]:
     """Add a friend by share string (chat_wire.parse_share): a code, short
     or long, an invite link (`…#<token-uuid>`) or a mailed invite
     (`…#i-<token>`).
@@ -552,12 +552,17 @@ async def add_share_string(string: str) -> Dict[str, Any]:
         share = chat_wire.parse_share(string)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid invite code")
-    return await _add_share(share, tell=True)
+    return await _add_share(share, request, tell=True)
 
 
-async def _add_share(share, *, tell: bool) -> Dict[str, Any]:
+async def _add_share(share, request: Request, *, tell: bool) -> Dict[str, Any]:
     """The add of a parsed share string: add_friend's, and Add back's —
-    `tell` False there, the adder having added our code already."""
+    `tell` False there, the adder having added our code already. The contact
+    lets a stranger in after every sign-out, so it is made only under the
+    token that signed `request` (act_as_signer, B-446): the master's
+    removal flag cleared and the contact made in one act, refused as that
+    token's death is at the door once it ended. The invite's spend and the
+    owner's word are network and come after, on a contact made under it."""
     from desktop.p2p import chat_wire
     from master_node import MASTER_INVITE_CODE, MASTER_PUBKEY_HEX, MASTER_TOKEN_ID
 
@@ -574,10 +579,9 @@ async def _add_share(share, *, tell: bool) -> Dict[str, Any]:
         token_id = token_id or MASTER_TOKEN_ID or None
         if MASTER_PUBKEY_HEX:
             fingerprint = bytes.fromhex(chat_wire.key_fingerprint(MASTER_PUBKEY_HEX))
-        _db_execute(
-            "DELETE FROM user_settings WHERE key = 'p2p.master_removed'")
 
-    row = _wait_for(username, invite_code, source, token_id, fingerprint)
+    row = await asyncio.to_thread(act_as_signer, request, _contact, username, invite_code, source,
+                                  token_id, fingerprint)
 
     invite = None
     if share.invite_token:
@@ -588,6 +592,15 @@ async def _add_share(share, *, tell: bool) -> Dict[str, Any]:
     _wake_chat_sse_clients()
     return {"id": row["id"], "username": username,
             "invite_code": invite_code, "token_id": token_id, "invite": invite}
+
+
+def _contact(username: str, invite_code: str, source: str, token_id: Optional[str],
+             fingerprint: Optional[bytes]) -> dict:
+    """An add's writes (_add_share): a re-add of the master's code is
+    consent, and clears the removal flag; then the contact (_wait_for)."""
+    if source == "master":
+        _db_execute("DELETE FROM user_settings WHERE key = 'p2p.master_removed'")
+    return _wait_for(username, invite_code, source, token_id, fingerprint)
 
 
 def _wait_for(username: str, invite_code: str, source: str, token_id: Optional[str],
@@ -741,8 +754,10 @@ class FriendPatch(BaseModel):
 
 
 @router.patch("/friends/{friend_id}")
-async def patch_friend(friend_id: int, req: FriendPatch) -> Dict[str, Any]:
-    """Rename, pin/unpin, block/unblock — one edit endpoint."""
+async def patch_friend(friend_id: int, req: FriendPatch, request: Request) -> Dict[str, Any]:
+    """Rename, pin/unpin, block/unblock — one edit endpoint. An unblock lets
+    the friend in again after every sign-out: it is written only under the
+    token of now (act_as_signer, B-446), as an add is."""
     sets, params = [], []
     if req.display_name is not None:
         sets.append("display_name = %s")
@@ -755,10 +770,12 @@ async def patch_friend(friend_id: int, req: FriendPatch) -> Dict[str, Any]:
         params.append(req.is_blocked)
     if not sets:
         raise HTTPException(status_code=400, detail="Nothing to update")
-    row = _db_execute(
-        f"UPDATE friends SET {', '.join(sets)} WHERE id = %s"
-        " RETURNING id, display_name, favorite, is_blocked",
-        params + [friend_id])
+    edit = (f"UPDATE friends SET {', '.join(sets)} WHERE id = %s"
+            " RETURNING id, display_name, favorite, is_blocked", params + [friend_id])
+    if req.is_blocked is False:
+        row = await asyncio.to_thread(act_as_signer, request, _db_execute, *edit)
+    else:
+        row = _db_execute(*edit)
     if not row:
         raise HTTPException(status_code=404, detail="Friend not found")
     _wake_chat_sse_clients()
@@ -1062,12 +1079,16 @@ async def send_message(friend_id: int, req: SendMessageRequest) -> Dict[str, Any
 
 
 @router.post("/invite-by-email")
-async def invite_by_email(req: InviteByEmailRequest) -> Dict[str, Any]:
+async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[str, Any]:
     """Send an invite email to someone via the Cloudflare Worker. The Worker
     sends invites only from an account with a verified email, so one
     without hears why here, before any request leaves the node. The mail
     carries a single-use token; this node keeps the invite's id beside the
-    address, and its pickup adds whoever accepts."""
+    address, and its pickup adds whoever accepts. That lets a stranger in
+    after every sign-out, so the id is kept only under the token that
+    signed the request (act_as_signer, B-446), after the Worker's send
+    (network, never under the grant's lock): an invite whose token ended on
+    its way is sent and never kept, and its acceptance adds nobody here."""
     from desktop.p2p import chat_wire
     identity = _get_identity()
     if not identity:
@@ -1104,8 +1125,9 @@ async def invite_by_email(req: InviteByEmailRequest) -> Dict[str, Any]:
         inviteid = str(uuid.UUID(str(result.get("invite_id"))))
     except ValueError:
         raise HTTPException(status_code=502, detail="Worker request failed")
-    _db_execute("INSERT INTO sent_invites (to_email, invite_id) VALUES (%s, %s)",
-                (to_email, inviteid))
+    await asyncio.to_thread(act_as_signer, request, _db_execute,
+                            "INSERT INTO sent_invites (to_email, invite_id) VALUES (%s, %s)",
+                            (to_email, inviteid))
 
     return {
         "status": "sent",
@@ -1207,7 +1229,7 @@ async def list_friend_requests() -> Dict[str, Any]:
 
 
 @router.post("/friend-requests/{request_id}/add")
-async def add_back(request_id: int) -> Dict[str, Any]:
+async def add_back(request_id: int, request: Request) -> Dict[str, Any]:
     """Add back whoever added our code: the add of its code, bound to the
     key its signed statement verified under, waiting for its handshake like
     any add — the adder's own contact completes it. No Worker call: the
@@ -1220,7 +1242,7 @@ async def add_back(request_id: int) -> Dict[str, Any]:
     if not req:
         raise HTTPException(status_code=404, detail="Request not found")
     return await _add_share(chat_wire.Share(req["invite_code"], chat_wire.key_fingerprint(req["public_key_hex"])),
-                            tell=False)
+                            request, tell=False)
 
 
 @router.post("/friend-requests/{request_id}/dismiss")

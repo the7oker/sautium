@@ -233,6 +233,7 @@ class AgentLogin:
         self._timer: Optional[threading.Timer] = None
         self._text = ""
         self._cancelled = False
+        self._cancelled_by: Optional[str] = None
         self._timed_out = False
         self._code_sent = False
         self._code_mark = 0
@@ -268,6 +269,7 @@ class AgentLogin:
                           stderr=subprocess.STDOUT)
             self._text = ""
             self._cancelled = False
+            self._cancelled_by = None
             self._timed_out = False
             self._code_sent = False
             self._code_mark = 0
@@ -314,12 +316,16 @@ class AgentLogin:
                 raise RuntimeError("The sign-in process has already exited") from e
         return write
 
-    def cancel(self) -> None:
+    def cancel(self, by: Optional[str] = None) -> None:
+        """End the run: the page's Cancel, or `by` the node itself — its
+        name for why, which the run's end carries (`cancelled_by`) for the
+        page to say."""
         with self._lock:
             proc = self._proc
             if proc is None or self._exit_code is not None:
                 return
             self._cancelled = True
+            self._cancelled_by = by
         self._kill(proc)
 
     # -- internals -----------------------------------------------------
@@ -336,6 +342,7 @@ class AgentLogin:
             "error": self._error,
             "timed_out": self._timed_out,
             "cancelled": self._cancelled,
+            "cancelled_by": self._cancelled_by,
             "exit_code": self._exit_code,
             # The CLI exited 0 on its own: it stored a fresh credential.
             "completed": self._exit_code == 0 and self._error is None,
@@ -407,8 +414,10 @@ class AgentLogin:
         if self._error:
             logger.warning("%s sign-in ended: rc=%s — %s", self.agent, rc, self._error)
         else:
-            logger.info("%s sign-in ended: rc=%s%s", self.agent, rc,
-                        " (cancelled)" if self._cancelled else "")
+            how = ""
+            if self._cancelled:
+                how = f" (cancelled: {self._cancelled_by})" if self._cancelled_by else " (cancelled)"
+            logger.info("%s sign-in ended: rc=%s%s", self.agent, rc, how)
         self._notify()
 
     def _notify(self) -> None:

@@ -79,12 +79,20 @@
     } catch { /* nothing to do — auth degrades to "log in every load" */ }
   }
 
-  // The token this browser holds is dead (an epoch bumped by a password
-  // change or "All other devices", or a different node answering on this
-  // address now): it goes, and the gate stands
-  function tokenDied() {
+  // The node refused `dead` (an epoch bumped by a password change or "All
+  // other devices", or a different node answering on this address now): if
+  // it is still the token this browser holds, or none is held, it goes and
+  // the gate stands — true. A refusal names one token: where storage holds
+  // another (this tab's rotation, or another tab, stored a fresher one since
+  // the request was signed), nothing is cleared — false, and the caller
+  // sends again under the token held. The token held is never kept past its
+  // own refusal: it is the one judged by the next request signed with it.
+  function tokenDied(dead) {
+    const held = storedToken();
+    if (held && held !== dead) return false;
     setToken("");
     window.dispatchEvent(new CustomEvent("sautium:auth-required"));
+    return true;
   }
 
   // A pin is a node's identity key, 32 bytes in hex, or nothing: an empty or
@@ -115,6 +123,8 @@
   // token waits for that (the storage listener). Resolves when the exchange
   // is over, whatever its outcome — the caller has the outcome.
   let rotation = null;
+  // The rotation's own requests, which never wait for it (signedFetch)
+  const ROTATING = new Set(["/api/auth/logout-all", "/api/auth/change-identity"]);
   const rotates = (exchange) => async (...args) => {
     const run = exchange(...args);
     const mine = run.then(() => {}, () => {});
@@ -245,26 +255,31 @@
     //   bad-sig over a token that is no longer the stored one — the browser
     //     signed in (a pairing link, another tab) while this request was in
     //     flight, so what the server rejected is a key that has already been
-    //     superseded here.
+    //     superseded here (tokenDied: false).
     //   replayed, for a read — the browser itself sent this very request
     //     again (a retry after a dropped connection); a change it made is not
     //     made twice.
+    // A bad-sig met while this tab's own rotation is in flight waits for it,
+    // then is judged: the node ends the old token's streams and refuses its
+    // requests before the rotation's answer brings the new one (B-442), so
+    // this tab's reconnect can meet the refusal first — and is sent again
+    // under the token the rotation stored. The rotation's own requests do
+    // not wait for it (ROTATING): it waits for them.
     const authError = resp.status === 401 && signed
       ? resp.headers.get("X-Sautium-Auth-Error") : null;
-    const superseded = authError === "bad-sig" &&
-      storedToken() && storedToken() !== signed.token;
     const read = method === "GET" || method === "HEAD";
-
-    if (((authError === "stale-ts" || authError === "replayed") && read) || superseded) {
+    let again = (authError === "stale-ts" || authError === "replayed") && read;
+    if (authError === "bad-sig") {
+      if (rotation && !ROTATING.has(url.pathname)) await rotation;
+      // Any other 401 is the route's own verdict (e.g. an expired media URL)
+      // and says nothing about the token.
+      again = !tokenDied(signed.token);
+    }
+    if (again) {
       const fresh = await signRequest(method, pathAndQuery, body);
       if (fresh) {
         resp = await _origFetch(input, { ...init, headers: signedHeaders(init, fresh) });
       }
-    } else if (authError === "bad-sig") {
-      // The token the browser still holds is the one the server refused, so
-      // it is genuinely dead. Any other 401 is the route's own verdict (e.g.
-      // an expired media URL) and says nothing about the token.
-      tokenDied();
     }
     return resp;
   };
@@ -642,11 +657,7 @@
           setToken(r.data.token);
           return true;
         }
-        const now = storedToken();
-        if (!now || now === signedWith) {
-          tokenDied();
-          return null;
-        }
+        if (tokenDied(signedWith)) return null;
         if (!again) return false;
       }
     }),

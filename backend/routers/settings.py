@@ -43,7 +43,7 @@ from database import get_db_context
 from db_pool import (Listener, db_execute, db_query, db_query_one, get_conn, listeners_stopped,
                      on_listen_stopped, transaction)
 from desktop.p2p import load_meter
-from routers.auth import EmptyPayload, act_as_signer, boxed
+from routers.auth import EmptyPayload, act_as_signer, boxed, signed_by
 from sql_queries import ARTIST_OWNED_SET
 
 logger = logging.getLogger(__name__)
@@ -3430,8 +3430,56 @@ def post_claude_install() -> Dict[str, Any]:
 # that ends signed in is said on every page (report_change, from
 # _signin_changed), with the address and the page's `act` its start came
 # with — the run's own, known by its `started_at` (a start while one runs
-# answers that run, and the latest page is the one told its end as its own).
+# answers that run, and the latest page is the one told its end as its own)
+# — and the token it was started under (`signed_by`), with which it ends
+# (_signins_follow_grant). Written with the spawn, under the token that
+# asked (_started).
 _signin_started: Dict[str, Dict[str, Any]] = {}
+
+# What a run the node ended at a sign-out says (AgentLogin's `cancelled_by`;
+# the AI screen's words, app-shell.js _signinEndLine)
+SIGNIN_ENDED_BY_SIGN_OUT = "sign_out"
+
+
+def _started(agent: str, start, signer: Optional[bytes], act: str, address: Optional[str]) -> Dict[str, Any]:
+    """A sign-in's spawn (`start`, prepare_signin's) and its record, one act
+    under the token that asked (act_as_signer): a change of the grant finds
+    every run with the token it was started under. A start that finds the
+    run under way answers that run: the latest page is told its end, and
+    the run keeps the token that spawned it."""
+    snap = start()
+    before = _signin_started.get(agent)
+    if before is not None and before["started_at"] == snap.get("started_at"):
+        signer = before["signed_by"]
+    _signin_started[agent] = {"started_at": snap.get("started_at"), "act": act,
+                              "address": address, "signed_by": signer}
+    return snap
+
+
+def _signins_follow_grant() -> None:
+    """The token of now changed (device_auth.on_grant_change, in the thread
+    that changed it): an agent's sign-in under way that a token no longer of
+    now started ends — the CLI killed, its end said on the AI screen
+    (`cancelled_by`, SIGNIN_ENDED_BY_SIGN_OUT) and as no change, since it
+    signed nothing in (B-443). Before, a device signed out with a sign-in
+    under way could still finish it on the provider's page: the Codex device
+    code typed after "All other devices" signed the node's Codex into an
+    account of its choosing. Every paired browser holds the one token, so
+    the owner's own sign-in under way ends too; he starts it again under the
+    new one. One the host's key started is ended by no change. Under
+    _grant_lock, as a start is: the record and its run are read and ended
+    in one step, and a run started under the new token is never the one
+    ended — a kill and a few reads, nothing that waits for the grant. The
+    run's end is logged by its driver ("cancelled: sign_out")."""
+    from routers.auth import _secret
+    with device_auth._grant_lock:
+        for agent, cli in (("claude", claude_code), ("codex", codex_cli)):
+            started = _signin_started.get(agent)
+            if started is not None and not device_auth.token_lives(_secret(), started["signed_by"]):
+                cli.cancel_signin(SIGNIN_ENDED_BY_SIGN_OUT, started_at=started["started_at"])
+
+
+device_auth.on_grant_change(_signins_follow_grant)
 
 
 class SigninStart(BaseModel):
@@ -3461,9 +3509,8 @@ async def post_claude_signin(request: Request, opened=boxed(SigninStart)) -> Dic
     act under the token that asked is its spawn alone (act_as_signer)."""
     req, reply = opened
     start = await asyncio.to_thread(_prepare_claude_signin)
-    snap = await asyncio.to_thread(act_as_signer, request, start)
-    _signin_started["claude"] = {"started_at": snap.get("started_at"), "act": req.act,
-                                 "address": _said_address(request)}
+    snap = await asyncio.to_thread(act_as_signer, request, _started, "claude", start, signed_by(request),
+                                   req.act, _said_address(request))
     await asyncio.to_thread(_diag_signin_opened, "claude", snap["flow"])
     return reply(snap)
 
@@ -3600,9 +3647,8 @@ async def post_codex_signin(request: Request, opened=boxed(SigninStart)) -> Dict
     snapshot sealed in the reply, the spawn alone under the token that asked."""
     req, reply = opened
     start = await asyncio.to_thread(_prepare_codex_signin, req.device)
-    snap = await asyncio.to_thread(act_as_signer, request, start)
-    _signin_started["codex"] = {"started_at": snap.get("started_at"), "act": req.act,
-                                "address": _said_address(request)}
+    snap = await asyncio.to_thread(act_as_signer, request, _started, "codex", start, signed_by(request),
+                                   req.act, _said_address(request))
     await asyncio.to_thread(_diag_signin_opened, "codex", snap["flow"])
     return reply(snap)
 

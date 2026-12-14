@@ -40,9 +40,10 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 import pytest
 
@@ -69,6 +70,7 @@ from routers import auth as auth_router  # noqa: E402
 from routers import p2p  # noqa: E402
 from routers import profile as profile_router  # noqa: E402
 from routers import settings as settings_router  # noqa: E402
+from test_agent_signin import codex  # noqa: E402,F401  (the stand-in Codex, a real sign-in driver)
 from test_request_signing import SignedNow  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "p2p" / "worker_harness.mjs"
@@ -1252,10 +1254,78 @@ def _terms_now():
     return {"answer": "accept", "version": shown["version"], "sha256": shown["sha256"]}
 
 
+# A node the owner's device names: a stranger until a friend act lets it in
+STRANGER_PUB = "cd" * 32
+STRANGER_CODE = node_identity.make_invite_code("stranger", bytes.fromhex(STRANGER_PUB))
+
+
+def _no_contact(node, monkeypatch) -> dict:
+    """No contact, request or sent invite yet."""
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("TRUNCATE friends, sent_invites, friend_requests CASCADE")
+    return {}
+
+
+def _an_invite_to_send(node, monkeypatch) -> dict:
+    """This node's account with its email verified, born on a Worker that
+    sends every invite it is asked to (its sends kept in `node.sent`)."""
+    _no_contact(node, monkeypatch)
+
+    async def verified():
+        return {"email": "owner@example.org", "verified": True}
+
+    async def born():
+        return True
+
+    async def send(path, payload):
+        node.sent.append(path)
+        return {"status": "sent", "verified_sender": True, "invite_id": str(uuid.uuid4())}
+    node.sent = []
+    monkeypatch.setattr(p2p, "_get_identity", lambda: {
+        "invite_code": node_identity.make_invite_code("owner", bytes.fromhex("ab" * 32)),
+        "public_key_hex": "ab" * 32, "username": "owner", "email": "owner@example.org"})
+    monkeypatch.setattr(p2p, "email_status", verified)
+    monkeypatch.setattr(p2p, "_born", born)
+    monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
+    monkeypatch.setattr(p2p, "_worker_post", send)
+    return {}
+
+
+def _a_request(node, monkeypatch) -> dict:
+    """The stranger added this node's code: its request waits for Add back."""
+    _no_contact(node, monkeypatch)
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("INSERT INTO friend_requests (invite_code, public_key_hex, username, requested_at)"
+                    " VALUES (%s, %s, 'stranger', now()) RETURNING id", (STRANGER_CODE, STRANGER_PUB))
+        return {"id": cur.fetchone()[0]}
+
+
+def _a_blocked_friend(node, monkeypatch) -> dict:
+    _no_contact(node, monkeypatch)
+    with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
+        cur.execute("INSERT INTO friends (username, public_key_hex, invite_code, is_blocked)"
+                    " VALUES ('stranger', %s, %s, TRUE) RETURNING id", (STRANGER_PUB, STRANGER_CODE))
+        return {"id": cur.fetchone()[0]}
+
+
+def _contacts(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT invite_code, is_blocked FROM friends ORDER BY id")
+        return cur.fetchall()
+
+
+def _invites_kept(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM sent_invites")
+        return cur.fetchone()[0]
+
+
 # Every change that outlasts a sign-out (routers/settings.CHANGE_REPORTS but
-# the machine's: tests/test_host_channel_db), as a page asks it: what is
-# made first under the token of now, its method, its path, its payload
-# (sealed unless the route takes it plain), and whether it landed.
+# the machine's: tests/test_host_channel_db, and the friend acts that let a
+# stranger in, B-446), as a page asks it: what is made first under the token
+# of now (a request, or the node's state set up: a callable naming the
+# path's ids), its method, its path, its payload (sealed unless the route
+# takes it plain), and whether it landed.
 _ACTS = {
     "ai_key": (None, "PUT", "/api/settings/ai/key", {"api_key": API_KEY, "act": "page-1"}, True,
                lambda node, agents: _setting(node.dsn, "ai.api_key") is not None),
@@ -1281,6 +1351,15 @@ _ACTS = {
                          lambda node, agents: _setting(node.dsn, "listenbrainz.token") != LB_TOKEN),
     "terms": (None, "POST", "/api/settings/terms", _terms_now, False,
               lambda node, agents: _terms_accepted(node.dsn) != 0),
+    "invite_by_email": (_an_invite_to_send, "POST", "/api/p2p/invite-by-email",
+                        {"to_email": "stranger@example.net"}, False,
+                        lambda node, agents: _invites_kept(node.dsn) != 0),
+    "friend_add": (_no_contact, "POST", "/api/p2p/friends/add", {"invite_code": STRANGER_CODE}, True,
+                   lambda node, agents: _contacts(node.dsn) != []),
+    "friend_add_back": (_a_request, "POST", "/api/p2p/friend-requests/{id}/add", None, False,
+                        lambda node, agents: _contacts(node.dsn) != []),
+    "unblock": (_a_blocked_friend, "PATCH", "/api/p2p/friends/{id}", {"is_blocked": False}, False,
+                lambda node, agents: _contacts(node.dsn) == [(STRANGER_CODE, False)]),
 }
 
 
@@ -1310,7 +1389,9 @@ def test_a_change_whose_token_ended_past_the_door_is_refused_at_its_write(node, 
     async def no_mapping(identity):                # the Worker's word on an address that landed
         return None
     monkeypatch.setattr(p2p, "_check_email_upgrade", no_mapping)
-    if first is not None:
+    if callable(first):
+        path = path.format(**first(node, monkeypatch))
+    elif first is not None:
         r, made = _send(node.client, *first)
         assert r.status_code == 200
         path = path.format(**made)
@@ -1350,6 +1431,152 @@ def _reports(dsn):
     with psycopg2.connect(dsn) as c, c.cursor() as cur:
         cur.execute("SELECT key, value::text FROM user_settings WHERE key LIKE 'change.%%' ORDER BY key")
         return cur.fetchall()
+
+
+# -- what a token started ends with it (AUTH-LOWS-3) ------------------------------
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_sign_in_under_way_at_a_sign_out_ends_said_on_the_ai_screen_and_as_no_change(node, link_node, codex,
+                                                                                        monkeypatch):
+    """B-443: a Codex device code read before Sign out › "All other devices"
+    no longer signs the node in after it. The sign-in the old token started
+    is ended at the sign-out — the CLI killed, its end said on the AI screen
+    as the node's (`cancelled_by`), no change report, no support event of a
+    failure. One started under the new token runs, and is said."""
+    from desktop.p2p import diag_events
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", "wait")      # its code shown; the provider's page not yet used
+    recorded = []
+    monkeypatch.setattr(diag_events, "record", lambda conn, kind, data: recorded.append(kind))
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda agent: None)
+    over, heard = threading.Event(), settings_router._signin_changed
+
+    def ended(agent, snap):                             # the run's end, once the node has heard all of it
+        heard(agent, snap)
+        if not snap["running"]:
+            over.set()
+    monkeypatch.setattr(settings_router, "_signin_changed", ended)
+    r, started = _signed(link_node, "/api/settings/ai/codex/signin", {"device": True, "act": "page-1"})
+    assert r.status_code == 200 and started["running"]
+    r, _ = _signed(link_node, "/api/auth/logout-all", {})
+    assert r.status_code == 200
+    assert over.wait(30)
+    said = node.client.get("/api/settings/ai/codex/state").json()["signin"]
+    assert {k: said[k] for k in ("running", "cancelled", "cancelled_by", "error", "completed")} == {
+        "running": False, "cancelled": True, "cancelled_by": "sign_out", "error": None, "completed": False}
+    assert _report(node, "change.signin.codex") is None
+    assert "agent.signin_opened" in recorded             # and no failure of it kept for support
+    assert not {"agent.signin_failed", "agent.signin_timeout"} & set(recorded)
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", "ok")
+    over.clear()
+    r, _ = _signed(link_node, "/api/settings/ai/codex/signin", {"device": True, "act": "page-2"})
+    assert r.status_code == 200 and over.wait(30)
+    assert codex_cli.signin_snapshot()["completed"]
+    assert _report(node, "change.signin.codex")["data"]["act"] == _act("page-2")
+
+
+@pytest.fixture
+def lastfm_flow(link_node, monkeypatch):
+    """The Last.fm flow's routes behind the signing middleware, over the
+    node's database. The Worker's two connection routes are stood in for,
+    and no call leaves the test: a page for every callback, a session for
+    every token (`during` runs inside the exchange). The history walk and
+    the scrobbles that a connection starts are recorded. `start()` is a
+    paired browser's Connect, giving the nonce Last.fm sends back.
+    `back(nonce)` is the browser's return from Last.fm."""
+    import auth_hmac
+    import lastfm
+    import lastfm_auth
+    import lastfm_history
+    import lastfm_scrobbles
+    exchanged, connected = [], []
+
+    class Worker:
+        during = None
+
+        def __init__(self, lane):
+            pass
+
+        def auth_url(self, callback):
+            return "https://www.last.fm/api/auth/?" + urlencode({"cb": callback})
+
+        def auth_session(self, token):
+            exchanged.append(token)
+            if Worker.during:
+                Worker.during()
+            return {"username": "listener", "sk": "sk-" + token, "ticket": "v1.ticket-" + token}
+    monkeypatch.setattr(lastfm, "LastFmService", Worker)
+    monkeypatch.setattr(lastfm, "held_back", lambda lane: None)
+    monkeypatch.setattr(lastfm_history, "start", connected.append)
+    monkeypatch.setattr(lastfm_scrobbles, "connected", lambda: connected.append("scrobbles"))
+    monkeypatch.setattr(lastfm_auth, "_flow", None)
+    monkeypatch.setattr(lastfm_auth, "_last_error", None)
+    monkeypatch.setattr(lastfm_auth, "_account", {"username": None, "sk": None, "ticket": None})
+    with psycopg2.connect(link_node.dsn) as c, c.cursor() as cur:
+        cur.execute("DELETE FROM user_settings WHERE key LIKE 'lastfm.%%'")
+    app = FastAPI()
+    app.include_router(lastfm_auth.router)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+    client = TestClient(app)
+
+    def start():
+        body = json.dumps({"origin": "http://testserver"}).encode()
+        key = device_auth.current_token(auth_router._secret()).encode()
+        r = client.post("/lastfm/auth/start", content=body, headers=_headers("POST", "/lastfm/auth/start", body, key))
+        assert r.status_code == 200, r.text
+        return parse_qs(urlsplit(r.json()["auth_url"]).query)["cb"][0].rsplit("/", 1)[1]
+
+    def back(nonce):
+        return client.get(f"/lastfm/auth/callback/{nonce}", params={"token": "granted"})
+    yield SimpleNamespace(start=start, back=back, worker=Worker, exchanged=exchanged, connected=connected,
+                          status=lastfm_auth.status)
+    if lastfm_auth._flow is not None:
+        lastfm_auth._flow.deadline.cancel()
+
+
+def _lastfm_rows(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT key, value FROM user_settings WHERE key LIKE 'lastfm.%%' ORDER BY key")
+        return cur.fetchall()
+
+
+_LINK_EXPIRED = "This authorisation link has expired. Return to Sautium and start again."
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_lastfm_link_whose_token_was_signed_out_is_refused_and_links_nothing(node, lastfm_flow, link_node):
+    """B-444: a device about to be signed out starts Connect Last.fm, Sign
+    out › "All other devices" lands, and Last.fm sends a browser back on the
+    nonce: the flow ended with the token that started it, so the page says
+    the link expired, the Worker's connection is never asked, and nothing is
+    kept. The sheet that waited reads "expired". Under the token of now the
+    same flow links as before."""
+    nonce = lastfm_flow.start()
+    r, _ = _signed(link_node, "/api/auth/logout-all", {})
+    assert r.status_code == 200
+    page = lastfm_flow.back(nonce)
+    assert page.status_code == 400 and _LINK_EXPIRED in page.text
+    assert lastfm_flow.exchanged == [] and _lastfm_rows(node.dsn) == [] and lastfm_flow.connected == []
+    assert lastfm_flow.status()["error"] == "The Last.fm page expired."
+    page = lastfm_flow.back(lastfm_flow.start())
+    assert page.status_code == 200 and "<b>listener</b>" in page.text
+    assert _lastfm_rows(node.dsn) == [("lastfm.session_key", "sk-granted"), ("lastfm.ticket", "v1.ticket-granted"),
+                                      ("lastfm.username", "listener")]
+    assert lastfm_flow.connected == ["connected", "scrobbles"]
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_lastfm_link_whose_token_is_signed_out_during_its_exchange_is_refused_at_its_write(node, lastfm_flow):
+    """The sign-out lands while the callback turns Last.fm's token into a
+    session (the flow mid-exchange is the exchange's to end): the session is
+    kept only under the token that started the flow, so nothing is kept,
+    and the page says the link expired."""
+    nonce = lastfm_flow.start()
+    lastfm_flow.worker.during = device_auth.bump_epoch
+    page = lastfm_flow.back(nonce)
+    assert page.status_code == 400 and _LINK_EXPIRED in page.text
+    assert lastfm_flow.exchanged == ["granted"] and _lastfm_rows(node.dsn) == [] and lastfm_flow.connected == []
+    assert lastfm_flow.status() == {**lastfm_flow.status(), "pending": False, "authorized": False,
+                                    "error": "The Last.fm page expired."}
 
 
 # -- the links' own record of what they minted (B-427 F3) -------------------------

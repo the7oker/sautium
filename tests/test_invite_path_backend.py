@@ -27,8 +27,10 @@ import sys
 import time
 import urllib.request
 import uuid
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlparse
 
 import pytest
@@ -91,8 +93,14 @@ def _mails(url):
     return json.loads(urllib.request.urlopen(url + "/__harness/mails", timeout=10).read())
 
 
+# A request the host's own key signed (the launcher's): the friend acts are
+# bound to the token that signed theirs (routers/auth.act_as_signer), and the
+# host's key is ended by no sign-out
+HOST = SimpleNamespace(state=SimpleNamespace(signer="host"))
+
+
 @pytest.fixture
-def nodes(worker, scratch_dsn, monkeypatch):
+def nodes(worker, scratch_dsn, tmp_path, monkeypatch):
     """Every node born on the Worker, masha's mailbox verified there; the
     backend's routes and pickup speaking to it, on this module's database.
     `be(node)` makes the routes speak as that node."""
@@ -101,6 +109,7 @@ def nodes(worker, scratch_dsn, monkeypatch):
                            postgres_password=url.password, postgres_db=url.path.lstrip("/")).items():
         monkeypatch.setattr(settings, key, value)
     db_pool.close_pool()
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(tmp_path))
     monkeypatch.setattr(p2p, "VERIFY_WORKER_URL", worker)
     monkeypatch.setattr(email_verify, "VERIFY_WORKER_URL", worker)
 
@@ -140,8 +149,6 @@ def nodes(worker, scratch_dsn, monkeypatch):
     db_pool.close_pool()
 
 
-from collections import deque  # noqa: E402
-from types import SimpleNamespace  # noqa: E402
 
 
 def _run(coro):
@@ -163,8 +170,8 @@ def _row(dsn, sql, *params):
 
 def test_an_invite_mailed_spent_picked_up_and_bound_on_both_sides(nodes):
     nodes.be(MASHA)
-    assert _run(p2p.invite_by_email(p2p.InviteByEmailRequest(to_email="sasha@example.net",
-                                                             message="come and listen")))["status"] == "sent"
+    assert _run(p2p.invite_by_email(HOST, p2p.InviteByEmailRequest(to_email="sasha@example.net",
+                                                                   message="come and listen")))["status"] == "sent"
     [invite_id] = _row(nodes.dsn, "SELECT invite_id::text FROM sent_invites")
     [mail] = [m for m in _mails(nodes.url) if m["to"] == ["sasha@example.net"]]
     string = re.search(r"([A-Za-z0-9_-]+#[0-9A-F-]{39}#i-[0-9a-f]{32})", mail["html"]).group(1)
@@ -172,7 +179,7 @@ def test_an_invite_mailed_spent_picked_up_and_bound_on_both_sides(nodes):
     assert chat_wire.invite_id(chat_wire.parse_share(string).invite_token) == invite_id
 
     nodes.be(SASHA)
-    added = _run(p2p.add_share_string(string))
+    added = _run(p2p.add_share_string(string, HOST))
     assert added["invite"] == "accepted" and added["invite_code"] == MASHA.code
     stub = _row(nodes.dsn, "SELECT public_key_hex, encode(key_fingerprint, 'hex'), accepted_invite_id::text"
                            " FROM friends WHERE invite_code = %s", MASHA.code)
@@ -190,7 +197,7 @@ def test_an_invite_mailed_spent_picked_up_and_bound_on_both_sides(nodes):
     # which tells the inviter by its username alone.
     nodes.be(PASHA)
     sent = len(_mails(nodes.url))
-    again = _run(p2p.add_share_string(string))
+    again = _run(p2p.add_share_string(string, HOST))
     assert again["invite"] == "used"
     told = [m for m in _mails(nodes.url)[sent:] if m["to"] == ["masha@example.org"]]
     assert [m["subject"] for m in told] == ["pasha added your Sautium invite code"]
@@ -206,7 +213,7 @@ def _requested(picked, who) -> bool:
 def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact(nodes, monkeypatch):
     nodes.be(SASHA)
     sent = len(_mails(nodes.url))
-    added = _run(p2p.add_share_string(MASHA.code))
+    added = _run(p2p.add_share_string(MASHA.code, HOST))
     assert added["invite"] is None
     told = [m for m in _mails(nodes.url)[sent:] if m["to"] == ["masha@example.org"]]
     assert [m["subject"] for m in told] == ["sasha added your Sautium invite code"]
@@ -223,7 +230,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     # Add back: the contact, bound to the key sasha's statement verified under; no Worker call
     tell = p2p._tell_code_added
     told_back, sent = _told(monkeypatch), len(_mails(nodes.url))
-    assert _run(p2p.add_back(req["id"]))["invite_code"] == SASHA.code
+    assert _run(p2p.add_back(req["id"], HOST))["invite_code"] == SASHA.code
     assert told_back == [] and len(_mails(nodes.url)) == sent and asked == ["/pending-accepts"] * 2
     assert _row(nodes.dsn, "SELECT public_key_hex, encode(key_fingerprint, 'hex') FROM friends WHERE invite_code = %s",
                 SASHA.code) == (f"pending:{SASHA.code}", chat_wire.key_fingerprint(SASHA.pub).lower())
@@ -234,7 +241,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     assert not _requested(_run(p2p.pending_accepts()), SASHA)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as gone:
-        _run(p2p.add_back(req["id"]))
+        _run(p2p.add_back(req["id"], HOST))
     assert gone.value.status_code == 404
     # the contact deleted: the add the Worker still keeps is the one answered — no request
     [fid] = _row(nodes.dsn, "SELECT id FROM friends WHERE invite_code = %s", SASHA.code)
@@ -245,7 +252,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
     monkeypatch.setattr(p2p, "_tell_code_added", tell)
     nodes.be(SASHA)
     time.sleep(0.01)
-    _run(p2p.add_share_string(MASHA.code))
+    _run(p2p.add_share_string(MASHA.code, HOST))
     nodes.be(MASHA)
     assert _requested(_run(p2p.pending_accepts()), SASHA)
     [again] = [r for r in _run(p2p.list_friend_requests())["items"] if r["invite_code"] == SASHA.code]
@@ -254,7 +261,7 @@ def test_an_add_by_plain_code_waits_for_add_back_and_one_click_makes_the_contact
 
 def test_a_dismissed_request_stays_hidden_and_a_hand_add_of_its_code_answers_it(nodes, monkeypatch):
     nodes.be(PASHA)
-    _run(p2p.add_share_string(MASHA.code))
+    _run(p2p.add_share_string(MASHA.code, HOST))
     nodes.be(MASHA)
     assert _requested(_run(p2p.pending_accepts()), PASHA)
     [req] = [r for r in _run(p2p.list_friend_requests())["items"] if r["invite_code"] == PASHA.code]
@@ -265,7 +272,7 @@ def test_a_dismissed_request_stays_hidden_and_a_hand_add_of_its_code_answers_it(
                 PASHA.code) == (True,)
     # masha adds pasha's code by hand: the contact, and the request answered (her yes over the dismissal)
     _told(monkeypatch)
-    _run(p2p.add_share_string(chat_wire.long_code("pasha", PASHA.pub)))
+    _run(p2p.add_share_string(chat_wire.long_code("pasha", PASHA.pub), HOST))
     assert _row(nodes.dsn, "SELECT ignored_at, answered_at = requested_at FROM friend_requests"
                            " WHERE invite_code = %s", PASHA.code) == (None, True)
     assert _row(nodes.dsn, "SELECT public_key_hex FROM friends WHERE invite_code = %s", PASHA.code) == (
@@ -284,7 +291,7 @@ def test_a_friends_profile_shows_the_friends_long_code_and_a_waiting_contact_non
 def _mailed_invite(nodes, to):
     """masha's invite to `to`, as the string its mail prints."""
     nodes.be(MASHA)
-    assert _run(p2p.invite_by_email(p2p.InviteByEmailRequest(to_email=to)))["status"] == "sent"
+    assert _run(p2p.invite_by_email(HOST, p2p.InviteByEmailRequest(to_email=to)))["status"] == "sent"
     [mail] = [m for m in _mails(nodes.url) if m["to"] == [to]]
     return re.search(r"([A-Za-z0-9_-]+#[0-9A-F-]{39}#i-[0-9a-f]{32})", mail["html"]).group(1)
 
@@ -303,14 +310,14 @@ def test_an_invite_the_worker_refuses_this_node_for_or_never_answers_tells_nobod
         def now(cls, tz=None):
             return datetime.now(tz) - timedelta(hours=1)
     monkeypatch.setattr(p2p, "datetime", Late)
-    assert _run(p2p.add_share_string(string))["invite"] == "clock"
+    assert _run(p2p.add_share_string(string, HOST))["invite"] == "clock"
     monkeypatch.setattr(p2p, "datetime", datetime)
     monkeypatch.setattr(p2p, "VERIFY_WORKER_URL", "http://127.0.0.1:9")     # nobody answers there
-    assert _run(p2p.add_share_string(string))["invite"] == "unreachable"
+    assert _run(p2p.add_share_string(string, HOST))["invite"] == "unreachable"
     assert told == []
     # the same string, the Worker reachable and the clock right: accepted
     monkeypatch.setattr(p2p, "VERIFY_WORKER_URL", nodes.url)
-    assert _run(p2p.add_share_string(string))["invite"] == "accepted"
+    assert _run(p2p.add_share_string(string, HOST))["invite"] == "accepted"
     assert told == []
 
 
@@ -321,7 +328,7 @@ def test_the_masters_code_waits_for_the_masters_own_key_in_any_form(nodes):
     nodes.be(SASHA)
     name = MASTER_INVITE_CODE.split("#")[0]
     for form in (MASTER_INVITE_CODE, chat_wire.long_code(name, MASTER_PUBKEY_HEX), _another(name, MASTER_PUBKEY_HEX)):
-        _run(p2p.add_share_string(form))
+        _run(p2p.add_share_string(form, HOST))
         assert _row(nodes.dsn, "SELECT encode(key_fingerprint, 'hex') FROM friends WHERE invite_code = %s",
                     MASTER_INVITE_CODE) == (chat_wire.key_fingerprint(MASTER_PUBKEY_HEX).lower(),), form
 
@@ -350,10 +357,10 @@ def test_an_invite_the_worker_does_not_know_is_an_add_by_code_and_a_node_not_bor
     async def born():
         return state.born
     monkeypatch.setattr(p2p, "_born", born)
-    assert _run(p2p.add_share_string(unknown))["invite"] == "unreachable"
+    assert _run(p2p.add_share_string(unknown, HOST))["invite"] == "unreachable"
     assert told == []                                       # a key not born asks nothing, tells nobody
     state.born = True
-    assert _run(p2p.add_share_string(unknown))["invite"] == "not_found"
+    assert _run(p2p.add_share_string(unknown, HOST))["invite"] == "not_found"
     assert told == [MASHA.code]
 
 
@@ -388,23 +395,23 @@ def test_an_invite_is_held_to_the_key_its_contact_already_waits_for(nodes):
     nodes.be(SASHA)
     # a long code under masha's short code that names another key: the contact waits for that one
     other = _another("masha", MASHA.pub)
-    _run(p2p.add_share_string(other))
+    _run(p2p.add_share_string(other, HOST))
     bound = _row(nodes.dsn, "SELECT key_fingerprint FROM friends WHERE invite_code = %s", MASHA.code)
     short = MASHA.code + "#i-" + string.rsplit("#i-", 1)[1]             # the invite, its code in the short form
-    assert _run(p2p.add_share_string(short))["invite"] == "unreachable"
+    assert _run(p2p.add_share_string(short, HOST))["invite"] == "unreachable"
     assert _row(nodes.dsn, "SELECT key_fingerprint FROM friends WHERE invite_code = %s", MASHA.code) == bound
 
 
 def test_a_new_fingerprint_drops_the_nudge_of_the_one_before(nodes):
     nodes.be(SASHA)
-    _run(p2p.add_share_string(chat_wire.long_code("masha", MASHA.pub)))
+    _run(p2p.add_share_string(chat_wire.long_code("masha", MASHA.pub), HOST))
     with psycopg2.connect(nodes.dsn) as c, c.cursor() as cur:
         cur.execute("UPDATE friends SET accepted_invite_id = %s WHERE invite_code = %s",
                     (str(uuid.UUID(int=92)), MASHA.code))
-    _run(p2p.add_share_string(MASHA.code))             # no fingerprint: kept
+    _run(p2p.add_share_string(MASHA.code, HOST))             # no fingerprint: kept
     assert _row(nodes.dsn, "SELECT accepted_invite_id::text FROM friends WHERE invite_code = %s",
                 MASHA.code) == (str(uuid.UUID(int=92)),)
-    _run(p2p.add_share_string(_another("masha", MASHA.pub)))   # another key's: dropped
+    _run(p2p.add_share_string(_another("masha", MASHA.pub), HOST))   # another key's: dropped
     assert _row(nodes.dsn, "SELECT accepted_invite_id FROM friends WHERE invite_code = %s", MASHA.code) == (None,)
 
 
@@ -412,5 +419,5 @@ def test_ones_own_invite_is_refused_before_any_request(nodes):
     from fastapi import HTTPException
     nodes.be(MASHA)
     with pytest.raises(HTTPException) as refused:
-        _run(p2p.add_share_string(chat_wire.long_code("masha", MASHA.pub)))
+        _run(p2p.add_share_string(chat_wire.long_code("masha", MASHA.pub), HOST))
     assert refused.value.status_code == 400

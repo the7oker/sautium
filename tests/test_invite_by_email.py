@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -24,7 +25,13 @@ if str(BACKEND) not in sys.path:
 p2p = pytest.importorskip("routers.p2p")
 
 
-def _account(monkeypatch, verified: bool) -> list:
+# A request the host's own key signed (the launcher's): the invite's id is
+# kept under the token that signed it (routers/auth.act_as_signer), and the
+# host's key is ended by no sign-out
+HOST = SimpleNamespace(state=SimpleNamespace(signer="host"))
+
+
+def _account(monkeypatch, verified: bool, identity_dir) -> list:
     sent = []
 
     async def status():
@@ -45,20 +52,22 @@ def _account(monkeypatch, verified: bool) -> list:
     monkeypatch.setattr(p2p, "_sign_message", lambda message: "cd" * 64)
     monkeypatch.setattr(p2p, "_worker_post", post)
     monkeypatch.setattr(p2p, "_db_execute", lambda *a, **k: None)
+    from config import settings
+    monkeypatch.setattr(settings, "p2p_identity_dir", str(identity_dir))
     return sent
 
 
-def test_an_invite_needs_a_verified_email_before_it_leaves_the_node(monkeypatch):
+def test_an_invite_needs_a_verified_email_before_it_leaves_the_node(monkeypatch, tmp_path):
     request = p2p.InviteByEmailRequest(to_email="friend@example.net")
-    sent = _account(monkeypatch, verified=False)
+    sent = _account(monkeypatch, verified=False, identity_dir=tmp_path)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(p2p.invite_by_email(request))
+        asyncio.run(p2p.invite_by_email(HOST, request))
     assert refused.value.status_code == 400
     assert refused.value.detail.startswith("Verify your email in Profile first")
     assert sent == []
 
-    sent = _account(monkeypatch, verified=True)
-    assert asyncio.run(p2p.invite_by_email(request))["status"] == "sent"
+    sent = _account(monkeypatch, verified=True, identity_dir=tmp_path)
+    assert asyncio.run(p2p.invite_by_email(HOST, request))["status"] == "sent"
     assert sent == ["/send-invite"]
 
 

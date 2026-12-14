@@ -301,8 +301,12 @@ def signin_snapshot() -> Optional[dict]:
     return _signin.snapshot() if _signin is not None else None
 
 
-def cancel_signin() -> Optional[dict]:
+def cancel_signin(by: Optional[str] = None, started_at: Optional[float] = None) -> Optional[dict]:
+    """End the sign-in under way: the page's Cancel, or `by` the node (its
+    reason, said at the run's end: AgentLogin.cancel) — the run started at
+    `started_at` alone, when given."""
     if _signin is None:
         return None
-    _signin.cancel()
+    if started_at is None or _signin.snapshot()["started_at"] == started_at:
+        _signin.cancel(by)
     return _signin.snapshot()

@@ -8,7 +8,9 @@ default — no word in the log, no lifespan shutdown (2026-10-18).
 And the app's event streams (EventStream), which end as a server's stop
 begins. They never end by themselves: uvicorn waited out its whole graceful
 window on them, then cancelled them — a traceback for each in the log, and
-five of the ten seconds the launcher gives a stop (2026-10-25).
+five of the ten seconds the launcher gives a stop (2026-10-25). One a device
+token opened ends, too, once that token is no longer the token of now
+(streams_follow_grant).
 
 And what a request names (request_target): every check that admits a
 request reads the scope uvicorn routes on, never a URL Starlette builds
@@ -39,8 +41,10 @@ from starlette.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
 
-# Every open event stream as (its cancel scope, its loop), and the loops whose
-# server began to stop: a stream that starts on one of them ends at once
+# Every open event stream as (its cancel scope, its loop, its token — None,
+# or the digest of the device token that opened it with the door's check of
+# it: EventStream), and the loops whose server began to stop: a stream that
+# starts on one of them ends at once
 _streams: set = set()
 _stopping = weakref.WeakSet()
 _streams_lock = threading.Lock()
@@ -170,22 +174,47 @@ class EventStream(StreamingResponse):
     that meets it mid-send leaves the generator at its yield, closed here.
     A client that knows a stream's end by its own words reads a close
     before them as a drop: the chat's reply ends at its `done`
-    (app-shell.js `_pumpStream`)."""
+    (app-shell.js `_pumpStream`).
+
+    A stream a device token opened keeps that token, as the signing
+    middleware checked it (auth_hmac: `state.token_digest`, with the door's
+    own check of it, `state.token_lives`), and ends the same way once the
+    token is no longer the token of now (AUTH-LOWS-3, B-442): Sign out ›
+    "All other devices", a new password, a new account
+    (streams_follow_grant). Before, a stream was checked at its start
+    alone, and a signed-out device kept hearing what it carries — the
+    player, the notices with their change reports, the Library's words —
+    until its connection dropped. Its reconnect then meets the door: the
+    gate on the device signed out, the new token on the owner's tabs. One
+    the host's key opened, or the peer surface, keeps no token: no change of
+    the grant ends it."""
 
     def __init__(self, content, headers=None) -> None:
         super().__init__(content, media_type="text/event-stream",
                          headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
                                   "X-Accel-Buffering": "no", **(headers or {})})
+        self._token: Optional[tuple] = None
+
+    async def __call__(self, scope, receive, send) -> None:
+        state = scope.get("state") or {}
+        if "token_lives" in state:
+            self._token = (state["token_digest"], state["token_lives"])
+        await super().__call__(scope, receive, send)
 
     async def stream_response(self, send) -> None:
         await send({"type": "http.response.start", "status": self.status_code,
                     "headers": self.raw_headers})
         loop = asyncio.get_running_loop()
         with anyio.CancelScope() as scope:
+            entry = (scope, loop, self._token)
             with _streams_lock:
-                _streams.add((scope, loop))
+                _streams.add(entry)
                 stopping = loop in _stopping
-            if stopping:
+            # Asked once it is in the record: a change of the grant made
+            # before this line is met here, one after it finds the stream
+            # in the record (streams_follow_grant) — none slips between the
+            # door's check and the stream's start
+            if stopping or (self._token is not None and not _lives(self._token)):
                 scope.cancel()
             try:
                 async for chunk in self.body_iterator:
@@ -194,10 +223,15 @@ class EventStream(StreamingResponse):
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
             finally:
                 with _streams_lock:
-                    _streams.discard((scope, loop))
+                    _streams.discard(entry)
         if scope.cancel_called:
             await self.body_iterator.aclose()
         await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+def _lives(token: tuple) -> bool:
+    digest, lives = token
+    return lives(digest)
 
 
 def _end_streams() -> None:
@@ -207,9 +241,35 @@ def _end_streams() -> None:
     loop = asyncio.get_running_loop()
     with _streams_lock:
         _stopping.add(loop)
-        ending = [scope for scope, its in _streams if its is loop]
+        ending = [scope for scope, its, _token in _streams if its is loop]
     for scope in ending:
         scope.cancel()
+
+
+def streams_follow_grant() -> None:
+    """The token of now changed (device_auth.on_grant_change, from the
+    thread that changed it): each loop with a stream a device token opened
+    asks its streams' tokens again, on the loop (_end_signed_out). Asked
+    there, never here: a stream starts on the loop, and the two are one
+    order — and the check is the door's, which runs on the loop for every
+    request."""
+    with _streams_lock:
+        loops = {loop for _scope, loop, token in _streams if token is not None}
+    for loop in loops:
+        loop.call_soon_threadsafe(_end_signed_out, loop)
+
+
+def _end_signed_out(loop) -> None:
+    """On `loop`: its event streams whose token is no longer the token of
+    now end, as a server's stop ends them — a completed response, which
+    the page reconnects to under the token it holds."""
+    with _streams_lock:
+        mine = [(scope, token) for scope, its, token in _streams if its is loop and token is not None]
+    ended = [scope for scope, token in mine if not _lives(token)]
+    for scope in ended:
+        scope.cancel()
+    if ended:
+        logger.info("%d event stream(s) ended: the token that opened them was signed out", len(ended))
 
 
 class PeerSurfaceConfig(uvicorn.Config):
