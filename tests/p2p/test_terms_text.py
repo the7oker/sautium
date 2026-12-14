@@ -18,9 +18,11 @@ from desktop.p2p import terms
 REPO = Path(__file__).resolve().parents[2]
 
 # Version 1 as the owner approved it (2026-12-14: clause 3 without its
-# sentence on commercial licences of the code). A wording change before the
-# version ships changes the file, the code's hash and this line together.
-V1_SHA256 = "a004e329a1b69bfc34788eb689c9092fddd4c1a3de4183cf3eac7a936e1a8ce8"
+# sentence on commercial licences of the code; clause 5 gives a generated
+# record's right under any country's law, no longer one article of
+# Ukraine's). A wording change before the version ships changes the file,
+# the code's hash and this line together.
+V1_SHA256 = "37761922073cd696e39c32ec89daa0f746416a0028b0e62cf34e0f9d7841b1b3"
 
 
 def test_the_file_is_the_text_whose_hash_the_code_holds():

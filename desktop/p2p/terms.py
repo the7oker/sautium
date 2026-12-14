@@ -49,7 +49,7 @@ HEADER = "X-Sautium-Terms"
 # a version ships changes only its hash here (tests/p2p/test_terms_text.py
 # says the file's). Tests put a version of their own here.
 TEXTS: dict = {
-    1: "a004e329a1b69bfc34788eb689c9092fddd4c1a3de4183cf3eac7a936e1a8ce8",
+    1: "37761922073cd696e39c32ec89daa0f746416a0028b0e62cf34e0f9d7841b1b3",
 }
 
 FILE_NAME = "TERMS.md"
