@@ -137,8 +137,11 @@ _SEAL_NULL = "author_pubkey = NULL, signature = NULL, batch_root = NULL, merkle_
 # that blank to this node: its mint, its cascade, its regroup. Until
 # 2026-12-08 (CARRY-BY-ID-1) the test was the author's seal on the row, and
 # only an album with a group was ever sealed (sign_audio): the same rows.
+# A group the AI canon's album tier gave such a row is this node's own: no
+# author ships one (the share and the seed write it as none, AI-CANON-ALBUM).
 # Formatted with the row's alias.
-AUTHORED_ELSEWHERE = "({a}.imported AND {a}.musicbrainz_id IS NOT NULL)"
+AUTHORED_ELSEWHERE = ("({a}.imported AND {a}.musicbrainz_id IS NOT NULL"
+                      " AND {a}.mb_match_confidence IS DISTINCT FROM 'ai')")
 
 
 def _analysis_rank(db: Session, table: str, track_id: str) -> int:

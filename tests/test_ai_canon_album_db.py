@@ -201,6 +201,98 @@ def test_a_compilation_the_rule_would_not_take_whole_is_the_models(node, monkeyp
         assert _group_of(cur, album) == (rg, "ai")
 
 
+def test_a_compilation_the_album_became_too_small_a_part_of_at_the_bind_is_refused(node, monkeypatch):
+    """The compilation's floor is the bind's too: a best-of that grew while
+    the model thought — the album three of its twelve tracks — binds
+    nothing."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Greatest Hits")
+        rg, rel, _recs = _group(s, cur, "Greatest Hits", c, (0, 0, 0, None), secondary=("Compilation",))
+    _residue()
+
+    def grown():
+        with conn.cursor() as cur:
+            cur.execute("""INSERT INTO mb_track (id, gid, recording, medium, position, number, name,
+                                                 artist_credit, length)
+                           SELECT (SELECT max(id) FROM mb_track) + n, gen_random_uuid(), mt.recording,
+                                  mt.medium, 10 + n, (10 + n)::text, 'Bonus ' || n, mt.artist_credit,
+                                  900000 + n
+                             FROM mb_track mt JOIN mb_medium md ON md.id = mt.medium
+                             JOIN mb_release r ON r.id = md.release,
+                                  generate_series(1, 9) n
+                            WHERE r.gid = %s AND mt.position = 1""", (rel,))
+        return rg, "high"
+
+    _model(monkeypatch, grown)
+    final, items = _run()
+    assert (final["canonized"], final["guard_rejected"]) == (0, 1)
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None)
+
+
+def test_one_album_whose_context_fails_costs_the_others_nothing(node, monkeypatch):
+    """Per-album isolation: the chunk read together fails on one album, is
+    read again one album at a time, and the other is asked."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        lib, album, rg, _rel, _recs = _lantern(cur)
+        other = lib.album("Other Rooms", list(zip(SIX, SIX_FILES)))
+    _residue()
+    real = ai_album._item
+
+    def item(al, *a, **kw):
+        if al["album_id"] == other:
+            raise ValueError("a position MusicBrainz left without a number")
+        return real(al, *a, **kw)
+
+    monkeypatch.setattr(ai_album, "_item", item)
+    prompts = _model(monkeypatch, (rg, "high"))
+    final, _items = _run()
+    assert (final["canonized"], final["errors"], len(prompts)) == (1, 1, 1)
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (rg, "ai")
+
+
+def test_a_pick_not_sure_of_counts_only_while_a_run_would_take_its_album(node):
+    """The owner's button counts what his run would land: an album the
+    residue has since left to no tier is no run's."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO ai_album_abstentions (album_id, digest, kind, conf, mbid)
+                       VALUES (%s, 'x', 'unsure', 'med', %s)""", (album, rg))
+    assert ai_album.not_sure() == {"med": 1, "low": 0}
+    with conn.cursor() as cur:
+        cur.execute("UPDATE album_residue_asked SET reason = 'no_fit' WHERE album_id = %s", (album,))
+    assert ai_album.not_sure() == {"med": 0, "low": 0}
+
+
+def test_an_album_its_files_say_is_still_arriving_is_not_asked(node, monkeypatch):
+    """Its files declare eight tracks and six are here: the tier waits for
+    the rest — nor does the owner's unsure run count it."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO ai_album_abstentions (album_id, digest, kind, conf, mbid)
+                       VALUES (%s, 'x', 'unsure', 'med', %s)""", (album, rg))
+    assert [a["album_id"] for a in ai_album.todo()] == [album] and ai_album.not_sure()["med"] == 1
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE media_files SET track_total = 8 WHERE album_variant_id IN
+                         (SELECT id FROM album_variants WHERE album_id = %s)""", (album,))
+    assert ai_album.todo() == [] and ai_album.not_sure()["med"] == 0
+    _model(monkeypatch)
+    assert _run()[0]["canonized"] == 0
+
+
 def test_a_compilation_the_album_is_a_small_part_of_is_never_offered(node, monkeypatch):
     """A best-of whose twenty tracks carry the four positions a studio group
     also carries: the studio group is offered, the best-of never — the album
@@ -353,6 +445,8 @@ def test_a_sibling_edition_never_attaches_to_a_group_the_ai_gave(node):
 
 
 def test_the_share_export_carries_no_group_the_ai_gave(node, scratch_dsn):
+    """Nor anything read through it: MusicBrainz's genres of the group, the
+    seed pick's group. The album's other genres travel as they do."""
     import psycopg2
     import seed_export
     conn, _fake = node
@@ -360,13 +454,23 @@ def test_the_share_export_carries_no_group_the_ai_gave(node, scratch_dsn):
         _lib, album, rg, _rel, _recs = _lantern(cur)
         cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
                     (rg, album))
+        cur.execute("INSERT INTO genres (id, name) VALUES (gen_random_uuid(), 'Ambient'), "
+                    "(gen_random_uuid(), 'Minimalism') RETURNING id::text")
+        ambient, minimal = (r[0] for r in cur.fetchall())
+        cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES "
+                    "(%s, %s, 'mb', 3), (%s, %s, 'lastfm', 40)", (album, ambient, album, minimal))
     out = psycopg2.connect(scratch_dsn)
     try:
         sections = dict(seed_export.structural_sections(out, [album], [], []))
+        (pick,) = seed_export._resolve_picks(out, {"picks": [
+            {"rank": 1, "tier": 1, "artist": "Steve Reich", "title": "Lantern Nine"}]})
     finally:
         out.close()
     (row,) = sections["albums"]
     assert (row["musicbrainz_id"], row["mb_match_confidence"], row["cover_url"]) == (None, None, None)
+    assert [g["id"] for g in sections["genres"]] == [minimal]
+    assert [(g["genre_id"], g["source"]) for g in sections["album_genres"]] == [(minimal, "lastfm")]
+    assert (pick["album_id"], pick["_row"]["mbid"]) == (album, None)
 
 
 # ── a node fed by slices: the candidates as MusicBrainz answers them ──────

@@ -839,7 +839,9 @@ AI-CANON-ALBUM, B-428; part of the AI canon's run) weighs what the residue
 abstained on with candidates in hand — `weak_content`, `titled_group`,
 `comp_partial`, `near_tie`, `unconfirmed` — and only those: an album no
 group fits (`no_fit`, `no_candidate`) is never asked, because nothing the
-model could name would pass the guard. The model is shown the album as its
+model could name would pass the guard, and neither is one its own files say
+is still arriving (`content.arriving_albums`: a partial album fits the
+single it is half of), whatever scan took it. The model is shown the album as its
 files are (title, the folder below the library folder, each position's
 title and length, another artist's name where none of the album's sings
 it) and at most four candidate groups the residue's own SQL found
@@ -857,7 +859,7 @@ candidate is re-made on MusicBrainz's answers (`content.residue_answered`)
 both when it is shown and at the bind. Only `high` binds; the owner's run
 "including the picks it was not sure of" binds `med`; `low` never. A bind
 writes `mb_match_confidence = 'ai'` and the album artist's MBID where the
-artist has one — never a copy's release, the evidence a node fed by slices
+artist has exactly one — never a copy's release, the evidence a node fed by slices
 re-checks its artist's binding on (`confirm.owned_content`) — and settles
 the album's copies in the same transaction (the print reads the group). A
 SKIP, a pick not applied and a refused one are kept in
@@ -868,7 +870,12 @@ node fed by slices an album whose candidates' answers are not here waits
 when the residue abstains on an album anew (the import's canon and the
 canon trigger wake it with those albums' artists) and in every AI canon
 run. An `'ai'` group never leaves the node: the share export and the seed
-write it as none (`seed_export.structural_sections`).
+write it as none (`seed_export.structural_sections`), and MusicBrainz's
+genres read through it (`album_genres` source `mb`) stay with it; on a row
+a share gave with no group it is this node's own, never another author's
+(`identity.AUTHORED_ELSEWHERE`). The group becoming the cascade's, or the
+reverse, wakes the track layer as a group set does
+(`trg_albums_group_wakes_track_layer`).
 
 ### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
 

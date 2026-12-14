@@ -1179,9 +1179,20 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             try:
                 got, waits = ai_album.gather(chunk, checked)
             except Exception as e:
-                st["errors"] += 1
-                logger.error("ai_canon: the albums' context was not read: %s", e, exc_info=True)
-                continue
+                # read again one album at a time: one album's failure
+                # never costs the others their turn
+                logger.warning("ai_canon: the albums' context was not read together (%s): one by one", e)
+                got, waits = {}, set()
+                for a in chunk:
+                    try:
+                        one, one_waits = ai_album.gather([a], checked)
+                    except Exception as e1:
+                        st["errors"] += 1
+                        logger.error("ai_canon: album %s's context was not read: %s", a["album_id"], e1,
+                                     exc_info=True)
+                        continue
+                    got.update(one)
+                    waits |= one_waits
         for a in chunk:
             if a["album_id"] in waits:
                 st["waiting"] += 1

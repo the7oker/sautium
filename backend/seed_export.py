@@ -363,15 +363,19 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                confidence::text AS confidence, name, about
         FROM artist_mbids WHERE artist_id = ANY(%s::uuid[])
         ORDER BY mbid""", [artist_ids])
-    yield "genres", q(conn, """
+    # MusicBrainz's genres of a group the AI canon gave are read through
+    # that judgment: they stay here with it
+    of_ai = ("(ag.source = 'mb' AND EXISTS (SELECT 1 FROM albums al WHERE al.id = ag.album_id"
+             " AND al.mb_match_confidence = 'ai'))")
+    yield "genres", q(conn, f"""
         SELECT DISTINCT g.id::text AS id, g.name
         FROM genres g JOIN album_genres ag ON ag.genre_id = g.id
-        WHERE ag.album_id = ANY(%s::uuid[]) ORDER BY id""", [album_ids])
-    yield "album_genres", q(conn, """
-        SELECT album_id::text AS album_id, genre_id::text AS genre_id,
-               source, count
-        FROM album_genres WHERE album_id = ANY(%s::uuid[])
-        ORDER BY album_id, genre_id, source""", [album_ids])
+        WHERE ag.album_id = ANY(%s::uuid[]) AND NOT {of_ai} ORDER BY id""", [album_ids])
+    yield "album_genres", q(conn, f"""
+        SELECT ag.album_id::text AS album_id, ag.genre_id::text AS genre_id,
+               ag.source, ag.count
+        FROM album_genres ag WHERE ag.album_id = ANY(%s::uuid[]) AND NOT {of_ai}
+        ORDER BY ag.album_id, ag.genre_id, ag.source""", [album_ids])
     yield "album_descriptions", q(conn, """
         SELECT album_id::text AS album_id, source, summary, content, url
         FROM album_descriptions WHERE album_id = ANY(%s::uuid[])

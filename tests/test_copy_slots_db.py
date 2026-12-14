@@ -456,16 +456,19 @@ def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence
         assert [r["rg"] for r in cur.fetchall()] == [group]
 
 
-def test_the_ai_canon_s_group_gives_way_only_to_a_group_the_plan_verifies(node):
+@pytest.mark.parametrize("imported", (False, True))
+def test_the_ai_canon_s_group_gives_way_only_to_a_group_the_plan_verifies(node, imported):
     """AI-CANON-ALBUM Q1: the AI canon's album tier's group is a judgment the
     cascade's own outranks — a plan that finds none leaves it, counted; one
     that verifies another replaces it; one that verifies the same makes it
-    the cascade's — and the resolve never reads the copy against it."""
+    the cascade's — and the resolve never reads the copy against it. On a
+    row a share gave with no group too: the AI's group there is this
+    node's, never another author's (no author ships one)."""
     from canon import content
     with _cur(node) as cur:
-        kept, kept_group = _grouped(cur, "ai")
-        replaced, _ = _grouped(cur, "ai")
-        same, same_group = _grouped(cur, "ai")
+        kept, kept_group = _grouped(cur, "ai", imported)
+        replaced, _ = _grouped(cur, "ai", imported)
+        same, same_group = _grouped(cur, "ai", imported)
         cur.execute(content._HELD_GROUP_SQL, {"albums": [kept, replaced, same]})
         assert cur.fetchall() == []
         assert _apply([(kept, None)], None)["held_groups_kept"] == 1

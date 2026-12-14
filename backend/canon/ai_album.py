@@ -92,15 +92,20 @@ _SCOPE = """AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id 
 
 def todo(since=None, artists=None, albums=None) -> list:
     """The albums this tier may ask: the residue's abstentions of a reason
-    it asks, still without a group, not waiting on MusicBrainz's answers.
-    `since` scopes to albums with a file newer than it (the import's run),
-    `artists` to those artists' albums (a wake), `albums` to those."""
+    it asks, still without a group, not waiting on MusicBrainz's answers,
+    none its own files say is still arriving (content.arriving_albums: a
+    partial album fits the single it is half of — the canon's rule, which
+    only an explicit scan lifts for the deterministic tiers, never for this
+    one). `since` scopes to albums with a file newer than it (the import's
+    run), `artists` to those artists' albums (a wake), `albums` to those."""
     scope = _SCOPE if artists is not None else ""
     if albums is not None:
         scope += " AND a.id = ANY(%(albums)s::uuid[])"
-    return db_query(_TODO_SQL.format(since=_SINCE if since else "", scope=scope),
+    rows = db_query(_TODO_SQL.format(since=_SINCE if since else "", scope=scope),
                     {"reasons": list(ASKED), "since": since, "only": sorted(artists or ()),
                      "albums": sorted(albums or ())})
+    arriving = content.arriving_albums(r["album_id"] for r in rows)
+    return [r for r in rows if r["album_id"] not in arriving]
 
 
 # Each album's positions as the library holds them: a track once, at the
@@ -645,21 +650,34 @@ def remember(it: dict, kind: str, conf: str, gid, why) -> None:
 
 def not_sure() -> dict:
     """How many albums the memo holds a pick of a level no run applied, by
-    level, of those still without a group."""
-    out = {"med": 0, "low": 0}
-    for r in db_query("""
-        SELECT ab.conf::text AS conf, count(*) AS n FROM ai_album_abstentions ab
+    level, of those a run would take (todo's albums): one the residue has
+    since left to no tier, whose copies went or that is still arriving is
+    no run's."""
+    rows = db_query(f"""
+        SELECT ab.album_id::text AS album_id, ab.conf::text AS conf FROM ai_album_abstentions ab
           JOIN albums a ON a.id = ab.album_id AND a.musicbrainz_id IS NULL
-         WHERE ab.kind = 'unsure' GROUP BY 1"""):
-        out[r["conf"]] = r["n"]
+         WHERE ab.kind = 'unsure'
+           AND EXISTS (SELECT 1 FROM album_residue_asked w WHERE w.album_id = a.id
+                          AND w.reason = ANY(%(reasons)s::album_residue_reason[]))
+           AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+                        WHERE av.album_id = a.id)
+           AND NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
+           AND NOT {mb_answers.WAITING_SQL.format(subject='ai_album', key='a.id::text')}""",
+                    {"reasons": list(ASKED)})
+    arriving = content.arriving_albums(r["album_id"] for r in rows)
+    out = {"med": 0, "low": 0}
+    for r in rows:
+        if r["album_id"] not in arriving:
+            out[r["conf"]] += 1
     return out
 
 
 def waiting() -> int:
-    """How many albums wait for MusicBrainz's answers about their
-    candidates (subject ai_album): their arrival runs them."""
-    return db_query("SELECT count(DISTINCT subject_key) AS n FROM mbws_waiters "
-                    "WHERE subject = 'ai_album'")[0]["n"]
+    """How many albums still without a group wait for MusicBrainz's answers
+    about their candidates (subject ai_album): their arrival runs them."""
+    return db_query("SELECT count(DISTINCT w.subject_key) AS n FROM mbws_waiters w "
+                    "JOIN albums a ON a.id::text = w.subject_key AND a.musicbrainz_id IS NULL "
+                    "WHERE w.subject = 'ai_album'")[0]["n"]
 
 
 def wake(album_ids, abstained: bool = False) -> None:

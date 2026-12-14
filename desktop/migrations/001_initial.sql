@@ -3101,8 +3101,10 @@ CREATE OR REPLACE VIEW owned_files AS
 -- primary album artist of, the test the canon routes an artist to the track
 -- layer by — is due again (last_mb_sync cleared; canonicalize_pending takes it
 -- by its watermark). The album artists are not woken: their own canon set the
--- group (CANON-COST-2, review rounds 1 M2 and 2). A row trigger on the one
--- column: an UPDATE that leaves the group as it was costs nothing.
+-- group (CANON-COST-2, review rounds 1 M2 and 2). The stamp never reads a
+-- group the AI canon gave ('ai', AI-CANON-ALBUM): one it gave becoming
+-- another tier's, or the reverse, is the same event. A row trigger on the two
+-- columns: an UPDATE that leaves both as they were costs nothing.
 CREATE OR REPLACE FUNCTION albums_group_wakes_track_layer() RETURNS trigger AS $$
 BEGIN
     UPDATE artists ar SET last_mb_sync = NULL
@@ -3122,8 +3124,10 @@ END $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_albums_group_wakes_track_layer ON albums;
 CREATE TRIGGER trg_albums_group_wakes_track_layer
-AFTER UPDATE OF musicbrainz_id ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
+AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
+FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id
+                   OR (OLD.mb_match_confidence IS NOT DISTINCT FROM 'ai')
+                      <> (NEW.mb_match_confidence IS NOT DISTINCT FROM 'ai'))
 EXECUTE FUNCTION albums_group_wakes_track_layer();
 
 -- An owned album's credit is derived again when its group is set, changed or

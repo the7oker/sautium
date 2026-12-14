@@ -196,7 +196,8 @@ implementation details live in the code, DB and git history.
     The bind writes no copy's release either: a node fed by slices
     re-checks its artist's binding on that release.
   - **An album no group fits is never asked** (`no_fit`, `no_candidate`):
-    no pick would pass. A fit of max(3 s, 3 %) was measured: it would
+    no pick would pass. Nor one its files say is still arriving, whatever
+    scan took it. A fit of max(3 s, 3 %) was measured: it would
     reach 2 of the copy's 94 `no_fit` albums, both through the wrong
     group. Not built.
   - **On the copy:** 35 of the 498 abstentions can be asked
