@@ -1,4 +1,4 @@
--- 117 — TERMS-1 (2026-12-13): the same DDL as 001_initial.sql's block, for
+-- 118 — TERMS-1 (2026-12-13): the same DDL as 001_initial.sql's block, for
 -- nodes that ran the earlier files. Idempotent: a no-op on the schema 001
 -- just created.
 
