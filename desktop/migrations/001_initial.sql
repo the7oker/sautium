@@ -1096,6 +1096,24 @@ CREATE TABLE IF NOT EXISTS album_residue_asked (
     asked_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- The AI canon's album tier (canon.ai_album, AI-CANON-ALBUM, 2026-12-14): an
+-- album of album_residue_asked the model SKIPped, picked a group the guard
+-- refused (`guard`: none of the candidates the residue's rule lets fit), or
+-- picked at a confidence the run did not apply (`unsure`: the group in
+-- `mbid`, `conf` its level — a run including the picks it was not sure of
+-- applies med). Asked again only when `digest` — what the model is shown
+-- of the album (canon.ai_album._digest) — changes. Derived and local: no
+-- seal, no sync; a binding removes the row.
+CREATE TABLE IF NOT EXISTS ai_album_abstentions (
+    album_id UUID PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    digest   TEXT NOT NULL,
+    kind     ai_abstention NOT NULL,
+    conf     ai_conf NOT NULL,
+    mbid     UUID,                 -- the group of a guarded or unsure pick
+    why      TEXT NOT NULL DEFAULT '',
+    asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Phantom-album tracklists (Phantom Discovery, Stage B). Owned albums keep
 -- the authoritative albums → album_variants → media_files → tracks chain;
 -- this junction links a PHANTOM album (no variants/files) to its canonical
@@ -5584,7 +5602,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
     CREATE TYPE mbws_subject AS ENUM ('owned_artist', 'discography', 'phantom', 'credit_head',
                                       'scrobble_name', 'slice_check', 'ai_canon', 'album_credit',
-                                      'album_residue');
+                                      'album_residue', 'ai_album');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 CREATE TABLE IF NOT EXISTS mbws_answers (

@@ -294,11 +294,19 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   the plan verifies another — never NULL over a group (round 3: a plan that
   finds none is a copy that matched nothing, no evidence against the group).
   The mint's (no confidence: the album holds its tracklist), the positional
-  tier's, the AI canon's, the person's and one another node gave
+  tier's, the person's and one another node gave
   (`identity.AUTHORED_ELSEWHERE`: `imported` with a group, B-267 (b) —
   until 2026-12-08 the author's seal on the row, which only a grouped album
   carried) stay; a group kept against the plan's other
-  or none is counted (`held_groups_kept`). The resolve reads the copy against
+  or none is counted (`held_groups_kept`). The AI canon's album tier's
+  (`'ai'`, since 2026-12-14, AI-CANON-ALBUM) is a judgment the plan's own
+  outranks: a plan that verifies a group — that one included — makes it
+  `overlap_verified`, and one that finds none leaves it; the resolve never
+  reads it (`_HELD_GROUP_SQL`), nor does the track layer's stamp
+  (`_TRACK_STAMP_SQL`) or a sibling edition's attach (`_cluster_rg`), and
+  the editions step never names the album after it nor folds a twin by it
+  (a title renamed after the group would corroborate it by name in the next
+  resolve's `_RG_SQL`). The resolve reads the copy against
   the group the album holds (`_HELD_GROUP_SQL` → the re-pick's `_agroup`). A
   minted group an apply of before cleared comes back at the start of the
   canon pass (`regroup_minted_tracklists`): an owned album with no group and
@@ -825,6 +833,42 @@ through another artist's credit credited there to that artist; the margin
 on the node's rows with the answered lengths); a wait queues its
 asks once, under subject `album_residue`, whose arrival wakes the
 trigger's run for that album.
+
+The **AI canon's album tier** (`canon.ai_album`, since 2026-12-14,
+AI-CANON-ALBUM, B-428; part of the AI canon's run) weighs what the residue
+abstained on with candidates in hand — `weak_content`, `titled_group`,
+`comp_partial`, `near_tie`, `unconfirmed` — and only those: an album no
+group fits (`no_fit`, `no_candidate`) is never asked, because nothing the
+model could name would pass the guard. The model is shown the album as its
+files are (title, the folder below the library folder, each position's
+title and length, another artist's name where none of the album's sings
+it) and at most four candidate groups the residue's own SQL found
+(`content.residue_tables`), each by the release that carries the most of
+the album (year, country, format, catalogue number, size) with where each
+position sits on it and the difference in length, plus up to two groups
+named like the album that fit too little, shown apart without a GID. It
+answers a candidate's GID or SKIP with `conf`. **The guard** is the rule's
+content made again in the bind's transaction from the files and the
+MusicBrainz rows as they are then: the pick must be one of those
+candidate groups (half the album's positions within max(2 s, 2 %), another
+artist's position only by its own credit) and a compilation must hold the
+album as at least half of its own release; on a node fed by slices the
+candidate is re-made on MusicBrainz's answers (`content.residue_answered`)
+both when it is shown and at the bind. Only `high` binds; the owner's run
+"including the picks it was not sure of" binds `med`; `low` never. A bind
+writes `mb_match_confidence = 'ai'` and the album artist's MBID where the
+artist has one — never a copy's release, the evidence a node fed by slices
+re-checks its artist's binding on (`confirm.owned_content`) — and settles
+the album's copies in the same transaction (the print reads the group). A
+SKIP, a pick not applied and a refused one are kept in
+`ai_album_abstentions` (local, private to the assistant) with a digest of
+the text the model was shown and asked again only when it changes. On a
+node fed by slices an album whose candidates' answers are not here waits
+(subject `ai_album`, their arrival wakes its artists' run). The tier runs
+when the residue abstains on an album anew (the import's canon and the
+canon trigger wake it with those albums' artists) and in every AI canon
+run. An `'ai'` group never leaves the node: the share export and the seed
+write it as none (`seed_export.structural_sections`).
 
 ### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
 

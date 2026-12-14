@@ -176,6 +176,37 @@ implementation details live in the code, DB and git history.
     alone. On the copy: 18 binds, all read right, the three among them; the
     replay over 3,203 bound albums 14 new binds, each the held group, one
     right bind lost to a near tie, 0 wrong.
+- **The AI canon decides the albums the residue's rule could not (2026-12-14,
+  AI-CANON-ALBUM, B-428).** The same word, its second half: what the rule
+  abstains on with candidates in hand is the AI's; what neither is sure of
+  stays unbound.
+  - **The model chooses, the rule's content guards.** The model sees the
+    files (title, folder, positions with lengths) and at most four groups
+    the residue's own SQL found, each by its best release, and answers a
+    GID or SKIP. A pick binds only if it is one of those groups as the
+    files and MusicBrainz's rows stand at the bind; the fit is not
+    loosened. Only `high` binds, as `'ai'`: the cascade's own verified
+    group outranks it, the track layer never reads it, it never leaves
+    the node.
+  - **A judgment is never evidence.** The editions step never renames an
+    `'ai'` album after its group nor folds it into a twin: the renamed
+    title would corroborate the group by name in the cascade's next
+    resolve and launder it into `overlap_verified`. Two copies of one
+    edition may stay two rows until the cascade verifies the group itself.
+    The bind writes no copy's release either: a node fed by slices
+    re-checks its artist's binding on that release.
+  - **An album no group fits is never asked** (`no_fit`, `no_candidate`):
+    no pick would pass. A fit of max(3 s, 3 %) was measured: it would
+    reach 2 of the copy's 94 `no_fit` albums, both through the wrong
+    group. Not built.
+  - **On the copy:** 35 of the 498 abstentions can be asked
+    (`weak_content` 27, `titled_group` 6, `comp_partial` 2). Sonnet bound
+    13 at `high`, all read right (141 files); 5 `med` picks wait for the
+    owner's run (3 right, 2 an edition MusicBrainz files apart); 17
+    skipped. A second pass asks nothing. On 64 albums labelled against
+    MusicBrainz (those 35, 26 the replay's, the 3 held bindings): Sonnet
+    32 `high` picks and Opus 34, every one right; 0 wrong at `high` on
+    both.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is

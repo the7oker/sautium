@@ -678,7 +678,7 @@ def test_a_canon_trigger_leaves_an_album_still_arriving(node, monkeypatch):
     monkeypatch.setattr(mb_backend, "LOCAL_DUMP", True)
     monkeypatch.setattr(mb_dump_load, "load_genre_list", lambda: None)
     monkeypatch.setattr(content, "canonicalize_pending", lambda **kw: seen.append(kw) or {})
-    monkeypatch.setattr(content, "distill_album_residue", lambda **kw: {})
+    monkeypatch.setattr(content, "distill_album_residue", lambda **kw: {"bound": 0, "abstained_albums": []})
     monkeypatch.setattr(canon, "canonize_phantom_similars", lambda **kw: {})
     main._canon_run(False, ["00000000-0000-4000-8000-000000000001"], [], [])
     main._canon_run(True, [], [], [])

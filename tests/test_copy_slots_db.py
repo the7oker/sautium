@@ -435,7 +435,7 @@ def test_the_cascade_s_apply_writes_only_its_own_group_and_only_a_change(node):
 
 @pytest.mark.parametrize("confidence, authored", [
     (None, False),                  # the mint's: the album holds its tracklist
-    ("positional", False), ("ai", False), ("user", False),
+    ("positional", False), ("user", False),
     ("overlap_verified", True),     # another node's word
 ])
 def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence, authored):
@@ -454,6 +454,27 @@ def test_a_group_another_tier_set_stays_whatever_the_plan_finds(node, confidence
         # the resolve reads the copy against it (the re-pick's group)
         cur.execute(content._HELD_GROUP_SQL, {"albums": [album]})
         assert [r["rg"] for r in cur.fetchall()] == [group]
+
+
+def test_the_ai_canon_s_group_gives_way_only_to_a_group_the_plan_verifies(node):
+    """AI-CANON-ALBUM Q1: the AI canon's album tier's group is a judgment the
+    cascade's own outranks — a plan that finds none leaves it, counted; one
+    that verifies another replaces it; one that verifies the same makes it
+    the cascade's — and the resolve never reads the copy against it."""
+    from canon import content
+    with _cur(node) as cur:
+        kept, kept_group = _grouped(cur, "ai")
+        replaced, _ = _grouped(cur, "ai")
+        same, same_group = _grouped(cur, "ai")
+        cur.execute(content._HELD_GROUP_SQL, {"albums": [kept, replaced, same]})
+        assert cur.fetchall() == []
+        assert _apply([(kept, None)], None)["held_groups_kept"] == 1
+        other = mbid()
+        _apply([(replaced, None)], other)
+        _apply([(same, None)], same_group)
+        assert _group(cur, kept)[:2] == (kept_group, "ai")
+        assert _group(cur, replaced)[:2] == (other, "overlap_verified")
+        assert _group(cur, same)[:2] == (same_group, "overlap_verified")
 
 
 def test_the_release_of_the_plan_s_group_lands_only_where_the_album_holds_that_group(node, monkeypatch):

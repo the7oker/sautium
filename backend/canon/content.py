@@ -398,7 +398,9 @@ FROM cand ORDER BY track_id, exact DESC, (dd IS NULL), sim DESC, dd, rec_mbid
 # track must be credited to the artist the layer decided (its track's or its
 # recording's credit: a compilation of standards holds another singer's song of
 # the title within the gate), and a close title never displaces an exact hit
-# (D2's ranking: "Part 2" is no group pick for an exact "Part 8").
+# (D2's ranking: "Part 2" is no group pick for an exact "Part 8"). A group the
+# AI canon's album tier gave is a judgment, never the source of a recording
+# (AI-CANON-ALBUM Q1): its album's files are stamped as an ungrouped album's.
 _TRACK_STAMP_SQL = {table: f"""
 UPDATE {table} f SET recording_mbid = coalesce((
     SELECT g.rec_mbid::uuid
@@ -408,7 +410,8 @@ UPDATE {table} f SET recording_mbid = coalesce((
               FROM album_variants av
               JOIN albums al ON al.id = av.album_id
               JOIN tracks t ON t.id = f.track_id
-             WHERE av.id = f.album_variant_id AND al.musicbrainz_id IS NOT NULL) o
+             WHERE av.id = f.album_variant_id AND al.musicbrainz_id IS NOT NULL
+               AND al.mb_match_confidence IS DISTINCT FROM 'ai') o
      CROSS JOIN LATERAL ({_GROUP_TRACKS_SQL.format(rg="o.rg")}) g
      WHERE (({_group_fit("exact", "g", "o", tol="%(durtol)s")})
             OR (NOT %(hit_exact)s AND {_group_fit("close", "g", "o", ftol="%(durtol)s")}))
@@ -897,8 +900,9 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                         r["held"] = None
                     # A group apply_artist leaves as it is stays the album's
                     # whatever this plan finds (B-299): the mint's, whose
-                    # tracklist the album holds, the AI's, the person's, one
-                    # another author gave — the copy is read against it.
+                    # tracklist the album holds, the person's, one another
+                    # author gave — the copy is read against it. The AI
+                    # canon's is no evidence here: never read.
                     cur.execute(_HELD_GROUP_SQL, {"albums": list(resolved)})
                     for row in cur.fetchall():
                         resolved[row["album_id"]]["held"] = row["rg"]
@@ -947,11 +951,13 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
 
 
 # An album's group the cascade's apply may write (B-299): its own
-# ('overlap_verified'), or none anyone set — and only with a group the plan
-# verified, never NULL. The mint's (no confidence: the album holds its
-# tracklist), the positional tier's, the AI canon's, the person's and one
-# another node gave stay as they are, even where the plan agrees.
-_APPLY_OWNS_GROUP = ("(({a}.mb_match_confidence IS NOT DISTINCT FROM 'overlap_verified'"
+# ('overlap_verified'), the AI canon's album tier's ('ai', since 2026-12-14:
+# a judgment the cascade's own verified group outranks), or none anyone set
+# — and only with a group the plan verified, never NULL. The mint's (no
+# confidence: the album holds its tracklist), the positional tier's, the
+# person's and one another node gave stay as they are, even where the plan
+# agrees.
+_APPLY_OWNS_GROUP = ("((coalesce({a}.mb_match_confidence IN ('overlap_verified', 'ai'), FALSE)"
                      " OR ({a}.musicbrainz_id IS NULL AND {a}.mb_match_confidence IS NULL))"
                      f" AND NOT {AUTHORED_ELSEWHERE})")
 _HELD_GROUP_SQL = f"""
@@ -983,12 +989,15 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     # (B-299) — and never NULL over a group: a plan that
                     # finds none is no evidence against the one the album
                     # holds (a copy whose tags matched nothing), which stays,
-                    # counted; a verified other group replaces its own.
+                    # counted; a verified other group replaces its own. The
+                    # AI canon's group the plan verifies becomes the plan's
+                    # own: the track layer reads it from then on.
                     if a["rg_mbid"]:
                         cur.execute(f"""UPDATE albums a SET musicbrainz_id = %(rg)s::uuid,
                                                mb_match_confidence = 'overlap_verified'
                                          WHERE a.id = %(al)s::uuid AND {_APPLY_OWNS_GROUP.format(a='a')}
-                                           AND a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid""",
+                                           AND (a.musicbrainz_id IS DISTINCT FROM %(rg)s::uuid
+                                                OR a.mb_match_confidence = 'ai')""",
                                     {"rg": a["rg_mbid"], "al": a["album_id"]})
                         st["albums"] += cur.rowcount
                         kept = bool(a["held_rg"]) and a["held_rg"] != a["rg_mbid"]
@@ -1502,11 +1511,14 @@ def _group_editions(variants: list) -> list:
 def _cluster_rg(album_id: str) -> str:
     """The release-group MBID of any owned sibling edition of this album (its
     cluster), so a scattered NULL-rg edition can attach to the group MB rejected
-    on name/status grounds. None when no sibling carries an RG."""
+    on name/status grounds. None when no sibling carries an RG. A group the AI
+    canon gave is its judgment of that sibling alone: never one to attach to
+    (the attach is the cascade's own, 'overlap_verified')."""
     ids = release_group_cluster(album_id)
     rows = db_query("""
         SELECT musicbrainz_id::text AS mb FROM albums
         WHERE id = ANY(%(i)s::uuid[]) AND musicbrainz_id IS NOT NULL
+          AND mb_match_confidence IS DISTINCT FROM 'ai'
         LIMIT 1
     """, {"i": ids}) if ids else []
     return rows[0]["mb"] if rows else None
@@ -1559,10 +1571,12 @@ def _same_edition_twin(db, album_id: str, rg: str, bare_id: str, variants: list)
     files over a share, 2026-09-27). Two rows of one edition are one album,
     never "X" and "X (Alt)"; a row with MORE content (a bonus disc) is a
     different edition and stays. Returns (loser, keeper): the row named for
-    the release group keeps the identity, else the older row."""
+    the release group keeps the identity, else the older row. A row the AI
+    canon grouped is no row's twin by that group."""
     rows = db.execute(_sql("""
         SELECT a.id::text FROM albums a
         WHERE a.musicbrainz_id = :rg AND a.id <> :a
+          AND a.mb_match_confidence IS DISTINCT FROM 'ai'
           AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id)
         ORDER BY a.created_at, a.id
     """), {"rg": rg, "a": album_id}).fetchall()
@@ -1598,9 +1612,14 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
     album's artist, and the titles written are MusicBrainz's. A premise that
     fails changes nothing; one waiting for an answer leaves the album as it is
     and its artist in `waiting`.
+
+    An album the AI canon grouped keeps its title and its row: the group is
+    its judgment (AI-CANON-ALBUM), and a title renamed after it would
+    corroborate it by name in the cascade's next resolve (_RG_SQL).
     """
     arow = db.execute(_sql("""
-        SELECT a.musicbrainz_id::text, a.title, ar.name, ar.id::text
+        SELECT a.musicbrainz_id::text, a.title, ar.name, ar.id::text,
+               a.mb_match_confidence IS NOT DISTINCT FROM 'ai'
         FROM albums a
         JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
         JOIN artists ar ON ar.id = aa.artist_id
@@ -1609,7 +1628,9 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
     """), {"a": album_id}).fetchone()
     if not arow:
         return  # no primary artist → album UUID isn't recomputable; leave as-is
-    rg, atitle, artist_name, artist_id = arow
+    rg, atitle, artist_name, artist_id, by_ai = arow
+    if by_ai:
+        return
     attaching = rg is None
     if attaching:
         rg = _cluster_rg(album_id)
@@ -2063,8 +2084,9 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     decide_residue) — a full album ripped against a deluxe or several-disc
     release, a fragment, a vinyl rip of a reworded title. It binds only what
     the rule is sure of: an album it abstains on keeps the reason and what it
-    was asked with (album_residue_asked, the list a later tier reads) and is
-    asked again only when that changes. It never replaces a group an album
+    was asked with (album_residue_asked, the list the AI canon's album tier
+    reads: `abstained_albums`, those written now, wake it — canon.ai_album.
+    wake) and is asked again only when that changes. It never replaces a group an album
     holds. On a node without the dump the pick is re-made on MusicBrainz's
     answers first (_residue_confirmed); one waiting for them is skipped until
     they wake it (mb_answers subject 'album_residue').
@@ -2086,7 +2108,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     for r in todo:
         by_artist.setdefault((r["artist_id"], r["artist"]), []).append(r)
     st = {"artists": 0, "asked": len({r["album_id"] for r in todo}), "bound": 0, "waiting": 0,
-          "failed": 0, "abstained": Counter(), "examples": []}
+          "failed": 0, "abstained": Counter(), "examples": [], "abstained_albums": []}
     checked = confirm.required()
     cache: dict = {}
     if not dry_run:
@@ -2101,8 +2123,42 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
             logger.error("album residue: the pass over %s failed — asked again next pass", name,
                          exc_info=True)
     st["abstained"] = dict(st["abstained"])
-    logger.info("distill_album_residue: %s", {k: v for k, v in st.items() if k != "examples"})
+    logger.info("distill_album_residue: %s",
+                {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})
     return st
+
+
+def residue_tables(cur, aid: str, mbids: list, albums: list) -> tuple:
+    """The rule's view of one artist's albums (`albums`: album_id, title), in
+    the cursor's transaction: the session's tables (_recs, _rtitle, _rowned,
+    _rrows — left for the caller to read and drop with residue_drop) and
+    ({album: [candidate group]}, {album: its facts}) — what decide_residue
+    weighs, and the candidates the AI canon's album tier is shown and held
+    to (canon.ai_album)."""
+    residue_drop(cur)
+    cur.execute(_RECS_SQL, {"cands": mbids})
+    cur.execute("CREATE INDEX ON _recs (rname)")
+    cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
+    cur.execute("ANALYZE _recs")
+    cur.execute("CREATE TEMP TABLE _rtitle (album_id text PRIMARY KEY, atitle text, abase text)")
+    psycopg2.extras.execute_values(cur, "INSERT INTO _rtitle VALUES %s",
+                                   [(a["album_id"], a["title"] or "", release_match_key(a["title"] or ""))
+                                    for a in albums])
+    cur.execute(f"UPDATE _rtitle SET atitle = {_norm('atitle')}, "
+                f"abase = coalesce(nullif(abase, ''), {_norm('atitle')})")
+    cur.execute("SET LOCAL pg_trgm.similarity_threshold = %s", (_RG_SIM,))
+    cur.execute(_RESIDUE_ROWS_SQL, {"albums": [a["album_id"] for a in albums], "artist": aid})
+    cur.execute(_RESIDUE_GROUPS_SQL)
+    groups: dict = {}
+    for r in cur.fetchall():
+        groups.setdefault(r["album_id"], []).append(_residue_group(r))
+    cur.execute(_RESIDUE_ALBUMS_SQL, {"nmin": _RESIDUE_NAME_MIN})
+    return groups, {r["album_id"]: r for r in cur.fetchall()}
+
+
+def residue_drop(cur) -> None:
+    cur.execute("DROP TABLE IF EXISTS _recs")
+    cur.execute(_RESIDUE_DROP)
 
 
 def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: bool,
@@ -2110,31 +2166,11 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
     mbids = [r["mbid"] for r in db_query(
         "SELECT mbid::text AS mbid FROM artist_mbids WHERE artist_id = %(a)s::uuid ORDER BY mbid", {"a": aid})]
     st["artists"] += 1
-    ids = [a["album_id"] for a in albums]
     with get_conn() as conn:
         conn.autocommit = False
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("DROP TABLE IF EXISTS _recs")
-                cur.execute(_RESIDUE_DROP)
-                cur.execute(_RECS_SQL, {"cands": mbids})
-                cur.execute("CREATE INDEX ON _recs (rname)")
-                cur.execute("CREATE INDEX ON _recs USING gin (rname gin_trgm_ops)")
-                cur.execute("ANALYZE _recs")
-                cur.execute("CREATE TEMP TABLE _rtitle (album_id text PRIMARY KEY, atitle text, abase text)")
-                psycopg2.extras.execute_values(cur, "INSERT INTO _rtitle VALUES %s",
-                                               [(a["album_id"], a["title"] or "", release_match_key(a["title"] or ""))
-                                                for a in albums])
-                cur.execute(f"UPDATE _rtitle SET atitle = {_norm('atitle')}, "
-                            f"abase = coalesce(nullif(abase, ''), {_norm('atitle')})")
-                cur.execute("SET LOCAL pg_trgm.similarity_threshold = %s", (_RG_SIM,))
-                cur.execute(_RESIDUE_ROWS_SQL, {"albums": ids, "artist": aid})
-                cur.execute(_RESIDUE_GROUPS_SQL)
-                groups: dict = {}
-                for r in cur.fetchall():
-                    groups.setdefault(r["album_id"], []).append(_residue_group(r))
-                cur.execute(_RESIDUE_ALBUMS_SQL, {"nmin": _RESIDUE_NAME_MIN})
-                facts = {r["album_id"]: r for r in cur.fetchall()}
+                groups, facts = residue_tables(cur, aid, mbids, albums)
                 for a in albums:
                     cur.execute("SAVEPOINT residue_album")
                     try:
@@ -2144,8 +2180,7 @@ def _residue_artist(aid: str, name: str, albums: list, dry_run: bool, checked: b
                         st["failed"] += 1
                         logger.error("album residue: %s — %r failed — asked again next pass", name,
                                      a["title"], exc_info=True)
-                cur.execute("DROP TABLE IF EXISTS _recs")
-                cur.execute(_RESIDUE_DROP)
+                residue_drop(cur)
             if dry_run:
                 conn.rollback()
             else:
@@ -2180,6 +2215,7 @@ def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str,
             "rival": d["rival"]["rg"] if d["rival"] else None})
         if cur.rowcount:
             st["abstained"][d["reason"]] += 1
+            st["abstained_albums"].append(album)
         return
     pick = d["pick"]
     cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
@@ -2231,22 +2267,43 @@ _RESIDUE_ANSWER_NAMESIM_SQL = """
 def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: dict, total: int,
                        others: dict, asks, cache: dict) -> object:
     """On a node without the dump: the residue's pick re-made on MusicBrainz's
-    answers. The artist is MusicBrainz's (canon.confirm.binding); the picked
-    release is MusicBrainz's, of the album types, no bootleg or
-    pseudo-release, filed under the picked group (or the group a merge made
-    of it), a compilation as the slice said and of the slice's size; the
-    tier's name gate holds on MusicBrainz's group title; and its content
-    check on MusicBrainz's tracklist: every position the slice covered is a
-    track of its recording (or the recording a merge made of it) whose title
-    is the file's and whose length fits — a track with no length fits
-    nothing — and a position the node's rows covered by another artist's
-    credit (`by_credit`; `others`, its artists' MBIDs) a track MusicBrainz
-    credits to that artist. The margin is the node's: the answered
-    lengths must still leave the pick clearly ahead of every rival the
-    node's rows hold. The release's
-    MBID as MusicBrainz answered it (a merge's target) when they bear it out;
+    answers (residue_answered), the tier's name gate held on MusicBrainz's
+    group title, its content check on MusicBrainz's tracklist, and the
+    margin the node's: the answered lengths must still leave the pick
+    clearly ahead of every rival the node's rows hold. The release's MBID
+    as MusicBrainz answered it (a merge's target) when they bear it out;
     WAIT while an answer is missing; False when they refute it."""
-    pick = d["pick"]
+    answered = residue_answered(album, artist_id, name, mbids, d["pick"], others, asks, cache)
+    if answered is confirm.WAIT or not answered:
+        return answered
+    if d["tier"] == "named" and not _residue_named(answered):
+        return False
+    if d["tier"] == "content" and not _residue_content(answered, total):
+        return False
+    return False if any(_residue_near(answered, rival) for rival in d["rivals"]) else answered["rel_mbid"]
+
+
+def residue_answered(album: dict, artist_id: str, name: str, mbids: list, pick: dict,
+                     others: dict, asks, cache: dict) -> object:
+    """One candidate group of the residue's rule (`pick`, as
+    _RESIDUE_GROUPS_SQL found it on the node's rows) re-made on
+    MusicBrainz's answers. The artist is MusicBrainz's (canon.confirm.binding);
+    the picked release is MusicBrainz's, of the album types, no bootleg or
+    pseudo-release, filed under the picked group (or the group a merge made
+    of it), a compilation as the slice said and of the slice's size; every
+    position the slice covered is a track of its recording (or the recording
+    a merge made of it) whose title is the file's and whose length fits — a
+    track with no length fits nothing — and a position the node's rows
+    covered by another artist's credit (`by_credit`; `others`, its artists'
+    MBIDs) a track MusicBrainz credits to that artist. The candidate as
+    answered — the group's name against the album's title on MusicBrainz's
+    title (`namesim`), the release's size (`rel_total`), each position's
+    difference (`best`), the release's MBID as MusicBrainz names it now
+    (`rel_mbid`) and its answer (`answer`) — when they bear it out; WAIT
+    while an answer is missing; False when they refute it. The rule's tier
+    gates and margin are the caller's (_residue_confirmed); the AI canon's
+    album tier shows its candidates and guards its pick by it
+    (canon.ai_album)."""
     verdicts = {}
     for m in mbids:
         key = ("binding", artist_id, m)
@@ -2288,18 +2345,13 @@ def _residue_confirmed(album: dict, artist_id: str, name: str, mbids: list, d: d
     g, t = _norm("CAST(%(g)s AS text)"), _norm("CAST(%(t)s AS text)")
     namesim = db_query_one(_RESIDUE_ANSWER_NAMESIM_SQL.format(g=g, t=t),
                            {"g": group.get("title") or "", "t": title, "base": release_match_key(title)})["s"] or 0
-    answered = dict(pick, namesim=namesim, rel_total=len(tracks))
-    if d["tier"] == "named" and not _residue_named(answered):
-        return False
-    if d["tier"] == "content" and not _residue_content(answered, total):
-        return False
     fits = {r["track_id"]: r["d"] for r in db_query(_RESIDUE_ANSWER_FIT_SQL, {
         "album": album["album_id"], "tracks": [r[0] for r in rows], "lens": [r[1] for r in rows],
         "titles": [r[2] for r in rows], "sim": _RG_SIM})}
     if set(fits) != set(pick["best"]):
         return False
-    answered["best"] = {track: (fits[track], rec) for track, (_d, rec) in pick["best"].items()}
-    return False if any(_residue_near(answered, rival) for rival in d["rivals"]) else rel.mbid
+    return dict(pick, namesim=namesim, rel_total=len(tracks), rel_mbid=rel.mbid, answer=data,
+                best={track: (fits[track], rec) for track, (_d, rec) in pick["best"].items()})
 
 
 def rename_to_canonical(artist_ids: list = None, dry_run: bool = False,

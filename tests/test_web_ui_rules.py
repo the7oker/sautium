@@ -230,6 +230,47 @@ def test_a_pick_the_ai_was_not_sure_of_says_it_was_not_applied_and_what_musicbra
     assert "Tidewater 5:02" in sheet[0]
 
 
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_an_albums_row_names_the_album_and_the_release_group_and_says_whose_it_is():
+    """AI-CANON-ALBUM: an album's row names the library's album and the
+    MusicBrainz release group, says it is an album and whose; a pick the AI
+    was not sure of says how a run applies it, a refused one why. Its details
+    say what it was shown of the album and every release group it weighed —
+    its best release, how many of the album's tracks it holds, the pick
+    marked, a group that cannot be picked said so — and open the group on
+    MusicBrainz."""
+    cands = [{"gid": "rg-1", "name": "Harbour Lights", "kind": "Album, first 2009, 3 official releases",
+              "release": "2009 Finland · CD · 10 tracks · cat. NL 01", "fits": 9, "of": 10, "pickable": True},
+             {"gid": "rg-2", "name": "Harbour Lights <Live>", "kind": "Album · Live, first 2011",
+              "release": "2011 · 2×CD · 22 tracks", "fits": 3, "of": 10, "pickable": False}]
+    bound = {"kind": "album", "album_id": "a-1", "from": "Harbour Lights (Remaster)", "to": "Harbour Lights",
+             "artist": "Northlight", "verdict": "canonized", "conf": "high", "gid": "rg-1",
+             "why": "nine positions in order", "candidates": cands,
+             "evidence": {"folder": "Ambient/Northlight/Harbour Lights", "positions": 10}}
+    med = {**bound, "verdict": "unsure", "conf": "med"}
+    refused = {**bound, "verdict": "guard-rejected", "gid": "rg-2", "to": "Harbour Lights <Live>"}
+    proc = subprocess.run([NODE, "-e", _CANON, "--", str(STATIC / "app-shell.js")],
+                          input=json.dumps([bound, med, refused]).encode(), capture_output=True)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    row, sheet = out["rows"], out["opened"]
+    assert '<span class="from">Harbour Lights (Remaster)</span>' in row[0]
+    assert "Album by Northlight: linked to its MusicBrainz release group." in row[0]
+    assert ("Album by Northlight. Not applied: the AI was not sure. A run including albums it was not sure "
+            "of applies it.") in row[1]
+    assert 'class="canon-log-row rejected"' in row[2] and "Harbour Lights &#60;Live&#62;" in row[2]
+    assert "does not hold enough of the album&#39;s tracks at their lengths" in row[2]
+    assert "is now linked to MusicBrainz's release group “Harbour Lights”" in sheet[0]
+    assert ('<li class="is-picked">Harbour Lights · its pick<span class="canon-holds">Album, first 2009, '
+            '3 official releases · 2009 Finland · CD · 10 tracks · cat. NL 01 · holds 9 of the album\'s 10 '
+            'tracks</span></li>') in sheet[0].replace("&#39;", "'")
+    assert "named like the album; cannot be picked" in sheet[0]
+    assert "<dt>Folder</dt><dd>Ambient/Northlight/Harbour Lights</dd><dt>Tracks</dt><dd>10</dd>" in sheet[0]
+    assert 'href="https://musicbrainz.org/release-group/rg-1" target="_blank" rel="noopener"' in sheet[0]
+    assert "A run including albums it was not sure of applies it." in sheet[1]
+    assert "Nothing was changed: a pick is applied only when one of the group's releases holds" in sheet[2]
+
+
 _SETTINGS_AT = r"""
 const fs = require('node:fs'), vm = require('node:vm');
 const shell = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');

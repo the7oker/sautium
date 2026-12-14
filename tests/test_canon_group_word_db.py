@@ -200,6 +200,33 @@ def test_the_track_layer_stamps_a_grouped_album_s_file_with_its_group_s_recordin
         assert cur.fetchall() == sorted([(comp, MATCHER_VERSION), (single, MATCHER_VERSION)])
 
 
+def test_the_track_layer_never_reads_a_group_the_ai_gave(node):
+    """AI-CANON-ALBUM Q1: a group the AI canon's album tier gave is its
+    judgment, never the source of a recording — the best-of's file is
+    stamped as an ungrouped album's, with the layer's hit."""
+    from canon import content
+    from uuid_utils import artist_uuid
+    with node.cursor() as cur:
+        guest = Library(cur, "A Guest")
+        hits = guest.album("Hits", [("Song", 200.0)])
+        owner_id = str(artist_uuid("Various Artists"))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Various Artists')", (owner_id,))
+        cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s", (owner_id, hits))
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (COMP_RG, hits))
+        s = Slice(cur)
+        c_guest = s.credit((s.artist(GUEST, "A Guest"), "A Guest"))
+        single = str(uuid.uuid4())
+        s.release(str(uuid.uuid4()), "Hits", s.release_group(COMP_RG, "Hits", c_guest), c_guest,
+                  [("Song", 203000, str(uuid.uuid4()))])
+        s.release(str(uuid.uuid4()), "Song", s.release_group(str(uuid.uuid4()), "Song", c_guest, "Single"),
+                  c_guest, [("Song", 200500, single)])
+    assert content.canonicalize_trackonly(guest.id, "A Guest")["artist_mbid"] == GUEST
+    with node.cursor() as cur:
+        cur.execute("SELECT recording_mbid::text FROM media_files")
+        assert cur.fetchall() == [(single,)]
+
+
 @pytest.mark.parametrize("group_title, by_the_guest", (("Part 2", True), ("Part 8", False)))
 def test_the_track_layer_keeps_its_exact_hit_over_a_close_title_or_another_singer(node, group_title,
                                                                                     by_the_guest):
