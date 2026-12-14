@@ -2,6 +2,7 @@
 signature contract (the Worker side is exercised by the harness)."""
 
 import importlib
+import json
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
@@ -257,12 +258,13 @@ def test_a_look_that_fails_is_said_and_the_next_one_lists(monkeypatch, caplog):
         "directory: the look at this node's listing failed: the database went away"]
 
 
-def test_a_registration_goes_over_ipv4_alone(monkeypatch):
+def test_a_registration_goes_over_ipv4_alone_and_signs_anew_each_time(monkeypatch):
     """M1: the Worker lists the address family it sees a registration come
     from, and both peer surfaces listen on IPv4 alone — a dual-stack host
     whose resolver puts IPv6 first still registers over IPv4. One port, a
     server per family behind one name; the plain dial, the control, goes
-    over IPv6."""
+    over IPv6. And one entry registered twice within its second signs two
+    messages: the Worker takes a signature once."""
     import http.client
     import http.server
     import socket
@@ -270,11 +272,11 @@ def test_a_registration_goes_over_ipv4_alone(monkeypatch):
 
     import pytest
 
-    hits = []
+    hits, bodies = [], []
 
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             hits.append(self.server.address_family)
             body = b'{"registered": true}'
             self.send_response(200)
@@ -308,13 +310,15 @@ def test_a_registration_goes_over_ipv4_alone(monkeypatch):
     monkeypatch.setattr("desktop.p2p.email_verify.VERIFY_WORKER_URL", f"http://worker.test:{port}")
     try:
         key = Ed25519PrivateKey.generate()
-        nh.register(key.public_key().public_bytes_raw().hex(), key.sign, 28801, ["sync"])
-        assert hits == [socket.AF_INET]
+        for _ in range(2):
+            nh.register(key.public_key().public_bytes_raw().hex(), key.sign, 28801, ["sync"])
+        assert hits == [socket.AF_INET, socket.AF_INET]
+        assert bodies[1]["ts"] > bodies[0]["ts"] and bodies[1]["signature"] != bodies[0]["signature"]
         control = http.client.HTTPConnection("worker.test", port, timeout=5)
         control.request("POST", "/node-register", b"{}", {"Content-Length": "2"})
         control.getresponse().read()
         control.close()
-        assert hits == [socket.AF_INET, socket.AF_INET6]
+        assert hits == [socket.AF_INET, socket.AF_INET, socket.AF_INET6]
     finally:
         for server in (v4, v6):
             server.shutdown()

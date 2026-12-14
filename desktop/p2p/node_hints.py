@@ -52,6 +52,10 @@ _lock = threading.Lock()
 _cache: dict = {}                  # cap → (nodes, fetched_at)
 _failed_at: dict = {}              # cap → monotonic
 _totals: dict = {}                 # cap → the distinct-network count the last fetch carried
+# The last registration's timestamp. The Worker takes each signature once, and
+# the signed message names the second: an entry asked again within its second
+# (an offer that moved and moved back) would sign what it signed before.
+_last_ts = 0
 
 
 def _worker_url() -> str:
@@ -152,7 +156,8 @@ def register(pubkey: str, sign: Callable[[bytes], bytes], port: int,
     from, by its family, and both peer surfaces listen on IPv4 alone
     (sync_server, backend/main) — a dual-stack host's request over IPv6
     would list an address nothing answers at."""
-    ts = int(time.time())
+    global _last_ts
+    ts = _last_ts = max(int(time.time()), _last_ts + 1)
     sig, caps = registration_signature(sign, port, caps, ts)
     payload = json.dumps({"pubkey": pubkey.lower(), "port": int(port),
                           "capabilities": caps, "ts": ts, "signature": sig}).encode("utf-8")
