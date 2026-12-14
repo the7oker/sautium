@@ -1,4 +1,4 @@
--- 118 — AI-CANON-ALBUM (2026-12-14): the same DDL as 001_initial.sql's blocks,
+-- 117 — AI-CANON-ALBUM (2026-12-14): the same DDL as 001_initial.sql's blocks,
 -- for nodes that ran the earlier files. Idempotent: a no-op on the schema 001
 -- just created.
 
