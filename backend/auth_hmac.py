@@ -574,9 +574,12 @@ class HMACAuthMiddleware:
 
         What is left after it is the app's own way to the route's act — a
         middleware's task, a thread, the route's own awaits — which no body
-        holds open. Two requests signed by one token can both pass here before
-        either acts, so the two acts that hand out a credential still bind to
-        the token checked here, at the act (device_auth._signed_grant)."""
+        holds open, though a device that keeps the node's threads busy can
+        stretch it (the changes that outlast a sign-out are said on every
+        page: routers/settings.report_change). Two requests signed by one
+        token can both pass here before either acts, so the two acts that hand
+        out a credential still bind to the token checked here, at the act
+        (device_auth._signed_grant)."""
         state = scope.get("state", {})
         if state.get("signer") != "device":
             return None

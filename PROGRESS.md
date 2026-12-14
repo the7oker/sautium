@@ -1713,12 +1713,15 @@ user brings.
   refusal of a dead token (401 bad-sig), so the page needs no new word:
   the signed-out device meets the gate, and the owner's own tab, holding
   the new token, sends the request once more under it. One more derivation
-  from process memory per signed request, about 2 µs; no database. A
-  request with no body is checked twice in one moment. The two acts that
-  hand out a credential keep their own binding (`mint_link`,
-  `sign_out_others`): two requests signed by one token can both pass the
-  middleware before either acts, and a route acts only after the app's own
-  awaits.
+  from process memory per signed request, about 2 µs; no database (on a
+  node with no account yet, one more look for its account file, as the
+  first check makes). A request with no body is checked twice in one
+  moment. What is left is the app's way from the check to the act — a
+  middleware's task, a thread pool, the route's own awaits — which no body
+  holds open, though a device flooding the node's threads can stretch it.
+  The two acts that hand out a credential keep their own binding
+  (`mint_link`, `sign_out_others`): two requests signed by one token can
+  both pass the middleware before either acts.
 
 ### Streaming is a demo channel (2026-09-17)
 
