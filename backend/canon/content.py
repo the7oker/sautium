@@ -1122,7 +1122,9 @@ def _lift(artist_id, c: dict) -> str:
 def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     """Persist a resolve plan (materialize, increment 1): albums.musicbrainz_id (RG)
     + album_artists.mbid + media_files.recording_mbid + artist_mbids + track_mbids.
-    Atomic per artist, idempotent (overwrites / ON CONFLICT DO NOTHING). Unique-PK
+    Atomic per artist, idempotent (overwrites / ON CONFLICT DO NOTHING; an
+    MBID the artist holds at the AI canon's 'ai' is raised to the plan's
+    'overlap_verified'). Unique-PK
     collisions (an MBID already held by another artist/song) are SKIPPED here —
     they are the merge worklist for the structural pass (increment 2: merge +
     rename to MB-canonical). No rename/merge in this pass. The plan's `lifts`
@@ -1215,9 +1217,13 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": bound})
                     st["track_mbids_pruned"] = cur.rowcount
                 for mbid in plan["artist_mbids"]:
+                    # the plan's verification raises the AI canon's binding
+                    # of the same pair, the lowest tier: never another's
                     cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                                 "VALUES (%s,%s,'overlap_verified') "
-                                "ON CONFLICT (mbid) DO NOTHING", (mbid, aid))
+                                "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence "
+                                "WHERE artist_mbids.confidence = 'ai' "
+                                "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, aid))
                     st["artist_mbids"] += cur.rowcount
             conn.commit()
         except Exception:
@@ -1338,6 +1344,11 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
             "VALUES (:m, :a, 'overlap_verified') "
             "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": st["artist_mbid"], "a": canon_id})
+        # verified: the AI canon's binding of the same pair is raised, as
+        # apply_artist raises it
+        db.execute(_sql("UPDATE artist_mbids SET confidence = 'overlap_verified' "
+                        "WHERE mbid = :m AND artist_id = :a AND confidence = 'ai'"),
+                   {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
         db.close()
@@ -1466,10 +1477,13 @@ def merge_collisions(dry_run: bool = True, waiting: set = None, artist_ids: list
             if dry_run or len(ids) < 2:
                 db.rollback()
                 continue
-            # preserve every involved artist's MBIDs (namesake MBIDs survive the merge)
-            keep = [r[0] for r in db.execute(_sql(
-                "SELECT DISTINCT mbid::text FROM artist_mbids WHERE artist_id::text = ANY(:ids)"),
-                {"ids": ids}).fetchall()]
+            # preserve every involved artist's MBIDs (namesake MBIDs survive
+            # the merge), each at its own tier: a move verifies nothing, and
+            # until 2026-12-14 (B-433) every one came back 'overlap_verified',
+            # an 'ai' or 'phantom' link laundered into a verified one
+            keep = dict(db.execute(_sql(
+                "SELECT mbid::text, confidence::text FROM artist_mbids WHERE artist_id::text = ANY(:ids)"),
+                {"ids": ids}).fetchall())
             # a row a file's identity names stays (CANON-SYNC-1 Q10): the
             # MBIDs go to the canonical row where the merge made one, else to
             # the first row that stayed
@@ -1477,12 +1491,14 @@ def merge_collisions(dry_run: bool = True, waiting: set = None, artist_ids: list
             canon_id = str(artist_uuid(canonical))
             if canon_id not in kept_ids:
                 canon_id = min(kept_ids)
-            for m in (set(keep) | {target}) - ({mbid} if target != mbid else set()):
+            # MusicBrainz's forward takes the tier of the MBID it replaces
+            keep.setdefault(target, keep.get(mbid, "overlap_verified"))
+            for m in set(keep) - ({mbid} if target != mbid else set()):
                 db.execute(_sql("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
-                                "VALUES (:m, :a, 'overlap_verified') "
+                                "VALUES (:m, :a, CAST(:c AS mb_match_confidence)) "
                                 "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"
                                 + _HOLDER_NAMES_NO_FILE),
-                           {"m": m, "a": canon_id})
+                           {"m": m, "a": canon_id, "c": keep[m]})
             db.commit()
     except Exception:
         db.rollback()

@@ -803,3 +803,132 @@ def test_a_run_held_between_names_says_why_until_the_wait_ends(node):
     run.join(5)
     assert not run.is_alive()
     assert said == [quiet, load_meter.LISTENING_WAIT, quiet, None]
+
+
+# ── what never leaves the node, and a run that writes nothing ─────────────
+
+def test_the_ais_artist_mbid_never_leaves_and_the_cascades_verification_lets_it(node, scratch_dsn):
+    """B-433 (B-256: AI verdicts are local and never travel): the share
+    export and the seed write no artist MBID the AI canon gave, no album
+    credit naming it and no MusicBrainz word or type read through it (a
+    wrong pick would send a wrong gender). The cascade's verification of the
+    same pair raises it to its own — never another artist's — and from then
+    on it travels as any verified link."""
+    import psycopg2
+    import seed_export
+    from canon import content
+    conn, fake, ai_canon, monkeypatch = node
+    _answered(ANDERSON)
+    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    assert ai_canon.ai_canonize()["canonized"] == 1
+    with conn.cursor() as cur:
+        cur.execute("""SELECT aa.album_id::text, aa.artist_id::text FROM album_artists aa
+                         JOIN artists a ON a.id = aa.artist_id WHERE a.name = 'Jon Anderson'""")
+        (album, anderson), = cur.fetchall()
+        # the residue's bind credits the album to the artist's one MBID;
+        # MusicBrainz says the man he is
+        cur.execute("UPDATE album_artists SET mbid = %s WHERE artist_id = %s", (ANDERSON, anderson))
+        cur.execute("UPDATE mb_artist SET type = 1, gender = 1 WHERE gid = %s", (ANDERSON,))
+        cur.execute("SELECT apply_mb_artist_facts(ARRAY[%s::uuid])", (anderson,))
+        cur.execute("SELECT artist_type::text, gender::text FROM artists WHERE id = %s", (anderson,))
+        assert cur.fetchone() == ("solo", "male")            # the node's own reading keeps it
+        other = str(mbid())
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Someone Else')", (other,))
+
+    def exported():
+        out = psycopg2.connect(scratch_dsn)
+        try:
+            s = dict(seed_export.structural_sections(out, [album], [], [anderson]))
+        finally:
+            out.close()
+        (artist,) = s["artists"]
+        return ([(r["mbid"], r["confidence"]) for r in s["artist_mbids"]],
+                [r["mbid"] for r in s["album_artists"]],
+                (artist["artist_type"], artist["gender"], artist["mb_gender"]))
+
+    assert exported() == ([], [None], ("unknown", "unknown", "unknown"))
+
+    # another artist's plan never takes the AI's link, nor raises it
+    content.apply_artist(other, "Someone Else", {"albums": [], "artist_mbids": [ANDERSON]})
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon Anderson", ANDERSON, "ai")]
+    # the artist's own plan verifies the pair: the cascade's link now
+    content.apply_artist(anderson, "Jon Anderson", {"albums": [], "artist_mbids": [ANDERSON]})
+    with conn.cursor() as cur:
+        assert _bound(cur) == [("Jon Anderson", ANDERSON, "overlap_verified")]
+    assert exported() == ([(ANDERSON, "overlap_verified")], [ANDERSON], ("solo", "male", "male"))
+
+
+@pytest.mark.parametrize("tier", ("ai", "phantom"))
+def test_a_collision_merge_moves_a_namesakes_link_at_its_own_tier(node, tier):
+    """B-433: a merge on an MBID collision carries the merged-away artist's
+    other MBIDs to the row that stays at their own tier — a move verifies
+    nothing. Until 2026-12-14 each came back 'overlap_verified': the AI
+    canon's (or a phantom's) link laundered into one that travels."""
+    from canon.content import merge_collisions
+    from desktop.p2p import mb_asks
+    from uuid_utils import artist_uuid
+    conn, fake, ai_canon, monkeypatch = node
+    band, namesake = mbid(), mbid()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, '\"1\"') ON CONFLICT DO NOTHING",
+                    (mb_asks.DUMP_MARKER,))
+        Slice(cur).artist(band, "The Wave Boys")
+        held = Library(cur, "The Wave Boys")
+        album = held.album("Surf Days", [("Tide", 180)])
+        cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s", (band, album))
+        stray = str(artist_uuid("Wave Boys"))
+        cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Wave Boys')", (stray,))
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
+                    "VALUES (%s, %s, 'overlap_verified'), (%s, %s, %s)", (band, stray, namesake, stray, tier))
+    merge_collisions(dry_run=False, waiting=set(), artist_ids=[stray, held.id])
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM artists WHERE id = %s", (stray,))
+        assert cur.fetchone() == (0,)
+        cur.execute("SELECT mbid::text, artist_id::text, confidence::text FROM artist_mbids "
+                    "WHERE mbid IN (%s, %s)", (band, namesake))
+        assert sorted(cur.fetchall()) == sorted([(band, held.id, "overlap_verified"), (namesake, held.id, tier)])
+
+
+def test_a_dry_run_on_a_slice_fed_node_asks_musicbrainz_nothing_for_an_artist(node):
+    """B-435: a dry run queues nothing on any tier. A name whose candidate
+    MusicBrainz has not answered for is counted, never asked for — neither
+    the reading's own asks (the artist) nor the context's (its groups and
+    their release) — and waits under no subject; a run asks them."""
+    import mb_answers
+    from mb_fakes import credit
+    conn, fake, ai_canon, monkeypatch = node
+    vale, group, release, recording = mbid(), mbid(), mbid(), mbid()
+    with conn.cursor() as cur:
+        s = Slice(cur)
+        own = s.credit((s.artist(vale, "Jon Vale", sort_name="Jon"), "Jon Vale"))
+        rg = s.release_group(group, "The Friends of Mr. Cairo", own)
+        s.release(release, "The Friends of Mr. Cairo", rg, own, [("State of Independence", 471000, recording)])
+        cur.execute("SELECT id::text FROM artists WHERE name = 'Jon'")
+        jon = cur.fetchone()[0]
+    fake.artist(vale, "Jon Vale", sort_name="Jon")
+    fake.release_group(group, "The Friends of Mr. Cairo", credit(("Jon Vale", vale)))
+    fake.release(release, "The Friends of Mr. Cairo", group, credit(("Jon Vale", vale)),
+                 [{"title": "State of Independence", "length": 471000, "recording": recording}])
+    prompts = _answers(monkeypatch, ai_canon, "high", pick=vale)
+
+    def asked():
+        with conn.cursor() as cur:
+            cur.execute("SELECT kind::text, mbid::text FROM mbws_queue WHERE mbid IN (%s, %s, %s)",
+                        (vale, group, release))
+            queued = sorted(cur.fetchall())
+            cur.execute("SELECT count(*) FROM mbws_waiters WHERE subject_key = %s", (jon,))
+            return queued, cur.fetchone()[0]
+
+    assert ai_canon.ai_canonize(dry_run=True)["canonized"] == 0
+    assert asked() == ([], 0) and prompts == []
+    # the reading's own answers in (as a pass of the algorithmic canon asks
+    # them): what is left to ask is the context's, under the subject ai_canon
+    for _ in range(4):
+        ai_canon._residue(None)
+        drain()
+    assert ai_canon.ai_canonize(dry_run=True)["waiting"] == 1
+    assert asked() == ([], 0) and prompts == [] and not mb_answers.waiting("ai_canon", jon)
+
+    assert ai_canon.ai_canonize()["waiting"] == 1 and prompts == []
+    assert mb_answers.waiting("ai_canon", jon) and asked()[0]

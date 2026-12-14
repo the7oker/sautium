@@ -97,9 +97,10 @@ def _resolve_picks(conn, manifest: dict) -> list[dict]:
         row = sq.db_query(
             conn,
             # an AI-given group leaves as none (structural_sections)
-            """SELECT id::text AS id, title, cover_url,
+            f"""SELECT id::text AS id, title, cover_url,
                       CASE WHEN mb_match_confidence IS DISTINCT FROM 'ai' THEN musicbrainz_id::text END AS mbid,
-                      EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = albums.id) AS owned
+                      EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = albums.id) AS owned,
+                      {sq.AI_MINTED.format(a="albums")} AS ai_minted
                FROM albums WHERE id = %s::uuid""",
             [aid],
         )
@@ -137,6 +138,9 @@ def _coverage(conn, picks: list[dict]) -> tuple[list[str], list[str], list[dict]
             continue
 
         row = p["_row"]
+        if row["ai_minted"]:
+            fatal.append(f"{label}: minted off its artist's MBID the AI canon gave, "
+                         "which never travels (B-433)")
         if not row["mbid"]:
             fatal.append(f"{label}: albums.musicbrainz_id is NULL")
         if not row["cover_url"] and not row["mbid"]:
@@ -327,9 +331,17 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                disc, position, recording_mbid::text AS recording_mbid, length_ms
         FROM album_tracks WHERE album_id = ANY(%s::uuid[])
         ORDER BY album_id, disc, position""", [album_ids])
+    # An artist's MBID the AI canon's artist tier gave is this node's
+    # judgment, as its album groups are: it never travels (B-256, the
+    # owner's word of 2026-12-02; B-433) — nor in an album's credit, nor as
+    # what MusicBrainz says of the artist it names (a wrong pick would send
+    # a wrong gender): MusicBrainz's word and type of an artist are read
+    # over all its bindings at once, so one 'ai' among them sends neither
+    # of this node's own (a word a bundle carried here still goes).
     yield "artists", q(conn, """
         SELECT id::text AS id, name, raw_name, name_latin,
-               artist_type::text AS artist_type,
+               CASE WHEN x.ai AND artist_type IS DISTINCT FROM 'collaboration' THEN 'unknown'
+                    ELSE artist_type::text END AS artist_type,
                -- MusicBrainz's word alone (CC0): a Person's gender, a group's
                -- voice, this node's or the one a bundle carried here; the
                -- Last.fm bio's reading never travels, nor a collaboration's,
@@ -340,8 +352,11 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                w.word::text AS gender, w.word::text AS mb_gender,
                is_vocalist::text AS is_vocalist
         FROM artists
+        CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM artist_mbids am
+                                            WHERE am.artist_id = artists.id AND am.confidence = 'ai') AS ai) x
         CROSS JOIN LATERAL (SELECT CASE WHEN artist_type = 'collaboration' THEN 'unknown'
-                                        ELSE coalesce(mb_artist_word(id), carried_gender, 'unknown')
+                                        ELSE coalesce(CASE WHEN NOT x.ai THEN mb_artist_word(id) END,
+                                                      carried_gender, 'unknown')
                                    END AS word) w
         WHERE id = ANY(%s::uuid[]) ORDER BY id""", [artist_ids])
     yield "albums", albums
@@ -355,14 +370,18 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
         FROM track_artists WHERE track_id = ANY(%s::uuid[])
         ORDER BY track_id, artist_id, role""", [track_ids])
     yield "album_artists", q(conn, """
-        SELECT album_id::text AS album_id, artist_id::text AS artist_id,
-               role::text AS role, mbid::text AS mbid
-        FROM album_artists WHERE album_id = ANY(%s::uuid[])
-        ORDER BY album_id, artist_id, role""", [album_ids])
+        SELECT aa.album_id::text AS album_id, aa.artist_id::text AS artist_id,
+               aa.role::text AS role,
+               CASE WHEN NOT EXISTS (SELECT 1 FROM artist_mbids am
+                                      WHERE am.mbid = aa.mbid AND am.artist_id = aa.artist_id
+                                        AND am.confidence = 'ai')
+                    THEN aa.mbid::text END AS mbid
+        FROM album_artists aa WHERE aa.album_id = ANY(%s::uuid[])
+        ORDER BY aa.album_id, aa.artist_id, aa.role""", [album_ids])
     yield "artist_mbids", q(conn, """
         SELECT mbid::text AS mbid, artist_id::text AS artist_id,
                confidence::text AS confidence, name, about
-        FROM artist_mbids WHERE artist_id = ANY(%s::uuid[])
+        FROM artist_mbids WHERE artist_id = ANY(%s::uuid[]) AND confidence <> 'ai'
         ORDER BY mbid""", [artist_ids])
     yield "genres", q(conn, """
         SELECT DISTINCT g.id::text AS id, g.name

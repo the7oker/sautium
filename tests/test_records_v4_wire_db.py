@@ -684,7 +684,7 @@ def test_a_pick_without_sealed_instruments_ships_with_a_warning(conn, monkeypatc
                         "VALUES (%s, 'test', 'A pick')", (album,))
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
                           "analysis_waiver": False, "album_id": album, "owned_on_master": False,
-                          "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None}})
+                          "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}})
     monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [
         {"rank": rank, "owned_on_master": False} for rank in (1, 2)]})
     fatal, warns, report = seed_export._coverage(conn, picks)
@@ -715,7 +715,7 @@ def test_the_coverage_reads_the_bindings(conn, monkeypatch):
                         "VALUES (%s, 'test', 'A pick')", (album,))
             picks.append({"rank": rank, "tier": 1, "artist": "a", "title": f"Pick {rank}",
                           "analysis_waiver": False, "album_id": album, "owned_on_master": False,
-                          "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None}})
+                          "_found": True, "_row": {"mbid": str(uuid.uuid4()), "cover_url": None, "ai_minted": False}})
     monkeypatch.setattr(seed_export, "_manifest_cache", {"picks": [
         {"rank": rank, "owned_on_master": False} for rank in (1, 2, 3)]})
     fatal, warns, report = seed_export._coverage(conn, picks)
@@ -756,7 +756,7 @@ def test_the_coverage_says_the_slot_titles_unlike_musicbrainz_s_print_and_gates_
     fatal, warns, report = seed_export._coverage(conn, [
         {"rank": 1, "tier": 1, "artist": "Vesper Lane", "title": "Lanterns", "analysis_waiver": False,
          "album_id": album, "owned_on_master": False, "_found": True,
-         "_row": {"mbid": group, "cover_url": None}}])
+         "_row": {"mbid": group, "cover_url": None, "ai_minted": False}}])
     assert fatal == [] and [r["status"] for r in report] == ["ok"]
     assert [w for w in warns if "print" in w] == [
         "# 1 Vesper Lane — Lanterns: 2/3 slot titles differ from MusicBrainz's print beyond the fold, "

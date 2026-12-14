@@ -4207,6 +4207,12 @@ def load_hqplayer_from_db() -> None:
 # Network preferences (Sync & P2P's until 2026-12-08)
 # ============================================================
 
+# Told, on the route's thread, when the owner moves the relay switch (main.py:
+# a Docker node's directory listing); a launcher's P2PManager hears the move
+# by its NOTIFY instead. A hook hands its work on, never waits.
+relay_hooks: list = []
+
+
 class SyncPrefs(BaseModel):
     p2p_enabled:             Optional[bool] = None
     pass_on:                 Optional[bool] = None
@@ -4263,7 +4269,9 @@ def put_sync_prefs(req: SyncPrefs) -> Dict[str, Any]:
             # launcher's peer server from its LISTEN (p2p_manager).
             from routers.peer_chat import close_relay_clients
             close_relay_clients()
-            db_execute("NOTIFY sautium_relay_off")
+        db_execute("NOTIFY sautium_relay_on" if req.relay_enabled else "NOTIFY sautium_relay_off")
+        for hook in relay_hooks:
+            hook()
     if req.diagnostics_enabled is not None:
         _write("support.diagnostics_enabled", bool(req.diagnostics_enabled))
         # A support request waiting for the person is withdrawn by the

@@ -251,6 +251,7 @@ The key modules, each with the document that holds its record (that doc's
 | `desktop/p2p/terms.py` + `desktop/p2p/TERMS.md` | the network's data terms: the text, its hash, the statement a lyric pull carries | P2P_NETWORK |
 | `backend/withhold.py` | `python -m withhold`: the records this node does not serve | P2P_NETWORK |
 | `desktop/p2p/chat_client.py` | the client half of chat, on both runtimes | P2P_NETWORK |
+| `desktop/p2p/node_hints.py` | the capability directory: what a node reads, when it lists itself | P2P_NETWORK |
 | `desktop/p2p/diag_worker.py` + `backend/diag_node.py` | support diagnostics on a node | P2P_NETWORK |
 | `backend/backup_job.py` + `backend/routers/backup.py` | the Web UI's "Back up now" | BACKUP |
 | `desktop/node_backup.py` | the `.sbk` format; the `pg_dump`/`pg_restore` drivers | BACKUP |

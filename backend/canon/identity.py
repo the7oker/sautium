@@ -617,8 +617,9 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         # siblings), then everything else the target lacks — tracklist slots
         # (a slot the target already fills is the target's), artist links,
         # genres, descriptions, streaming mints, session origins and slots;
-        # fill blank canon fields from the old row — none of a target another
-        # author gave (AUTHORED_ELSEWHERE) — then delete old.
+        # fill blank canon fields from the old row — the group with its
+        # confidence as one row's pair; none of a target another author gave
+        # (AUTHORED_ELSEWHERE) — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -649,20 +650,27 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         db.execute(text("UPDATE session_tracks SET album_id = :new "
                         "WHERE album_id = :old"), p)
         sealed = AUTHORED_ELSEWHERE.format(a="n")
-        # A group the AI canon gave yields to one the old row holds on other
-        # grounds, as it yields to a deterministic tier's verdict: the merge
-        # keeps no judgment over a group, and the old row's MusicBrainz genres
-        # (moved above) stay with the group they came from.
-        o_over_ai = ("(n.mb_match_confidence = 'ai' AND o.musicbrainz_id IS NOT NULL"
-                     " AND o.mb_match_confidence IS DISTINCT FROM 'ai')")
+        # The group and its confidence are one row's pair, never two rows'
+        # halves: a confidence names the tier that bound ITS group (B-436). The
+        # target's pair stays when it holds a group — another author's
+        # (AUTHORED_ELSEWHERE) always —, unless that group is the AI canon's
+        # and the old row holds one on other grounds: a judgment yields to
+        # it, as to a deterministic tier's verdict, and the old row's
+        # MusicBrainz genres (moved above) stay with the group they came
+        # from; nor when both hold the same group and only the old row names
+        # its matcher (a copy re-ided onto its group's mint, the editions
+        # step's path): that pair is the old row's, its label kept. Otherwise
+        # the old row's pair.
+        old_pair = ("(n.musicbrainz_id IS NULL"
+                    " OR (n.mb_match_confidence = 'ai' AND o.musicbrainz_id IS NOT NULL"
+                    " AND o.mb_match_confidence IS DISTINCT FROM 'ai')"
+                    " OR (n.musicbrainz_id = o.musicbrainz_id AND n.mb_match_confidence IS NULL"
+                    f" AND NOT {sealed}))")
         db.execute(text(f"""
             UPDATE albums n SET
-                musicbrainz_id = CASE WHEN {sealed} THEN n.musicbrainz_id
-                                      WHEN {o_over_ai} THEN o.musicbrainz_id
-                                      ELSE COALESCE(n.musicbrainz_id, o.musicbrainz_id) END,
-                mb_match_confidence = CASE WHEN {sealed} THEN n.mb_match_confidence
-                                           WHEN {o_over_ai} THEN o.mb_match_confidence
-                                           ELSE COALESCE(n.mb_match_confidence, o.mb_match_confidence) END,
+                musicbrainz_id = CASE WHEN {old_pair} THEN o.musicbrainz_id ELSE n.musicbrainz_id END,
+                mb_match_confidence = CASE WHEN {old_pair} THEN o.mb_match_confidence
+                                           ELSE n.mb_match_confidence END,
                 release_year = CASE WHEN {sealed} THEN n.release_year
                                     ELSE COALESCE(n.release_year, o.release_year) END,
                 cover_url = COALESCE(n.cover_url, o.cover_url)

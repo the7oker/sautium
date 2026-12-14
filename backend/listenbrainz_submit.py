@@ -86,10 +86,14 @@ def queue(*, track_id: str, media_file_id: Optional[int], started_at, artist: st
                           WHERE tm.track_id = heard.id HAVING count(*) = 1)),
                (SELECT av.release_mbid FROM media_files mf
                   JOIN album_variants av ON av.id = mf.album_variant_id WHERE mf.id = %(mf)s),
+               -- an artist's one MBID, bound neither by a guess (phantom) nor
+               -- by the AI canon's judgment: a listen is a public record
+               -- under the person's name, and ListenBrainz maps a name itself
                ARRAY(SELECT min(am.mbid::text)::uuid FROM track_artists ta
                        JOIN artist_mbids am ON am.artist_id = ta.artist_id
                       WHERE ta.track_id = heard.id AND ta.role = 'primary'
-                      GROUP BY ta.artist_id HAVING count(*) = 1),
+                      GROUP BY ta.artist_id
+                     HAVING count(*) = 1 AND bool_and(am.confidence NOT IN ('phantom', 'ai'))),
                %(ms)s
           FROM (SELECT {_HEARD}) heard
          WHERE {_GATE_SQL}
