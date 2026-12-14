@@ -676,19 +676,38 @@ volunteers per capability) — on both runtimes since 2026-12-14
 listed itself: the volunteer side shipped on 2026-08-22, when a Docker node
 had no verdict of its own. One rule, `node_hints.Volunteer`: not the master
 (it publishes `/master-hint`, the clients' last tier, and the Worker refuses
-it), an identity, the verdict `reachable` at the port peers dial, and the
-peer surface answering there — a launcher's listener held; a Docker node's
-`answers_as_peer_surface` on the port its host answers peers on, the check
-its router's mapping asks too (on a bridge, the container's own surface,
-the forward beyond it the verdict's to test). A bridge node behind a trusted
-front is never listed: the front's port is the host's, out of the
-container's sight. It is asked at the verdict, which a mapping made or moved
-asks again, and at the identity's event, and renewed hourly: the Worker
-keeps an entry 2 h and nothing is withdrawn, so a node gone or no longer
-reachable drops out on its own. What it is listed for is one function too
-(`node_hints.capabilities`): sync; per dump family its dump, else its slices
-where it serves them; relay with its switch. The address is the one the
-Worker's edge sees, never the node's word.
+it), an identity, the verdict `reachable` at the port peers dial, something
+to offer, and the peer surface answering there — a launcher's listener
+held; a Docker node's `answers_as_peer_surface` on the port its host answers
+peers on, the check its router's mapping asks too (on a bridge, the
+container's own surface, the forward beyond it the verdict's to test). A
+bridge node behind a trusted front is never listed: the front's port is the
+host's and the peer port the front's plain-HTTP upstream, so nothing in the
+container's sight answers as the peer surface, and its reach through the
+front is the deployment's word, which the node cannot check from inside.
+What it is listed for is one function too (`node_hints.capabilities`):
+while it passes on what it holds (the sharing switch and `sync.pass_on` —
+every sync, slice and dump route answers 403 otherwise), sync, and per dump
+family its dump, else its slices where it serves them; relay with its own
+switch, whatever sharing says. With both off nothing is registered.
+
+It is asked at the verdict, which a mapping made or moved asks again, at the
+identity's event and at every move of the sharing or relay switch (a Docker
+node's `sharing_hooks` and `routers/settings.relay_hooks`; a launcher's
+`NOTIFY sautium_sharing`, `sautium_relay_on` and `sautium_relay_off`), and
+renewed hourly. The Worker keeps an entry 2 h and has no withdrawal: a node
+gone, no longer reachable or with nothing left to offer drops out at its
+entry's end — up to 2 h after its last renewal — and one whose offer shrank
+is registered again at once with what is left. A registration the Worker
+did not take (or did not receive) is asked again after 15 min, or after
+its `Retry-After` where that is later, never sooner, so one renewal that
+failed does not drop the entry; a refusal is said once. The address is the
+one the Worker's edge sees, never the node's word, and the registration
+goes over IPv4 alone: the Worker records the family it sees, and both peer
+surfaces listen on IPv4 alone, so a dual-stack host's IPv6 would list an
+address nothing answers at. Nodes of one account hold one key (§ Account
+System) and so one entry: the last of them to register is the one listed,
+and their registrations share the key's daily cap at the Worker.
 
 ---
 
@@ -1421,7 +1440,8 @@ gate has verified (its certificate and proof ride the subscription), and with
 the switch off a friend's stream is its chat stream, announced for nobody and
 said so (`X-Sautium-Relay: off`: a client that came for a peer relay lets it
 go); switching off ends the slots held (on a launcher through
-`NOTIFY sautium_relay_off`).
+`NOTIFY sautium_relay_off`; each move of the switch is said, on
+`sautium_relay_on` or `sautium_relay_off`, for the directory's listing).
 
 **Announce-on-behalf.** The BT DHT does not verify infohash ownership — that is
 the feature: the relay announces `Sautium-user:{invite}` for every registered

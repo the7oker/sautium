@@ -330,8 +330,7 @@ async def _apply_reachability(status: str, _detail: str) -> None:
     P2PManager._apply_reachability): the directory's listing, the DHT's own
     announces — an unreachable node's are a dead address — and the relay
     role."""
-    if _volunteer is not None:
-        _volunteer.wake()
+    _wake_volunteer()
     if _dht_service is None:
         return
     from routers.peer_chat import close_relay_clients, relay_has_room
@@ -364,10 +363,11 @@ async def _directory_caps() -> list:
     serves both families wherever it passes on."""
     from desktop.p2p.node_hints import capabilities
     from routers.settings import _read
-    from routers.sync import lb_dump_version, mb_dump_version
+    from routers.sync import lb_dump_version, mb_dump_version, serving_enabled
 
     def read() -> list:
-        return capabilities(mb_dump=bool(mb_dump_version()), mb_slices=True,
+        return capabilities(serving=serving_enabled(),
+                            mb_dump=bool(mb_dump_version()), mb_slices=True,
                             lb_dump=bool(lb_dump_version()), lb_slices=True,
                             relay=bool(_read("p2p.relay_enabled")))
     return await asyncio.to_thread(read)
@@ -376,8 +376,9 @@ async def _directory_caps() -> list:
 def _build_volunteer():
     """This node's side of the capability directory (desktop/p2p/node_hints,
     the launcher's rule): listed while it has a key, its verdict says
-    reachable at the port peers dial, and its peer surface answers there —
-    never the master. Woken by the verdict and by the identity's event."""
+    reachable at the port peers dial, it has something to offer and its peer
+    surface answers there — never the master. Woken by the verdict, the
+    identity's event and the sharing and relay switches (_wake_volunteer)."""
     from desktop.p2p.node_hints import Volunteer
     return Volunteer(identity=_volunteer_identity, reachable=_reachable, port=_announce_port,
                      caps=_directory_caps, answers=_surface_answers)
@@ -387,8 +388,11 @@ def _surface_answers() -> bool:
     """The directory's gate, the one the router's mapping asks before it maps:
     the port this host answers peers on answers as the peer surface — a
     bridge node's own, where the forward beyond it is the verdict's to test.
-    Behind a trusted front on a bridge that port is the host's, which the
-    container cannot dial, so such a node is never listed."""
+    Behind a trusted front on a bridge nothing in the container's sight
+    answers so: the front's port is the host's, and the peer port is the
+    front's upstream, plain HTTP on the loopback — such a node is never
+    listed (its reach through the front is the deployment's word, which the
+    node cannot check from inside)."""
     from desktop.p2p.upnp_service import answers_as_peer_surface
     return answers_as_peer_surface(_listen_port())
 
@@ -577,10 +581,18 @@ async def _notary_follows_identity() -> None:
         notary.start_witness_listener()
 
 
-async def _volunteer_follows_identity() -> None:
-    """The directory lists the key this node holds now: asked again at once."""
+def _wake_volunteer(*_moved) -> None:
+    """The directory's listing looks again (any thread): a switch its
+    capabilities follow moved — sharing's (routers/sync.sharing_hooks, told on
+    the listener's thread), relay's (routers/settings.relay_hooks, on the
+    route's)."""
     if _volunteer is not None:
         _volunteer.wake()
+
+
+async def _volunteer_follows_identity() -> None:
+    """The directory lists the key this node holds now: asked again at once."""
+    _wake_volunteer()
 
 
 # What the start decided on the identity it had then, decided again when the
@@ -1418,6 +1430,10 @@ async def lifespan(app: FastAPI):
             _host_tasks.append(_host_task(_map_peer_port()))
         _volunteer = _build_volunteer()
         _host_tasks.append(_host_task(_volunteer.run()))
+        from routers.settings import relay_hooks
+        from routers.sync import sharing_hooks
+        sharing_hooks.append(_wake_volunteer)
+        relay_hooks.append(_wake_volunteer)
 
     if settings.p2p_enabled and not settings.p2p_sync_port:
         # P2P_SYNC_PORT=0 is how the launcher says "my own sync server owns
@@ -1621,7 +1637,12 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(*stops)
     _upnp = None
     _peer_tls = None
-    _volunteer = None
+    if _volunteer is not None:
+        from routers.settings import relay_hooks
+        from routers.sync import sharing_hooks
+        sharing_hooks.remove(_wake_volunteer)
+        relay_hooks.remove(_wake_volunteer)
+        _volunteer = None
     _dht_service = None
     await asyncio.gather(*waits)
 

@@ -3199,6 +3199,27 @@ could find. No rule kept it out; the Worker refuses only the master.
 - **The master stays out**: it publishes `/master-hint`, which clients ask
   last by design; a master in the directory would be one more volunteer
   everyone could pick first.
+- **The listing follows the owner's switches** (the security review's L3, the
+  design session's word): this slice began listing Docker nodes whose owner
+  may have turned sharing off. While the node passes nothing on, its sync,
+  slice and dump capabilities go (their routes answer 403); relay follows
+  its own switch; with both off nothing is registered. Each move wakes the
+  listing — a new `NOTIFY sautium_relay_on` beside `sautium_relay_off` for
+  the launcher, `relay_hooks` and `sharing_hooks` in a Docker node's process.
+  The Worker has no withdrawal and none was added (its deploys are the
+  owner's): an entry made before the switches went off lapses within 2 h.
+  The launcher listed this way before too, and the DHT's own capability
+  announces still do (B-440).
+- **IPv4, and a retry inside the entry's life** (review M1, L2): a
+  registration goes over IPv4 alone — the Worker records the family it
+  sees, both peer surfaces listen on IPv4 — and one the Worker did not take
+  is asked again after 15 min or its `Retry-After`, not at the 2 h edge
+  where the entry had already lapsed. Inherited from the launcher's loop.
+- **Known limits**: nodes of one account hold one key, so they share one
+  entry (the last registration wins) and the key's daily cap at the Worker.
+  The verdict keeps no port of its own (B-441): after a lost mapping, until
+  the next probe, the listing — as the DHT's announce — names the fallback
+  port, where a client's pinned handshake fails.
 
 ## Known Gotchas
 

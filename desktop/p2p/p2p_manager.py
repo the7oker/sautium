@@ -1307,8 +1307,9 @@ class P2PManager:
     def _build_volunteer(self) -> node_hints.Volunteer:
         """This node's side of the capability directory (the Docker node's
         rule too, backend/main._build_volunteer): listed while it has an
-        account, its verdict says reachable at the port peers dial, and its
-        listener holds the port — never the master. Woken by the verdict."""
+        account, its verdict says reachable at the port peers dial, it has
+        something to offer and its listener holds the port — never the
+        master. Woken by the verdict and the sharing and relay switches."""
         return node_hints.Volunteer(
             identity=self._volunteer_identity,
             reachable=lambda: self._reachability_status == "reachable",
@@ -1321,12 +1322,17 @@ class P2PManager:
         return (account["public_key_hex"], sign_message) if account else None
 
     async def _directory_caps(self) -> list:
-        return node_hints.capabilities(
-            mb_dump=bool(self._sync_server.mb_dump_version()),
-            mb_slices=self.config.get("mb_slice", {}).get("serve", True),
-            lb_dump=bool(self._sync_server.lb_dump_version()),
-            lb_slices=self.config.get("lb_slice", {}).get("serve", True),
-            relay=self._read_setting("p2p.relay_enabled") is not False)
+        """What the directory lists this node for (node_hints.capabilities):
+        read off the loop — the switches' reads go to the database."""
+        def read() -> list:
+            return node_hints.capabilities(
+                serving=self._passing_on(),
+                mb_dump=bool(self._sync_server.mb_dump_version()),
+                mb_slices=self.config.get("mb_slice", {}).get("serve", True),
+                lb_dump=bool(self._sync_server.lb_dump_version()),
+                lb_slices=self.config.get("lb_slice", {}).get("serve", True),
+                relay=self._read_setting("p2p.relay_enabled") is not False)
+        return await asyncio.get_running_loop().run_in_executor(None, read)
 
     async def _poll_pending_accepts(self):
         """The start's pickup: the acceptances of our invites, and the adds
@@ -1399,7 +1405,7 @@ class P2PManager:
         """
         await sync_walk.listen(self.db_dsn, (
             "sautium_chat", "sautium_diag", "sautium_diag_consent", "sautium_identity_rotated",
-            "sautium_identity_cert", "sautium_relay_off", ASK_CHANNEL,
+            "sautium_identity_cert", "sautium_relay_off", "sautium_relay_on", ASK_CHANNEL,
         ), self._db_notes, lambda: self._running, on_listening=self._db_listening,
             diag_record=self._diag_record, on_stopped=partial(self._loops_stopped.stopped, P2P_LOOP))
 
@@ -1426,13 +1432,15 @@ class P2PManager:
         elif channel in ("sautium_diag", "sautium_diag_consent"):
             if self._diag:
                 self._diag.notes({channel})
-        elif channel == "sautium_relay_off":
-            if self._sync_server:
+        elif channel in ("sautium_relay_off", "sautium_relay_on"):
+            if channel == "sautium_relay_off" and self._sync_server:
                 # The owner switched relaying off: the slots held end
                 # now, and the capability goes with them.
                 self._sync_server.close_relay_clients()
                 if self._dht_service:
                     self._dht_service.withdraw_capability("relay")
+            if self._volunteer is not None:
+                self._volunteer.wake()
         elif channel == "sautium_identity_rotated":
             if self._on_identity_rotated_cb:
                 self._on_identity_rotated_cb()
@@ -1540,6 +1548,8 @@ class P2PManager:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)
             self._lan_discovery.set_beaconing(passing_on and not self._no_listener)
+            if self._volunteer is not None:
+                self._volunteer.wake()
             if on and self._sharing_read is False:
                 self._walk.request("sharing")
             self._sharing_read = on

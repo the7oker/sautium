@@ -165,9 +165,10 @@ def test_a_switch_moved_while_a_beacon_goes_out_sends_the_next_at_once(monkeypat
 def test_the_launcher_beacons_as_the_switch_says_and_asks_for_the_walk_turned_back_on():
     from desktop.p2p.p2p_manager import P2PManager
     lan = LANDiscovery(sync_port=24001, node_id=NODE)
-    asked = []
+    asked, woken = [], []
     node = types.SimpleNamespace(_lan_discovery=lan, _sharing_read=None, _no_listener=False,
-                                 _walk=types.SimpleNamespace(request=asked.append))
+                                 _walk=types.SimpleNamespace(request=asked.append),
+                                 _volunteer=types.SimpleNamespace(wake=lambda: woken.append(1)))
     for sharing in (True, False, True, True):
         node._sharing_lock = asyncio.Lock()
         node._sync_server = types.SimpleNamespace(sharing_changed=lambda s=sharing: (s, s))
@@ -184,6 +185,8 @@ def test_the_launcher_beacons_as_the_switch_says_and_asks_for_the_walk_turned_ba
         asyncio.run(P2PManager._sharing_changed(node))
         assert lan._sharing is False
     assert asked == ["sharing", "sharing"]
+    # and the directory's listing, which follows the serving side, looks again at every read
+    assert len(woken) == 7
 
 
 class _Reads:
@@ -216,7 +219,8 @@ def test_reads_of_the_switch_apply_in_the_order_they_began():
     async def run():
         node = types.SimpleNamespace(_lan_discovery=lan, _sync_server=reads,
                                      _sharing_lock=asyncio.Lock(), _sharing_read=None, _no_listener=False,
-                                     _walk=types.SimpleNamespace(request=lambda reason: None))
+                                     _walk=types.SimpleNamespace(request=lambda reason: None),
+                                     _volunteer=None)
         loop = asyncio.get_running_loop()
         first = asyncio.create_task(P2PManager._sharing_changed(node))
         await loop.run_in_executor(None, reads.first_in.wait, 5)

@@ -13,7 +13,10 @@ bridge with a forward, on the host's network behind a front; a bridge node
 behind a front is never listed (the front's port is the host's, out of the
 container's sight); nor is a node with no identity, one whose peer surface
 does not answer, one whose verdict is short of reachable (a bridge with no
-forward), or the master. The verdict and the identity's event wake it."""
+forward), or the master. What it passes on is listed while the sharing
+switches say it passes it on, relay with its own switch, nothing with both
+off. The verdict, the identity's event and the owner's switches wake it.
+The Worker's refusals reach it with their word."""
 
 import asyncio
 import json
@@ -42,7 +45,9 @@ import p2p_identity  # noqa: E402
 from config import settings  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from desktop.p2p import email_verify, master_node, node_hints  # noqa: E402
+from routers import settings as settings_router, sync  # noqa: E402
 from tests.p2p.pinned_peer import DockerSurface, Node, tls_context  # noqa: E402
+from tests.p2p.test_node_hints import _looks  # noqa: E402
 
 HARNESS = Path(__file__).resolve().parent / "p2p" / "worker_harness.mjs"
 EDGE = "203.0.113.7"                      # the address the harness's edge reports for every caller
@@ -106,7 +111,13 @@ def node(worker, scratch_dsn, monkeypatch, tmp_path):
     verdict = SimpleNamespace(reachability="reachable")
     monkeypatch.setattr(p2p_chat, "_client", verdict)
     with db_pool.get_conn() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM user_settings WHERE key = 'p2p.relay_enabled'")    # its default: on
+        # their defaults: sharing, passing on and relaying on
+        cur.execute("DELETE FROM user_settings WHERE key IN "
+                    "('p2p.relay_enabled', 'sync.p2p_enabled', 'sync.pass_on')")
+    monkeypatch.setattr(sync, "_switches_read", None)
+    monkeypatch.setattr(sync, "sharing_hooks", [])
+    monkeypatch.setattr(settings_router, "relay_hooks", [])
+    sync.sharing_changed()                            # the start's read (the listener's after)
     sent, listed = [], threading.Semaphore(0)
     real = node_hints.register
 
@@ -166,13 +177,17 @@ def test_a_front_on_the_hosts_network_is_asked_and_its_port_listed(node, monkeyp
     assert node.sent[-1][1] == front
 
 
-def test_a_bridge_node_behind_a_front_is_never_listed(node, monkeypatch):
+@pytest.mark.parametrize("announced", [0, FORWARDED])
+def test_a_bridge_node_behind_a_front_is_never_listed(node, monkeypatch, announced):
     """The front's port is the host's: from the container only its own
     surface, plain HTTP behind the front, is in sight — no peer surface
-    answers there, so the node is not listed whatever its verdict says."""
+    answers where it looks (the front's port, which in the container is
+    nothing; or, with no port announced, the peer port, which is the plain
+    upstream), so the node is not listed whatever its verdict says."""
     monkeypatch.setattr(settings, "sautium_host_network", False)
     monkeypatch.setattr(settings, "p2p_trusted_front", True)
     monkeypatch.setattr(settings, "p2p_sync_port", node.surface(tls=False))
+    monkeypatch.setattr(settings, "p2p_announce_port", announced)
     assert asyncio.run(node.main._build_volunteer().step()) is False
     assert node.sent == []
 
@@ -212,20 +227,66 @@ def test_the_verdict_and_the_identitys_event_wake_the_volunteer(node, monkeypatc
     assert main._volunteer_follows_identity in main._IDENTITY_FOLLOWERS
     node.verdict.reachability = "unknown"
 
-    async def listed():
-        assert await asyncio.to_thread(node.listed.acquire, True, 15)
+    async def scene():
+        monkeypatch.setattr(main, "_volunteer", main._build_volunteer())
+        look = _looks(main._volunteer)
+        task = asyncio.create_task(main._volunteer.run())
+        assert await look() is False and node.sent == []         # its first look: no verdict yet
+        node.verdict.reachability = "reachable"
+        await main._apply_reachability("reachable", "master probe connected")
+        assert await look() is True
+        main._volunteer._listed = None                 # as a key the directory has not listed
+        await main._volunteer_follows_identity()
+        assert await look() is True and len(node.sent) == 2
+        task.cancel()
+    asyncio.run(scene())
+
+
+def test_the_listing_follows_the_sharing_and_relay_switches(node, monkeypatch):
+    """L3: what the node passes on is listed only while it passes it on —
+    every sync, slice and dump route answers 403 otherwise — and relay on its
+    own switch. With both off nothing is registered, and what was listed
+    lapses at its entry's end (the directory has no withdrawal). The owner's
+    moves wake the listing: the route's relay hook, the sharing listener's
+    read (the hooks the lifespan registers)."""
+    main = node.main
+    port = node.surface()
+    monkeypatch.setattr(settings, "p2p_sync_port", port)
+    sync.sharing_hooks.append(main._wake_volunteer)
+    settings_router.relay_hooks.append(main._wake_volunteer)
+
+    def owner(**moved):
+        settings_router.put_sync_prefs(settings_router.SyncPrefs(**moved))
+        if {"p2p_enabled", "pass_on"} & moved.keys():
+            sync.sharing_changed()                     # what the listener does at its NOTIFY
 
     async def scene():
         monkeypatch.setattr(main, "_volunteer", main._build_volunteer())
+        look = _looks(main._volunteer)
         task = asyncio.create_task(main._volunteer.run())
-        await asyncio.sleep(0.2)                       # its first look: no verdict yet
-        assert node.sent == []
-        node.verdict.reachability = "reachable"
-        await main._apply_reachability("reachable", "master probe connected")
-        await listed()
-        main._volunteer._listed = None                 # as a key the directory has not listed
-        await main._volunteer_follows_identity()
-        await listed()
-        assert len(node.sent) == 2
+        assert await look() is True
+        assert node.sent[-1][2] == ["lbslices", "mbslices", "relay", "sync"]
+        await asyncio.to_thread(owner, pass_on=False)
+        assert await look() is True and node.sent[-1][2] == ["relay"]
+        assert _listed("sync") == [] and _listed("relay") == [(EDGE, port, NODE.pub)]
+        await asyncio.to_thread(owner, relay_enabled=False)
+        assert await look() is False and len(node.sent) == 2       # nothing to offer, nothing sent
+        assert _listed("relay") == [(EDGE, port, NODE.pub)]         # lapses at its 2 h
+        await asyncio.to_thread(owner, relay_enabled=True)
+        assert await look() is False and len(node.sent) == 2       # the entry the Worker holds
+        await asyncio.to_thread(owner, p2p_enabled=True, pass_on=True)
+        assert await look() is True
+        assert node.sent[-1][2] == ["lbslices", "mbslices", "relay", "sync"]
         task.cancel()
     asyncio.run(scene())
+
+
+def test_the_workers_refusals_reach_the_volunteer_with_their_word(node):
+    """The Worker's own answers (the harness runs its code): a key it issued
+    no certificate to, and the master — each a Refused with its status and
+    word, which the volunteer says and retries on (node_hints)."""
+    stranger = Node("stranger")
+    for who, word in ((stranger, "node has no certificate"),
+                      (MASTER, "the master publishes /master-hint")):
+        with pytest.raises(node_hints.Refused, match=f"HTTP 403: {word}"):
+            node_hints.register(who.pub, who.key.sign, 28801, ["sync"])
