@@ -676,6 +676,25 @@ def test_a_listen_is_queued_only_while_the_switch_is_on_and_goes_out_with_what_n
                                        "artist_mbids": [ARTIST_MBID], "duration_ms": 298400}
 
 
+@pytest.mark.parametrize("confidence", ["phantom", "ai"])
+def test_a_listen_names_no_artist_mbid_a_guess_or_the_ai_canon_bound(node, fake, confidence):
+    """B-433: a listen is a public record under the person's name: an
+    artist's MBID only as a tier bound it on evidence — a phantom's is a
+    guess by name, the AI canon's a judgment that never leaves the node.
+    ListenBrainz maps the artist's name on its own side."""
+    listen = _played(node)
+    with node.cursor() as cur:
+        cur.execute("UPDATE artist_mbids SET confidence = %s WHERE mbid = %s", (confidence, ARTIST_MBID))
+    listenbrainz_auth.set_submit(True)
+    listenbrainz_submit.queue(**listen)
+    listenbrainz_submit.drain()
+
+    [(_kind, [sent])] = fake.submitted
+    info = sent["track_metadata"]["additional_info"]
+    assert "artist_mbids" not in info
+    assert (info["recording_mbid"], info["release_mbid"]) == (REC, RELEASE)
+
+
 def test_a_backlog_goes_out_as_one_import(node, fake):
     listenbrainz_auth.set_submit(True)
     for m in (0, 5, 10):

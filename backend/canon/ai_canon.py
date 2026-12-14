@@ -37,7 +37,11 @@ Writes a verdict (ai_artist_verdicts: the name as the artist layer read it →
 the MB artist) that the file identity's reading consults where its own rules
 found no fit (CANON-SYNC-1: the reading is the one writer of a file's artist),
 then settles the artist's copies, and the MBID (confidence='ai', the lowest
-tier, re-verifiable) lands on the artist they now name. On a node whose MB rows came from other nodes' slices
+tier: the cascade's verification of the same pair raises it to
+'overlap_verified') lands on the artist they now name. The verdict and its
+MBID never leave the node (B-256, B-433: not in the share or the seed, nor
+the albums minted off it, the carry's anchor or a ListenBrainz listen; an
+import drops another node's). On a node whose MB rows came from other nodes' slices
 (canon/confirm.py) the model is shown MusicBrainz's own answers for the
 candidates, never the slice's rows, and the name written is MusicBrainz's. Model is chosen by canon policy (best canon-approved the active
 provider offers), decoupled from the chat model picker.
@@ -154,7 +158,7 @@ def _guard_ok(library_name: str, gid: str, mb_name: str, checked: bool) -> bool:
 
 # ─── residue + context ────────────────────────────────────────────────────
 
-def _residue(limit, since=None, artists=None):
+def _residue(limit, since=None, artists=None, dry_run=False):
     """The artist layer's residue, biggest first: an artist a file's identity
     names that the reading left undecided in one of its copies — a name with
     no fit, several candidates no channel chose among, namesakes no channel
@@ -164,7 +168,8 @@ def _residue(limit, since=None, artists=None):
     moved to them) — the post-scan trigger uses it so only freshly-imported
     artists are re-resolved, not the whole residue every scan. `artists`
     (ids) scopes to the artists MusicBrainz's answers woke (subject
-    "ai_canon"); an artist still waiting on them is left out."""
+    "ai_canon"); an artist still waiting on them is left out. `dry_run`
+    asks MusicBrainz nothing."""
     from canon import occurrence
     new_only = ("""AND EXISTS (SELECT 1 FROM track_artists tn JOIN media_files mn ON mn.track_id=tn.track_id
                                WHERE tn.artist_id=a.id AND mn.content_at > %(since)s)""" if since else "")
@@ -197,7 +202,8 @@ def _residue(limit, since=None, artists=None):
         db.close()
     # a node fed by slices: a name whose candidates MusicBrainz has not
     # answered for is not undecided yet — asked now, the next run weighs it
-    occurrence._ask_musicbrainz(read.asks, {})
+    if not dry_run:
+        occurrence._ask_musicbrainz(read.asks, {})
     # a name is its uuid (a row minted under another case or spelling of it)
     undecided = {str(artist_uuid(n)): c for n, c in read.undecided.items()}
     judged = {str(artist_uuid(r["name"])) for r in db_query("SELECT name FROM ai_artist_verdicts")}
@@ -1073,7 +1079,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         if not _got:
             yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
             return
-        residue = _residue(limit, since=since, artists=artists)
+        residue = _residue(limit, since=since, artists=artists, dry_run=dry_run)
         memo = _memo([a["name"] for a in residue])
     st = {"processed": 0, "canonized": 0, "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0,
           "waiting": 0}
@@ -1135,10 +1141,11 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 if cands is confirm.WAIT:
                     if on_wait is not None:
                         on_wait(a["id"])
-                    asks.flush()
+                    if not dry_run:
+                        asks.flush()
                     st["waiting"] += 1
                     continue
-                if asks is not None:
+                if asks is not None and not dry_run:
                     asks.flush()
                 if m is not None:
                     kept += 1
@@ -1227,7 +1234,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             if not _ok:
                 yield {**done, "yielded": True, **st}
                 return
-            live = {r["id"] for r in _residue(None, artists=[it["id"] for it, _ in chunk])}
+            live = {r["id"] for r in _residue(None, artists=[it["id"] for it, _ in chunk], dry_run=dry_run)}
             for it, m in chunk:
                 if it["id"] not in live:
                     st["skipped"] += 1
@@ -1283,7 +1290,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             # What an algorithmic pass did while the model thought (it holds
             # this lock): a name it decided, merged or set waiting is no
             # longer the residue's, and its pick lands nowhere
-            live = {r["id"] for r in _residue(None, artists=[it["id"] for it in batch])}
+            live = {r["id"] for r in _residue(None, artists=[it["id"] for it in batch], dry_run=dry_run)}
             decisions = [d for d in decisions if d["n"] in by_n]
             for d in decisions:
                 if by_n[d["n"]]["id"] not in live:

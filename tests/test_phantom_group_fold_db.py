@@ -91,7 +91,7 @@ def _share(dsn, monkeypatch, objects, cancel=None):
     verify pass's plan stood in: what it reads is the file's signature)."""
     import share
     monkeypatch.setattr(share, "plan_import", lambda path, db_dsn, progress=None: {
-        "phantom_layer_off": False, "needs_confirm": False, "summary": {"tracks": 0}, "have": {}})
+        "phantom_layer_off": False, "needs_confirm": False, "summary": {"tracks": 0}, "have": {}, "ai": set()})
     monkeypatch.setattr(share, "read_export", lambda path: iter(objects))
     return share.apply_import(Path("share.sautium-share"), dsn, cancel=cancel)
 
@@ -459,6 +459,56 @@ def test_a_merge_keeps_no_group_the_ai_gave_over_one_the_other_row_holds(cur, li
     assert tuple(cur.fetchone().values()) == (held, "overlap_verified")
     cur.execute("SELECT source FROM album_genres WHERE album_id = %s", (b,))
     assert [r["source"] for r in cur.fetchall()] == ["mb"]
+
+
+# (one group or two, the target's confidence, the other's, which row's pair
+# the merge keeps)
+@pytest.mark.parametrize("same, target, other, kept", [
+    (False, None, "ai", "target"),              # the mint's group never ends under the other's 'ai'
+    (False, None, "overlap_verified", "target"),
+    (False, "positional", None, "target"),
+    (False, "user", "overlap_verified", "target"),
+    (False, "overlap_verified", "positional", "target"),
+    (False, "ai", None, "other"),               # a judgment yields to the mint's group, its blank too
+    (False, "ai", "positional", "other"),
+    (False, "ai", "ai", "target"),
+    (False, "no group", "positional", "other"), # a target with no group takes the other's pair whole
+    (False, "an author's", "overlap_verified", "target"),
+    (True, None, "overlap_verified", "other"),  # a copy re-ided onto its group's mint keeps its label
+    (True, None, "user", "other"),
+    (True, "positional", "user", "target"),
+    (True, "an author's", "overlap_verified", "target"),  # another author's row is as it came
+])
+def test_a_merge_keeps_one_rows_group_with_its_own_confidence(cur, library, same, target, other, kept):
+    """B-436: a group and its confidence are one row's pair — the confidence
+    names the tier that bound that group ("a binding names its matcher"):
+    the target's where it holds a group, unless it is the AI canon's and the
+    other row holds one on other grounds, or both hold the same group and
+    only the other names its matcher; else the other row's."""
+    from canon.identity import _update_album_uuid
+    from database import session_on
+    groups = {"target": str(uuid.uuid4())}
+    groups["other"] = groups["target"] if same else str(uuid.uuid4())
+    b, _ = _mint(cur, groups["target"])
+    a, _ = _mint(cur, groups["other"], artist_name="Haruomi Hosono", titles=["Other"])
+    if target == "no group":
+        cur.execute("UPDATE albums SET musicbrainz_id = NULL WHERE id = %s", (b,))
+    elif target == "an author's":
+        cur.execute("UPDATE albums SET imported = true WHERE id = %s", (b,))
+    else:
+        cur.execute("UPDATE albums SET mb_match_confidence = %s WHERE id = %s", (target, b))
+    cur.execute("UPDATE albums SET mb_match_confidence = %s WHERE id = %s", (other, a))
+    db = session_on(cur.connection)
+    try:
+        _update_album_uuid(db, a, b)
+    finally:
+        cur.connection.commit()
+        db.close()
+    cur.execute("SELECT musicbrainz_id::text AS g, mb_match_confidence::text AS c FROM albums WHERE id = %s",
+                (b,))
+    pair = {"target": (groups["target"], None if target == "an author's" else target),
+            "other": (groups["other"], other)}[kept]
+    assert tuple(cur.fetchone().values()) == pair
 
 
 def test_a_row_the_ai_canon_grouped_is_never_the_groups_phantom(cur, library):

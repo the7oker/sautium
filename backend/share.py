@@ -194,13 +194,18 @@ def read_export(path: Path) -> Iterator[dict]:
 
 def verify_export(path: Path, *, progress: Optional[ProgressFn] = None) -> dict:
     """Pass one: the whole file through read_export. Returns {"header",
-    "summary", "size", "ids"} — the summary is what the import will do, the
-    ids ({"artists", "albums", "tracks"} the structure names) are what the
-    import checks against the local database; gathered here so a
-    gigabyte file is decompressed once to plan and once to apply."""
+    "summary", "size", "ids", "ai"} — the summary is what the import will
+    do, the ids ({"artists", "albums", "tracks"} the structure names) are
+    what the import checks against the local database, `ai` the exporter's
+    AI canon verdicts, (artist, MBID) pairs its artist_mbids rows bind at
+    'ai', which the import drops (seed_import._without_ai: a file of 0.3.12
+    or before carries them, and an album's credit naming one comes before
+    them); gathered here so a gigabyte file is decompressed once to
+    plan and once to apply."""
     progress = progress or (lambda *_a, **_k: None)
     header = summary = None
     ids = {t: set() for t in _ENTITY_TABLES}
+    ai: set = set()
     for i, obj in enumerate(read_export(path)):
         if i == 0:
             header = obj
@@ -208,11 +213,13 @@ def verify_export(path: Path, *, progress: Optional[ProgressFn] = None) -> dict:
             summary = obj["summary"]
         elif obj.get("section") in ids:
             ids[obj["section"]].update(r["id"] for r in obj["rows"])
+        elif obj.get("section") == "artist_mbids":
+            ai |= {(r.get("artist_id"), r.get("mbid")) for r in obj["rows"] if r.get("confidence") == "ai"}
         if i % 50 == 0:
             progress("verifying", lines=i)
     if summary is None:
         raise ShareError("the file has no summary line")
-    return {"header": header, "summary": summary, "size": path.stat().st_size, "ids": ids}
+    return {"header": header, "summary": summary, "size": path.stat().st_size, "ids": ids, "ai": ai}
 
 
 # ---------------------------------------------------------------------------
@@ -257,11 +264,18 @@ _ANALYSED_ALBUMS = """
 _BROAD_SCOPES = {"analysed": _ANALYSED_ALBUMS, "engaged": _ENGAGED_ALBUMS, "owned": _OWNED_ALBUMS}
 
 
+def _travels(sql: str) -> str:
+    """A scope's albums less the discography minted off the AI canon's link
+    (sync_queries.AI_MINTED, B-433)."""
+    return (f"SELECT s.id FROM ({sql}) s JOIN albums al ON al.id = s.id::uuid "
+            f"WHERE NOT {sq.AI_MINTED.format(a='al')}")
+
+
 def scope_counts(conn) -> dict:
     """How many albums each broad scope covers here — what the launcher's
     export dialog shows before anything runs, so an empty scope is a fact
     on screen, not a failure afterwards."""
-    return {kind: int(sq.db_query(conn, f"SELECT count(*) AS n FROM ({sql}) x")[0]["n"])
+    return {kind: int(sq.db_query(conn, f"SELECT count(*) AS n FROM ({_travels(sql)}) x")[0]["n"])
             for kind, sql in _BROAD_SCOPES.items()}
 
 
@@ -290,7 +304,7 @@ def scope_albums(conn, kind: str, *, artists: Optional[List[str]] = None,
                  albums: Optional[List[str]] = None) -> tuple[list[str], dict]:
     """Album ids for a scope + the description the header carries."""
     if kind in _BROAD_SCOPES:
-        rows = sq.db_query(conn, _BROAD_SCOPES[kind] + " ORDER BY 1")
+        rows = sq.db_query(conn, _travels(_BROAD_SCOPES[kind]) + " ORDER BY 1")
         return [r["id"] for r in rows], {"kind": kind}
     if kind == "artists":
         found, missing = resolve_artists(conn, artists or [])
@@ -299,7 +313,7 @@ def scope_albums(conn, kind: str, *, artists: Optional[List[str]] = None,
         if not found:
             raise ShareError("name at least one artist")
         ids = [a["id"] for a in found]
-        rows = sq.db_query(conn, """
+        rows = sq.db_query(conn, _travels("""
             SELECT DISTINCT album_id::text AS id FROM (
                 SELECT album_id FROM album_artists WHERE artist_id = ANY(%(a)s::uuid[])
                 UNION
@@ -311,18 +325,19 @@ def scope_albums(conn, kind: str, *, artists: Optional[List[str]] = None,
                   JOIN owned_files mf ON mf.album_variant_id = av.id
                   JOIN track_artists ta ON ta.track_id = mf.track_id
                  WHERE ta.artist_id = ANY(%(a)s::uuid[])
-            ) u ORDER BY 1""", {"a": ids})
+            ) u""") + " ORDER BY 1", {"a": ids})
         return [r["id"] for r in rows], {"kind": "artists",
                                           "artists": sorted({a["name"] for a in found})}
     if kind == "albums":
         ids = [a.strip() for a in (albums or []) if a.strip()]
         if not ids:
             raise ShareError("name at least one album id")
-        rows = sq.db_query(conn, "SELECT id::text AS id FROM albums WHERE id = ANY(%s::uuid[]) ORDER BY 1",
-                           [ids])
+        rows = sq.db_query(conn, f"SELECT id::text AS id, NOT {sq.AI_MINTED.format(a='albums')} "
+                                 "AS travels FROM albums WHERE id = ANY(%s::uuid[]) ORDER BY 1", [ids])
         missing = sorted(set(ids) - {r["id"] for r in rows})
         if missing:
             raise ShareError("no such album here: " + ", ".join(missing))
+        rows = [r for r in rows if r["travels"]]
         return [r["id"] for r in rows], {"kind": "albums", "albums": len(rows)}
     raise ShareError(f"unknown scope {kind!r} (one of {', '.join(SCOPES)})")
 
@@ -508,7 +523,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
 
     total_tracks = int(plan["summary"].get("tracks") or 0)
     imported: dict = {}
-    have = plan.pop("have")
+    have, ai = plan.pop("have"), plan.pop("ai")
     conn = psycopg2.connect(db_dsn)
     client = SyncClient(api_client=None, db_dsn=db_dsn)
     try:
@@ -525,7 +540,7 @@ def apply_import(path: Path, db_dsn: str, *, confirmed: bool = False,
                     continue
                 if existing_only and section in _ROW_REFS:
                     rows = keep_existing(_ROW_REFS[section], rows, have)
-                held += seed_import.insert_structural(conn, {section: rows}, fold=False)
+                held += seed_import.insert_structural(conn, {section: rows}, fold=False, ai=ai)
                 if section == "album_tracks":
                     slotted.update(r["album_id"] for r in rows)
             elif "envelope" in obj:

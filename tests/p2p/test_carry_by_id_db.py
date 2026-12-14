@@ -142,6 +142,46 @@ def test_a_slot_under_a_group_the_ai_canon_gave_vouches_for_nothing(pusher):
     assert _offered(pusher) == {}
 
 
+def test_an_artist_the_ai_canon_bound_is_no_anchor(pusher):
+    """B-433: the AI canon's artist MBID is a judgment, as a phantom's is a
+    guess: it vouches for no track's identity — the cascade's verification
+    of the same pair does."""
+    recording = str(uuid.uuid4())
+    with pusher.cursor() as cur:
+        artist = str(uuid.uuid4())
+        track = _track(cur, "Judged", artist, anchor="ai")
+        _owned(cur, track)
+        seal_track(cur, AUTHOR, track, MODEL, recording=recording, first_hand=True)
+    assert _offered(pusher) == {}
+    with pusher.cursor() as cur:
+        cur.execute("UPDATE artist_mbids SET confidence = 'overlap_verified' WHERE artist_id = %s", (artist,))
+    assert _offered(pusher) == {track: [recording]}
+
+
+def test_a_slot_of_the_discography_minted_off_the_ais_link_vouches_for_nothing(pusher):
+    """B-433 (Q6): MusicBrainz's group of an album minted off the artist's
+    MBID the AI canon gave is the judgment in another form — the album is
+    "the artist's" only by it — until a verified tier raises the link."""
+    recording = str(uuid.uuid4())
+    with pusher.cursor() as cur:
+        artist = str(uuid.uuid4())
+        track = _track(cur, "Streamed", artist, anchor="ai")
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), first_hand=True)
+        cur.execute("DELETE FROM track_mbids WHERE track_id = %s", (track,))
+        album = str(uuid.uuid4())
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'LP', %s)",
+                    (album, str(uuid.uuid4())))
+        cur.execute("""INSERT INTO album_artists (album_id, artist_id, role, mbid)
+                       SELECT %s, artist_id, 'primary', mbid FROM artist_mbids WHERE artist_id = %s""",
+                    (album, artist))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid)
+                       VALUES (%s, %s, 1, %s)""", (album, track, recording))
+    assert _offered(pusher) == {}
+    with pusher.cursor() as cur:
+        cur.execute("UPDATE artist_mbids SET confidence = 'overlap_verified' WHERE artist_id = %s", (artist,))
+    assert _offered(pusher) == {track: [recording]}
+
+
 def test_an_owned_track_is_matched_by_its_binding_alone(carrier):
     recording = str(uuid.uuid4())
     with carrier.cursor() as cur:

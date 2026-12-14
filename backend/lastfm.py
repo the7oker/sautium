@@ -1214,12 +1214,15 @@ class LastFmService:
         kept: "Lil' Jon & …" against MB's "Lil Jon & …"). Last.fm answers an
         MBID with the page that claims it, else with MB's name's page — a
         namesake's as easily (measured 2026-12-11) — so the answer is taken
-        only when its MBID is ours and it has a bio. Returns (asked, the
-        getInfo fields to store or None)."""
+        only when its MBID is ours and it has a bio. Never by the AI
+        canon's MBID: what the bio derives (is_vocalist) travels, and a fact
+        read through a judgment is the judgment in another form (B-433).
+        Returns (asked, the getInfo fields to store or None)."""
         rows = db.execute(text(
-            "SELECT mbid::text AS mbid, name FROM artist_mbids WHERE artist_id = :id LIMIT 2"),
+            "SELECT mbid::text AS mbid, name, confidence::text AS confidence "
+            "FROM artist_mbids WHERE artist_id = :id LIMIT 2"),
             {"id": str(artist_id)}).fetchall()
-        if len(rows) != 1 or rows[0].name is None:
+        if len(rows) != 1 or rows[0].name is None or rows[0].confidence == "ai":
             return False, None
         mbid, mb_name = rows[0].mbid, rows[0].name
         if asked_name(mb_name).casefold() == asked_name(artist_name).casefold():

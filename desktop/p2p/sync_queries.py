@@ -866,6 +866,20 @@ def _carrier_takes(carrier: dict, row: dict) -> list[str]:
     return recordings if lacks else []
 
 
+# An album no copy holds whose primary credit names an MBID its artist holds
+# at 'ai': the discography minted off the AI canon's link (discography reads
+# every binding), "the artist's album, MusicBrainz's group" — the verdict in
+# another form, which never leaves the node (B-256; B-433, the design
+# session's Q6 of 2026-12-14): not in the share's scopes, the seed's picks or
+# the carry's MB-native slot. Its own use here stays; once a verified tier
+# raises the link, the album travels as any other. `{a}` is the albums alias.
+AI_MINTED = """(NOT EXISTS (SELECT 1 FROM album_variants av JOIN owned_files mf ON mf.album_variant_id = av.id
+                            WHERE av.album_id = {a}.id)
+             AND EXISTS (SELECT 1 FROM album_artists aa
+                           JOIN artist_mbids am ON am.mbid = aa.mbid AND am.artist_id = aa.artist_id
+                          WHERE aa.album_id = {a}.id AND aa.role = 'primary' AND am.confidence = 'ai'))"""
+
+
 def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> list[dict]:
     """Tracks whose FIRST-HAND, sealed audio analysis this node can
     contribute, rarest first — {track_uuid, recordings} rows; the offer
@@ -883,13 +897,15 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
         track_mbids binding (owned files), or a tracklist slot's
         recording_mbid (a phantom minted from MusicBrainz's tracklist — its
         slot IS the binding; a phantom never went through the matcher);
-      * a trustworthy identity: either the primary artist has a non-phantom
-        MB anchor (a phantom anchor is a Last.fm-name guess, an unsplit
-        "A feat. B" mess has none), or the recording came off the MB-minted
-        tracklist of an RG-anchored album — MB's own recording under MB's
-        own release-group needs no artist guess to vouch for it, and the
-        stream enricher already refused audio whose length disagreed with
-        MB's.
+      * a trustworthy identity: either the primary artist has an MB anchor
+        that is neither a phantom one (a Last.fm-name guess) nor the AI
+        canon's (a judgment, never evidence; since 2026-12-14, B-433) — an
+        unsplit "A feat. B" mess has none —, or the recording came off the
+        MB-minted tracklist of an RG-anchored album whose group no AI gave,
+        nor minted off the AI's link of its artist (AI_MINTED, 2026-12-14)
+        — MB's own recording under MB's own release-group needs no artist
+        guess to vouch for it, and the stream enricher already refused
+        audio whose length disagreed with MB's.
 
     No album condition (CARRY-BY-ID-1, 2026-12-08): what keeps an analysis
     on its audio is the carrier's double key — its own track uuid for the
@@ -925,7 +941,8 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
                SELECT m.track_id,
                       coalesce(bool_or(at2.recording_mbid IS NOT NULL
                                        AND al.musicbrainz_id IS NOT NULL
-                                       AND al.mb_match_confidence IS DISTINCT FROM 'ai'), false) AS mb_native,
+                                       AND al.mb_match_confidence IS DISTINCT FROM 'ai'
+                                       AND NOT {AI_MINTED.format(a="al")}), false) AS mb_native,
                       array_remove(array_agg(DISTINCT at2.recording_mbid::text),
                                    NULL) AS slot_recordings
                  FROM mine m
@@ -959,7 +976,7 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
               AND (sn.mb_native
                    OR EXISTS (SELECT 1 FROM artist_mbids am
                                WHERE am.artist_id = ta.artist_id
-                                 AND am.confidence <> 'phantom'))
+                                 AND am.confidence NOT IN ('phantom', 'ai')))
               AND (cardinality(sn.slot_recordings) > 0
                    OR EXISTS (SELECT 1 FROM track_mbids tm
                                WHERE tm.track_id = t.id

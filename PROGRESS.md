@@ -220,6 +220,67 @@ implementation details live in the code, DB and git history.
     MusicBrainz (those 35, 26 the replay's, the 3 held bindings): Sonnet
     32 `high` picks and Opus 34, every one right; 0 wrong at `high` on
     both.
+- **No AI verdict leaves the node, the artist tier's included (2026-12-14,
+  AI-CANON-LOWS-1, B-433; the design session's answers Q1–Q7 of the same
+  day).** Until then the share and the seed wrote every `artist_mbids` row,
+  `'ai'` too, and an importer took it as another author's word.
+  - **What is held back:** an `'ai'` artist MBID, an album credit naming
+    one, this node's MusicBrainz type and gender word for an artist holding
+    one, and an album no copy holds minted off one
+    (`sync_queries.AI_MINTED`).
+    - The word and type are read over all of an artist's links at once, so
+      a wrong pick would send a wrong gender ("a fact read through a guess
+      is the guess in another form").
+    - The whole word and type are withheld for an artist holding an `'ai'`
+      link, not re-read over its other links: `_disagrees` already holds a
+      pick that contradicts another link, so the two rarely differ.
+    - A word a bundle carried here still goes. A `phantom` link's facts
+      still travel.
+  - **The minted albums:** the discography reads every link, so an
+    AI-bound artist's phantom albums are MusicBrainz's groups credited to
+    him by the judgment alone. They stay in his discography here. They
+    leave no share scope, no seed pick (the coverage gate excludes one) and
+    no carry slot.
+  - **On import:** a file's `'ai'` rows are dropped, with the credit and
+    the facts. Nodes at 0.3.12 and older keep writing them, and "a file
+    already shared stays as it is" means nothing is recalled, not that a
+    file is taken as it comes.
+  - **The carry, ListenBrainz and Last.fm:**
+    - The carry's offer takes an `'ai'` anchor as none, as it takes a
+      `phantom` one.
+    - A ListenBrainz listen names an artist's MBID only when it is bound
+      neither `'ai'` nor `phantom`: a listen is a public record under the
+      owner's name, and ListenBrainz maps a name itself.
+    - Last.fm is never asked by an `'ai'` MBID, because the bio's
+      `is_vocalist` travels.
+  - **A verification raises the link:** the cascade's verification of the
+    same pair raises an `'ai'` link to `overlap_verified` (`apply_artist`,
+    the track-only pass), and from then on all of it travels. Before, the
+    insert was `ON CONFLICT DO NOTHING`, and a first-hand verification
+    never lifted the AI's tier.
+  - **A move verifies nothing:** a merge on an MBID collision re-inserted
+    every involved artist's links as `overlap_verified`, laundering an
+    `'ai'` or `phantom` link into one that travels. Each link now keeps its
+    own tier.
+  - **Checked and clean:**
+    - holdings: Bloom filters of track ids;
+    - `/inventory` and the pulls: track ids, recording MBIDs, seals;
+    - the DHT: node, user and capability keys, and the rare tail's artist
+      uuids by name;
+    - MB slices: built from the dump by name;
+    - LB slices: ListenBrainz's own signed data; a request names an MBID,
+      never a verdict;
+    - the `.sbk` backup: the owner's own;
+    - support diagnostics: no canon rows.
+  - **Two more fixes from the same findings:**
+    - A dry run of the AI canon queues no MusicBrainz ask on any tier
+      (B-435).
+    - An identity merge of two albums takes the group and its confidence
+      from one row, as a pair (B-436). The target's pair stays when it
+      holds a group, unless that group is the AI's and the other row holds
+      one on other grounds, or both hold the same group and only the other
+      row names its matcher (the editions step's re-id onto a mint).
+      Otherwise the other row's pair.
 - **Canonical UUID v5 for shareable entities**. Artist/Album/Track/Genre/Tag/
   EmbeddingModel all use `uuid5(NAMESPACE, "entity:{normalize(...)}")` so the
   same data on different nodes collapses to the same ID. Namespace is
