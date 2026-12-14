@@ -4,7 +4,8 @@ real FLAC files a scan reads (test_library_reread_db's fixtures): what the
 cascade leaves of the loose tracks is the track layer's match and gates,
 under an artist MBID the artist's own releases name; the bucket stays
 ungrouped, no track id changes and a re-run writes nothing; a copy lifted
-later takes the cascade's recordings and the loose binding goes; a guest's
+later takes the cascade's recordings and the loose binding goes, and a copy
+the plan lifts is no residue; a guest's
 track in another artist's loose tracks binds under the guest's pass; an
 artist with loose tracks alone is the track layer's; and a node without the
 dump asks MusicBrainz by MBID, through the queue, before it binds. Skipped
@@ -227,6 +228,45 @@ def test_a_guest_s_track_in_another_artist_s_loose_tracks_binds_under_the_guest_
     assert _track_ids(cur) == ids
 
 
+def test_a_copy_the_plan_lifts_is_no_loose_residue_and_its_lift_vouches_for_the_rest(node, cur, library, template):
+    """Loose tracks alone, one copy of them a release ("Artist", self-titled,
+    in [TR24]) and the other a single and demos — the bucket as a whole
+    verifies nothing: the artist is no track layer's, for the plan lifts the
+    release; its tracks are the cascade's, never the residue's, and the
+    lift's MBID vouches for the single the other copy holds."""
+    from canon import content
+    pair = TITLES[:2]
+    for t in pair:
+        _flac(template, library / "Artist" / "[TR24]" / f"{t}.flac", t, "Artist")
+    _loose(template, library, LOOSE_TITLES + ("Demo Three",))
+    _scan()
+    bucket = str(loose_album_uuid("Artist"))
+    assert {v[0] for v in _copies(cur).values()} == {bucket}
+    group, own = _mbid(), {t: _mbid() for t in pair}
+    with node.cursor() as c:
+        cat = _Catalogue(c, ARTIST_MBID, "Artist")
+        cat.release("Artist", [(t, 3000, own[t]) for t in pair], group=group)
+        cat.release("Stray", [("Stray", 3000, STRAY)], primary="Single")
+    plan = content.resolve_artist(str(artist_uuid("Artist")), "Artist")
+    ids = _track_ids(cur)
+
+    assert content.canonicalize_pending()["track_only"] == 0
+    lifted = str(album_uuid("Artist", "Artist"))
+    copies = _copies(cur)
+    assert copies["Artist/[TR24]"][:4] == (lifted, "Artist", False, group)
+    assert copies["Music/Artist"][:4] == (bucket, LOOSE_NAME, True, None)
+    assert _loose_bindings(cur) == [("Demo One", None, []), ("Demo Three", None, []), ("Demo Two", None, []),
+                                    ("Stray", STRAY, _bound(STRAY))]
+    cur.execute("""SELECT t.title, mf.recording_mbid::text FROM media_files mf JOIN tracks t ON t.id = mf.track_id
+                     JOIN album_variants av ON av.id = mf.album_variant_id AND av.album_id = %s
+                    ORDER BY 1""", (lifted,))
+    assert cur.fetchall() == [(t, own[t]) for t in sorted(pair)]
+    cur.execute("SELECT title, id::text FROM tracks")
+    by_id = {i: t for t, i in cur.fetchall()}
+    assert [by_id[h["track_id"]] for h in plan["loose"]["hits"]] == ["Stray"]
+    assert _track_ids(cur) == ids
+
+
 def test_an_artist_with_loose_tracks_alone_is_the_track_layer_s(node, cur, library, template):
     """No release of his own here, only loose tracks no pass verifies: the
     track layer binds what it can (a lone exact hit) and the artist's MBID,
@@ -265,9 +305,11 @@ def fed(cur, library, scratch_dsn, monkeypatch):
 def test_a_node_without_the_dump_asks_by_mbid_through_the_queue_before_it_binds(fed, cur, library, template,
                                                                                  monkeypatch):
     """The slice's evidence is re-made on MusicBrainz's answers, as the track
-    layer's is (the artist's name, then the hit's recording): the first pass
-    binds nothing of the loose tracks and asks nothing itself — its asks are
-    queued by MBID; once the queue is answered the loose track binds."""
+    layer's is (the artist's name, then the hit's recording): a pass binds
+    nothing of the loose tracks while an answer is missing and asks nothing
+    itself — its asks are queued by MBID, and the artist is left unstamped
+    for the answers to bring back; once the queue is answered the loose
+    track binds."""
     from canon import content
     from mb_fakes import FakeMusicBrainz, drain
     mb = FakeMusicBrainz().install(monkeypatch)
@@ -282,6 +324,15 @@ def test_a_node_without_the_dump_asks_by_mbid_through_the_queue_before_it_binds(
     assert mb.asked == []
     cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")
     assert ("artist", ARTIST_MBID) in cur.fetchall()
+
+    # the artist answered: the hit's recording is asked, and the artist waits
+    drain()
+    content.canonicalize_pending()
+    assert all(rec is None and not bs for _t, rec, bs in _loose_bindings(cur))
+    cur.execute("SELECT kind::text, mbid::text FROM mbws_queue")
+    assert ("recording", STRAY) in cur.fetchall()
+    cur.execute("SELECT last_mb_sync FROM artists WHERE id = %s", (str(artist_uuid("Artist")),))
+    assert cur.fetchone() == (None,)
 
     for _ in range(6):
         drain()

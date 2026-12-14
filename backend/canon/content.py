@@ -397,21 +397,20 @@ _TRACK_MATCH_SQL = _TRACK_MATCH.format(scope="")
 # cascade's coverage binds their tracks only where a whole bucket verifies.
 # What it leaves is the track layer's, one track at a time (LOOSE-MATCH-1,
 # B-445): the artist's tracks with a file in a loose copy — his own bucket or
-# another artist's (a remix or a feature there) — in the buckets where the
-# plan binds no recording for them, read from those buckets' files alone.
+# another artist's (a remix or a feature there) — where the plan binds no
+# recording for them in that bucket, read from those copies' files alone. A
+# copy the plan lifts is a release, the cascade's: never in it.
 _LOOSE_PAIRS_SQL = """
-    SELECT DISTINCT av.album_id::text AS album_id, f.track_id::text AS track_id
+    SELECT DISTINCT av.album_id::text AS album_id, av.id AS variant, f.track_id::text AS track_id
       FROM owned_files f
       JOIN album_variants av ON av.id = f.album_variant_id
       JOIN albums al ON al.id = av.album_id AND al.loose
       JOIN track_artists ta ON ta.track_id = f.track_id AND ta.role = 'primary'
        AND ta.artist_id = %(artist)s::uuid
-     ORDER BY 1, 2"""
+     WHERE av.id <> ALL(%(lifted)s::int[])
+     ORDER BY 1, 2, 3"""
 _LOOSE_MATCH_SQL = _TRACK_MATCH.format(scope="""
-      AND EXISTS (SELECT 1 FROM album_variants rv
-                    JOIN unnest(%(albums)s::uuid[], %(tracks)s::uuid[]) r(album_id, track_id)
-                      ON r.album_id = rv.album_id AND r.track_id = t.id
-                   WHERE rv.id = mf.album_variant_id)""")
+      AND (mf.album_variant_id, t.id) IN (SELECT v, tr FROM unnest(%(variants)s::int[], %(tracks)s::uuid[]) r(v, tr))""")
 
 
 # The track layer stamps per file (CANON-COST-2 §3.3): a file of a copy whose
@@ -946,9 +945,16 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     tracks as that album. What the cascade leaves of the artist's tracks in
     loose copies — his own or another artist's — is matched one track at a
     time by the track layer's own match and gates (_loose_residue), under an
-    MBID the plan's releases name: `loose`, which apply_artist binds."""
+    MBID the plan binds the artist to: `loose`, which apply_artist binds.
+    `no_release`: every album he owns is loose tracks, of which the plan
+    verifies and lifts nothing — the track layer's (canonicalize_pending)."""
     cands = _unrefuted(artist_id, _candidates(name))
     owned = _owned_counts(artist_id)
+    loose = {r["id"] for r in db_query("SELECT id::text AS id FROM albums "
+                                       "WHERE id = ANY(%(a)s::uuid[]) AND loose", {"a": list(owned)})}
+    # read before the positional tier's and the arriving albums leave the
+    # plan: an artist who owns one of them owns a release
+    loose_only = set(owned) <= loose
     # an album the positional tier bound here is not the cascade's to
     # re-decide: a copy's positions chose the group (canon.positional). An
     # album only labelled so (a seed's, a share's) is this node's to decide.
@@ -963,8 +969,6 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
     lifts: list = []
     artist_mbids: set = set()
     residue = None
-    loose = {r["id"] for r in db_query("SELECT id::text AS id FROM albums "
-                                       "WHERE id = ANY(%(a)s::uuid[]) AND loose", {"a": list(owned)})}
     if cands and owned:
         with get_conn() as conn, conn.cursor(
                 cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -1027,7 +1031,8 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
                                 grouped[aid].update(recs=m["recs"], amb=m["amb"])
                 artist_mbids = ({max(r["amb"], key=r["amb"].get) for r in resolved.values() if r["amb"]}
                                 | {c["artist_mbid"] for c in lifts if c["artist_mbid"]})
-                residue = _loose_residue(cur, artist_id, resolved, artist_mbids)
+                residue = _loose_residue(cur, artist_id, resolved, artist_mbids,
+                                         [c["variant"] for c in lifts])
             finally:
                 cur.execute("RESET pg_trgm.similarity_threshold")  # don't leak to the pool
                 cur.execute("DROP TABLE IF EXISTS _recs")
@@ -1046,10 +1051,10 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
             "artist_mbid": max(r["amb"], key=r["amb"].get) if (r and r["amb"]) else None,
             "recordings": r["recs"] if r else {},
             "verified": bool(r), "pass": r["pass"] if r else None,
-            "loose": aid in loose,
         })
     return {"artist_id": str(artist_id), "name": name, "albums": albums,
-            "artist_mbids": sorted(artist_mbids), "lifts": lifts, "loose": residue}
+            "artist_mbids": sorted(artist_mbids), "lifts": lifts, "loose": residue,
+            "no_release": loose_only and not resolved and not lifts}
 
 
 # An album's group the cascade's apply may write (B-299): its own
@@ -1163,9 +1168,9 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     those an import changed while they waited.
 
     The plan's `loose` (LOOSE-MATCH-1) binds in the same transaction, after
-    the lifts: each hit's files in the buckets of its residue take its
-    recording, and the track the binding, as the track layer binds — so a
-    copy lifted here takes the cascade's recordings, never the layer's. On a
+    the lifts: each hit's files in the residue's copies take its recording,
+    and the track the binding, as the track layer binds; a copy the plan
+    lifts is in no residue, its recordings the cascade's. On a
     node without the dump the layer's own verdict decides it first
     (_trackonly_verdict, by MBID through mb_answers); while an answer is
     missing nothing of it is bound and `waiting` says so."""
@@ -1257,15 +1262,15 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                                     "confidence, matcher_version) VALUES (%s,%s,'overlap_verified',%s) "
                                     + _LOCAL_BINDING_WINS, (rec, tid, MATCHER_VERSION))
                         st["track_mbids"] += cur.rowcount
-                # the residue's buckets only: a copy lifted above is in none
-                # of them now, and its binding is the cascade's
+                # the residue's copies while they are loose tracks: one an
+                # import moved since the resolve is no residue of this plan
                 for h in loose["hits"] if loose else ():
-                    args = {"rec": h["rec_mbid"], "track": h["track_id"], "albums": h["albums"],
+                    args = {"rec": h["rec_mbid"], "track": h["track_id"], "variants": h["variants"],
                             "mv": MATCHER_VERSION}
                     for table in ("media_files", "hqp_library_files"):
                         cur.execute(f"""UPDATE {table} f SET recording_mbid = %(rec)s::uuid
-                                          FROM album_variants av
-                                         WHERE f.album_variant_id = av.id AND av.album_id = ANY(%(albums)s::uuid[])
+                                          FROM album_variants av JOIN albums al ON al.id = av.album_id AND al.loose
+                                         WHERE f.album_variant_id = av.id AND av.id = ANY(%(variants)s::int[])
                                            AND f.track_id = %(track)s::uuid
                                            AND f.recording_mbid IS DISTINCT FROM %(rec)s::uuid""", args)
                         st["loose_files"] += cur.rowcount
@@ -1273,7 +1278,8 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                                    SELECT %(rec)s::uuid, %(track)s::uuid, 'overlap_verified', %(mv)s
                                     WHERE EXISTS (SELECT 1 FROM owned_files f
                                                     JOIN album_variants av ON av.id = f.album_variant_id
-                                                   WHERE av.album_id = ANY(%(albums)s::uuid[])
+                                                    JOIN albums al ON al.id = av.album_id AND al.loose
+                                                   WHERE av.id = ANY(%(variants)s::int[])
                                                      AND f.track_id = %(track)s::uuid
                                                      AND f.recording_mbid = %(rec)s::uuid)"""
                                 + _LOCAL_BINDING_WINS, args)
@@ -1317,31 +1323,32 @@ def _track_layer_pick(hits: list) -> tuple:
     return None, []
 
 
-def _loose_residue(cur, artist_id, resolved: dict, mbids: set) -> dict:
+def _loose_residue(cur, artist_id, resolved: dict, mbids: set, lifted: list) -> dict:
     """The artist's loose tracks the plan binds no recording for, matched one
     track at a time (LOOSE-MATCH-1): the track layer's match over the
     residue's files (_LOOSE_MATCH_SQL) and its gates (_track_layer_pick), and
-    the dominant MBID one the plan's releases name (`mbids`) — loose tracks
-    that say the artist is someone his releases say he is not bind nothing.
-    The session's _recs must stand. Returns {"artist_mbid", "hits": [{track,
-    recording, exact, the buckets of the residue it is in}]}, or None."""
+    the dominant MBID one the plan binds the artist to (`mbids`) — loose
+    tracks that say the artist is someone his albums say he is not bind
+    nothing. `lifted`: the copies the plan lifts. The session's _recs must
+    stand. Returns {"artist_mbid", "hits": [{track, recording, exact, the
+    residue's copies holding it}]}, or None."""
     if not mbids:
         return None
-    cur.execute(_LOOSE_PAIRS_SQL, {"artist": str(artist_id)})
-    pairs = [(r["album_id"], r["track_id"]) for r in cur.fetchall()
+    cur.execute(_LOOSE_PAIRS_SQL, {"artist": str(artist_id), "lifted": lifted})
+    pairs = [(r["variant"], r["track_id"]) for r in cur.fetchall()
              if r["track_id"] not in resolved.get(r["album_id"], {}).get("recs", ())]
     if not pairs:
         return None
     cur.execute("SET pg_trgm.similarity_threshold = %s", (_TRACK_SIM,))
     cur.execute(_LOOSE_MATCH_SQL, {"artist": str(artist_id), "strip": _TRACK_STRIP, "durtol": _TRACK_DURTOL,
-                                   "albums": [a for a, _t in pairs], "tracks": [t for _a, t in pairs]})
+                                   "variants": [v for v, _t in pairs], "tracks": [t for _v, t in pairs]})
     dom, hits = _track_layer_pick(cur.fetchall())
     if dom not in mbids:
         return None
-    buckets: dict = {}
-    for album, track in pairs:
-        buckets.setdefault(track, []).append(album)
-    return {"artist_mbid": dom, "hits": [{**h, "albums": buckets[h["track_id"]]} for h in hits]}
+    copies: dict = {}
+    for variant, track in pairs:
+        copies.setdefault(track, []).append(variant)
+    return {"artist_mbid": dom, "hits": [{**h, "variants": copies[h["track_id"]]} for h in hits]}
 
 
 def canonicalize_trackonly(artist_id, name: str) -> dict:
@@ -3306,7 +3313,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
           AND NOT {mb_answers.WAITING_SQL.format(subject='owned_artist', key='ar.id::text')}
         -- the artists with an album of their own first: their canon sets the
         -- groups the track layer's per-file stamp reads (a group set later
-        -- wakes it again: trg_albums_group_wakes_track_layer)
+        -- wakes it again: trg_albums_group_wakes_track_layer; not one with
+        -- loose tracks alone, B-451)
         ORDER BY NOT EXISTS (SELECT 1 FROM album_artists aa
                                JOIN album_variants av ON av.album_id = aa.album_id
                                JOIN owned_files f ON f.album_variant_id = av.id
@@ -3354,10 +3362,8 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                 worklist.append(primary)
                 continue
             # No release: no album, or only loose tracks (no release either,
-            # SINGLES-1) the cascade verified nothing of and lifted nothing
-            # out of — the track layer's, after this pass's groups
-            if not plan["albums"] or (not plan["lifts"] and all(a["loose"] and not a["verified"]
-                                                                 for a in plan["albums"])):
+            # SINGLES-1) — the track layer's, after this pass's groups
+            if not plan["albums"] or plan["no_release"]:
                 track_only.append((aid, aname))
                 continue
             # materialize (reuses the resolve, atomic)

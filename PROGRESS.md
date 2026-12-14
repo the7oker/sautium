@@ -405,15 +405,18 @@ implementation details live in the code, DB and git history.
   an exact title, alone, within ±10 s; one a guest's remix in another
   artist's bucket). What the cascade leaves of an artist's tracks in loose
   copies is the track layer's: its own match over those files alone, its
-  gates, and an MBID the artist's own releases name — a loose track that
-  says he is someone his releases say he is not binds nothing. It is
-  written in `apply_artist`'s transaction after the lifts, so a copy lifted
-  later takes the cascade's recordings and the loose binding goes. An
-  artist with only loose tracks that no pass verifies goes to the track
-  layer, as one with no album does; its identity step renames no artist
-  whose files name him. No delta, no identity rule, no matcher bump: it
-  binds by the track layer's matcher (3). A node fed by slices asks the
-  artist and one or two recordings by MBID through `mb_answers`, once.
+  gates, and an MBID the plan binds him to — a loose track that says he is
+  someone his albums say he is not binds nothing. It is written in
+  `apply_artist`'s transaction after the lifts, and a copy the plan lifts is
+  no part of it; when a later release lifts a copy, the tracks the cascade
+  matches there take its recordings and their loose bindings go. An artist
+  with only loose tracks that no pass verifies goes to the track layer, as
+  one with no album does; its identity step renames no artist whose files
+  name him. No delta, no identity rule, no matcher bump: it binds by the
+  track layer's matcher (3), and a bound file is titled as any bound file is
+  (an accent-only difference from the recording's name moves it; none of
+  the 4 on the copy). A node fed by slices asks the artist and one or two
+  recordings by MBID through `mb_answers`, once.
 
 ### CUE images
 

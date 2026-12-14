@@ -3143,8 +3143,9 @@ CREATE OR REPLACE VIEW owned_files AS
 -- track layer waits on: its stamp gives a grouped album's file the group's own
 -- recording (canon.content._TRACK_STAMP_SQL), so every artist with a file on
 -- that album and no owned album of its own — none whose own tracks it is
--- primary album artist of, the test the canon routes an artist to the track
--- layer by — is due again (last_mb_sync cleared; canonicalize_pending takes it
+-- primary album artist of; since 2026-12-14 the canon also routes to the
+-- track layer an artist whose albums are only loose tracks, whom this does
+-- not wake (B-451) — is due again (last_mb_sync cleared; canonicalize_pending takes it
 -- by its watermark). The album artists are not woken: their own canon set the
 -- group (CANON-COST-2, review rounds 1 M2 and 2). The stamp never reads a
 -- group the AI canon gave ('ai', AI-CANON-ALBUM): the event is the group it
