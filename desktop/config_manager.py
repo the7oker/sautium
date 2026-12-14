@@ -210,7 +210,7 @@ def update_config(updates: dict) -> dict:
 def load_env_file(path: Path) -> dict:
     """KEY=VALUE lines of a generated env file (comments and blanks skipped)
     — what service_manager hands the backend process, and what a hand-run
-    `python -m backup` under the launcher applies to itself (backend/backup.py)."""
+    CLI under the launcher applies to itself (bootstrap_launcher_env)."""
     out: dict = {}
     if not path.exists():
         return out
@@ -222,6 +222,28 @@ def load_env_file(path: Path) -> dict:
             key, _, value = line.partition("=")
             out[key.strip()] = value.strip()
     return out
+
+
+def bootstrap_launcher_env(command: str) -> None:
+    """A hand-run `python -m <command>` of the node's (backend/backup.py,
+    backend/withhold.py) on the backend's interpreter: the launcher's
+    generated environment (<data_dir>/backend.env: the DSN, the identity
+    dir, BACKUP_DIR, PG_BIN), applied before `config` builds its Settings.
+    Values already in the environment win: a child of the launcher or of the
+    backend carries them all, and an explicit override stays. In a container
+    compose has set the environment and there is no such file. Anywhere else
+    the file must be there: without it `config`'s defaults name
+    localhost:5432, which is a Docker node's database on a host that runs one
+    beside the launcher, and the command would act on that node's database
+    and say it had acted on this one (B-432)."""
+    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
+        return
+    path = get_data_dir() / "backend.env"
+    if not path.exists():
+        raise SystemExit(f"No launcher node here: {path} is missing. On a Docker node run "
+                         f"`docker exec sautium-backend python -m {command} …`.")
+    for key, value in load_env_file(path).items():
+        os.environ.setdefault(key, value)
 
 
 def _pg_bin_dir() -> str:

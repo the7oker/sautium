@@ -1,8 +1,9 @@
 """The backup CLI's contract with its callers (backend/backup.py,
 desktop/backup_task.py, desktop/config_manager.load_env_file): the JSON
 event lines the launcher reads, the terminal counter the weekly task's log
-filter strips, the stdin cancel, the env-file bootstrap. The job itself runs
-against the live database as `python -m backup selftest`."""
+filter strips, the stdin cancel, the env file's reader (its bootstrap:
+test_launcher_cli_env_db). The job itself runs against the live database as
+`python -m backup selftest`."""
 
 import io
 import json

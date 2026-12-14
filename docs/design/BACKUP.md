@@ -648,9 +648,14 @@ from the sketch above, each for a reason found while building:
   `git rev-parse` on Windows (git's own child held the pipes past
   `run()`'s timeout). `python -m backup` itself runs on either
   interpreter: under the launcher it loads `<data_dir>/backend.env` into
-  its environment before `config` builds Settings (`_bootstrap_launcher_env`),
-  so the DSN, identity dir, `BACKUP_DIR=<data_dir>/backup` and
-  `PG_BIN=pgsql/bin` are the backend's own; in launcher mode `pg_target()`
+  its environment before `config` builds Settings
+  (`config_manager.bootstrap_launcher_env`, the command's own run alone:
+  the backend imports the module with its parent's environment), so the
+  DSN, identity dir, `BACKUP_DIR=<data_dir>/backup` and `PG_BIN=pgsql/bin`
+  are the backend's own. Outside a container with no such file it refuses
+  and names the file (since 2026-12-14, B-432): `config`'s default
+  database is a Docker node's on a host that runs one beside the launcher,
+  and the command used to act there without a word. In launcher mode `pg_target()`
   adds the cluster's `postgres` role as the admin a restore needs. The
   embedded Windows interpreter (`python312/`) ignores the current directory
   and PYTHONPATH (`python312._pth`), so the launcher provisions
