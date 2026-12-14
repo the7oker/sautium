@@ -328,6 +328,12 @@ CREATE TABLE IF NOT EXISTS track_credits (
     artist_id UUID NOT NULL REFERENCES artists(id) ON DELETE RESTRICT ON UPDATE CASCADE,
     source track_credit_source NOT NULL,
     position SMALLINT NOT NULL,   -- the order the source names them in
+    -- The name a 'tag' credit was derived from (credits._plan, the one
+    -- writer; COMPOSER-SORT-1, 2026-12-14): a derive keeps the credit's
+    -- artist while the name it is written from stands, whatever the canon
+    -- renamed or merged that artist into since — raw against raw, as a
+    -- re-read keeps a file's links. NULL on a row derived before it.
+    written TEXT,
     PRIMARY KEY (track_id, role, artist_id, source)
 );
 

@@ -147,7 +147,15 @@ rule. Two layers, one tracking table (`_schema_migrations`):
      composer step (`composer_commas_v2`, the same day) derives
      once the comma tracks whose last `&` / `and` is now the list's
      (credits._parts, B-136); the composers left holding nothing go by the
-     derive's own sweep. The MB facts step (`mb_facts_wake_v1`, 2026-12-01,
+     derive's own sweep. The third (`composer_commas_v3`, 2026-12-14,
+     COMPOSER-SORT-1) derives once the comma tracks the rule now names
+     otherwise: a one-comma value whose turned name the node knows (an
+     artist row something besides a credit holds, or another file's
+     composer) is that name; a title joins its name as a generational
+     suffix does ("Bax, Arnold, Sir"); a first part a lower-case particle
+     begins is one surname ("de Falla, Manuel"). The credits' written
+     names (track_credits.written, delta 120) need no step: each derive
+     writes them, and a row without one resolves as before. The MB facts step (`mb_facts_wake_v1`, 2026-12-01,
      NODE-FIXES-2 B-215) wakes once the owned artists a pass stamped before
      their MB facts were here: every one on a node holding the dump (a load
      woke none until then), those whose name no slice has answered on a node
@@ -1519,6 +1527,14 @@ def apply_pending() -> dict:
                 out["composer_commas_v2"] = rederive_commas(db)
                 db.commit()
             _mark(conn, "composer_commas_v2")
+
+        if not _marked(conn, "composer_commas_v3"):
+            from credits import rederive_commas
+            from database import get_db_context
+            with get_db_context() as db:
+                out["composer_commas_v3"] = rederive_commas(db)
+                db.commit()
+            _mark(conn, "composer_commas_v3")
 
         # Before the seed, whose album of the same id would otherwise land
         # on a leftover's row and slots.

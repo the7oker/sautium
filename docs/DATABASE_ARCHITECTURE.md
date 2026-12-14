@@ -389,9 +389,26 @@ or beside `Traditional`/`Anonymous` —, and a generational suffix
 LIBRARY-FIXES-1); inside a comma list the last part's ` & ` / ` and ` is
 the list's (`Hans Zimmer, Klaus Badelt & Lisa Gerrard` is three) unless
 that part is known whole, a value without a comma a team (`Lennon &
-McCartney`; since 2026-11-26, B-136); the comma tracks that would now
-read otherwise are derived again whenever MB rows arrive or go. Owned through a credit is owned
-(`sql_queries.ARTIST_OWNED`), never engaged. Nothing of it travels.
+McCartney`; since 2026-11-26, B-136). Since 2026-12-14 (COMPOSER-SORT-1,
+B-130): a one-comma value whose turned name the node knows — an artist row
+something besides a credit holds (an owned album's MB credit among them),
+or a name another file writes as its composer — is that artist on every
+node (`Bach, Johann Sebastian` beside the album artist `Johann Sebastian
+Bach`); a title joins its name as a suffix does (`Bax, Arnold, Sir`); a
+first part a lower-case particle begins is one surname to the dump-less
+shape (`de Falla, Manuel`; a capital `Van` begins a given name). The comma
+tracks that would now read otherwise are derived again whenever MB rows
+arrive or go. `track_credits.written` (delta 120) is the name a tag credit
+was derived from, written by the derive alone (`credits._plan`): a derive
+keeps a credit's artist while its file still writes a name of that
+identity, whatever the canon renamed or merged the artist into since — raw
+against raw, as a re-read keeps a file's links — so a canon merge of a
+composer's spelling outlives the re-read. A track merge
+(`_update_track_uuid`) copies it with the credit and an artist merge
+(`repoint_credits`) moves the credit whole; the backup carries it in its
+`pg_dump`; the life-data merge, the share and the seed hold no credit.
+Owned through a credit is owned (`sql_queries.ARTIST_OWNED`), never
+engaged. Nothing of it travels.
 
 ### Album has no `artist_id`
 
