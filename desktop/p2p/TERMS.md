@@ -22,7 +22,7 @@ These terms are about the data Sautium nodes exchange, not the software. Sautium
 
 **10. Versions.** These terms have a version number. A new version is shown in the app before it applies to you, and binds you only once you accept it. Until then your node keeps the version you accepted and takes no records published under a newer one.
 
-**11. Law and courts.** These terms are governed by the law of Ukraine. A dispute about them is heard by the court of Ukraine for the place where the maintainer lives, unless the law gives you the right to go to another court. If you are a consumer, you keep the protection that the law of the country where you live gives you, including the right to go to its courts.
+**11. Law and courts.** This clause covers disputes between you and the maintainer. They are governed by the law of Ukraine and heard by the court of Ukraine for the place where the maintainer lives, unless the law gives you the right to go to another court. If you are a consumer, you keep the protection that the law of the country where you live gives you, including the right to go to its courts.
 
 **12. If a clause does not hold.** If part of these terms is found invalid, the rest still applies. Where the law gives you a right that terms cannot take away, these terms do not take it away.
 
@@ -52,7 +52,7 @@ These terms are about the data Sautium nodes exchange, not the software. Sautium
 
 **10. Версії.** Ці умови мають номер версії. Нову версію показують у застосунку до того, як вона почне на вас поширюватися, і вона зобов'язує вас лише після того, як ви її приймете. До того ваш вузол лишається на прийнятій версії й не отримує записів, опублікованих за новішою.
 
-**11. Право і суди.** До цих умов застосовується право України. Спори щодо них розглядає суд України за місцем проживання супровідника, якщо закон не дає вам права звернутися до іншого суду. Якщо ви споживач, за вами зберігається захист, який дає вам право країни, де ви живете, зокрема право звернутися до її судів.
+**11. Право і суди.** Цей пункт стосується спорів між вами та супровідником. До них застосовується право України, і їх розглядає суд України за місцем проживання супровідника, якщо закон не дає вам права звернутися до іншого суду. Якщо ви споживач, за вами зберігається захист, який дає вам право країни, де ви живете, зокрема право звернутися до її судів.
 
 **12. Якщо пункт не діє.** Якщо частину цих умов визнають недійсною, решта продовжує діяти. Якщо закон дає вам право, якого умови не можуть забрати, ці умови його не забирають.
 

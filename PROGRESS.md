@@ -3085,8 +3085,10 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
   only: vectors computed before it are sealed at the notary's wake after
   it, naming version 1.
 - **Ukraine's law; the court of Ukraine for the maintainer's place of
-  residence**, a consumer keeping the law and the courts of where he lives;
-  no arbitration (Ukraine bars it for consumer disputes).
+  residence**, for disputes between a participant and the maintainer alone
+  (clause 11, the owner's word of 2026-12-14), a consumer keeping the law
+  and the courts of where he lives; no arbitration (Ukraine bars it for
+  consumer disputes).
 - **Two languages, the English prevailing** (clause 13): one file,
   `desktop/p2p/TERMS.md`, English then Ukrainian, its sha256 in the code
   (`terms.TEXTS`), unconverted by git (`-text`) so a Windows checkout hashes
