@@ -397,8 +397,23 @@ implementation details live in the code, DB and git history.
   stripe of 256 advisory locks per sink, held by the importer from its
   first classification to its last write (`scanner.folder_stripes`; one
   lock per folder would hold thousands through a first scan — B-447). Not
-  built: the track-only canon for loose tracks (D2, B-445), B-105's split
-  (D1).
+  built: B-105's split (D1).
+- **A loose track binds its recording on its own (2026-12-14,
+  LOOSE-MATCH-1, B-445; SINGLES-1's D2).** The cascade binds a bucket's
+  tracks only where the whole bucket verifies: on the owner's copy 31 of
+  109 loose files kept no recording, 4 of them one MusicBrainz knows (each
+  an exact title, alone, within ±10 s; one a guest's remix in another
+  artist's bucket). What the cascade leaves of an artist's tracks in loose
+  copies is the track layer's: its own match over those files alone, its
+  gates, and an MBID the artist's own releases name — a loose track that
+  says he is someone his releases say he is not binds nothing. It is
+  written in `apply_artist`'s transaction after the lifts, so a copy lifted
+  later takes the cascade's recordings and the loose binding goes. An
+  artist with only loose tracks that no pass verifies goes to the track
+  layer, as one with no album does; its identity step renames no artist
+  whose files name him. No delta, no identity rule, no matcher bump: it
+  binds by the track layer's matcher (3). A node fed by slices asks the
+  artist and one or two recordings by MBID through `mb_answers`, once.
 
 ### CUE images
 
