@@ -15,6 +15,7 @@ live. With that gone each producer says its own change:
   restarts, which publish when they get to it, or never.
 """
 
+import asyncio
 import select
 import sys
 import uuid
@@ -118,6 +119,7 @@ def test_a_rotation_says_the_emails_verification_is_gone(conn, scratch_dsn, hear
     from routers import p2p as p2p_router
     pool = psycopg2.pool.ThreadedConnectionPool(1, 3, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
+    monkeypatch.setattr(db_pool, "_lane_pools", {"grant": pool})      # the epoch's bump
     restarts = []
     monkeypatch.setattr(p2p_chat, "soon", lambda coro: (restarts.append(coro.__name__), coro.close()))
     monkeypatch.setattr(p2p_chat, "forget_service", lambda: None)
@@ -128,7 +130,7 @@ def test_a_rotation_says_the_emails_verification_is_gone(conn, scratch_dsn, hear
         with conn.cursor() as cur:
             cur.execute("""INSERT INTO user_profile (id, email_verified) VALUES (1, TRUE)
                            ON CONFLICT (id) DO UPDATE SET email_verified = TRUE""")
-        device_auth._after_rotation("ab" * 32)
+        asyncio.run(device_auth._after_rotation("ab" * 32))
         assert heard() == ["sautium_identity", "sautium_identity_rotated"]
         assert restarts == ["restart_client", "restart_identity_worker", "changed"]
         with conn.cursor() as cur:

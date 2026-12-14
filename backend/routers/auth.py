@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import device_auth
 from auth_hmac import ensure_secret, secret_path
+from db_pool import in_grant_lane
 from desktop.console_command import INSTALLED_FOLDER, PAIR_IN_CONTAINER, Place, console_command
 
 logger = logging.getLogger(__name__)
@@ -629,10 +630,11 @@ async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     where the stored token did not move on, and sends the tap once more
     under the token it holds where it did — as its fetch wrapper does with
     the middleware's 401 over a token that is no longer the stored one.
-    On the loop, never queued behind the node's threads: a change a signed-out
-    device queued there meets the new epoch at its act (act_as_signer)."""
+    On the grant lane, never queued behind the node's threads nor refused by
+    its full pool: a change a signed-out device queued there meets the new
+    epoch at its act (act_as_signer)."""
     _, reply = opened
-    token = device_auth.sign_out_others(_secret(), _signed_by(request))
+    token = await in_grant_lane(device_auth.sign_out_others, _secret(), _signed_by(request))
     return reply({"token": token} if token else {"already": True})
 
 

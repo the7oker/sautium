@@ -176,11 +176,14 @@ def native_popen_kwargs(env: dict) -> dict:
     return kwargs
 
 
-def parse_output(agent: str, text: str) -> dict:
+def parse_output(agent: str, text: str, since: int = 0) -> dict:
     """What the CLI has told the user so far: the link to open, the device
     code to type (codex device flow), whether a pasted code is accepted
-    (claude). Parsed over the whole accumulated output, not per line — the
-    claude prompt ends without a newline."""
+    (claude): at a prompt shown after `since`, where the output after the
+    last code taken starts (AgentLogin.take_code). Parsed over the whole
+    accumulated output, not per line — the claude prompt ends without a
+    newline."""
+    after = _ANSI_RE.sub("", text[since:]).replace("\r", "")
     text = _ANSI_RE.sub("", text).replace("\r", "")
     url = None
     m = _URL_RE.search(text)
@@ -194,7 +197,7 @@ def parse_output(agent: str, text: str) -> dict:
     return {
         "url": url,
         "code": code,
-        "accepts_code": agent == "claude" and _CLAUDE_CODE_PROMPT in text,
+        "accepts_code": agent == "claude" and _CLAUDE_CODE_PROMPT in after,
     }
 
 
@@ -232,6 +235,7 @@ class AgentLogin:
         self._cancelled = False
         self._timed_out = False
         self._code_sent = False
+        self._code_mark = 0
         self._parsed = parse_output(agent, "")
         self._error: Optional[str] = None
         self._exit_code: Optional[int] = None
@@ -266,6 +270,7 @@ class AgentLogin:
             self._cancelled = False
             self._timed_out = False
             self._code_sent = False
+            self._code_mark = 0
             self._parsed = parse_output(self.agent, "")
             self._error = None
             self._exit_code = None
@@ -280,8 +285,14 @@ class AgentLogin:
                          name=f"{self.agent}-signin").start()
         return self.snapshot()
 
-    def submit_code(self, code: str) -> None:
-        """The code the platform page showed, into the CLI's stdin."""
+    def take_code(self, code: str) -> Callable[[], None]:
+        """The code the platform page showed, taken for the CLI's stdin at
+        the prompt it answers: a second is taken only at a prompt shown
+        after it (parse_output's `since`), so the pipe holds at most one
+        code the CLI has not read. Returns its write, which the caller runs
+        under no lock — this one's or the grant's (routers/settings): a CLI
+        that stopped reading blocks that write alone, and the deadline still
+        ends the run (_expire takes this lock)."""
         code = code.strip()
         if not code:
             raise ValueError("Paste the code first")
@@ -291,12 +302,17 @@ class AgentLogin:
                 raise RuntimeError("No sign-in is in progress")
             if not self._parsed["accepts_code"]:
                 raise RuntimeError("This sign-in does not take a pasted code")
+            self._code_sent = True
+            self._code_mark = len(self._text)
+            self._parsed = {**self._parsed, "accepts_code": False}
+
+        def write() -> None:
             try:
                 proc.stdin.write((code + "\n").encode("utf-8"))
                 proc.stdin.flush()
-                self._code_sent = True
-            except OSError as e:
+            except (OSError, ValueError) as e:      # ValueError: the reader closed it at the exit
                 raise RuntimeError("The sign-in process has already exited") from e
+        return write
 
     def cancel(self) -> None:
         with self._lock:
@@ -359,7 +375,7 @@ class AgentLogin:
                     continue
                 with self._lock:
                     self._text += piece
-                    parsed = parse_output(self.agent, self._text)
+                    parsed = parse_output(self.agent, self._text, self._code_mark)
                     changed = parsed != self._parsed
                     self._parsed = parsed
                 if changed:

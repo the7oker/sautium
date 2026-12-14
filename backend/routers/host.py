@@ -645,15 +645,18 @@ def machine_refusal(verb: str) -> Optional[str]:
     return None
 
 
-def _machine_ask(verb: str) -> Optional[str]:
-    """Refused (the reason), or the request left with the making held."""
+def _machine_ask(verb: str, request: Request) -> Optional[str]:
+    """Refused (the reason), or the request left with the making held. The
+    refusal's reads — the machine's state, the backups' lock on a connection
+    of its own — come first; the request is left under the token that asked
+    (act_as_signer), and a token that ended lets the making go."""
     with _machine_lock:
         why = machine_refusal(verb)
         if why:
             return why
         try:
-            leave_request(verb)
-        except host_channel.NoChannel:
+            act_as_signer(request, leave_request, verb)
+        except (host_channel.NoChannel, HTTPException):
             _release_the_making()
             raise
     return None
@@ -678,7 +681,7 @@ async def _machine_act(verb: str, request: Request, act: str) -> dict:
     if not host_channel.available():
         raise HTTPException(status_code=409, detail="This node has no host agent")
     try:
-        why = await asyncio.to_thread(act_as_signer, request, _machine_ask, verb)
+        why = await asyncio.to_thread(_machine_ask, verb, request)
     except host_channel.NoChannel as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     if why:

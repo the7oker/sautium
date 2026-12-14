@@ -387,7 +387,7 @@ def test_a_completed_sign_in_ends_the_episode_and_listeners_hear_flips_only(cli)
     assert claude_code.auth.verdict()["since"] == onset       # one episode
     assert claude_code.auth.verdict()["reason"].startswith("API Error: 401")
 
-    _wait_for_exit(claude_code.start_signin)
+    _wait_for_exit(lambda cb: claude_code.prepare_signin(cb)())
     assert flips == [False, True]
     assert claude_code.auth.signed_in()
 
@@ -400,7 +400,7 @@ def test_a_look_reads_whose_sign_in_it_is_and_a_switch_shows(cli, monkeypatch):
 
     monkeypatch.setenv("FAKE_EMAIL", "partner@example.com")   # the other account
     looks = cli.looks()
-    _wait_for_exit(claude_code.start_signin)
+    _wait_for_exit(lambda cb: claude_code.prepare_signin(cb)())
     assert cli.looks() == looks + 1
     assert claude_code.auth.verdict()["account"]["email"] == "partner@example.com"
 
@@ -573,13 +573,13 @@ def test_a_cancelled_codex_login_reads_as_signed_out_at_once(codex, monkeypatch)
         if not snap["running"]:
             exited.set()
 
-    codex_cli.start_signin(on_change, device=True)
+    codex_cli.prepare_signin(on_change, device=True)()
     assert exited.wait(30)
     assert flips == [False]
     assert not codex.exists()
 
     monkeypatch.setenv("FAKE_CODEX_LOGIN", "ok")
-    _wait_for_exit(lambda cb: codex_cli.start_signin(cb, device=True))
+    _wait_for_exit(lambda cb: codex_cli.prepare_signin(cb, device=True)())
     assert flips == [False, True]
     assert codex_cli.auth.signed_in()
 
@@ -600,10 +600,10 @@ def test_a_codex_sign_in_replaced_by_another_flow_leaves_the_verdict_alone(codex
         if not snap["running"]:
             first_exited.set()
 
-    codex_cli.start_signin(first, device=False)
+    codex_cli.prepare_signin(first, device=False)()
     assert first_shown.wait(30)
     monkeypatch.setenv("FAKE_CODEX_LOGIN", "ok")
-    _wait_for_exit(lambda cb: codex_cli.start_signin(cb, device=True))
+    _wait_for_exit(lambda cb: codex_cli.prepare_signin(cb, device=True)())
     assert first_exited.wait(30)
     assert flips == []                            # never "signed out" halfway
     assert codex_cli.auth.signed_in()

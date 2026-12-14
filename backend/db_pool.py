@@ -14,6 +14,14 @@ diagnostics and /health's counts in `in_chat_lane`. A flood of either
 queues behind its own threads; the other lane, the Web UI's loop and its
 pool keep serving.
 
+The grant lane: every change of what the device token derives from — a
+sign-out, an identity's rotation, an account written (device_auth's
+_grant_lock) — runs on one thread of its own with a pool of its own
+(`in_grant_lane`), never on the loop, which would wait there for a bound
+act's write, and never in the Web UI's threads or pool, which a device with
+a live token can keep full: "All other devices" is the owner's way to end
+that device.
+
 And Listener, the one way a backend module hears NOTIFY: a thread of its
 own on a connection of its own, stopped at once.
 """
@@ -55,10 +63,10 @@ _pool: Optional[psycopg2.pool.ThreadedConnectionPool] = None
 IDLE_CONNECTIONS = 8
 MAX_CONNECTIONS = 20
 
-# The peer lanes' threads; each lane's pool holds two connections per
-# thread — a job may take a second inside its first (a helper that opens
-# its own) — so a job never waits for a connection, only for a thread.
-PEER_LANES = {"peer": 6, "chat": 4}
+# The lanes' threads; each lane's pool holds two connections per thread —
+# a job may take a second inside its first (a helper that opens its own) —
+# so a job never waits for a connection, only for a thread.
+LANES = {"peer": 6, "chat": 4, "grant": 1}
 _lane_pools: dict = {}
 _pool_lock = threading.Lock()
 _lane = threading.local()
@@ -82,11 +90,11 @@ def id_batches(items: Sequence) -> Iterator[list]:
 def _lane_executor(name: str) -> ThreadPoolExecutor:
     def mark():
         _lane.name = name
-    return ThreadPoolExecutor(max_workers=PEER_LANES[name], thread_name_prefix=f"{name}-lane",
+    return ThreadPoolExecutor(max_workers=LANES[name], thread_name_prefix=f"{name}-lane",
                               initializer=mark)
 
 
-_lane_executors = {name: _lane_executor(name) for name in PEER_LANES}
+_lane_executors = {name: _lane_executor(name) for name in LANES}
 
 
 def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
@@ -97,10 +105,10 @@ def _get_pool() -> psycopg2.pool.ThreadedConnectionPool:
             pool = _lane_pools.get(lane)
             if pool is None or pool.closed:
                 pool = _lane_pools[lane] = psycopg2.pool.ThreadedConnectionPool(
-                    minconn=1, maxconn=2 * PEER_LANES[lane],
+                    minconn=1, maxconn=2 * LANES[lane],
                     dsn=settings.database_url, options="-c timezone=UTC")
                 logger.info("%s-lane connection pool initialized (1-%d connections)",
-                            lane, 2 * PEER_LANES[lane])
+                            lane, 2 * LANES[lane])
             return pool
         if _pool is None or _pool.closed:
             _pool = psycopg2.pool.ThreadedConnectionPool(
@@ -146,6 +154,12 @@ async def in_peer_lane(fn, *args, **kwargs):
 async def in_chat_lane(fn, *args, **kwargs):
     """`fn(*args, **kwargs)` on the chat lane — chat, relay, diagnostics."""
     return await _in_lane("chat", fn, args, kwargs)
+
+
+async def in_grant_lane(fn, *args, **kwargs):
+    """`fn(*args, **kwargs)` on the grant lane — a sign-out, an identity's
+    rotation, an account written."""
+    return await _in_lane("grant", fn, args, kwargs)
 
 
 def on_chat_lane(fn, *args, **kwargs):

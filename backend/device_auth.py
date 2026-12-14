@@ -223,15 +223,18 @@ _pin_counts = threading.Lock()
 # concurrent request, the Web UI stalling in 2-second steps, 2026-09-17).
 _epoch_cache: Optional[int] = None
 
-# The grant's every change (an epoch bump, an account written) and every act
-# bound to the token that asked for it (act_under, sign_out_others) take
-# this, so an act's check and its write are one step against a sign-out
-# (AUTH-LOWS-2). Held for a bump or one act's write — a few writes, a
-# process started — never across an await, and no act under it waits on the
-# loop: the loop takes it too, for every sign-out and identity change. The
-# middleware reads the grant without it: a check, never an act. A sign-in
-# link needs none: it carries the grant it was made under, which take_link
-# compares.
+# The grant's every change (an epoch bump, an account written or taken
+# back), a rotation's write of the identity's files, and every act bound to
+# the token that asked for it (act_under, sign_out_others) take this, so an
+# act's check and its write are one step against a sign-out (AUTH-LOWS-2).
+# Held only for a bump, a rotation's files or one act's commit — a few
+# rows, a file, a process spawned, a code handed to a pipe that takes it —
+# never for a network call, a wait on a process or an await: what is slow
+# comes before the act or after it. The loop never takes it: a change of
+# the grant from the loop runs on the grant lane (db_pool.in_grant_lane), a
+# thread and a pool of its own. The middleware reads the grant without it:
+# a check, never an act. A sign-in link needs none: it carries the grant it
+# was made under, which take_link compares.
 _grant_lock = threading.RLock()
 
 
@@ -283,6 +286,17 @@ def _account_written(account: Optional[dict]) -> None:
     global _account_id_cache
     with _grant_lock:
         _account_id_cache = (account or {}).get("account_id") or ""
+
+
+def _place_account(d, account: dict) -> None:
+    """The account's file and its id in the grant, one step under
+    _grant_lock: with no account the id is read from the file at every ask
+    (_account_id), so the file landing is the grant's change, and no bound
+    act (act_under) checks before it and writes after it."""
+    from desktop.node_identity import write_account
+    with _grant_lock:
+        write_account(d, account)
+        _account_written(account)
 
 
 def current_token(server_secret: bytes) -> str:
@@ -345,8 +359,10 @@ def act_under(server_secret: bytes, signed_by: Optional[bytes], act: Callable, *
     checks end where the app's own way to the act begins, and a device that
     floods the node's threads with slow requests while its token lives can
     queue a change there, past both, to land after "All other devices" —
-    not past this (AUTH-LOWS-2, its review's F1). Off the loop: `act`
-    writes (routers/auth.act_as_signer)."""
+    not past this (AUTH-LOWS-2, its review's F1). `act` is the change's
+    commit alone, off the loop (routers/auth.act_as_signer): what is slow —
+    a CLI resolved, a token validated, a mailbox asked — is done before it
+    or after it (_grant_lock)."""
     with _grant_lock:
         if _signed_grant(server_secret, signed_by) is None:
             raise SignedOut()
@@ -373,14 +389,14 @@ def sign_out_others(server_secret: bytes, signed_by: Optional[bytes]) -> Optiona
     nothing moves and no token is handed back (None). The devices this
     request would have signed out are out already. Before this check, a call
     that passed the signature check under the old epoch moved it again, and
-    its signer got the token that replaced the owner's. Runs on the loop,
-    as _after_rotation's bump does, so a sign-out never waits behind the
-    node's threads; its check and its bump are one step under _grant_lock,
-    which waits at most for one bound act's write (act_under): two bumps
-    never interleave, and every act after it meets the new epoch. The token
-    handed back names the account the check read, as a link's grant does:
-    an account written from a thread meanwhile (the setup's undo) is not
-    handed out."""
+    its signer got the token that replaced the owner's. Runs on the grant
+    lane (routers/auth.logout_all), so neither the node's busy threads nor
+    its full pool hold a sign-out back; its check and its bump are one step
+    under _grant_lock, which waits at most for one bound act's commit
+    (act_under): two bumps never interleave, and every act after it meets
+    the new epoch. The token handed back names the account the check read,
+    as a link's grant does: an account written meanwhile (the setup's undo)
+    is not handed out."""
     with _grant_lock:
         grant = _signed_grant(server_secret, signed_by)
         if grant is None:
@@ -874,8 +890,9 @@ def _undo_account(detail: str) -> None:
     decided, the owner's "no" to another identity): its file goes, and the
     node offers its setup again, with a new code."""
     d = _identity_dir()
-    (d / "account.json").unlink(missing_ok=True)
-    _account_written(None)
+    with _grant_lock:
+        (d / "account.json").unlink(missing_ok=True)
+        _account_written(None)
     prepare_setup()
     _publish_birth({"status": "refused", "detail": detail})
 
@@ -911,7 +928,8 @@ async def create_account(username: str, password: str, setup_code: str,
     comes back whatever its password, and another is held to the same edge
     at the owner's word."""
     global _setup_code, _loop
-    from desktop.node_identity import RESERVED_REFUSAL, new_account, write_account
+    from db_pool import in_grant_lane
+    from desktop.node_identity import RESERVED_REFUSAL, new_account
     d = _identity_dir()
     if d is None:
         raise RuntimeError("no identity directory configured")
@@ -963,8 +981,7 @@ async def create_account(username: str, password: str, setup_code: str,
         # The person's word for a password under a year: a key made again
         # after a stop holds it to the same edge (resume_birth)
         account["kept"] = bool(keep)
-        await asyncio.to_thread(write_account, d, account)
-        _account_written(account)
+        await in_grant_lane(_place_account, d, account)
         _setup_code = None
         (d / SETUP_CODE_FILE).unlink(missing_ok=True)
         _loop = asyncio.get_running_loop()
@@ -985,15 +1002,13 @@ def _random_account(d, username: str, email: str, held: bool) -> dict:
     global _held
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    from desktop.node_identity import (RESERVED_REFUSAL, new_account, place_account_key,
-                                       public_hex, write_account)
+    from desktop.node_identity import RESERVED_REFUSAL, new_account, place_account_key, public_hex
     account = new_account(username, "", source="form", email=email, anonymous=True)
     key = Ed25519PrivateKey.generate()
     pubkey = public_hex(key)
     if not _may_take_name(username, pubkey):
         raise ValueError(RESERVED_REFUSAL)
-    write_account(d, account)
-    _account_written(account)
+    _place_account(d, account)
     if not births_here():
         # A launcher's node: its window makes the key (a random one, at once)
         logger.info("The account is made; the launcher makes its random key at its next start")
@@ -1161,7 +1176,7 @@ async def rotate_identity(username: str, password: str, current_password: str = 
         if not password:
             info = await asyncio.to_thread(_rotate_to, d, username, Ed25519PrivateKey.generate(),
                                            True, None)
-            _after_rotation(info["public_key_hex"])
+            await _after_rotation(info["public_key_hex"])
             return info
         if (username == account["username"] and account.get("signin")
                 and await asyncio.to_thread(_in_slot, signin_matches, account["signin"], password)):
@@ -1174,7 +1189,7 @@ async def rotate_identity(username: str, password: str, current_password: str = 
             info = _rotate_to(d, username, key_from_seed(seed), False, signin)
 
             async def follow():
-                _after_rotation(info["public_key_hex"])
+                await _after_rotation(info["public_key_hex"])
             _on_loop(follow)
 
         if not _start_birth(username, password, "rotate", done):
@@ -1210,19 +1225,24 @@ def _rotate_to(d, username: str, key, anonymous: bool, signin: Optional[str]) ->
     import notary
     from desktop.node_identity import rotate_identity as _rotate
     notary.drain_witness()
-    return _rotate(d, username, key, anonymous, signin)["info"]
+    # The identity's files in one step against every bound act — the
+    # account email reads and writes node_info.json under this lock: a few
+    # files and two signatures, the key already made
+    with _grant_lock:
+        return _rotate(d, username, key, anonymous, signin)["info"]
 
 
-def _after_rotation(pubkey: str) -> None:
+async def _after_rotation(pubkey: str) -> None:
     import p2p_chat
     import p2p_identity
-    from db_pool import db_execute
+    from db_pool import db_execute, in_grant_lane
     from routers import p2p as p2p_router
     global _followed
     # First: a token names the account's id, which a rotation keeps — the
     # epoch's bump is what ends every browser the old password signed in,
-    # and nothing below may fail before it
-    bump_epoch()
+    # and nothing below may fail before it. On the grant lane, as every
+    # change of the grant: never the loop's wait on _grant_lock
+    await in_grant_lane(bump_epoch)
     _followed = pubkey                   # this process's own key: nothing to follow
     p2p_identity.forget_cached()
     p2p_router.forget_identity()

@@ -264,11 +264,37 @@ def _record_email_verified(verified: bool) -> None:
     _db_execute("NOTIFY sautium_identity")
 
 
-def _write_email(info_path, data: Dict[str, Any], email: str) -> None:
+def _node_info(info_path) -> Dict[str, Any]:
+    try:
+        return json.loads(info_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, f"Cannot read node_info.json: {e}")
+
+
+def _write_email(info_path, email: str) -> None:
+    """The new address into node_info.json as it is now, read and written
+    under the grant's lock (act_as_signer), which a rotation's write of the
+    identity's files takes too (device_auth._rotate_to): never a copy read
+    before the act's wait, never over a rotation's file."""
+    data = _node_info(info_path)
     data["email"] = email
     data["email_verified"] = False
     info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")   # resolve_identity re-reads on mtime change
     _record_email_verified(False)
+
+
+def _email_verified(info_path, email: str, pubkey: str) -> bool:
+    """The Worker's word that `email` is verified for the key `pubkey`,
+    kept while the file still names both: an address set since, or a key
+    rotated since, is not marked with another's verdict. Under the grant's
+    lock, as the address's own write."""
+    data = _node_info(info_path)
+    if data.get("email") != email or str(data.get("public_key_hex", "")).lower() != pubkey:
+        return False
+    data["email_verified"] = True
+    info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _record_email_verified(True)
+    return True
 
 
 @router.put("/account/email")
@@ -291,12 +317,8 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     info_path = Path(settings.p2p_identity_dir) / "node_info.json"
     if not info_path.exists():
         raise HTTPException(500, "node_info.json is missing")
-    try:
-        data = json.loads(info_path.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise HTTPException(500, f"Cannot read node_info.json: {e}")
 
-    await asyncio.to_thread(act_as_signer, request, _write_email, info_path, data, email)
+    await asyncio.to_thread(act_as_signer, request, _write_email, info_path, email)
     from routers.settings import _said_address, report_change
     await asyncio.to_thread(report_change, "change.email", _said_address(request), act=req.act, email=email)
 
@@ -307,16 +329,21 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     # above is what makes _get_identity() read the new address. A Worker
     # that is busy leaves the flag False: /email/status re-derives it on
     # the next Profile render, and the Verify row stays.
+    identity = _get_identity()
     try:
-        result = await _check_email_upgrade(_get_identity())
+        result = await _check_email_upgrade(identity)
     except HTTPException as e:
         logger.warning(f"check-email after email change: {e.detail}")
         result = None
     verified = _verified_for_this_key(result)
     if verified:
-        data["email_verified"] = True
-        info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        _record_email_verified(True)
+        # Under the token that asked, as the address was: one ended since
+        # leaves the flag to /email/status, as a busy Worker does
+        try:
+            verified = await asyncio.to_thread(act_as_signer, request, _email_verified, info_path, email,
+                                               identity["public_key_hex"].lower())
+        except HTTPException:
+            verified = False
 
     return reply({"email": email, "email_verified": verified})
 

@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from claude_code import (
     STATUS_TIMEOUT_SECONDS,
@@ -250,10 +250,12 @@ def install_codex_runtime() -> Tuple[bool, str]:
 _signin = None
 
 
-def start_signin(on_change, device: bool) -> dict:
-    """Start `codex login` (browser callback on localhost:1455) or
-    `codex login --device-auth` (a code typed on OpenAI's page) with the
-    chat turns' own spawn setup. Inside a container only the device flow
+def prepare_signin(on_change, device: bool) -> Callable[[], dict]:
+    """`codex login` (browser callback on localhost:1455) or `codex login
+    --device-auth` (a code typed on OpenAI's page) made ready with the chat
+    turns' own spawn setup: the binary resolved. Returns the start — the
+    spawn alone, which a route runs under the token that asked
+    (routers/auth.act_as_signer). Inside a container only the device flow
     can finish — the browser cannot reach the container's localhost — so
     the flag is forced there. A running sign-in of the same flow is
     returned as is; asking for the other flow replaces it.
@@ -266,15 +268,9 @@ def start_signin(on_change, device: bool) -> dict:
     cancelled one reads as signed out at once — unless another flow has
     replaced it: the replaced one's exit says nothing about a store the
     new `codex login` is already rewriting."""
-    global _signin
     if not is_launcher_mode():
         device = True
     flow = "device" if device else "browser"
-    if _signin is not None and _signin.running:
-        if _signin.flow == flow:
-            return _signin.snapshot()
-        replaced, _signin = _signin, None
-        replaced.cancel()
     from desktop.agent_login import AgentLogin, codex_login_command
     from codex_runner import _spawn_kwargs
     codex = get_codex_executable()
@@ -286,10 +282,19 @@ def start_signin(on_change, device: bool) -> dict:
             auth.signin_finished(snap["completed"])
         on_change(snap)
 
-    driver = _signin = AgentLogin("codex", codex_login_command(codex, device),
-                                  _spawn_kwargs(os.environ.copy()),
-                                  on_change=changed, flow=flow)
-    return driver.start()
+    driver = AgentLogin("codex", codex_login_command(codex, device),
+                        _spawn_kwargs(os.environ.copy()), on_change=changed, flow=flow)
+
+    def start() -> dict:
+        global _signin
+        if _signin is not None and _signin.running:
+            if _signin.flow == flow:
+                return _signin.snapshot()
+            replaced, _signin = _signin, None
+            replaced.cancel()
+        _signin = driver
+        return driver.start()
+    return start
 
 
 def signin_snapshot() -> Optional[dict]:

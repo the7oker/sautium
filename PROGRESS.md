@@ -1735,14 +1735,27 @@ user brings.
   process lock (`_grant_lock`) the token that signed the request is
   checked against the token of now and the write runs, and every epoch
   bump (`bump_epoch`, `sign_out_others`' check and bump) and every
-  account written (`_account_written`) takes the same lock. A sign-out is
-  therefore wholly before an act's check or wholly after its write; a
-  refused act gets the door's 401 bad-sig. A lock, not a transaction: the
-  epoch lives in the database, but half the writes are not (a file, a
-  process started, a request to the host agent). The sign-out stays on
-  the loop, so it never queues behind the threads a flood holds; it waits
-  at most for one act's write (milliseconds; the ListenBrainz connect's
-  transaction waits for the account's advisory lock). A boxed change
+  account written or taken back (`_place_account`, `_undo_account`) takes
+  the same lock. A sign-out is therefore wholly before an act's check or
+  wholly after its write; a refused act gets the door's 401 bad-sig. A
+  lock, not a transaction: the epoch lives in the database, but half the
+  writes are not (a file, a process spawned, a request to the host agent).
+  Under it runs only the act's commit (the second review, 2026-12-14):
+  what is slow comes before — a CLI resolved and its install checked, the
+  ListenBrainz token validated, the machine's refusal read — or after —
+  the AI state, the sign-in's diagnostics event, the Worker's word on a
+  new email, whose write keeps the flag only while the file still names
+  that address. The Claude code is taken under the lock and written to
+  the CLI under none, one code per prompt the CLI shows, so a CLI that
+  stopped reading blocks no lock and its pipe never fills (on Windows a
+  pipe blocked its writer after 3.6 KB, eight pastes). Measured holds: a
+  few rows or a file, 0.6–2 ms; a spawn, 0.6 ms median on Linux and 3 ms
+  on Windows (claude.exe's first, 15 ms). The loop never takes the lock:
+  the sign-out, a rotation's epoch bump and an account's creation run on
+  the grant lane (`db_pool.in_grant_lane`), one thread and a pool of their
+  own, so neither the node's busy threads nor its full pool hold a
+  sign-out back, and an act's hold delays that sign-out alone (an act held
+  2 s: the loop's longest gap 2.4 ms). A boxed change
   refused there had its box opened: the page's resend under the new token
   meets `channel` and is sealed afresh (`boxedPost`), so no new word.
   `mint_link` needs no lock: its link carries the grant, which `take_link`
