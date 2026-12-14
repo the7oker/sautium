@@ -2,8 +2,10 @@
 run under Node on a page that runs app-shell's code as written
 (tests/dom_page.js): the tile wears the artist's photo, and where the node
 has none, the first file's art; where neither loads the tile's gradient
-shows. Any other album's tile is drawn as before. Skipped where Node is
-not."""
+shows. Any other album's tile is drawn as before. On an artist page's
+Albums scroll one dashed gap stands wherever the group changes — his
+releases, the ones he is featured on, his loose tracks — and none for a
+group that is empty. Skipped where Node is not."""
 
 import json
 import shutil
@@ -33,6 +35,8 @@ CODE = "\n".join([
     _function("renderAlbumTile"),
     _function("renderAlbumRow"),
     _function("renderMosaicTile"),
+    _function("albumGroup"),
+    _function("groupedAlbumsHtml"),
 ])
 
 DRIVER = r"""
@@ -52,7 +56,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(input.code + `
-  this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile };`, ctx);
+  this.__api = { renderAlbumTile, renderAlbumRow, renderMosaicTile, groupedAlbumsHtml };`, ctx);
 const api = ctx.__api;
 
 // what the browser does when an image fails: its onerror, the attribute
@@ -84,6 +88,20 @@ for (const [name, item] of Object.entries({ loose, bare, release })) {
     row: chain(wrap(api.renderAlbumRow([item])).querySelector('img')),
   };
 }
+// the scroll as the page reads it: each tile's title, a gap as '|'
+const scroll = albums => [...wrap(api.groupedAlbumsHtml(albums, a => `<b>${a.title}</b>`)).children]
+  .map(el => el.classList.contains('group-gap') ? '|' : el.textContent).join(' ');
+const own = t => ({ title: t, is_primary: true });
+const feat = t => ({ title: t, is_primary: false });
+const bucket = (t, primary = true) => ({ title: t, is_primary: primary, loose_artist_id: 'a-1' });
+out.scroll = {
+  all: scroll([own('A'), own('B'), feat('F'), bucket('O')]),
+  no_featured: scroll([own('A'), bucket('O')]),
+  no_own: scroll([feat('F'), feat('G'), bucket('O')]),
+  bucket_alone: scroll([bucket('O')]),
+  one_group: scroll([own('A'), own('B')]),
+  others_bucket: scroll([own('A'), bucket('O'), bucket('P', false)]),
+};
 process.stdout.write(JSON.stringify(out));
 """
 
@@ -110,3 +128,16 @@ def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
 def test_any_other_album_wears_its_own_cover_as_before(drawn):
     for kind in ("mosaic", "tile", "row"):
         assert drawn["release"][kind] == {"seen": ["/api/covers/c-9"], "hidden": True}, kind
+
+
+def test_one_gap_stands_wherever_the_albums_group_changes(drawn):
+    assert drawn["scroll"] == {
+        "all": "A B | F | O",
+        "no_featured": "A | O",
+        "no_own": "F G | O",
+        "bucket_alone": "O",
+        "one_group": "A B",
+        # another artist's loose tracks he is featured on stay in the group
+        # of loose tracks, its tile's own badge saying whose
+        "others_bucket": "A | O P",
+    }

@@ -368,6 +368,19 @@
     return `<img src="${photo || own}" alt="" ${attrs} onerror="${onError}">`;
   }
 
+  // An artist page's Albums scroll holds its groups in the order the server
+  // sends them (routers/artists.py: his releases, the ones he is featured
+  // on, his loose tracks last): ONE dashed gap wherever the group changes,
+  // none where a group is empty.
+  function albumGroup(a) {
+    return a.loose_artist_id ? 'loose' : (a.is_primary === false ? 'featured' : 'own');
+  }
+  function groupedAlbumsHtml(albums, tileHtml) {
+    return albums.map((a, i) =>
+      (i > 0 && albumGroup(albums[i - 1]) !== albumGroup(a)
+        ? '<span class="group-gap" aria-hidden="true"></span>' : '') + tileHtml(a)).join('');
+  }
+
   // Artist avatar layered HTML: an initials backdrop with an <img>
   // overlay on top. The <img> covers the initials when it loads
   // (artist photo from Last.fm); on 404/error it removes itself or
@@ -6166,10 +6179,6 @@
     const sortSpec = ALBUMS_SORT_BY_ID[d.albums_sort] || ALBUMS_SORT_BY_ID.release_year;
     const glyphSvg = sortSpec.glyph ? ALBUMS_SORT_GLYPHS[sortSpec.glyph] || '' : '';
     const glyphHtml = glyphSvg ? `<span class="ic">${glyphSvg}</span>` : '';
-    // Walk the (already group-sorted by the backend) album list once
-    // and inject a `<span class="group-gap">` between the last
-    // is_primary tile and the first feat. tile. Keeps the visual
-    // grouping signal that role_priority drives on the server side.
     const albumsList = d.albums || [];
     function ownedAlbumTileHtml(a) {
       const c = coverPlaceholderColors(a.title || a.id);
@@ -6208,15 +6217,7 @@
           <div class="album-tile-year${hasMetric ? '' : ' unavailable'}">${metricLine}</div>
         </button>`;
     }
-    const albumsHtml = albumsList.map((a, i) => {
-      const prev = i > 0 ? albumsList[i - 1] : null;
-      // his loose tracks close the list, a group of their own (SINGLES-1)
-      const gap = prev && ((prev.is_primary !== false && a.is_primary === false)
-                           || (!prev.loose_artist_id && a.loose_artist_id))
-        ? '<span class="group-gap" aria-hidden="true"></span>'
-        : '';
-      return gap + ownedAlbumTileHtml(a);
-    }).join('');
+    const albumsHtml = groupedAlbumsHtml(albumsList, ownedAlbumTileHtml);
     // The owned albums this artist wrote for and performs on nowhere
     // (routers/artists.py composed), in the page's album sort.
     const composedHtml = (d.composed || []).map(ownedAlbumTileHtml).join('');

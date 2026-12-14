@@ -2140,15 +2140,26 @@ body.sautium-base {
   margin-left: calc(2 * var(--px));
 }
 
-/* Dashed visual separator between primary and featured-on groups in
-   the horizontal Albums scroll. Preserves the grouping signal across
-   every sort. */
+/* Dashed separator wherever a group of the horizontal Albums scroll
+   changes (his releases, featured-on, his loose tracks:
+   groupedAlbumsHtml). Preserves the grouping signal across every sort.
+   The line stands in the middle of its box, so the scroll's gap and half
+   the box lie on each side of it alike. */
 .detail-screen .h-scroll .group-gap {
   flex: 0 0 calc(20 * var(--px));
   align-self: stretch;
-  border-left: 1px dashed var(--color-divider);
+  position: relative;
   margin: calc(8 * var(--px)) 0;
   opacity: 0.6;
+}
+.detail-screen .h-scroll .group-gap::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 1px dashed var(--color-divider);
 }
 
 /* Bottom-sheet rows for the Albums sort picker. Built on the same
