@@ -7,10 +7,13 @@ step (loose_tracks_v1) moves what the rule makes loose, once, and no track
 id; the id follows an artist's rename and survives a re-normalisation; the
 canon's last word — a copy the cascade binds to one release leaves the loose
 tracks, under its folder's name, and stays out; an AI-tier group keeps no
-copy out; a later bind lifts — and a share carries the kind. Skipped
+copy out; a later bind lifts — an import and a lift of one folder never
+overlap (the folder stripes), and a share carries the kind. Skipped
 without a cluster or ffmpeg."""
 
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -335,6 +338,152 @@ def test_the_canon_never_gives_the_loose_tracks_a_group(node, cur, library, temp
     assert cur.fetchone() == (4,)
     with pytest.raises(Exception, match="chk_albums_loose_ungrouped"):
         cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (RG, bucket))
+
+
+# -- an import and a lift of one folder, one after the other (L6) --------------
+
+WAIT = 30.0
+
+
+def _until(pred, timeout=WAIT) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _stripes(cur, granted: bool):
+    """The folder stripes held (or waited for) in this database: (pid, stripe)."""
+    cur.execute("""SELECT pid, objid::bigint FROM pg_locks
+                    WHERE locktype = 'advisory' AND objsubid = 2 AND classid = %s::oid AND granted = %s
+                      AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                    ORDER BY objid""", (scanner.FOLDER_LOCK_CLASS, granted))
+    return cur.fetchall()
+
+
+def _in_thread(fn, out: dict, key: str) -> threading.Thread:
+    def run():
+        try:
+            out[key] = fn()
+        except Exception as e:      # the test's assert reads it
+            out[key] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
+@pytest.mark.parametrize("first", ["the import", "the lift"])
+def test_an_import_and_a_lift_of_one_folder_take_turns(node, cur, library, template, monkeypatch, first):
+    """A file arrives in a folder whose copy the canon is about to lift, and
+    the two take turns on its stripe. The import first: the lift waits from
+    its classification to its last write, finds the copy other than the one
+    the cascade asked and leaves it whole, its artist asked again. The lift
+    first: the import waits, reads the verdict, and the new file goes with
+    the lifted copy. Either way no copy of the folder is left in the loose
+    tracks beside another."""
+    from canon import content
+    for t in TITLES:
+        _flac(template, library / "Artist" / f"{t}.flac", t, "Artist", album=f"{t} (Single)")
+    _scan()
+    with node.cursor() as c:
+        _release(c)
+    aid = str(artist_uuid("Artist"))
+    plan = content.resolve_artist(aid, "Artist")
+    assert [c["directory_path"].rsplit("/", 1)[-1] for c in plan["lifts"]] == ["Artist"]
+    _flac(template, library / "Artist" / "Late.flac", "Late", "Artist", album="Late (Single)")
+
+    entered, go = threading.Event(), threading.Event()
+    paused_at = "import_metadata" if first == "the import" else "move_albums"
+    real = getattr(scanner, paused_at)
+
+    def paused(*a, **kw):
+        if not entered.is_set():
+            entered.set()
+            assert go.wait(WAIT)
+        return real(*a, **kw)
+    monkeypatch.setattr(scanner, paused_at, paused)
+    out: dict = {}
+
+    def scan():
+        return _in_thread(_scan, out, "scan")
+
+    def lift():
+        return _in_thread(lambda: content.apply_artist(aid, "Artist", plan), out, "apply")
+    order = [scan, lift] if first == "the import" else [lift, scan]
+    threads = [order[0]()]
+    assert entered.wait(WAIT)            # the first holds the stripe
+    threads.append(order[1]())
+    assert _until(lambda: len(_stripes(cur, granted=False)) == 1)   # the second waits on it
+    go.set()
+    for t in threads:
+        t.join(WAIT)
+    assert out["scan"]["added"] == 1
+    st = out["apply"]
+    assert not isinstance(st, Exception), st
+    cur.execute("""SELECT al.id::text, al.loose, count(DISTINCT av.id), count(*) FROM media_files mf
+                     JOIN album_variants av ON av.id = mf.album_variant_id JOIN albums al ON al.id = av.album_id
+                    GROUP BY al.id, al.loose""")
+    held = cur.fetchall()
+    if first == "the import":
+        assert (st["lifted"], st["ask_again"]) == (0, 1)
+        assert held == [(str(loose_album_uuid("Artist")), True, 1, 4)]
+    else:
+        assert (st["lifted"], st["ask_again"]) == (1, 0)
+        assert held == [(str(album_uuid("Artist", "Artist")), False, 1, 4)]
+    assert _stripes(cur, granted=True) == []
+
+
+def test_two_importers_take_their_stripes_in_one_order(cur, scratch_dsn):
+    """Two imports of the same two folders, named in opposite orders, while
+    a third session holds the lower stripe: both wait for it holding
+    nothing, and both then run — neither holds a stripe the other waits
+    for."""
+    import psycopg2
+    sink = scanner.LOCAL_FILES
+    by_stripe: dict = {}
+    for n in range(64):
+        by_stripe.setdefault(scanner.folder_stripe(sink, f"/Music/Folder {n}"), f"/Music/Folder {n}")
+    (stripe, low), (_, high) = sorted(by_stripe.items())[:2]
+
+    def enter(order) -> bool:
+        with scanner.folder_stripes(sink, order):
+            return True
+    holder = psycopg2.connect(scratch_dsn)
+    holder.autocommit = True
+    try:
+        with holder.cursor() as c:
+            c.execute("SELECT pg_advisory_lock(%s, %s)", (scanner.FOLDER_LOCK_CLASS, stripe))
+        out: dict = {}
+        threads = [_in_thread(lambda: enter([high, low]), out, "a"),
+                   _in_thread(lambda: enter([low, high]), out, "b")]
+        assert _until(lambda: len(_stripes(cur, granted=False)) == 2)
+        assert [s for _pid, s in _stripes(cur, granted=True)] == [stripe]
+        with holder.cursor() as c:
+            c.execute("SELECT pg_advisory_unlock(%s, %s)", (scanner.FOLDER_LOCK_CLASS, stripe))
+        for t in threads:
+            t.join(WAIT)
+        assert out == {"a": True, "b": True}
+        assert _stripes(cur, granted=True) == [] and _stripes(cur, granted=False) == []
+    finally:
+        holder.close()
+
+
+def test_an_import_that_fails_midway_holds_no_stripe(cur, library, template, monkeypatch):
+    _clean(cur)
+    _aero_chord(template, library)
+    real = scanner.import_metadata
+
+    def failing(*a, **kw):
+        real(*a, **kw)
+        raise RuntimeError("cut short")
+    monkeypatch.setattr(scanner, "import_metadata", failing)
+    with pytest.raises(RuntimeError, match="cut short"):
+        _scan()
+    cur.execute("SELECT count(*) FROM media_files")
+    assert cur.fetchone() == (4,)       # what it committed before it failed stays
+    assert _stripes(cur, granted=True) == []
 
 
 # -- a share carries the kind (D3) ----------------------------------------------

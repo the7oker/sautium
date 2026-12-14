@@ -1038,7 +1038,27 @@ _HELD_GROUP_SQL = f"""
        AND NOT {_APPLY_OWNS_GROUP.format(a='a')}"""
 
 
-def _lift(c: dict) -> str:
+# A lift whose copy an import changed while the lift waited for it: its
+# artist is asked again (canonicalize_pending leaves it due)
+ASK_AGAIN = "ask again"
+
+# The copy still as _loose_copies asked it: in its artist's loose tracks,
+# every track it holds the artist's, as many as then, the ones the cascade
+# matched among them
+_STILL_ASKED = """
+    SELECT al.loose
+           AND bool_and(EXISTS (SELECT 1 FROM track_artists ta
+                                 WHERE ta.track_id = mf.track_id AND ta.role = 'primary'
+                                   AND ta.artist_id = CAST(:artist AS uuid)))
+           AND count(DISTINCT mf.track_id) = :ntracks
+           AND CAST(:matched AS uuid[]) <@ array_agg(mf.track_id)
+      FROM album_variants av JOIN albums al ON al.id = av.album_id
+      JOIN owned_files mf ON mf.album_variant_id = av.id
+     WHERE av.id = :v
+     GROUP BY al.loose"""
+
+
+def _lift(artist_id, c: dict) -> str:
     """One copy of an artist's loose tracks out of them, as the release the
     cascade bound it to (the plan's `lifts`; SINGLES-1 §9, the canon's last
     word): the folder rule's own assignment of a copy the canon bound — its
@@ -1051,15 +1071,31 @@ def _lift(c: dict) -> str:
     holds the group as a verdict the folder rule reads (scanner.CANON_BOUND;
     another group held, one another author gave), nothing is written: the
     copy stays, as the folder rule would send it back. Returns the album,
-    None when the copy stays."""
-    from scanner import (CANON_BOUND, LOCAL_FILES, FileSink, _Albums, derive_filetag_genres,
-                         move_albums)
+    None when the copy stays.
+
+    The transaction's first statement takes the copy's folder stripe
+    (scanner.folder_stripes), holding nothing while it waits: an import
+    deciding the folder ends first, and one that comes later reads the
+    verdict, so a file it adds goes with the lifted copy (album_identity.
+    assign_dir_albums' `bound`). The lift moves the copy the cascade asked,
+    as it asked it: one an import changed while the lift waited (a file
+    added, gone, read as another track or another artist's, the copy out of
+    the loose tracks) stays where it is, ASK_AGAIN — its artist's next pass
+    asks it as it is now."""
+    from scanner import (CANON_BOUND, FOLDER_LOCK_CLASS, LOCAL_FILES, FileSink, _Albums,
+                         derive_filetag_genres, folder_stripe, move_albums)
     sink = LOCAL_FILES if c["location"] == "local" else FileSink("hqplayer", c["hqp_endpoint_id"])
     with SessionLocal() as db:
+        db.execute(_sql("SELECT pg_advisory_xact_lock(:k, :s)"),
+                   {"k": FOLDER_LOCK_CLASS, "s": folder_stripe(sink, c["directory_path"])})
+        if not db.execute(_sql(_STILL_ASKED), {"v": c["variant"], "artist": str(artist_id),
+                                               "ntracks": c["ntracks"],
+                                               "matched": list(c["recordings"])}).scalar():
+            logger.info("canon: %s changed while its lift waited — its artist is asked again",
+                        c["directory_path"])
+            return ASK_AGAIN
         files = db.execute(_sql(f"SELECT id, disc_number FROM {sink.files_table} "
                                 "WHERE album_variant_id = :v"), {"v": c["variant"]}).fetchall()
-        if not files:
-            return None
         target, _minted = _Albums(db, sink).resolve(c["directory_path"], c["title"], c["raw_artist"],
                                                       {f.disc_number or 1 for f in files},
                                                       exclude_variant=c["variant"])
@@ -1091,16 +1127,19 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     they are the merge worklist for the structural pass (increment 2: merge +
     rename to MB-canonical). No rename/merge in this pass. The plan's `lifts`
     leave the artist's loose tracks first (_lift), each a transaction of its
-    own, and are then applied as the albums they became."""
+    own, and are then applied as the albums they became; `ask_again` counts
+    those an import changed while they waited."""
     plan = plan or resolve_artist(artist_id, name)
     aid = str(artist_id)
     checked = confirm.required()
     st = {"albums": 0, "album_artists": 0, "files": 0, "artist_mbids": 0, "track_mbids": 0,
-          "held_groups_kept": 0, "lifted": 0}
+          "held_groups_kept": 0, "lifted": 0, "ask_again": 0}
     albums = list(plan["albums"])
     for c in plan.get("lifts") or ():
-        target = _lift(c)
-        if target:
+        target = _lift(aid, c)
+        if target == ASK_AGAIN:
+            st["ask_again"] += 1
+        elif target:
             st["lifted"] += 1
             albums.append({"album_id": target, "verified": True, "rg_mbid": c["rg_mbid"], "held_rg": None,
                            "release_mbid": c["release_mbid"], "artist_mbid": c["artist_mbid"],
@@ -3163,6 +3202,7 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     # before the resolve, which reads a copy against the group its album holds
     st["regrouped"] = regroup_minted_tracklists([a["id"] for a in pending])
     done = []
+    again = []      # an import changed a copy its lift waited for (_lift)
     waiting: set = set()
     from desktop.p2p import mb_slice_queries
     with get_conn() as conn:
@@ -3196,7 +3236,10 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                 track_only.append((aid, aname))   # the track layer, after this pass's groups
                 continue
             # materialize (reuses the resolve, atomic)
-            st["held_groups_kept"] += apply_artist(aid, aname, plan)["held_groups_kept"]
+            applied = apply_artist(aid, aname, plan)
+            st["held_groups_kept"] += applied["held_groups_kept"]
+            if applied["ask_again"]:
+                again.append(aid)
             done.append(aid)
             st["artists"] += 1
         except Exception as e:
@@ -3285,8 +3328,10 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
             logger.error("canon: the copies' places failed: %s", e)
     # A decision that waits for MusicBrainz's answers leaves its artist's
     # watermark unstamped: the answers' arrival wakes the canon, which takes
-    # the artist again.
-    confirm.unstamp(waiting)
+    # the artist again. So does a lift an import overtook: the import's
+    # files came before this pass's stamp, and its own canon pass would
+    # find the artist done.
+    confirm.unstamp(waiting | set(again))
     st["waiting"] = len(waiting)
     if st["held_groups_kept"]:
         logger.info("canon: %d albums kept the group they hold over the plan's", st["held_groups_kept"])

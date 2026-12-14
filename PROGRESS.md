@@ -313,8 +313,12 @@ implementation details live in the code, DB and git history.
   scan's other credit drift is each folder's next re-read's). The owner's
   own words for a folder ("other", "best", "Singles") stay albums (Q2); a
   Various Artists pile counts as an artist's when its folder names one of
-  its artists (Q3). Not built: the track-only canon for loose tracks (D2,
-  B-445), B-105's split (D1).
+  its artists (Q3). An import and a lift of one copy never overlap: a
+  stripe of 256 advisory locks per sink, held by the importer from its
+  first classification to its last write (`scanner.folder_stripes`; one
+  lock per folder would hold thousands through a first scan — B-447). Not
+  built: the track-only canon for loose tracks (D2, B-445), B-105's split
+  (D1).
 
 ### CUE images
 

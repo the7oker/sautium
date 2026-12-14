@@ -12,12 +12,14 @@ import re
 import sys
 import threading
 import time
+import zlib
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any, List, Sequence, Set, Tuple
+from typing import Optional, Dict, Any, Iterable, Iterator, List, Sequence, Set, Tuple
 
 import mutagen
 from mutagen.flac import FLAC
@@ -34,13 +36,13 @@ from models import (
     AlbumVariant, MediaFile, HqpLibraryFile, Genre,
 )
 from database import get_db_context
-from db_pool import db_execute, db_query, db_query_one, id_batches
+from db_pool import db_execute, db_query, db_query_one, get_conn, id_batches
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import artist_uuid, track_uuid, album_uuid, genre_uuid, normalize, is_lossless as check_lossless
 import file_stat
 from album_identity import LOOSE, LOOSE_NAME, assign_dir_albums, dir_disc, group_key
 from canon.identity import ORPHAN_TRACK_SQL, elect_analysis_source
-from canon.occurrence import batch_places, places_of, settle_copies
+from canon.occurrence import batch_places, copy_root, places_of, settle_copies
 from credits import derive_composers, lock_credits, split_names
 from provenance import ANALYSIS_KINDS, relink_returned_files
 import cue_sheet
@@ -472,6 +474,55 @@ def bound_files(dirs: List[str], sink: FileSink) -> Dict[str, Dict[str, Tuple[st
                AND {CANON_BOUND.format(al='al')}""", {"d": part, "e": sink.hqp_endpoint_id}):
             out[r["d"]][r["path"]] = (r["raw_title"], r["raw_artist"])
     return out
+
+
+# What the folder rule reads of the canon (bound_files) and the lift that
+# changes it (canon.content._lift), serialised by copy: an import reads the
+# verdict on a folder's copies, then writes what it decided in transactions of
+# its own, while a lift moves a copy and writes the verdict in one — between
+# the two, the import's new file of a copy just lifted would land in the
+# loose tracks it left. A stripe of the two-key advisory space per copy root,
+# FOLDER_STRIPES of them per sink: an importer holds its folders' from its
+# first classification to its last write, a lift its copy's for its
+# transaction. One per folder would be thousands held through a first scan's
+# import, against the server's shared lock table (B-447); on a stripe, two
+# folders that share it wait for each other, never longer than an import.
+FOLDER_LOCK_CLASS = 0x666C6472   # "fldr"
+FOLDER_STRIPES = 256
+
+
+def folder_stripe(sink: FileSink, directory_path: str) -> int:
+    """The stripe, under FOLDER_LOCK_CLASS, that a copy's import and its lift
+    take: its root (canon.occurrence.copy_root, a disc folder's parent — its
+    siblings are one copy) on one of FOLDER_STRIPES, in its sink's own range:
+    a local scan and an HQPlayer library's sync hold no copy in common, and
+    never wait for each other."""
+    root = copy_root(directory_path).encode()
+    return (sink.hqp_endpoint_id or 0) * FOLDER_STRIPES + zlib.crc32(root) % FOLDER_STRIPES
+
+
+@contextmanager
+def folder_stripes(sink: FileSink, dirs: Iterable[str]) -> Iterator[None]:
+    """The block holds the stripes of `dirs`' copies (folder_stripe): session
+    locks on a pooled connection of their own, held across the commits of
+    the block's sessions, and released on every way out of it, a failure's
+    too. All are taken before the block starts, in ascending order, and none
+    after: an importer waiting for a stripe holds only lower ones, and the
+    one holding it waits for none of those, so two importers can never wait
+    for each other."""
+    keys = sorted({folder_stripe(sink, d) for d in dirs})
+    if not keys:
+        yield
+        return
+    with get_conn() as conn:
+        try:
+            with conn.cursor() as cur:
+                for key in keys:
+                    cur.execute("SELECT pg_advisory_lock(%s, %s)", (FOLDER_LOCK_CLASS, key))
+            yield
+        finally:
+            with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_unlock_all()")
 
 
 def _classify_dirs(entries, sink: FileSink):
@@ -2294,41 +2345,44 @@ class LibraryScanner:
                 for part in id_batches(sorted(set(reread_paths))):
                     for r in db.execute(_REREAD_ROWS_SQL, {"paths": part}):
                         held_rows[(r.file_path, r.cue_start_seconds)] = r
-        assignments, existing = _classify_dirs(entries, LOCAL_FILES)
-        rereads, new_entries = [], []
-        for dir_path, md in entries:
-            row = held_rows.get((md["file_path"], md.get("cue_start_seconds")))
-            if row is None:
-                new_entries.append((dir_path, md))
-            else:
-                rereads.append((dir_path, md, row))
-        moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]] = {}
-        touched_albums: Set[str] = set()
-        if rereads:
-            reread_metadata(rereads, assignments, stats, moves, touched_albums)
-        import_metadata(new_entries, sink=LOCAL_FILES, stats=stats, progress_cb=progress_cb,
-                        cancel_check=None if cancelled_in_phase1 else cancel_check,
-                        entered_at=round_started)
-        # The rows of the same folders whose folder now makes another album
-        # of them: the shape changed as files arrived or were re-tagged.
-        if existing:
-            with get_db_context() as db:
-                for part in id_batches(sorted(existing)):
-                    for r in db.execute(text("""
-                        SELECT mf.id, mf.album_variant_id, mf.disc_number, av.raw_title, av.raw_artist
-                          FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
-                         WHERE mf.id = ANY(:ids)"""), {"ids": part}):
-                        title, credit = existing[r.id]
-                        if (r.raw_title is not None and r.raw_artist is not None
-                                and group_key(r.raw_title, r.raw_artist) != group_key(title, credit)):
-                            moves.setdefault(r.album_variant_id, []).append(
-                                (r.id, title, credit, r.disc_number))
-        if moves:
-            stats["moved"] += move_albums(moves, LOCAL_FILES, touched_albums)
-        if touched_albums:
-            with get_db_context() as db:
-                derive_filetag_genres(db, touched_albums)
-                db.commit()
+        # From the folders' classification to the last write it decided, no
+        # lift of their copies (folder_stripes)
+        with folder_stripes(LOCAL_FILES, (d for d, _md in entries)):
+            assignments, existing = _classify_dirs(entries, LOCAL_FILES)
+            rereads, new_entries = [], []
+            for dir_path, md in entries:
+                row = held_rows.get((md["file_path"], md.get("cue_start_seconds")))
+                if row is None:
+                    new_entries.append((dir_path, md))
+                else:
+                    rereads.append((dir_path, md, row))
+            moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]] = {}
+            touched_albums: Set[str] = set()
+            if rereads:
+                reread_metadata(rereads, assignments, stats, moves, touched_albums)
+            import_metadata(new_entries, sink=LOCAL_FILES, stats=stats, progress_cb=progress_cb,
+                            cancel_check=None if cancelled_in_phase1 else cancel_check,
+                            entered_at=round_started)
+            # The rows of the same folders whose folder now makes another album
+            # of them: the shape changed as files arrived or were re-tagged.
+            if existing:
+                with get_db_context() as db:
+                    for part in id_batches(sorted(existing)):
+                        for r in db.execute(text("""
+                            SELECT mf.id, mf.album_variant_id, mf.disc_number, av.raw_title, av.raw_artist
+                              FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+                             WHERE mf.id = ANY(:ids)"""), {"ids": part}):
+                            title, credit = existing[r.id]
+                            if (r.raw_title is not None and r.raw_artist is not None
+                                    and group_key(r.raw_title, r.raw_artist) != group_key(title, credit)):
+                                moves.setdefault(r.album_variant_id, []).append(
+                                    (r.id, title, credit, r.disc_number))
+            if moves:
+                stats["moved"] += move_albums(moves, LOCAL_FILES, touched_albums)
+            if touched_albums:
+                with get_db_context() as db:
+                    derive_filetag_genres(db, touched_albums)
+                    db.commit()
         # A slot queued on a file of a copy that is away moves to a copy of
         # its track as soon as one is here: the queue's rebind looks again.
         if stats["added"]:

@@ -203,7 +203,14 @@ group in one transaction (`canon.content._lift`), and the folder rule reads
 the verdict on the copy its files sit in (`scanner.bound_files`,
 `CANON_BOUND`: a group the cascade, the positional tier or the person gave
 — never the AI canon's, never the mint's) as its input, so the copy stays
-out, whatever credit an older scan stored for it. A share carries the kind; a row that arrived
+out, whatever credit an older scan stored for it. An import and a lift of
+one copy never overlap: the importer — a scan, an HQPlayer library's sync —
+holds its folders' stripes from its first classification to its last write,
+and the lift its copy's as its transaction's first statement
+(`scanner.folder_stripes`: a copy root hashed onto 256 advisory locks per
+sink, taken in ascending order, so two importers never wait for each other);
+a copy the import made other than the one asked is not lifted, and its
+artist stays due. A share carries the kind; a row that arrived
 without it takes it from the files' scan. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
