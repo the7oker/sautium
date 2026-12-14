@@ -526,7 +526,6 @@ def test_the_relay_notices_end_the_slots_and_the_capability_and_wake_the_listing
         _relay_clients={}, _serving_enabled=lambda: True, mb_dump_version=lambda: None,
         lb_dump_version=lambda: None, set_client_announce_cbs=lambda announce, withdraw: None,
         admissions=SimpleNamespace(announced=None))
-    turned = asyncio.Event
 
     async def hold_offer(offer):
         held.append(sorted(offer))
@@ -536,18 +535,18 @@ def test_the_relay_notices_end_the_slots_and_the_capability_and_wake_the_listing
     manager._diag = SimpleNamespace(listening=lambda: None, notes=lambda channels: None)
 
     async def wait_readable(conn):
-        await asyncio.wait_for(manager._held.wait(), 10)    # the role's turn, then the stop
+        await manager._held.wait()              # the role's turn, then the stop
         raise asyncio.CancelledError            # the stop: its cancel ends the wait
 
     async def scene():
-        manager._offer_lock, manager._held = asyncio.Lock(), turned()
+        manager._offer_lock, manager._held = asyncio.Lock(), asyncio.Event()
         await manager._listen_for_db_notifications()
 
     monkeypatch.setattr(p2p_manager.psycopg2, "connect",
                         lambda dsn, **kw: _ListenConn(SimpleNamespace(channel=channel, payload="")))
     monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(scene())
+        asyncio.run(asyncio.wait_for(scene(), 20))
     slices = ["lbslices", "mbslices", "sync"]
     assert closed == ([True] if off else []) and woken == [True]
     assert held == [slices if off else sorted(slices + ["relay"])]
