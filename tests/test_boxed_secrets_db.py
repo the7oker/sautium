@@ -556,26 +556,29 @@ def test_the_workers_word_on_an_address_is_kept_only_while_the_file_names_it(nod
     write, and its yes is written only while node_info.json still names that
     address under that key — read then, never a copy read before the act."""
     info = node.dir / "node_info.json"
-    pub = json.loads(info.read_text())["public_key_hex"].lower()
+    pub = "ab" * 32
+    info.write_text(json.dumps({**json.loads(info.read_text()), "public_key_hex": pub}))
     monkeypatch.setattr(p2p, "_get_identity", lambda: {"public_key_hex": pub})
-    meanwhile = []
+    meanwhile = {}
 
     async def mapped(identity):
-        for address in meanwhile:                    # the owner's next address, landing meanwhile
-            data = json.loads(info.read_text())
-            info.write_text(json.dumps({**data, "email": address}))
+        if meanwhile:                                 # the owner's next address, or a rotation, landing meanwhile
+            info.write_text(json.dumps({**json.loads(info.read_text()), **meanwhile}))
         return {"verified": True, "birth_cert": {"pubkey": pub}}
     monkeypatch.setattr(p2p, "_check_email_upgrade", mapped)
 
-    r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": "first@example.org", "act": "page-1"})
-    assert r.status_code == 200 and saved["email_verified"] is True
-    assert json.loads(info.read_text())["email_verified"] is True
+    def put(address):
+        r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": address, "act": "page-1"})
+        assert r.status_code == 200
+        data = json.loads(info.read_text())
+        return saved["email_verified"], (data["email"], data["email_verified"], data["public_key_hex"])
 
-    meanwhile.append("next@example.org")
-    r, saved = _send(node.client, "PUT", "/api/p2p/account/email", {"email": "second@example.org", "act": "page-1"})
-    assert r.status_code == 200 and saved["email_verified"] is False
-    data = json.loads(info.read_text())
-    assert (data["email"], data["email_verified"], data["public_key_hex"].lower()) == ("next@example.org", False, pub)
+    assert put("first@example.org") == (True, ("first@example.org", True, pub))
+    meanwhile.update(email="next@example.org")
+    assert put("second@example.org") == (False, ("next@example.org", False, pub))
+    meanwhile.clear()
+    meanwhile.update(public_key_hex="cd" * 32)
+    assert put("third@example.org") == (False, ("third@example.org", False, "cd" * 32))
 
 
 # -- invite links ----------------------------------------------------------------
