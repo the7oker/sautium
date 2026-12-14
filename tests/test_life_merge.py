@@ -317,14 +317,16 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
     # (the sent invite from before invite ids stays behind: it matches no acceptance)
     assert (m["tokens"], m["invites"], m["settings"], m["profile"], m["rotations"]) == (1, 0, 0, 1, 0)
     assert m["demo_plays"] == 2                          # T3 new, T1 spent earlier on B
-    assert got["waiting"] == {"listens": 1, "tracks": 1, "sessions": 1, "demo_plays": 1, "comparisons": 0}  # T4 is unknown to A
+    assert got["waiting"] == {"listens": 1, "tracks": 1, "sessions": 1, "demo_plays": 1, "withheld": 0,
+                              "comparisons": 0}  # T4 is unknown to A
 
     got_b = _merge(file_a, b)
     mb = got_b["merged"]
     assert (mb["listens"], mb["sessions"], mb["friends"], mb["rights"], mb["messages"]) == (2, 1, 0, 0, 0)
     assert (mb["settings"], mb["profile"]) == (1, 0)                          # carry_limit; profile was set
     assert mb["demo_plays"] == 0                         # A's T1 demo is later: B keeps its own
-    assert got_b["waiting"] == {"listens": 0, "tracks": 0, "sessions": 0, "demo_plays": 0, "comparisons": 0}
+    assert got_b["waiting"] == {"listens": 0, "tracks": 0, "sessions": 0, "demo_plays": 0, "withheld": 0,
+                                "comparisons": 0}
 
     # The union, on what both know; stats recomputed to the same numbers.
     hist = lambda t: set(_rows(t, "SELECT track_id::text, started_at, completed FROM listening_history"))
