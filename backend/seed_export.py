@@ -309,15 +309,15 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
     q = sq.db_query
     caa_pre, caa_suf = _CAA_FRONT_URL.split("{rg}")
     # A group the AI canon's album tier gave is this node's judgment, never
-    # MusicBrainz's word: it leaves as no group, and no cover of it
-    # (AI-CANON-ALBUM Q1, 2026-12-14).
+    # MusicBrainz's word: it leaves as no group, and no cover is read off it
+    # (AI-CANON-ALBUM Q1, 2026-12-14; nothing stored derives from it).
     albums = q(conn, """
         SELECT id::text AS id, title, title_latin, release_year, label,
                catalog_number, total_tracks,
                CASE WHEN NOT x.ai THEN musicbrainz_id::text END AS musicbrainz_id,
                CASE WHEN NOT x.ai THEN mb_match_confidence::text END AS mb_match_confidence,
-               CASE WHEN NOT x.ai THEN COALESCE(cover_url, %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s)
-               END AS cover_url
+               COALESCE(cover_url, CASE WHEN NOT x.ai THEN %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s
+                                   END) AS cover_url
         FROM albums CROSS JOIN LATERAL (SELECT mb_match_confidence IS NOT DISTINCT FROM 'ai' AS ai) x
         WHERE id = ANY(%(ids)s::uuid[]) ORDER BY id""",
         {"ids": album_ids, "caa_pre": caa_pre, "caa_suf": caa_suf})
@@ -363,19 +363,15 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
                confidence::text AS confidence, name, about
         FROM artist_mbids WHERE artist_id = ANY(%s::uuid[])
         ORDER BY mbid""", [artist_ids])
-    # MusicBrainz's genres of a group the AI canon gave are read through
-    # that judgment: they stay here with it
-    of_ai = ("(ag.source = 'mb' AND EXISTS (SELECT 1 FROM albums al WHERE al.id = ag.album_id"
-             " AND al.mb_match_confidence = 'ai'))")
-    yield "genres", q(conn, f"""
+    yield "genres", q(conn, """
         SELECT DISTINCT g.id::text AS id, g.name
         FROM genres g JOIN album_genres ag ON ag.genre_id = g.id
-        WHERE ag.album_id = ANY(%s::uuid[]) AND NOT {of_ai} ORDER BY id""", [album_ids])
-    yield "album_genres", q(conn, f"""
-        SELECT ag.album_id::text AS album_id, ag.genre_id::text AS genre_id,
-               ag.source, ag.count
-        FROM album_genres ag WHERE ag.album_id = ANY(%s::uuid[]) AND NOT {of_ai}
-        ORDER BY ag.album_id, ag.genre_id, ag.source""", [album_ids])
+        WHERE ag.album_id = ANY(%s::uuid[]) ORDER BY id""", [album_ids])
+    yield "album_genres", q(conn, """
+        SELECT album_id::text AS album_id, genre_id::text AS genre_id,
+               source, count
+        FROM album_genres WHERE album_id = ANY(%s::uuid[])
+        ORDER BY album_id, genre_id, source""", [album_ids])
     yield "album_descriptions", q(conn, """
         SELECT album_id::text AS album_id, source, summary, content, url
         FROM album_descriptions WHERE album_id = ANY(%s::uuid[])

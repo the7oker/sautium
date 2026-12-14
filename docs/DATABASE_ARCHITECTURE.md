@@ -301,7 +301,8 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   or none is counted (`held_groups_kept`). The AI canon's album tier's
   (`'ai'`, since 2026-12-14, AI-CANON-ALBUM) is a judgment the plan's own
   outranks: a plan that verifies a group — that one included — makes it
-  `overlap_verified`, and one that finds none leaves it; the resolve never
+  `overlap_verified`, and one that finds none leaves it (the residue's and
+  the positional tier's sure verdicts replace it too); the resolve never
   reads it (`_HELD_GROUP_SQL`), nor does the track layer's stamp
   (`_TRACK_STAMP_SQL`) or a sibling edition's attach (`_cluster_rg`), and
   the editions step never names the album after it nor folds a twin by it
@@ -793,11 +794,14 @@ keeps whole seconds; every other medium 2 s), `mb_match_confidence =
 candidates; the album's copies are asked together (one group per album),
 an album still arriving waits as in the cascade, and a copy it abstained
 on is asked again only when what it was asked with changes
-(`album_variants.positional_asked`).
+(`album_variants.positional_asked`). A group the AI canon gave (`'ai'`) is
+no group to it: a sure fit replaces it, an abstention leaves it (since
+2026-12-14, AI-CANON-ALBUM).
 
 The **album residue** (`content.distill_album_residue`, since 2026-12-13,
 CANON-BIND-2; the import's canon, the canon trigger and the dump's
-post-load) takes an owned album still without a group, under an artist
+post-load) takes an owned album still without a group (or with the AI
+canon's, since 2026-12-14), under an artist
 with an MBID, and binds it — `mb_match_confidence = 'overlap_verified'` —
 only where the rule is sure (the owner's word: reliability over coverage;
 an album left unbound is a later tier's, a wrong edition or performance is
@@ -822,10 +826,13 @@ rival's. A group of the same recordings is a duplicate, never a rival: of
 those the tier itself would take, the one with more official releases
 binds. An abstention keeps its reason, the group it would have taken and
 its rival (`album_residue_asked`, local, private to the assistant; only
-albums still without a group) and is asked again only when its digest changes
-— the rule's version, `MB_DATA_MARK_SQL`, the album's title, its artists'
-MBIDs, its files' titles and lengths, its tracks' primary artists and their
-MBIDs —; a group already set is never replaced. On a node fed by slices the
+albums still without a group or with the AI canon's) and is asked again only
+when its digest changes — the rule's version, `MB_DATA_MARK_SQL`, the
+album's title, its artists' MBIDs, its files' titles and lengths, its
+tracks' primary artists and their MBIDs —; a group already set is never
+replaced but the AI canon's, which a sure pick replaces and an abstention
+leaves (the AI's bind keeps the album's row: an unchanged album is not read
+again). On a node fed by slices the
 pick is re-made on MusicBrainz's answers by MBID (the artist's binding, the
 release's group, type, status and size, the name on MusicBrainz's title,
 every covered position on its tracklist, and one the node's rows covered
@@ -858,10 +865,23 @@ album as at least half of its own release; on a node fed by slices the
 candidate is re-made on MusicBrainz's answers (`content.residue_answered`)
 both when it is shown and at the bind. Only `high` binds; the owner's run
 "including the picks it was not sure of" binds `med`; `low` never. A bind
-writes `mb_match_confidence = 'ai'` and the album artist's MBID where the
-artist has exactly one — never a copy's release, the evidence a node fed by slices
-re-checks its artist's binding on (`confirm.owned_content`) — and settles
-the album's copies in the same transaction (the print reads the group). A
+writes the group alone, `mb_match_confidence = 'ai'`, and **an AI album
+binding is display-only: it shapes no id, gives no recording stamp,
+carries no export and no carry anchor, and no derived data outlives it.**
+The print never reads it (`occurrence._FILES_SQL`), nor the track layer's
+stamp, the carry offer's anchor (`sync_queries.get_pushable_tracks`), the
+Cover Art Archive fills (`caa.fill_held_album_covers`, a file's fallback in
+`covers.resolve_cover_for_folder`), MusicBrainz's genres
+(`canon.genres`) or the album credit (`credits._OWNED_BOUND_SQL`: it would
+mint and own artists); the bind writes no copy's release (the evidence a
+node fed by slices re-checks its artist's binding on,
+`confirm.owned_content`) and no album artist's MBID. What it shows: the
+discography shelf counts the group as owned (its phantom is not listed as
+missing), the artist page folds another row of the group with it as an
+edition, Home de-duplicates by it, Discovery links the group to the album,
+and More → AI lists the decision. A deterministic tier's sure verdict
+replaces it — the cascade's, the residue's, the positional tier's — and
+nothing clears it. A
 SKIP, a pick not applied and a refused one are kept in
 `ai_album_abstentions` (local, private to the assistant) with a digest of
 the text the model was shown and asked again only when it changes. On a
@@ -870,12 +890,13 @@ node fed by slices an album whose candidates' answers are not here waits
 when the residue abstains on an album anew (the import's canon and the
 canon trigger wake it with those albums' artists) and in every AI canon
 run. An `'ai'` group never leaves the node: the share export and the seed
-write it as none (`seed_export.structural_sections`), and MusicBrainz's
-genres read through it (`album_genres` source `mb`) stay with it; on a row
-a share gave with no group it is this node's own, never another author's
-(`identity.AUTHORED_ELSEWHERE`). The group becoming the cascade's, or the
-reverse, wakes the track layer as a group set does
-(`trg_albums_group_wakes_track_layer`).
+write it as none (`seed_export.structural_sections`); on a row a share gave
+with no group it is this node's own, never another author's
+(`identity.AUTHORED_ELSEWHERE`). The AI's bind wakes nothing; another
+tier's group replacing it (the same one too) wakes the track layer and the
+album's credit as a group set does (`trg_albums_group_wakes_track_layer`,
+`trg_albums_group_credits_due`: each fires when the group its reader reads
+changes).
 
 ### A copy at the HQPlayer is a VARIANT, and "owned" means `owned_files`
 

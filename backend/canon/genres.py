@@ -24,7 +24,9 @@ def refresh_album_mb_genres(progress_cb: ProgressCb = _noop) -> int:
     carrying a release-group MBID (albums.musicbrainz_id). count = MB community
     vote count. Genre entities are minted via the same genre_uuid/normalize path
     as file tags, so 'mb' and 'filetag' rows dedupe by genre_id in readers.
-    Idempotent: replaces the whole 'mb' source in one transaction."""
+    A group the AI canon gave ('ai') is a judgment nothing derives from: its
+    album takes none. Idempotent: replaces the whole 'mb' source in one
+    transaction."""
     from psycopg2.extras import execute_values
     from db_pool import get_conn
     from uuid_utils import genre_uuid
@@ -69,6 +71,7 @@ def refresh_album_mb_genres(progress_cb: ProgressCb = _noop) -> int:
                     JOIN mb_tag mt ON mt.id = rgt.tag
                     JOIN _mbg m ON m.tag_lc = lower(mt.name)
                     WHERE al.musicbrainz_id IS NOT NULL
+                      AND al.mb_match_confidence IS DISTINCT FROM 'ai'
                     GROUP BY al.id, m.genre_id
                     ON CONFLICT (album_id, genre_id, source)
                     DO UPDATE SET count = EXCLUDED.count
@@ -133,6 +136,7 @@ def materialize_album_genres(album_ids: List[str]) -> int:
                     JOIN mb_tag mt ON mt.id = rgt.tag
                     JOIN _mbg m ON m.tag_lc = lower(mt.name)
                     WHERE al.id = ANY(%(ids)s::uuid[]) AND al.musicbrainz_id IS NOT NULL
+                      AND al.mb_match_confidence IS DISTINCT FROM 'ai'
                     GROUP BY al.id, m.genre_id
                     ON CONFLICT (album_id, genre_id, source)
                     DO UPDATE SET count = EXCLUDED.count

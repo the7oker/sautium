@@ -19,12 +19,22 @@ CREATE TABLE IF NOT EXISTS ai_album_abstentions (
     asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- The track layer's stamp never reads a group the AI canon gave: one it gave
--- becoming another tier's, or the reverse, wakes it as a group set does
+-- The track layer's stamp never reads a group the AI canon gave: the event is
+-- the group it reads changing — the AI's bind is none, another tier's group
+-- replacing the AI's (the same one too) is one
 DROP TRIGGER IF EXISTS trg_albums_group_wakes_track_layer ON albums;
 CREATE TRIGGER trg_albums_group_wakes_track_layer
 AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id
-                   OR (OLD.mb_match_confidence IS NOT DISTINCT FROM 'ai')
-                      <> (NEW.mb_match_confidence IS NOT DISTINCT FROM 'ai'))
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
 EXECUTE FUNCTION albums_group_wakes_track_layer();
+
+-- Nor does an album's credit read it (credits._OWNED_BOUND_SQL): the same event
+DROP TRIGGER IF EXISTS trg_albums_group_credits_due ON albums;
+CREATE TRIGGER trg_albums_group_credits_due
+AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
+EXECUTE FUNCTION album_credits_due();

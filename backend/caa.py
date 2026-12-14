@@ -15,13 +15,15 @@ def fill_held_album_covers(artist_id: str | None = None) -> int:
     library sync, and again whenever an artist's discography is reconciled
     (the canon binds an album to its release group after the import, on
     its own clock). Never touches an album with a file cover or an existing
-    url. Returns the number of albums given a cover."""
+    url, nor one whose group the AI canon gave (a judgment nothing derives
+    from). Returns the number of albums given a cover."""
     from db_pool import db_query
     rows = db_query(f"""
         UPDATE albums al
         SET cover_url = %(prefix)s || al.musicbrainz_id::text || %(suffix)s,
             updated_at = now()
         WHERE al.musicbrainz_id IS NOT NULL AND al.cover_url IS NULL
+          AND al.mb_match_confidence IS DISTINCT FROM 'ai'
           AND EXISTS (SELECT 1 FROM album_variants av
                       WHERE av.album_id = al.id AND av.location = 'hqplayer')
           AND NOT EXISTS (SELECT 1 FROM media_files mf

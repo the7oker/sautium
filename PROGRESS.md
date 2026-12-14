@@ -185,16 +185,26 @@ implementation details live in the code, DB and git history.
     the residue's own SQL found, each by its best release, and answers a
     GID or SKIP. A pick binds only if it is one of those groups as the
     files and MusicBrainz's rows stand at the bind; the fit is not
-    loosened. Only `high` binds, as `'ai'`: the cascade's own verified
-    group outranks it, the track layer never reads it, it never leaves
-    the node.
+    loosened. Only `high` binds, as `'ai'`, and the binding is
+    display-only: it shapes no id (the print never reads it), gives no
+    recording stamp, carries no export and no carry anchor, and nothing is
+    derived from it (no Cover Art Archive front, no MusicBrainz genre, no
+    album credit). It shows on the discography shelf (the group is owned,
+    not missing), as an edition on the artist page, in Home's
+    de-duplication and Discovery's link. A deterministic tier's sure
+    verdict replaces it — the cascade's, the residue's, the positional
+    tier's — and nothing clears it.
   - **A judgment is never evidence.** The editions step never renames an
     `'ai'` album after its group nor folds it into a twin: the renamed
     title would corroborate the group by name in the cascade's next
     resolve and launder it into `overlap_verified`. Two copies of one
     edition may stay two rows until the cascade verifies the group itself.
     The bind writes no copy's release either: a node fed by slices
-    re-checks its artist's binding on that release.
+    re-checks its artist's binding on that release. Until 2026-12-14 the
+    ORM's `mb_match_confidence` enum lacked `'phantom'`, `'ai'` and
+    `'user'`: a scan loading an album held at one of them failed each new
+    file of it (`scanner.import_metadata`); no album held one on the
+    copy.
   - **An album no group fits is never asked** (`no_fit`, `no_candidate`):
     no pick would pass. Nor one its files say is still arriving, whatever
     scan took it. A fit of max(3 s, 3 %) was measured: it would

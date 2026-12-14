@@ -3102,9 +3102,10 @@ CREATE OR REPLACE VIEW owned_files AS
 -- layer by — is due again (last_mb_sync cleared; canonicalize_pending takes it
 -- by its watermark). The album artists are not woken: their own canon set the
 -- group (CANON-COST-2, review rounds 1 M2 and 2). The stamp never reads a
--- group the AI canon gave ('ai', AI-CANON-ALBUM): one it gave becoming
--- another tier's, or the reverse, is the same event. A row trigger on the two
--- columns: an UPDATE that leaves both as they were costs nothing.
+-- group the AI canon gave ('ai', AI-CANON-ALBUM): the event is the group it
+-- reads changing — the AI's bind is none, another tier's group replacing the
+-- AI's (the same one too) is one. A row trigger on the two columns: an
+-- UPDATE that leaves that group as it was costs nothing.
 CREATE OR REPLACE FUNCTION albums_group_wakes_track_layer() RETURNS trigger AS $$
 BEGIN
     UPDATE artists ar SET last_mb_sync = NULL
@@ -3125,15 +3126,17 @@ END $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_albums_group_wakes_track_layer ON albums;
 CREATE TRIGGER trg_albums_group_wakes_track_layer
 AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id
-                   OR (OLD.mb_match_confidence IS NOT DISTINCT FROM 'ai')
-                      <> (NEW.mb_match_confidence IS NOT DISTINCT FROM 'ai'))
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
 EXECUTE FUNCTION albums_group_wakes_track_layer();
 
 -- An owned album's credit is derived again when its group is set, changed or
 -- cleared, and when an album gains or loses a copy (a variant inserted,
 -- moved, removed): the NOTIFY wakes the derive (credits.AlbumCredits), whose sweep at
--- every (re)connect takes what was said while nobody listened.
+-- every (re)connect takes what was said while nobody listened. A group the AI
+-- canon gave ('ai') is none to it (credits._OWNED_BOUND_SQL): the AI's bind is
+-- no event, another tier's group replacing the AI's (the same one too) is one.
 CREATE OR REPLACE FUNCTION album_credits_due() RETURNS trigger AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = NEW.id) THEN
@@ -3155,8 +3158,10 @@ END $$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS trg_albums_group_credits_due ON albums;
 CREATE TRIGGER trg_albums_group_credits_due
-AFTER UPDATE OF musicbrainz_id ON albums
-FOR EACH ROW WHEN (OLD.musicbrainz_id IS DISTINCT FROM NEW.musicbrainz_id)
+AFTER UPDATE OF musicbrainz_id, mb_match_confidence ON albums
+FOR EACH ROW WHEN ((CASE WHEN OLD.mb_match_confidence = 'ai' THEN NULL ELSE OLD.musicbrainz_id END)
+                   IS DISTINCT FROM
+                   (CASE WHEN NEW.mb_match_confidence = 'ai' THEN NULL ELSE NEW.musicbrainz_id END))
 EXECUTE FUNCTION album_credits_due();
 
 DROP TRIGGER IF EXISTS trg_album_variants_credits_due ON album_variants;

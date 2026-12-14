@@ -121,6 +121,34 @@ def test_an_ensembles_album_binds_by_its_positions_to_the_ensembles_release(node
         assert _run()["copies"] == 0                  # bound: no copy left to ask
 
 
+def test_a_group_the_ai_canon_gave_gives_way_to_a_sure_fit_and_stays_on_an_abstention(node):
+    """AI-CANON-ALBUM R3: a group the AI canon gave is a judgment, no group
+    to this tier. Two groups fit: the tier abstains, the AI's group stays and
+    the copy is not asked again; the copy's barcode then names the other:
+    its group replaces the AI's."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        album = _polarity(cur)
+        s, leader, ens = _mb(cur)
+        ai_rg, rg2 = str(uuid.uuid4()), str(uuid.uuid4())
+        _release(s, cur, ai_rg, "Polarity", [(ens, "Hoff Ensemble")], barcode="7041888520023")
+        rel2, _recs = _release(s, cur, rg2, "Polarity (Live)", [(ens, "Hoff Ensemble")], barcode="7041888520030")
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (ai_rg, album))
+        st = _run()
+        assert (st["copies"], st["bound_albums"], st["abstained"]) == (1, 0, 1)
+        cur.execute("SELECT musicbrainz_id::text, mb_match_confidence::text FROM albums WHERE id = %s", (album,))
+        assert cur.fetchone() == (ai_rg, "ai")
+        assert _run()["asked"] == 0
+        cur.execute("UPDATE media_files SET barcode = '7041888520030'")
+        assert _run()["bound_albums"] == 1
+        cur.execute("SELECT musicbrainz_id::text, mb_match_confidence::text FROM albums WHERE id = %s", (album,))
+        assert cur.fetchone() == (rg2, "positional")
+        cur.execute("SELECT release_mbid::text FROM album_variants WHERE album_id = %s", (album,))
+        assert cur.fetchone() == (rel2,)
+
+
 def test_a_store_length_is_a_floor_and_a_millisecond_length_is_kept_to_half_a_second(node):
     conn, _fake = node
     with conn.cursor() as cur:

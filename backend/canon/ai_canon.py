@@ -1177,7 +1177,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
                 return
             try:
-                got, waits = ai_album.gather(chunk, checked)
+                got, waits = ai_album.gather(chunk, checked, dry_run)
             except Exception as e:
                 # read again one album at a time: one album's failure
                 # never costs the others their turn
@@ -1185,7 +1185,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 got, waits = {}, set()
                 for a in chunk:
                     try:
-                        one, one_waits = ai_album.gather([a], checked)
+                        one, one_waits = ai_album.gather([a], checked, dry_run)
                     except Exception as e1:
                         st["errors"] += 1
                         logger.error("ai_canon: album %s's context was not read: %s", a["album_id"], e1,
@@ -1320,8 +1320,12 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 yield {**done, "yielded": True, **st}
                 return
             for it, m in chunk:
-                ai_album.land(it, {"pick": m["mbid"], "why": m["why"]}, m["conf"], applied, checked, dry_run,
-                              st, items, on_wait)
+                try:
+                    ai_album.land(it, {"pick": m["mbid"], "why": m["why"]}, m["conf"], applied, checked,
+                                  dry_run, st, items, on_wait)
+                except Exception as e:
+                    st["errors"] += 1
+                    logger.error("ai_canon: the remembered pick on the album %r failed: %s", it["title"], e)
         st["processed"] += len(chunk)
         yield {"event": "batch", **st, "items": items}
     for batch in ai_album.batches(albums):

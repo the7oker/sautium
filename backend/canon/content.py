@@ -2015,7 +2015,8 @@ def decide_residue(groups: list, total: int, titled: bool, band: bool) -> dict:
     return {"reason": None, "pick": pick, "rival": None, "rivals": rivals, "tier": tier}
 
 
-# The albums the residue asks: owned, no group, under an artist with an MBID,
+# The albums the residue asks: owned, no group or the AI canon's (`ai`: a
+# judgment its sure verdict replaces), under an artist with an MBID,
 # not waiting for MusicBrainz's answers, whose inputs changed since it last
 # abstained (album_residue_asked) — the rule's version, MusicBrainz's data
 # here, the album's title, its primary artists and their MBIDs, its files'
@@ -2024,17 +2025,17 @@ def decide_residue(groups: list, total: int, titled: bool, band: bool) -> dict:
 # per primary artist. `{scope}`: none, or the artists and albums a wake names.
 _RESIDUE_TODO_SQL = f"""
 WITH res AS (
-    SELECT DISTINCT a.id AS album_id, a.title
+    SELECT DISTINCT a.id AS album_id, a.title, a.mb_match_confidence IS NOT DISTINCT FROM 'ai' AS ai
       FROM albums a
       JOIN album_artists aa ON aa.album_id = a.id AND aa.role = 'primary'
-     WHERE a.musicbrainz_id IS NULL
+     WHERE (a.musicbrainz_id IS NULL OR a.mb_match_confidence = 'ai')
        AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
                     WHERE av.album_id = a.id)
        AND EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = aa.artist_id)
        AND NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
        {{scope}}),
 dg AS (
-    SELECT res.album_id, res.title,
+    SELECT res.album_id, res.title, res.ai,
            encode(sha256(convert_to(concat_ws('|', %(rule)s::text, %(mark)s::text, res.title,
                (SELECT string_agg(aa.artist_id::text || ':' || coalesce(m.mbids, ''), ','
                                   ORDER BY aa.artist_id)
@@ -2055,7 +2056,7 @@ dg AS (
                         FROM track_artists ta WHERE ta.track_id = f.track_id AND ta.role = 'primary') p ON TRUE
                  WHERE av.album_id = res.album_id)), 'UTF8')), 'hex') AS digest
       FROM res)
-SELECT dg.album_id::text AS album_id, dg.title, dg.digest, aa.artist_id::text AS artist_id,
+SELECT dg.album_id::text AS album_id, dg.title, dg.ai, dg.digest, aa.artist_id::text AS artist_id,
        ar.name AS artist
   FROM dg
   JOIN album_artists aa ON aa.album_id = dg.album_id AND aa.role = 'primary'
@@ -2071,7 +2072,8 @@ _RESIDUE_SCOPE = "AND (aa.artist_id = ANY(%(artists)s::uuid[]) OR a.id = ANY(%(a
 _RESIDUE_ABSTAIN_SQL = """
     INSERT INTO album_residue_asked (album_id, digest, reason, best_group, rival_group)
     SELECT %(album)s, %(digest)s, %(reason)s, %(best)s, %(rival)s
-     WHERE EXISTS (SELECT 1 FROM albums WHERE id = %(album)s AND musicbrainz_id IS NULL)
+     WHERE EXISTS (SELECT 1 FROM albums WHERE id = %(album)s
+                    AND (musicbrainz_id IS NULL OR mb_match_confidence = 'ai'))
     ON CONFLICT (album_id) DO UPDATE SET digest = EXCLUDED.digest, reason = EXCLUDED.reason,
         best_group = EXCLUDED.best_group, rival_group = EXCLUDED.rival_group, asked_at = now()"""
 
@@ -2085,9 +2087,11 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     release, a fragment, a vinyl rip of a reworded title. It binds only what
     the rule is sure of: an album it abstains on keeps the reason and what it
     was asked with (album_residue_asked, the list the AI canon's album tier
-    reads: `abstained_albums`, those written now, wake it — canon.ai_album.
-    wake) and is asked again only when that changes. It never replaces a group an album
-    holds. On a node without the dump the pick is re-made on MusicBrainz's
+    reads: `abstained_albums`, those without a group written now, wake it —
+    canon.ai_album.wake) and is asked again only when that changes. It never
+    replaces a group an album holds but the AI canon's, which its sure verdict
+    replaces and its abstention leaves (the AI's bind keeps the album's row:
+    an unchanged album costs nothing). On a node without the dump the pick is re-made on MusicBrainz's
     answers first (_residue_confirmed); one waiting for them is skipped until
     they wake it (mb_answers subject 'album_residue').
 
@@ -2112,9 +2116,10 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     checked = confirm.required()
     cache: dict = {}
     if not dry_run:
-        # the list a later tier reads holds only albums still without a group
+        # the list holds only albums still without a group or with the AI's
         db_execute("DELETE FROM album_residue_asked w USING albums a "
-                   "WHERE a.id = w.album_id AND a.musicbrainz_id IS NOT NULL")
+                   "WHERE a.id = w.album_id AND a.musicbrainz_id IS NOT NULL "
+                   "AND a.mb_match_confidence IS DISTINCT FROM 'ai'")
     for (aid, name), albums in by_artist.items():
         try:
             _residue_artist(aid, name, albums, dry_run, checked, cache, st)
@@ -2215,11 +2220,12 @@ def _residue_album(cur, a: dict, facts: dict, groups: dict, aid: str, name: str,
             "rival": d["rival"]["rg"] if d["rival"] else None})
         if cur.rowcount:
             st["abstained"][d["reason"]] += 1
-            st["abstained_albums"].append(album)
+            if not a["ai"]:
+                st["abstained_albums"].append(album)
         return
     pick = d["pick"]
     cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
-                "WHERE id = %s AND musicbrainz_id IS NULL", (pick["rg"], album))
+                "WHERE id = %s AND (musicbrainz_id IS NULL OR mb_match_confidence = 'ai')", (pick["rg"], album))
     if not cur.rowcount:
         return
     if len(mbids) == 1:

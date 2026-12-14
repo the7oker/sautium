@@ -202,9 +202,9 @@ def test_the_track_layer_stamps_a_grouped_album_s_file_with_its_group_s_recordin
 
 def test_the_track_layer_never_reads_a_group_the_ai_gave(node):
     """AI-CANON-ALBUM Q1: a group the AI canon's album tier gave is its
-    judgment, never the source of a recording — the best-of's file is
-    stamped as an ungrouped album's, with the layer's hit — until the
-    cascade verifies it, which wakes the layer."""
+    judgment, never the source of a recording — its bind wakes nothing, the
+    best-of's file is stamped as an ungrouped album's, with the layer's hit —
+    until the cascade verifies it, which wakes the layer."""
     from canon import content
     from uuid_utils import artist_uuid
     with node.cursor() as cur:
@@ -213,8 +213,11 @@ def test_the_track_layer_never_reads_a_group_the_ai_gave(node):
         owner_id = str(artist_uuid("Various Artists"))
         cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Various Artists')", (owner_id,))
         cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s", (owner_id, hits))
+        cur.execute("UPDATE artists SET last_mb_sync = now() WHERE id = %s", (guest.id,))
         cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
                     (COMP_RG, hits))
+        cur.execute("SELECT last_mb_sync IS NOT NULL FROM artists WHERE id = %s", (guest.id,))
+        assert cur.fetchone() == (True,)
         s = Slice(cur)
         c_guest = s.credit((s.artist(GUEST, "A Guest"), "A Guest"))
         single, in_group = str(uuid.uuid4()), str(uuid.uuid4())

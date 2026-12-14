@@ -730,7 +730,8 @@ def resolve_cover_for_folder(
             still_unresolved.append(mid)
 
     # Fallback, one fetch shared by the siblings: the Cover Art Archive's
-    # front of the album's release group, where the canon bound one. Until
+    # front of the album's release group, where the canon bound one — never
+    # a group the AI canon gave, a judgment nothing derives from. Until
     # LASTFM-LAZY-1 (2026-12-09) Last.fm's album.getInfo image came here;
     # Last.fm's terms forbid storing its images (4.1, 5.1.8), so it is
     # asked no more.
@@ -740,7 +741,8 @@ def resolve_cover_for_folder(
         rg = db.execute(
             text("SELECT al.musicbrainz_id::text FROM media_files mf "
                  "JOIN album_variants av ON av.id = mf.album_variant_id "
-                 "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id"),
+                 "JOIN albums al ON al.id = av.album_id WHERE mf.id = :id "
+                 "AND al.mb_match_confidence IS DISTINCT FROM 'ai'"),
             {"id": media_file_id}).scalar()
         if rg:
             status, _mime, body = ask_art("caa", CAA_FRONT_URL.format(rg=rg))

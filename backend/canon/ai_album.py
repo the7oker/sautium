@@ -23,11 +23,13 @@ never asked: nothing the model could name would pass.
 
 Only `high` applies; the owner's run "including the picks it was not sure
 of" applies med; low never (the artist tier's levels, canon.ai_canon). A bind
-writes mb_match_confidence 'ai' — the cascade may replace it with a group it
-verifies and never clears it (content._APPLY_OWNS_GROUP), the track layer
-never reads it (content._TRACK_STAMP_SQL), the share export writes it as none
-— and settles the album's copies in the same transaction (the print reads
-the group, occurrence._FILES_SQL). An album the model left undecided is
+writes the group alone, as mb_match_confidence 'ai', and the binding is
+display-only: it shapes no id (the print never reads it, occurrence.
+_FILES_SQL), gives no recording stamp (content._TRACK_STAMP_SQL), carries no
+export and no carry anchor, and no derived data outlives it (covers, genres,
+album credits skip it). A deterministic tier's sure verdict replaces it —
+the cascade's (content._APPLY_OWNS_GROUP), the residue's, the positional
+tier's — and nothing clears it. An album the model left undecided is
 remembered with a digest of what it was shown (ai_album_abstentions) and
 asked again only when that changes. A node fed by slices shows MusicBrainz's
 answers for each candidate's release, never the slice's rows: an album whose
@@ -283,13 +285,13 @@ def _answered_release(data: dict) -> tuple:
             tracks)
 
 
-def gather(albums: list, checked: bool) -> tuple:
+def gather(albums: list, checked: bool, dry_run: bool = False) -> tuple:
     """What the model is shown of each album of `albums` (todo's rows):
     ({album_id: item}, waits), an item None where no candidate is left to
     pick (each refuted by MusicBrainz's answers); `waits` the albums whose
-    answers are not here — their asks queued under subject ai_album. Read
-    under the caller's dump lock, in a transaction of its own that writes
-    nothing."""
+    answers are not here — their asks queued under subject ai_album, unless
+    `dry_run`. Read under the caller's dump lock, in a transaction of its own
+    that writes nothing."""
     import library_root
     ids = [a["album_id"] for a in albums]
     positions: dict = {}
@@ -366,7 +368,8 @@ def gather(albums: list, checked: bool) -> tuple:
                 elif e.known:
                     names.append({**n, "rg_name": e.data.get("title") or n["rg_name"], "answered": e.data})
             if waiting:
-                asks.flush()
+                if not dry_run:
+                    asks.flush()
                 waits.add(album)
                 continue
             answered[album] = (kept, names)
@@ -732,20 +735,21 @@ def bind(it: dict, gid: str, checked: bool, dry_run: bool = False) -> bool:
     transaction: the guard (the rule's candidates made again from the files
     and the MusicBrainz rows now — on a node fed by slices on MusicBrainz's
     answers — the pick among them, a compilation covering half its release),
-    the group ('ai'), the album artist's MBID where the artist has one, the
-    residue's and the memo's rows gone, the copies settled (the print reads
-    the group). Never a copy's release: the one a node fed by slices keeps
-    is the evidence its artist's binding is re-checked on (confirm.
-    owned_content), and the AI's pick is no evidence. False when the album
-    holds a group by now; Refused, Waits."""
-    from canon.occurrence import settle_copies
+    then the group ('ai') and the memo's row gone. Nothing else: no copy's
+    release (the one a node fed by slices keeps is the evidence its artist's
+    binding is re-checked on, confirm.owned_content), no album artist's MBID,
+    no copy settled (the print never reads the group) — the binding is
+    display-only. The residue's row stays: its rule abstained on the album as
+    it is, and reads it again only when that changes (a sure verdict then
+    replaces the group). False when the album holds a group by now; Refused,
+    Waits."""
     album = it["album_id"]
     db = SessionLocal()
     try:
         raw = db.connection().connection.driver_connection
         with raw.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute("SELECT id::text AS album_id, title FROM albums "
-                        "WHERE id = %s AND musicbrainz_id IS NULL FOR UPDATE", (album,))
+                        "WHERE id = %s AND musicbrainz_id IS NULL FOR NO KEY UPDATE", (album,))
             row = cur.fetchone()
             if row is None:
                 return False
@@ -778,15 +782,7 @@ def bind(it: dict, gid: str, checked: bool, dry_run: bool = False) -> bool:
             return True
         db.execute(_sql("UPDATE albums SET musicbrainz_id = :g, mb_match_confidence = 'ai' "
                         "WHERE id = :a AND musicbrainz_id IS NULL"), {"g": gid, "a": album})
-        if len(artist["mbids"]) == 1:
-            db.execute(_sql("UPDATE album_artists SET mbid = :m WHERE album_id = :a AND artist_id = :ar "
-                            "AND role = 'primary' AND mbid IS NULL"),
-                       {"m": artist["mbids"][0], "a": album, "ar": artist["id"]})
-        db.execute(_sql("DELETE FROM album_residue_asked WHERE album_id = :a"), {"a": album})
         db.execute(_sql("DELETE FROM ai_album_abstentions WHERE album_id = :a"), {"a": album})
-        variants = [r[0] for r in db.execute(_sql("SELECT id FROM album_variants WHERE album_id = :a"),
-                                             {"a": album})]
-        settle_copies(db, variants)
         db.commit()
         return True
     finally:

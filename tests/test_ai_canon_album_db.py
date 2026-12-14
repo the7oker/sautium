@@ -3,8 +3,9 @@ album the residue's rule left with candidates in hand is shown to the model
 with its files and the candidates the rule's own SQL found; a pick binds
 only where it is one of those candidates as the files and MusicBrainz's rows
 stand at the bind, only at the level the run applies, as the AI's
-('ai'): a group the cascade replaces only with one it verifies, never
-clears, the track layer never reads and the share export never carries.
+('ai'): display-only — a group no id, stamp, export, carry or derived row
+reads, which a deterministic tier's sure verdict replaces (the cascade's
+with one it verifies) and nothing clears.
 
 On a real PostgreSQL built from the migrations, MusicBrainz's rows as a dump
 or a slice holds them (mb_fakes.Slice), MusicBrainz's answers faked, the
@@ -113,16 +114,32 @@ def test_an_album_the_rule_left_binds_as_the_ais_when_the_model_is_sure(node, mo
     assert "your positions on it: 1→1 0.0s; 2→2 0.0s; 3→3 0.0s; 4→4 0.0s; 5→—; 6→—" in prompt
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (rg, "ai")
-        assert _asked(cur, album) is None
         assert _memo(cur, album) is None
-        cur.execute("SELECT mbid::text FROM album_artists WHERE album_id = %s", (album,))
-        assert cur.fetchone() == (REICH,)
+        # the group alone: the rule's abstention on the album as it is stays,
+        # no album artist's MBID, no copy's release
+        assert _asked(cur, album)[0] == "weak_content"
+        cur.execute("SELECT mbid FROM album_artists WHERE album_id = %s", (album,))
+        assert cur.fetchone() == (None,)
+        cur.execute("SELECT release_mbid FROM album_variants WHERE album_id = %s", (album,))
+        assert cur.fetchone() == (None,)
     (row,) = items
     assert (row["kind"], row["verdict"], row["from"], row["to"], row["gid"], row["conf"]) == (
         "album", "canonized", "Lantern Nine", "Quiet Harbour", rg, "high")
     assert row["candidates"][0]["fits"] == 4 and row["candidates"][0]["of"] == 6
-    # decided: a second run asks nothing and binds nothing
+    # decided: a second run asks nothing and binds nothing; the residue reads
+    # the album again only when it changes, and its abstention then wakes no
+    # AI run — the album has the AI's group
     assert _run()[0]["canonized"] == 0
+    assert _residue()["asked"] == 0
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE media_files mf SET duration_seconds = duration_seconds + 0.5
+                         FROM album_variants av WHERE av.id = mf.album_variant_id AND av.album_id = %s
+                          AND mf.track_number = 1""", (album,))
+    st = _residue()
+    assert (st["asked"], st["abstained"], st["abstained_albums"]) == (1, {"weak_content": 1}, [])
+    assert _run()[0]["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (rg, "ai")
 
 
 def test_a_pick_the_files_no_longer_fit_at_the_bind_is_refused(node, monkeypatch):
@@ -445,8 +462,8 @@ def test_a_sibling_edition_never_attaches_to_a_group_the_ai_gave(node):
 
 
 def test_the_share_export_carries_no_group_the_ai_gave(node, scratch_dsn):
-    """Nor anything read through it: MusicBrainz's genres of the group, the
-    seed pick's group. The album's other genres travel as they do."""
+    """Nor anything read through it: the group's Cover Art Archive front,
+    the seed pick's group."""
     import psycopg2
     import seed_export
     conn, _fake = node
@@ -454,11 +471,6 @@ def test_the_share_export_carries_no_group_the_ai_gave(node, scratch_dsn):
         _lib, album, rg, _rel, _recs = _lantern(cur)
         cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
                     (rg, album))
-        cur.execute("INSERT INTO genres (id, name) VALUES (gen_random_uuid(), 'Ambient'), "
-                    "(gen_random_uuid(), 'Minimalism') RETURNING id::text")
-        ambient, minimal = (r[0] for r in cur.fetchall())
-        cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES "
-                    "(%s, %s, 'mb', 3), (%s, %s, 'lastfm', 40)", (album, ambient, album, minimal))
     out = psycopg2.connect(scratch_dsn)
     try:
         sections = dict(seed_export.structural_sections(out, [album], [], []))
@@ -468,8 +480,6 @@ def test_the_share_export_carries_no_group_the_ai_gave(node, scratch_dsn):
         out.close()
     (row,) = sections["albums"]
     assert (row["musicbrainz_id"], row["mb_match_confidence"], row["cover_url"]) == (None, None, None)
-    assert [g["id"] for g in sections["genres"]] == [minimal]
-    assert [(g["genre_id"], g["source"]) for g in sections["album_genres"]] == [(minimal, "lastfm")]
     assert (pick["album_id"], pick["_row"]["mbid"]) == (album, None)
 
 
@@ -520,6 +530,30 @@ def test_on_a_slice_fed_node_an_album_waits_for_musicbrainz_and_binds_on_its_ans
         # re-checked on: never the AI's
         cur.execute("SELECT release_mbid::text FROM album_variants WHERE album_id = %s", (album,))
         assert cur.fetchone() == (None,)
+
+
+def test_a_dry_run_on_a_slice_fed_node_asks_musicbrainz_nothing_for_an_album(node, monkeypatch):
+    """A dry run writes nothing: an album whose candidates' answers are not
+    here is counted waiting, its candidates' release and group are not
+    asked for and it waits under no subject; a run asks them."""
+    from canon import ai_album
+    conn, fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, rel, recs = _lantern(cur, dump=False)
+    _residue()
+    _answered(fake, rg, rel, recs)
+    prompts = _model(monkeypatch)
+
+    def asked():
+        with conn.cursor() as cur:
+            cur.execute("SELECT kind::text FROM mbws_queue WHERE mbid IN (%s, %s) ORDER BY 1", (rg, rel))
+            return [r[0] for r in cur.fetchall()]
+
+    assert _run(dry_run=True)[0]["waiting"] == 1 and prompts == []
+    assert asked() == [] and ai_album.waiting() == 0
+    assert [a["album_id"] for a in ai_album.todo()] == [album]
+    assert _run()[0]["waiting"] == 1 and prompts == []
+    assert "release" in asked() and ai_album.waiting() == 1
 
 
 def test_on_a_slice_fed_node_a_candidate_musicbrainz_refutes_is_never_shown(node, monkeypatch):
@@ -584,3 +618,109 @@ def test_an_abstention_the_tier_cannot_ask_wakes_nothing(node, monkeypatch):
     monkeypatch.setattr(settings, "start_aicanon_job", lambda **kw: started.append(kw) or False)
     ai_album.wake([album], abstained=True)
     assert started == [] and ai_album.todo() == []
+
+
+# ── a deterministic tier after the AI ─────────────────────────────────────
+
+def test_an_album_a_tier_has_bound_since_is_never_asked_again(node, monkeypatch):
+    """The model left the album undecided; a deterministic tier bound it
+    since. What the model would be shown of it changes: it is asked nothing,
+    and its remembered answer lands nothing."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    prompts = _model(monkeypatch, (rg, "med"))
+    assert _run()[0]["unsure"] == 1
+    with conn.cursor() as cur:
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                    "WHERE id = %s", (rg, album))
+        cur.execute("""UPDATE media_files mf SET duration_seconds = duration_seconds + 0.5
+                         FROM album_variants av WHERE av.id = mf.album_variant_id AND av.album_id = %s
+                          AND mf.track_number = 1""", (album,))
+    _residue()
+    assert ai_album.todo() == [] and ai_album.not_sure() == {"med": 0, "low": 0}
+    final, items = _run(unsure=True)
+    assert (final["canonized"], items, len(prompts)) == (0, [], 1)
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (rg, "overlap_verified")
+
+
+# ── display-only: nothing is read off the AI's group ──────────────────────
+
+def test_nothing_is_derived_from_a_group_the_ai_gave(node, scratch_dsn):
+    """No cover (a held album's Cover Art Archive front, a file's fallback),
+    no MusicBrainz genre, no album credit is read off a group the AI canon
+    gave, and its bind wakes no derive; the same group verified by another
+    tier gives each, and the replacement wakes the album's credit."""
+    import select
+
+    import psycopg2
+
+    import caa
+    import covers
+    import credits
+    from canon import ai_album, genres
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+        cur.execute("INSERT INTO hqp_endpoints (name) VALUES ('box') RETURNING id")
+        cur.execute("INSERT INTO album_variants (album_id, directory_path, location, hqp_endpoint_id) "
+                    "VALUES (%s, '/box/Lantern Nine', 'hqplayer', %s)", (album, cur.fetchone()[0]))
+        cur.execute("SELECT id FROM mb_release_group WHERE gid = %s", (rg,))
+        rg_id = cur.fetchone()[0]
+        cur.execute("INSERT INTO mb_genre (id, name) VALUES (90001, 'minimalism')")
+        cur.execute("INSERT INTO mb_tag (id, name) VALUES (90001, 'minimalism')")
+        cur.execute("INSERT INTO mb_release_group_tag (release_group, tag, count) VALUES (%s, 90001, 3)",
+                    (rg_id,))
+        cur.execute("SELECT min(mf.id) FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id "
+                    "WHERE av.album_id = %s", (album,))
+        mf = cur.fetchone()[0]
+    listen = psycopg2.connect(scratch_dsn)
+    listen.autocommit = True
+    with listen.cursor() as lc:
+        lc.execute(f"LISTEN {credits.ALBUM_CREDITS_CHANNEL}")
+    asked = []
+
+    def ask_art(source, url):
+        asked.append(url)
+        return 404, "", b""
+
+    def derived():
+        with conn.cursor() as cur:
+            cur.execute("UPDATE media_files mf SET cover_id = NULL FROM album_variants av "
+                        "WHERE av.id = mf.album_variant_id AND av.album_id = %s", (album,))
+            cur.execute("UPDATE albums SET cover_url = NULL WHERE id = %s", (album,))
+        asked.clear()
+        held = caa.fill_held_album_covers()
+        with ai_album.SessionLocal() as db:
+            covers.resolve_cover_for_folder(db, mf, ask_art)
+            db.commit()
+        genres.refresh_album_mb_genres()
+        genres.materialize_album_genres([album])
+        credits.derive_album_credits([album])
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM album_genres WHERE album_id = %s AND source = 'mb'", (album,))
+            mb_genres = cur.fetchone()[0]
+            cur.execute("SELECT count(*) FROM album_credits WHERE album_id = %s", (album,))
+            credited = cur.fetchone()[0]
+        return len(asked), held, mb_genres, credited
+
+    def woken():
+        select.select([listen], [], [], 0.2)
+        listen.poll()
+        got = [n.payload for n in listen.notifies]
+        listen.notifies.clear()
+        return got
+
+    with conn.cursor() as cur:
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (rg, album))
+    assert woken() == []
+    assert derived() == (0, 0, 0, 0)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE albums SET mb_match_confidence = 'overlap_verified' WHERE id = %s", (album,))
+    assert woken() == [album]
+    assert derived() == (1, 1, 1, 1)
+    listen.close()

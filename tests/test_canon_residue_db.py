@@ -356,9 +356,37 @@ def test_an_album_another_tier_bound_leaves_the_list(node):
         _lib, album, s, c = _reich(cur)
         _residue()
         assert _asked(cur, album)[0] == "no_candidate"
-        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'positional' WHERE id = %s",
                     (LOW, album))
         _residue()
+        assert _asked(cur, album) is None
+
+
+def test_a_group_the_ai_canon_gave_gives_way_to_a_sure_pick_and_stays_on_an_abstention(node):
+    """AI-CANON-ALBUM R3: a group the AI canon gave is a judgment the rule's
+    sure verdict replaces. Its abstention stands while the album is as it
+    was asked (no second reading, the row kept); asked again, an abstention
+    leaves the AI's group and wakes no AI run (the album has a group); a
+    sure pick replaces it."""
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur)
+        assert _residue()["abstained"] == {"no_candidate": 1}
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai' WHERE id = %s",
+                    (LOW, album))
+        assert _residue()["asked"] == 0
+        assert _asked(cur, album)[0] == "no_candidate"
+        cur.execute("UPDATE media_files SET duration_seconds = duration_seconds + 1 WHERE track_number = 1")
+        st = _residue()
+        assert (st["asked"], st["abstained"], st["abstained_albums"]) == (1, {"no_candidate": 1}, [])
+        assert _group_of(cur, album) == (LOW, "ai")
+        cur.execute("""INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', '"20261214"')
+                       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""")
+        rg, _rel, _recs = _group(s, cur, "Drumming", c, (0, 0, 0, 0))
+        st = _residue()
+        assert (st["asked"], st["bound"]) == (1, 1)
+        assert _group_of(cur, album) == (rg, "overlap_verified")
         assert _asked(cur, album) is None
 
 

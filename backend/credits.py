@@ -480,11 +480,13 @@ def _same(order: List[str], row: List[tuple], named: Dict[str, str], folded: Dic
 ALBUM_CREDITS_CHANNEL = "sautium_album_credits"
 _ALBUM_BATCH = 200
 
-# The albums with a copy (a variant here or at an HQPlayer) bound to a group.
+# The albums with a copy (a variant here or at an HQPlayer) bound to a group
+# — never one the AI canon gave: its credit would mint and own artists on a
+# judgment, which nothing derives from (AI-CANON-ALBUM).
 _OWNED_BOUND_SQL = """
     SELECT al.id::text AS album_id, al.musicbrainz_id::text AS rg
       FROM albums al
-     WHERE al.musicbrainz_id IS NOT NULL
+     WHERE al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai'
        AND EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)"""
 
 # The albums whose credit of their current group is not here, and those
@@ -496,6 +498,7 @@ _DUE_SQL = f"""
     UNION
     SELECT ac.album_id::text FROM album_credits ac JOIN albums al ON al.id = ac.album_id
      WHERE ac.release_group IS DISTINCT FROM al.musicbrainz_id
+        OR al.mb_match_confidence = 'ai'
         OR NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)"""
 
 _PAIRS = "unnest(CAST(%(a)s AS uuid[]), CAST(%(g)s AS uuid[])) AS x(album_id, rg)"
