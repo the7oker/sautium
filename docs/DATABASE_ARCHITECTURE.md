@@ -212,7 +212,19 @@ and the lift its copy's as its transaction's first statement
 (`scanner.folder_stripes`: a copy root hashed onto 256 advisory locks per
 sink, taken in ascending order, so two importers never wait for each other);
 a copy the import made other than the one asked is not lifted, and its
-artist stays due. A share carries the kind; a row that arrived
+artist stays due. What the cascade leaves of an artist's tracks in loose
+copies — his own or another artist's (a remix, a feature) — binds one
+track at a time (since 2026-12-14, LOOSE-MATCH-1 B-445;
+`canon.content._loose_residue`): the track layer's own match over those
+files alone and its gates (a dominant artist MBID carrying at least 60 % of
+the hits, a lone hit only on an exact title), under an MBID the plan binds
+the artist to (its verified albums' and lifts'), written in `apply_artist`'s
+one transaction after its lifts; a copy the plan lifts is never in it. A
+node fed by slices re-makes it on MusicBrainz's answers as the track layer
+does. An artist whose albums are only loose copies no pass verifies or
+lifts is the track layer's (`canonicalize_trackonly`), as one with no album
+is. The bucket keeps no group, and no identity rule changes: a bound loose
+file is titled as any bound file is (`bound_title`, below). A share carries the kind; a row that arrived
 without it takes it from the files' scan. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
@@ -846,7 +858,8 @@ cascade's re-pick, the one at the file's position first, and in the
 track layer's stamp, now per file and after the pass's album layer — a
 group track with a length only within the layer's tolerance; an album's
 group set or changed wakes the track-only artists of its files
-(`trg_albums_group_wakes_track_layer`); `db_migrate`'s `canon_cost2_v1`
+(`trg_albums_group_wakes_track_layer`; not one whose only albums are loose
+copies, whom the track layer takes since 2026-12-14 — B-451); `db_migrate`'s `canon_cost2_v1`
 woke the owned canon).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
