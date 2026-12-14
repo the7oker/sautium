@@ -20,7 +20,7 @@ import psycopg2
 
 from desktop.api_client import BackendAPIClient
 from desktop.backend_serve import ASK_CHANNEL, P2P_LOOP, SYNC_LOOP, LoopsStopped
-from desktop.p2p import load_meter, master_node, sync_queries, sync_walk
+from desktop.p2p import load_meter, master_node, node_hints, sync_queries, sync_walk
 from desktop.p2p.chat_client import (ChatClient, ClientIdentity,
                                      public_addresses, replied_friends, upnp_heuristic)
 from desktop.p2p.chat_service import ChatService
@@ -147,6 +147,10 @@ class P2PManager:
         # Docker backend) — built with the chat client.
         self._diag: Optional[DiagWorker] = None
         self._relay_cap_task: Optional[asyncio.Task] = None
+        # The capability directory's volunteer side (node_hints.Volunteer,
+        # the Docker node's too), woken by the verdict
+        self._volunteer: Optional[node_hints.Volunteer] = None
+        self._volunteer_task: Optional[asyncio.Task] = None
 
     @property
     def is_running(self) -> bool:
@@ -546,9 +550,8 @@ class P2PManager:
                 if self._diag:
                     await self._diag.start()
             self._relay_cap_task = asyncio.create_task(self._relay_cap_loop())
-            self._directory_register_task = asyncio.create_task(
-                self._directory_register_loop()
-            )
+            self._volunteer = self._build_volunteer()
+            self._volunteer_task = asyncio.create_task(self._volunteer.run())
 
             # Sync triggers: NOTIFY sautium_sync_request (the backend
             # after a scan that added files), a LAN peer appearing
@@ -776,7 +779,7 @@ class P2PManager:
                      self._auto_sync_task,
                      *self._mb_cycle_tasks, *self._lb_cycle_tasks,
                      self._upnp_renewal_task,
-                     self._relay_cap_task):
+                     self._relay_cap_task, self._volunteer_task):
             if task:
                 task.cancel()
                 try:
@@ -1231,12 +1234,15 @@ class P2PManager:
 
     async def _apply_reachability(self, status: str, _detail: str) -> None:
         """The verdict's consumers here (the chat client holds and records
-        it): the DHT's own announces, the relay role, and a certificate
-        still waited for — a verdict turned reachable is a peer or the
-        master's call-back that reached this node over the internet."""
+        it): the DHT's own announces, the relay role, the directory's
+        listing, and a certificate still waited for — a verdict turned
+        reachable is a peer or the master's call-back that reached this node
+        over the internet."""
         if status == "reachable" and self._verdict != "reachable":
             self._authority_may_answer()
         self._verdict = status
+        if self._volunteer is not None:
+            self._volunteer.wake()
         if self._dht_service:
             self._dht_service.set_announces_enabled(
                 status not in ("cgnat", "unreachable"))
@@ -1298,40 +1304,35 @@ class P2PManager:
             for pk in list(self._sync_server._relay_clients):
                 self._sync_server._wake.close(pk)
 
-    async def _directory_register_loop(self) -> None:
-        """The volunteer side of the capability directory (Ф16c): while this
-        node is REACHABLE (and not the master — it publishes /master-hint),
-        re-register hourly so DHT-less clients can find sync/slices/relay
-        beyond the master. The Worker's TTL (2 h) makes a vanished node
-        disappear on its own."""
+    def _build_volunteer(self) -> node_hints.Volunteer:
+        """This node's side of the capability directory (the Docker node's
+        rule too, backend/main._build_volunteer): listed while it has an
+        account, its verdict says reachable at the port peers dial, it has
+        something to offer and its listener holds the port — never the
+        master. Woken by the verdict and the sharing and relay switches."""
+        return node_hints.Volunteer(
+            identity=self._volunteer_identity,
+            reachable=lambda: self._reachability_status == "reachable",
+            port=self._announce_port, caps=self._directory_caps, answers=self._holds_peer_port)
+
+    @staticmethod
+    def _volunteer_identity():
         from desktop.node_identity import get_account_info, sign_message
-        from desktop.p2p import node_hints
-        while self._running:
-            try:
-                account = get_account_info()
-                if (account and self._reachability_status == "reachable"
-                        and not master_node.is_master()):
-                    caps = ["sync"]
-                    if self._sync_server.mb_dump_version():
-                        caps.append("mbdump")
-                    elif self.config.get("mb_slice", {}).get("serve", True):
-                        caps.append("mbslices")
-                    if self._sync_server.lb_dump_version():
-                        caps.append("lbdump")
-                    elif self.config.get("lb_slice", {}).get("serve", True):
-                        caps.append("lbslices")
-                    if self._read_setting("p2p.relay_enabled") is not False:
-                        caps.append("relay")
-                    port = ((self._upnp.get_external_port(self._http_port)
-                             if self._upnp else None) or self._http_port)
-                    await asyncio.get_event_loop().run_in_executor(
-                        None, node_hints.register,
-                        account["public_key_hex"], sign_message, port, caps)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.debug(f"directory registration cycle: {e}")
-            await asyncio.sleep(3600)
+        account = get_account_info()
+        return (account["public_key_hex"], sign_message) if account else None
+
+    async def _directory_caps(self) -> list:
+        """What the directory lists this node for (node_hints.capabilities):
+        read off the loop — the switches' reads go to the database."""
+        def read() -> list:
+            return node_hints.capabilities(
+                serving=self._passing_on(),
+                mb_dump=bool(self._sync_server.mb_dump_version()),
+                mb_slices=self.config.get("mb_slice", {}).get("serve", True),
+                lb_dump=bool(self._sync_server.lb_dump_version()),
+                lb_slices=self.config.get("lb_slice", {}).get("serve", True),
+                relay=self._read_setting("p2p.relay_enabled") is not False)
+        return await asyncio.get_running_loop().run_in_executor(None, read)
 
     async def _poll_pending_accepts(self):
         """The start's pickup: the acceptances of our invites, and the adds
@@ -1404,7 +1405,7 @@ class P2PManager:
         """
         await sync_walk.listen(self.db_dsn, (
             "sautium_chat", "sautium_diag", "sautium_diag_consent", "sautium_identity_rotated",
-            "sautium_identity_cert", "sautium_relay_off", ASK_CHANNEL,
+            "sautium_identity_cert", "sautium_relay_off", "sautium_relay_on", ASK_CHANNEL,
         ), self._db_notes, lambda: self._running, on_listening=self._db_listening,
             diag_record=self._diag_record, on_stopped=partial(self._loops_stopped.stopped, P2P_LOOP))
 
@@ -1431,13 +1432,15 @@ class P2PManager:
         elif channel in ("sautium_diag", "sautium_diag_consent"):
             if self._diag:
                 self._diag.notes({channel})
-        elif channel == "sautium_relay_off":
-            if self._sync_server:
+        elif channel in ("sautium_relay_off", "sautium_relay_on"):
+            if channel == "sautium_relay_off" and self._sync_server:
                 # The owner switched relaying off: the slots held end
                 # now, and the capability goes with them.
                 self._sync_server.close_relay_clients()
                 if self._dht_service:
                     self._dht_service.withdraw_capability("relay")
+            if self._volunteer is not None:
+                self._volunteer.wake()
         elif channel == "sautium_identity_rotated":
             if self._on_identity_rotated_cb:
                 self._on_identity_rotated_cb()
@@ -1545,6 +1548,8 @@ class P2PManager:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)
             self._lan_discovery.set_beaconing(passing_on and not self._no_listener)
+            if self._volunteer is not None:
+                self._volunteer.wake()
             if on and self._sharing_read is False:
                 self._walk.request("sharing")
             self._sharing_read = on

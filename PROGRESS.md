@@ -3172,6 +3172,55 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
   carries it by track and kind, and never the acceptance: a node set up
   anew asks for the terms again (the owner's answers of 2026-12-14).
 
+### A reachable node lists itself in the directory, on either runtime (2026-12-14)
+
+DOCKER-HINTS-1 (B-430, PEX-CHECK-1's side finding). The Worker's capability
+directory shipped on 2026-08-22 with only the launcher listing itself: a
+Docker node then had no reachability verdict (it took itself for reachable)
+and no UPnP, so listing it would have named addresses nobody had tried.
+When the verdict and host networking reached it (2026-11-17), the listing
+did not follow, and a reachable Pi was a volunteer only the DHT and the LAN
+could find. No rule kept it out; the Worker refuses only the master.
+
+- **One rule, in `desktop/`** (`node_hints.Volunteer`, `capabilities`): the
+  launcher's loop moved there and both runtimes build it. Listed only when
+  it is not the master, has a key, its verdict says reachable at the port
+  peers dial, and its peer surface answers there.
+- **Asked at events, renewed at the directory's own pace**: the verdict
+  (which a mapping made or moved asks again) and the identity's event wake
+  it; the hour is what the Worker's 2 h keep forces. The launcher's first
+  look used to come at its start, before any verdict, so a reachable
+  launcher was listed about an hour after every start; it is listed when its
+  verdict turns reachable now.
+- **A bridge node behind a trusted front is never listed.** The port it
+  names is the front's on the host, which the container cannot dial; its
+  own surface behind the front speaks plain HTTP. A check it cannot make is
+  a no. A bridge node with a plain forward is listed on its verdict.
+- **The master stays out**: it publishes `/master-hint`, which clients ask
+  last by design; a master in the directory would be one more volunteer
+  everyone could pick first.
+- **The listing follows the owner's switches** (the security review's L3, the
+  design session's word): this slice began listing Docker nodes whose owner
+  may have turned sharing off. While the node passes nothing on, its sync,
+  slice and dump capabilities go (their routes answer 403); relay follows
+  its own switch; with both off nothing is registered. Each move wakes the
+  listing — a new `NOTIFY sautium_relay_on` beside `sautium_relay_off` for
+  the launcher, `relay_hooks` and `sharing_hooks` in a Docker node's process.
+  The Worker has no withdrawal and none was added (its deploys are the
+  owner's): an entry made before the switches went off lapses within 2 h.
+  The launcher listed this way before too, and the DHT's own capability
+  announces still do (B-440).
+- **IPv4, and a retry inside the entry's life** (review M1, L2): a
+  registration goes over IPv4 alone — the Worker records the family it
+  sees, both peer surfaces listen on IPv4 — and one the Worker did not take
+  is asked again after 15 min or its `Retry-After`, not at the 2 h edge
+  where the entry had already lapsed. Inherited from the launcher's loop.
+- **Known limits**: nodes of one account hold one key, so they share one
+  entry (the last registration wins) and the key's daily cap at the Worker.
+  The verdict keeps no port of its own (B-441): after a lost mapping, until
+  the next probe, the listing — as the DHT's announce — names the fallback
+  port, where a client's pinned handshake fails.
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts

@@ -327,8 +327,10 @@ that only the launcher asked for MB slices), the client half of chat,
 seeded no Support contact, made no handshake, delivered nothing and took
 itself for reachable), the support diagnostics worker,
 `desktop.p2p.diag_worker` (since 2026-11-21 — before that a Docker node
-answered no warrant and sent no report) and the DHT,
-`desktop.p2p.dht_service`, instead of mirroring them.
+answered no warrant and sent no report), the capability directory's
+volunteer side, `desktop.p2p.node_hints.Volunteer` (since 2026-12-14 —
+before that a Docker node read the directory and never listed itself), and
+the DHT, `desktop.p2p.dht_service`, instead of mirroring them.
 Anything the two surfaces must agree on *exactly* — the
 seal-verification gate, the carry SQL, the DHT announce query, the walk —
 lives there and is imported, not copied.
