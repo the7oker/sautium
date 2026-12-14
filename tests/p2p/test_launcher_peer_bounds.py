@@ -222,7 +222,8 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     and no mapping made again (the manager's own gate), the LAN beacon off
     whatever the sharing switch says, and the verdict "unreachable" at once
     and at every probe after — the DHT's own announces, the relay role and
-    the directory's registration follow it. The stop before a restart
+    the directory's listing (node_hints.Volunteer: the verdict and the
+    listener both its gates) follow it. The stop before a restart
     leaves no stopped site behind (a stale one wedged every later
     restart)."""
     import logging
@@ -264,30 +265,18 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     monkeypatch.setattr(client, "_write_settings", written)
     registered = []
     monkeypatch.setattr(node_identity, "get_account_info", lambda: {"public_key_hex": node.pub})
-    monkeypatch.setattr(p2p_manager.master_node, "is_master", lambda: False)
+    monkeypatch.setattr(p2p_manager.master_node, "_role", False)
     monkeypatch.setattr(node_hints, "register", lambda pub, sign, port, caps: registered.append(port))
     monkeypatch.setattr(manager._sync_server, "mb_dump_version", lambda: None)
     monkeypatch.setattr(manager._sync_server, "lb_dump_version", lambda: None)
-
-    class _OnePass:
-        """The directory loop's hour: one pass, then the loop ends."""
-        def __getattr__(self, name):
-            return getattr(asyncio, name)
-
-        @staticmethod
-        async def sleep(_seconds):
-            manager._running = False
+    manager._volunteer = manager._build_volunteer()
 
     def broken():
         raise OSError("the identity folder cannot be written")
 
     async def directory_pass():
-        manager._running = True
-        monkeypatch.setattr(p2p_manager, "asyncio", _OnePass())
-        try:
-            await manager._directory_register_loop()
-        finally:
-            monkeypatch.setattr(p2p_manager, "asyncio", asyncio)
+        manager._volunteer._listed = None          # the hour: what was listed is due again
+        await manager._volunteer.step()
 
     async def go():
         manager._sharing_lock = asyncio.Lock()
@@ -326,6 +315,79 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
         "cannot be written — P2P goes on without it until the launcher's next start"]
     assert said == [("beacon", False), ("announces", False), ("withdrawn", "relay"),
                     ("verdict", "unreachable"), ("beacon", False)]
+
+
+def test_the_launcher_lists_itself_as_before_and_at_its_verdict(monkeypatch):
+    """The launcher's side of the directory (P2PManager._build_volunteer, on
+    the rule node_hints.Volunteer holds for both runtimes) lists what it
+    listed before: sync; its dump, else its slices unless its config serves
+    none; relay unless the switch is off — at the port peers dial, the
+    router's external one when mapped. Nothing while it has no account, while
+    it is the master, or while its verdict is short of reachable; a verdict
+    turned reachable lists it at once (until 2026-12-14 the first look came
+    at the start, before any verdict, and the next an hour later)."""
+    import threading
+
+    from desktop import node_identity
+    from desktop.backend_serve import LoopsStopped
+    from desktop.p2p import node_hints
+    from tests.p2p.pinned_peer import Node
+
+    node = Node("launcher")
+    manager = p2p_manager.P2PManager("dbname=unused", {"mb_slice": {"serve": False}},
+                                     LoopsStopped(lambda: manager.db_dsn))
+    manager._http_port, manager._no_listener = 19000, False
+    manager._upnp = SimpleNamespace(get_external_port=lambda port: 24680 if port == 19000 else None)
+    manager._sync_server = SimpleNamespace(mb_dump_version=lambda: None,
+                                           lb_dump_version=lambda: "2026-12-01")
+    switches = {}
+    manager._read_setting = switches.get
+    manager._chat_client = SimpleNamespace(reachability="unknown")
+    account = {"public_key_hex": node.pub}
+    monkeypatch.setattr(node_identity, "get_account_info", lambda: dict(account) if account else None)
+    monkeypatch.setattr(node_identity, "sign_message", node.key.sign)
+    monkeypatch.setattr(p2p_manager.master_node, "_role", False)
+    sent, listed = [], threading.Semaphore(0)
+
+    def register(pub, sign, port, caps):
+        sent.append((pub, port, caps))
+        listed.release()
+        return True
+    monkeypatch.setattr(node_hints, "register", register)
+
+    async def go():
+        manager._volunteer = manager._build_volunteer()
+        task = asyncio.create_task(manager._volunteer.run())
+        await asyncio.sleep(0.05)
+        assert sent == []                                       # the start: no verdict yet
+        manager._chat_client.reachability = "reachable"
+        await manager._apply_reachability("reachable", "master probe connected")
+        assert await asyncio.to_thread(listed.acquire, True, 5)
+        assert sent == [(node.pub, 24680, ["lbdump", "relay", "sync"])]
+        task.cancel()
+        # the launcher's own settings, one by one
+        volunteer = manager._build_volunteer()
+        manager.config = {}
+        switches["p2p.relay_enabled"] = False
+        manager._sync_server.lb_dump_version = lambda: None
+        assert await volunteer.step() is True
+        assert sent[-1][2] == ["lbslices", "mbslices", "sync"]
+        unlisted = {
+            "no account": (lambda: account.clear(), lambda: account.update(public_key_hex=node.pub)),
+            "the master": (lambda: setattr(p2p_manager.master_node, "_role", True),
+                           lambda: setattr(p2p_manager.master_node, "_role", False)),
+            "unreachable": (lambda: setattr(manager._chat_client, "reachability", "cgnat"),
+                            lambda: setattr(manager._chat_client, "reachability", "reachable")),
+            "no listener": (lambda: setattr(manager, "_no_listener", True),
+                            lambda: setattr(manager, "_no_listener", False)),
+        }
+        for why, (fail, restore) in unlisted.items():
+            fail()
+            assert await manager._build_volunteer().step() is False, why
+            restore()
+        assert len(sent) == 2
+        assert await manager._build_volunteer().step() is True     # every gate open again
+    asyncio.run(go())
 
 
 def test_a_stored_reply_wakes_that_friends_stream():

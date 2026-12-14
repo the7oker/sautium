@@ -669,6 +669,27 @@ An unreachable node **suppresses its own DHT announces**
 (`set_announces_enabled`): a dead address in the DHT pollutes everyone's
 lookups. Lookups and the LAN beacon keep working.
 
+Only a reachable node **lists itself in the Worker's capability directory**
+(`/node-hints`, where a client whose DHT is dead asks for 20 random
+volunteers per capability) — on both runtimes since 2026-12-14
+(DOCKER-HINTS-1, B-430). Before, a Docker node read the directory and never
+listed itself: the volunteer side shipped on 2026-08-22, when a Docker node
+had no verdict of its own. One rule, `node_hints.Volunteer`: not the master
+(it publishes `/master-hint`, the clients' last tier, and the Worker refuses
+it), an identity, the verdict `reachable` at the port peers dial, and the
+peer surface answering there — a launcher's listener held; a Docker node's
+`answers_as_peer_surface` on the port its host answers peers on, the check
+its router's mapping asks too (on a bridge, the container's own surface,
+the forward beyond it the verdict's to test). A bridge node behind a trusted
+front is never listed: the front's port is the host's, out of the
+container's sight. It is asked at the verdict, which a mapping made or moved
+asks again, and at the identity's event, and renewed hourly: the Worker
+keeps an entry 2 h and nothing is withdrawn, so a node gone or no longer
+reachable drops out on its own. What it is listed for is one function too
+(`node_hints.capabilities`): sync; per dump family its dump, else its slices
+where it serves them; relay with its switch. The address is the one the
+Worker's edge sees, never the node's word.
+
 ---
 
 ## Data Format for P2P Exchange
@@ -2301,4 +2322,5 @@ not exist.
 - `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` — The LB slice protocol (per-artist-MBID signed blobs, versioned serve/verify/import, the pending pool — an opened page's MBIDs and a random draw of the owned and engaged) and the requester cycle shared by the launcher's P2PManager and the Docker backend (sources through `slice_sources.py`, `min_version`, one request to a source a minute, an opened page's MBIDs asked at once)
 - `backend/notary.py` + `backend/sign_audio.py` — The sealing owner (one thread, woken by every producer of signable state) and its two stages: `sign()` author-signs at once, `stamp()` Merkle-batches + Worker-timestamps on the notary's cadence
 - `desktop/p2p/chat_client.py` — The client half of chat, one implementation for the launcher's P2PManager and the Docker backend (`p2p_chat.start_client`): the friends' addresses, the Support contact and the handshakes, the outbox (direct push, relay forward with the recipient's receipt, the master's Worker mailbox — "kept", not delivered, until a proof), the history pull, the wake streams it holds, the reachability verdict; the master runs none, a launcher-mode backend builds none (one deliverer per database)
+- `desktop/p2p/node_hints.py` — The capability directory on both runtimes: `fetch` (20 random fresh volunteers per capability, cached per capability, the master hint a separate last tier) and `Volunteer`, the one rule of who lists itself and when (§ "Master node + relay protocol"), which the launcher's P2PManager and the Docker backend build alike (`_build_volunteer`)
 - `desktop/p2p/diag_worker.py` + `backend/diag_node.py` — Support diagnostics on a node: the one worker both runtimes run (warrants verified, the person's decision awaited, bundles collected over the runtime's `diag_bundle.Sources`, boxed and uploaded, event reports shipped; one connection of its own), and a Docker node's side of it — built beside its chat client, its LISTEN, its sources (a config view, its own API on loopback through `diag_bundle.BACKEND_READS`, the host agent's report asked and awaited as an event), `node.started` once the Web UI's server listens

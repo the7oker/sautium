@@ -3172,6 +3172,34 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
   carries it by track and kind, and never the acceptance: a node set up
   anew asks for the terms again (the owner's answers of 2026-12-14).
 
+### A reachable node lists itself in the directory, on either runtime (2026-12-14)
+
+DOCKER-HINTS-1 (B-430, PEX-CHECK-1's side finding). The Worker's capability
+directory shipped on 2026-08-22 with only the launcher listing itself: a
+Docker node then had no reachability verdict (it took itself for reachable)
+and no UPnP, so listing it would have named addresses nobody had tried.
+When the verdict and host networking reached it (2026-11-17), the listing
+did not follow, and a reachable Pi was a volunteer only the DHT and the LAN
+could find. No rule kept it out; the Worker refuses only the master.
+
+- **One rule, in `desktop/`** (`node_hints.Volunteer`, `capabilities`): the
+  launcher's loop moved there and both runtimes build it. Listed only when
+  it is not the master, has a key, its verdict says reachable at the port
+  peers dial, and its peer surface answers there.
+- **Asked at events, renewed at the directory's own pace**: the verdict
+  (which a mapping made or moved asks again) and the identity's event wake
+  it; the hour is what the Worker's 2 h keep forces. The launcher's first
+  look used to come at its start, before any verdict, so a reachable
+  launcher was listed about an hour after every start; it is listed when its
+  verdict turns reachable now.
+- **A bridge node behind a trusted front is never listed.** The port it
+  names is the front's on the host, which the container cannot dial; its
+  own surface behind the front speaks plain HTTP. A check it cannot make is
+  a no. A bridge node with a plain forward is listed on its verdict.
+- **The master stays out**: it publishes `/master-hint`, which clients ask
+  last by design; a master in the directory would be one more volunteer
+  everyone could pick first.
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts
