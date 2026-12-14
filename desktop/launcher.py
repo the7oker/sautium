@@ -1850,17 +1850,13 @@ class LauncherApp(ctk.CTk):
                     text="Refreshing gear registries..."))
                 reg = self.api_client.refresh_gear_registries()
                 if reg:
-                    spk = (reg.get("spinorama") or {}).get("entries")
-                    hp = (reg.get("autoeq") or {}).get("entries")
-                    parts = []
-                    if spk is not None:
-                        parts.append(f"{spk} speakers")
-                    if hp is not None:
-                        parts.append(f"{hp} headphone curves")
-                    msg = ("Registries refreshed: " + ", ".join(parts)) if parts \
-                        else "Registries: " + "; ".join(
-                            str(v.get("error") or v.get("skipped") or "ok")
-                            for v in reg.values() if isinstance(v, dict))
+                    # Each registry by name: one that failed beside one that
+                    # refreshed is said, never hidden behind the other's count.
+                    units = {"spinorama": "speakers", "autoeq": "headphone curves"}
+                    msg = "Registries: " + "; ".join(
+                        f"{name}: {v['entries']} {units[name]}" if v.get("entries") is not None
+                        else f"{name}: {v.get('error') or v.get('skipped')}"
+                        for name, v in reg.items() if name in units)
                 else:
                     msg = "Registries skipped (backend offline)"
                 self.ui_call(lambda m=msg: self._progress_text.configure(text=m))
