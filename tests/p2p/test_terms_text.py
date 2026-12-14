@@ -6,6 +6,7 @@ logic, but for git, which the round trip runs (skipped without it)."""
 
 import hashlib
 import logging
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,12 +17,25 @@ from desktop.p2p import terms
 
 REPO = Path(__file__).resolve().parents[2]
 
+# Version 1 as the owner approved it (2026-12-14: clause 3 without its
+# sentence on commercial licences of the code). A wording change before the
+# version ships changes the file, the code's hash and this line together.
+V1_SHA256 = "a004e329a1b69bfc34788eb689c9092fddd4c1a3de4183cf3eac7a936e1a8ce8"
+
 
 def test_the_file_is_the_text_whose_hash_the_code_holds():
     raw = terms.path().read_bytes()
     assert terms.path() == REPO / "desktop" / "p2p" / "TERMS.md"
     assert hashlib.sha256(raw).hexdigest() == terms.TEXTS[terms.current_version()]
-    assert terms.current_version() == 1
+    assert terms.current_version() == 1 and terms.TEXTS[1] == V1_SHA256
+
+
+def test_the_text_names_no_commercial_licence_of_the_code():
+    """The code's one licence is the one the preamble names, in each
+    language; clause 3 says no more of it than "under its licence"."""
+    text = terms.path().read_text(encoding="utf-8")
+    assert re.findall(r"\w*commercial\w*", text, re.I) == ["Noncommercial", "Noncommercial"]
+    assert "комерці" not in text.lower()
 
 
 def test_the_bytes_are_lf_utf8_and_end_with_a_line_end():
