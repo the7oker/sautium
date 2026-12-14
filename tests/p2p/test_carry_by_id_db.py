@@ -127,6 +127,21 @@ def test_a_slot_under_an_anchored_album_vouches_for_a_phantom_anchored_artist(pu
     assert _offered(pusher) == {track: [recording]}
 
 
+def test_a_slot_under_a_group_the_ai_canon_gave_vouches_for_nothing(pusher):
+    """AI-CANON-ALBUM: the AI canon's group is a judgment, not MusicBrainz's
+    own release group — no anchor for an artist guess."""
+    with pusher.cursor() as cur:
+        track = _track(cur, "Streamed", str(uuid.uuid4()), anchor="phantom")
+        seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), first_hand=True)
+        cur.execute("DELETE FROM track_mbids WHERE track_id = %s", (track,))
+        album = str(uuid.uuid4())
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id, mb_match_confidence) VALUES (%s, 'LP', %s, 'ai')",
+                    (album, str(uuid.uuid4())))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid)
+                       VALUES (%s, %s, 1, %s)""", (album, track, str(uuid.uuid4())))
+    assert _offered(pusher) == {}
+
+
 def test_an_owned_track_is_matched_by_its_binding_alone(carrier):
     recording = str(uuid.uuid4())
     with carrier.cursor() as cur:

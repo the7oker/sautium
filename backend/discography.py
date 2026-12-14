@@ -258,7 +258,8 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     """Persist one missing release-group as a phantom album + artist link.
     Returns ``(album_id, inserted)``; album_id is None when the UUID
     collided with an owned row, with a row another author gave (its group
-    is its author's word, never rebound here), or with a phantom bound to
+    is its author's word, never rebound here), with a row the AI canon
+    grouped (a copy gone, its row held by slots), or with a phantom bound to
     another group of `shelf` (the reconcile's missing groups — the guard
     suppressed the upsert).
 
@@ -287,10 +288,13 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     from canon.identity import AUTHORED_ELSEWHERE
     # The group's row with a copy first, then an imported one (a seed's, a
     # share's), then by id: with several rows the
-    # same one every time (B-262).
+    # same one every time (B-262). Never a row the AI canon grouped: its
+    # group is a judgment of the copy it had, no row of the group's to mint
+    # a tracklist on once the copy is gone.
     existing = db_query_one("""
         SELECT al.id::text FROM albums al
          WHERE al.musicbrainz_id = %(rg)s::uuid
+           AND al.mb_match_confidence IS DISTINCT FROM 'ai'
          ORDER BY EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id) DESC,
                   al.imported DESC, al.id
          LIMIT 1""", {"rg": rg["rg_mbid"]})
@@ -331,6 +335,7 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                     SELECT 1 FROM album_variants av WHERE av.album_id = albums.id
                 )
                   AND NOT {AUTHORED_ELSEWHERE.format(a="albums")}
+                  AND albums.mb_match_confidence IS DISTINCT FROM 'ai'
                   AND (albums.musicbrainz_id IS NULL
                        OR NOT (albums.musicbrainz_id::text = ANY(%(shelf)s)))
             RETURNING id, (xmax = 0) AS inserted
@@ -1166,7 +1171,7 @@ def remint_tracklists(artist_name: Optional[str] = None,
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id AND aa.role = 'primary'
         JOIN artists a ON a.id = aa.artist_id
-        WHERE al.musicbrainz_id IS NOT NULL
+        WHERE al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai'
           AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
           {"AND a.name = %(name)s" if artist_name else ""}
           {"AND al.id = ANY(CAST(%(ids)s AS uuid[]))" if album_ids is not None else ""}
@@ -1912,7 +1917,7 @@ def backfill_tracklists(limit: Optional[int] = None) -> Dict[str, int]:
             ORDER BY ar.name
             LIMIT 1
         ) a ON true
-        WHERE al.musicbrainz_id IS NOT NULL
+        WHERE al.musicbrainz_id IS NOT NULL AND al.mb_match_confidence IS DISTINCT FROM 'ai'
           AND NOT EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id)
           AND NOT EXISTS (SELECT 1 FROM album_tracks at WHERE at.album_id = al.id)
         ORDER BY al.id

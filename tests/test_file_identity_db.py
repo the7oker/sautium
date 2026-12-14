@@ -192,6 +192,52 @@ def test_a_print_of_another_length_or_off_the_copys_release_is_not_taken(cur, mb
     assert _on(cur, "Voglio restare cosi") == [str(track_uuid("Voglio restare così", "Andrea Bocelli"))]
 
 
+def test_a_group_the_ai_canon_gave_prints_no_title(cur, mb, library):
+    """AI-CANON-ALBUM R6: the AI canon's group is a judgment, and a judgment
+    shapes no id — a release of it prints nothing: the file reads as on an
+    album with no group. The same group another tier verified prints its
+    spelling, as the rule says."""
+    _import(_md(library, "Verano", 1, "Senorita", "Lena Marovic", album="Verano"))
+    rec = _on_release(cur, mb, "Verano", "Señorita", "Lena Marovic")
+    cur.execute("UPDATE mb_recording SET name = 'Señorita (Radio Edit)' WHERE gid = %s", (rec,))
+    _bind(cur, "Senorita", rec)
+    cur.execute("SELECT musicbrainz_id::text AS g FROM albums WHERE musicbrainz_id IS NOT NULL")
+    group = cur.fetchone()["g"]
+    cur.execute("UPDATE albums SET mb_match_confidence = 'ai' WHERE musicbrainz_id = %s", (group,))
+    _settle()
+    as_tagged = [str(track_uuid("Senorita", "Lena Marovic"))]
+    assert _on(cur, "Senorita") == as_tagged
+    cur.execute("UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL WHERE musicbrainz_id = %s",
+                (group,))
+    _settle()
+    assert _on(cur, "Senorita") == as_tagged
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                "WHERE id IN (SELECT album_id FROM album_variants WHERE directory_path LIKE '%%/Verano')", (group,))
+    _settle()
+    assert _on(cur, "Senorita") == [str(track_uuid("Señorita", "Lena Marovic"))]
+
+
+def test_the_orm_reads_every_confidence_a_group_is_held_at(cur):
+    """The scanner loads an album through the ORM: a confidence its enum
+    lacks fails the load, and every new file of the album with it."""
+    import models
+    cur.execute("SELECT e.enumlabel AS v FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid "
+                "WHERE t.typname = 'mb_match_confidence' ORDER BY e.enumsortorder")
+    assert list(models.MbMatchConfidenceEnum.enums) == [r["v"] for r in cur.fetchall()]
+
+
+def test_a_new_file_of_an_album_the_ai_canon_grouped_is_imported(cur, library):
+    _import(_md(library, "Verano", 1, "Senorita", "Lena Marovic", album="Verano"))
+    cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai'", (mbid(),))
+    stats = {}
+    scanner.import_metadata([_md(library, "Verano", 2, "Otra", "Lena Marovic", album="Verano")],
+                            sink=scanner.LOCAL_FILES, stats=stats)
+    assert (stats["added"], stats["errors"]) == (1, 0)
+    cur.execute("SELECT count(DISTINCT av.album_id) AS n, count(*) AS f FROM media_files mf "
+                "JOIN album_variants av ON av.id = mf.album_variant_id")
+    assert dict(cur.fetchone()) == {"n": 1, "f": 2}
+
+
 def _three_prints(cur, mb, folder, artist, artist_gid, recording_name, prints, seconds=191):
     """A recording MusicBrainz names `recording_name`, credited to `artist`,
     at position 1 of three releases of one group, each printing its track as

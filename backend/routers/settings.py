@@ -1743,9 +1743,10 @@ def _ai_state() -> Dict[str, Any]:
         mb_dump = False
     with _aicanon_lock:
         canon_job = dict(_aicanon)
-    from canon.ai_canon import waiting_names
+    from canon import ai_album
+    from canon.ai_canon import not_sure, waiting_names
     canon_job["waiting"] = waiting_names()
-    from canon.ai_canon import not_sure
+    canon_job["albums_waiting"] = ai_album.waiting()
 
     return {
         "provider":       provider,
@@ -1764,6 +1765,7 @@ def _ai_state() -> Dict[str, Any]:
             "mb_dump":   mb_dump,   # the tier resolves against the local MB dump
             "job":       canon_job,
             "not_sure":  not_sure(),   # remembered picks no run applied, by level
+            "albums_not_sure": ai_album.not_sure(),
         },
     }
 

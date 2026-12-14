@@ -428,3 +428,54 @@ def test_an_authors_row_at_the_name_key_is_never_rebound_to_another_group(cur, l
         None, [group]) == (None, False)
     cur.execute("SELECT musicbrainz_id::text AS g, release_year FROM albums WHERE id = %s", (aid,))
     assert tuple(cur.fetchone().values()) == (other, None)
+
+
+# ── a group the AI canon gave (AI-CANON-ALBUM: display-only) ──────────────
+
+def test_a_merge_keeps_no_group_the_ai_gave_over_one_the_other_row_holds(cur, library):
+    """Two rows meet in an identity merge: the target holds a group the AI
+    canon gave, the other one MusicBrainz's genres came with. The merged row
+    takes the other's group, so those genres stay with the group they came
+    from."""
+    from canon.identity import _update_album_uuid
+    from database import session_on
+    held, judged = str(uuid.uuid4()), str(uuid.uuid4())
+    a, _ = _mint(cur, held)
+    b, _ = _mint(cur, judged, artist_name="Haruomi Hosono", titles=["Other"])
+    cur.execute("UPDATE albums SET mb_match_confidence = 'overlap_verified' WHERE id = %s", (a,))
+    cur.execute("UPDATE albums SET mb_match_confidence = 'ai' WHERE id = %s", (b,))
+    genre = str(uuid.uuid4())
+    cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'city pop')", (genre,))
+    cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES (%s, %s, 'mb', 3)",
+                (a, genre))
+    db = session_on(cur.connection)
+    try:
+        _update_album_uuid(db, a, b)
+    finally:
+        cur.connection.commit()
+        db.close()
+    cur.execute("SELECT musicbrainz_id::text AS g, mb_match_confidence::text AS c FROM albums WHERE id = %s",
+                (b,))
+    assert tuple(cur.fetchone().values()) == (held, "overlap_verified")
+    cur.execute("SELECT source FROM album_genres WHERE album_id = %s", (b,))
+    assert [r["source"] for r in cur.fetchall()] == ["mb"]
+
+
+def test_a_row_the_ai_canon_grouped_is_never_the_groups_phantom(cur, library):
+    """An album the AI canon grouped whose copy is gone, its row held by its
+    slots: the discography's upsert of the group mints a row of its own and
+    links nothing to it, and no re-mint derives its tracklist from the
+    group."""
+    import discography
+    group = str(uuid.uuid4())
+    judged, _ = _mint(cur, group)
+    cur.execute("UPDATE albums SET mb_match_confidence = 'ai' WHERE id = %s", (judged,))
+    cur.execute("SELECT artist_id::text AS a FROM album_artists WHERE album_id = %s", (judged,))
+    artist = cur.fetchone()["a"]
+    album, inserted = discography._upsert_phantom_album(
+        artist, "Hosono Haruomi", {"rg_mbid": group, "title": "Hosono House", "first_year": 1973},
+        None, [group])
+    assert (album != judged, inserted) == (True, True)
+    cur.execute("SELECT count(*) AS n FROM album_artists WHERE album_id = %s", (judged,))
+    assert cur.fetchone()["n"] == 1
+    assert discography.remint_tracklists(album_ids=[judged])["albums"] == 0

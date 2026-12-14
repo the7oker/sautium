@@ -67,6 +67,7 @@ _CANON_RANK = {"opus": 3, "sonnet": 2, "haiku": 1}
 _STOP = {"the", "a", "an", "and", "of", "his", "her", "with", "de", "la",
          "los", "las", "le", "les", "und", "feat", "ft"}
 _BATCH = 12   # artists per AI call
+_ALBUM_CHUNK = 40   # albums whose context is read under one hold of the dump lock
 _ASK_TIMEOUT_SECONDS = 150
 # A node without the dump shows the model MusicBrainz's own answers for the
 # candidates: at most this many per artist are asked (_answered_candidates).
@@ -1156,7 +1157,60 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 logger.error("ai_canon: the context of %r was not read: %s", a["name"], e)
                 continue
         enriched.append({**it, "n": len(enriched) + 1})
-    total = len(enriched) + len(remembered)
+    # The albums the residue's rule left with candidates (canon.ai_album),
+    # a chunk's context at a time under the dump lock; between chunks the
+    # hold, and the algorithmic canon goes first
+    from canon import ai_album
+    album_todo = ai_album.todo(since=since, artists=artists)
+    album_todo = album_todo[:limit] if limit else album_todo
+    album_memo = ai_album.memo([a["album_id"] for a in album_todo])
+    albums, albums_remembered = [], []
+    for s in range(0, len(album_todo), _ALBUM_CHUNK):
+        _hold()
+        if ai_should_yield():
+            logger.info("ai_canon yielding to algorithmic canon while gathering albums")
+            yield {**done, "yielded": True, **st}
+            return
+        chunk = album_todo[s:s + _ALBUM_CHUNK]
+        with _dump_lock_held() as _got:
+            if not _got:
+                yield {"event": "done", "skipped": "MB dump loading", "canonized": 0}
+                return
+            try:
+                got, waits = ai_album.gather(chunk, checked, dry_run)
+            except Exception as e:
+                # read again one album at a time: one album's failure
+                # never costs the others their turn
+                logger.warning("ai_canon: the albums' context was not read together (%s): one by one", e)
+                got, waits = {}, set()
+                for a in chunk:
+                    try:
+                        one, one_waits = ai_album.gather([a], checked, dry_run)
+                    except Exception as e1:
+                        st["errors"] += 1
+                        logger.error("ai_canon: album %s's context was not read: %s", a["album_id"], e1,
+                                     exc_info=True)
+                        continue
+                    got.update(one)
+                    waits |= one_waits
+        for a in chunk:
+            if a["album_id"] in waits:
+                st["waiting"] += 1
+                if on_wait is not None:
+                    for artist in a["artists"]:
+                        on_wait(artist)
+                continue
+            it = got.get(a["album_id"])
+            if it is None:
+                continue
+            m = album_memo.get(a["album_id"])
+            if m is not None and m["digest"] == it["digest"]:
+                kept += 1
+                if m["kind"] == "unsure" and m["conf"] in applied and m["mbid"]:
+                    albums_remembered.append((it, m))
+                continue
+            albums.append(it)
+    total = len(enriched) + len(remembered) + len(albums) + len(albums_remembered)
     yield {"event": "start", "provider": provider.name, "model": model, "total": total}
 
     # The picks remembered of a level this run applies (and a guarded one
@@ -1250,6 +1304,63 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 except Exception as e:
                     st["errors"] += 1
                     logger.error("ai_canon: the decision on %r failed: %s", it["name"], e)
+        st["processed"] += len(batch)
+        yield {"event": "batch", **st, "items": items}
+
+    # The albums: the picks remembered of a level this run applies, then the
+    # batches asked — each decision landed under the run's lock
+    for s in range(0, len(albums_remembered), _BATCH):
+        _hold()
+        if ai_should_yield():
+            yield {**done, "yielded": True, **st}
+            return
+        chunk, items = albums_remembered[s:s + _BATCH], []
+        with ai_mutations() as _ok:
+            if not _ok:
+                yield {**done, "yielded": True, **st}
+                return
+            for it, m in chunk:
+                try:
+                    ai_album.land(it, {"pick": m["mbid"], "why": m["why"]}, m["conf"], applied, checked,
+                                  dry_run, st, items, on_wait)
+                except Exception as e:
+                    st["errors"] += 1
+                    logger.error("ai_canon: the remembered pick on the album %r failed: %s", it["title"], e)
+        st["processed"] += len(chunk)
+        yield {"event": "batch", **st, "items": items}
+    for batch in ai_album.batches(albums):
+        _hold()
+        if ai_should_yield():
+            logger.info("ai_canon yielding to algorithmic canon at %d/%d", st["processed"], total)
+            yield {**done, "yielded": True, **st}
+            return
+        if provider.name == "claude_code" and not claude_code.auth.signed_in():
+            yield {"event": "done", "provider": provider.name, "model": model,
+                   "stopped": "Claude Code is signed out", **st}
+            return
+        by_n = {n: it for n, it in enumerate(batch, start=1)}
+        for n, it in by_n.items():
+            it["n"] = n
+        items = []
+        try:
+            decisions = _decisions(ai_album.ask(ai_album.prompt(batch), model, provider))   # LLM — lock-free
+        except Exception as e:
+            st["errors"] += 1
+            logger.error("ai_canon album batch failed: %s", e)
+            decisions = []
+        with ai_mutations() as _ok:
+            if not _ok:
+                yield {"event": "done", "provider": provider.name, "model": model, "yielded": True, **st}
+                return
+            for d in decisions:
+                it = by_n.pop(d["n"], None)
+                if it is None:
+                    continue
+                try:
+                    ai_album.land(it, d, _conf(d.get("conf")), applied, checked, dry_run, st, items, on_wait)
+                except Exception as e:
+                    st["errors"] += 1
+                    logger.error("ai_canon: the decision on the album %r failed: %s", it["title"], e)
         st["processed"] += len(batch)
         yield {"event": "batch", **st, "items": items}
 
