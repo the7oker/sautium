@@ -399,7 +399,8 @@ def test_a_new_word_of_what_is_reachable_asks_the_open_screens_payload_again_and
     assert "window.dispatchEvent(new CustomEvent('sautium:reach', { detail: msg.d }));" in player
 
 
-TILE_DRIVER = WORDS + "\n" + _block("function renderAlbumTile(item) {") + r"""
+TILE_DRIVER = WORDS + "\n" + _block("function albumCoverImg(item, attrs = '') {") + "\n" \
+    + _block("function renderAlbumTile(item) {") + r"""
 const escapeHtml = s => String(s == null ? '' : s);
 const coverPlaceholderColors = () => ({ bg1: '#000', bg2: '#111' });
 const coverUrl = () => '';
