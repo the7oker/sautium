@@ -7726,6 +7726,9 @@ html { -webkit-tap-highlight-color: transparent; }
   margin-top: calc(10 * var(--px));
 }
 .signin-code-row .add-gear-input { flex: 1; min-width: 0; }
+/* While the CLI checks a pasted code the row stays, at rest: the disabled
+   primary's dim text (.btn-primary:disabled) in the field too */
+.signin-code-row .add-gear-input:disabled { color: var(--color-text-dim); cursor: default; }
 .signin-code-row .btn { flex: 0 0 auto; }
 .signin-device-code {
   margin: calc(8 * var(--px)) 0 calc(4 * var(--px));

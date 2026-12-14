@@ -1854,7 +1854,9 @@ user brings.
   that address. The Claude code is taken under the lock and written to
   the CLI under none, one code per prompt the CLI shows, so a CLI that
   stopped reading blocks no lock and its pipe never fills (on Windows a
-  pipe blocked its writer after 3.6 KB, eight pastes). Measured holds: a
+  pipe blocked its writer after 3.6 KB, eight pastes); on the AI screen
+  the paste row stays where it was, disabled, saying "Checking the code…"
+  until the CLI asks again or ends (the owner's word, 2026-12-14). Measured holds: a
   few rows or a file, 0.6–2 ms; a spawn, 0.6 ms median on Linux and 3 ms
   on Windows (claude.exe's first, 15 ms). The loop never takes the lock:
   the sign-out, a rotation's epoch bump and an account's creation run on

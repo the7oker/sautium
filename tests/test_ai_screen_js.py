@@ -375,3 +375,41 @@ def test_an_endpoint_this_install_does_not_configure_offers_no_key():
     out = _screen()
     assert "Custom API" in out["compatOutside"] and "Not in this install" in out["compatOutside"]
     assert "Sign in / set key" not in out["compatOutside"]
+
+
+def test_a_pasted_code_keeps_its_row_disabled_while_the_cli_checks_it():
+    """The CLI takes one code per prompt (AUTH-LOWS-2): from a pasted code
+    until it asks again the row stays where it was, disabled, saying the code
+    is being checked — it does not leave and come back (the owner's word,
+    2026-12-14); asked again, it is open and says so."""
+    driver = "\n".join([
+        "'use strict';",
+        "const _cliSigninProse = '';",
+        "const escapeProfileHtml = (s) => String(s);",
+        _function("_signinLink(url, label)"),
+        _function("_renderClaudeSigninPanel(cc)"),
+        "const panel = (signin) => _renderClaudeSigninPanel({ launcher_mode: false, signin: { running: true,"
+        " url: 'https://example.invalid/oauth', ...signin } });",
+        "process.stdout.write(JSON.stringify({",
+        "  before: panel({ accepts_code: false, code_sent: false }),",
+        "  prompt: panel({ accepts_code: true, code_sent: false }),",
+        "  checking: panel({ accepts_code: false, code_sent: true }),",
+        "  again: panel({ accepts_code: true, code_sent: true }),",
+        "}));",
+    ])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    assert 'id="ccSigninCode"' not in out["before"]
+
+    def row(html):
+        field = re.search(r'<input[^>]*id="ccSigninCode"[^>]*>', html).group(0)
+        button = re.search(r'<button[^>]*data-action="cc-signin-code"[^>]*>', html).group(0)
+        line = re.search(r'<div class="helper-line" data-cc-code-msg([^>]*)>([^<]*)</div>', html)
+        return "disabled" in field, "disabled" in button, "hidden" in line.group(1), line.group(2)
+
+    assert row(out["prompt"]) == (False, False, True, "")
+    assert row(out["checking"]) == (True, True, False, "Checking the code…")
+    field_off, button_off, hidden, said = row(out["again"])
+    assert (field_off, button_off, hidden) == (False, False, False)
+    assert said.startswith("The sign-in asks for a code again")
