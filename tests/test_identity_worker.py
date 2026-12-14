@@ -34,6 +34,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -471,13 +472,15 @@ def test_an_email_verified_ends_the_mining_and_says_ready(node, scratch_dsn, mon
             mining = p2p_router._identity_worker
             await asyncio.to_thread(_await_identity, scratch_dsn, lambda s: s.get("status") == "mining")
             # The routes as their box opens them (routers/auth.boxed): the
-            # payload, and a reply that seals nothing here
+            # payload, and a reply that seals nothing here; a request as the
+            # signing middleware hands on one the host's own key signed
             if how == "verify-code":
                 answer = await p2p_router.email_verify_code(opened=(
                     p2p_router.VerifyCodeRequest(code="ABC123"), lambda body: body))
                 assert answer["verified"]
             else:
-                answer = await p2p_router.set_account_email(None, opened=(
+                signed = SimpleNamespace(state=SimpleNamespace(signer="host"), client=None)
+                answer = await p2p_router.set_account_email(signed, opened=(
                     p2p_router.SetEmailRequest(email="owner@example.org"), lambda body: body))
                 assert answer["email_verified"]
             await asyncio.to_thread(_await_identity, scratch_dsn,

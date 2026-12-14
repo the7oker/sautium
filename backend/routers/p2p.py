@@ -27,7 +27,7 @@ import psycopg2
 import psycopg2.extensions
 from config import settings
 from desktop import tls_trust
-from routers.auth import EmptyPayload, boxed
+from routers.auth import EmptyPayload, act_as_signer, boxed
 from db_pool import Listener, db_query as _db_query, db_query_one as _db_query_one, db_execute as _db_execute, get_conn as _get_conn
 
 logger = logging.getLogger(__name__)
@@ -264,13 +264,21 @@ def _record_email_verified(verified: bool) -> None:
     _db_execute("NOTIFY sautium_identity")
 
 
+def _write_email(info_path, data: Dict[str, Any], email: str) -> None:
+    data["email"] = email
+    data["email_verified"] = False
+    info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")   # resolve_identity re-reads on mtime change
+    _record_email_verified(False)
+
+
 @router.put("/account/email")
 async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> Dict[str, Any]:
     """Set or change the account email, said on every page (report_change).
     Persisted to node_info.json (desktop mode only) and resets
     user_profile.email_verified — both a new email and changing an existing
     one invalidate the Worker's `invite_code → email` mapping for this
-    identity."""
+    identity. Written only under the token of now (act_as_signer): the
+    node's mail goes to it after every sign-out."""
     req, reply = opened
     email = req.email.strip()
     if "@" not in email or "." not in email.split("@", 1)[1]:
@@ -279,7 +287,6 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     if not settings.p2p_identity_dir:
         raise HTTPException(400, "This node has no identity folder (P2P_IDENTITY_DIR)")
 
-    import json
     from pathlib import Path
     info_path = Path(settings.p2p_identity_dir) / "node_info.json"
     if not info_path.exists():
@@ -289,11 +296,7 @@ async def set_account_email(request: Request, opened=boxed(SetEmailRequest)) -> 
     except Exception as e:
         raise HTTPException(500, f"Cannot read node_info.json: {e}")
 
-    data["email"] = email
-    data["email_verified"] = False
-    info_path.write_text(json.dumps(data, indent=2), encoding="utf-8")   # resolve_identity re-reads on mtime change
-
-    _record_email_verified(False)
+    await asyncio.to_thread(act_as_signer, request, _write_email, info_path, data, email)
     from routers.settings import _said_address, report_change
     await asyncio.to_thread(report_change, "change.email", _said_address(request), act=req.act, email=email)
 
@@ -838,19 +841,7 @@ def _widens(terms: Dict[str, Any], req: "TokenPatch", rights: Optional[List[str]
     return bool(after - before) or more_uses or bool(terms["extends"])
 
 
-@router.post("/tokens")
-async def create_token(request: Request, opened=boxed(TokenCreate)) -> Dict[str, Any]:
-    """Mint an invite link; one with any right is said (_TOKEN_TERMS). The
-    body rides the box (a custom id is typed from an old share string) and
-    the share string comes back sealed."""
-    req, reply = opened
-    rights = _validate_rights(req.rights)
-    token_id = str(uuid.uuid4())
-    if req.id:
-        try:
-            token_id = str(uuid.UUID(req.id.strip()))
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid token id")
+def _insert_token(token_id: str, req: "TokenCreate", rights: List[str]) -> None:
     try:
         _db_execute("""
             INSERT INTO invite_tokens (id, label, max_uses, expires_at,
@@ -864,6 +855,23 @@ async def create_token(request: Request, opened=boxed(TokenCreate)) -> Dict[str,
         _db_execute(
             "INSERT INTO invite_token_rights (token_id, p2p_right)"
             " VALUES (%s, %s) ON CONFLICT DO NOTHING", (token_id, r))
+
+
+@router.post("/tokens")
+async def create_token(request: Request, opened=boxed(TokenCreate)) -> Dict[str, Any]:
+    """Mint an invite link; one with any right is said (_TOKEN_TERMS). The
+    body rides the box (a custom id is typed from an old share string) and
+    the share string comes back sealed. A link lets a stranger in after
+    every sign-out: it is made only under the token of now (act_as_signer)."""
+    req, reply = opened
+    rights = _validate_rights(req.rights)
+    token_id = str(uuid.uuid4())
+    if req.id:
+        try:
+            token_id = str(uuid.UUID(req.id.strip()))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid token id")
+    await asyncio.to_thread(act_as_signer, request, _insert_token, token_id, req, rights)
     if rights:
         await _report_link(request, req.act, "made", req.label.strip(), rights)
     identity = _get_identity()
@@ -875,15 +883,12 @@ async def create_token(request: Request, opened=boxed(TokenCreate)) -> Dict[str,
     return reply({"id": token_id, "share_string": share, "rights": rights})
 
 
-@router.patch("/tokens/{token_id}")
-async def patch_token(token_id: str, request: Request, opened=boxed(TokenPatch)) -> Dict[str, Any]:
-    """Edits affect FUTURE uses only — existing friendships keep their
-    rights snapshot. A patch that widens the token (_widens), judged on the
-    terms it lands on — under the row's lock, with the edit — is said."""
+def _patch_token(token_id: str, req: "TokenPatch", rights: Optional[List[str]]) -> tuple:
+    """The edit, under the row's lock: whether it widened the token
+    (_widens, judged on the terms it lands on), its label, and the rights it
+    had before."""
     import psycopg2.extras
     from db_pool import transaction
-    req, reply = opened
-    rights = _validate_rights(req.rights) if req.rights is not None else None
     sets, params = [], []
     if req.label is not None:
         sets.append("label = %s")
@@ -914,9 +919,20 @@ async def patch_token(token_id: str, request: Request, opened=boxed(TokenPatch))
             for r in rights:
                 cur.execute("INSERT INTO invite_token_rights (token_id, p2p_right)"
                             " VALUES (%s, %s) ON CONFLICT DO NOTHING", (token_id, r))
+    return widened, label, terms["rights"]
+
+
+@router.patch("/tokens/{token_id}")
+async def patch_token(token_id: str, request: Request, opened=boxed(TokenPatch)) -> Dict[str, Any]:
+    """Edits affect FUTURE uses only — existing friendships keep their
+    rights snapshot. A patch that widens the token (_widens), judged on the
+    terms it lands on — under the row's lock, with the edit — is said. Made
+    only under the token of now (act_as_signer), as a new link is."""
+    req, reply = opened
+    rights = _validate_rights(req.rights) if req.rights is not None else None
+    widened, label, before = await asyncio.to_thread(act_as_signer, request, _patch_token, token_id, req, rights)
     if widened:
-        await _report_link(request, req.act, "widened", label,
-                           terms["rights"] if rights is None else rights)
+        await _report_link(request, req.act, "widened", label, before if rights is None else rights)
     return reply({"ok": True})
 
 

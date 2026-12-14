@@ -266,6 +266,24 @@ def _signed_by(request: Request):
     return request.state.token_digest if request.state.signer == "device" else None
 
 
+def _signed_out() -> HTTPException:
+    """What an act refuses a token that ended before it: the signing
+    middleware's own answer to a dead token, which the page reads as one."""
+    return HTTPException(status_code=401, detail="this device was signed out",
+                         headers={"X-Sautium-Auth-Error": "bad-sig"})
+
+
+def act_as_signer(request: Request, act, *args):
+    """`act(*args)`, a change that outlasts every sign-out, done under the
+    token that signed `request` (device_auth.act_under), or refused as that
+    token's death is at the door: every route of such a change calls its
+    write through here, off the loop."""
+    try:
+        return device_auth.act_under(_secret(), _signed_by(request), act, *args)
+    except device_auth.SignedOut:
+        raise _signed_out() from None
+
+
 @router.post("/sign-in-link")
 async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
     """Profile › "Add a device" (B-424): as it opens, a paired browser has
@@ -290,8 +308,7 @@ async def sign_in_link(request: Request, opened=boxed(EmptyPayload)) -> dict:
         return reply({"links": [], "pair_seconds": 0})
     made = await asyncio.to_thread(device_auth.mint_link, _secret(), _signed_by(request))
     if made is None:
-        raise HTTPException(status_code=401, detail="this device was signed out",
-                            headers={"X-Sautium-Auth-Error": "bad-sig"})
+        raise _signed_out()
     return reply({"links": await asyncio.to_thread(links.links, port, made["code"]),
                   "pair_seconds": made["seconds"]})
 
@@ -611,7 +628,9 @@ async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     storage and so the new token. auth.js reads `already` as signed out
     where the stored token did not move on, and sends the tap once more
     under the token it holds where it did — as its fetch wrapper does with
-    the middleware's 401 over a token that is no longer the stored one."""
+    the middleware's 401 over a token that is no longer the stored one.
+    On the loop, never queued behind the node's threads: a change a signed-out
+    device queued there meets the new epoch at its act (act_as_signer)."""
     _, reply = opened
     token = device_auth.sign_out_others(_secret(), _signed_by(request))
     return reply({"token": token} if token else {"already": True})

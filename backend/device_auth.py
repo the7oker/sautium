@@ -223,6 +223,22 @@ _pin_counts = threading.Lock()
 # concurrent request, the Web UI stalling in 2-second steps, 2026-09-17).
 _epoch_cache: Optional[int] = None
 
+# The grant's every change (an epoch bump, an account written) and every act
+# bound to the token that asked for it (act_under, sign_out_others) take
+# this, so an act's check and its write are one step against a sign-out
+# (AUTH-LOWS-2). Held for a bump or one act's write — a few writes, a
+# process started — never across an await, and no act under it waits on the
+# loop: the loop takes it too, for every sign-out and identity change. The
+# middleware reads the grant without it: a check, never an act. A sign-in
+# link needs none: it carries the grant it was made under, which take_link
+# compares.
+_grant_lock = threading.RLock()
+
+
+class SignedOut(Exception):
+    """The token that signed a request ended before its act: an epoch bump
+    or a new account (act_under)."""
+
 
 def _epoch() -> int:
     global _epoch_cache
@@ -265,7 +281,8 @@ def _account_id() -> str:
 
 def _account_written(account: Optional[dict]) -> None:
     global _account_id_cache
-    _account_id_cache = (account or {}).get("account_id") or ""
+    with _grant_lock:
+        _account_id_cache = (account or {}).get("account_id") or ""
 
 
 def current_token(server_secret: bytes) -> str:
@@ -309,8 +326,8 @@ def _signed_grant(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[
     may both pass the middleware before either acts. `signed_by` is the
     token's SHA-256 as the middleware checked it (auth_hmac:
     state.token_digest), or None for the host's own key, which no bump ends.
-    The acts that hand out a credential or end the other devices' tokens act
-    only under it (mint_link, sign_out_others)."""
+    Asked under _grant_lock by every act bound to it (act_under,
+    sign_out_others), and by mint_link, whose link carries the grant."""
     grant = _grant()
     if signed_by is not None and not hmac.compare_digest(
             hashlib.sha256(token_of(server_secret, grant).encode()).digest(), signed_by):
@@ -318,13 +335,32 @@ def _signed_grant(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[
     return grant
 
 
+def act_under(server_secret: bytes, signed_by: Optional[bytes], act: Callable, *args):
+    """`act(*args)` — a change that outlasts every sign-out: the AI key, an
+    agent's sign-in, the account email, an invite link, the ListenBrainz
+    token, the network's terms, the machine's power — done only while the
+    token that asked for it (`signed_by`, _signed_grant) is the token of now,
+    its check and its write one step under _grant_lock: a sign-out is either
+    before both (SignedOut, nothing done) or after both. The middleware's
+    checks end where the app's own way to the act begins, and a device that
+    floods the node's threads with slow requests while its token lives can
+    queue a change there, past both, to land after "All other devices" —
+    not past this (AUTH-LOWS-2, its review's F1). Off the loop: `act`
+    writes (routers/auth.act_as_signer)."""
+    with _grant_lock:
+        if _signed_grant(server_secret, signed_by) is None:
+            raise SignedOut()
+        return act(*args)
+
+
 def bump_epoch() -> int:
     """Invalidate every issued token. Returns the new epoch."""
     global _epoch_cache
     from routers.settings import _write
-    nxt = _epoch() + 1
-    _write(_EPOCH_KEY, nxt)
-    _epoch_cache = nxt
+    with _grant_lock:
+        nxt = _epoch() + 1
+        _write(_EPOCH_KEY, nxt)
+        _epoch_cache = nxt
     logger.info("device tokens invalidated (epoch %d)", nxt)
     return nxt
 
@@ -337,16 +373,19 @@ def sign_out_others(server_secret: bytes, signed_by: Optional[bytes]) -> Optiona
     nothing moves and no token is handed back (None). The devices this
     request would have signed out are out already. Before this check, a call
     that passed the signature check under the old epoch moved it again, and
-    its signer got the token that replaced the owner's. Runs on the loop, as
-    every bump does (_after_rotation's too), with nothing awaited between
-    the check and the bump: two bumps never interleave. The token handed
-    back names the account the check read, as a link's grant does: an
-    account written from a thread meanwhile (the setup's undo) is not
+    its signer got the token that replaced the owner's. Runs on the loop,
+    as _after_rotation's bump does, so a sign-out never waits behind the
+    node's threads; its check and its bump are one step under _grant_lock,
+    which waits at most for one bound act's write (act_under): two bumps
+    never interleave, and every act after it meets the new epoch. The token
+    handed back names the account the check read, as a link's grant does:
+    an account written from a thread meanwhile (the setup's undo) is not
     handed out."""
-    grant = _signed_grant(server_secret, signed_by)
-    if grant is None:
-        return None
-    return token_of(server_secret, (bump_epoch(), grant[1]))
+    with _grant_lock:
+        grant = _signed_grant(server_secret, signed_by)
+        if grant is None:
+            return None
+        return token_of(server_secret, (bump_epoch(), grant[1]))
 
 
 # ---------------------------------------------------------------------------

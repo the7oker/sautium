@@ -28,7 +28,8 @@ import host_channel  # noqa: E402
 
 KEY = "cd" * 32
 SECRET = b"s" * 64
-TOKEN = "t" * 64
+GRANT = (0, "host-channel-account")                     # device_auth._grant: the epoch, the account's id
+TOKEN = device_auth.token_of(SECRET, GRANT)
 
 
 @pytest.fixture
@@ -52,7 +53,9 @@ def node(scratch_dsn, tmp_path, monkeypatch):
         woken.append(kind)
         told(kind)
     monkeypatch.setattr(settings_router, "_tell_library_streams", tell)
-    monkeypatch.setattr(device_auth, "current_token", lambda secret: TOKEN)
+    from routers import auth as auth_router
+    monkeypatch.setattr(device_auth, "_grant", lambda: GRANT)
+    monkeypatch.setattr(auth_router, "_secret", lambda: SECRET)
     app = FastAPI()
     app.include_router(host.router)
     door = auth_hmac.HMACAuthMiddleware(app, tmp_path / ".api_secret")
@@ -527,6 +530,39 @@ def test_the_act_is_asked_and_said_and_what_sounds_stops_at_the_agents_done(park
     machine = client.get("/api/host", headers=_get_headers("/api/host")).json()["machine"]
     assert _going(machine) == ("poweroff", "stopping") and machine["busy"] is None
     assert not _a_backup_starts(scratch_dsn)                 # held until the process ends with the node's stop
+
+
+@pytest.mark.parametrize("verb", ["stop", "reboot", "poweroff"])
+def test_a_machines_act_whose_token_ended_past_the_door_leaves_nothing(parking, scratch_dsn, tmp_path,
+                                                                        monkeypatch, verb):
+    """A stop or a turn-off holds the node down until someone at the machine
+    starts it, and a restart is the same act: each is left only under the
+    token of now (routers/auth.act_as_signer). A token that ends once the
+    signing middleware has let the request through — a sign-out on the
+    app's own way to the act — leaves no request, holds no backup and says
+    nothing; the refusal is the door's own to a dead token."""
+    from routers import host as host_router
+    client, requests, conn, order = parking
+
+    class EndsPastTheDoor:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            monkeypatch.setattr(device_auth, "_grant", lambda: (GRANT[0] + 1, GRANT[1]))
+            await self.app(scope, receive, send)
+    app = FastAPI()
+    app.include_router(host_router.router)
+    app.add_middleware(EndsPastTheDoor)
+    door = auth_hmac.HMACAuthMiddleware(app, tmp_path / ".api_secret")
+    monkeypatch.setattr(door, "_get_secret", lambda: SECRET)
+    response = _signed(TestClient(door, base_url="http://127.0.0.1:8800"), f"/api/host/{verb}?act=page-1", {},
+                       TOKEN.encode())
+    assert (response.status_code, response.headers["x-sautium-auth-error"]) == (401, "bad-sig")
+    assert order == [] and list(requests.iterdir()) == [] and _a_backup_starts(scratch_dsn)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM host_requests")
+        assert cur.fetchone()[0] == 0
 
 
 def test_the_agents_refusal_lets_the_backups_go_and_stops_nothing(parking, scratch_dsn):

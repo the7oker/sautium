@@ -32,7 +32,8 @@ before, the request still ran, so a browser about to be signed out could hold
 a change open across the sign-out and have it land after. Now it is refused
 as a dead token is at the headers, and the app never sees it. A request
 with no body — a read, an event stream — has its body with its headers, so
-its two checks are one moment.
+its two checks are one moment. A change that outlasts a sign-out asks a
+third time, at its write (routers/auth.act_as_signer).
 
 PATH_AND_QUERY is the request-target as sent — the path's own bytes,
 percent-encoding and all, and the raw query (serving.request_target) — and
@@ -559,8 +560,8 @@ class HMACAuthMiddleware:
         state["signer"] = signer
         if signer == "device":
             # Which token it was, as its digest: asked again once the body is
-            # in (_token_ended), and what a route that hands out a credential
-            # acts under (routers/auth.sign_in_link, logout_all)
+            # in (_token_ended), and what a change that outlasts a sign-out
+            # acts under (routers/auth.act_as_signer, sign_in_link, logout_all)
             state["token_digest"] = hashlib.sha256(device_key).digest()
         return None, taken
 
@@ -575,11 +576,12 @@ class HMACAuthMiddleware:
         What is left after it is the app's own way to the route's act — a
         middleware's task, a thread, the route's own awaits — which no body
         holds open, though a device that keeps the node's threads busy can
-        stretch it (the changes that outlast a sign-out are said on every
-        page: routers/settings.report_change). Two requests signed by one
-        token can both pass here before either acts, so the two acts that hand
-        out a credential still bind to the token checked here, at the act
-        (device_auth._signed_grant)."""
+        stretch it, and two requests signed by one token can both pass here
+        before either acts. So every change that outlasts a sign-out asks
+        the token once more at its write (routers/auth.act_as_signer), and so
+        do the two acts that hand out a credential (device_auth.mint_link,
+        sign_out_others). This check is the one every other signed route
+        has."""
         state = scope.get("state", {})
         if state.get("signer") != "device":
             return None

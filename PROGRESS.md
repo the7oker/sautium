@@ -1716,12 +1716,38 @@ user brings.
   from process memory per signed request, about 2 µs; no database (on a
   node with no account yet, one more look for its account file, as the
   first check makes). A request with no body is checked twice in one
-  moment. What is left is the app's way from the check to the act — a
-  middleware's task, a thread pool, the route's own awaits — which no body
-  holds open, though a device flooding the node's threads can stretch it.
-  The two acts that hand out a credential keep their own binding
-  (`mint_link`, `sign_out_others`): two requests signed by one token can
-  both pass the middleware before either acts.
+  moment. That check is the general guard of every signed route; past it
+  is the app's way to the act — a middleware's task, a thread pool, the
+  route's own awaits — which no body holds open, but which a device
+  flooding the node's threads with slow requests can stretch (the review's
+  F1), and two requests signed by one token can both pass it before
+  either acts.
+- **A change that outlasts a sign-out asks its token at its write
+  (2026-12-14, AUTH-LOWS-2, the review's F1, the design session's word).**
+  The AI key, an agent's sign-in (its start, the Claude code's paste, the
+  Codex device code's read), the account email, an invite link with
+  rights or a widening (every link and every edit pass through it), the
+  ListenBrainz token (connect and disconnect), Accept of the network's
+  terms (an assent nothing undoes, which the notary signs under) and the
+  machine's stop, restart and turn-off (the node stays down until someone
+  at the machine starts it) each write through
+  `routers/auth.act_as_signer` → `device_auth.act_under`: under one
+  process lock (`_grant_lock`) the token that signed the request is
+  checked against the token of now and the write runs, and every epoch
+  bump (`bump_epoch`, `sign_out_others`' check and bump) and every
+  account written (`_account_written`) takes the same lock. A sign-out is
+  therefore wholly before an act's check or wholly after its write; a
+  refused act gets the door's 401 bad-sig. A lock, not a transaction: the
+  epoch lives in the database, but half the writes are not (a file, a
+  process started, a request to the host agent). The sign-out stays on
+  the loop, so it never queues behind the threads a flood holds; it waits
+  at most for one act's write (milliseconds; the ListenBrainz connect's
+  transaction waits for the account's advisory lock). A boxed change
+  refused there had its box opened: the page's resend under the new token
+  meets `channel` and is sealed afresh (`boxedPost`), so no new word.
+  `mint_link` needs no lock: its link carries the grant, which `take_link`
+  compares. Each of these routes is signed; an open route never reaches
+  the helper.
 
 ### Streaming is a demo channel (2026-09-17)
 
