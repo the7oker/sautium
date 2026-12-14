@@ -62,6 +62,10 @@ LIFE_TABLES = (
     # Comparisons by ear (AB-1), and the HQPlayers they were made on — read
     # to map a sitting to this node's row of the same HQPlayer, never merged
     "hqp_endpoints", "hqp_ab_sittings", "hqp_ab_duels", "hqp_ab_slips",
+    # The records the owner withholds from serving (TERMS-1). His acceptance
+    # of the network's terms (terms_accepted) is not among these: a node set
+    # up anew asks for it again.
+    "withheld_records",
 )
 
 # Preferences of the person, never of the machine: no hosts, ports, paths,
@@ -504,6 +508,18 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         run("""SELECT count(*) FROM _S_.demo_plays s
                 WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = s.track_id)""")
         waiting["demo_plays"] = int(cur.fetchone()[0])
+
+        # --- what the owner withholds from serving, by track and kind: his
+        # word to a rightholder (TERMS.md clause 8) holds on the machine he
+        # moved to. A row here keeps its own note and time.
+        merged["withheld"] = run("""
+            INSERT INTO withheld_records (track_id, kind, note, withheld_at)
+            SELECT s.track_id, s.kind, s.note, s.withheld_at FROM _S_.withheld_records s
+             WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.id = s.track_id)
+            ON CONFLICT (track_id, kind) DO NOTHING""")
+        run("""SELECT count(*) FROM _S_.withheld_records s
+                WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = s.track_id)""")
+        waiting["withheld"] = int(cur.fetchone()[0])
 
         # --- listening sessions by id: closed ones whose tracks are all known
         # here (an open one is the other machine's live queue; a partial card

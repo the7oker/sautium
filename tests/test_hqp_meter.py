@@ -556,6 +556,7 @@ def test_the_event_stream_says_hello_first_and_carries_the_meter_to_its_page(mon
     monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     monkeypatch.setattr(settings_router, "_guidance_state", lambda: {"tasks": []})
     monkeypatch.setattr(settings_router, "phantom_places", lambda: {"shown": {}})
+    monkeypatch.setattr(settings_router, "terms_state", lambda: {"ask": False})
     hqp_meter.meter.detach()                     # no HQPlayer attached in this process
 
     async def run():
@@ -565,9 +566,9 @@ def test_the_event_stream_says_hello_first_and_carries_the_meter_to_its_page(mon
         assert json.loads((await stream.__anext__())[6:])["t"] == "slots"
         assert json.loads((await stream.__anext__())[6:])["t"] == "reach"      # what opens here, as the page loads
         # the Library's words at connect: a wake, the connection's name, what the node is, the switches of
-        # music beyond the library, the trail
-        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(5)] == [
-            "wake", "stream", "console", "phantoms", "guidance"]
+        # music beyond the library, the network's terms, the trail
+        assert [json.loads((await stream.__anext__())[6:])["d"]["event"] for _ in range(6)] == [
+            "wake", "stream", "console", "phantoms", "terms", "guidance"]
         assert json.loads((await stream.__anext__())[6:])["t"] == "notice"
         assert json.loads((await stream.__anext__())[6:])["t"] == "identity"
         assert hqp_meter.meter.want("page-1", True, 1)

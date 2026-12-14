@@ -248,6 +248,8 @@ The key modules, each with the document that holds its record (that doc's
 | `desktop/p2p/mb_slice_cycle.py` + `desktop/p2p/slice_sources.py` | the MB slice cycle; the sources both slice families share | P2P_NETWORK |
 | `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` | the LB slice protocol and its cycle | P2P_NETWORK |
 | `backend/notary.py` + `backend/sign_audio.py` | the sealing owner: sign at once, stamp in batches | P2P_NETWORK |
+| `desktop/p2p/terms.py` + `desktop/p2p/TERMS.md` | the network's data terms: the text, its hash, the statement a lyric pull carries | P2P_NETWORK |
+| `backend/withhold.py` | `python -m withhold`: the records this node does not serve | P2P_NETWORK |
 | `desktop/p2p/chat_client.py` | the client half of chat, on both runtimes | P2P_NETWORK |
 | `desktop/p2p/diag_worker.py` + `backend/diag_node.py` | support diagnostics on a node | P2P_NETWORK |
 | `backend/backup_job.py` + `backend/routers/backup.py` | the Web UI's "Back up now" | BACKUP |

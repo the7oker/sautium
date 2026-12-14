@@ -3,3 +3,7 @@ scripts/git-hooks/* text eol=lf
 # Data the code loads only under a pinned digest: never converted on checkout
 # (desktop/password_strength.py also hashes the lines, not the line ends)
 desktop/password_lists/* -text
+# The network's data terms: their sha256 is in the code (desktop/p2p/terms.py
+# TEXTS) and every node's acceptance signs it, so the bytes are the same on
+# every checkout — a Windows one included — never converted
+desktop/p2p/TERMS.md -text

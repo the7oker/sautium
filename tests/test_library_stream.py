@@ -34,6 +34,8 @@ WAKE = ("wake", None)
 # The switches of music beyond the library a connect is told (its own read of
 # the settings, stood in for here)
 PHANTOMS = {"enabled": True, "radio_streamed": False, "places": {}, "shown": {}}
+# the network's terms as a connect says them: answered, so no sheet asks
+TERMS = {"version": 1, "accepted": [], "not_now": 1, "ask": False}
 
 
 class Note:
@@ -57,6 +59,7 @@ def trail(monkeypatch):
     monkeypatch.setattr(settings_router, "_notices_state", lambda: {})
     monkeypatch.setattr(settings_router, "identity_event", lambda: {"status": None})
     monkeypatch.setattr(settings_router, "phantom_places", lambda: PHANTOMS)
+    monkeypatch.setattr(settings_router, "terms_state", lambda: TERMS)
     yield trail
     trail.stop()
 
@@ -67,7 +70,8 @@ class Page:
     async def open(self) -> "Page":
         """Connected: the connect's wake read, the name the node gave the
         connection, what the node is with the folder its console
-        commands are said in, and the switches of music beyond the library."""
+        commands are said in, the switches of music beyond the library and
+        the network's terms."""
         from routers import player as player_router
         self.events = (await player_router.events_stream(tab=None)).body_iterator
         self.words: list = []
@@ -75,6 +79,7 @@ class Page:
         self.id = (await self.named("stream"))["id"]
         self.console = await self.named("console")
         assert await self.named("phantoms") == PHANTOMS
+        assert await self.named("terms") == TERMS
         return self
 
     async def next(self) -> tuple:

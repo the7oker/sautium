@@ -2929,12 +2929,34 @@ FOR EACH ROW EXECUTE FUNCTION seal_guard_lyrics_embeddings();
 
 -- The versions of the network's terms this node's owner accepted
 -- (LEGAL-TERMS-1 § 4; desktop/p2p/terms.py): until one is, the node neither
--- signs, serves nor pulls a lyric vector. Written by the terms slice;
--- empty until then.
+-- signs, serves nor pulls a lyric vector. Written by the owner's Accept in
+-- the Web UI (routers/settings.py, since 2026-12-13, TERMS-1).
 CREATE TABLE IF NOT EXISTS terms_accepted (
     version SMALLINT PRIMARY KEY CHECK (version > 0),
     text_sha256 CHAR(64) NOT NULL CHECK (text_sha256 ~ '^[0-9a-f]{64}$'),
     accepted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- The records this node does not serve, by track and kind (since
+-- 2026-12-13, TERMS-1): the maintainer's answer to a rightholder's letter
+-- (TERMS.md clause 8), written by hand on his own nodes (`python -m
+-- withhold`). Every serve path of the kind leaves the track out — the
+-- walk's pull and inventory, the holdings filter, the carry's push, the
+-- seed and the share file, which all read the pull handlers
+-- (desktop/p2p/sync_queries.py WITHHELD). Nothing is deleted: the records
+-- stay, signed and searchable here, and a removed row serves them again.
+-- Local, never synced.
+DO $$ BEGIN
+    CREATE TYPE withheld_kind AS ENUM ('lyrics_vector', 'segments', 'audio_features', 'instruments');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS withheld_records (
+    track_id    UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    kind        withheld_kind NOT NULL,
+    -- the maintainer's own words: the letter it answers, its date
+    note        TEXT,
+    withheld_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (track_id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS artist_bio_embeddings (

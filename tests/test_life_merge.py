@@ -317,14 +317,16 @@ def test_two_clones_merge_to_the_union_in_either_order(clones, tmp_path):
     # (the sent invite from before invite ids stays behind: it matches no acceptance)
     assert (m["tokens"], m["invites"], m["settings"], m["profile"], m["rotations"]) == (1, 0, 0, 1, 0)
     assert m["demo_plays"] == 2                          # T3 new, T1 spent earlier on B
-    assert got["waiting"] == {"listens": 1, "tracks": 1, "sessions": 1, "demo_plays": 1, "comparisons": 0}  # T4 is unknown to A
+    assert got["waiting"] == {"listens": 1, "tracks": 1, "sessions": 1, "demo_plays": 1, "withheld": 0,
+                              "comparisons": 0}  # T4 is unknown to A
 
     got_b = _merge(file_a, b)
     mb = got_b["merged"]
     assert (mb["listens"], mb["sessions"], mb["friends"], mb["rights"], mb["messages"]) == (2, 1, 0, 0, 0)
     assert (mb["settings"], mb["profile"]) == (1, 0)                          # carry_limit; profile was set
     assert mb["demo_plays"] == 0                         # A's T1 demo is later: B keeps its own
-    assert got_b["waiting"] == {"listens": 0, "tracks": 0, "sessions": 0, "demo_plays": 0, "comparisons": 0}
+    assert got_b["waiting"] == {"listens": 0, "tracks": 0, "sessions": 0, "demo_plays": 0, "withheld": 0,
+                                "comparisons": 0}
 
     # The union, on what both know; stats recomputed to the same numbers.
     hist = lambda t: set(_rows(t, "SELECT track_id::text, started_at, completed FROM listening_history"))
@@ -613,3 +615,36 @@ def test_comparisons_by_ear_merge_by_their_hqplayer_and_start_once(clones, tmp_p
                         GROUP BY 1, 2, 3, 4""") == [("Desk", "done", False, "xla", 2)]
     again = _merge(_backup(b, tmp_path / "b2"), a)
     assert again["merged"]["comparisons"] == 0 and again["merged"]["duels"] == 0 and again["merged"]["slips"] == 0
+
+
+def test_withheld_records_merge_by_track_and_the_terms_acceptance_stays_behind(clones, tmp_path):
+    """The owner's word to a rightholder holds on the machine he moved to
+    (TERMS-1, his answer of 2026-12-14): what he withheld from serving comes
+    over by track and kind — a row here keeps its own note and time — and
+    one naming a track this node does not know waits for it. His acceptance
+    of the network's terms does not come: a node set up anew asks again."""
+    a, b = clones["a"], clones["b"]
+    both, here_too, unknown = (str(uuid.UUID(int=n)) for n in (0x7E1, 0x7E2, 0x7E3))
+    track = "INSERT INTO tracks (id, title) VALUES (%s, %s) ON CONFLICT DO NOTHING"
+    withhold = "INSERT INTO withheld_records (track_id, kind, note, withheld_at) VALUES (%s, %s, %s, %s)"
+    _exec(a, [(track, (both, "w1")), (track, (here_too, "w2")),
+              (withhold, (here_too, "segments", "the letter here", T0 + timedelta(days=2)))])
+    _exec(b, [(track, (both, "w1")), (track, (here_too, "w2")), (track, (unknown, "w3")),
+              (withhold, (both, "lyrics_vector", "the letter of 12-01", T0)),
+              (withhold, (both, "segments", None, T0)),
+              (withhold, (here_too, "segments", "the letter there", T0)),
+              (withhold, (unknown, "instruments", None, T0)),
+              ("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)", ("ab" * 32,))])
+    got = _merge(_backup(b, tmp_path / "b"), a)
+    assert got["merged"]["withheld"] == 2 and got["waiting"]["withheld"] == 1
+    withheld = "SELECT track_id::text, kind::text, note, withheld_at FROM withheld_records ORDER BY 1, 2"
+    assert _rows(a, withheld) == [(both, "lyrics_vector", "the letter of 12-01", T0),
+                                  (both, "segments", None, T0),
+                                  (here_too, "segments", "the letter here", T0 + timedelta(days=2))]
+    assert _rows(a, "SELECT count(*) FROM terms_accepted") == [(0,)]
+    again = _merge(_backup(b, tmp_path / "b2"), a)
+    assert again["merged"]["withheld"] == 0 and again["waiting"]["withheld"] == 1
+    # the track arrives (sync, a share import): the next merge lands its row
+    _exec(a, [(track, (unknown, "w3"))])
+    assert _merge(_backup(b, tmp_path / "b3"), a)["merged"]["withheld"] == 1
+    assert _rows(a, "SELECT kind::text FROM withheld_records WHERE track_id = %s", (unknown,)) == [("instruments",)]

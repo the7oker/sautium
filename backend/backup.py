@@ -948,7 +948,8 @@ MERGE_LABELS = (("listens", "listens"), ("sessions", "listening sessions"), ("fr
                 ("chat_messages", "chat messages"), ("gear", "gear"), ("pair_notes", "gear pair notes"),
                 ("tokens", "invite tokens"), ("identities", "identities"), ("bans", "bans"),
                 ("settings", "settings"), ("profile", "profile fields"), ("rotations", "rotation records"),
-                ("demo_plays", "demo plays"), ("witness", "witness records"))
+                ("demo_plays", "demo plays"), ("witness", "witness records"),
+                ("withheld", "withheld records"))
 
 
 def _cmd_merge(args) -> int:
@@ -993,6 +994,9 @@ def _cmd_merge(args) -> int:
             print(f"waiting for tracks this node does not know yet: {w.get('listens', 0):,} listens "
                   f"({w.get('tracks', 0):,} tracks), {w.get('sessions', 0):,} sessions — merge again "
                   "after they arrive (sync, or a share import)")
+        if w.get("withheld"):
+            print(f"{w['withheld']:,} withheld records name tracks this node does not know yet: merge again "
+                  "after they arrive, and this node withholds them too")
     return 0
 
 

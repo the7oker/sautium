@@ -971,8 +971,9 @@
      `listeners`, a listener of the node stopped until a restart; `stream`,
      a connection's name at its connect; `console`, what the node is and
      the checkout the host agent said; `phantoms`, the switches of music
-     beyond the library (followPlaces) — and is no wake: only who asked for
-     it by name hears it.
+     beyond the library (followPlaces); `terms`, the network's data terms
+     (openTermsSheet) — and is no wake: only who asked for it by name hears
+     it.
 
      The node sends `load` only to a connection whose page shows it: the
      connection is named at its connect (`stream`), and this side says "this
@@ -16122,6 +16123,19 @@
       action: { label: 'Profile', run: () => navigate('more/profile') },
     };
   };
+  // The network's data terms accepted (routers/settings.py answer_terms,
+  // TERMS-1): an assent nothing undoes — the node's key signs it with each
+  // lyric pull — so the words say what it started and who may have given it
+  NOTICE_COPY['change.terms'] = n => {
+    const d = n.data || {};
+    return {
+      title: 'Network terms accepted',
+      text: `Version <span class="num">${Number(d.version) || 1}</span> of the network's data terms was accepted `
+          + `${changeWhen(d)}: this node now shares and receives lyric vectors. Not you? Sign out every other `
+          + 'device in Profile.',
+      action: { label: 'Profile', run: () => navigate('more/profile') },
+    };
+  };
   // A Raspberry Pi whose supply dropped under its voltage since the node's
   // start (backend/power_watch.py): a report, gone once seen.
   NOTICE_COPY['power.undervoltage'] = () => ({
@@ -19333,8 +19347,8 @@
         </div>${pauses}`;
   }
 
-  // Network's groups: the network's own lines, then Sharing, Relay, Now
-  // (MORE-IA-2 § 3.2). Background work and Headroom are This machine's,
+  // Network's groups: the network's own lines, then Sharing, Relay, Now,
+  // Data terms (MORE-IA-2 § 3.2; the terms since 2026-12-13, TERMS-1). Background work and Headroom are This machine's,
   // Re-analyze synced audio Library's, the support rows Support's.
   function _renderNetwork(sync) {
     return noticeState('network') + _renderNetworkSettings(sync);
@@ -19379,6 +19393,9 @@
           <span class="form-label">Relaying for</span>
           <span class="form-value mono">${fmtNum(sync.relay_clients)} node${sync.relay_clients === 1 ? '' : 's'}</span>
         </div>` : ''}` });
+    // The network's data terms: read, accepted later, said when, in both
+    // states of sharing (the sheet asks in both)
+    const terms = _renderTermsGroup(sync.terms);
 
     if (!on) {
       // Sharing OFF — consolidated explainer in place of its detail rows
@@ -19393,7 +19410,7 @@
               <span></span>
             </div>
             <div class="row-stack-sub">${escapeProfileHtml(SHARING_OFF_LINE)}</div>
-          </div>` }) + relay;
+          </div>` }) + relay + terms;
     }
 
     // "Pass on what this node holds": the serving side of sharing, a switch
@@ -19466,7 +19483,7 @@
         <div class="form-row">
           <span class="form-label">Market</span>
           <span class="form-value mono" data-sync-gate title="${escapeProfileHtml(gateDetail(sync.gate))}">${escapeProfileHtml(gateLabel(sync.gate))}</span>
-        </div>` });
+        </div>` }) + terms;
   }
 
   // Support diagnostics: what left this node for the Sautium master and
@@ -19565,6 +19582,130 @@
         msg.textContent = String(err);
       }
     }));
+  }
+
+  /* ====== The network's data terms (TERMS.md; TERMS-1) ======
+     One sheet. The node asks for it on the page's stream (`terms`, at every
+     connect and at every answer: `ask` while the newest version is neither
+     accepted nor put off) — so it is the first thing after a new account's
+     reload, at a launcher's first Open Web UI, at the first start of a
+     release that brings a version — and Network's Terms row opens it to
+     read the terms, accept them later or see when they were accepted. The
+     text is TERMS.md's, read as the sheet opens: it opens with its text in
+     hand. Accept and Not now answer that text
+     (its version and sha256) through one route; an answer on any page
+     takes the asking sheet off every page. No scrim tap or Escape answers
+     for the person: the asking sheet leaves by its two buttons. */
+  function termsAcceptedOn(t) {
+    return (t.accepted || []).find(a => a.version === t.version) || null;
+  }
+  async function openTermsSheet({ fromRow = false } = {}) {
+    if (document.querySelector('[data-terms-sheet]')) return;
+    let t = null;
+    try {
+      const r = await fetch('/api/settings/terms');
+      if (r.ok) t = await r.json();
+    } catch (_) { /* said below, where a person asked */ }
+    if (document.querySelector('[data-terms-sheet]')) return;
+    if (!t) {
+      if (fromRow) notices.toast({ kind: 'error', key: 'terms.read', title: 'Terms not shown',
+                                   text: 'The node did not hand over the terms. Try again.' });
+      return;
+    }
+    const accepted = termsAcceptedOn(t);
+    const overlay = document.createElement('div');
+    overlay.className = 'add-gear-overlay terms-overlay';
+    overlay.dataset.termsSheet = '';
+    // a sheet that asks leaves when the answer comes from another page
+    if (!accepted) overlay.dataset.asking = '';
+    overlay.innerHTML = `
+      <div class="add-gear-sheet terms-sheet" role="dialog" aria-modal="true" aria-labelledby="terms-sheet-title">
+        <div class="sheet-handle"></div>
+        <div class="add-gear-head">
+          <h2 class="add-gear-title" id="terms-sheet-title">The network's data terms</h2>
+          ${accepted ? `<button class="icon-btn" data-close aria-label="close">${PROFILE_ICONS.close}</button>` : ''}
+        </div>
+        <div class="add-gear-row terms-text is-selectable">
+          <h3 class="terms-title">${escapeHtml(t.title)}</h3>${mdToHtml(t.body)}</div>
+        <div class="terms-foot">
+          ${accepted ? `
+          <p class="terms-lead">You accepted version <span class="num">${accepted.version}</span> on ${fmtDayHm(accepted.at)}.
+            Lyric vectors travel between this node and the nodes whose owners accepted them.</p>
+          <button class="profile-btn secondary" data-close>Close</button>` : `
+          <p class="terms-lead">Sautium nodes pass each other records computed from music. Accept these terms and
+            this node also shares and receives lyric vectors — numbers, never the words. Not now leaves everything
+            else as it is; you can accept later in Network.</p>
+          <button class="profile-btn primary" data-answer="accept">Accept</button>
+          <button class="profile-btn secondary" data-answer="not_now">Not now</button>`}
+          <div class="terms-msg" data-msg></div>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    if (accepted) {
+      overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
+      overlay.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
+      return;
+    }
+    const msg = overlay.querySelector('[data-msg]');
+    const buttons = [...overlay.querySelectorAll('[data-answer]')];
+    buttons.forEach(btn => btn.addEventListener('click', () => onceInFlight(overlay, async () => {
+      const answer = btn.dataset.answer;
+      buttons.forEach(b => { b.disabled = true; });
+      msg.textContent = '';
+      try {
+        const r = await fetch('/api/settings/terms', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ answer, version: t.version, sha256: t.sha256,
+                                 act: answer === 'accept' ? notices.ownChange() : '' }),
+        });
+        if (r.ok) {
+          close();
+          if (answer === 'accept') {
+            notices.toast({ kind: 'success', key: 'terms.answer', title: 'Terms accepted',
+                            text: 'This node now shares and receives lyric vectors with the nodes whose owners accepted them.' });
+          }
+          return;
+        }
+        const data = await r.json().catch(() => ({}));
+        msg.textContent = typeof data.detail === 'string' ? data.detail : 'The node did not take the answer. Try again.';
+      } catch (_) {
+        msg.textContent = 'The node did not answer. Try again.';
+      } finally {
+        buttons.forEach(b => { b.disabled = false; });
+      }
+    })));
+  }
+  // The node's word on the terms: it asks — the sheet opens, if none is
+  // open — or it was answered on some page, and a sheet that asked leaves
+  libraryWake.onEvent('terms', said => {
+    if (!said) return;
+    const open = document.querySelector('[data-terms-sheet]');
+    if (said.ask) openTermsSheet();
+    else if (open && open.hasAttribute('data-asking')) open.remove();
+  });
+
+  /* Network's Terms group: the version accepted and when, or that none is,
+     and the row that opens the sheet. None where the node holds no text. */
+  function _renderTermsGroup(terms) {
+    if (!terms || !terms.version) return '';
+    const accepted = (terms.accepted || []).find(a => a.version === terms.version);
+    const value = accepted
+      ? `accepted ${escapeHtml(new Date(accepted.at)
+          .toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))}`
+      : 'not accepted';
+    return settingsGroup({ label: 'Data terms', rows: `
+        <div class="form-row is-clickable" data-action="open-terms" role="button" tabindex="0">
+          <span class="form-label">Version <span class="num">${terms.version}</span></span>
+          <span class="form-actions">
+            <span class="form-value">${value}</span>
+            <span class="link-chev">${PROFILE_ICONS.chev}</span>
+          </span>
+        </div>
+        <div class="form-row stacked"><div class="row-stack-sub">${accepted
+          ? 'Lyric vectors travel between this node and the nodes whose owners accepted these terms.'
+          : 'Until you accept them, this node shares and receives no lyric vectors. Everything else works as before.'
+        }</div></div>` });
   }
 
   /* "Back up now" (backend/backup_job.py): the making only. Nothing is
@@ -24283,6 +24424,7 @@
     toggle('[data-action="toggle-p2p"]',       'p2p_enabled');
     toggle('[data-action="toggle-relay"]',     'relay_enabled');
     toggle('[data-action="toggle-pass-on"]',   'pass_on');
+    onAction('[data-action="open-terms"]', e => onceInFlight(e.currentTarget, () => openTermsSheet({ fromRow: true })));
     onAction('[data-action="pick-interval"]', async () => {
       const id = await openSettingsPicker({ title: 'Auto-sync interval', options: AUTO_SYNC_OPTIONS, currentId: sync.auto_interval_min || 0 });
       if (id != null) await putSync({ auto_interval_min: Number(id) });
@@ -24341,12 +24483,15 @@
 
     const wake = libraryWake.on(refresh);
     const load = libraryWake.onEvent('load', paintLoad);
+    // the terms answered on some page: the Terms row
+    const terms = libraryWake.onEvent('terms', () => refresh());
     const said = ['sautium:identity', 'sautium:notice', 'sautium:chat-changed'];
     said.forEach(name => window.addEventListener(name, refresh));
     _syncStreamCtrl = {
       abort() {
         wake.abort();
         load.abort();
+        terms.abort();
         said.forEach(name => window.removeEventListener(name, refresh));
       },
     };

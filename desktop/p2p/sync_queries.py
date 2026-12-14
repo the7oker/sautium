@@ -161,6 +161,22 @@ HOLDS_INSTRUMENTS = f"""EXISTS (SELECT 1 FROM track_instruments a
                         LEFT JOIN analysis_sources s ON s.id = a.analysis_source_id
                         WHERE a.track_id = {{t}} AND {HELD_RECORD})"""
 
+# The kinds of record the owner may withhold for a track (withheld_records,
+# TERMS-1): every serve path of a kind leaves a withheld track out — the
+# pulls, and so the carry's push, the seed and the share file, which read
+# them; the inventory; the holdings filter; the carry's offer. A withheld
+# record is still HELD: the planner asks for none, and nothing is deleted.
+WITHHELD_KINDS = ("lyrics_vector", "segments", "audio_features", "instruments")
+
+
+def not_withheld(kind: str, t: str) -> str:
+    """The predicate that the track `t` (its uuid expression) is not
+    withheld for `kind`, one of WITHHELD_KINDS."""
+    assert kind in WITHHELD_KINDS
+    return (f"NOT EXISTS (SELECT 1 FROM withheld_records w"
+            f" WHERE w.track_id = {t} AND w.kind = '{kind}')")
+
+
 # A track's lyric vectors as this node holds them (LYRICS-VEC-1): its own,
 # or an author's sealed set. A set whose seal a shed removed (a rename, a
 # merge) is held by nobody, as the analysis records are, and an author's
@@ -172,8 +188,8 @@ HOLDS_LYRICS = f"""EXISTS (SELECT 1 FROM lyrics_embeddings l
 # The lyric sets this node serves: an author's whole set, every chunk sealed
 # and stamped, of the pinned model and the current text rule, of an LRCLIB
 # text (an imported set's by its author's declaration), its terms version
-# no newer than {v}. One row a track: (track_id, author_pubkey, its newest
-# stamp, its terms version).
+# no newer than {v}, of a track the owner did not withhold. One row a
+# track: (track_id, author_pubkey, its newest stamp, its terms version).
 SERVED_LYRICS = f"""
     SELECT l.track_id, l.author_pubkey, max(b.worker_date) AS sealed_at,
            max(l.terms_version) AS terms_version
@@ -182,6 +198,7 @@ SERVED_LYRICS = f"""
      WHERE l.signature IS NOT NULL AND l.text_source = 'lrclib'
        AND l.model_id = '{record_sig.LYRICS_MODEL_UUID}'::uuid
        AND l.text_rule = {record_sig.LYRICS_TEXT_RULE} AND l.terms_version <= {{v}}
+       AND {not_withheld("lyrics_vector", "l.track_id")}
        {{where}}
      GROUP BY l.track_id, l.author_pubkey
     HAVING count(*) = max(l.chunks) AND min(l.chunks) = max(l.chunks)"""
@@ -229,7 +246,9 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     `lyrics` (since 2026-12-12, LYRICS-VEC-1) are [uuid, author, the unix
     time of its newest stamp, terms version] rows of the whole sealed lyric
     vector sets this node serves (SERVED_LYRICS), none before its owner
-    accepted the terms. A lyric's TEXT is no part of the protocol
+    accepted the terms. A kind the owner withheld for a track (since
+    2026-12-13, withheld_records) leaves the track out of that kind's list,
+    as its pull leaves it out. A lyric's TEXT is no part of the protocol
     (2026-07-11): verbatim copyrighted text — every node fetches its own
     from the public source. The Last.fm-fetched layer (bios, tags,
     similars, track stats, genre descriptions) left it 2026-09-19 for the
@@ -249,6 +268,7 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
              JOIN embedding_segments es ON es.embedding_id = e.id
                    AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
              WHERE e.track_id = ANY(%s::uuid[])
+               AND {not_withheld("segments", "e.track_id")}
              GROUP BY e.track_id""")
     ]
     records = {}
@@ -258,7 +278,7 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
             [r["track_id"], r["analysis_version"]] for r in
             q(f"""SELECT track_id::text AS track_id, analysis_version
                   FROM {table} WHERE track_id = ANY(%s::uuid[])
-                    AND {_SIGNED}""")
+                    AND {_SIGNED} AND {not_withheld(category, f"{table}.track_id")}""")
         ]
     # [uuid, author, its newest stamp (unix), terms version]: what the
     # asker's precedence reads (sync_client._compute_needed). None while this
@@ -302,10 +322,12 @@ _holdings: dict = {"checked_at": 0.0, "version": None, "payload": None,
 _HOLDINGS_TRACKS_SQL = f"""
     SELECT e.track_id::text FROM embeddings e
       LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
-     WHERE {HELD_EMBEDDING}
-    UNION SELECT track_id::text FROM audio_features WHERE {_SIGNED}"""
+     WHERE {HELD_EMBEDDING} AND {not_withheld("segments", "e.track_id")}
+    UNION SELECT track_id::text FROM audio_features
+     WHERE {_SIGNED} AND {not_withheld("audio_features", "audio_features.track_id")}"""
 _HOLDINGS_INSTRUMENTS_SQL = f"""
-    SELECT track_id::text FROM track_instruments WHERE {_SIGNED}"""
+    SELECT track_id::text FROM track_instruments
+     WHERE {_SIGNED} AND {not_withheld("instruments", "track_instruments.track_id")}"""
 
 
 def _holdings_lyrics_sql(accepted: int) -> str:
@@ -317,8 +339,9 @@ def holdings_version(conn) -> str:
     moves, or the seals do — a grid held only while it is sealed (a shed
     unseals segments and touches no embeddings row): the unsealed segments
     are summed from their bundles' counts (embedding_seals); a shed of a record's seal moves
-    its row's updated_at. One scan per table, so it is checked on a timer,
-    not per request."""
+    its row's updated_at; and so does the owner's withheld list (a row added
+    is the newest, a row removed lowers the count). One scan per table, so
+    it is checked on a timer, not per request."""
     row = db_query(conn, f"""
         SELECT (SELECT count(*) FROM embeddings) AS e,
                (SELECT count(*) FROM audio_features WHERE {_SIGNED}) AS af,
@@ -326,12 +349,14 @@ def holdings_version(conn) -> str:
                (SELECT count(*) FROM track_instruments WHERE {_SIGNED}) AS ti,
                (SELECT count(*) FROM lyrics_embeddings WHERE {_SIGNED}) AS le,
                (SELECT coalesce(max(version), 0) FROM terms_accepted) AS terms,
+               (SELECT count(*) FROM withheld_records) AS withheld,
                GREATEST((SELECT max(updated_at) FROM embeddings),
                         (SELECT max(updated_at) FROM audio_features),
                         (SELECT max(updated_at) FROM track_instruments),
-                        (SELECT max(updated_at) FROM lyrics_embeddings)) AS latest
+                        (SELECT max(updated_at) FROM lyrics_embeddings),
+                        (SELECT max(withheld_at) FROM withheld_records)) AS latest
     """)[0]
-    counts = [int(row[k]) for k in ("e", "af", "unsealed", "ti", "le", "terms")]
+    counts = [int(row[k]) for k in ("e", "af", "unsealed", "ti", "le", "terms", "withheld")]
     latest = int(row["latest"].timestamp()) if row["latest"] else 0
     return ".".join(str(n) for n in counts) + f".{latest}"
 
@@ -555,6 +580,7 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
             WHERE e.track_id = ANY(%s::uuid[])
               AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
               AND NOT {off_grid_sql()}
+              AND {not_withheld("segments", "e.track_id")}
             ORDER BY e.track_id, es.segment_index""",
         [uuids],
     )
@@ -600,7 +626,7 @@ def _pull_records(conn, category: str, table: str, fields: list, uuids: list[str
     declaration the seal binds as `provenance`, a `batches` map for the
     Worker timestamps and `authors` for each author's certificate — rows
     travel sealed or not at all, and an imported row is re-served with its
-    authorship intact."""
+    authorship intact. A track withheld for the category is left out."""
     if not uuids:
         return {"category": category, "items": [], "batches": {}, "authors": {}}
     rows = db_query(
@@ -613,7 +639,8 @@ def _pull_records(conn, category: str, table: str, fields: list, uuids: list[str
             FROM {table} a
             LEFT JOIN analysis_sources s ON s.id = a.analysis_source_id
             WHERE a.track_id = ANY(%s::uuid[])
-              AND a.signature IS NOT NULL AND a.batch_root IS NOT NULL""",
+              AND a.signature IS NOT NULL AND a.batch_root IS NOT NULL
+              AND {not_withheld(category, "a.track_id")}""",
         [uuids],
     )
     items, roots = [], set()
@@ -846,6 +873,8 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
 
     The gate is the track's own, every condition load-bearing:
       * sealed segments — unsigned material must not travel at all;
+      * segments the owner did not withhold (withheld_records, TERMS-1) —
+        and a kind withheld beside them is no kind it gives;
       * first-hand source (analysis_sources NOT imported) — re-pushing what
         we pulled from someone else spreads nothing new and burns a
         carrier's budget;
@@ -914,9 +943,11 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
                            SELECT unnest(sn.slot_recordings)) u) AS recordings,
                   -- what the pull handlers would serve of it beside its segments
                   EXISTS (SELECT 1 FROM audio_features a
-                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}) AS gives_features,
+                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")})
+                     AND {not_withheld("audio_features", "t.id")} AS gives_features,
                   EXISTS (SELECT 1 FROM track_instruments a
-                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}) AS gives_instruments,
+                           WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")})
+                     AND {not_withheld("instruments", "t.id")} AS gives_instruments,
                   coalesce((SELECT array_agg(a.recording_mbid::text) FROM track_mbids a
                              WHERE a.track_id = t.id{_SEALED_ONLY.format(t="a")}),
                            '{{}}') AS binding_recordings
@@ -924,7 +955,8 @@ def get_pushable_tracks(conn, limit: int, carrier: Optional[dict] = None) -> lis
              JOIN tracks t         ON t.id = sn.track_id
              JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
              LEFT JOIN artist_bios ab ON ab.artist_id = ta.artist_id
-            WHERE (sn.mb_native
+            WHERE {not_withheld("segments", "t.id")}
+              AND (sn.mb_native
                    OR EXISTS (SELECT 1 FROM artist_mbids am
                                WHERE am.artist_id = ta.artist_id
                                  AND am.confidence <> 'phantom'))

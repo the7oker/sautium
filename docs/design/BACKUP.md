@@ -283,7 +283,9 @@ launcher runs the CLI, as for backups). Departures from the sketch above:
   this node's own observations; Valerii's call (2026-09-14): "what I know"
   is more than "what I analysed" — the file carries every sealed record
   the node holds, own and received, each under its author's seal, exactly
-  what the node serves on the network. The pull handlers are untouched.
+  what the node serves on the network. The pull handlers are untouched;
+  so a kind the owner withheld for a track (since 2026-12-13,
+  `withheld_records`, P2P_NETWORK § Lyric vectors) is in no file either.
   "Every sealed record" is the seed bundle's analysis categories —
   `segments` / `audio_features` / `instruments` (since 2026-11-10) /
   `track_mbids` per track (`seed_export.ANALYSIS_CATEGORIES`). Until 2026-09-19 the file also
@@ -346,6 +348,7 @@ after a rebuild): union, keyed so that a second import changes nothing.
 | `listening_history` | `(track_id, started_at)` between two native rows; the start within 10 s (`play_stats.same_listen`) where one side is an imported Last.fm scrobble (`source='lastfm'`, since 2026-09-24) | insert missing rows only — except that a native completed listen replaces the imported record of the same listen; the other machine's `media_file_id` becomes this machine's file for the track, or NULL. Cards generated from imported listens are not merged but rebuilt |
 | `local_play_stats` | — | **recompute** from history for every track the merge touched, never merge counters |
 | `demo_plays` | `track_id` | the one full demo stream of a track is spent on whichever machine heard it first: insert missing, and an earlier `played_at` replaces a later one |
+| `withheld_records` (since 2026-12-14, TERMS-1) | `(track_id, kind)` | what the owner withholds from serving — his word to a rightholder (TERMS.md clause 8) holds on the machine he moved to: insert missing, a row here keeps its own note and time; one naming a track this node does not know waits for it. His acceptance of the network's terms (`terms_accepted`) is never merged: a node set up anew asks for them again (the owner's answers of 2026-12-14) |
 | `listening_sessions`, `session_tracks` | session uuid | insert missing **closed** sessions whose tracks are all known here (an open one is the other machine's live queue; a partial card would never complete) |
 | `friends`, `friend_rights`, `friend_grants` | friend pubkey | insert missing; rights = union; blocked on either side = blocked; a friend who rotated is one row under the newer key; a `pending:<invite>` row binds when the other side has the key — one bound to a key's fingerprint (a long code, an accepted invite; 2026-11-07) only to the key it names — and, waiting on both sides, takes the fingerprint the backup's names when it names none |
 | `p2p_messages` | `message_uuid` | insert missing (already the dedup key), with a received message's sender signature and the time it signed |

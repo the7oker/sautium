@@ -292,7 +292,8 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
 
     Merge moves EVERYTHING the old row holds that the target lacks — files,
     listens, play stats, tracklist slots, recording bindings, stats, lyrics,
-    text embeddings, session rows, a spent demo play — and, per analysis kind, the
+    text embeddings, session rows, a spent demo play, the kinds withheld from
+    serving — and, per analysis kind, the
     better-provenance analysis of the two (a phantom's sealed lossless-stream
     analysis merging into an owned track that was never analyzed moves
     rather than dies: GPU work nobody re-derives without the audio). Seals
@@ -391,6 +392,12 @@ def _update_track_uuid(db: Session, old_id, new_id) -> str:
             INSERT INTO sync_refusals (track_id, seal_digest, gate_rev, reason, refused_at)
             SELECT :new, seal_digest, gate_rev, reason, refused_at FROM sync_refusals WHERE track_id = :old
             ON CONFLICT (track_id, seal_digest) DO NOTHING"""), p)
+        # the kinds the owner withheld (TERMS-1): a rightholder's stop holds
+        # for the survivor, which now carries the old track's records
+        db.execute(text("""
+            INSERT INTO withheld_records (track_id, kind, note, withheld_at)
+            SELECT :new, kind, note, withheld_at FROM withheld_records WHERE track_id = :old
+            ON CONFLICT (track_id, kind) DO NOTHING"""), p)
         db.execute(text("UPDATE listening_sessions SET seed_track_id = :new "
                         "WHERE seed_track_id = :old"), p)
         # The demo channel's ledger: one full stream per track, ever
@@ -668,7 +675,10 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
 # The one definition of an orphan track, formatted with the alias of the
 # `tracks` row: nothing refers to it — no file, no tracklist slot, no
 # analysis, none of the owner's life data (a listen, its stats, a session
-# slot or seed, the demo channel's spent listen) and no lyrics. Every deleter
+# slot or seed, the demo channel's spent listen), no lyrics and no stop on
+# serving it (withheld_records: the stop would cascade with the row, and the
+# mint of the same uuid5 and the walk's pull would bring the records back
+# served). Every deleter
 # of tracks uses it: the orphan sweep below, the discography reconcile (and
 # through it the explicit phantom-layer removal), the scanner's prune of
 # vanished files and its cue supersede. A listen cascades with its track,
@@ -690,6 +700,7 @@ ORPHAN_TRACK_SQL = """
     AND NOT EXISTS (SELECT 1 FROM demo_plays o_dp WHERE o_dp.track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM track_lyrics o_tl WHERE o_tl.track_id = {t}.id)
     AND NOT EXISTS (SELECT 1 FROM lyrics_embeddings o_le WHERE o_le.track_id = {t}.id)
+    AND NOT EXISTS (SELECT 1 FROM withheld_records o_w WHERE o_w.track_id = {t}.id)
 """
 
 

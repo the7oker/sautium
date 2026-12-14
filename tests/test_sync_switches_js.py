@@ -37,13 +37,16 @@ const _syncCadenceLine = () => '';
 const identityLabel = () => '', identityDetail = () => '';
 const gateLabel = () => '', gateDetail = () => '';
 const SHARING_ON_LINE = '', SHARING_OFF_LINE = '';
+const PROFILE_ICONS = { chev: '' }, escapeHtml = escapeProfileHtml;
 %(group)s
 %(render)s
+%(terms)s
 const out = {};
 for (const sharing of [true, false]) {
   out[sharing ? 'sharing on' : 'sharing off'] = _renderNetworkSettings(
     { p2p_enabled: sharing, relay_enabled: true, support: { enabled: true, requests: [{ id: 'r1' }] },
-      host_agent: true, background_enrichment: true, reanalyze_imported: true });
+      host_agent: true, background_enrichment: true, reanalyze_imported: true,
+      terms: { version: 1, accepted: [], not_now: 1, ask: false } });
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -51,19 +54,23 @@ process.stdout.write(JSON.stringify(out));
 
 def test_relaying_keeps_its_switch_whatever_sharing_says_and_network_holds_the_network_alone():
     proc = subprocess.run([NODE, "-e", DRIVER % {"group": _function(GROUP),
-                                                 "render": _function("_renderNetworkSettings(sync)")}],
+                                                 "render": _function("_renderNetworkSettings(sync)"),
+                                                 "terms": _function("_renderTermsGroup(terms)")}],
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     for state, html in json.loads(proc.stdout).items():
         assert html.count('data-action="toggle-relay"') == 1, state
+        # the network's data terms: read and accepted on Network, whatever sharing says
+        assert html.count('data-action="open-terms"') == 1, state
         # moved: the support rows to Support, Background work and Headroom to
         # This machine, Re-analyze synced audio to Library
         for gone in ('toggle-support', 'review-support', 'host-diagnostics', 'toggle-bg-enrich',
                      'toggle-reanalyze', 'data-sync-load'):
             assert gone not in html, (state, gone)
     on = json.loads(proc.stdout)["sharing on"]
-    assert [label for label in ("Sharing", "Relay", "Now") if f'profile-group-label">{label}<' in on] \
-        == ["Sharing", "Relay", "Now"]
+    assert [label for label in ("Sharing", "Relay", "Now", "Data terms")
+            if f'profile-group-label">{label}<' in on] == ["Sharing", "Relay", "Now", "Data terms"]
+    assert on.index('profile-group-label">Now<') < on.index('profile-group-label">Data terms<')
 
 
 SUPPORT_DRIVER = r"""

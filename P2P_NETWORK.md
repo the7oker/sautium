@@ -761,15 +761,38 @@ misstate it as it could any field; no length threshold (D2); no carry, seed or s
 walk alone moves them.
 
 The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
-once its owner accepted the network's terms (`terms_accepted`; the texts a
-release holds, `desktop/p2p/terms.TEXTS`, empty until the terms slice). A
-pull carries the asker's statements in `X-Sautium-Terms` — per accepted
+once its owner accepted the network's data terms (`terms_accepted`). Since
+2026-12-13 (TERMS-1) version 1 is the release's text:
+`desktop/p2p/TERMS.md`, in English (alone since 2026-12-14, the owner's
+word), its sha256 in `desktop/p2p/terms.TEXTS`, kept unconverted by git
+(`-text`) so every checkout hashes the same; the site's `/terms` is a copy
+its build checks against it. The owner accepts it once in the Web UI — a
+sheet at the first start that finds it unanswered, Network's Terms row
+later; Not now leaves the node as before, without lyric vectors, and only
+a newer version asks again — and the vectors computed before it are sealed
+at the notary's next wake, naming version 1. A pull carries the asker's
+statements in `X-Sautium-Terms` — per accepted
 version `sautium-terms:v1:<version>:<sha256 of the text>:<time>` signed by
 its node key, beside the wire v1 signature; the holder checks the newest it
-holds the text of against the request's key, keeps no state, answers 403
+holds the text of against the request's key, does not store the statement
+(the request goes to its contact log as any peer request does), answers 403
 without one, and serves only sets sealed under a version no newer. The
 inventory and holdings say only that a set exists (author, newest stamp,
 terms version).
+
+**Withheld records** (since 2026-12-13, TERMS-1; the terms' clause 8): a
+node serves none of a kind its owner withheld for a track
+(`withheld_records`: lyric vectors, segments, audio features, instruments),
+on every path of that kind — the pulls (so the carry's push, the seed and
+the share file, which read them), the inventory, the holdings filter and
+the carry's offer; nothing is deleted, and taking it back serves it again.
+Withheld means not served, not unsaid: the carry's filter still names the
+track as held, so no carrier pushes it back, and a peer's cached holdings may
+name it for up to five minutes. A withheld track is never an orphan
+(`ORPHAN_TRACK_SQL`), so no sweep or removal ends the stop with its row.
+Written by hand, `python -m withhold` (`docker exec sautium-backend python
+-m withhold …`, or the launcher's backend interpreter in its backend
+folder); no page shows it. It stops this node alone.
 
 Who pulls: only a node whose profile runs the text model (Nano never; the
 backend says it to a launcher's walk in `user_settings`

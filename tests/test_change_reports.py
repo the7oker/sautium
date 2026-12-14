@@ -133,6 +133,7 @@ process.stdout.write(JSON.stringify({
   reboot: say('change.machine', { change: 'reboot', address: '192.0.2.7' }),
   poweroff: say('change.machine', { change: 'poweroff' }),
   stop: say('change.machine', { change: 'stop' }),
+  terms: say('change.terms', { version: 1, address: '192.0.2.9' }),
   went,
 }));
 """
@@ -179,7 +180,13 @@ def test_each_reports_words_say_what_when_from_where_and_where_it_is_undone():
         'last on [2026-12-01T10:00:00+00:00]. Not you?')
     assert out["went"] == ["more/ai", "more/ai", "more/ai", "more/ai", "more/profile", "more/profile",
                            "invite-links", "invite-links", "invite-links", "more/profile", "more/profile",
-                           "more/profile", "more/profile", "more/profile", "more/profile", "more/profile"]
+                           "more/profile", "more/profile", "more/profile", "more/profile", "more/profile",
+                           "more/profile"]
+    # the network's terms accepted (TERMS-1): an assent nothing undoes, said with who may have given it
+    assert out["terms"] == {"title": "Network terms accepted", "label": "Profile", "text": (
+        "Version <span class=\"num\">1</span> of the network's data terms was accepted on "
+        '[2026-12-01T10:00:00+00:00] (from <span class="num">192.0.2.9</span>): this node now shares and '
+        "receives lyric vectors. Not you? Sign out every other device in Profile.")}
 
 
 def test_each_change_the_web_ui_makes_carries_its_pages_act():
@@ -191,7 +198,8 @@ def test_each_change_the_web_ui_makes_carries_its_pages_act():
                  "act: notices.ownChange(),\n      };",                       # the invite link's body
                  "boxed('/api/profile/listenbrainz', {\n          token, act: notices.ownChange(),",
                  "'/api/profile/listenbrainz?act=' + encodeURIComponent(notices.ownChange())",
-                 "fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' })"):
+                 "fetch(`/api/host/${verb}?act=${encodeURIComponent(notices.ownChange())}`, { method: 'POST' })",
+                 "act: answer === 'accept' ? notices.ownChange() : ''"):
         assert call in js, call
     for gone in ("askStepUp", "stepUpField", "_signinGrants", "code_elsewhere", "email_grant"):
         assert gone not in js, gone

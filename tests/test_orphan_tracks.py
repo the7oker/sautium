@@ -89,20 +89,22 @@ def _survivors(cur, *ids):
     return {uuid.UUID(str(r[0])) for r in cur.fetchall()}
 
 
-def test_the_sweep_spares_a_listen_a_demo_play_and_a_slot(conn, session):
-    bare, listened, demo, slotted = (uuid.uuid4() for _ in range(4))
+def test_the_sweep_spares_a_listen_a_demo_play_a_slot_and_a_stop(conn, session):
+    bare, listened, demo, slotted, withheld = (uuid.uuid4() for _ in range(5))
     album = uuid.uuid4()
     with conn.cursor() as cur:
-        _tracks(cur, bare, listened, demo, slotted)
+        _tracks(cur, bare, listened, demo, slotted, withheld)
         _listen(cur, listened)
         cur.execute("INSERT INTO demo_plays (track_id, provider) VALUES (%s, 'youtube')", (str(demo),))
+        # a stop on serving outlives the sweep: it would cascade with the row
+        cur.execute("INSERT INTO withheld_records (track_id, kind) VALUES (%s, 'lyrics_vector')", (str(withheld),))
         cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'A')", (str(album),))
         cur.execute("INSERT INTO album_tracks (album_id, track_id, position) VALUES (%s, %s, 1)",
                     (str(album), str(slotted)))
     assert identity.delete_orphan_tracks(session) == 1
     session.commit()
     with conn.cursor() as cur:
-        assert _survivors(cur, bare, listened, demo, slotted) == {listened, demo, slotted}
+        assert _survivors(cur, bare, listened, demo, slotted, withheld) == {listened, demo, slotted, withheld}
 
 
 def test_the_reconcile_takes_the_album_but_never_the_listen(conn, dsn, monkeypatch):
