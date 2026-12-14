@@ -1887,6 +1887,65 @@ user brings.
   `mint_link` needs no lock: its link carries the grant, which `take_link`
   compares. Each of these routes is signed; an open route never reaches
   the helper.
+- **What a token started ends with it (2026-12-14, AUTH-LOWS-3, B-442,
+  B-443, B-444's first half).** Three things a request starts outlive its
+  token's checks: an event stream (`/api/events`, a chat reply), an
+  agent's sign-in under way (the Codex device code read before the
+  sign-out could be typed after it and sign the node into an account of
+  the signed-out device's choosing), and the Last.fm connection under way
+  (its callback on the nonce). Each now keeps the token that started it —
+  the middleware's `state.token_digest`, with `state.token_lives`, the
+  door's own check — and ends once that token is no longer the token of
+  now. The word is one event: `device_auth.on_grant_change`, said by every
+  change of the grant (`bump_epoch`, `sign_out_others`, `_place_account`,
+  `_undo_account`) after its commit, outside `_grant_lock`, in the thread
+  that made it, before the new token is handed out. No timer and no poll.
+  The streams: each loop with a signed stream asks its streams again on
+  the loop and ends the dead ones as a server's stop ends them (a
+  completed response); a stream whose route was still on its way at the
+  change asks as it starts, after it is in the record, so none slips
+  between. The page reconnects after its usual second and meets the door:
+  the gate on the signed-out device. The tab that signed the others out
+  waits for its own sign-out before it judges a refusal (`auth.js`, the
+  rotation), then sends again under the token it stored; any tab clears a
+  token only when the refusal names the token it holds
+  (`tokenDied(dead)`), else it sends again under the one held — so the
+  owner's tabs keep their streams, with no gate. Left: a tab whose
+  reconnect is refused before the signing-out tab stored the new token
+  clears the old one and reloads on the storage event (today's cross-tab
+  behaviour for any request in flight; the reconnect's second makes it
+  rare; B-454). The sign-ins: cancelled under `_grant_lock` with the
+  record of their start, which now keeps the token that spawned the run;
+  the run's end says `cancelled_by: "sign_out"`, the AI screen says it
+  where a failure is (draft words), no change report and no support
+  failure; a start that answers a run under way leaves the run the key
+  that spawned it. A CLI killed between storing its credentials and its
+  exit would sign in unsaid (milliseconds), and the kill reaches the
+  process the node spawned: the native binary both resolvers look for
+  first; through the npm shim they fall back to, the shim alone (B-455).
+  The Last.fm flow keeps the token that started it: a change ends it as
+  its deadline does ("The Last.fm page expired."), a start under another
+  token gets a flow of its own, and the callback keeps the session only
+  under that token (`act_under`), so one the event missed, or one
+  mid-exchange, is refused at its write; its page says "This authorisation
+  link has expired. Return to Sautium and start again." The host's own key
+  (the launcher, the MCP server) is ended by no change. The flow's page,
+  which carries the callback's nonce, is told only to the one that started
+  it: `/lastfm/auth/status` named it to every paired browser, so a device
+  that read it could finish, after its sign-out, a flow the launcher
+  started, which no change ends. Left: a chat turn a signed-out token
+  started runs to its end, its tools included, though its reply stream
+  ends (B-456).
+- **The friend acts that let a stranger in ask their token at their write
+  (2026-12-14, AUTH-LOWS-3, B-446).** An invite by email (its id kept
+  after the Worker's send, so a refusal leaves a mail whose acceptance
+  adds nobody here), an add (`/friends/add`, the master's removal flag and
+  the contact in one act), Add back (`/friend-requests/{id}/add`) and an
+  unblock (`PATCH /friends/{id}` with `is_blocked: false`) write through
+  `act_as_signer`, as an invite link does. They are no change reports: a
+  friend added shows in the list. An invite refused at its write after the
+  Worker's send is sent again when the owner's own tab resends it under
+  its new token: two mails, the first one's link unknown (B-457).
 
 ### Streaming is a demo channel (2026-09-17)
 

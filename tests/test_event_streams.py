@@ -9,12 +9,19 @@ app shaped as the backend's — a BaseHTTPMiddleware in front, as its
 no_cache_static is — and its streams wait as the backend's do, on an event with a
 keepalive timeout. The grace is long, so a stop that waited on a stream
 would show; the stop must not.
+
+And a stream a device token opened ends once Sign out › "All other devices"
+ends that token (B-442): behind the real signing middleware, the sign-out
+made from another thread as the grant lane makes it; one under the token of
+now, or the host's own key, stays.
 """
 
 import asyncio
+import hashlib
 import logging
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
@@ -77,9 +84,10 @@ def _app(state: dict) -> FastAPI:
     return app
 
 
-async def _open(port: int, path: str):
+async def _open(port: int, path: str, headers: dict = None):
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    writer.write(f"GET {path} HTTP/1.1\r\nHost: test\r\n\r\n".encode())
+    more = "".join(f"{k}: {v}\r\n" for k, v in (headers or {}).items())
+    writer.write(f"GET {path} HTTP/1.1\r\nHost: test\r\n{more}\r\n".encode())
     await writer.drain()
     return reader, writer
 
@@ -103,11 +111,11 @@ def served():
     returns with the seconds the stop took."""
     state: dict = {}
 
-    def run(scenario):
+    def run(scenario, app=_app):
         async def main():
             state["late_asked"], state["late_go"] = asyncio.Event(), asyncio.Event()
             server = serving.Server(uvicorn.Config(
-                _app(state), host="127.0.0.1", port=0, log_config=None, lifespan="off",
+                app(state), host="127.0.0.1", port=0, log_config=None, lifespan="off",
                 timeout_graceful_shutdown=GRACE_S))
             serve = asyncio.create_task(server.serve())
             await _until(lambda: server.started)
@@ -185,6 +193,147 @@ def test_a_stream_that_starts_once_the_stop_began_ends_at_once(served, caplog):
     assert state["closed"] == ["late"]
     assert time.monotonic() - began < 2
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+# -- A stream ends with the token that opened it (B-442) -----------------------
+
+@pytest.fixture
+def grant(tmp_path, monkeypatch):
+    """The grant as a node keeps it, the epoch's row in process memory: the
+    signing middleware's secret in a tmp identity folder, epoch 0, one
+    account. `app(state)`: the streams' app behind the signing middleware,
+    outermost as the backend's is."""
+    import auth_hmac
+    import device_auth
+    from routers import settings as settings_router
+    monkeypatch.setattr(settings_router, "_write", {}.__setitem__)
+    monkeypatch.setattr(device_auth, "_epoch_cache", 0)
+    monkeypatch.setattr(device_auth, "_account_id_cache", "an-account")
+    monkeypatch.setattr(auth_hmac, "host_allowed", lambda host: True)
+    path = tmp_path / ".api_secret"
+
+    def app(state):
+        signed_app = _app(state)
+        signed_app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=path)
+        return signed_app
+    return SimpleNamespace(secret=auth_hmac.ensure_secret(path), app=app)
+
+
+def _signed_with(key) -> dict:
+    """A stream's request signed with `key` (a device token, or the host's
+    secret), its connection closed with its response."""
+    from test_request_signing import signed
+    return {**signed("GET", "/events", key=key if isinstance(key, bytes) else key.encode()), "Connection": "close"}
+
+
+def _late_signed_with(key: str) -> dict:
+    from test_request_signing import signed
+    return {**signed("GET", "/late", key=key.encode()), "Connection": "close"}
+
+
+def _digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def _open_streams() -> list:
+    """Each open stream as (opened by a device token, told to end)."""
+    with serving._streams_lock:
+        return sorted((token is not None, scope.cancel_called) for scope, _loop, token in serving._streams)
+
+
+def test_a_stream_ends_once_its_token_is_signed_out_and_one_under_the_token_of_now_stays(served, grant, caplog):
+    import device_auth
+    run, state = served
+
+    async def scenario(port, server):
+        old = device_auth.current_token(grant.secret)
+        ended, hosts = await _open(port, "/events", _signed_with(old)), await _open(port, "/events",
+                                                                                   _signed_with(grant.secret))
+        for reader, _ in (ended, hosts):
+            assert (await reader.readuntil(b"data: {}\n\n")).startswith(b"HTTP/1.1 200")
+        # Off the loop, as the grant lane signs the others out; its word is
+        # said before it answers
+        new = await asyncio.to_thread(device_auth.sign_out_others, grant.secret, _digest(old))
+        rest = await _rest(ended[0])
+        after_sign_out = _open_streams()
+        kept = await _open(port, "/events", _signed_with(new))
+        assert (await kept[0].readuntil(b"data: {}\n\n")).startswith(b"HTTP/1.1 200")
+        # The grant's word again with `new` still the token of now: its pass
+        # on the loop runs before this thread's answer reaches it
+        await asyncio.to_thread(device_auth._grant_changed)
+        after_word = _open_streams()
+        server.should_exit = True
+        for reader, writer in (hosts, kept):
+            await _rest(reader)
+            writer.close()
+        ended[1].close()
+        return rest, after_sign_out, after_word
+
+    with caplog.at_level(logging.INFO):
+        rest, after_sign_out, after_word = run(scenario, app=grant.app)
+    assert rest.endswith(b"0\r\n\r\n"), rest                   # a completed response
+    assert after_sign_out == [(False, False)]                     # the host's key's stays
+    assert after_word == [(False, False), (True, False)]          # and the token of now's
+    said = [r.getMessage() for r in caplog.records if "event stream" in r.getMessage()]
+    assert said == ["1 event stream(s) ended: the token that opened them was signed out"], said
+
+
+def test_a_stream_whose_token_is_signed_out_on_its_way_to_starting_ends_at_once(served, grant):
+    """Past the door under the old token, its route still on its way to the
+    stream when the sign-out lands — no stream in the record for the sign-out
+    to end: it ends as it starts."""
+    import device_auth
+    run, state = served
+
+    async def scenario(port, server):
+        old = device_auth.current_token(grant.secret)
+        reader, writer = await _open(port, "/late", _late_signed_with(old))
+        await state["late_asked"].wait()
+        await asyncio.to_thread(device_auth.sign_out_others, grant.secret, _digest(old))
+        state["late_go"].set()
+        rest = await _rest(reader)
+        writer.close()
+        server.should_exit = True
+        return rest
+
+    rest = run(scenario, app=grant.app)
+    assert rest.startswith(b"HTTP/1.1 200") and rest.endswith(b"0\r\n\r\n"), rest
+    assert state["closed"] == ["late"]
+
+
+def test_an_account_placed_ends_the_streams_the_one_before_it_opened(served, grant, tmp_path):
+    """The account's id is in the token: a new account placed (a node made
+    again, device_auth._place_account) ends a stream the token of the one
+    before it opened, as a sign-out does."""
+    import device_auth
+    run, state = served
+
+    async def scenario(port, server):
+        reader, writer = await _open(port, "/events", _signed_with(device_auth.current_token(grant.secret)))
+        assert (await reader.readuntil(b"data: {}\n\n")).startswith(b"HTTP/1.1 200")
+        await asyncio.to_thread(device_auth._place_account, tmp_path / "identity", {"account_id": "another"})
+        rest = await _rest(reader)
+        writer.close()
+        server.should_exit = True
+        return rest
+
+    rest = run(scenario, app=grant.app)
+    assert rest.endswith(b"0\r\n\r\n"), rest
+
+
+def test_a_listener_of_the_grant_that_fails_leaves_the_others_their_word(monkeypatch, caplog):
+    """The change is made whatever a listener does: one that fails is
+    logged with its traceback, and the ones after it still hear the word."""
+    import device_auth
+    heard = []
+
+    def fails():
+        raise RuntimeError("a listener's own fault")
+    monkeypatch.setattr(device_auth, "_grant_listeners", [fails, lambda: heard.append("next")])
+    with caplog.at_level(logging.ERROR):
+        device_auth._grant_changed()
+    assert heard == ["next"]
+    assert [r.exc_info[1].args for r in caplog.records if r.exc_info] == [("a listener's own fault",)]
 
 
 # -- A chat generation's stream (routers/chat.py, _run_event_stream) ----------

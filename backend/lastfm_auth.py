@@ -31,6 +31,16 @@ gone with the flow — which ends on the exchange's outcome or at the page's
 deadline, and stays open only while Last.fm does not answer. The page it
 renders never echoes the token or the session key, and the Host guard still
 applies to it.
+
+The flow keeps the token that started it (since 2026-12-14, AUTH-LOWS-3,
+B-444), as a sign-in link keeps its grant: it ends when that token is no
+longer the token of now (Sign out › "All other devices", a new password, a
+new account — on that word, _flow_follows_grant), and the session is kept
+only under it (device_auth.act_under, at the callback's write). Before, a
+device about to be signed out could start the flow, be signed out, and
+within the half hour link the node to a Last.fm account of its choosing.
+One the host's key started (the launcher's dialog) is ended by no change of
+the grant.
 """
 
 import asyncio
@@ -43,11 +53,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 import auth_hmac
+import device_auth
 from serving import EventStream
 
 logger = logging.getLogger(__name__)
@@ -63,6 +74,7 @@ CALLBACK_PREFIX = "/lastfm/auth/callback/"
 # page that can no longer finish.
 FLOW_TTL_SECONDS = 30 * 60
 _EXPIRED = "The Last.fm page expired."
+_LINK_EXPIRED = "This authorisation link has expired. Return to Sautium and start again."
 
 _SESSION_KEY_KEY = "lastfm.session_key"
 _USERNAME_KEY = "lastfm.username"
@@ -78,6 +90,9 @@ class Flow:
     nonce: str
     callback_base: str                          # where Last.fm sends the browser back
     auth_url: str
+    # The SHA-256 of the device token that started it (routers/auth.signed_by),
+    # None for the host's own key: the flow lives while that token does
+    signed_by: Optional[bytes]
     deadline: threading.Timer = field(init=False)
     exchanging: bool = False                    # a callback is turning the token into a session
     expired: bool = False                       # the deadline passed while it was exchanging
@@ -207,24 +222,43 @@ def _callback_base(origin: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{CALLBACK_PREFIX}"
 
 
-def start(origin: str) -> str:
-    """The URL to open in the browser. A live flow is handed back as-is to
-    the address that started it: a double tap on the button must produce one
-    page, not two, and a second page would replace the nonce the open tab
-    comes back with. Another address gets a flow of its own, because the
-    callback IS the address — a phone handed the page the launcher started
-    would be sent back to 127.0.0.1. The newest flow wins; a page still open
-    on the other address lands on "expired". Both hold mid-exchange too: the
-    exchange still reports its outcome, which leaves a newer flow's status
-    alone (`_end`). The page is the Worker's answer for this callback; the
-    starts take turns, so the second of a double tap finds the first's
-    flow."""
-    global _flow, _last_error
+def _secret() -> bytes:
+    # The file the signing middleware signs with (routers/auth._secret)
+    return auth_hmac.ensure_secret(auth_hmac.secret_path())
+
+
+def _under(signed_by: Optional[bytes], act, *args):
+    """`act(*args)` while the token a flow keeps is the token of now
+    (device_auth.act_under: SignedOut once it ended); the host's own key
+    (None) is ended by no change, and reads no secret."""
+    if signed_by is None:
+        return act(*args)
+    return device_auth.act_under(_secret(), signed_by, act, *args)
+
+
+def start(origin: str, signed_by: Optional[bytes] = None) -> str:
+    """The URL to open in the browser, for a caller the token whose SHA-256
+    is `signed_by` signed (routers/auth.signed_by; None: the host's own
+    key). A live flow is handed back as-is to the address and the token
+    that started it: a double tap on the button must produce one page, not
+    two, and a second page would replace the nonce the open tab comes back
+    with. Another address gets a flow of its own, because the callback IS
+    the address — a phone handed the page the launcher started would be
+    sent back to 127.0.0.1 — and so does another token: a flow lives with
+    the token that started it, and one a sign-out ended is never handed on.
+    The newest flow wins; a page still open on the other address lands on
+    "expired". Both hold mid-exchange too: the exchange still reports its
+    outcome, which leaves a newer flow's status alone (`_end`). The page is
+    the Worker's answer for this callback, asked first; the flow is made
+    after it under the token (device_auth.SignedOut once that token ended:
+    nothing made). The starts take turns, so the second of a double tap
+    finds the first's flow."""
     from lastfm import CONNECT, LastFmService, SourceUnavailable, Unborn, held_back
     callback_base = _callback_base(origin)
     with _starting:
         with _lock:
-            if _flow is not None and _flow.callback_base == callback_base:
+            if (_flow is not None and _flow.callback_base == callback_base
+                    and _flow.signed_by == signed_by):
                 return _flow.auth_url
         # The Worker's last word holds the connections back: said now, before
         # the person goes through Last.fm's page for a refusal at its end
@@ -247,15 +281,24 @@ def start(origin: str) -> str:
                             "connect Last.fm once it has arrived.") from e
         except SourceUnavailable as e:
             raise FlowError(f"Last.fm cannot be reached now ({e}) — try again later.") from e
-        with _lock:
-            if _flow is not None:
-                _flow.deadline.cancel()
-            _flow = Flow(nonce, callback_base, auth_url)
-            _flow.deadline = threading.Timer(FLOW_TTL_SECONDS, _expire, (_flow,))
-            _flow.deadline.daemon = True
-            _flow.deadline.start()
-            _last_error = None
-            return auth_url
+        return _under(signed_by, _open, Flow(nonce, callback_base, auth_url, signed_by))
+
+
+def _open(flow: Flow) -> str:
+    """`flow` is the flow from now, its deadline armed: under the token that
+    started it (_under), so a change of the grant that ends that token is
+    either before this (nothing made) or after (it finds the flow,
+    _flow_follows_grant)."""
+    global _flow, _last_error
+    with _lock:
+        if _flow is not None:
+            _flow.deadline.cancel()
+        _flow = flow
+        flow.deadline = threading.Timer(FLOW_TTL_SECONDS, _expire, (flow,))
+        flow.deadline.daemon = True
+        flow.deadline.start()
+        _last_error = None
+        return flow.auth_url
 
 
 def _expire(flow: Flow) -> None:
@@ -272,6 +315,32 @@ def _expire(flow: Flow) -> None:
         _flow = None
         _last_error = _EXPIRED
     _notify()
+
+
+def _flow_follows_grant() -> None:
+    """The token of now changed (device_auth.on_grant_change, in the thread
+    that changed it): a flow that a token no longer of now started ends as
+    its page's deadline ends it — said "expired" to the sheet that waits —
+    and its callback finds no flow. One mid-exchange is left to the
+    exchange, whose write meets the new token (callback)."""
+    global _flow, _last_error
+    flow = _flow
+    if flow is None or flow.signed_by is None or device_auth.token_lives(_secret(), flow.signed_by):
+        return
+    with _lock:
+        if _flow is not flow:
+            return
+        flow.expired = True
+        if flow.exchanging:
+            return
+        _flow = None
+        _last_error = _EXPIRED
+    flow.deadline.cancel()
+    logger.info("The Last.fm authorisation under way ended: the token that started it was signed out")
+    _notify()
+
+
+device_auth.on_grant_change(_flow_follows_grant)
 
 
 def _end(flow: Flow, error: Optional[str]) -> None:
@@ -308,8 +377,7 @@ def callback(nonce: str, token: str) -> str:
     with _lock:
         flow = _flow
         if flow is None or not secrets.compare_digest(flow.nonce.encode(), nonce.encode()):
-            raise FlowError("This authorisation link has expired. "
-                            "Return to Sautium and start again.")
+            raise FlowError(_LINK_EXPIRED)
         if not token:
             raise FlowError("Last.fm sent the browser back without a token. "
                             "Return to Sautium and start again.")
@@ -319,7 +387,15 @@ def callback(nonce: str, token: str) -> str:
         flow.exchanging = True
     try:
         session = LastFmService(CONNECT).auth_session(token)
-        persist(session["username"], session["sk"], session["ticket"])
+        # Kept only while the token that started the flow is the token of
+        # now: a sign-out during the exchange, or before a callback the
+        # grant's word missed, ends it here
+        _under(flow.signed_by, persist, session["username"], session["sk"], session["ticket"])
+    except device_auth.SignedOut as e:
+        logger.warning("A Last.fm authorisation came back after the token that started it was "
+                       "signed out: nothing kept")
+        _end(flow, _EXPIRED)
+        raise FlowError(_LINK_EXPIRED) from e
     except BudgetSpent as e:
         # The Worker's connect lane: nothing was asked of Last.fm, and the
         # token's hour ends long before the lane frees
@@ -335,8 +411,7 @@ def callback(nonce: str, token: str) -> str:
             reloadable = _flow is flow and not flow.expired
         if not reloadable:
             _end(flow, _EXPIRED)
-            raise FlowError("This authorisation link has expired. "
-                            "Return to Sautium and start again.") from e
+            raise FlowError(_LINK_EXPIRED) from e
         raise FlowError(f"Last.fm did not answer ({e}). "
                         "Reload this page to finish connecting.") from e
     except LastFmError as e:
@@ -364,6 +439,11 @@ def callback(nonce: str, token: str) -> str:
 
 
 def status() -> Dict[str, Any]:
+    """How the flow stands, for every signed reader. Never its page: the
+    page carries the callback's nonce, which is the starter's alone (the
+    start's answer) — handed to every reader, a device that read it while
+    paired could finish a flow it did not start after a sign-out, the
+    host's own (which no change of the grant ends) among them."""
     with _lock:
         flow = _flow
         error = _last_error
@@ -371,7 +451,6 @@ def status() -> Dict[str, Any]:
         "authorized": held() is not None,
         "username": _account["username"] or "",
         "pending": flow is not None,
-        "auth_url": flow.auth_url if flow else None,
         "error": error,
     }
 
@@ -407,12 +486,17 @@ class StartRequest(BaseModel):
 
 
 @router.post("/start")
-async def auth_start(req: StartRequest) -> Dict[str, str]:
-    """Mint the flow and hand back the page to open in the browser."""
+async def auth_start(req: StartRequest, request: Request) -> Dict[str, str]:
+    """Mint the flow and hand back the page to open in the browser — a flow
+    of the token that signed this request, refused as that token's death is
+    at the door once it ended."""
+    from routers.auth import signed_by, signed_out
     try:
-        url = await asyncio.to_thread(start, req.origin)
+        url = await asyncio.to_thread(start, req.origin, signed_by(request))
     except FlowError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except device_auth.SignedOut:
+        raise signed_out() from None
     return {"auth_url": url}
 
 

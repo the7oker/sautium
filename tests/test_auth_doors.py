@@ -180,7 +180,17 @@ const [naclPath, shaPath, authPath, origin, setup] = process.argv.slice(-5);
 const cfg = JSON.parse(setup);
 const store = Object.assign({}, cfg.store || {});
 const session = {};
-const asked = [], sent = {}, sealed = {}, how = {};
+const asked = [], sent = {}, sealed = {}, how = {}, signers = {};
+// Which of the tokens a scenario uses signed a request, per path (null: unsigned)
+const TOKENS = ['old token', 'fresh token', 'newer token', 'newest token'];
+const signerOf = (path, init) => {
+  const h = new Headers((init && init.headers) || {});
+  if (!h.has('X-Sautium-Sig')) return null;
+  const canonical = [(init && init.method) || 'GET', path, h.get('X-Sautium-Ts'), h.get('X-Sautium-Nonce'),
+                     h.get('X-Sautium-Body-Sha256')].join('\n');
+  return TOKENS.find((t) => require('node:crypto').createHmac('sha256', t).update(canonical).digest('hex')
+                      === h.get('X-Sautium-Sig')) || '?';
+};
 const ctx = {
   // The page's listeners by event, for a scenario to fire (storage)
   // `dispatched`: the events the page sent its window (auth-required: the gate)
@@ -230,8 +240,16 @@ ctx.window.fetch = async (input, init) => {
       sig: cfg.unsigned ? '' : hex(nacl.sign.detached(signed, identity.secretKey)), tag }));
   }
   if (path === '/api/auth/status') return new Response(JSON.stringify(cfg.status || {}));
+  (signers[path] = signers[path] || []).push(signerOf(path, init));
   const queue = (cfg.replies || {})[path];
   if (!queue) return new Response('{}');
+  if (!(init && init.body)) {
+    // A request with no body (a read, a stream's reconnect) answered from its
+    // queue as is; `onAsked`: the scenario acts while it is on its way
+    if (ctx.window.onAsked) await ctx.window.onAsked(path);
+    const [status, headers] = queue.shift();
+    return new Response(status === 200 ? '{}' : '{"detail":"x"}', { status, headers: headers || {} });
+  }
   const sentHeaders = new Headers((init && init.headers) || {});
   (how[path] = how[path] || []).push({ method: (init && init.method) || 'GET',
                                        signed: sentHeaders.has('X-Sautium-Sig') });
@@ -268,7 +286,7 @@ ctx.fetch = ctx.window.fetch;      // the page's global is its window
   } catch (e) {
     thrown = e.constructor.name + ': ' + e.message;
   }
-  process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, store, session,
+  process.stdout.write(JSON.stringify({ result, thrown, asked, sent, sealed, how, signers, store, session,
                                          reloads: ctx.location.reloads, replaced: ctx.history.replaced,
                                          dispatched: ctx.window.dispatched,
                                          node: hex(identity.publicKey) }));
@@ -996,6 +1014,74 @@ def test_a_sign_out_whose_token_the_node_refused_is_this_browser_signed_out_not_
     out = _page("return await window.Sautium.auth.logoutEverywhere()", store=dict(_SIGNED_IN),
                 replies={"/api/auth/logout-all": [[401, {"X-Sautium-Auth-Error": "stale-ts"}]]})
     assert out["result"] is False and out["store"] == _SIGNED_IN and out["dispatched"] == []
+
+
+# A stream's reconnect, as the node ends a stream whose token a sign-out
+# ended (B-442): its read meets the door's refusal
+_REFUSED = [401, {"X-Sautium-Auth-Error": "bad-sig"}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_the_tab_that_signs_the_others_out_resends_its_reconnect_under_the_new_token_without_the_gate():
+    """B-442: the node ends the old token's streams before its answer to All
+    other devices brings this tab the new token, so the tab's reconnect can
+    meet the refusal while its own sign-out is in flight. It waits for that
+    sign-out (every microtask drained before the node answers it), then is
+    sent again under the token it stored: signed in, no gate, nothing
+    cleared. The sign-out's own request never waits for itself."""
+    reconnect = ("let reconnect; window.onTaken = async (path) => { if (path !== '/api/auth/logout-all') return; "
+                 "reconnect = window.fetch('/api/events'); "
+                 "await new Promise((resolve) => setTimeout(resolve, 0)); }; "
+                 "const done = await window.Sautium.auth.logoutEverywhere(); "
+                 "return { done, status: (await reconnect).status }")
+    out = _page(reconnect, store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[200]], "/api/events": [_REFUSED, [200]]})
+    assert out["result"] == {"done": True, "status": 200}
+    assert out["signers"]["/api/events"] == ["old token", "fresh token"]
+    assert out["store"]["sautium.device_token"] == "fresh token"
+    assert out["dispatched"] == [] and out["reloads"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_refusal_of_a_token_another_tab_replaced_meanwhile_is_sent_again_and_clears_nothing():
+    """A token's death is the death of that token: the node refused the one
+    this request was signed with, and storage holds another by its answer
+    (the tab that signed the others out stored it). Nothing is cleared, the
+    gate does not stand, and the request goes again under the token held."""
+    newer = ("window.onAsked = async (path) => { if (window.onceStored) return; window.onceStored = true; "
+             "localStorage.setItem('sautium.device_token', 'fresh token'); }; "
+             "return (await window.fetch('/api/events')).status")
+    out = _page(newer, store=dict(_SIGNED_IN), replies={"/api/events": [_REFUSED, [200]]})
+    assert out["result"] == 200
+    assert out["signers"]["/api/events"] == ["old token", "fresh token"]
+    assert out["store"]["sautium.device_token"] == "fresh token"
+    assert out["dispatched"] == [] and out["reloads"] == 0
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_a_device_truly_signed_out_meets_the_gate_even_with_its_own_sign_out_in_flight():
+    """The token held is the one refused, and no rotation brings another: it
+    goes and the gate stands — sent again under no token. A refusal met
+    while this tab's own sign-out is in flight waits for it, and one the
+    node found done already (another device signed every device out first)
+    leaves this browser's token dead: the reconnect meets the gate too, and
+    no dead token is sent again."""
+    out = _page("return (await window.fetch('/api/events')).status", store=dict(_SIGNED_IN),
+                replies={"/api/events": [_REFUSED, [200]]})
+    assert out["result"] == 401 and out["signers"]["/api/events"] == ["old token"]
+    assert "sautium.device_token" not in out["store"]
+    assert out["dispatched"] == ["sautium:auth-required"]
+    reconnect = ("let reconnect; window.onTaken = async (path) => { if (path !== '/api/auth/logout-all') return; "
+                 "reconnect = window.fetch('/api/events'); "
+                 "await new Promise((resolve) => setTimeout(resolve, 0)); }; "
+                 "const done = await window.Sautium.auth.logoutEverywhere(); "
+                 "return { done, status: (await reconnect).status }")
+    out = _page(reconnect, store=dict(_SIGNED_IN),
+                replies={"/api/auth/logout-all": [[200, {}, {"already": True}]], "/api/events": [_REFUSED, [200]]})
+    assert out["result"] == {"done": None, "status": 401}
+    assert out["signers"]["/api/events"] == ["old token"]
+    assert "sautium.device_token" not in out["store"]
+    assert set(out["dispatched"]) == {"sautium:auth-required"}
 
 
 # Profile's Sign out sheet (app-shell.js signOutWords + askSignOut) under node,

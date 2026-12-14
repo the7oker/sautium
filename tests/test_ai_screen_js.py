@@ -413,3 +413,48 @@ def test_a_pasted_code_keeps_its_row_disabled_while_the_cli_checks_it():
     field_off, button_off, hidden, said = row(out["again"])
     assert (field_off, button_off, hidden) == (False, False, False)
     assert said.startswith("The sign-in asks for a code again")
+
+
+SIGNED_OUT_WORDS = "Sign out › All other devices ended this sign-in. Start it again."
+
+
+def test_a_sign_in_a_sign_out_ended_says_so_where_its_failure_would():
+    """B-443: Sign out › "All other devices" ends an agent's sign-in under way
+    (routers/settings._signins_follow_grant), and the run's end says so on
+    the AI screen — under Sign in, and under a block still signed in (a
+    switch of accounts) — not as a failure; a failure, and the page's own
+    Cancel, read as before."""
+    driver = "\n".join([
+        "'use strict';",
+        "const _cliSigninProse = '';",
+        "const escapeProfileHtml = (text) => String(text);",
+        "const _codexVia = () => 'Signed in with ChatGPT', _signedInSince = () => '', _claudeAccount = () => '';",
+        "const consoleCommandHtml = () => null;",
+        SHELL[SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT"):SHELL.index(";\n", SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT")) + 1],
+        _function("_signinEndedBySignOut(sg)"),
+        _function("_signinFailureLine(sg)"),
+        _function("_signinEndLine(sg, refused, agentName)"),
+        _function("_renderCodexBlock(cx)"),
+        _function("_renderClaudeCodeBlock(cc)"),
+        "const ended = { running: false, cancelled: true, cancelled_by: 'sign_out', error: null, completed: false };",
+        "const out = {",
+        "  codexOut: _renderCodexBlock({ state: 'not_authed', signin: ended }),",
+        "  claudeOut: _renderClaudeCodeBlock({ state: 'not_authed', signin: ended }),",
+        "  codexSwitch: _renderCodexBlock({ state: 'ready', signin: ended, auth_method: 'chatgpt' }),",
+        "  claudeSwitch: _renderClaudeCodeBlock({ state: 'ready', signin: ended }),",
+        "  failed: _renderCodexBlock({ state: 'not_authed', signin: { running: false, error: 'Sign-in timed out' } }),",
+        "  cancelled: _renderClaudeCodeBlock({ state: 'not_authed',",
+        "                                      signin: { running: false, cancelled: true, cancelled_by: null, error: null } }),",
+        "};",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    line = f'<div class="row-stack-sub">{SIGNED_OUT_WORDS}</div>'
+    for block in ("codexOut", "claudeOut", "codexSwitch", "claudeSwitch"):
+        assert line in out[block], block
+    assert ">Try again</button>" in out["codexOut"] and ">Try again</button>" in out["claudeOut"]
+    assert "Sign-in timed out" in out["failed"] and "color-negative" in out["failed"]
+    assert SIGNED_OUT_WORDS not in out["failed"] and SIGNED_OUT_WORDS not in out["cancelled"]
+    assert ">Sign in to Claude</button>" in out["cancelled"]

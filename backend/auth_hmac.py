@@ -33,7 +33,10 @@ a change open across the sign-out and have it land after. Now it is refused
 as a dead token is at the headers, and the app never sees it. A request
 with no body — a read, an event stream — has its body with its headers, so
 its two checks are one moment. A change that outlasts a sign-out asks a
-third time, at its write (routers/auth.act_as_signer).
+third time, at its write (routers/auth.act_as_signer). What a request
+starts that outlasts it — an event stream, an agent's sign-in, the Last.fm
+flow — keeps the token that signed it and ends once that token ends
+(device_auth.on_grant_change, since 2026-12-14, AUTH-LOWS-3).
 
 PATH_AND_QUERY is the request-target as sent — the path's own bytes,
 percent-encoding and all, and the raw query (serving.request_target) — and
@@ -99,7 +102,7 @@ from starlette.datastructures import Headers
 
 import device_auth
 import host_channel
-from serving import BodyBudget, refuse, replaying, request_target
+from serving import BodyBudget, refuse, replaying, request_target, streams_follow_grant
 
 logger = logging.getLogger(__name__)
 
@@ -528,7 +531,9 @@ class HMACAuthMiddleware:
         """(None, the signature's entry) for a signature that verifies and is
         new — taken now (_take) — else (the refusal's detail and kind, None).
         Which key signed is the request's `state.signer`: "host", "device"
-        or "host-agent"; a device token's digest is `state.token_digest`.
+        or "host-agent"; a device token's digest is `state.token_digest`, and
+        `state.token_lives` the door's check of it, which an event stream
+        asks again at every change of the grant (serving.EventStream).
 
         Two keys are accepted, for two kinds of caller:
           * the DEVICE TOKEN — what a browser gets after logging in. The page
@@ -560,10 +565,19 @@ class HMACAuthMiddleware:
         state["signer"] = signer
         if signer == "device":
             # Which token it was, as its digest: asked again once the body is
-            # in (_token_ended), and what a change that outlasts a sign-out
-            # acts under (routers/auth.act_as_signer, sign_in_link, logout_all)
+            # in (_token_ended), what a change that outlasts a sign-out acts
+            # under (routers/auth.act_as_signer, sign_in_link, logout_all),
+            # and what a flow it starts keeps (an event stream, an agent's
+            # sign-in, the Last.fm flow), each ending when it ends
             state["token_digest"] = hashlib.sha256(device_key).digest()
+            state["token_lives"] = self._token_lives
         return None, taken
+
+    def _token_lives(self, digest: bytes) -> bool:
+        """Whether `digest` is the SHA-256 of the token of now: one HMAC and
+        one SHA-256 over values in process memory, as at the headers."""
+        now = hashlib.sha256(device_auth.current_token(self._get_secret()).encode()).digest()
+        return hmac.compare_digest(now, digest)
 
     def _token_ended(self, scope) -> Optional[tuple]:
         """The refusal of a request a device token signed when that token is
@@ -583,10 +597,7 @@ class HMACAuthMiddleware:
         sign_out_others). This check is the one every other signed route
         has."""
         state = scope.get("state", {})
-        if state.get("signer") != "device":
-            return None
-        now = hashlib.sha256(device_auth.current_token(self._get_secret()).encode()).digest()
-        if hmac.compare_digest(now, state["token_digest"]):
+        if state.get("signer") != "device" or self._token_lives(state["token_digest"]):
             return None
         logger.warning("request signed by a token that ended while its body was read: %s %s",
                        scope["method"], scope["path"])
@@ -615,3 +626,7 @@ class HMACAuthMiddleware:
             if refusal is not None:
                 return await refuse(send, 401, refusal[0], _auth_error(refusal[1]))
             await self.app(scope, replaying(body, receive), send)
+
+
+# The streams this door let in under a device token end with it (B-442)
+device_auth.on_grant_change(streams_follow_grant)

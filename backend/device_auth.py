@@ -217,10 +217,11 @@ _pin_counts = threading.Lock()
 # ---------------------------------------------------------------------------
 
 # Read on EVERY signed request — by the auth middleware, on the event loop —
-# so it is process memory, not a query. The only writer is bump_epoch()
-# below, in this process, so the cache cannot go stale; and a slow database
-# no longer freezes the loop for every caller (measured: one 2 s connect per
-# concurrent request, the Web UI stalling in 2-second steps, 2026-09-17).
+# so it is process memory, not a query. The only writer is _next_epoch()
+# below (bump_epoch, sign_out_others), in this process, so the cache cannot
+# go stale; and a slow database no longer freezes the loop for every caller
+# (measured: one 2 s connect per concurrent request, the Web UI stalling in
+# 2-second steps, 2026-09-17).
 _epoch_cache: Optional[int] = None
 
 # The grant's every change (an epoch bump, an account written or taken
@@ -234,8 +235,37 @@ _epoch_cache: Optional[int] = None
 # the grant from the loop runs on the grant lane (db_pool.in_grant_lane), a
 # thread and a pool of its own. The middleware reads the grant without it:
 # a check, never an act. A sign-in link needs none: it carries the grant it
-# was made under, which take_link compares.
+# was made under, which take_link compares. Each change is said after it,
+# outside it (_grant_changed).
 _grant_lock = threading.RLock()
+
+# Who hears that the token of now changed (on_grant_change): an epoch bump,
+# an account placed or taken back. What a token started can outlive the
+# token's checks — an event stream (B-442), an agent's sign-in under way
+# (B-443), the Last.fm flow (B-444) — so each keeps the token that started
+# it and ends on this word once that token is no longer the token of now
+# (AUTH-LOWS-3). Said after the change's commit, outside _grant_lock, in the
+# thread that made it (the grant lane or a worker's, never the loop), and
+# before that thread hands the new token out. A listener only does its
+# part (a wake to a loop, a process killed, a flow dropped) and never waits
+# on the loop.
+_grant_listeners: list = []
+
+
+def on_grant_change(listener: Callable[[], None]) -> None:
+    """`listener()` after every change of the grant, from then on."""
+    _grant_listeners.append(listener)
+
+
+def _grant_changed() -> None:
+    """The grant's change, said to its listeners. A listener that fails is
+    logged with its traceback and the others still hear it: the change is
+    made, and the sign-out that made it still answers."""
+    for listener in _grant_listeners:
+        try:
+            listener()
+        except Exception:
+            logger.exception("a listener of the grant's change failed: %s", listener)
 
 
 class SignedOut(Exception):
@@ -292,11 +322,13 @@ def _place_account(d, account: dict) -> None:
     """The account's file and its id in the grant, one step under
     _grant_lock: with no account the id is read from the file at every ask
     (_account_id), so the file landing is the grant's change, and no bound
-    act (act_under) checks before it and writes after it."""
+    act (act_under) checks before it and writes after it. Said after it
+    (_grant_changed)."""
     from desktop.node_identity import write_account
     with _grant_lock:
         write_account(d, account)
         _account_written(account)
+    _grant_changed()
 
 
 def current_token(server_secret: bytes) -> str:
@@ -364,13 +396,21 @@ def act_under(server_secret: bytes, signed_by: Optional[bytes], act: Callable, *
     a CLI resolved, a token validated, a mailbox asked — is done before it
     or after it (_grant_lock)."""
     with _grant_lock:
-        if _signed_grant(server_secret, signed_by) is None:
+        if not token_lives(server_secret, signed_by):
             raise SignedOut()
         return act(*args)
 
 
-def bump_epoch() -> int:
-    """Invalidate every issued token. Returns the new epoch."""
+def token_lives(server_secret: bytes, signed_by: Optional[bytes]) -> bool:
+    """Whether the token whose SHA-256 is `signed_by` is the token of now;
+    the host's own key (None) is ended by no change of the grant. What a
+    flow a token started — an agent's sign-in, the Last.fm flow — asks at
+    every change (on_grant_change), and an act at its write (act_under)."""
+    return signed_by is None or _signed_grant(server_secret, signed_by) is not None
+
+
+def _next_epoch() -> int:
+    """The epoch moved on, under _grant_lock (its caller's). Returns it."""
     global _epoch_cache
     from routers.settings import _write
     with _grant_lock:
@@ -378,6 +418,15 @@ def bump_epoch() -> int:
         _write(_EPOCH_KEY, nxt)
         _epoch_cache = nxt
     logger.info("device tokens invalidated (epoch %d)", nxt)
+    return nxt
+
+
+def bump_epoch() -> int:
+    """Invalidate every issued token, and say so (_grant_changed) once the
+    epoch is written. Returns the new epoch. Never called under
+    _grant_lock: the word goes out after it."""
+    nxt = _next_epoch()
+    _grant_changed()
     return nxt
 
 
@@ -396,12 +445,16 @@ def sign_out_others(server_secret: bytes, signed_by: Optional[bytes]) -> Optiona
     (act_under): two bumps never interleave, and every act after it meets
     the new epoch. The token handed back names the account the check read,
     as a link's grant does: an account written meanwhile (the setup's undo)
-    is not handed out."""
+    is not handed out. The change is said (_grant_changed) after the lock
+    and before the token is handed back: what the old token started ends
+    before any page holds the new one."""
     with _grant_lock:
         grant = _signed_grant(server_secret, signed_by)
         if grant is None:
             return None
-        return token_of(server_secret, (bump_epoch(), grant[1]))
+        token = token_of(server_secret, (_next_epoch(), grant[1]))
+    _grant_changed()
+    return token
 
 
 # ---------------------------------------------------------------------------
@@ -893,6 +946,7 @@ def _undo_account(detail: str) -> None:
     with _grant_lock:
         (d / "account.json").unlink(missing_ok=True)
         _account_written(None)
+    _grant_changed()
     prepare_setup()
     _publish_birth({"status": "refused", "detail": detail})
 
