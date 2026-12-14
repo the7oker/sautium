@@ -674,23 +674,31 @@ probe's verdict is the verdict at the port it asked the master to dial back;
 the passive proof's, at the port its request's Host names
 (`addrs.host_port`), and that proof counts only at the port the node names
 now: a request naming another port, or none, moves nothing and never takes
-a verdict away, since a Host is its sender's to write. Every consumer asks
+a verdict away. A Host is its sender's to write, so the rule narrows the
+proof and does not close it: a stranger who reaches the node at any port can
+name the announced one, and the proof stands there until the next probe, as
+any inbound request's did at any port before (B-454). Every consumer asks
 "reachable at the port I name" (`ChatClient.reachable_at`): the DHT's own
 announces, the relay role (`_relays`), the directory's listing and the
 client's own relay need. A mapping lost or moved (a renewal refused, a port
 that now leads elsewhere) asks again (`recheck_reachability`): the consumers
 hear the verdict at once at the port named now — made at another port, it
 is no verdict there: announces held, no relay role, no listing, peer relays
-recruited as for an unreachable node — and the probe at that port follows.
-A peer relay's knock on the port its voucher names settles it where that
-port answers: the knock is the passive proof there, and the relay lets the
-node go (§ D: Peer-relays). The subscriptions this opens are bounded as an
-unreachable node's are: at most `PEER_RELAY_K` at once, a relay that let the
-node go not asked again for an hour, the master's voucher once per stream
-connect, the probe once a minute at most (its cooldown). Before, the verdict
-was a bare status: after a lost mapping, until the next probe, the node
-announced, listed and relayed at its fallback port, where a client's pinned
-handshake fails.
+recruited as for an unreachable node — and the probe at that port follows
+(one that finds no vantage gives `unknown` there, the best guess, as at any
+start). A peer relay's knock on the port its voucher names settles it where
+that port answers: the knock is the passive proof there, and the relay lets
+the node go (§ D: Peer-relays). The subscriptions this opens are bounded as
+an unreachable node's are: at most `PEER_RELAY_K` at once; a recruiting pass
+at a port's move, a verdict's change or every `RELAY_SCAN_INTERVAL` (10
+min), never at a relay's word (its "reachable" asks the probe again, nothing
+more); a relay that let the node go not asked again for the `retry_after` it
+names (an hour from `relay_admit`; the client keeps any between 60 s and
+24 h); the master's voucher once per stream connect; its call-back once a
+minute per key (its cooldown); a port's move only at a mapping's renewal or
+the identity's event. Before, the verdict was a bare status: after a lost
+mapping, until the next probe, the node announced, listed and relayed at its
+fallback port, where a client's pinned handshake fails.
 
 An unreachable node, or one reachable only at another port, **suppresses its
 own DHT announces** (`DHTService.set_verdict`; a move of the announce port
@@ -724,11 +732,15 @@ before, the DHT held a dump whatever the switches said): a node that passes
 nothing on holds no dump key, and the relay key is held while the relay
 switch is on, the node may relay (reachable at the port it names, or the
 master) and has room (§ D: Peer-relays, adaptive cap). `DHTService.hold_offer` holds each
-key the offer names and withdraws the rest, at the same events. A withdrawn
-key is not re-announced and lapses at the DHT's own expiry — 45 min after
-its last announce on libtorrent's storage, another implementation's on its
-own: BEP 5 has no withdrawal and libtorrent offers none — and an entry the
-directory holds lapses at its 2 h. The discovery key `Sautium-node` is no
+key the offer names and withdraws the rest, at the same events, and again at
+every relay cap step (15 min, both runtimes), the events' safety net: a
+switch's read the database did not answer is held there at the latest. A
+withdrawn key is not re-announced and lapses at the DHT's own expiry — 45
+min after its last announce on libtorrent's storage, another
+implementation's on its own: BEP 5 has no withdrawal and libtorrent offers
+none (a key whose first announce was waiting its turn on the lane at the
+switch's move still goes out, once) — and an entry the directory holds
+lapses at its 2 h. The discovery key `Sautium-node` is no
 offer: it is the node's presence, announced whatever the switches say
 (§ DHT Discovery Strategy).
 

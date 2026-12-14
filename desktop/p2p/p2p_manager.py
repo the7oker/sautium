@@ -1264,22 +1264,25 @@ class P2PManager:
         Docker node's main._relay_cap_loop): a full relay that sees no
         other relay grows its cap, one with room in a network that has
         relays decays back, and the capability is announced only while a
-        stranger could still get a slot — a full relay withdraws it."""
+        stranger could still get a slot — a full relay withdraws it. Every
+        step holds what the node offers (_hold_offer): the events move it at
+        once, and this is their safety net — a read the database did not
+        answer is held here at the latest, not at the next event."""
         from desktop.p2p.dht_service import REANNOUNCE_INTERVAL
         while self._running:
             await asyncio.sleep(REANNOUNCE_INTERVAL)
-            if self._sync_server and self._read_setting("p2p.relay_enabled") is False:
-                # Off: no slot outlives the switch — one admitted while the
-                # off notice was on its way included (as the Docker loop does).
-                self._sync_server.close_relay_clients()
-                continue
-            if not (self._dht_service and self._sync_server and self._relays()):
+            if not self._sync_server:
                 continue
             try:
-                # Every holder, not the first reply's view: off the critical
-                # path, and a lone holder's fragment would read as "no others".
-                peers = await self._dht_service.lookup_capability("relay", want_all=True)
-                self._sync_server.adapt_relay_cap(len(set(peers)) > 1)
+                if self._read_setting("p2p.relay_enabled") is False:
+                    # Off: no slot outlives the switch — one admitted while the
+                    # off notice was on its way included (as the Docker loop does).
+                    self._sync_server.close_relay_clients()
+                elif self._dht_service and self._relays():
+                    # Every holder, not the first reply's view: off the critical
+                    # path, and a lone holder's fragment would read as "no others".
+                    peers = await self._dht_service.lookup_capability("relay", want_all=True)
+                    self._sync_server.adapt_relay_cap(len(set(peers)) > 1)
                 await self._hold_offer()
             except Exception as e:
                 logger.warning(f"relay cap step failed: {e}")

@@ -349,6 +349,64 @@ def test_a_launcher_reachable_only_at_another_port_holds_no_relay_and_announces_
 
 
 # ---------------------------------------------------------------------------
+# Both runtimes: the events' safety net
+# ---------------------------------------------------------------------------
+
+def _fails_once(read):
+    """What the node offers, read as `read` does — but the read the next
+    event makes (once `armed`) is one the database did not answer."""
+    async def offer():
+        if offer.armed:
+            offer.armed = False
+            raise psycopg2.OperationalError("the server closed the connection unexpectedly")
+        return await read()
+    offer.armed = False
+    return offer
+
+
+@pytest.mark.parametrize("runtime", ["docker", "launcher"])
+def test_a_switchs_move_whose_read_failed_is_held_at_the_next_cap_step(db, runtime, request, monkeypatch):
+    """The read at a switch's move can fail (the database); the DHT then
+    holds what it held, and nothing else may come to move it — a reconnect
+    of the sharing listener tells only a change. The relay cap step, every
+    REANNOUNCE_INTERVAL on both runtimes and whatever the relay switch says,
+    reads the offer again: the key withdrawn there lapses at the DHT's
+    expiry instead of being re-announced for as long as no other event
+    comes (P2P-OFFER-1's review F3)."""
+    node = request.getfixturevalue(runtime)
+    monkeypatch.setattr(dht_service, "REANNOUNCE_INTERVAL", 0)
+    if runtime == "docker":
+        owner = node.main
+        offer = _fails_once(owner._offer)
+        monkeypatch.setattr(owner, "_offer", offer)
+    else:
+        owner = node.manager
+        offer = owner._offer = _fails_once(owner._offer)
+
+    async def scene():
+        node.seen.start()
+        node.dht._lane.start()
+        if runtime == "launcher":
+            owner._offer_lock = asyncio.Lock()
+        await owner._hold_offer()
+        await node.seen.offered(held=["mbdump", "relay"])
+        await asyncio.to_thread(_owner, db, relay_enabled=False)
+        offer.armed = True
+        await owner._hold_offer()                         # the move's read, unanswered
+        kept = sorted(node.dht._capabilities)
+        steps = asyncio.create_task(owner._relay_cap_loop())
+        try:
+            await node.seen.offered(held=["mbdump"])
+        finally:
+            if runtime == "launcher":
+                owner._running = False
+            steps.cancel()
+            await asyncio.gather(steps, return_exceptions=True)
+        return kept
+    assert asyncio.run(scene()) == ["mbdump", "relay"]
+
+
+# ---------------------------------------------------------------------------
 # The DHT's own half
 # ---------------------------------------------------------------------------
 

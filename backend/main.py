@@ -318,13 +318,15 @@ async def _relay_cap_loop() -> None:
     advertising Sautium-cap:relay so newcomers don't knock in vain; if it
     then sees NO other relay in the DHT it grows the cap instead of letting
     the network starve. Binary signal, one-sided reaction on the re-announce
-    cadence — no oscillation. Only while this node relays at all (_relays:
-    the master, or the chat client's verdict says reachable at the port it
-    names) and its switch is on; the key itself is held as what the node
-    offers says (_hold_offer), with room. The lookup
-    names addresses, and ours behind a router or a front may not be one this
-    node can tell for its own, so "others visible" is the crude but safe
-    `more than one announcer` (we are one of them while we announce;
+    cadence — no oscillation. The cap steps only while this node relays at
+    all (_relays: the master, or the chat client's verdict says reachable at
+    the port it names) and its switch is on. Every step then holds what the
+    node offers (_hold_offer, the relay key with room): the events move it
+    at once, and this is their safety net — a switch's read the database
+    did not answer is held here at the latest, not at the next event. The
+    lookup names addresses, and ours behind a router or a front may not be
+    one this node can tell for its own, so "others visible" is the crude but
+    safe `more than one announcer` (we are one of them while we announce;
     miscounts only delay a cap step by one cycle)."""
     from desktop.p2p.dht_service import REANNOUNCE_INTERVAL
     from routers.peer_chat import adapt_relay_cap, close_relay_clients
@@ -338,14 +340,11 @@ async def _relay_cap_loop() -> None:
                 # The off switch's backstop: a slot admitted while its move
                 # was on its way ends here (the route ends those it finds)
                 close_relay_clients()
-                continue
-            if not _relays():
-                continue
-            # Every holder, not the first reply's view: off the critical
-            # path, and a lone holder's fragment would read as "no others".
-            peers = await _dht_service.lookup_capability("relay", want_all=True)
-            others = len({(ip, port) for ip, port in peers}) > 1
-            adapt_relay_cap(others)
+            elif _relays():
+                # Every holder, not the first reply's view: off the critical
+                # path, and a lone holder's fragment would read as "no others".
+                peers = await _dht_service.lookup_capability("relay", want_all=True)
+                adapt_relay_cap(len({(ip, port) for ip, port in peers}) > 1)
             await _hold_offer()
         except Exception as e:
             logger.debug(f"relay cap loop: {e}")

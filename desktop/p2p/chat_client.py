@@ -182,6 +182,14 @@ class _ProbeResult(NamedTuple):
     asked_lately: bool = False      # on cooldown: no probe was made, the verdict stands
 
 
+def _said_if_failed(future) -> None:
+    """The end of a verdict's turn handed on without being awaited (a port
+    moved, an inbound proof), said if it failed — never left to asyncio's
+    "exception was never retrieved"."""
+    if not future.cancelled() and future.exception() is not None:
+        logger.error("the reachability verdict's consumers failed", exc_info=future.exception())
+
+
 def _iso_utc(ts) -> str:
     """Message timestamp as a tz-aware ISO string (the wire format both
     /api/chat/message and the relay envelope use)."""
@@ -478,7 +486,7 @@ class ChatClient:
     def _recheck_now(self) -> None:
         self._recheck.set()
         self._relay_need.set()
-        asyncio.ensure_future(self._say_again())
+        asyncio.ensure_future(self._say_again()).add_done_callback(_said_if_failed)
 
     async def _say_again(self) -> None:
         """The verdict as it stands, told to the runtime's consumers again."""
@@ -1805,7 +1813,10 @@ class ChatClient:
         surface's passive tell already turned the verdict — so the relay's
         word adds only where it reached us; a verdict not turned by then (a
         node that cannot see its inbound sources, a relay that says what did
-        not happen) is probed again now, never taken from the word."""
+        not happen) is probed again now, never taken from the word. The
+        probe alone: the relay manager is not woken by a relay's word — a
+        stranger's refusals, as many as it has keys, would recruit again at
+        their pace instead of RELAY_SCAN_INTERVAL's."""
         try:
             retry = int(body.get("retry_after"))
         except (TypeError, ValueError, OverflowError):
@@ -1828,8 +1839,8 @@ class ChatClient:
             if self.reachable_at(self._announce_port()):
                 await self._apply_reachability("reachable", f"A relay reached this node at {seen_at}.",
                                                self.verdict_port)
-            else:
-                self.recheck_reachability()
+            elif self._recheck is not None:
+                self._recheck.set()
             return
         try:
             relays = int(body.get("relays"))
@@ -1900,7 +1911,8 @@ class ChatClient:
         self.reachability, self.verdict_port = "reachable", port
         if self._relay_need is not None:
             self._relay_need.set()
-        asyncio.ensure_future(self._apply_reachability("reachable", "inbound request observed", port))
+        asyncio.ensure_future(self._apply_reachability(
+            "reachable", "inbound request observed", port)).add_done_callback(_said_if_failed)
 
     async def _apply_reachability(self, status: str, detail: str, port: Optional[int]) -> None:
         async with self._reachability_lock:

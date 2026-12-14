@@ -3413,7 +3413,8 @@ announced, listed and relayed there.
   nothing on should leave it is filed for the owner (B-453).
 - **The verdict keeps its port**: the probe's is the port it dialled, the
   passive tell's the port its request's Host names (`addrs.host_port`),
-  counted only at the port the node names and never taking a verdict away.
+  counted only at the port the node names and never taking a verdict away
+  (a Host is its sender's to write: narrowed, not closed, B-454).
   Every consumer asks `ChatClient.reachable_at(port)` at the port it names:
   the DHT's gate (`set_verdict`, asked again at every move of the announce
   port), `_relays()`, the `Volunteer` and the client's own relay need. A
@@ -3422,8 +3423,13 @@ announced, listed and relayed there.
   peer relays as an unreachable one does; a relay's knock on the port its
   voucher names is the passive proof there, and lets it go. No wire,
   admission or master change: the paths are an unreachable node's, bounded
-  as its are (K=2 relays, a relay's refusal for an hour, the master's
-  voucher once per stream connect, the probe's 60 s cooldown).
+  as its are (K=2 relays; a recruiting pass at a port's move, a verdict's
+  change or every 10 min, never at a relay's word; a relay's refusal for
+  the `retry_after` it names; the master's voucher once per stream connect,
+  its call-back's 60 s cooldown). The DHT re-reads the offer on every
+  relay cap step too (15 min), the events' safety net: a switch's read the
+  database did not answer is held there at the latest. A key whose first
+  announce waited on the lane at a switch's move goes out once and lapses.
 - Tests: `tests/p2p/test_p2p_offer.py` (both runtimes on a real database,
   the owner's moves through the route and their events), the lost-mapping
   knock in `test_relay_admit.py`, the port in `test_node_hints.py`,

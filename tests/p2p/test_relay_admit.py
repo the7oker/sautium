@@ -814,19 +814,24 @@ def test_an_inbound_request_counts_only_at_the_port_the_node_names():
     assert turned == ("reachable", 8801, True) and still and writes == 1
 
 
-def test_a_reachable_word_alone_never_turns_the_verdict_it_asks_the_probe_again():
+@pytest.mark.parametrize("status, port", [("cgnat", None), ("reachable", 28801)],
+                         ids=["not reachable", "reachable at a port no longer named"])
+def test_a_reachable_word_alone_never_turns_the_verdict_it_asks_the_probe_again(status, port):
+    """The probe alone: the relay manager is not woken by a relay's word
+    (P2P-OFFER-1's review F1 — a stranger's refusals, one per key it holds,
+    would recruit again at their own pace), nor the verdict's consumers."""
     async def scene():
         client = _client(8801)
         client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
         client._loop = asyncio.get_running_loop()
-        client.reachability = "cgnat"
+        client.reachability, client.verdict_port = status, port
         await client._relay_refused(HOST.pub, {"reason": "reachable", "seen_at": "203.0.113.7:24680\n",
                                                "retry_after": 10 ** 9}, is_master=False)
         await asyncio.sleep(0)
         return client
     client = asyncio.run(scene())
-    assert client.reachability == "cgnat" and client.said == []
-    assert client._recheck.is_set()
+    assert (client.reachability, client.verdict_port) == (status, port) and client.said == []
+    assert client._recheck.is_set() and not client._relay_need.is_set()
     assert client._relay_refused_until[HOST.pub] <= time.time() + 24 * 3600 + 1
 
 

@@ -574,13 +574,20 @@ def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
 
 def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
     """The cap loop is the off notice's backstop: while relaying is off its
-    every step ends the slots held, and no capability is looked up for it."""
+    every step ends the slots held, and no capability is looked up for it —
+    and it holds what the node offers, the events' safety net (a read the
+    database did not answer at the switch's move is held here; P2P-OFFER-1's
+    review F3)."""
     from desktop.p2p import dht_service
-    closed, looked = [], []
+    closed, looked, held = [], [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running = True
-    manager._chat_client = SimpleNamespace(reachability="reachable")
+    manager._chat_client = SimpleNamespace(reachable_at=lambda port: True)
     manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
+
+    async def hold_offer():
+        held.append(True)
+    manager._hold_offer = hold_offer
 
     async def lookup(capability):
         looked.append(capability)
@@ -595,7 +602,7 @@ def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
     manager._read_setting = setting
     monkeypatch.setattr(dht_service, "REANNOUNCE_INTERVAL", 0)
     asyncio.run(asyncio.wait_for(manager._relay_cap_loop(), 5))
-    assert closed == [True] and looked == []
+    assert closed == [True] and looked == [] and held == [True]
 
 
 def test_the_launcher_composes_the_one_diag_worker(monkeypatch, tmp_path):

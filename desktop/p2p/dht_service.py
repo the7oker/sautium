@@ -422,7 +422,8 @@ class DHTService:
         reachable only at another port: a mapping lost or moved since, until
         a verdict at this one (B-441). The announce port's every move asks
         the gate again (set_announce_port), so no announce names a port the
-        verdict never reached."""
+        verdict was not made at — whose passive proof is a Host header its
+        sender writes (chat_client.note_inbound_reachable)."""
         self._verdict = (status, port)
         self._gate()
 
