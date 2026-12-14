@@ -142,7 +142,7 @@ def test_the_data_step_moves_what_the_rule_makes_loose_once_and_no_track_id(cur,
     after = _copies(cur)
     assert after["Music/Aero Chord"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
     assert after["Aero Chord/[TR24]"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
-    assert after["Music/Bo"] == before["Music/Bo"]
+    assert after["Music/Bo"] == (before["Music/Bo"][0], "Bo", False, RG, "overlap_verified", "Bo", "Bo")
     assert after["Aero Chord/Surface EP"] == before["Aero Chord/Surface EP"]
     cur.execute("SELECT count(*) FROM albums WHERE id = ANY(%s::uuid[])",
                 ([old, before["Aero Chord/[TR24]"][0]],))
