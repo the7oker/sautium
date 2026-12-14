@@ -58,7 +58,7 @@ from credits import derive_composers, lock_credits, split_names
 from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one, id_batches, transaction
 from hqplayer_client import connect_address
-from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, import_metadata,
+from scanner import (ALBUM_HELD_BY_NOTHING, AUDIO_EXTENSIONS, FileSink, folder_stripes, import_metadata,
                      without_rights_societies)
 from sql_queries import ARTIST_UNCREDITED
 from uuid_utils import is_lossless
@@ -1033,8 +1033,11 @@ def sync(host: str, port: int, *, force: bool = False,
             derive_composers(db, moved)
             db.commit()
     if new:
-        import_metadata(new, sink=FileSink("hqplayer", ep["id"]), stats=stats,
-                        progress_cb=progress_cb, cancel_check=cancel_check, entered_at=started)
+        sink = FileSink("hqplayer", ep["id"])
+        # no lift of the folders' copies while the import decides them
+        with folder_stripes(sink, (d for d, _md in new)):
+            import_metadata(new, sink=sink, stats=stats, progress_cb=progress_cb,
+                            cancel_check=cancel_check, entered_at=started)
         # A copy's arrival is its files' (the Home feed's order inside one
         # round), which media_files' triggers keep for local rips and
         # nothing keeps for a copy here — the moment the node first saw it

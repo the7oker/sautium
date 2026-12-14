@@ -314,10 +314,11 @@ def structural_sections(conn, album_ids: list[str], track_ids: list[str],
     caa_pre, caa_suf = _CAA_FRONT_URL.split("{rg}")
     # A group the AI canon's album tier gave is this node's judgment, never
     # MusicBrainz's word: it leaves as no group, and no cover is read off it
-    # (AI-CANON-ALBUM Q1, 2026-12-14; nothing stored derives from it).
+    # (AI-CANON-ALBUM Q1, 2026-12-14; nothing stored derives from it). The
+    # album's kind travels with it (`loose`, an input of its id: SINGLES-1 D3).
     albums = q(conn, """
         SELECT id::text AS id, title, title_latin, release_year, label,
-               catalog_number, total_tracks,
+               catalog_number, total_tracks, loose,
                CASE WHEN NOT x.ai THEN musicbrainz_id::text END AS musicbrainz_id,
                CASE WHEN NOT x.ai THEN mb_match_confidence::text END AS mb_match_confidence,
                COALESCE(cover_url, CASE WHEN NOT x.ai THEN %(caa_pre)s || musicbrainz_id::text || %(caa_suf)s

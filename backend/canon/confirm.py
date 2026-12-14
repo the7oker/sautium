@@ -376,7 +376,7 @@ def release_premise(album_id: str, artist_id: str, artist_mbids: Iterable[str],
             for label, dur, fdur, sim, minm, frac, cap in _CASCADE:
                 cur.execute("SET pg_trgm.similarity_threshold = %s", (sim,))
                 cur.execute(_MATCH_SQL, {"artist": str(artist_id), "albums": [str(album_id)],
-                                         "durtol": dur, "fdurtol": fdur})
+                                         "durtol": dur, "fdurtol": fdur, "copy": None})
                 rows = cur.fetchall()
                 # as the cascade counts: a lengthless match anchors only the title pass
                 matched = len(rows) if label == "title" else sum(r["timed"] for r in rows)

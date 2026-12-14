@@ -103,9 +103,29 @@ def song_key(title: str, artist_name: str) -> tuple:
     return normalize(artist_name or ""), normalize(title or "")
 
 
-def album_uuid(title: str, artist_name: str) -> uuid.UUID:
-    """Generate deterministic UUID for an album (title + primary artist)."""
+def album_uuid(title: str, artist_name: str, loose: bool = False) -> uuid.UUID:
+    """Generate deterministic UUID for an album (title + primary artist).
+
+    `loose` is the album's kind (`albums.loose`): an artist's loose tracks
+    are one album whose id holds no title (loose_album_uuid). The kind is an
+    input of the identity as the title is: a rule that recomputes an
+    album's id from its row takes it, as a track's rule takes `occurrence` —
+    without it the next recompute turns the artist's loose tracks back into
+    an album titled by its display name, merged with any release of that
+    title."""
+    if loose:
+        return loose_album_uuid(artist_name)
     return uuid.uuid5(NAMESPACE, f"album:{normalize(artist_name)}:{normalize(title)}")
+
+
+def loose_album_uuid(artist_name: str) -> uuid.UUID:
+    """The album of an artist's loose tracks (SINGLES-1, B-400): one per
+    artist, whatever folders its files sit in. `#loose` is never a title's
+    key — normalize leaves no `#` in a key that holds a word character, and
+    a title that folds to nothing keeps a key with none — so it never meets
+    a release; the display name is not in it, so renaming it is no
+    migration."""
+    return uuid.uuid5(NAMESPACE, f"album:{normalize(artist_name)}:#loose")
 
 
 def genre_uuid(name: str) -> uuid.UUID:

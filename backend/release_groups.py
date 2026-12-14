@@ -83,14 +83,17 @@ def _mk(row: dict) -> dict:
     arts = {a for a in (row.get("arts") or []) if a and a != _VARIOUS_ARTISTS_ID}
     title = row.get("title") or ""
     return {"id": row["id"], "title": title, "mbid": row.get("mbid"),
-            "arts": arts, "key": release_match_key(title)}
+            "arts": arts, "key": release_match_key(title),
+            "loose": bool(row.get("loose") or row.get("loose_artist_id"))}
 
 
 def _same_group(a: dict, b: dict) -> bool:
-    """Edge predicate between two edition rows (symmetric)."""
+    """Edge predicate between two edition rows (symmetric). An artist's
+    loose tracks are no release: never an edition of one, whatever its
+    title (SINGLES-1)."""
     if a["mbid"] and a["mbid"] == b["mbid"]:        # authoritative: same RG MBID
         return True
-    if not (a["arts"] & b["arts"]):                  # else: real shared primary artist
+    if a["loose"] or b["loose"] or not (a["arts"] & b["arts"]):   # else: real shared primary artist
         return False
     if a["key"] and a["key"] == b["key"]:            # identical base title
         return True
@@ -140,7 +143,7 @@ def _fetch_candidates(album_id) -> tuple[Optional[dict], List[dict]]:
     """The seed row plus every owned album that could share its release group:
     same RG MBID, or same real primary artist."""
     seed = db_query_one("""
-        SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid,
+        SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid, a.loose,
                array(SELECT aa.artist_id::text FROM album_artists aa
                      WHERE aa.album_id = a.id AND aa.role = 'primary') AS arts
         FROM albums a WHERE a.id = %(id)s::uuid
@@ -149,7 +152,7 @@ def _fetch_candidates(album_id) -> tuple[Optional[dict], List[dict]]:
         return None, []
     arts = [x for x in (seed["arts"] or []) if x != _VARIOUS_ARTISTS_ID]
     rows = db_query("""
-        SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid,
+        SELECT a.id::text AS id, a.title, a.musicbrainz_id::text AS mbid, a.loose,
                array(SELECT aa.artist_id::text FROM album_artists aa
                      WHERE aa.album_id = a.id AND aa.role = 'primary') AS arts
         FROM albums a
@@ -224,7 +227,8 @@ def collapse_to_groups(rows: List[dict], artist_id: Optional[str] = None) -> Lis
     arts = [artist_id] if artist_id else None
     albums = [_mk({"id": r["id"], "title": r.get("title"),
                    "mbid": r.get("musicbrainz_id") or r.get("mbid"),
-                   "arts": arts if arts is not None else r.get("arts")})
+                   "arts": arts if arts is not None else r.get("arts"),
+                   "loose": r.get("loose_artist_id")})
               for r in rows]
     comp_of: Dict[str, int] = {}
     primary_of: Dict[int, str] = {}

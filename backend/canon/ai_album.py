@@ -79,7 +79,7 @@ SELECT a.id::text AS album_id, a.title, a.release_year AS year, w.reason::text A
           JOIN artists ar ON ar.id = aa.artist_id
          WHERE aa.album_id = a.id AND aa.role = 'primary') AS artist
   FROM album_residue_asked w
-  JOIN albums a ON a.id = w.album_id AND a.musicbrainz_id IS NULL
+  JOIN albums a ON a.id = w.album_id AND a.musicbrainz_id IS NULL AND NOT a.loose
  WHERE w.reason = ANY(%(reasons)s::album_residue_reason[])
    AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
                 WHERE av.album_id = a.id {{since}})
@@ -94,7 +94,8 @@ _SCOPE = """AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id 
 
 def todo(since=None, artists=None, albums=None) -> list:
     """The albums this tier may ask: the residue's abstentions of a reason
-    it asks, still without a group, not waiting on MusicBrainz's answers,
+    it asks, still without a group, none an artist's loose tracks (no
+    release: SINGLES-1), not waiting on MusicBrainz's answers,
     none its own files say is still arriving (content.arriving_albums: a
     partial album fits the single it is half of — the canon's rule, which
     only an explicit scan lifts for the deterministic tiers, never for this

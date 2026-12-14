@@ -178,7 +178,42 @@ keeps the plain key; a copy is a folder or its sibling disc folders, a
 position (disc, track, cue start)), so two movements titled alike are two
 tracks (`canon.occurrence`: the scanner's import and re-read, the mint,
 the slots, a copy held in part completed from its bound release); every
-rule that recomputes an id from a row takes it. **A file's title and
+rule that recomputes an id from a row takes it. **An album's kind is an
+input of its id** (since 2026-12-14, SINGLES-1 B-400): an artist's loose
+tracks — the groups the folder rule would title by a folder named after
+their one artist or by a bracketed mark (`[TR24]`, `[MP3]`; a Various
+Artists pile whose container folder names a credited artist is his), none
+an untagged run 1..N — are one album per artist,
+`uuid5(NAMESPACE, "album:{normalize(artist)}:#loose")`
+(`uuid_utils.loose_album_uuid`; `#loose` is no title's key), marked
+`albums.loose` and named "Other tracks" (`album_identity.LOOSE_NAME`, not in
+the id), each folder one copy (`album_variants.raw_title` = `#loose`). Every
+rule that recomputes an album id from a row takes the kind
+(`album_uuid(title, artist, loose)`): the scanner's mint and mover, the
+artist rename (it re-keys the album under the new name), the compound
+split, `_renormalize_albums`, `_verify_identities`; the album renames and
+the edition reset (`mb_split_editions`) leave it as it is. It holds no
+release group (`chk_albums_loose_ungrouped`): no canon tier gives it one,
+it is never arriving, and an album that goes into it whole leaves its
+group, year, cover and the group's genres behind. **The canon has the last
+word**: the cascade asks each of its copies alone that holds the artist's
+tracks only (a lift moves the whole folder), named by its folder (a
+bracketed leaf by its nearest ancestor that is no mark,
+`album_identity.lifted_title`); a copy that verifies against one release
+group by the bidirectional gate leaves it as that album, the move and the
+group in one transaction (`canon.content._lift`), and the folder rule reads
+the verdict on the copy its files sit in (`scanner.bound_files`,
+`CANON_BOUND`: a group the cascade, the positional tier or the person gave
+— never the AI canon's, never the mint's) as its input, so the copy stays
+out, whatever credit an older scan stored for it. An import and a lift of
+one copy never overlap: the importer — a scan, an HQPlayer library's sync —
+holds its folders' stripes from its first classification to its last write,
+and the lift its copy's as its transaction's first statement
+(`scanner.folder_stripes`: a copy root hashed onto 256 advisory locks per
+sink, taken in ascending order, so two importers never wait for each other);
+a copy the import made other than the one asked is not lifted, and its
+artist stays due. A share carries the kind; a row that arrived
+without it takes it from the files' scan. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's
 title less the remaster notes — the one litter; live, remix, a version,

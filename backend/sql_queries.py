@@ -82,6 +82,15 @@ def album_away(album: str, variant: str = "NULL") -> str:
                         WHERE xv.album_id = {album} AND {copy}) x)"""
 
 
+def loose_artist(album: str) -> str:
+    """SQL expression: the artist whose loose tracks the album `album` (an
+    albums alias) is (albums.loose, SINGLES-1 §3.5) — its one credit — and
+    NULL for every other album. A tile wears that artist's photo, else the
+    first file's art: loose tracks have no sleeve of their own."""
+    return (f"CASE WHEN {album}.loose THEN (SELECT lka.artist_id::text FROM album_artists lka "
+            f"WHERE lka.album_id = {album}.id AND lka.role = 'primary' LIMIT 1) END")
+
+
 def owned_rank(alias: str, style: str = "psycopg") -> str:
     """ORDER BY term ahead of best_rip_order: the copy the active output
     plays natively first. A variant at the HQPlayer that IS the output

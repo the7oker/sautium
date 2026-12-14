@@ -23,7 +23,7 @@ from genre_queries import artist_genres
 from release_groups import collapse_to_groups
 from playback.manager import active_hqp_endpoint
 from sql_queries import (ARTIST_OWNED, ARTIST_UNPERFORMED, ARTIST_VARIOUS, HERE, album_away,
-                         artist_owned_given, best_rip_order, owned_rank)
+                         artist_owned_given, best_rip_order, loose_artist, owned_rank)
 
 logger = logging.getLogger(__name__)
 
@@ -683,7 +683,8 @@ def get_artist(
                m.time_listened_seconds,
                m.popularity,
                -- his album none of whose files opens here now: the tile's mark (B-152)
-               {album_away('al.id')} AS not_here
+               {album_away('al.id')} AS not_here,
+               {loose_artist('al')} AS loose_artist_id
         FROM albums al
         JOIN album_variants av ON av.album_id = al.id
         JOIN owned_files mf ON mf.album_variant_id = av.id
@@ -694,7 +695,8 @@ def get_artist(
         {album_filter_al}
         GROUP BY al.id, al.title, al.musicbrainz_id, al.release_year, al.created_at,
                  al.cover_url, m.time_listened_seconds, m.popularity
-        ORDER BY role_priority, {sort_expr}
+        -- an artist's loose tracks close the list, after every release (SINGLES-1)
+        ORDER BY al.loose, role_priority, {sort_expr}
     """, {"id": artist_id, "album_ids": album_ids, "gone": _gone()})
 
     # Whether ListenBrainz ranked anything here — read before the raw
@@ -764,12 +766,13 @@ def get_artist(
                COALESCE(listened.seconds, 0) AS time_listened_seconds,
                COALESCE(pop.listens, 0) AS popularity,
                -- his album none of whose files opens here now: the tile's mark (B-152)
-               {album_away('al.id')} AS not_here
+               {album_away('al.id')} AS not_here,
+               {loose_artist('al')} AS loose_artist_id
           FROM comp
           JOIN albums al ON al.id = comp.album_id
           LEFT JOIN listened ON listened.album_id = al.id
           LEFT JOIN pop ON pop.album_id = al.id
-         ORDER BY {sort_expr}
+         ORDER BY al.loose, {sort_expr}
     """, {"id": artist_id, "gone": _gone()})
     _format_album_tiles(composed, sort)
     artist["composed"] = collapse_to_groups(composed)

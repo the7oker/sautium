@@ -376,6 +376,7 @@ def _snapshot_slots_for(cur, active: dict,
     album_id = active["origin_album_id"]
 
     if origin == "album" and album_id:
+        # an artist's loose tracks in their page's order, A–Z (SINGLES-1)
         cur.execute("""
             SELECT track_id, media_file_id FROM (
                 SELECT DISTINCT ON (mf.track_id) mf.track_id::text AS track_id, mf.id AS media_file_id,
@@ -383,7 +384,9 @@ def _snapshot_slots_for(cur, active: dict,
                   FROM album_variants av JOIN media_files mf ON mf.album_variant_id = av.id
                  WHERE av.album_id = %(al)s::uuid
                  ORDER BY mf.track_id, (av.absent_since IS NOT NULL), mf.id) f
-             ORDER BY disc_number NULLS LAST, track_number NULLS LAST, track_id""", {"al": album_id})
+             JOIN tracks t ON t.id = f.track_id::uuid
+             ORDER BY CASE WHEN (SELECT loose FROM albums WHERE id = %(al)s::uuid) THEN lower(t.title) END,
+                      disc_number NULLS LAST, track_number NULLS LAST, track_id""", {"al": album_id})
         rows = cur.fetchall()
         if not rows:
             cur.execute("SELECT atk.track_id::text AS track_id, NULL::int AS media_file_id "
