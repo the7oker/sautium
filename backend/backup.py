@@ -22,10 +22,13 @@ tools — and is the ONE implementation of "make a backup" for every caller:
 
 Two runtimes, one module. Under the launcher the backend's configuration is
 `<data_dir>/backend.env` — service_manager hands it to the backend process,
-but a hand-run `python -m backup` has no such parent — so the module loads
+but a hand-run `python -m backup` has no such parent — so the CLI loads
 that file into its environment BEFORE `config` builds its Settings: the same
-DSN, identity dir, BACKUP_DIR and PG_BIN (pgsql/bin) the backend runs with.
-In a container there is no such file and compose has set the environment.
+DSN, identity dir, BACKUP_DIR and PG_BIN (pgsql/bin) the backend runs with
+(config_manager.bootstrap_launcher_env). In a container there is no such
+file and compose has set the environment. Outside a container with no such
+file it refuses (since 2026-12-14, B-432): `config`'s default database is a
+Docker node's on a host that runs one beside the launcher.
 
 The policy is the same everywhere. The file is keyed on the node's own seed
 (node_backup.backup_kek: the key p2p_identity.load_signing_key reads, never
@@ -57,7 +60,6 @@ database.
 import argparse
 import json
 import logging
-import os
 import selectors
 import shutil
 import socket
@@ -69,25 +71,11 @@ from typing import Callable, Dict, List, Optional
 import psycopg2
 import psycopg2.errors
 
-
-def _bootstrap_launcher_env() -> None:
-    """A hand-run CLI under the launcher: the backend's generated environment
-    (DSN, identity dir, BACKUP_DIR, PG_BIN), applied before `config` reads
-    it. Values already in the environment win (the backend process itself,
-    an explicit override); a container has no such file."""
-    if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
-        return
-    try:
-        from desktop.config_manager import get_data_dir, load_env_file
-    except ImportError:
-        return
-    path = get_data_dir() / "backend.env"
-    if path.exists():
-        for key, value in load_env_file(path).items():
-            os.environ.setdefault(key, value)
-
-
-_bootstrap_launcher_env()
+# The CLI's own run alone: the backend imports this module for its locks,
+# with the environment its parent gave it
+if __name__ == "__main__":
+    from desktop.config_manager import bootstrap_launcher_env
+    bootstrap_launcher_env("backup")
 
 from config import build_identity, settings  # noqa: E402
 from desktop import node_backup as nb  # noqa: E402
