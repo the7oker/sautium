@@ -241,6 +241,26 @@ def test_the_track_layer_never_reads_a_group_the_ai_gave(node):
         assert cur.fetchall() == [(in_group,)]
 
 
+def test_the_track_only_verification_raises_the_ai_canons_link_of_the_same_pair(node):
+    """B-433: the AI canon's MBID is the lowest tier: the track-only pass,
+    verifying the same pair by the artist's own files, makes it its own
+    ('overlap_verified'), as apply_artist does."""
+    from canon import content
+    with node.cursor() as cur:
+        guest = Library(cur, "A Guest")
+        guest.album("Elsewhere", [("Song", 200.2)])
+        s = Slice(cur)
+        c_guest = s.credit((s.artist(GUEST, "A Guest"), "A Guest"))
+        s.release(str(uuid.uuid4()), "Song", s.release_group(str(uuid.uuid4()), "Song", c_guest, "Single"),
+                  c_guest, [("Song", 200500, str(uuid.uuid4()))])
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'ai')",
+                    (GUEST, guest.id))
+    assert content.canonicalize_trackonly(guest.id, "A Guest")["artist_mbid"] == GUEST
+    with node.cursor() as cur:
+        cur.execute("SELECT artist_id::text, confidence::text FROM artist_mbids WHERE mbid = %s", (GUEST,))
+        assert cur.fetchall() == [(guest.id, "overlap_verified")]
+
+
 @pytest.mark.parametrize("group_title, by_the_guest", (("Part 2", True), ("Part 8", False)))
 def test_the_track_layer_keeps_its_exact_hit_over_a_close_title_or_another_singer(node, group_title,
                                                                                     by_the_guest):

@@ -119,7 +119,9 @@ that recording and whose title is the listen's (stage A′), and ranks first
 only inside the resolved artist's catalogue. Sautium's own plays come back
 from both (it scrobbles to Last.fm and, with the person's switch, submits
 to ListenBrainz — `backend/listenbrainz_submit.py`, an outbox sent on
-events): "the same listen" is `play_stats.same_listen` (the start within
+events; a listen names an artist's MBID only where the artist holds one,
+bound neither by a guess (`phantom`) nor by the AI canon (`ai`), since
+2026-12-14, B-433): "the same listen" is `play_stats.same_listen` (the start within
 10 s, time only — autocorrect renames), and the native record always
 wins; one listen in both histories is one row, under the source placed
 first. Removing one source's history clears the other's watermark and
@@ -230,7 +232,22 @@ against that slice again. A pick other than the row's link by another
 source is held for the owner (memo kind `binding`, the links in the
 digest). The verdict, its settle and its link are one transaction; a
 settle that moves nothing (its copies wait on MusicBrainz) keeps no
-verdict.
+verdict. Its link (`artist_mbids.confidence = 'ai'`, the lowest tier)
+never leaves the node either (since 2026-12-14, AI-CANON-LOWS-1, B-433):
+the share and the seed write neither the row nor an album credit naming
+it, nor this node's MusicBrainz word and type of an artist holding one
+(they are read over all its links at once; a word a bundle carried here
+still goes), nor an album no copy holds minted off it
+(`sync_queries.AI_MINTED`: the discography reads every link, and its own
+use here stays); an import drops another node's (a file of 0.3.12 or
+before carries them); the carry's offer takes it as no anchor, nor such an
+album's slot; a ListenBrainz listen names it not (nor a `phantom` link);
+Last.fm is never asked by it (`is_vocalist` travels); a merge on an MBID
+collision moves it at its own tier (until 2026-12-14 every moved link came
+back `overlap_verified`). The cascade's verification of the same pair
+raises it to `overlap_verified` (`apply_artist`, the track-only pass), and
+the albums minted off it travel from then on. A dry run queues no
+MusicBrainz ask on any tier (since 2026-12-14, B-435).
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
 answer for its MBID bears it out (its name, alias or sort name; never a
@@ -888,7 +905,13 @@ edition, Home de-duplicates by it, Discovery links the group to the album,
 and More → AI lists the decision. A deterministic tier's sure verdict
 replaces it — the cascade's, the residue's, the positional tier's — and
 nothing clears it; an identity merge keeps the other row's group over it
-(`identity._update_album_uuid`), and a row it grouped whose copy is gone is
+(`identity._update_album_uuid`, which takes a group and its confidence from
+one row as a pair — the target's where it holds a group, unless the
+group is the AI's and the other row holds one on other grounds, or both
+hold the same group and only the other names its matcher (a copy re-ided
+onto its mint keeps its label); else the other row's. Until 2026-12-14,
+B-436, the two were coalesced apart, and a mint's group could end under
+the other row's `'ai'`), and a row it grouped whose copy is gone is
 never the group's phantom (`discography._upsert_phantom_album`, the
 re-mint and the backfill). A
 SKIP, a pick not applied and a refused one are kept in
@@ -1450,7 +1473,8 @@ or he only — never `mixed` — and none for a page about several artists of
 the name; a Group's or a Choir's story is never read. The seed and the
 share export carry MusicBrainz's word alone — the node's own, else the one a
 bundle carried here; `'unknown'` where there is none and for a
-collaboration — and the bio's reading never travels (D5). A node keeps a
+collaboration; never the node's own for an artist holding an AI canon link
+(since 2026-12-14, B-433) — and the bio's reading never travels (D5). A node keeps a
 bundle's word (its row's `mb_gender`) in `carried_gender`, which the Last.fm
 writer never touches, until its own MusicBrainz rows give one; a bundle made
 before 2026-12-10 carries its exporter's bio reading in `gender` alone, kept

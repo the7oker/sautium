@@ -512,8 +512,27 @@ def drop_folded_mint_slots(db) -> dict:
     return st
 
 
+def _without_ai(structural: dict, ai: set) -> dict:
+    """The rows as they land: another node's AI canon verdict never does
+    (B-256, B-433) — its 'ai' artist_mbids row, an album credit naming that
+    MBID for that artist, and what MusicBrainz says of the artist the
+    verdict names: its type and gender word, read over all its bindings at
+    once (seed_export.structural_sections, which writes none of them)."""
+    if not ai:
+        return structural
+    judged = {artist for artist, _mbid in ai}
+    return {**structural,
+            "artist_mbids": [r for r in structural.get("artist_mbids") or [] if r.get("confidence") != "ai"],
+            "album_artists": [{**r, "mbid": None} if (r.get("artist_id"), r.get("mbid")) in ai else r
+                              for r in structural.get("album_artists") or []],
+            "artists": [{**r, "gender": "unknown", "mb_gender": "unknown",
+                         "artist_type": ("collaboration" if r.get("artist_type") == "collaboration"
+                                         else "unknown")} if r.get("id") in judged else r
+                        for r in structural.get("artists") or []]}
+
+
 def insert_structural(conn, structural: dict, fold: bool = True,
-                      whole_picks: bool = False) -> list:
+                      whole_picks: bool = False, ai: frozenset = frozenset()) -> list:
     """Structural rows in FK order; every statement is
     ON CONFLICT DO NOTHING (a node that holds a row keeps its own — a slot
     whose place holds another track of its recording is judged after,
@@ -539,8 +558,17 @@ def insert_structural(conn, structural: dict, fold: bool = True,
     that fold judges (_take_places).
 
     `whole_picks` (the seed's import, which gives every row at once): a
-    pick's tracklist is the bundle's, written whole (_clear_pick_places)."""
+    pick's tracklist is the bundle's, written whole (_clear_pick_places).
+
+    `ai`: the exporter's AI canon verdicts, the (artist, MBID) pairs its
+    artist_mbids rows bind at 'ai' (a node at 0.3.12 or before exports
+    them), that a caller read before these rows — the share import reads its file's in its first
+    pass, since an album's credit comes before the artist_mbids section;
+    those `structural` itself carries are read here (_without_ai)."""
     from canon.identity import ORPHAN_TRACK_SQL
+    structural = _without_ai(structural, set(ai) | {
+        (r.get("artist_id"), r.get("mbid")) for r in structural.get("artist_mbids") or []
+        if r.get("confidence") == "ai"})
     slotted = {s["album_id"] for s in structural.get("album_tracks") or []}
     with conn.cursor() as cur:
         # The derives' lock before the first row, the order every writer of

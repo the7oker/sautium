@@ -203,12 +203,16 @@ def test_the_mbids_answer_is_taken_only_as_his_page_with_a_bio(cur, worker, why)
 
 
 @pytest.mark.parametrize("case", ["a bio by name", "MB's name in another case or typography",
-                                  "two MBIDs", "no MBID", "not found by name"])
+                                  "two MBIDs", "no MBID", "not found by name", "the AI canon's MBID"])
 def test_no_second_ask_outside_its_narrow_case(cur, worker, case):
+    """Nor by an MBID the AI canon gave (B-433): the bio's is_vocalist
+    travels, and a fact read through a judgment is the judgment."""
     name = "Jane’s Addiction"
     mb_name = {"MB's name in another case or typography": "JANE'S ADDICTION"}.get(case, "Jane's Addiction Live")
     mbids = {"two MBIDs": (OURS, OTHER), "no MBID": ()}.get(case, (OURS,))
     artist = _artist(cur, name, *mbids, mb_name=mb_name)
+    if case == "the AI canon's MBID":
+        cur.execute("UPDATE artist_mbids SET confidence = 'ai' WHERE artist_id = %s", (artist,))
     if case != "not found by name":
         worker.artists["Jane's Addiction"] = artist_info(
             "Jane's Addiction", **({} if case == "a bio by name" else EMPTY))
