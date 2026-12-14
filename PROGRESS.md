@@ -1702,6 +1702,23 @@ user brings.
   `sign_in_link_codes`, which keeps the newest 256. In the shared record,
   about 1 024 opens of Add a device pushed the host's older codes out, and
   a stale QR's code was then counted as a guess.
+- **Every signed request asks its token again once its body is in
+  (2026-12-14, AUTH-LOWS-2, B-431, AUTH-LOWS-1's review F4).** The
+  middleware checked the device token at the headers and read the body
+  afterwards, within up to 120 s, so a device about to be signed out
+  could hold a change open across "All other devices" (a setting, an
+  invite link with rights, the AI key, an agent's sign-in) and have it
+  land after. Now `auth_hmac._admit` checks the token again after the body
+  and before the app; a token that ended in between gets the headers'
+  refusal of a dead token (401 bad-sig), so the page needs no new word:
+  the signed-out device meets the gate, and the owner's own tab, holding
+  the new token, sends the request once more under it. One more derivation
+  from process memory per signed request, about 2 µs; no database. A
+  request with no body is checked twice in one moment. The two acts that
+  hand out a credential keep their own binding (`mint_link`,
+  `sign_out_others`): two requests signed by one token can both pass the
+  middleware before either acts, and a route acts only after the app's own
+  awaits.
 
 ### Streaming is a demo channel (2026-09-17)
 

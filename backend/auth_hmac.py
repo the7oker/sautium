@@ -32,8 +32,7 @@ before, the request still ran, so a browser about to be signed out could hold
 a change open across the sign-out and have it land after. Now it is refused
 as a dead token is at the headers, and the app never sees it. A request
 with no body — a read, an event stream — has its body with its headers, so
-its two checks are one moment. An event stream is asked at its start alone:
-one open when the token ends stays open.
+its two checks are one moment.
 
 PATH_AND_QUERY is the request-target as sent — the path's own bytes,
 percent-encoding and all, and the raw query (serving.request_target) — and
