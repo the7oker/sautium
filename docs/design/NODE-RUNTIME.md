@@ -329,8 +329,12 @@ itself for reachable), the support diagnostics worker,
 `desktop.p2p.diag_worker` (since 2026-11-21 — before that a Docker node
 answered no warrant and sent no report), the capability directory's
 volunteer side, `desktop.p2p.node_hints.Volunteer` (since 2026-12-14 —
-before that a Docker node read the directory and never listed itself), and
-the DHT, `desktop.p2p.dht_service`, instead of mirroring them.
+before that a Docker node read the directory and never listed itself), the
+rule of what a node offers strangers, `node_hints.capabilities`, which the
+listing and the DHT's capability keys both read (since 2026-12-14,
+P2P-OFFER-1 — before that the DHT held a dump whatever the sharing
+switches said), and the DHT, `desktop.p2p.dht_service`, instead of
+mirroring them.
 Anything the two surfaces must agree on *exactly* — the
 seal-verification gate, the carry SQL, the DHT announce query, the walk —
 lives there and is imported, not copied.

@@ -387,7 +387,7 @@ def test_a_verdict_turned_reachable_is_one_event(monkeypatch):
 
     async def verdicts():
         for status in ("unknown", "reachable", "reachable", "cgnat", "reachable"):
-            await manager._apply_reachability(status, "")
+            await manager._apply_reachability(status, "", 24680)
     asyncio.run(verdicts())
     assert len(heard) == 2
 
@@ -422,7 +422,7 @@ def test_the_dhts_bootstrap_is_an_event_and_its_deadline_none(monkeypatch, tmp_p
             set_tail_enabled=lambda on: None, periodic_reannounce=nothing)
         manager._walk = types.SimpleNamespace(db=db, first_source=asyncio.Event())
         manager._lan_discovery = types.SimpleNamespace(update_enriched_count=lambda n: None)
-        manager._hold_dump_capabilities = nothing
+        manager._hold_offer = nothing
 
         async def online():
             await manager._dht_online(lambda msg: None)

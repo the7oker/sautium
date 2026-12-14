@@ -2,7 +2,7 @@
 spelling per address in every pseudonym, unambiguous host:port text."""
 
 from desktop.p2p import contact_log, mb_slice_queries
-from desktop.p2p.addrs import canon_host, fmt_addr, fmt_host, is_internet_vantage, is_ipv6
+from desktop.p2p.addrs import canon_host, fmt_addr, fmt_host, host_port, is_internet_vantage, is_ipv6
 
 
 def test_canonical_spelling_is_unique_per_address():
@@ -32,6 +32,18 @@ def test_internet_vantage_is_a_globally_routable_source():
                 "169.254.1.1", "100.64.3.4", "::1", "fe80::1%eth0", "fd00::1",
                 "host.docker.internal", "", None]:
         assert not is_internet_vantage(src), src
+
+
+def test_a_host_header_names_the_port_its_client_dialled_or_none():
+    """The passive tell's port (B-441): the one a request's Host names, for
+    both families; None where it names none or garbles it — never a guess."""
+    assert host_port("203.0.113.7:8801") == 8801
+    assert host_port("[2a00:db8::1]:8801") == 8801
+    assert host_port(" peer.example:443 ") == 443
+    for host in ["203.0.113.7", "[2a00:db8::1]", "2a00:db8::1", "peer", "peer:", "peer:0",
+                 "peer:65536", "peer:123456", "peer:-1", "peer:8801x", "peer:\u00b2",
+                 "peer:\u0668\u0668", "[x]:1]:2", "[2a00:db8::1]8801", "", None]:
+        assert host_port(host) is None, host
 
 
 def test_pseudonym_formulas_agree_across_v6_spellings():

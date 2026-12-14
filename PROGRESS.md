@@ -3373,8 +3373,8 @@ could find. No rule kept it out; the Worker refuses only the master.
   the launcher, `relay_hooks` and `sharing_hooks` in a Docker node's process.
   The Worker has no withdrawal and none was added (its deploys are the
   owner's): an entry made before the switches went off lapses within 2 h.
-  The launcher listed this way before too, and the DHT's own capability
-  announces still do (B-440).
+  The launcher listed this way before too; the DHT's capability keys
+  followed no switch until P2P-OFFER-1, the same day (B-440, below).
 - **IPv4, and a retry inside the entry's life** (review M1, L2): a
   registration goes over IPv4 alone — the Worker records the family it
   sees, both peer surfaces listen on IPv4 — and one the Worker did not take
@@ -3382,9 +3382,52 @@ could find. No rule kept it out; the Worker refuses only the master.
   where the entry had already lapsed. Inherited from the launcher's loop.
 - **Known limits**: nodes of one account hold one key, so they share one
   entry (the last registration wins) and the key's daily cap at the Worker.
-  The verdict keeps no port of its own (B-441): after a lost mapping, until
-  the next probe, the listing — as the DHT's announce — names the fallback
-  port, where a client's pinned handshake fails.
+  Until P2P-OFFER-1, the same day (B-441, below), the verdict kept no port:
+  after a lost mapping, until the next probe, the listing — as the DHT's
+  announce — named the fallback port, where a client's pinned handshake
+  failed.
+
+### What a node offers is read in one place, and the verdict keeps its port (2026-12-14)
+
+P2P-OFFER-1 (B-440, B-441; DOCKER-HINTS-1's review). The directory's
+listing followed the owner's switches, the DHT's capability keys did not:
+a node that passed nothing on still held `Sautium-cap:mbdump`, and a
+Docker node's relay key waited for its next verdict after the switch came
+back on. And the verdict was a bare status: a mapping lost left the node
+"reachable" at a port nobody had tried until the next probe, so it
+announced, listed and relayed there.
+
+- **One source**: `node_hints.capabilities` over the sharing switches, the
+  relay switch and the dumps, which each runtime reads as `_offer`; the
+  directory's `Volunteer` and the DHT (`_hold_offer` →
+  `DHTService.hold_offer`, each of `mbdump`, `lbdump`, `relay` held while
+  in the offer) both read it, the relay key narrowed by the caller to a node
+  that may relay and has room. Asked at the events that move it: a Docker
+  node's one hook on `sharing_hooks` and `relay_hooks`
+  (`main._offer_follows`), a launcher's `NOTIFY sautium_sharing`,
+  `sautium_relay_on`/`_off`, the dumps' notifies, the verdict and the relay
+  cap step. A key already held is not announced again (the 15-min cycle
+  keeps it); one dropped lapses at the DHT's own expiry, 45 min on
+  libtorrent's storage (no withdrawal exists). The node key is presence, not
+  an offer, and stays whatever the switches say; whether a node that passes
+  nothing on should leave it is filed for the owner (B-453).
+- **The verdict keeps its port**: the probe's is the port it dialled, the
+  passive tell's the port its request's Host names (`addrs.host_port`),
+  counted only at the port the node names and never taking a verdict away.
+  Every consumer asks `ChatClient.reachable_at(port)` at the port it names:
+  the DHT's gate (`set_verdict`, asked again at every move of the announce
+  port), `_relays()`, the `Volunteer` and the client's own relay need. A
+  port move (`recheck_reachability`) re-says the verdict to every consumer
+  at once, then probes. A node reachable only at its old port recruits
+  peer relays as an unreachable one does; a relay's knock on the port its
+  voucher names is the passive proof there, and lets it go. No wire,
+  admission or master change: the paths are an unreachable node's, bounded
+  as its are (K=2 relays, a relay's refusal for an hour, the master's
+  voucher once per stream connect, the probe's 60 s cooldown).
+- Tests: `tests/p2p/test_p2p_offer.py` (both runtimes on a real database,
+  the owner's moves through the route and their events), the lost-mapping
+  knock in `test_relay_admit.py`, the port in `test_node_hints.py`,
+  `test_directory_volunteer_backend.py` and `test_addrs.py`.
 
 ## Known Gotchas
 

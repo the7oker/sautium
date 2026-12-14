@@ -82,6 +82,18 @@ def _place_identity(folder: Path) -> Path:
     return folder
 
 
+class _Verdict:
+    """The chat client's verdict as its consumers ask it: reachable at the
+    port it was made at — `at`, or by default the port the node names now
+    (the probe's own, made where peers dial)."""
+
+    def __init__(self, main):
+        self._main, self.reachability, self.at = main, "reachable", None
+
+    def reachable_at(self, port):
+        return self.reachability == "reachable" and port == (self.at or self._main._announce_port())
+
+
 @pytest.fixture
 def node(worker, scratch_dsn, monkeypatch, tmp_path):
     """A Docker node on the module's database with its identity folder, its
@@ -108,7 +120,7 @@ def node(worker, scratch_dsn, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "p2p_trusted_front", False)
     monkeypatch.setattr(settings, "sautium_host_network", True)
     monkeypatch.setattr(main, "_upnp", None)
-    verdict = SimpleNamespace(reachability="reachable")
+    verdict = _Verdict(main)
     monkeypatch.setattr(p2p_chat, "_client", verdict)
     with db_pool.get_conn() as conn, conn.cursor() as cur:
         # their defaults: sharing, passing on and relaying on
@@ -155,6 +167,19 @@ def test_a_reachable_docker_node_is_listed_where_its_verdict_reached_it(node, mo
     for cap in ("sync", "mbslices", "lbslices", "relay"):
         assert _listed(cap) == [(EDGE, port, NODE.pub)], cap
     assert _listed("mbdump") == [] and _listed("lbdump") == []
+
+
+def test_a_verdict_made_at_another_port_lists_nothing(node, monkeypatch):
+    """B-441: the verdict counts at the port it was made at. One made at the
+    router's old mapping, the node naming another port now, is no listing;
+    a probe at the port named lists it there."""
+    port = node.surface()
+    monkeypatch.setattr(settings, "p2p_sync_port", port)
+    node.verdict.at = FORWARDED                       # made where the router mapped, before it lost it
+    assert asyncio.run(node.main._build_volunteer().step()) is False and node.sent == []
+    node.verdict.at = port
+    assert asyncio.run(node.main._build_volunteer().step()) is True
+    assert node.sent[-1][1] == port
 
 
 def test_a_bridge_node_with_a_forward_is_listed_at_the_forwarded_port(node, monkeypatch):
@@ -233,7 +258,7 @@ def test_the_verdict_and_the_identitys_event_wake_the_volunteer(node, monkeypatc
         task = asyncio.create_task(main._volunteer.run())
         assert await look() is False and node.sent == []         # its first look: no verdict yet
         node.verdict.reachability = "reachable"
-        await main._apply_reachability("reachable", "master probe connected")
+        await main._apply_reachability("reachable", "master probe connected", main._announce_port())
         assert await look() is True
         main._volunteer._listed = None                 # as a key the directory has not listed
         await main._volunteer_follows_identity()
@@ -252,8 +277,7 @@ def test_the_listing_follows_the_sharing_and_relay_switches(node, monkeypatch):
     main = node.main
     port = node.surface()
     monkeypatch.setattr(settings, "p2p_sync_port", port)
-    sync.sharing_hooks.append(main._wake_volunteer)
-    settings_router.relay_hooks.append(main._wake_volunteer)
+    monkeypatch.setattr(main, "_dht_service", None)  # the DHT's half: tests/p2p/test_p2p_offer.py
 
     def owner(**moved):
         settings_router.put_sync_prefs(settings_router.SyncPrefs(**moved))
@@ -261,6 +285,9 @@ def test_the_listing_follows_the_sharing_and_relay_switches(node, monkeypatch):
             sync.sharing_changed()                     # what the listener does at its NOTIFY
 
     async def scene():
+        hook = main._offer_follows(asyncio.get_running_loop())     # what the lifespan registers
+        sync.sharing_hooks.append(hook)
+        settings_router.relay_hooks.append(hook)
         monkeypatch.setattr(main, "_volunteer", main._build_volunteer())
         look = _looks(main._volunteer)
         task = asyncio.create_task(main._volunteer.run())

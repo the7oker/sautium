@@ -119,9 +119,10 @@ def node(scratch_dsn, monkeypatch, tmp_path):
     dht.hold_capability = hold
 
     async def said() -> dict:
-        """The next pass over both capabilities, as the DHT holds them."""
+        """The next pass over the capability keys (what the node offers, read
+        whole: dht_service.CAPABILITY_KEYS), as the DHT holds them."""
         out = {}
-        while len(out) < 2:
+        while len(out) < len(dht_service.CAPABILITY_KEYS):
             capability, held = await asyncio.wait_for(holds[0].get(), WAIT_S)
             out[capability] = held
         return out
@@ -154,8 +155,12 @@ def test_a_launcher_serves_a_dump_loaded_while_it_runs_and_withdraws_one_deleted
     manager._quiet_hours = SimpleNamespace(changed=lambda: None)
     manager._sharing_changed = nothing
     manager._loops_stopped = SimpleNamespace(stopped=lambda name, channels, e: None, tell=lambda: None)
+    manager.config, manager._chat_client, manager._volunteer = {}, None, None
+    manager._http_port, manager._upnp = 4242, None
+    manager._read_setting = lambda key: None           # relaying on, by its default
 
     async def scene():
+        manager._offer_lock = asyncio.Lock()
         node.start()
         listening = asyncio.create_task(manager._sync_notification_listener())
         first = await node.said()                      # the LISTEN's own read
@@ -173,11 +178,12 @@ def test_a_launcher_serves_a_dump_loaded_while_it_runs_and_withdraws_one_deleted
         return first, before, loaded, after, announced, deleted, gone
 
     first, before, loaded, after, announced, deleted, gone = asyncio.run(scene())
-    assert first == {"mbdump": False, "lbdump": False} and before["mb_dump"] is None
-    assert loaded == {"mbdump": True, "lbdump": False}
+    # relay: on by its switch, but no verdict says this node is reachable
+    assert first == {"mbdump": False, "lbdump": False, "relay": False} and before["mb_dump"] is None
+    assert loaded == {"mbdump": True, "lbdump": False, "relay": False}
     assert after[0]["mb_dump"] == VERSION and after[1] == VERSION
     assert _infohash("mbdump") in announced and _infohash("lbdump") not in announced
-    assert deleted == {"mbdump": False, "lbdump": False} and gone["mb_dump"] is None
+    assert deleted == {"mbdump": False, "lbdump": False, "relay": False} and gone["mb_dump"] is None
     assert "mbdump" not in node.dht._capabilities         # not announced again by the cycle
     assert asked == [("mb", "sources"), ("mb", "sources")]
 
@@ -205,7 +211,11 @@ def test_a_docker_node_serves_a_dump_loaded_while_it_runs_and_withdraws_one_dele
     import p2p_app
     import p2p_identity
     from desktop.p2p import sync_walk
+    from routers import sync
     asked = []
+    monkeypatch.setattr(sync, "_switches_read", None)
+    monkeypatch.setattr(sync, "sharing_hooks", [])
+    sync.sharing_changed()       # the start's read: a dump is offered only while passed on (B-440)
     monkeypatch.setattr(main, "_dht_service", node.dht)
     monkeypatch.setattr(main, "_mb_cycle", SimpleNamespace(request=lambda why: asked.append(why)))
     monkeypatch.setattr(p2p_app, "_health_counts",
@@ -243,10 +253,10 @@ def test_a_docker_node_serves_a_dump_loaded_while_it_runs_and_withdraws_one_dele
         return first, before, loaded, after, announced, deleted, gone
 
     first, before, loaded, after, announced, deleted, gone = asyncio.run(scene())
-    assert first == {"mbdump": False, "lbdump": False} and before["mb_dump"] is None
-    assert loaded == {"mbdump": True, "lbdump": False} and after["mb_dump"] == VERSION
+    assert first == {"mbdump": False, "lbdump": False, "relay": False} and before["mb_dump"] is None
+    assert loaded == {"mbdump": True, "lbdump": False, "relay": False} and after["mb_dump"] == VERSION
     assert _infohash("mbdump") in announced
-    assert deleted == {"mbdump": False, "lbdump": False} and gone["mb_dump"] is None
+    assert deleted == {"mbdump": False, "lbdump": False, "relay": False} and gone["mb_dump"] is None
     assert asked == ["sources", "sources"]
 
 

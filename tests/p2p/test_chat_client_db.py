@@ -270,19 +270,22 @@ def test_a_relay_counts_as_delivery_only_with_the_recipients_receipt(conn, scrat
     (None, None, "unknown")])
 def test_the_verdict_is_recorded_and_its_consumers_follow_it(conn, scratch_dsn, monkeypatch,
                                                              verdict, heuristic, status):
-    heard = []
+    heard, dialled = [], []
 
-    async def consumers(s, detail):
-        heard.append(s)
+    async def consumers(s, detail, port):
+        heard.append((s, port))
     client = _client(scratch_dsn, heuristic=lambda: heuristic, on_reachability=consumers)
 
-    async def probe():
+    async def probe(port):
+        dialled.append(port)
         client.running = False                                 # one cycle
         return cc._ProbeResult(verdict, "the master's word")
     client._probe_reachability_via_master = probe
     client._rest = _no_sleep
     asyncio.run(client._reachability_loop())
-    assert heard == [status] and client.reachability == status
+    # the verdict is the verdict at the port the probe dialled (B-441)
+    assert dialled == [8801] and heard == [(status, 8801)] and client.reachability == status
+    assert client.reachable_at(8801) is (status == "reachable") and client.reachable_at(28801) is False
     assert _rows(conn, "SELECT value FROM user_settings WHERE key = %s",
                  ("p2p.reachability",)) == [(status,)]
 
@@ -346,13 +349,13 @@ def test_a_vantage_behind_this_nodes_own_router_is_not_asked(scratch_dsn, master
     (PI-NODE-2B §8.3): it is no vantage, and the verdict stays unknown."""
     client, vantages = _prober(scratch_dsn, monkeypatch, [("8.8.8.8", 8801)], {"8.8.8.8"},
                                answer={"reachable": False, "error": "ConnectError"})
-    probe = asyncio.run(client._probe_reachability_via_master())
+    probe = asyncio.run(client._probe_reachability_via_master(8801))
     assert vantages.asked == []
     assert probe == cc._ProbeResult(None, cc.SAME_ROUTER_DETAIL, False)
     # ... and so for the Worker's hint, when the master is known by the LAN alone
     client, vantages = _prober(scratch_dsn, monkeypatch, [("192.168.7.9", 8801)], {"8.8.8.8"},
                                hint=("8.8.8.8", 8801))
-    assert asyncio.run(client._probe_reachability_via_master()).detail == cc.SAME_ROUTER_DETAIL
+    assert asyncio.run(client._probe_reachability_via_master(8801)).detail == cc.SAME_ROUTER_DETAIL
     assert vantages.asked == []
 
 
@@ -360,13 +363,13 @@ def test_a_vantage_elsewhere_is_asked_as_before(scratch_dsn, master, monkeypatch
     client, vantages = _prober(scratch_dsn, monkeypatch, [("9.9.9.9", 8801)], {"8.8.8.8"},
                                answer={"reachable": False, "error": "ConnectError",
                                        "observed_ip": "8.8.8.8"})
-    probe = asyncio.run(client._probe_reachability_via_master())
+    probe = asyncio.run(client._probe_reachability_via_master(8801))
     assert vantages.asked == ["https://9.9.9.9:8801/api/relay/probe-connect"]
     assert probe.verdict is False
     # with no router to ask (no UPnP, no DHT yet) nothing is left out
     client, vantages = _prober(scratch_dsn, monkeypatch, [("8.8.8.8", 8801)], set(),
                                answer={"reachable": True})
-    assert asyncio.run(client._probe_reachability_via_master()).verdict is True
+    assert asyncio.run(client._probe_reachability_via_master(8801)).verdict is True
 
 
 def test_a_vantage_that_found_itself_behind_our_router_gives_no_verdict(scratch_dsn, master, monkeypatch):
@@ -375,7 +378,7 @@ def test_a_vantage_that_found_itself_behind_our_router_gives_no_verdict(scratch_
     client, vantages = _prober(scratch_dsn, monkeypatch, [("8.8.8.8", 8801)], set(),
                                answer={"reachable": None, "same_router": True,
                                        "error": "the address is this node's own"})
-    probe = asyncio.run(client._probe_reachability_via_master())
+    probe = asyncio.run(client._probe_reachability_via_master(8801))
     assert len(vantages.asked) == 1
     assert probe == cc._ProbeResult(None, cc.SAME_ROUTER_DETAIL, False)
 
@@ -390,41 +393,56 @@ def test_a_node_knows_its_public_addresses_from_its_router_and_the_dht():
 
 
 def test_a_docker_nodes_relay_role_and_own_announces_follow_the_verdict(monkeypatch):
+    """Each at the port it names (B-441): the DHT's gate holds the verdict
+    and its port, the relay role asks `_relays()` — reachable at the port
+    peers dial — and the DHT holds relay only then."""
     monkeypatch.chdir(REPO / "backend")              # main mounts static/ from its folder
     import main
+    import p2p_chat
     from routers import peer_chat
     calls = []
-    dht = SimpleNamespace(set_announces_enabled=lambda on: calls.append(("announces", on)),
-                          withdraw_capability=lambda cap: calls.append(("withdraw", cap)))
+    dht = SimpleNamespace(set_verdict=lambda status, port: calls.append(("verdict", status, port)))
 
-    async def announce(cap):
-        calls.append(("announce", cap))
-    dht.announce_capability = announce
+    async def hold_offer(offer):
+        calls.append(("held", sorted(offer)))
+    dht.hold_offer = hold_offer
+
+    async def offer():
+        return ["relay", "sync"]
+    client = cc.ChatClient(SimpleNamespace(), identity=lambda: None, announce_port=main._announce_port)
+    monkeypatch.setattr(p2p_chat, "_client", client)
     monkeypatch.setattr(main, "_dht_service", dht)
+    monkeypatch.setattr(main, "_upnp", None)
+    monkeypatch.setattr(main, "_offer", offer)
+    monkeypatch.setattr(main.settings, "p2p_sync_port", 8801)
+    monkeypatch.setattr(main.settings, "p2p_announce_port", 0)
     monkeypatch.setattr(peer_chat, "relay_has_room", lambda: True)
-    monkeypatch.setattr(peer_chat, "close_relay_clients", lambda: calls.append(("close", None)))
-    monkeypatch.setattr("routers.settings._read", lambda key: True)
-    asyncio.run(main._apply_reachability("reachable", ""))
-    assert calls == [("announces", True), ("announce", "relay")]
-    calls.clear()
-    asyncio.run(main._apply_reachability("unreachable", ""))
-    assert calls == [("announces", False), ("withdraw", "relay"), ("close", None)]
-    calls.clear()
-    asyncio.run(main._apply_reachability("unknown", ""))
-    assert calls == [("announces", True), ("withdraw", "relay"), ("close", None)]
+    monkeypatch.setattr(peer_chat, "close_relay_clients", lambda: calls.append(("close",)))
+
+    def verdict(status, port):
+        client.reachability, client.verdict_port = status, port
+        asyncio.run(main._apply_reachability(status, "", port))
+        out = list(calls)
+        calls.clear()
+        return out
+    assert verdict("reachable", 8801) == [("verdict", "reachable", 8801), ("held", ["relay", "sync"])]
+    assert verdict("unreachable", 8801) == [("verdict", "unreachable", 8801), ("close",), ("held", ["sync"])]
+    assert verdict("unknown", None) == [("verdict", "unknown", None), ("close",), ("held", ["sync"])]
+    # reachable, but at a port this node no longer names: no relay role
+    assert verdict("reachable", 28801) == [("verdict", "reachable", 28801), ("close",), ("held", ["sync"])]
 
 
 def test_an_internet_vantage_proves_reachability_and_the_bridge_gateway_does_not(monkeypatch):
     import p2p_app
     import p2p_chat
     noted = []
-    monkeypatch.setattr(p2p_chat, "_client",
-                        SimpleNamespace(note_inbound_reachable=lambda: noted.append(1)))
+    monkeypatch.setattr(p2p_chat, "_client", SimpleNamespace(note_inbound_reachable=noted.append))
     for addr in ("172.17.0.1", "10.9.8.7", "127.0.0.1", None):
-        p2p_app._note_inbound(addr)
+        p2p_app._note_inbound(addr, "203.0.113.7:8801")
     assert noted == []
-    p2p_app._note_inbound("8.8.4.4")                 # a global address (TEST-NET is not one)
-    assert noted == [1]
+    p2p_app._note_inbound("8.8.4.4", "203.0.113.7:8801")   # a global address (TEST-NET is not one)
+    p2p_app._note_inbound("8.8.4.4", "203.0.113.7")         # its Host names no port
+    assert noted == [8801, None]
 
 
 def test_a_message_kept_past_the_mailboxs_keep_is_waiting_again(conn, scratch_dsn):

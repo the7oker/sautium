@@ -77,6 +77,7 @@ class _Gates:
         self.key = Ed25519PrivateKey.generate()
         self.pub = self.key.public_key().public_bytes_raw().hex()
         self.has_key, self.reachable, self.answers, self.port = True, True, True, 28801
+        self.verdict_port = 28801                       # the port the verdict was made at
         self.caps, self.took, self.retry_after = ["sync", "relay"], True, None
         self.sent = []
         monkeypatch.setattr(nh.master_node, "_role", master)
@@ -90,11 +91,16 @@ class _Gates:
         if not self.took:
             raise nh.Refused(429, "rate limited", self.retry_after)
 
+    def moved(self, port):
+        """The mapping moved to `port`, and the probe there found it reachable."""
+        self.port = self.verdict_port = port
+
     def volunteer(self):
         async def caps():
             return list(self.caps)
         return nh.Volunteer(identity=lambda: (self.pub, self.key.sign) if self.has_key else None,
-                            reachable=lambda: self.reachable, port=lambda: self.port, caps=caps,
+                            reachable=lambda port: self.reachable and port == self.verdict_port,
+                            port=lambda: self.port, caps=caps,
                             answers=lambda: self.answers)
 
 
@@ -117,6 +123,21 @@ def _looks(volunteer):
     return lambda: asyncio.wait_for(looked.get(), 5)
 
 
+def test_a_verdict_made_at_another_port_lists_nothing(monkeypatch):
+    """B-441: the verdict counts at the port it was made at. A mapping lost
+    or moved since names another port — the volunteer asks the verdict at
+    the port it would list, and a verdict made elsewhere is no listing;
+    the port it was made at back, the listing comes."""
+    import asyncio
+    world = _Gates(monkeypatch)
+    volunteer = world.volunteer()
+    world.port = 8801                              # the mapping at 28801 lost: the local port named
+    assert asyncio.run(volunteer.step()) is False and world.sent == []
+    world.verdict_port = 8801                      # the probe at 8801 reached it
+    assert asyncio.run(volunteer.step()) is True
+    assert world.sent == [(world.pub, 8801, ["relay", "sync"])]
+
+
 def test_a_volunteer_is_listed_only_behind_every_gate(monkeypatch):
     import asyncio
     world = _Gates(monkeypatch)
@@ -133,22 +154,24 @@ def test_a_volunteer_is_listed_only_behind_every_gate(monkeypatch):
     assert world.sent == [(world.pub, 28801, ["relay", "sync"])]
     # the same entry within the hour is not sent again; a moved port or caps are
     assert asyncio.run(volunteer.step()) is False
-    world.port = 28802
+    world.moved(28802)
     assert asyncio.run(volunteer.step()) is True
     world.caps = ["sync"]
     assert asyncio.run(volunteer.step()) is True
     assert [s[1:] for s in world.sent[1:]] == [(28802, ["relay", "sync"]), (28802, ["sync"])]
     # a refusal is no listing, and the entry refused is not asked again before
     # its retry; another entry is
-    world.port, world.took = 28803, False
+    world.took = False
+    world.moved(28803)
     assert asyncio.run(volunteer.step()) is False and asyncio.run(volunteer.step()) is False
-    world.port = 28804
+    world.moved(28804)
     assert asyncio.run(volunteer.step()) is False
     assert [s[1] for s in world.sent[3:]] == [28803, 28804]
     # its offer shrunk to nothing: no registration (the Worker has no
     # withdrawal — the entry lapses), and the same offer back within the
     # hour is the entry the Worker still holds
-    world.took, world.port = True, 28802
+    world.took = True
+    world.moved(28802)
     world.caps = []
     assert asyncio.run(volunteer.step()) is False
     world.caps = ["sync"]
@@ -186,7 +209,7 @@ def test_a_volunteer_registers_at_the_event_and_renews_at_the_hour(monkeypatch):
         volunteer.wake()                                  # the same verdict again
         assert await look() is False and len(world.sent) == 1
         assert await look() is True and len(world.sent) == 2    # the hour, with no wake
-        world.port = 28802
+        world.moved(28802)
         threading.Thread(target=volunteer.wake).start()   # a mapping moved, heard on another thread
         assert await look() is True and world.sent[-1][1] == 28802
         task.cancel()
@@ -241,7 +264,7 @@ def test_a_look_that_fails_is_said_and_the_next_one_lists(monkeypatch, caplog):
             if broken[0]:
                 raise OSError("the database went away")
             return ["sync"]
-        volunteer = nh.Volunteer(identity=lambda: (world.pub, world.key.sign), reachable=lambda: True,
+        volunteer = nh.Volunteer(identity=lambda: (world.pub, world.key.sign), reachable=lambda port: True,
                                  port=lambda: 28801, caps=caps, answers=lambda: True)
         look = _looks(volunteer)
         task = asyncio.create_task(volunteer.run())

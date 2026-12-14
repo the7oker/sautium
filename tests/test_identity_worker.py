@@ -1125,7 +1125,7 @@ def test_a_reachability_verdict_is_said_once(node, caplog):
     from desktop.p2p import chat_client as cc
     client = cc.ChatClient.__new__(cc.ChatClient)
     client._on_reachability, client._reachability_said = None, None
-    client.reachability, client._relay_need = "unknown", None
+    client.reachability, client.verdict_port, client._relay_need = "unknown", None, None
     client._reachability_lock = asyncio.Lock()
     written, told = [], []
 
@@ -1136,7 +1136,7 @@ def test_a_reachability_verdict_is_said_once(node, caplog):
 
     async def verdicts():
         for status, detail in (("unknown", "master contact not resolved yet"),) * 3 + (("reachable", "probe"),):
-            await client._apply_reachability(status, detail)
+            await client._apply_reachability(status, detail, 8801)
     with caplog.at_level(logging.DEBUG, logger="desktop.p2p.chat_client"):
         asyncio.run(verdicts())
     said = [(r.levelname, r.getMessage()) for r in caplog.records if "Reachability" in r.getMessage()]

@@ -10,7 +10,11 @@ push, relay forward with the recipient's receipt, the master's Worker
 mailbox), the history pull, the wake streams it holds as a client (relay #0,
 the master, and the peer relays an unreachable node recruits), and the
 reachability verdict (the master's probe, the runtime's local tells, the
-inbound proof).
+inbound proof). The verdict keeps the port it was made at (since 2026-12-14,
+P2P-OFFER-1, B-441): its consumers ask "reachable at the port named"
+(`reachable_at`) — the DHT's announces, the relay role, the directory's
+listing, this client's relay need — so a mapping lost or moved since counts
+for nothing until a verdict at the port named now.
 
 The SERVER half stays on each peer surface (desktop/p2p/sync_server.py,
 backend/routers/peer_chat.py); what both halves spell alike is in chat_wire.
@@ -277,7 +281,7 @@ class ChatClient:
                  dht=None, lan=None,
                  heuristic: Optional[Callable[[], Optional[tuple]]] = None,
                  own_addresses: Optional[Callable[[], frozenset]] = None,
-                 on_reachability: Optional[Callable[[str, str], Awaitable[None]]] = None,
+                 on_reachability: Optional[Callable[[str, str, Optional[int]], Awaitable[None]]] = None,
                  on_incoming: Optional[Callable[[dict], None]] = None,
                  on_warrant: Optional[Callable[[dict, tuple], None]] = None,
                  on_master_reachable: Optional[Callable[[tuple], None]] = None):
@@ -286,14 +290,16 @@ class ChatClient:
             store: a ChatService on this node's database and key.
             identity: () -> ClientIdentity | None (no account yet).
             announce_port: () -> the port the master's probe dials back —
-                the one peers dial (a UPnP external port when mapped).
+                the one peers dial (a UPnP external port when mapped), and
+                the one a verdict counts at (reachable_at).
             dht: a DHTService (desktop/p2p/dht_service.py) or None; may be
                 set later (`client.dht = ...`), the DHT starts after.
             lan: a LANDiscovery or None (a container on a bridge).
             heuristic: () -> (status, detail) | None, the local tells.
             own_addresses: () -> this node's own public addresses
                 (public_addresses), where the runtime has a router to ask.
-            on_reachability: the runtime's consumers of a verdict.
+            on_reachability: the runtime's consumers of a verdict:
+                (status, detail, the port it was made at or None).
             on_incoming: a message stored from a relay, or a history pull
                 that imported (`history_sync`).
             on_warrant: a support warrant from the master's stream, with
@@ -361,6 +367,12 @@ class ChatClient:
         self._wake_instance = secrets.token_hex(8)
         # unknown | reachable | cgnat | unreachable — see _reachability_loop
         self.reachability = "unknown"
+        # The port the verdict was made at: the one the master's probe
+        # dialled, or the one an inbound request was reached at (None where
+        # none was, as for a local tell). A verdict counts only there
+        # (reachable_at): a mapping lost or moved since reads as not
+        # reachable at the port named now, until a probe there (B-441).
+        self.verdict_port: Optional[int] = None
         # Kept messages the master refused on a direct push, said once each.
         self._refusals_said: set = set()
         # The master's addresses that failed its stream lately: address ->
@@ -456,9 +468,40 @@ class ChatClient:
 
     def recheck_reachability(self) -> None:
         """Probe again now (any thread): what the probe would see changed —
-        the router mapped the peer port."""
+        the router mapped the peer port, moved it or lost it. The verdict's
+        consumers, this client's relay need among them, ask again first, at
+        the port named now: a verdict made at another port counts there for
+        nothing until the probe's (B-441)."""
         if self._recheck is not None:
-            self._soon(self._recheck.set)
+            self._soon(self._recheck_now)
+
+    def _recheck_now(self) -> None:
+        self._recheck.set()
+        self._relay_need.set()
+        asyncio.ensure_future(self._say_again())
+
+    async def _say_again(self) -> None:
+        """The verdict as it stands, told to the runtime's consumers again."""
+        async with self._reachability_lock:
+            if self._on_reachability:
+                detail = self._reachability_said[1] if self._reachability_said else ""
+                await self._on_reachability(self.reachability, detail, self.verdict_port)
+
+    def reachable_at(self, port: int) -> bool:
+        """Whether the verdict says this node is reachable at `port` — the
+        one question every consumer asks, at the port it names: the DHT's
+        own announces, the relay role, the directory's listing and this
+        client's relay need."""
+        return self.reachability == "reachable" and self.verdict_port == port
+
+    def _needs_relay(self) -> bool:
+        """Known not to be reachable at the port peers are told: behind
+        carrier NAT, unreachable, or reachable only at another port (a
+        mapping lost or moved) until a probe at this one says otherwise.
+        Unknown is no need: a node not yet checked names its best guess."""
+        if self.reachability == "reachable":
+            return not self.reachable_at(self._announce_port())
+        return self.reachability in ("cgnat", "unreachable")
 
     async def _db(self, fn, *args):
         """fn(*args) on the store's own thread."""
@@ -1332,18 +1375,7 @@ class ChatClient:
         await asyncio.sleep(90)   # let DHT bootstrap + reachability settle
         while self.running:
             try:
-                for pk, task in list(self._peer_relay_subs.items()):
-                    if task.done():
-                        del self._peer_relay_subs[pk]
-                ident = self._identity()
-                need = (self.reachability in ("cgnat", "unreachable")
-                        and ident and self.dht)
-                if not need:
-                    for task in self._peer_relay_subs.values():
-                        task.cancel()
-                    self._peer_relay_subs.clear()
-                elif len(self._peer_relay_subs) < self.PEER_RELAY_K:
-                    await self._recruit_peer_relays(ident)
+                await self._relay_pass()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -1353,6 +1385,23 @@ class ChatClient:
             except asyncio.TimeoutError:
                 pass
             self._relay_need.clear()
+
+    async def _relay_pass(self) -> None:
+        """One look of the manager: the subscriptions that ended dropped;
+        every one let go while no relay is needed (_needs_relay); recruited
+        while fewer than K are held. At most K at once, whatever moves the
+        need: a flapping mapping recruits and lets go, never piles up."""
+        for pk, task in list(self._peer_relay_subs.items()):
+            if task.done():
+                del self._peer_relay_subs[pk]
+        ident = self._identity()
+        need = self._needs_relay() and ident and self.dht
+        if not need:
+            for task in self._peer_relay_subs.values():
+                task.cancel()
+            self._peer_relay_subs.clear()
+        elif len(self._peer_relay_subs) < self.PEER_RELAY_K:
+            await self._recruit_peer_relays(ident)
 
     async def _recruit_peer_relays(self, ident: ClientIdentity) -> None:
         """Find relay-capable nodes and subscribe until K are held.
@@ -1475,8 +1524,7 @@ class ChatClient:
                 # A 429 (relay full) backs off to the bare channel for an
                 # hour rather than losing the wake stream — the peer relays
                 # this node also holds are the ones meant to carry it then.
-                wants_relay = (not is_master
-                               or self.reachability in ("cgnat", "unreachable"))
+                wants_relay = not is_master or self._needs_relay()
                 headers = {}
                 if wants_relay and (not is_master or time.time() >= self._master_relay_denied_until):
                     until = int(time.time()) + VOUCHER_TTL
@@ -1777,8 +1825,9 @@ class ChatClient:
             else:
                 logger.info("Peer relay %s… let us go: it reached us at %s — no relay needed",
                             relay_pubkey[:8], seen_at)
-            if self.reachability == "reachable":
-                await self._apply_reachability("reachable", f"A relay reached this node at {seen_at}.")
+            if self.reachable_at(self._announce_port()):
+                await self._apply_reachability("reachable", f"A relay reached this node at {seen_at}.",
+                                               self.verdict_port)
             else:
                 self.recheck_reachability()
             return
@@ -1834,48 +1883,56 @@ class ChatClient:
         — a probe within the master's cooldown would keep the verdict it
         replaces — and the runtime's local tells (`heuristic`) say it at
         every probe after."""
-        await self._apply_reachability("unreachable", detail)
+        await self._apply_reachability("unreachable", detail, None)
 
-    def note_inbound_reachable(self) -> None:
+    def note_inbound_reachable(self, port: Optional[int]) -> None:
         """Passive proof from the peer surface (on the client's loop): a
-        non-LAN peer just reached us — definitive 'reachable', overrides
-        every heuristic."""
-        if self.reachability == "reachable" or not self.running:
+        non-LAN peer just reached us at `port`, the one its request names
+        (addrs.host_port; None where it names none) — definitive
+        'reachable' there, overrides every heuristic. It counts only at the
+        port this node names now: one reached elsewhere, or at a port it did
+        not say, proves nothing about where peers dial, and a request's
+        Host is its sender's to write — so it never takes a verdict away."""
+        if not self.running or port is None or port != self._announce_port():
             return
-        self.reachability = "reachable"
+        if self.reachable_at(port):
+            return
+        self.reachability, self.verdict_port = "reachable", port
         if self._relay_need is not None:
             self._relay_need.set()
-        asyncio.ensure_future(self._apply_reachability("reachable", "inbound request observed"))
+        asyncio.ensure_future(self._apply_reachability("reachable", "inbound request observed", port))
 
-    async def _apply_reachability(self, status: str, detail: str) -> None:
+    async def _apply_reachability(self, status: str, detail: str, port: Optional[int]) -> None:
         async with self._reachability_lock:
-            await self._say_reachability(status, detail)
+            await self._say_reachability(status, detail, port)
 
-    async def _say_reachability(self, status: str, detail: str) -> None:
-        if status != self.reachability and self._relay_need is not None:
+    async def _say_reachability(self, status: str, detail: str, port: Optional[int]) -> None:
+        if (status, port) != (self.reachability, self.verdict_port) and self._relay_need is not None:
             self._relay_need.set()
-        self.reachability = status
+        self.reachability, self.verdict_port = status, port
         if self._on_reachability:
-            await self._on_reachability(status, detail)
+            await self._on_reachability(status, detail, port)
         # A verdict is news once: the same one again (a node that waits for
         # its identity re-checks every minute) is per-pass noise — in the log,
         # and to the pages: the Sync screen's Reachable row is told of a
         # verdict that changed (the node's network state rides
         # sautium_identity), where until 2026-11-24 it saw one at whatever
         # woke the page next
-        said = (status, detail)
+        said = (status, detail, port)
         await self._write_settings({
             "p2p.reachability": status,
             "p2p.reachability_detail": detail,
             "p2p.reachability_checked_at": datetime.now(timezone.utc).isoformat(),
         }, notify=None if said == self._reachability_said else "sautium_identity")
+        at = f" at port {port}" if port is not None else ""
         logger.log(logging.DEBUG if said == self._reachability_said else logging.INFO,
-                   f"Reachability: {status} ({detail})")
+                   f"Reachability: {status}{at} ({detail})")
         self._reachability_said = said
 
-    async def _probe_reachability_via_master(self) -> _ProbeResult:
+    async def _probe_reachability_via_master(self, port: int) -> _ProbeResult:
         """Definitive test — ask the master to connect back to our peer
-        port (BT-tracker style). Only the master's globally routable
+        port, `port` (BT-tracker style): its verdict is the verdict at that
+        port. Only the master's globally routable
         addresses are asked: a call-back from a LAN or loopback vantage
         tests the wrong network — a Docker master on this very host dialled
         its own container loopback and answered `false` (2026-09-08) — so
@@ -1912,7 +1969,6 @@ class ChatClient:
             known = ", ".join(fmt_addr(ip, p) for ip, p in peers)
             return _ProbeResult(None, f"no internet vantage: master known only at {known}",
                                 retry_soon=True)
-        port = self._announce_port()
         ts = int(time.time())
         sig = ident.sign(
             f"probe_request:{ts}:{master_node.MASTER_PUBKEY_HEX}:{port}".encode("utf-8")).hex()
@@ -1963,13 +2019,18 @@ class ChatClient:
         master contact is usually mid-resolution — then settle into the
         infrastructure cadence (6 h, like REANNOUNCE); a probe that WAS asked
         and returned no verdict is settled too. Passive inbound proof
-        overrides in between via note_inbound_reachable."""
+        overrides in between via note_inbound_reachable. Each verdict is the
+        verdict at the port the cycle read (the probe dials it): an inbound
+        proof stands where no probe answered only while it was made at that
+        same port — a port that moved since is unknown, as any port not yet
+        checked."""
         RETRY_UNKNOWN = 60
         await self._rest(20)  # let UPnP/DHT settle after startup
         while self.running:
             retry_soon = True
             try:
-                probe = await self._probe_reachability_via_master()
+                port = self._announce_port()
+                probe = await self._probe_reachability_via_master(port)
                 if probe.asked_lately and self.reachability != "unknown":
                     # Asked again within the master's cooldown (a relay's
                     # refusal asked for a look): what the last probe found
@@ -1984,10 +2045,10 @@ class ChatClient:
                     status, detail = heuristic or ("unreachable", detail)
                 elif heuristic:
                     status, detail = heuristic
-                elif self.reachability == "reachable":
+                elif self.reachable_at(port):
                     status, detail = ("reachable", "inbound request observed")
                 retry_soon = status == "unknown" and probe.retry_soon
-                await self._apply_reachability(status, detail)
+                await self._apply_reachability(status, detail, port)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

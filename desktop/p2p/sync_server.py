@@ -186,8 +186,9 @@ class SyncServer:
         # The ONLY state a relay holds for a forwarded message, and only
         # until the receipt arrives or the timeout fires.
         self._pending_acks: dict[str, tuple] = {}
-        # Reachability: called with no args on any inbound request from a
-        # non-LAN, non-overlay address — definitive "we are reachable".
+        # Reachability: called on any inbound request from a non-LAN,
+        # non-overlay address with the port its Host header names (None where
+        # it names none) — definitive "we are reachable" there.
         self._inbound_cb: Optional[Callable] = None
 
     def set_inbound_cb(self, cb: Callable):
@@ -229,15 +230,15 @@ class SyncServer:
             return True
         return False
 
-    def _note_inbound(self, ip: Optional[str]) -> None:
+    def _note_inbound(self, ip: Optional[str], host: Optional[str]) -> None:
         # The probe call-back's vantage rule, shared: LAN/loopback/link-local
         # prove nothing about internet reachability, neither does 100.64/10 —
         # a CGNAT/Tailscale overlay peer reaches us over its tunnel, not our
-        # inbound port.
+        # inbound port. The port it reached us at is the one its Host names.
         if not self._inbound_cb or not ip or not addrs.is_internet_vantage(ip):
             return
         try:
-            self._inbound_cb()
+            self._inbound_cb(addrs.host_port(host))
         except Exception as e:
             logger.debug(f"inbound reachability callback failed: {e}")
 
@@ -252,7 +253,7 @@ class SyncServer:
 
     @web.middleware
     async def _inbound_middleware(self, request: web.Request, handler):
-        self._note_inbound(request.remote)
+        self._note_inbound(request.remote, request.headers.get("Host"))
         timer = contact_log.RequestTimer()
         route_path = self._route_path(request)
         peer_pubkey = lane = None
