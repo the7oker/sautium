@@ -18928,12 +18928,21 @@
     const alt = cc.launcher_mode
       ? `<div class="row-stack-sub">Not at the computer? ${link} on this device and paste the code it shows below.</div>`
       : '';
-    const paste = sg.accepts_code ? `
+    // The CLI takes one code per prompt it shows (AgentLogin.take_code): from
+    // a pasted code until it asks again or ends, the row stays where it was,
+    // disabled, and says the code is being checked; the driver's next parsed
+    // change (the prompt again) re-renders it open over the stream.
+    const checking = sg.code_sent && !sg.accepts_code;
+    const askedAgain = sg.code_sent && sg.accepts_code;
+    const off = checking ? ' disabled' : '';
+    const said = checking ? 'Checking the code…'
+      : askedAgain ? 'The sign-in asks for a code again — paste the one the page shows now.' : '';
+    const paste = sg.accepts_code || checking ? `
           <div class="signin-code-row">
-            <input class="add-gear-input" id="ccSigninCode" type="text" placeholder="Paste the code" autocomplete="off" autocapitalize="off" spellcheck="false">
-            <button class="btn btn-primary" data-action="cc-signin-code">Submit</button>
+            <input class="add-gear-input" id="ccSigninCode" type="text" placeholder="Paste the code" autocomplete="off" autocapitalize="off" spellcheck="false"${off}>
+            <button class="btn btn-primary" data-action="cc-signin-code"${off}>Submit</button>
           </div>
-          <div class="helper-line" data-cc-code-msg hidden></div>` : '';
+          <div class="helper-line" data-cc-code-msg${said ? '' : ' hidden'}>${said}</div>` : '';
     return `
         <div class="form-row stacked">
           <div class="row-stack">
@@ -24278,23 +24287,33 @@
     onAction('[data-action="cc-signin"]', async () => {
       if (await _startSignin('claude', 'Sign in to Claude', {})) render();
     });
-    onAction('[data-action="cc-signin-code"]', async () => {
-      const input = root.querySelector('#ccSigninCode');
-      const code = input ? input.value.trim() : '';
-      if (!code) { if (input) input.focus(); return; }
-      let res;
-      try {
-        res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
-      } catch (err) {
-        res = { ok: false, error: 'Could not reach the node — try again.' };
-      }
-      if (!res.ok) {
-        // The pasted code's result, under its field
+    onAction('[data-action="cc-signin-code"]', (e) => {
+      const btn = e.currentTarget;
+      onceInFlight(btn, async () => {
+        const input = root.querySelector('#ccSigninCode');
         const line = root.querySelector('[data-cc-code-msg]');
-        if (line) { line.textContent = `Not signed in: ${res.error || 'the code was refused'}`; line.hidden = false; }
-        return;
-      }
-      render();
+        const code = input ? input.value.trim() : '';
+        if (!code) { if (input) input.focus(); return; }
+        // The row as the node will show it once the code is taken: one code
+        // per prompt, so a second tap or Enter has nothing to send
+        btn.disabled = true;
+        if (input) input.disabled = true;
+        if (line) { line.textContent = 'Checking the code…'; line.hidden = false; }
+        let res;
+        try {
+          res = await window.Sautium.auth.boxed('/api/settings/ai/claude/signin/code', { code });
+        } catch (err) {
+          res = { ok: false, error: 'Could not reach the node — try again.' };
+        }
+        if (!res.ok) {
+          // The pasted code's result, under its field
+          btn.disabled = false;
+          if (input) input.disabled = false;
+          if (line) line.textContent = `Not signed in: ${res.error || 'the code was refused'}`;
+          return;
+        }
+        render();
+      });
     });
     const ccCode = root.querySelector('#ccSigninCode');
     if (ccCode) {
