@@ -601,14 +601,17 @@ async def logout_all(request: Request, opened=boxed(EmptyPayload)) -> dict:
     Requires a valid signature, so only an already-authenticated client (or
     the host) can trigger it. The fresh token rides back in the box.
 
-    Bound to the token that signed it (device_auth.sign_out_others). If
-    another sign-out or an identity change ended that token while this
-    request was on its way, the answer is `already`: no bump and no token.
-    The others are out already. It is a 200, not the middleware's 401: the
-    sign-out that came first may be another tab of this same browser, which
-    shares its storage and so the new token. auth.js reads `already` as
-    signed out where the stored token did not move on, and sends the tap
-    once more under the token it holds where it did."""
+    Bound to the token that signed it (device_auth.sign_out_others). A token
+    another sign-out or an identity change ended while this request's body
+    was on its way is refused by the middleware (auth_hmac._token_ended).
+    Two sign-outs signed by the one token can both pass it before either
+    acts; the second's answer is `already`: no bump and no token. The others
+    are out already. It is a 200, not the middleware's 401: the sign-out that
+    came first may be another tab of this same browser, which shares its
+    storage and so the new token. auth.js reads `already` as signed out
+    where the stored token did not move on, and sends the tap once more
+    under the token it holds where it did — as its fetch wrapper does with
+    the middleware's 401 over a token that is no longer the stored one."""
     _, reply = opened
     token = device_auth.sign_out_others(_secret(), _signed_by(request))
     return reply({"token": token} if token else {"already": True})

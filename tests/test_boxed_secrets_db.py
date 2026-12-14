@@ -21,6 +21,8 @@ serve mode):
 - the Codex device code leaves the state every browser reads in the clear;
 - the ListenBrainz user token lands on the box alone, is said as a change
   of the account, and no route serves it back;
+- a change a device holds open across Sign out › "All other devices" never
+  runs: its token is asked again once its body is in (B-431);
 - no secret appears in a log line at any level."""
 
 import asyncio
@@ -975,6 +977,103 @@ def test_the_hosts_own_key_signs_every_other_device_out_bound_to_no_token(link_n
     assert r.status_code == 200
     assert open_(r) == {"token": device_auth.current_token(auth_router._secret())}
     assert _setting(node.dsn, "auth.token_epoch") == 1
+
+
+# -- a change held open across a sign-out (B-431) ---------------------------------
+
+def _headers(method, path, body, key):
+    from test_request_signing import signed
+    return {**signed(method, path, body, key=key), "Content-Type": "application/json"}
+
+
+def _held_across(node, method, path, body: bytes, key: bytes, meanwhile=None):
+    """`body` to `path`, signed with `key`, through the signing middleware
+    over the node's routes (`signed_client`'s app), its body sent in two
+    halves. Between them — its headers checked, the rest of its body on its
+    way — `meanwhile`, a POST `(path, body, key)`, is sent whole on the same
+    node. The held request's answer, and `meanwhile`'s."""
+    import httpx
+
+    async def run():
+        on_its_way, go_on = asyncio.Event(), asyncio.Event()
+
+        async def halves():
+            yield body[:len(body) // 2]
+            on_its_way.set()
+            await go_on.wait()
+            yield body[len(body) // 2:]
+        transport = httpx.ASGITransport(app=node.signed_client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            held = asyncio.ensure_future(c.request(method, path, content=halves(),
+                                                   headers=_headers(method, path, body, key)))
+            await asyncio.wait_for(on_its_way.wait(), 10)
+            other = None
+            if meanwhile is not None:
+                other_path, other_body, other_key = meanwhile
+                other = await c.post(other_path, content=other_body,
+                                     headers=_headers("POST", other_path, other_body, other_key))
+            go_on.set()
+            return await held, other
+    return asyncio.run(run())
+
+
+def _change(node, kind):
+    """A change a paired browser makes: its path, its body, and whether it
+    landed — the AI key through the box, the AI model in the clear."""
+    if kind == "ai_key":
+        envelope, _ = _seal(node.client, {"api_key": API_KEY, "act": "page-1"})
+        return ("/api/settings/ai/key", json.dumps(envelope).encode(),
+                lambda: _setting(node.dsn, "ai.api_key") == API_KEY)
+    return ("/api/settings/ai/model", json.dumps({"model": "held"}).encode(),
+            lambda: _setting(node.dsn, "ai.model") == "held")
+
+
+@pytest.mark.parametrize("kind", ["ai_key", "ai_model"])
+def test_a_change_held_open_across_a_sign_out_never_runs(link_node, kind):
+    """B-431 (AUTH-LOWS-1's review F4): the middleware checked the token at
+    the headers, and the route ran once the body was in, up to two minutes
+    later. A device about to be signed out could hold a change open — the AI
+    key, a setting — while the owner signed every other device out, and the
+    change landed after. Now the token is asked again once the body is in:
+    the change is refused as a dead token is, the route never runs, and
+    nothing is said. The owner's own page, which holds the new token, sends
+    the same body once more (its fetch wrapper's way with a refusal of a
+    token it no longer holds), and it lands: the box was never opened."""
+    node = link_node
+    old = device_auth.current_token(auth_router._secret()).encode()
+    path, body, landed = _change(node, kind)
+    sign_out, open_out = _seal(node.client, {})
+    held, out = _held_across(node, "PUT", path, body, old,
+                             meanwhile=("/api/auth/logout-all", json.dumps(sign_out).encode(), old))
+    assert out.status_code == 200
+    new = open_out(out)["token"]
+    assert new == device_auth.current_token(auth_router._secret())
+    assert held.status_code == 401 and held.headers["x-sautium-auth-error"] == "bad-sig"
+    assert not landed()
+    assert _report(node, "change.ai_key") is None
+    assert _setting(node.dsn, "auth.token_epoch") == 1
+    assert "ended while its body was read" in node.caplog.text
+    again = node.signed_client.put(path, content=body, headers=_headers("PUT", path, body, new.encode()))
+    assert again.status_code == 200 and landed()
+    _no_secret_in(node)
+
+
+def test_a_change_held_open_lands_under_a_token_that_lives_or_the_hosts_key(link_node):
+    """What the second check leaves as it was: a slow body under a token that
+    lives lands, and so does one the host's own key signed (the launcher, the
+    MCP server) across a sign-out, which ends no such key."""
+    node = link_node
+    secret = auth_router._secret()
+    token = device_auth.current_token(secret).encode()
+    body = json.dumps({"model": "slow"}).encode()
+    held, _ = _held_across(node, "PUT", "/api/settings/ai/model", body, token)
+    assert held.status_code == 200 and _setting(node.dsn, "ai.model") == "slow"
+    sign_out, _ = _seal(node.client, {})
+    body = json.dumps({"model": "the host's"}).encode()
+    held, out = _held_across(node, "PUT", "/api/settings/ai/model", body, secret,
+                             meanwhile=("/api/auth/logout-all", json.dumps(sign_out).encode(), token))
+    assert out.status_code == 200 and _setting(node.dsn, "auth.token_epoch") == 1
+    assert held.status_code == 200 and _setting(node.dsn, "ai.model") == "the host's"
 
 
 # -- the links' own record of what they minted (B-427 F3) -------------------------

@@ -24,6 +24,17 @@ reach, every other body — a whitelisted route's, a signer's that declares no
 digest (a page loaded before signers declared one) — from a small one; a body
 that differs from its declared digest is refused as a bad signature.
 
+A device token is asked twice: at the headers and again once the body is in,
+just before the app runs (_token_ended; since 2026-12-14, AUTH-LOWS-2,
+B-431). A body may take up to its budget's deadline, and Sign out › "All
+other devices", a new password or a new account may end the token meanwhile:
+before, the request still ran, so a browser about to be signed out could hold
+a change open across the sign-out and have it land after. Now it is refused
+as a dead token is at the headers, and the app never sees it. A request
+with no body — a read, an event stream — has its body with its headers, so
+its two checks are one moment. An event stream is asked at its start alone:
+one open when the token ends stays open.
+
 PATH_AND_QUERY is the request-target as sent — the path's own bytes,
 percent-encoding and all, and the raw query (serving.request_target) — and
 whether a path needs a signature at all is judged on the path the router
@@ -548,20 +559,44 @@ class HMACAuthMiddleware:
         state = scope.setdefault("state", {})
         state["signer"] = signer
         if signer == "device":
-            # Which token it was, as its digest: a route that hands out a
-            # credential acts under that token alone, never under one an epoch
-            # bump made while the request was on its way (routers/auth.sign_in_link)
+            # Which token it was, as its digest: asked again once the body is
+            # in (_token_ended), and what a route that hands out a credential
+            # acts under (routers/auth.sign_in_link, logout_all)
             state["token_digest"] = hashlib.sha256(device_key).digest()
         return None, taken
+
+    def _token_ended(self, scope) -> Optional[tuple]:
+        """The refusal of a request a device token signed when that token is
+        no longer the token of now, else None: the headers' check asked again
+        once the body is in. The refusal is the headers' own for a dead token
+        (bad-sig), so the page reads it as it reads that one: its token went,
+        or, where it holds a newer one, the request goes again under it
+        (auth.js). The host's key and the host agent's are ended by no bump.
+
+        What is left after it is the app's own way to the route's act — a
+        middleware's task, a thread, the route's own awaits — which no body
+        holds open. Two requests signed by one token can both pass here before
+        either acts, so the two acts that hand out a credential still bind to
+        the token checked here, at the act (device_auth._signed_grant)."""
+        state = scope.get("state", {})
+        if state.get("signer") != "device":
+            return None
+        now = hashlib.sha256(device_auth.current_token(self._get_secret()).encode()).digest()
+        if hmac.compare_digest(now, state["token_digest"]):
+            return None
+        logger.warning("request signed by a token that ended while its body was read: %s %s",
+                       scope["method"], scope["path"])
+        return "bad signature", "bad-sig"
 
     async def _admit(self, scope, receive, send, budget: BodyBudget, *,
                      digest: Optional[str] = None, taken: Optional[tuple] = None, judge=None) -> None:
         """The request's body read whole from `budget`, held to its signed
-        `digest` or put to `judge`, then the app with it. A client that leaves
-        before its body arrived gives its signature back (`taken`): the request
-        did not run, and a browser sends it again after a cut connection. One
-        answered 413, 408 or 503 signs its next try afresh — its signature
-        stays spent."""
+        `digest` or put to `judge`, its token asked again (_token_ended),
+        then the app with it. A client that leaves before its body arrived
+        gives its signature back (`taken`): the request did not run, and a
+        browser sends it again after a cut connection. One answered 413, 408
+        or 503, or refused because its token ended, signs its next try
+        afresh — its signature stays spent."""
         async with budget.reading(scope, receive, send) as (body, refused):
             if body is None:
                 if taken is not None and refused == 400:
@@ -571,7 +606,8 @@ class HMACAuthMiddleware:
                 logger.warning("request body differs from its signed digest: %s %s",
                                scope["method"], scope["path"])
                 return await refuse(send, 401, "bad signature", _auth_error("bad-sig"))
-            refusal = judge(body) if judge is not None else None
+            # A body judged now had its token checked now
+            refusal = judge(body) if judge is not None else self._token_ended(scope)
             if refusal is not None:
                 return await refuse(send, 401, refusal[0], _auth_error(refusal[1]))
             await self.app(scope, replaying(body, receive), send)

@@ -302,12 +302,15 @@ def token_of(server_secret: bytes, grant: tuple) -> str:
 
 def _signed_grant(server_secret: bytes, signed_by: Optional[bytes]) -> Optional[tuple]:
     """The grant now (_grant) when the token that signed a request is its
-    token, else None. The signing middleware checks the signature, but a
-    route acts later: an epoch bump, or a new account, may end that token
-    between the two. `signed_by` is the token's SHA-256 as the middleware
-    checked it (auth_hmac: state.token_digest), or None for the host's own
-    key, which no bump ends. The acts that hand out a credential or end the
-    other devices' tokens act only under it (mint_link, sign_out_others)."""
+    token, else None. The signing middleware checks the token at the headers
+    and again once the body is in (auth_hmac._token_ended), but a route acts
+    later still, past the app's own awaits: an epoch bump, or a new account,
+    may end that token between the two, and two requests signed by one token
+    may both pass the middleware before either acts. `signed_by` is the
+    token's SHA-256 as the middleware checked it (auth_hmac:
+    state.token_digest), or None for the host's own key, which no bump ends.
+    The acts that hand out a credential or end the other devices' tokens act
+    only under it (mint_link, sign_out_others)."""
     grant = _grant()
     if signed_by is not None and not hmac.compare_digest(
             hashlib.sha256(token_of(server_secret, grant).encode()).digest(), signed_by):
