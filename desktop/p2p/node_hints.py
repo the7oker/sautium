@@ -19,6 +19,9 @@ registration costs the client one probe.
 one rule for both runtimes (the launcher's P2PManager and a Docker node's
 backend/main, since 2026-12-14 — before that a Docker node read the
 directory and never listed itself); `register(...)` is its one request.
+`capabilities(...)` is what a node offers strangers, the one rule its
+listing here and its capability keys in the DHT both read (since 2026-12-14,
+P2P-OFFER-1, B-440).
 """
 
 import asyncio
@@ -193,12 +196,15 @@ def register(pubkey: str, sign: Callable[[bytes], bytes], port: int,
 
 def capabilities(*, serving: bool, mb_dump: bool, mb_slices: bool, lb_dump: bool,
                  lb_slices: bool, relay: bool) -> List[str]:
-    """What a volunteer is listed for, on both runtimes. While it passes on
-    what it holds (`serving`: the sharing switch and sync.pass_on — every
-    sync, slice and dump route answers 403 otherwise): sync, and per dump
-    family the dump where it holds one, else its slices where it serves
-    them. Relay while the owner's relay switch is on, whatever sharing says.
-    Empty: nothing to list."""
+    """What this node offers strangers, on both runtimes: what the directory
+    lists it for (Volunteer) and the capability keys the DHT holds for it
+    (DHTService.hold_offer, the keys it has: the dumps and relay) — one rule,
+    read by both at every move of a switch or a holding (P2P-OFFER-1). While
+    it passes on what it holds (`serving`: the sharing switch and
+    sync.pass_on — every sync, slice and dump route answers 403 otherwise):
+    sync, and per dump family the dump where it holds one, else its slices
+    where it serves them. Relay while the owner's relay switch is on,
+    whatever sharing says. Empty: nothing to offer."""
     caps = []
     if serving:
         caps.append("sync")
@@ -223,9 +229,10 @@ class Volunteer:
       keep as the LAST tier (the de-specialization), and the Worker refuses
       it;
     - it has an identity (`identity`, blocking: (pubkey hex, sign) or None);
-    - its reachability verdict says reachable (`reachable`: the master's
-      call-back from an internet vantage, or a request from one, reached it)
-      at `port`, the port that verdict was made for and peers dial;
+    - its reachability verdict says reachable (`reachable(port)`: the
+      master's call-back from an internet vantage, or a request from one,
+      reached it) at `port`, the port peers dial — a verdict made at another
+      port (a mapping lost or moved since) is no listing (B-441);
     - it has something to offer (`caps`: capabilities() — nothing while
       sharing and relaying are both off);
     - its peer surface answers there (`answers`, blocking: the gate its
@@ -241,7 +248,7 @@ class Volunteer:
     before its retry is due."""
 
     def __init__(self, *, identity: Callable[[], Optional[Tuple[str, Callable[[bytes], bytes]]]],
-                 reachable: Callable[[], bool], port: Callable[[], int],
+                 reachable: Callable[[int], bool], port: Callable[[], int],
                  caps: Callable[[], Awaitable[List[str]]], answers: Callable[[], bool]):
         self._identity = identity
         self._reachable = reachable
@@ -289,7 +296,8 @@ class Volunteer:
 
     async def step(self) -> bool:
         """One look: True where the Worker took a registration now."""
-        if master_node.is_master() or not self._reachable():
+        port = self._port()
+        if master_node.is_master() or not self._reachable(port):
             return False
         loop = asyncio.get_running_loop()
         ident = await loop.run_in_executor(None, self._identity)
@@ -302,7 +310,7 @@ class Volunteer:
                       "relaying) — not listed; an entry made before lapses within 2 h (the "
                       "directory has no withdrawal)")
             return False
-        entry = (pubkey.lower(), self._port(), caps)
+        entry = (pubkey.lower(), port, caps)
         now = time.monotonic()
         if entry == self._listed and now - self._listed_at < RENEW_S:
             return False

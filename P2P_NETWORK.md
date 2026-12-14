@@ -105,7 +105,11 @@ vector, bound to `track_uuid`).
 
 ### Two keys, and when the second one earns its traversal (2026-09-07)
 
-Every node announces ONE discovery key, `SHA1("Sautium-node")`: a peer finds
+Every node announces ONE discovery key, `SHA1("Sautium-node")` — its
+presence, not an offer: announced whatever its sharing switches say (a node
+that passes nothing on answers 403 on its sync routes), and what the
+network-size estimate counts; what a node offers strangers rides the
+capability keys (§ Master node + relay protocol). A peer finds
 nodes with a single lookup and asks each for an inventory / holdings filter,
 which answers "what do you have of mine?" for a whole library in one call.
 Per-artist keys, `SHA1("Sautium-artist:" + uuid)`, exist for a node's RAREST
@@ -665,9 +669,41 @@ no mapping and an `error` line — once, and again when what is wrong changes
 the check from inside shows the port leads here all the same (a forward of
 the router's own to the master) it is no error.
 
-An unreachable node **suppresses its own DHT announces**
-(`set_announces_enabled`): a dead address in the DHT pollutes everyone's
-lookups. Lookups and the LAN beacon keep working.
+**The verdict keeps its port** (since 2026-12-14, P2P-OFFER-1, B-441). The
+probe's verdict is the verdict at the port it asked the master to dial back;
+the passive proof's, at the port its request's Host names
+(`addrs.host_port`), and that proof counts only at the port the node names
+now: a request naming another port, or none, moves nothing and never takes
+a verdict away. A Host is its sender's to write, so the rule narrows the
+proof and does not close it: a stranger who reaches the node at any port can
+name the announced one, and the proof stands there until the next probe, as
+any inbound request's did at any port before (B-459). Every consumer asks
+"reachable at the port I name" (`ChatClient.reachable_at`): the DHT's own
+announces, the relay role (`_relays`), the directory's listing and the
+client's own relay need. A mapping lost or moved (a renewal refused, a port
+that now leads elsewhere) asks again (`recheck_reachability`): the consumers
+hear the verdict at once at the port named now — made at another port, it
+is no verdict there: announces held, no relay role, no listing, peer relays
+recruited as for an unreachable node — and the probe at that port follows
+(one that finds no vantage gives `unknown` there, the best guess, as at any
+start). A peer relay's knock on the port its voucher names settles it where
+that port answers: the knock is the passive proof there, and the relay lets
+the node go (§ D: Peer-relays). The subscriptions this opens are bounded as
+an unreachable node's are: at most `PEER_RELAY_K` at once; a recruiting pass
+at a port's move, a verdict's change or every `RELAY_SCAN_INTERVAL` (10
+min), never at a relay's word (its "reachable" asks the probe again, nothing
+more); a relay that let the node go not asked again for the `retry_after` it
+names (an hour from `relay_admit`; the client keeps any between 60 s and
+24 h); the master's voucher once per stream connect; its call-back once a
+minute per key (its cooldown); a port's move only at a mapping's renewal or
+the identity's event. Before, the verdict was a bare status: after a lost
+mapping, until the next probe, the node announced, listed and relayed at its
+fallback port, where a client's pinned handshake fails.
+
+An unreachable node, or one reachable only at another port, **suppresses its
+own DHT announces** (`DHTService.set_verdict`; a move of the announce port
+asks the gate again): a dead address in the DHT pollutes everyone's lookups.
+Lookups and the LAN beacon keep working.
 
 Only a reachable node **lists itself in the Worker's capability directory**
 (`/node-hints`, where a client whose DHT is dead asks for 20 random
@@ -689,11 +725,29 @@ What it is listed for is one function too (`node_hints.capabilities`):
 while it passes on what it holds (the sharing switch and `sync.pass_on` —
 every sync, slice and dump route answers 403 otherwise), sync, and per dump
 family its dump, else its slices where it serves them; relay with its own
-switch, whatever sharing says. With both off nothing is registered.
+switch, whatever sharing says. With both off nothing is registered. The
+DHT's capability keys (`Sautium-cap:mbdump`, `lbdump`, `relay`) read the same
+function, each runtime's `_offer` (since 2026-12-14, P2P-OFFER-1, B-440;
+before, the DHT held a dump whatever the switches said): a node that passes
+nothing on holds no dump key, and the relay key is held while the relay
+switch is on, the node may relay (reachable at the port it names, or the
+master) and has room (§ D: Peer-relays, adaptive cap). `DHTService.hold_offer` holds each
+key the offer names and withdraws the rest, at the same events, and again at
+every relay cap step (15 min, both runtimes), the events' safety net: a
+switch's read the database did not answer is held there at the latest. A
+withdrawn key is not re-announced and lapses at the DHT's own expiry — 45
+min after its last announce on libtorrent's storage, another
+implementation's on its own: BEP 5 has no withdrawal and libtorrent offers
+none (a key whose first announce was waiting its turn on the lane at the
+switch's move still goes out, once) — and an entry the directory holds
+lapses at its 2 h. The discovery key `Sautium-node` is no
+offer: it is the node's presence, announced whatever the switches say
+(§ DHT Discovery Strategy).
 
 It is asked at the verdict, which a mapping made or moved asks again, at the
 identity's event and at every move of the sharing or relay switch (a Docker
-node's `sharing_hooks` and `routers/settings.relay_hooks`; a launcher's
+node's `sharing_hooks` and `routers/settings.relay_hooks`, through one hook,
+`main._offer_follows`, that has the DHT read the offer too; a launcher's
 `NOTIFY sautium_sharing`, `sautium_relay_on` and `sautium_relay_off`), and
 renewed hourly. The Worker keeps an entry 2 h and has no withdrawal: a node
 gone, no longer reachable or with nothing left to offer drops out at its
@@ -1470,12 +1524,15 @@ relays (`p2p.relay_pubkeys`) are tried first, so announces stay stable across
 restarts. Once the node becomes reachable it closes the subscriptions: being
 found directly beats being found through anyone.
 
-**The role turns itself on**: reachable + `p2p.relay_enabled` (default on — a
-relay layer nobody opts into never cold-starts) → announce
-`Sautium-cap:relay`; losing reachability withdraws the announce and closes
-foreign subscriptions (clients re-register elsewhere — graceful degradation
-instead of global reputation). There is no hardware gate: relaying is bytes,
-not ML.
+**The role turns itself on**: reachable at the port the node names +
+`p2p.relay_enabled` (default on — a relay layer nobody opts into never
+cold-starts) → announce `Sautium-cap:relay`; losing reachability there — or
+the switch going off — withdraws the announce and closes foreign
+subscriptions (clients re-register elsewhere — graceful degradation instead
+of global reputation). Since 2026-12-14 (P2P-OFFER-1) a verdict made at
+another port (a mapping lost or moved) is no reachability here, and the
+switch turned on holds the key at once where it had waited for the next
+verdict. There is no hardware gate: relaying is bytes, not ML.
 
 **The master carries under the same cap** (fixed 2026-08-06 after the
 load-distribution objection): an unreachable node sends its voucher on the
@@ -2343,6 +2400,6 @@ not exist.
 - `desktop/p2p/mb_slice_cycle.py` + `desktop/p2p/slice_sources.py` — The MB slice requester shared by the launcher's P2PManager and the Docker backend (one pool of every reason canon waits on, drawn at random in one form and asked at one pace — imported-scrobble names once their import session stops —, `mb.search_sources`, `mb_slice.status`) and the source finder both slice families share (every DHT holder; the directory and the master hint whenever no primary source is usable; the verified set kept between runs)
 - `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` — The LB slice protocol (per-artist-MBID signed blobs, versioned serve/verify/import, the pending pool — an opened page's MBIDs and a random draw of the owned and engaged) and the requester cycle shared by the launcher's P2PManager and the Docker backend (sources through `slice_sources.py`, `min_version`, one request to a source a minute, an opened page's MBIDs asked at once)
 - `backend/notary.py` + `backend/sign_audio.py` — The sealing owner (one thread, woken by every producer of signable state) and its two stages: `sign()` author-signs at once, `stamp()` Merkle-batches + Worker-timestamps on the notary's cadence
-- `desktop/p2p/chat_client.py` — The client half of chat, one implementation for the launcher's P2PManager and the Docker backend (`p2p_chat.start_client`): the friends' addresses, the Support contact and the handshakes, the outbox (direct push, relay forward with the recipient's receipt, the master's Worker mailbox — "kept", not delivered, until a proof), the history pull, the wake streams it holds, the reachability verdict; the master runs none, a launcher-mode backend builds none (one deliverer per database)
-- `desktop/p2p/node_hints.py` — The capability directory on both runtimes: `fetch` (20 random fresh volunteers per capability, cached per capability, the master hint a separate last tier) and `Volunteer`, the one rule of who lists itself and when (§ "Master node + relay protocol"), which the launcher's P2PManager and the Docker backend build alike (`_build_volunteer`)
+- `desktop/p2p/chat_client.py` — The client half of chat, one implementation for the launcher's P2PManager and the Docker backend (`p2p_chat.start_client`): the friends' addresses, the Support contact and the handshakes, the outbox (direct push, relay forward with the recipient's receipt, the master's Worker mailbox — "kept", not delivered, until a proof), the history pull, the wake streams it holds, the reachability verdict and the port it was made at (`reachable_at`, every consumer's one question); the master runs none, a launcher-mode backend builds none (one deliverer per database)
+- `desktop/p2p/node_hints.py` — The capability directory on both runtimes: `fetch` (20 random fresh volunteers per capability, cached per capability, the master hint a separate last tier) and `Volunteer`, the one rule of who lists itself and when (§ "Master node + relay protocol"), which the launcher's P2PManager and the Docker backend build alike (`_build_volunteer`); `capabilities`, what a node offers strangers, which the listing and the DHT's capability keys both read (each runtime's `_offer`)
 - `desktop/p2p/diag_worker.py` + `backend/diag_node.py` — Support diagnostics on a node: the one worker both runtimes run (warrants verified, the person's decision awaited, bundles collected over the runtime's `diag_bundle.Sources`, boxed and uploaded, event reports shipped; one connection of its own), and a Docker node's side of it — built beside its chat client, its LISTEN, its sources (a config view, its own API on loopback through `diag_bundle.BACKEND_READS`, the host agent's report asked and awaited as an event), `node.started` once the Web UI's server listens

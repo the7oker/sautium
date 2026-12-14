@@ -249,9 +249,11 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     _quiet(manager._sync_server, monkeypatch)
     monkeypatch.setattr(manager._sync_server, "sharing_changed", lambda: (True, True))
     said = []
+
+    async def hold_offer(offer):
+        said.append(("held", sorted(offer)))
     manager._dht_service = SimpleNamespace(
-        set_announces_enabled=lambda on: said.append(("announces", on)),
-        withdraw_capability=lambda cap: said.append(("withdrawn", cap)))
+        set_verdict=lambda status, port: said.append(("announces", status)), hold_offer=hold_offer)
     manager._lan_discovery = SimpleNamespace(set_beaconing=lambda on: said.append(("beacon", on)))
     manager._upnp = UPnPService(ports=[mapped], gate=manager._holds_peer_port)
     client = chat_client.ChatClient(None, identity=lambda: None, announce_port=lambda: mapped,
@@ -280,8 +282,8 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
         await manager._volunteer.step()
 
     async def go():
-        manager._sharing_lock = asyncio.Lock()
-        client.running, client.reachability = True, "reachable"
+        manager._sharing_lock, manager._offer_lock = asyncio.Lock(), asyncio.Lock()
+        client.running, client.reachability, client.verdict_port = True, "reachable", mapped
         assert await manager._open_listener() is True
         assert manager._sync_server._site is not None
         assert manager._upnp.open_ports() == "127.0.0.1" and (mapped, "TCP") in igd.table
@@ -314,8 +316,9 @@ def test_p2p_goes_on_without_the_listener_its_tls_refused(monkeypatch, caplog, i
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == [
         "the peer surface's TLS setup failed, so it opens no listener: the identity folder "
         "cannot be written — P2P goes on without it until the launcher's next start"]
-    assert said == [("beacon", False), ("announces", False), ("withdrawn", "relay"),
-                    ("verdict", "unreachable"), ("beacon", False)]
+    offered = ("held", ["lbslices", "mbslices", "sync"])      # relay too, were it reachable
+    assert said == [("beacon", False), ("announces", "unreachable"), offered,
+                    ("verdict", "unreachable"), ("beacon", False), offered]
 
 
 def test_the_launcher_lists_itself_as_before_and_at_its_verdict(monkeypatch):
@@ -346,7 +349,8 @@ def test_the_launcher_lists_itself_as_before_and_at_its_verdict(monkeypatch):
                                            _serving_enabled=lambda: serving[0])
     switches = {}
     manager._read_setting = switches.get
-    manager._chat_client = SimpleNamespace(reachability="unknown")
+    manager._chat_client = chat_client.ChatClient(SimpleNamespace(), identity=lambda: None,
+                                                  announce_port=manager._announce_port)
     account = {"public_key_hex": node.pub}
     monkeypatch.setattr(node_identity, "get_account_info", lambda: dict(account) if account else None)
     monkeypatch.setattr(node_identity, "sign_message", node.key.sign)
@@ -360,8 +364,8 @@ def test_the_launcher_lists_itself_as_before_and_at_its_verdict(monkeypatch):
         look = _looks(manager._volunteer)
         task = asyncio.create_task(manager._volunteer.run())
         assert await look() is False and sent == []                 # the start: no verdict yet
-        manager._chat_client.reachability = "reachable"
-        await manager._apply_reachability("reachable", "master probe connected")
+        manager._chat_client.reachability, manager._chat_client.verdict_port = "reachable", 24680
+        await manager._apply_reachability("reachable", "master probe connected", 24680)
         assert await look() is True
         assert sent == [(node.pub, 24680, ["lbdump", "relay", "sync"])]
         task.cancel()
@@ -500,31 +504,52 @@ def test_notices_a_query_collected_are_handled_before_the_next_wait(monkeypatch)
 
 @pytest.mark.parametrize("channel", ["sautium_relay_off", "sautium_relay_on"])
 def test_the_relay_notices_end_the_slots_and_the_capability_and_wake_the_listing(monkeypatch, channel):
-    """Off: the slots held end and the DHT's capability goes. Either way the
-    directory's listing looks again (its relay capability follows the
-    switch)."""
+    """Off: the slots held end and the DHT's capability goes. On: a node
+    reachable at the port it names holds it again at once (P2P-OFFER-1;
+    before, at its next verdict or cap step). Either way the directory's
+    listing looks again (its relay capability follows the switch)."""
     from desktop.p2p import sync_walk
-    closed, withdrawn, woken = [], [], []
+    off = channel == "sautium_relay_off"
+    closed, held, woken = [], [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
+    manager.config = {}
     manager._volunteer = SimpleNamespace(wake=lambda: woken.append(True))
-    manager._running, manager._chat_client, manager._on_identity_rotated_cb = True, None, None
+    manager._running, manager._on_identity_rotated_cb = True, None
+    manager._chat_client = SimpleNamespace(reachable_at=lambda port: port == 24680)
+    manager._http_port, manager._upnp = 24680, None
     manager._cert_state = None
     manager.db_dsn = "postgresql://unused"
     manager._loops_stopped = _Untold()
-    manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
-    manager._dht_service = SimpleNamespace(withdraw_capability=withdrawn.append)
+    manager._read_setting = lambda key: not off if key == "p2p.relay_enabled" else None
+    manager._sync_server = SimpleNamespace(
+        close_relay_clients=lambda: closed.append(True), relay_has_room=lambda: True,
+        _relay_clients={}, _serving_enabled=lambda: True, mb_dump_version=lambda: None,
+        lb_dump_version=lambda: None, set_client_announce_cbs=lambda announce, withdraw: None,
+        admissions=SimpleNamespace(announced=None))
+
+    async def hold_offer(offer):
+        held.append(sorted(offer))
+        manager._held.set()
+    manager._dht_service = SimpleNamespace(hold_offer=hold_offer, withdraw_client=None,
+                                           set_client_announcers_listener=lambda cb: None)
     manager._diag = SimpleNamespace(listening=lambda: None, notes=lambda channels: None)
 
     async def wait_readable(conn):
+        await manager._held.wait()              # the role's turn, then the stop
         raise asyncio.CancelledError            # the stop: its cancel ends the wait
+
+    async def scene():
+        manager._offer_lock, manager._held = asyncio.Lock(), asyncio.Event()
+        await manager._listen_for_db_notifications()
 
     monkeypatch.setattr(p2p_manager.psycopg2, "connect",
                         lambda dsn, **kw: _ListenConn(SimpleNamespace(channel=channel, payload="")))
     monkeypatch.setattr(sync_walk, "wait_readable", wait_readable)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(manager._listen_for_db_notifications())
-    off = channel == "sautium_relay_off"
-    assert (closed, withdrawn, woken) == (([True], ["relay"]) if off else ([], [])) + ([True],)
+        asyncio.run(asyncio.wait_for(scene(), 20))
+    slices = ["lbslices", "mbslices", "sync"]
+    assert closed == ([True] if off else []) and woken == [True]
+    assert held == [slices if off else sorted(slices + ["relay"])]
 
 
 def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
@@ -549,13 +574,20 @@ def test_a_bug_in_the_listen_loop_ends_it(monkeypatch):
 
 def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
     """The cap loop is the off notice's backstop: while relaying is off its
-    every step ends the slots held, and no capability is looked up for it."""
+    every step ends the slots held, and no capability is looked up for it —
+    and it holds what the node offers, the events' safety net (a read the
+    database did not answer at the switch's move is held here; P2P-OFFER-1's
+    review F3)."""
     from desktop.p2p import dht_service
-    closed, looked = [], []
+    closed, looked, held = [], [], []
     manager = p2p_manager.P2PManager.__new__(p2p_manager.P2PManager)
     manager._running = True
-    manager._chat_client = SimpleNamespace(reachability="reachable")
+    manager._chat_client = SimpleNamespace(reachable_at=lambda port: True)
     manager._sync_server = SimpleNamespace(close_relay_clients=lambda: closed.append(True))
+
+    async def hold_offer():
+        held.append(True)
+    manager._hold_offer = hold_offer
 
     async def lookup(capability):
         looked.append(capability)
@@ -570,7 +602,7 @@ def test_the_relay_cap_step_ends_the_slots_while_the_switch_is_off(monkeypatch):
     manager._read_setting = setting
     monkeypatch.setattr(dht_service, "REANNOUNCE_INTERVAL", 0)
     asyncio.run(asyncio.wait_for(manager._relay_cap_loop(), 5))
-    assert closed == [True] and looked == []
+    assert closed == [True] and looked == [] and held == [True]
 
 
 def test_the_launcher_composes_the_one_diag_worker(monkeypatch, tmp_path):

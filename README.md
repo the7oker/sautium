@@ -205,7 +205,9 @@ as a line below says. What leaves, and where:
   network's terms, the signed lyric vectors of its tracks too — numbers a search compares, never the words, which
   every node fetches for itself. What your node asks for
   and passes on tells peers which artists it holds, plays and looks up. Switch: **P2P sharing**, in **More → Network**. Whatever that switch says, a reachable node's address is announced on the public BitTorrent DHT,
-  under the network's key and one derived from its invite code, so friends and peers find it.
+  under the network's key and one derived from its invite code, so friends and peers find it; under the key of
+  each dump it holds only while it passes on, and under the relay key only while **Relay for others** (same
+  screen) is on.
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
   hardware tier, GPU, the AI provider and model and whether they are signed in, the CLI versions, among other
   facts about the machine and the node), or a

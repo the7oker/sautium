@@ -134,6 +134,12 @@ GET_PEERS_TIMEOUT = 15
 # Peer cache TTL (seconds)
 PEER_CACHE_TTL = 30 * 60  # 30 minutes
 
+# The capabilities the DHT has a key for (Sautium-cap:<name>): what this node
+# offers strangers (node_hints.capabilities, which the directory's listing
+# reads too) as far as the DHT carries it. Sync, slices and the rest are found
+# through the discovery key and /health.
+CAPABILITY_KEYS = ("mbdump", "lbdump", "relay")
+
 # Bootstrap DHT routers
 DHT_ROUTERS = [
     ("router.bittorrent.com", 6881),
@@ -332,9 +338,10 @@ class DHTService:
         self.listen_port = listen_port
         self.http_port = http_port
         self._announce_port = http_port  # may differ if UPnP maps to another port
-        # Reachability gate: an unreachable node's announces carry a dead
-        # address — they pollute lookups for everyone and burn traffic.
-        # Lookups and LAN discovery are unaffected by this flag.
+        # Reachability gate (set_verdict): an unreachable node's announces
+        # carry a dead address — they pollute lookups for everyone and burn
+        # traffic. Lookups and LAN discovery are unaffected by it.
+        self._verdict: tuple[str, Optional[int]] = ("unknown", None)
         self._announces_enabled = True
         # Network-size gate (desktop/p2p/network_size.py): the tail is
         # announced and searched only once the node key is too big to
@@ -392,12 +399,14 @@ class DHTService:
         return len(self._announced)
 
     def set_announce_port(self, port: int):
-        """Update the port used in DHT announcements (e.g., from UPnP)."""
+        """Update the port used in DHT announcements (e.g., from UPnP) — the
+        gate asks the verdict again at it."""
         if port != self._announce_port:
             logger.info(
                 f"DHT announce port changed: {self._announce_port} -> {port}"
             )
             self._announce_port = port
+            self._gate()
 
     def set_pace_provider(self, fn) -> None:
         """Multiplier for the announce chunk pause (desktop/p2p/load_meter.py:
@@ -405,13 +414,26 @@ class DHTService:
         playback-aware throttling of the announce sweep."""
         self._pace = fn
 
-    def set_announces_enabled(self, enabled: bool):
-        """Gate ALL announces by the reachability verdict (see __init__)."""
+    def set_verdict(self, status: str, port: Optional[int]):
+        """The reachability verdict (chat_client) and the port it was made at
+        gate ALL this node's announces: they go out while it is unknown — a
+        node not yet checked names its best guess — or reachable at the port
+        announced, and are held while it is cgnat or unreachable, or
+        reachable only at another port: a mapping lost or moved since, until
+        a verdict at this one (B-441). The announce port's every move asks
+        the gate again (set_announce_port), so no announce names a port the
+        verdict was not made at — whose passive proof is a Host header its
+        sender writes (chat_client.note_inbound_reachable)."""
+        self._verdict = (status, port)
+        self._gate()
+
+    def _gate(self) -> None:
+        status, port = self._verdict
+        enabled = status == "unknown" or (status == "reachable" and port == self._announce_port)
         if enabled != self._announces_enabled:
-            logger.info(
-                "DHT announces %s (reachability verdict)",
-                "enabled" if enabled else "suppressed",
-            )
+            logger.info("DHT announces %s (reachability verdict: %s%s, announced port %d)",
+                        "enabled" if enabled else "suppressed", status,
+                        f" at port {port}" if port is not None else "", self._announce_port)
             self._announces_enabled = enabled
 
     def set_tail_enabled(self, enabled: bool):
@@ -673,16 +695,29 @@ class DHTService:
 
     def withdraw_capability(self, capability: str):
         """Drop a capability from the re-announce cycle (e.g. a full relay
-        stops advertising). The published entry ages out on its own."""
+        stops advertising). Nothing removes what was published: BEP 5 has no
+        withdrawal and libtorrent offers none, so the entry lapses at the
+        storing nodes' own expiry — 45 min after its last announce on
+        libtorrent's storage, another implementation's on its own."""
         self._capabilities.discard(capability)
 
     async def hold_capability(self, capability: str, held: bool):
-        """A capability as the node's state says now (a dump loaded or
-        deleted): announced while held, withdrawn when not."""
-        if held:
-            await self.announce_capability(capability)
-        else:
+        """A capability as the node's state says now: announced when it
+        becomes held — the re-announce cycle keeps it from then on —
+        withdrawn when not."""
+        if not held:
             self.withdraw_capability(capability)
+        elif capability not in self._capabilities:
+            await self.announce_capability(capability)
+
+    async def hold_offer(self, offer) -> None:
+        """The capability keys as what this node offers strangers says now
+        (node_hints.capabilities, the directory's listing's source too, with
+        relay already narrowed by the caller to a node that may relay and has
+        room): each of CAPABILITY_KEYS held while in `offer`, withdrawn when
+        not."""
+        for capability in CAPABILITY_KEYS:
+            await self.hold_capability(capability, capability in offer)
 
     async def lookup_capability(self, capability: str,
                                 want_all: bool = False) -> list[tuple[str, int]]:

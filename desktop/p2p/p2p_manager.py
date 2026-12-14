@@ -460,6 +460,8 @@ class P2PManager:
         self._stop_event = asyncio.Event()
         self._sharing_lock = asyncio.Lock()
         self._sharing_read: Optional[bool] = None   # the switch as _sharing_changed last read it
+        # One read of what this node offers held in the DHT at a time (_hold_offer)
+        self._offer_lock = asyncio.Lock()
         self._pickup_lock = asyncio.Lock()
         self._cert_wake = asyncio.Event()
         self._walk.bind()
@@ -510,7 +512,7 @@ class P2PManager:
             # reachability loop.
             heuristic = self._local_tells()
             if heuristic:
-                self._dht_service.set_announces_enabled(False)
+                self._dht_service.set_verdict(heuristic[0], None)
                 _progress(f"Reachability: {heuristic[0]} — "
                           "DHT announces suppressed")
 
@@ -653,9 +655,10 @@ class P2PManager:
         else:
             _progress("P2P online: node announced")
 
-        # Advertise the dump capabilities so dump-less nodes can find
-        # this node beyond LAN/manual peers
-        await self._hold_dump_capabilities()
+        # What this node offers strangers, as far as the DHT has keys for it
+        # (_hold_offer, the directory's source too): the dumps it passes on,
+        # so dump-less nodes find it beyond LAN/manual peers, and relay
+        await self._hold_offer()
 
         self._reannounce_task = asyncio.create_task(
             self._dht_service.periodic_reannounce()
@@ -691,7 +694,7 @@ class P2PManager:
                 await self._chat_client.note_unreachable(_NO_LISTENER)
             else:
                 # A client not started yet finds it at its first probe
-                await self._apply_reachability("unreachable", _NO_LISTENER)
+                await self._apply_reachability("unreachable", _NO_LISTENER, None)
             return False
 
     def _holds_peer_port(self) -> bool:
@@ -1232,64 +1235,72 @@ class P2PManager:
         finally:
             conn.close()
 
-    async def _apply_reachability(self, status: str, _detail: str) -> None:
+    async def _apply_reachability(self, status: str, _detail: str, port: Optional[int]) -> None:
         """The verdict's consumers here (the chat client holds and records
-        it): the DHT's own announces, the relay role, the directory's
-        listing, and a certificate still waited for — a verdict turned
-        reachable is a peer or the master's call-back that reached this node
-        over the internet."""
+        it), each at the port it names: the DHT's own announces, the relay
+        role, the directory's listing — and a certificate still waited for:
+        a verdict turned reachable, at whatever port, is a peer or the
+        master's call-back that reached this node over the internet."""
         if status == "reachable" and self._verdict != "reachable":
             self._authority_may_answer()
         self._verdict = status
         if self._volunteer is not None:
             self._volunteer.wake()
         if self._dht_service:
-            self._dht_service.set_announces_enabled(
-                status not in ("cgnat", "unreachable"))
-        await self._apply_relay_role(status)
+            self._dht_service.set_verdict(status, port)
+        await self._apply_relay_role()
+
+    def _reachable_at(self, port: int) -> bool:
+        """The verdict (the chat client's) says reachable at `port`."""
+        return self._chat_client is not None and self._chat_client.reachable_at(port)
+
+    def _relays(self) -> bool:
+        """Whether this node may serve as a relay: while its verdict says
+        reachable at the port peers dial (the Docker node's main._relays)."""
+        return self._reachable_at(self._announce_port())
 
     async def _relay_cap_loop(self) -> None:
         """The relay's capacity on the re-announce cadence (mirror of the
         Docker node's main._relay_cap_loop): a full relay that sees no
         other relay grows its cap, one with room in a network that has
         relays decays back, and the capability is announced only while a
-        stranger could still get a slot — a full relay withdraws it."""
+        stranger could still get a slot — a full relay withdraws it. Every
+        step holds what the node offers (_hold_offer): the events move it at
+        once, and this is their safety net — a read the database did not
+        answer is held here at the latest, not at the next event."""
         from desktop.p2p.dht_service import REANNOUNCE_INTERVAL
         while self._running:
             await asyncio.sleep(REANNOUNCE_INTERVAL)
-            if self._sync_server and self._read_setting("p2p.relay_enabled") is False:
-                # Off: no slot outlives the switch — one admitted while the
-                # off notice was on its way included (as the Docker loop does).
-                self._sync_server.close_relay_clients()
-                continue
-            if not (self._dht_service and self._sync_server
-                    and self._reachability_status == "reachable"):
+            if not self._sync_server:
                 continue
             try:
-                # Every holder, not the first reply's view: off the critical
-                # path, and a lone holder's fragment would read as "no others".
-                peers = await self._dht_service.lookup_capability("relay", want_all=True)
-                self._sync_server.adapt_relay_cap(len(set(peers)) > 1)
-                if self._sync_server.relay_has_room():
-                    await self._dht_service.announce_capability("relay")
-                else:
-                    self._dht_service.withdraw_capability("relay")
+                if self._read_setting("p2p.relay_enabled") is False:
+                    # Off: no slot outlives the switch — one admitted while the
+                    # off notice was on its way included (as the Docker loop does).
+                    self._sync_server.close_relay_clients()
+                elif self._dht_service and self._relays():
+                    # Every holder, not the first reply's view: off the critical
+                    # path, and a lone holder's fragment would read as "no others".
+                    peers = await self._dht_service.lookup_capability("relay", want_all=True)
+                    self._sync_server.adapt_relay_cap(len(set(peers)) > 1)
+                await self._hold_offer()
             except Exception as e:
                 logger.warning(f"relay cap step failed: {e}")
 
-    async def _apply_relay_role(self, status: str) -> None:
-        """Relay role (Phase D): reachable + non-lite + enabled → announce
-        Sautium-cap:relay and serve strangers; anything else → withdraw and
-        close foreign subscriptions (their clients re-register elsewhere —
-        graceful degradation, no global reputation)."""
+    async def _apply_relay_role(self) -> None:
+        """Relay role (Phase D): reachable at the port peers dial + enabled
+        → serve strangers, and the DHT holds Sautium-cap:relay while there is
+        room (_hold_offer); anything else → the capability withdrawn and
+        foreign subscriptions closed (their clients re-register elsewhere —
+        graceful degradation, no global reputation). Asked at the verdict,
+        at its port's move and at the relay switch's."""
         if not self._dht_service or not self._sync_server:
             return
         # No hardware-profile gate here: the profile lives in the backend
         # process and relaying is byte-shuffling (SSE + small forwards), not
         # ML work — a torch-less node relays fine. The plan's "non-lite"
         # condition is about capability the role does not actually need.
-        want = (status == "reachable"
-                and self._read_setting("p2p.relay_enabled") is not False)
+        want = self._relays() and self._read_setting("p2p.relay_enabled") is not False
         if want:
             self._sync_server.set_client_announce_cbs(
                 lambda code, key: asyncio.get_event_loop().create_task(
@@ -1297,23 +1308,21 @@ class P2PManager:
                 self._dht_service.withdraw_client)
             self._dht_service.set_client_announcers_listener(
                 self._sync_server.admissions.announced)
-            if self._sync_server.relay_has_room():
-                await self._dht_service.announce_capability("relay")
         else:
-            self._dht_service.withdraw_capability("relay")
             for pk in list(self._sync_server._relay_clients):
                 self._sync_server._wake.close(pk)
+        await self._hold_offer()
 
     def _build_volunteer(self) -> node_hints.Volunteer:
         """This node's side of the capability directory (the Docker node's
         rule too, backend/main._build_volunteer): listed while it has an
         account, its verdict says reachable at the port peers dial, it has
-        something to offer and its listener holds the port — never the
-        master. Woken by the verdict and the sharing and relay switches."""
+        something to offer (_offer, what the DHT holds too) and its listener
+        holds the port — never the master. Woken by the verdict, the dumps
+        and the sharing and relay switches."""
         return node_hints.Volunteer(
-            identity=self._volunteer_identity,
-            reachable=lambda: self._reachability_status == "reachable",
-            port=self._announce_port, caps=self._directory_caps, answers=self._holds_peer_port)
+            identity=self._volunteer_identity, reachable=self._reachable_at,
+            port=self._announce_port, caps=self._offer, answers=self._holds_peer_port)
 
     @staticmethod
     def _volunteer_identity():
@@ -1321,9 +1330,10 @@ class P2PManager:
         account = get_account_info()
         return (account["public_key_hex"], sign_message) if account else None
 
-    async def _directory_caps(self) -> list:
-        """What the directory lists this node for (node_hints.capabilities):
-        read off the loop — the switches' reads go to the database."""
+    async def _offer(self) -> list:
+        """What this node offers strangers now (node_hints.capabilities): the
+        one source the directory's listing and the DHT's capability keys both
+        read — off the loop, the switches' reads go to the database."""
         def read() -> list:
             return node_hints.capabilities(
                 serving=self._passing_on(),
@@ -1434,11 +1444,12 @@ class P2PManager:
                 self._diag.notes({channel})
         elif channel in ("sautium_relay_off", "sautium_relay_on"):
             if channel == "sautium_relay_off" and self._sync_server:
-                # The owner switched relaying off: the slots held end
-                # now, and the capability goes with them.
+                # The owner switched relaying off: the slots held end now
                 self._sync_server.close_relay_clients()
-                if self._dht_service:
-                    self._dht_service.withdraw_capability("relay")
+            # The role and the DHT's capability follow the switch, as the
+            # directory's listing does
+            asyncio.create_task(self._apply_relay_role()).add_done_callback(
+                _said_if_failed("the relay role's turn at its switch"))
             if self._volunteer is not None:
                 self._volunteer.wake()
         elif channel == "sautium_identity_rotated":
@@ -1538,12 +1549,14 @@ class P2PManager:
         """P2P sharing as it is now — at start, whenever the owner moves it,
         and whenever the notifications are listened for again: the LAN
         beacon names this node on every network it joins only while it is
-        on (LANDiscovery.set_beaconing). One read at a time, each applied
-        before the next starts: an earlier read finishing later would put
-        back what the switch said before. Turned back on, the walk is asked
-        for here, after the read that saw it: the owner's move says only
-        the switch's event (routers/settings.put_sync_prefs), and a walk
-        asked for before this read would find this process's cached "off"."""
+        on (LANDiscovery.set_beaconing), and what it offers strangers — the
+        directory's listing, the DHT's capability keys — follows. One read
+        at a time, each applied before the next starts: an earlier read
+        finishing later would put back what the switch said before. Turned
+        back on, the walk is asked for here, after the read that saw it: the
+        owner's move says only the switch's event
+        (routers/settings.put_sync_prefs), and a walk asked for before this
+        read would find this process's cached "off"."""
         async with self._sharing_lock:
             on, passing_on = await asyncio.get_running_loop().run_in_executor(
                 None, self._sync_server.sharing_changed)
@@ -1553,6 +1566,8 @@ class P2PManager:
             if on and self._sharing_read is False:
                 self._walk.request("sharing")
             self._sharing_read = on
+        # What this node offers follows the read, in the DHT as in the listing
+        await self._hold_offer()
 
     async def _after_walk(self):
         """What the walk just carried in may name artists canon waits on
@@ -1563,22 +1578,38 @@ class P2PManager:
     async def _dumps_changed(self, cycle=None) -> None:
         """A dump job ended or a dump was deleted (the backend's, while this
         process runs — no restart): the versions are read again, /health and
-        the slice routes serve what they say, the DHT holds the capabilities
-        they name, and the family's slice cycle asks again (`cycle`: a node
-        whose dump went asks the network)."""
+        the slice routes serve what they say, what this node offers is read
+        again by the DHT and the directory, and the family's slice cycle asks
+        again (`cycle`: a node whose dump went asks the network)."""
         try:
             await asyncio.get_running_loop().run_in_executor(None, self._sync_server.read_dumps)
         except psycopg2.Error as e:
             logger.warning(f"dump capabilities not read (served as they were): {e}")
             return
-        await self._hold_dump_capabilities()
+        await self._hold_offer()
+        if self._volunteer is not None:
+            self._volunteer.wake()
         if cycle is not None:
             cycle.request("sources")
 
-    async def _hold_dump_capabilities(self) -> None:
-        if self._dht_service:
-            await self._dht_service.hold_capability("mbdump", bool(self._sync_server.mb_dump_version()))
-            await self._dht_service.hold_capability("lbdump", bool(self._sync_server.lb_dump_version()))
+    async def _hold_offer(self) -> None:
+        """The DHT's capability keys as what this node offers says now
+        (_offer): its dumps while it passes them on, relay while its switch
+        is on, it may relay (_relays: reachable at the port it names) and it
+        has room. One read at a time, each applied before the next starts:
+        an earlier read finishing later would put back what a switch said
+        before."""
+        if not self._dht_service or not self._sync_server:
+            return
+        async with self._offer_lock:
+            try:
+                offer = set(await self._offer())
+            except psycopg2.Error as e:
+                logger.warning(f"what this node offers was not read (the DHT holds it as it was): {e}")
+                return
+            if not (self._relays() and self._sync_server.relay_has_room()):
+                offer.discard("relay")
+            await self._dht_service.hold_offer(offer)
 
     # -------------------------------------------------------------------
     # MB dump slices (desktop/p2p/mb_slice_cycle.py) — the launcher's side

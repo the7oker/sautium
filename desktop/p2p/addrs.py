@@ -18,7 +18,7 @@ never belongs in a pseudonym or a peer URL.
 """
 
 import ipaddress
-from typing import Union
+from typing import Optional, Union
 
 
 def canon_host(host: str) -> str:
@@ -68,3 +68,23 @@ def is_internet_vantage(host: str) -> bool:
         return ipaddress.ip_address(canon_host(host)).is_global
     except ValueError:
         return False
+
+
+def host_port(host: Optional[str]) -> Optional[int]:
+    """The port a request's Host header names (`203.0.113.7:8801`,
+    `[2a00:db8::1]:8801`): the one its client dialled. None where it names
+    none: no header, the scheme's default left out, a bare or garbled value.
+    Never raises."""
+    h = (host or "").strip()
+    if h.startswith("["):
+        head, sep, port = h.partition("]:")
+        if not sep or "]" in port:
+            return None
+    elif h.count(":") == 1:
+        port = h.split(":", 1)[1]
+    else:
+        return None
+    if not (port.isascii() and port.isdigit() and len(port) <= 5):
+        return None
+    number = int(port)
+    return number if 0 < number < 65536 else None

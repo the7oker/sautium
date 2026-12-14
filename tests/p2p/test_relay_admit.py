@@ -85,10 +85,11 @@ def _health(says: str):
 
 
 def _client_surface(says: str = None, on_request=None) -> Surface:
-    """The client's peer surface, answering a knock as itself (or as `says`)."""
+    """The client's peer surface, answering a knock as itself (or as `says`);
+    `on_request(request)` hears each request it reads."""
     async def health(request):
         if on_request:
-            on_request()
+            on_request(request)
         return web.json_response({"node_id": says or CLIENT.pub, "type": "sautium-peer"})
     return Surface(CLIENT, [("GET", "/health", health)])
 
@@ -650,12 +651,13 @@ def test_a_peer_relays_refusal_lets_it_go_and_the_knock_itself_turned_the_verdic
     go for an hour; the next dial is the 409, read alike."""
     async def scene():
         relay = LauncherRelay(monkeypatch, friend=False)
-        client = None
+        tell = SyncServer("unused")                     # the launcher's passive tell, as it runs
 
-        def inbound():
-            client.note_inbound_reachable()
+        def inbound(request):
+            tell._note_inbound(request.remote, request.headers.get("Host"))
         async with relay, _client_surface(on_request=inbound) as surface:
             client = _client(surface.port)
+            tell.set_inbound_cb(client.note_inbound_reachable)
             client._relay_need = asyncio.Event()
             client.reachability = "cgnat"
 
@@ -676,19 +678,160 @@ def test_a_peer_relays_refusal_lets_it_go_and_the_knock_itself_turned_the_verdic
     assert surface.hits == 1                                 # the second dial was not knocked
 
 
-def test_a_reachable_word_alone_never_turns_the_verdict_it_asks_the_probe_again():
+class _MovingClient:
+    """A client whose verdict was made at the router's mapping, `mapped`,
+    and which names the port `named[0]` (the mapping's while it holds); its
+    relays found through a DHT that names `relays`. Its passive tell is the
+    launcher's sync server's, fed the knocks its surface reads."""
+
+    def __init__(self, mapped: int, relays: list):
+        self.named = [mapped]
+        self.client = cc.ChatClient(SimpleNamespace(), identity=lambda: _ident(CLIENT),
+                                    announce_port=lambda: self.named[0])
+        client = self.client
+        client.running, client.said = True, []
+        client.reachability, client.verdict_port = "reachable", mapped
+
+        async def lookup(capability):
+            return list(relays)
+
+        async def setting(key):
+            return None
+
+        async def write(values, notify=None):
+            client.said.append(values)
+        client.dht = SimpleNamespace(lookup_capability=lookup)
+        client.setting, client._write_settings = setting, write
+        self.tell = SyncServer("unused")
+        self.tell.set_inbound_cb(client.note_inbound_reachable)
+
+    def heard(self, request):
+        self.tell._note_inbound(request.remote, request.headers.get("Host"))
+
+    @staticmethod
+    def found(relay):
+        """The relay as the recruiter finds it: its /health, pinned."""
+        relay.surface.app.router.add_route("GET", "/health", _health(HOST.pub))
+        return relay
+
+    async def start(self):
+        client = self.client
+        client._loop = asyncio.get_running_loop()
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+
+    async def lose_the_mapping(self, local: int):
+        """The router refused the renewal: the node names its local port,
+        and the runtime asks the verdict again (recheck_reachability)."""
+        self.named[0] = local
+        self.client.recheck_reachability()
+        await asyncio.wait_for(self.client._relay_need.wait(), 10)
+
+
+def test_a_lost_mapping_recruits_a_relay_whose_knock_reaches_the_port_named_and_the_need_ends(monkeypatch):
+    """B-441, end to end: a verdict made at the mapping's port counts for
+    nothing at the local port the node names once the mapping is lost — the
+    relay need follows the port, and a relay is recruited with a voucher
+    naming that port. The relay's knock there reaches the node: its passive
+    tell, at the port the knock's Host names, makes it reachable there, and
+    the relay lets it go; the need ends, and so do the subscriptions."""
+    async def scene():
+        relay = _MovingClient.found(LauncherRelay(monkeypatch, friend=False))
+        moving = None
+        async with relay, _client_surface(on_request=lambda r: moving.heard(r)) as surface:
+            moving = _MovingClient(_free_port(), [("127.0.0.1", relay.port)])
+            client = moving.client
+            await moving.start()
+            await client._relay_pass()
+            before = (client._needs_relay(), dict(client._peer_relay_subs))
+            await moving.lose_the_mapping(surface.port)
+            lost = client._needs_relay(), client.reachable_at(surface.port)
+            await client._relay_pass()                           # recruits: the need is real
+            recruited = set(client._peer_relay_subs)
+            client._relay_need.clear()
+            await asyncio.wait_for(client._peer_relay_subs[HOST.pub], 20)   # the relay let it go
+            after = (client.reachable_at(surface.port), client._needs_relay(),
+                     client._relay_need.is_set(), HOST.pub in client._relay_refused_until)
+            await client._relay_pass()
+            return before, lost, recruited, after, client._peer_relay_subs, surface.hits
+    before, lost, recruited, after, held, hits = asyncio.run(scene())
+    assert before == (False, {})                      # reachable at the port it named: no relay
+    assert lost == (True, False)                      # reachable only at another port: a relay needed
+    assert recruited == {HOST.pub}
+    assert after == (True, False, True, True) and hits == 1
+    assert held == {}                                 # the need ended: nothing held
+
+
+def test_a_lost_mapping_whose_knock_fails_is_carried_by_its_relay(monkeypatch):
+    """B-441: the mapping lost, and nothing answers at the port the node
+    names now — the relay's knock there fails, the relay keeps the slot and
+    carries the node, which still needs it."""
+    async def scene():
+        relay = _MovingClient.found(LauncherRelay(monkeypatch, friend=False))
+        checked = asyncio.Event()
+        real = relay.admissions._pass
+
+        def passed(pubkey, slot):
+            real(pubkey, slot)
+            checked.set()
+        relay.admissions._pass = passed
+        async with relay:
+            moving = _MovingClient(_free_port(), [("127.0.0.1", relay.port)])
+            client = moving.client
+            await moving.start()
+            await moving.lose_the_mapping(_free_port())        # nothing listens at the port named now
+            await client._relay_pass()
+            await asyncio.wait_for(checked.wait(), 20)         # the knock failed: passed
+            carried = CLIENT.pub in relay.clients(), client._needs_relay()
+            task = client._peer_relay_subs[HOST.pub]
+            alive = not task.done()
+            client.running = False
+            relay.srv._wake.close(CLIENT.pub)
+            await asyncio.wait_for(task, 20)
+            return carried, alive
+    assert asyncio.run(scene()) == ((True, True), True)
+
+
+def test_an_inbound_request_counts_only_at_the_port_the_node_names():
+    """The passive tell (B-441): a request reached the node at the port its
+    Host names. It counts there only while that is the port the node names;
+    a request naming another port, or none, moves nothing — and never takes
+    a verdict away, whoever wrote its Host."""
+    async def scene():
+        client = _client(8801)
+        client._relay_need = asyncio.Event()
+        client.reachability, client.verdict_port = "cgnat", 8801
+        client.note_inbound_reachable(28801)              # dialled at a port this node does not name
+        client.note_inbound_reachable(None)               # its Host named none
+        ignored = client.reachability, client._relay_need.is_set()
+        client.note_inbound_reachable(8801)
+        await asyncio.sleep(0)                            # the verdict's write, on the loop
+        turned = client.reachability, client.verdict_port, client._relay_need.is_set()
+        client.note_inbound_reachable(28801)              # a forged Host takes nothing away
+        client.note_inbound_reachable(None)
+        return ignored, turned, client.reachable_at(8801), len(client.said)
+    ignored, turned, still, writes = asyncio.run(scene())
+    assert ignored == ("cgnat", False)
+    assert turned == ("reachable", 8801, True) and still and writes == 1
+
+
+@pytest.mark.parametrize("status, port", [("cgnat", None), ("reachable", 28801)],
+                         ids=["not reachable", "reachable at a port no longer named"])
+def test_a_reachable_word_alone_never_turns_the_verdict_it_asks_the_probe_again(status, port):
+    """The probe alone: the relay manager is not woken by a relay's word
+    (P2P-OFFER-1's review F1 — a stranger's refusals, one per key it holds,
+    would recruit again at their own pace), nor the verdict's consumers."""
     async def scene():
         client = _client(8801)
         client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
         client._loop = asyncio.get_running_loop()
-        client.reachability = "cgnat"
+        client.reachability, client.verdict_port = status, port
         await client._relay_refused(HOST.pub, {"reason": "reachable", "seen_at": "203.0.113.7:24680\n",
                                                "retry_after": 10 ** 9}, is_master=False)
         await asyncio.sleep(0)
         return client
     client = asyncio.run(scene())
-    assert client.reachability == "cgnat" and client.said == []
-    assert client._recheck.is_set()
+    assert (client.reachability, client.verdict_port) == (status, port) and client.said == []
+    assert client._recheck.is_set() and not client._relay_need.is_set()
     assert client._relay_refused_until[HOST.pub] <= time.time() + 24 * 3600 + 1
 
 
@@ -804,12 +947,15 @@ def test_the_relay_manager_wakes_on_a_verdict_that_changed():
     async def scene():
         client = _client(8801)
         client._relay_need = asyncio.Event()
-        await client._apply_reachability("cgnat", "x")
-        first = client._relay_need.is_set()
-        client._relay_need.clear()
-        await client._apply_reachability("cgnat", "y")
-        return first, client._relay_need.is_set()
-    assert asyncio.run(scene()) == (True, False)
+        woke = []
+        for status, detail, port in (("cgnat", "x", 8801), ("cgnat", "y", 8801),
+                                     ("reachable", "probe", 8801), ("reachable", "probe", 28801)):
+            await client._apply_reachability(status, detail, port)
+            woke.append(client._relay_need.is_set())
+            client._relay_need.clear()
+        return woke
+    # a verdict that moved its port is one that changed (B-441)
+    assert asyncio.run(scene()) == [True, False, True, True]
 
 
 # ---------------------------------------------------------------------------
