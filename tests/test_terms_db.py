@@ -104,7 +104,7 @@ def _report(node):
 def test_the_sheet_asks_until_answered_and_not_now_keeps_the_node_as_it_was(node):
     shown = node.client.get("/api/settings/terms").json()
     assert shown["version"] == 1 and shown["sha256"] == TEXTS[1]
-    assert [lang["code"] for lang in shown["languages"]] == ["en", "uk"]
+    assert shown["title"] == "Sautium network data terms — version 1" and "**12. " in shown["body"]
     assert shown["ask"] is True and shown["accepted"] == [] and shown["not_now"] is None
 
     state = _answer(node, "not_now").json()
@@ -163,15 +163,14 @@ def test_a_node_with_no_text_it_could_show_asks_nothing(node, tmp_path, monkeypa
 def test_a_new_version_brings_the_sheet_back(node, tmp_path, monkeypatch):
     _answer(node, "not_now")
     _answer(node, "accept")
-    newer = terms.path().read_bytes().replace(b"version 1", b"version 2").replace(
-        "версія 1".encode(), "версія 2".encode())
+    newer = terms.path().read_bytes().replace(b"version 1", b"version 2")
     (tmp_path / "TERMS.md").write_bytes(newer)
     monkeypatch.setattr(terms, "path", lambda: tmp_path / "TERMS.md")
     monkeypatch.setattr(terms, "TEXTS", {**TEXTS, 2: hashlib.sha256(newer).hexdigest()})
     state = node.s.terms_state()
     assert state["version"] == 2 and state["ask"] is True and state["not_now"] == 1
     assert [a["version"] for a in state["accepted"]] == [1]
-    assert node.client.get("/api/settings/terms").json()["languages"][0]["title"].endswith("version 2")
+    assert node.client.get("/api/settings/terms").json()["title"].endswith("version 2")
     assert _answer(node, "accept", version=2).json()["ask"] is False
     assert [v for v, _sha in _accepted(node)] == [1, 2]
 

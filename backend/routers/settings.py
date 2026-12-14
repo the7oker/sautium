@@ -3027,8 +3027,8 @@ def _tell_terms() -> None:
 
 @router.get("/terms")
 def get_terms() -> Dict[str, Any]:
-    """The newest version's text as TERMS.md holds it, each language a
-    section (desktop/p2p/terms.sections), with the state; 404 where the
+    """The newest version's text as TERMS.md holds it — its title and its
+    body (desktop/p2p/terms.current_text) — with the state; 404 where the
     node holds no text it could show."""
     from desktop.p2p import terms
     shown = terms.current_text()

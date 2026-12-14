@@ -763,8 +763,8 @@ walk alone moves them.
 The terms (LEGAL-TERMS-1): a node seals, serves and pulls lyric vectors only
 once its owner accepted the network's data terms (`terms_accepted`). Since
 2026-12-13 (TERMS-1) version 1 is the release's text:
-`desktop/p2p/TERMS.md`, English then Ukrainian (the English prevails),
-its sha256 in `desktop/p2p/terms.TEXTS`, kept unconverted by git
+`desktop/p2p/TERMS.md`, in English (alone since 2026-12-14, the owner's
+word), its sha256 in `desktop/p2p/terms.TEXTS`, kept unconverted by git
 (`-text`) so every checkout hashes the same; the site's `/terms` is a copy
 its build checks against it. The owner accepts it once in the Web UI — a
 sheet at the first start that finds it unanswered, Network's Terms row

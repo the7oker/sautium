@@ -19527,16 +19527,13 @@
      reload, at a launcher's first Open Web UI, at the first start of a
      release that brings a version — and Network's Terms row opens it to
      read the terms, accept them later or see when they were accepted. The
-     text is TERMS.md's, a section per language, read as the sheet opens:
-     it opens with its text in hand. Accept and Not now answer that text
+     text is TERMS.md's, read as the sheet opens: it opens with its text in
+     hand. Accept and Not now answer that text
      (its version and sha256) through one route; an answer on any page
      takes the asking sheet off every page. No scrim tap or Escape answers
      for the person: the asking sheet leaves by its two buttons. */
   function termsAcceptedOn(t) {
     return (t.accepted || []).find(a => a.version === t.version) || null;
-  }
-  function termsBody(lang) {
-    return `<h3 class="terms-title">${escapeHtml(lang.title)}</h3>${mdToHtml(lang.body)}`;
   }
   async function openTermsSheet({ fromRow = false } = {}) {
     if (document.querySelector('[data-terms-sheet]')) return;
@@ -19552,8 +19549,6 @@
       return;
     }
     const accepted = termsAcceptedOn(t);
-    const browser = (navigator.languages || [navigator.language || '']).map(l => String(l).slice(0, 2).toLowerCase());
-    let lang = (t.languages.find(l => browser.includes(l.code)) || t.languages[0]).code;
     const overlay = document.createElement('div');
     overlay.className = 'add-gear-overlay terms-overlay';
     overlay.dataset.termsSheet = '';
@@ -19566,12 +19561,8 @@
           <h2 class="add-gear-title" id="terms-sheet-title">The network's data terms</h2>
           ${accepted ? `<button class="icon-btn" data-close aria-label="close">${PROFILE_ICONS.close}</button>` : ''}
         </div>
-        <div class="status-segmented terms-langs" role="tablist">
-          ${t.languages.map(l => `<button class="seg-opt${l.code === lang ? ' active' : ''}" type="button" role="tab"
-            data-lang="${escapeHtml(l.code)}" lang="${escapeHtml(l.code)}">${escapeHtml(l.name)}</button>`).join('')}
-        </div>
-        <div class="add-gear-row terms-text is-selectable" data-terms-text lang="${escapeHtml(lang)}">${
-          termsBody(t.languages.find(l => l.code === lang))}</div>
+        <div class="add-gear-row terms-text is-selectable">
+          <h3 class="terms-title">${escapeHtml(t.title)}</h3>${mdToHtml(t.body)}</div>
         <div class="terms-foot">
           ${accepted ? `
           <p class="terms-lead">You accepted version <span class="num">${accepted.version}</span> on ${fmtDayHm(accepted.at)}.
@@ -19586,16 +19577,6 @@
         </div>
       </div>`;
     document.body.appendChild(overlay);
-    const text = overlay.querySelector('[data-terms-text]');
-    overlay.querySelector('.terms-langs').addEventListener('click', e => {
-      const btn = e.target.closest('[data-lang]');
-      if (!btn || btn.dataset.lang === lang) return;
-      lang = btn.dataset.lang;
-      overlay.querySelectorAll('[data-lang]').forEach(b => b.classList.toggle('active', b === btn));
-      text.lang = lang;
-      text.innerHTML = termsBody(t.languages.find(l => l.code === lang));
-      text.scrollTop = 0;
-    });
     const close = () => overlay.remove();
     if (accepted) {
       overlay.addEventListener('click', e => { if (e.target === overlay) close(); });

@@ -6716,14 +6716,9 @@ a.am-kind { text-decoration: none; }
 }
 .add-gear-row > * { flex-shrink: 0; }
 /* The network's data terms (TERMS-1, app-shell.js openTermsSheet): the
-   text scrolls between the language switch and the answer, which stays in
-   sight under it; the frame's card is the wide window (a page of prose). */
+   text scrolls between the head and the answer, which stays in sight under
+   it; the frame's card is the wide window (a page of prose). */
 .terms-sheet { max-height: 88vh; }
-.terms-langs {
-  grid-template-columns: repeat(2, 1fr);
-  margin: 0 calc(20 * var(--px)) calc(6 * var(--px));
-  flex-shrink: 0;
-}
 .terms-text {
   flex: 1 1 auto;
   display: block;

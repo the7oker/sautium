@@ -14,8 +14,9 @@ The header names every version the owner accepted, newest first, so a
 holder whose release knows only an older text still finds one it can check.
 
 The text is one file, TERMS.md beside this module (since 2026-12-13,
-TERMS-1): the newest version, in English and then in Ukrainian, each a
-section under a `# ` heading, its paragraphs one line each. It is here, not
+TERMS-1): the newest version, in English alone (the owner's word of
+2026-12-14), its title the `# ` heading of its first line, its paragraphs
+one line each. It is here, not
 at the checkout's root, because every runtime already holds this folder —
 the launcher's checkout and payload, and a Docker node through its
 read-only `./desktop` mount — while a file mount of its own would let
@@ -49,14 +50,10 @@ HEADER = "X-Sautium-Terms"
 # a version ships changes only its hash here (tests/p2p/test_terms_text.py
 # says the file's). Tests put a version of their own here.
 TEXTS: dict = {
-    1: "094dfcaa13df51639df2990843a7365d016ebf81fc32abc342d585f0ff7b557d",
+    1: "af4e74d912985a5b3cd5ca932ec5aa20232c9f72270f1a4d26749617ada8b026",
 }
 
 FILE_NAME = "TERMS.md"
-
-# The file's sections in their order: the language each is written in, and
-# its name as the language switch says it (clause 13: the English prevails)
-LANGUAGES = (("en", "English"), ("uk", "Українська"))
 
 # The most statements a header is read for: one per version ever accepted
 MAX_STATEMENTS = 8
@@ -74,23 +71,6 @@ def path() -> Path:
     return Path(__file__).with_name(FILE_NAME)
 
 
-def sections(text: str) -> list:
-    """The file's language sections, in LANGUAGES' order, as
-    {code, name, title, body}: the title is the section's `# ` heading, the
-    body every line after it up to the next one. None when the file does
-    not have one section a language."""
-    parts: list = []
-    for line in text.split("\n"):
-        if line.startswith("# "):
-            parts.append([line[2:].strip(), []])
-        elif parts:
-            parts[-1][1].append(line)
-    if len(parts) != len(LANGUAGES):
-        return None
-    return [{"code": code, "name": name, "title": title, "body": "\n".join(body).strip("\n")}
-            for (code, name), (title, body) in zip(LANGUAGES, parts)]
-
-
 # What current_text last found wrong: every page's connect reads the text,
 # and the log says a fault once, until the file reads right again
 _wrong: Optional[str] = None
@@ -105,9 +85,10 @@ def _said_wrong(what: Optional[str]) -> None:
 
 def current_text() -> Optional[dict]:
     """The newest version's text as the file holds it — {version, sha256,
-    languages: sections()} — or None where the file is missing or its bytes
-    are not that version's (said at error: a node that cannot show the text
-    its owner would accept accepts nothing)."""
+    title: its first line's `# ` heading, body: every line after it} — or
+    None where the file is missing or its bytes are not that version's
+    (said at error: a node that cannot show the text its owner would accept
+    accepts nothing)."""
     version = current_version()
     if version is None:
         return None
@@ -117,13 +98,13 @@ def current_text() -> Optional[dict]:
         _said_wrong(f"The network's terms are not readable at {path()} ({e}): no acceptance is offered")
         return None
     sha = hashlib.sha256(raw).hexdigest()
-    languages = sections(raw.decode("utf-8")) if sha == TEXTS[version] else None
-    if languages is None:
+    if sha != TEXTS[version]:
         _said_wrong(f"{path()} is not version {version} of the network's terms (sha256 {sha}, "
                     f"not {TEXTS[version]}): no acceptance is offered")
         return None
     _said_wrong(None)
-    return {"version": version, "sha256": sha, "languages": languages}
+    heading, _, body = raw.decode("utf-8").partition("\n")
+    return {"version": version, "sha256": sha, "title": heading.removeprefix("# "), "body": body.strip("\n")}
 
 
 def accept(conn, version: int, text_sha256: str) -> bool:

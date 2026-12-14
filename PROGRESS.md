@@ -3089,16 +3089,16 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
   (clause 11, the owner's word of 2026-12-14), a consumer keeping the law
   and the courts of where he lives; no arbitration (Ukraine bars it for
   consumer disputes).
-- **Two languages, the English prevailing** (clause 13): one file,
-  `desktop/p2p/TERMS.md`, English then Ukrainian, its sha256 in the code
+- **English alone** (the owner's word of 2026-12-14: the Ukrainian text and
+  clause 13 on the two languages went before version 1 was in force
+  anywhere): one file, `desktop/p2p/TERMS.md`, its sha256 in the code
   (`terms.TEXTS`), unconverted by git (`-text`) so a Windows checkout hashes
   the same; the app and the site show that file, never a second copy. It
   sits beside `terms.py` and not at the root because a Docker node reaches
   it through the `./desktop` mount it already has: a file mount of its own
   let Docker Desktop make an empty folder where the file was missing (its
   engine passes `create_host_path: false` over).
-- **No lawyer read the clauses LEGAL-TERMS-1 § 10 marks**: version 1 ships
-  as rules whose force is unknown, the owner's accepted risk.
+- **Version 1 is the owner's text** (his yes on its words, 2026-12-14).
 - **One answer, in the Web UI, through one route.** A sheet asks at the
   first page that finds the newest version unanswered — a new account's
   reload and a launcher's first Open Web UI land there, so the launcher's

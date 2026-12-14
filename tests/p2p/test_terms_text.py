@@ -21,9 +21,10 @@ REPO = Path(__file__).resolve().parents[2]
 # sentence on commercial licences of the code; clause 5 gives a generated
 # record's right under any country's law, no longer one article of
 # Ukraine's; clause 11's law and court cover only disputes between a
-# participant and the maintainer). A wording change before the version
-# ships changes the file, the code's hash and this line together.
-V1_SHA256 = "094dfcaa13df51639df2990843a7365d016ebf81fc32abc342d585f0ff7b557d"
+# participant and the maintainer; the text in English alone, clause 13 on
+# its languages gone with the Ukrainian). A wording change before the
+# version ships changes the file, the code's hash and this line together.
+V1_SHA256 = "af4e74d912985a5b3cd5ca932ec5aa20232c9f72270f1a4d26749617ada8b026"
 
 
 def test_the_file_is_the_text_whose_hash_the_code_holds():
@@ -34,11 +35,10 @@ def test_the_file_is_the_text_whose_hash_the_code_holds():
 
 
 def test_the_text_names_no_commercial_licence_of_the_code():
-    """The code's one licence is the one the preamble names, in each
-    language; clause 3 says no more of it than "under its licence"."""
+    """The code's one licence is the one the preamble names; clause 3 says
+    no more of it than "under its licence"."""
     text = terms.path().read_text(encoding="utf-8")
-    assert re.findall(r"\w*commercial\w*", text, re.I) == ["Noncommercial", "Noncommercial"]
-    assert "комерці" not in text.lower()
+    assert re.findall(r"\w*commercial\w*", text, re.I) == ["Noncommercial"]
 
 
 def test_the_bytes_are_lf_utf8_and_end_with_a_line_end():
@@ -84,21 +84,18 @@ def test_a_crlf_checkout_keeps_the_bytes(tmp_path, attribute, converted):
         assert hashlib.sha256(out).hexdigest() == terms.TEXTS[1]
 
 
-def test_each_language_is_a_section_english_first():
+def test_the_text_is_one_english_text_under_its_one_heading():
+    """English alone (the owner's word of 2026-12-14): its title the first
+    line's heading, twelve clauses after the preamble — no clause on
+    languages, no second text."""
     shown = terms.current_text()
     assert shown["version"] == 1 and shown["sha256"] == terms.TEXTS[1]
-    en, uk = shown["languages"]
-    assert (en["code"], en["name"], uk["code"], uk["name"]) == ("en", "English", "uk", "Українська")
-    assert en["title"] == "Sautium network data terms — version 1"
-    assert uk["title"] == "Умови даних мережі Sautium — версія 1"
-    # clause 13: two languages, the English prevailing — said in both
-    assert "English" in en["body"] and "англійськ" in uk["body"]
-    assert not en["body"].startswith("#") and "# " not in en["body"].splitlines()[0]
-
-
-def test_a_file_with_more_or_fewer_sections_is_no_text():
-    assert terms.sections("# One\n\nbody\n") is None
-    assert terms.sections("# One\n\na\n# Two\n\nb\n# Three\n\nc\n") is None
+    assert shown["title"] == "Sautium network data terms — version 1"
+    body = shown["body"]
+    assert not any(line.startswith("#") for line in body.splitlines())
+    assert re.findall(r"^\*\*(\d+)\. ", body, re.M) == [str(n) for n in range(1, 13)]
+    assert not re.search(r"[\u0400-\u04ff]", body)
+    assert "Ukrainian" not in body and "Languages" not in body
 
 
 @pytest.mark.parametrize("spoil", ["changed", "missing", "folder"])
