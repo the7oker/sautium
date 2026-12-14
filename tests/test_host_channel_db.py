@@ -561,8 +561,8 @@ def test_a_machines_act_whose_token_ended_past_the_door_leaves_nothing(parking, 
     assert (response.status_code, response.headers["x-sautium-auth-error"]) == (401, "bad-sig")
     assert order == [] and list(requests.iterdir()) == [] and _a_backup_starts(scratch_dsn)
     with conn.cursor() as cur:
-        cur.execute("SELECT count(*) FROM host_requests")
-        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT verb FROM host_requests")
+        assert cur.fetchall() == [("power",)]                 # the agent's read of the machine alone
 
 
 def test_the_agents_refusal_lets_the_backups_go_and_stops_nothing(parking, scratch_dsn):

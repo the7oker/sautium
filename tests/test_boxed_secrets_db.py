@@ -1225,6 +1225,10 @@ def test_a_change_whose_token_ended_past_the_door_is_refused_at_its_write(node, 
     with psycopg2.connect(node.dsn) as c, c.cursor() as cur:
         cur.execute("TRUNCATE terms_accepted")
     monkeypatch.setattr(notary, "wake", lambda reason: None)
+
+    async def no_mapping(identity):                # the Worker's word on an address that landed
+        return None
+    monkeypatch.setattr(p2p, "_check_email_upgrade", no_mapping)
     if first is not None:
         r, made = _send(node.client, *first)
         assert r.status_code == 200
