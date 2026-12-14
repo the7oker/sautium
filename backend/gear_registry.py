@@ -113,11 +113,15 @@ def _validate_batch(source: str, rows: List[dict], skipped: int,
 def fetch_json(url: str, min_bytes: int = 100_000):
     """Refresh helper with explicit failure modes: HTTP status, body
     size (a 404 page or truncated download must not masquerade as a
-    dataset), and JSON parse — each raises loudly."""
+    dataset), and JSON parse — each raises loudly. The request names the
+    application: spinorama.org's front drops a library's default agent
+    (python-httpx, curl) without an answer (B-448, 2026-12-14)."""
     import httpx
     import json
     from desktop import tls_trust
-    resp = httpx.get(url, timeout=120, follow_redirects=True, verify=tls_trust.context())
+    from musicbrainz import USER_AGENT
+    resp = httpx.get(url, timeout=120, follow_redirects=True, verify=tls_trust.context(),
+                     headers={"User-Agent": USER_AGENT})
     if resp.status_code != 200:
         raise RegistryImportError(f"fetch {url}: HTTP {resp.status_code}")
     if len(resp.content) < min_bytes:
