@@ -193,7 +193,9 @@ implementation details live in the code, DB and git history.
     not missing), as an edition on the artist page, in Home's
     de-duplication and Discovery's link. A deterministic tier's sure
     verdict replaces it — the cascade's, the residue's, the positional
-    tier's — and nothing clears it.
+    tier's — and nothing clears it; an identity merge keeps the other row's
+    group over it, and a row it grouped whose copy is gone is never taken
+    as the group's phantom (no tracklist minted off the AI's group).
   - **A judgment is never evidence.** The editions step never renames an
     `'ai'` album after its group nor folds it into a twin: the renamed
     title would corroborate the group by name in the cascade's next

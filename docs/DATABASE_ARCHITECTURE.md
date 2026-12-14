@@ -881,7 +881,10 @@ missing), the artist page folds another row of the group with it as an
 edition, Home de-duplicates by it, Discovery links the group to the album,
 and More → AI lists the decision. A deterministic tier's sure verdict
 replaces it — the cascade's, the residue's, the positional tier's — and
-nothing clears it. A
+nothing clears it; an identity merge keeps the other row's group over it
+(`identity._update_album_uuid`), and a row it grouped whose copy is gone is
+never the group's phantom (`discography._upsert_phantom_album`, the
+re-mint and the backfill). A
 SKIP, a pick not applied and a refused one are kept in
 `ai_album_abstentions` (local, private to the assistant) with a digest of
 the text the model was shown and asked again only when it changes. On a

@@ -625,7 +625,9 @@ def test_an_abstention_the_tier_cannot_ask_wakes_nothing(node, monkeypatch):
 def test_an_album_a_tier_has_bound_since_is_never_asked_again(node, monkeypatch):
     """The model left the album undecided; a deterministic tier bound it
     since. What the model would be shown of it changes: it is asked nothing,
-    and its remembered answer lands nothing."""
+    its remembered answer lands nothing, and MusicBrainz's answers arriving
+    for it wake no run."""
+    import routers.settings as settings
     from canon import ai_album
     conn, _fake = node
     with conn.cursor() as cur:
@@ -641,10 +643,51 @@ def test_an_album_a_tier_has_bound_since_is_never_asked_again(node, monkeypatch)
                           AND mf.track_number = 1""", (album,))
     _residue()
     assert ai_album.todo() == [] and ai_album.not_sure() == {"med": 0, "low": 0}
+    started = []
+    monkeypatch.setattr(settings, "start_aicanon_job", lambda **kw: started.append(kw) or False)
+    ai_album.wake([album])                                      # MusicBrainz's answers arriving late
+    assert started == []
     final, items = _run(unsure=True)
     assert (final["canonized"], items, len(prompts)) == (0, [], 1)
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (rg, "overlap_verified")
+
+
+def test_one_remembered_pick_that_fails_costs_the_others_nothing(node, monkeypatch):
+    """Two albums the model was fairly sure of; the owner's unsure run lands
+    them without a call, and one failing leaves the other bound."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        lib, first, s, c = _reich(cur, title="Lantern Nine", files=SIX_FILES, titles=SIX)
+        rg1, _, _ = _group(s, cur, "Quiet Harbour", c, (0, 0, 0, 0, None, None), files=SIX_FILES, titles=SIX)
+        later, tunes = tuple(f + 60 for f in SIX_FILES), tuple(f"Tune {i}" for i in range(1, 7))
+        second = lib.album("Lantern Ten", list(zip(tunes, later)))
+        rg2, _, _ = _group(s, cur, "Still Water", c, (0, 0, 0, 0, None, None), files=later, titles=tunes)
+    assert _residue()["abstained"] == {"weak_content": 2}
+    monkeypatch.setattr(ai_album, "_BATCH", 1)
+    calls = []
+
+    def ask(text, model, provider):
+        calls.append(text)
+        return [{"n": 1, "pick": rg1 if "Lantern Nine" in text else rg2, "conf": "med", "why": "the lengths"}]
+
+    monkeypatch.setattr(ai_album, "ask", ask)
+    assert _run()[0]["unsure"] == 2 and len(calls) == 2
+    land = ai_album.land
+
+    def failing(it, *a, **kw):
+        if it["album_id"] == first:
+            raise RuntimeError("the database went away")
+        return land(it, *a, **kw)
+
+    monkeypatch.setattr(ai_album, "land", failing)
+    final, _items = _run(unsure=True)
+    assert (final["canonized"], final["errors"], len(calls)) == (1, 1, 2)
+    with conn.cursor() as cur:
+        assert _group_of(cur, first) == (None, None)
+        assert _group_of(cur, second) == (rg2, "ai")
 
 
 # ── display-only: nothing is read off the AI's group ──────────────────────

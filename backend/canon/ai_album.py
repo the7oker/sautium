@@ -688,10 +688,12 @@ def wake(album_ids, abstained: bool = False) -> None:
     run on its own: MusicBrainz's answers arrived for their candidates
     (mb_answers subject ai_album), or the residue's rule abstained on them
     anew (`abstained`: those of a reason this tier asks — what it is shown of
-    them may have changed; an unchanged one costs its reading, no call)."""
+    them may have changed; an unchanged one costs its reading, no call).
+    Only albums still without a group: one a tier bound since asks nothing."""
     if not album_ids:
         return
     rows = db_query(f"""SELECT DISTINCT aa.artist_id::text AS a FROM album_artists aa
+                         JOIN albums al ON al.id = aa.album_id AND al.musicbrainz_id IS NULL
                          WHERE aa.album_id = ANY(%(ids)s::uuid[]) AND aa.role = 'primary'
                          {"AND EXISTS (SELECT 1 FROM album_residue_asked w WHERE w.album_id = aa.album_id "
                           "AND w.reason = ANY(%(reasons)s::album_residue_reason[]))" if abstained else ""}""",
