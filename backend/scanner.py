@@ -453,20 +453,25 @@ CANON_BOUND = ("(NOT {al}.loose AND {al}.musicbrainz_id IS NOT NULL"
                " AND {al}.mb_match_confidence IN ('overlap_verified', 'positional', 'user'))")
 
 
-def bound_groups(dirs: List[str], sink: FileSink) -> Dict[str, frozenset]:
-    """Per folder, the raw groups (group_key) of its copies whose album the
-    canon bound (CANON_BOUND)."""
-    out: Dict[str, set] = defaultdict(set)
+def bound_files(dirs: List[str], sink: FileSink) -> Dict[str, Dict[str, Tuple[str, str]]]:
+    """Per folder, its files that sit in a copy whose album the canon bound
+    (CANON_BOUND), each with that copy's raw group: the verdict is on the
+    copy, so a copy an older scan credited otherwise than the rule now
+    would is still the one the canon bound."""
+    local = sink.location == "local"
+    path_col = "file_path" if local else "hqp_path"
+    out: Dict[str, Dict[str, Tuple[str, str]]] = defaultdict(dict)
     for part in id_batches(list(dirs)):
         for r in db_query(f"""
-            SELECT av.directory_path AS d, av.raw_title, av.raw_artist
+            SELECT av.directory_path AS d, av.raw_title, av.raw_artist, f.{path_col} AS path
               FROM album_variants av JOIN albums al ON al.id = av.album_id
+              JOIN {sink.files_table} f ON f.album_variant_id = av.id
              WHERE av.directory_path = ANY(%(d)s)
                AND av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s
                AND av.raw_title IS NOT NULL AND av.raw_artist IS NOT NULL
                AND {CANON_BOUND.format(al='al')}""", {"d": part, "e": sink.hqp_endpoint_id}):
-            out[r["d"]].add(group_key(r["raw_title"], r["raw_artist"]))
-    return {d: frozenset(keys) for d, keys in out.items()}
+            out[r["d"]][r["path"]] = (r["raw_title"], r["raw_artist"])
+    return out
 
 
 def _classify_dirs(entries, sink: FileSink):
@@ -489,7 +494,7 @@ def _classify_dirs(entries, sink: FileSink):
 
     Cue slices take their sheet's album and are left out: the sheet is the
     album authority for its image, and the renumber-fold is keyed by path.
-    The canon's verdict on the folders' copies (bound_groups) is the rule's
+    The canon's verdict on the folders' copies (bound_files) is the rule's
     input: an artist's loose tracks leave a copy it bound alone."""
     by_dir = defaultdict(list)
     batch: Dict[str, Tuple] = {}
@@ -501,7 +506,7 @@ def _classify_dirs(entries, sink: FileSink):
             continue
         by_dir[dir_path].append(md)
     existing_rows = defaultdict(list)
-    bound = bound_groups(by_dir, sink) if by_dir else {}
+    bound = bound_files(by_dir, sink) if by_dir else {}
     if by_dir:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
@@ -529,7 +534,7 @@ def _classify_dirs(entries, sink: FileSink):
                    "track": e["track_number"],
                    "artist_key": e["raw_album_artist"] or e["raw_artist"],
                    "artist": e["raw_artist"], "path": e["file_path"]} for e in others]
-        assignment = assign_dir_albums(hd, files, bound.get(hd, frozenset()))
+        assignment = assign_dir_albums(hd, files, bound.get(hd))
         for e in others:
             if assignment is None:
                 existing[e["id"]] = _own_assignment(e["raw_album"], e["raw_track_name"],
@@ -784,7 +789,7 @@ def import_metadata(entries: List[Tuple[str, Dict[str, Any]]], *, sink: FileSink
                     else:
                         al_id, minted = albums.resolve(dir_path, album_title, album_artist_name,
                                                        batch_discs[dir_path])
-                        if album_title == LOOSE:
+                        if minted and album_title == LOOSE:
                             _ensure_album(db, al_id, album_title, album_artist_name)
                         album = db.query(Album).filter(Album.id == al_id).first()
                         if not album:
@@ -1363,6 +1368,9 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                                                 WHERE id = :a"""), {"a": v.album_id})
                             db.execute(text("DELETE FROM album_genres WHERE album_id = :a "
                                             "AND source <> 'filetag'"), {"a": v.album_id})
+                            # written of that release, picked as one: not of his loose tracks
+                            for t in ("album_descriptions", "seed_picks"):
+                                db.execute(text(f"DELETE FROM {t} WHERE album_id = :a"), {"a": v.album_id})
                         _update_album_uuid(db, v.album_id, target)
                     else:
                         _merge_album_variants(db, target, variant_ids=[vid])
@@ -1375,11 +1383,16 @@ def move_albums(moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]], sin
                                               AND artist_id <> :r"""),
                                    {"a": target, "r": str(_ensure_artist(db, credit))})
                     touched_albums.update({v.album_id, target})
-                db.execute(text("""UPDATE album_variants SET raw_title = :t, raw_artist = :c
+                # a copy of an artist's loose tracks is no edition of a
+                # release: what bound it to one stays behind with its album
+                db.execute(text("""UPDATE album_variants SET raw_title = :t, raw_artist = :c,
+                                          release_mbid = CASE WHEN :loose THEN NULL ELSE release_mbid END,
+                                          edition = CASE WHEN :loose THEN NULL ELSE edition END,
+                                          positional_bound = positional_bound AND NOT :loose
                                     WHERE album_id = :a AND directory_path = :d
                                       AND hqp_endpoint_id IS NOT DISTINCT FROM :e"""),
                            {"t": title, "c": credit, "a": target, "d": v.directory_path,
-                            "e": sink.hqp_endpoint_id})
+                            "e": sink.hqp_endpoint_id, "loose": title == LOOSE})
             else:
                 for fid, t, c, d in files:
                     target, minted = albums.resolve(v.directory_path, t, c,
@@ -1474,51 +1487,61 @@ def move_loose_tracks() -> Dict[str, int]:
     mover, as a scan's re-read of their folders would move them (the data
     step loose_tracks_v1). The rule runs over each whole folder from the
     rows' stored tags, as _classify_dirs runs it — no file is read — with the
-    canon's verdict on the folder's copies (bound_groups). Only the rows it
+    canon's verdict on the folder's copies (bound_files). Only the rows it
     makes loose move: an older scan's other differences (a copy credited to
-    its first file's artist) are each folder's next re-read's. Then the
-    filetag genres of the albums it touched are derived again. Idempotent:
-    a second run finds every loose row in its artist's loose tracks."""
+    its first file's artist) are each folder's next re-read's. The folders a
+    part at a time (db_pool.ID_BATCH, MEM-BOUND-1), each part's moves and the
+    filetag genres of the albums they touched in one transaction, so a run
+    cut short leaves no album whose genres its files no longer make.
+    Idempotent: a second run finds every loose row in its artist's loose
+    tracks."""
     stats = {"copies": 0, "files": 0}
     sinks = [LOCAL_FILES] + [FileSink("hqplayer", r["e"]) for r in db_query(
         "SELECT DISTINCT hqp_endpoint_id AS e FROM album_variants WHERE location = 'hqplayer'"
         " AND hqp_endpoint_id IS NOT NULL")]
-    touched: Set[str] = set()
+    touched_all: Set[str] = set()
     for sink in sinks:
         local = sink.location == "local"
         path_col = "file_path" if local else "hqp_path"
         cue_filter = "AND f.cue_start_seconds IS NULL" if local else ""
-        by_dir: Dict[str, list] = defaultdict(list)
-        for r in db_query(f"""
-            SELECT f.id, av.id AS vid, av.directory_path AS d, av.raw_title, av.raw_artist,
-                   f.raw_album, f.disc_number, f.track_number, f.raw_album_artist, f.raw_artist AS artist,
-                   f.{path_col} AS file_path
-              FROM album_variants av JOIN {sink.files_table} f ON f.album_variant_id = av.id
-             WHERE av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s {cue_filter}""",
-                          {"e": sink.hqp_endpoint_id}):
-            by_dir[r["d"]].append(r)
-        bound = bound_groups(by_dir, sink)
-        moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]] = {}
-        for d, rows in by_dir.items():
-            files = [{"album": r["raw_album"], "disc": r["disc_number"], "track": r["track_number"],
-                      "artist_key": r["raw_album_artist"] or r["artist"], "artist": r["artist"],
-                      "path": r["file_path"]} for r in rows]
-            assignment = assign_dir_albums(d, files, bound.get(d, frozenset()))
-            if assignment is None:
+        dirs = [r["d"] for r in db_query(
+            "SELECT DISTINCT directory_path AS d FROM album_variants"
+            " WHERE hqp_endpoint_id IS NOT DISTINCT FROM %(e)s ORDER BY 1", {"e": sink.hqp_endpoint_id})]
+        for part in id_batches(dirs):
+            by_dir: Dict[str, list] = defaultdict(list)
+            for r in db_query(f"""
+                SELECT f.id, av.id AS vid, av.directory_path AS d, av.raw_title, av.raw_artist,
+                       f.raw_album, f.disc_number, f.track_number, f.raw_album_artist,
+                       f.raw_artist AS artist, f.{path_col} AS file_path
+                  FROM album_variants av JOIN {sink.files_table} f ON f.album_variant_id = av.id
+                 WHERE av.directory_path = ANY(%(d)s)
+                   AND av.hqp_endpoint_id IS NOT DISTINCT FROM %(e)s {cue_filter}""",
+                              {"d": part, "e": sink.hqp_endpoint_id}):
+                by_dir[r["d"]].append(r)
+            bound = bound_files(by_dir, sink)
+            moves: Dict[int, List[Tuple[int, str, str, Optional[int]]]] = {}
+            for d, rows in by_dir.items():
+                files = [{"album": r["raw_album"], "disc": r["disc_number"], "track": r["track_number"],
+                          "artist_key": r["raw_album_artist"] or r["artist"], "artist": r["artist"],
+                          "path": r["file_path"]} for r in rows]
+                assignment = assign_dir_albums(d, files, bound.get(d))
+                if assignment is None:
+                    continue
+                for r in rows:
+                    title, credit = assignment[r["file_path"]][:2]
+                    if (title == LOOSE and r["raw_title"] is not None and r["raw_artist"] is not None
+                            and group_key(r["raw_title"], r["raw_artist"]) != group_key(title, credit)):
+                        moves.setdefault(r["vid"], []).append((r["id"], title, credit, r["disc_number"]))
+            if not moves:
                 continue
-            for r in rows:
-                title, credit = assignment[r["file_path"]][:2]
-                if (title == LOOSE and r["raw_title"] is not None and r["raw_artist"] is not None
-                        and group_key(r["raw_title"], r["raw_artist"]) != group_key(title, credit)):
-                    moves.setdefault(r["vid"], []).append((r["id"], title, credit, r["disc_number"]))
-        if moves:
+            touched: Set[str] = set()
+            with get_db_context() as db:
+                stats["files"] += move_albums(moves, sink, touched, db)
+                derive_filetag_genres(db, touched)
+                db.commit()
             stats["copies"] += len(moves)
-            stats["files"] += move_albums(moves, sink, touched)
-    if touched:
-        with get_db_context() as db:
-            derive_filetag_genres(db, touched)
-            db.commit()
-    stats["albums_touched"] = len(touched)
+            touched_all |= touched
+    stats["albums_touched"] = len(touched_all)
     return stats
 
 

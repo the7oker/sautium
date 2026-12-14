@@ -20,7 +20,7 @@ def _f(path, artist, album=None, track=None, disc=None, album_artist=None):
             "artist": artist, "path": path}
 
 
-def _assigned(d, files, bound=frozenset(), **kw):
+def _assigned(d, files, bound=None, **kw):
     out = assign_dir_albums(d, files, bound, **kw)
     return None if out is None else {v[:2] for v in out.values()}
 
@@ -101,17 +101,43 @@ def test_the_owner_s_own_words_for_a_folder_stay_albums():
 
 def test_a_copy_the_canon_bound_keeps_its_album():
     """§9: the canon's verdict is the rule's input — a group of the folder's
-    that a bound copy holds stays where it is, the folder album or the album
-    a bracketed leaf was lifted out as."""
+    whose files sit in a bound copy stays where it is, the folder album or
+    the album a bracketed leaf was lifted out as, and a file read later
+    joins it."""
     d = "/m/Aero Chord"
     files = [_f(f"{d}/{n}.flac", "Aero Chord") for n in ("Surface", "Boundless", "Shadows")]
-    assert _assigned(d, files, frozenset({group_key("Aero Chord", "Aero Chord")})) == {("Aero Chord", "Aero Chord")}
+    held = {files[0]["path"]: ("Aero Chord", "Aero Chord"), files[1]["path"]: ("Aero Chord", "Aero Chord")}
+    assert _assigned(d, files, held) == {("Aero Chord", "Aero Chord")}
     d = "/m/Artist/Album Title/[TR24]"
     files = [_f(f"{d}/{n}.flac", "Artist") for n in ("One", "Two", "Three")]
     assert _assigned(d, files) == {(LOOSE, "Artist")}
-    assert _assigned(d, files, frozenset({group_key("Album Title", "Artist")})) == {("Album Title", "Artist")}
-    # a verdict on another group of the folder lifts nothing
-    assert _assigned(d, files, frozenset({group_key("Other", "Artist")})) == {(LOOSE, "Artist")}
+    assert _assigned(d, files, {f["path"]: ("Album Title", "Artist") for f in files}) == \
+        {("Album Title", "Artist")}
+    # a verdict on another copy of the folder lifts nothing
+    assert _assigned(d, files, {f"{d}/Elsewhere.flac": ("Other", "Artist")}) == {(LOOSE, "Artist")}
+
+
+def test_a_bound_copy_an_older_scan_credited_otherwise_keeps_its_album():
+    """The verdict is on the copy: one an older scan stored under another
+    credit than the rule now gives it (its first file's artist) is still the
+    copy the canon bound, and stays."""
+    d = "/m/Aero Chord"
+    files = [_f(f"{d}/{n}.flac", "Aero Chord") for n in ("Surface", "Boundless")]
+    stored = ("Aero Chord", "Aero Chord feat. Mo")
+    assert group_key(*stored) != group_key("Aero Chord", "Aero Chord")
+    assert _assigned(d, files, {f["path"]: stored for f in files}) == {stored}
+
+
+def test_a_credit_that_names_no_artist_gathers_no_loose_tracks():
+    """A Various Artists pile in a folder of that name, or in a mark under
+    it, and a pile its tags credit to "VA": no artist's loose tracks."""
+    for d in ("/m/Various Artists", "/m/Various Artists/[MP3]"):
+        files = [_f(f"{d}/{a}.flac", a, album=f"{a} EP", track=1, album_artist=VARIOUS_ARTISTS)
+                 for a in ("Ana", "Bo", "Cy")]
+        assert LOOSE not in {t for t, _c in _assigned(d, files)}
+    d = "/m/Trap/[MP3]"
+    files = [_f(f"{d}/{n}.flac", n, album_artist="VA") for n in ("One", "Two")]
+    assert _assigned(d, files) == {("[MP3]", "VA")}
 
 
 def test_the_lifted_title_is_the_nearest_folder_that_is_no_mark():

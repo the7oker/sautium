@@ -194,14 +194,16 @@ the edition reset (`mb_split_editions`) leave it as it is. It holds no
 release group (`chk_albums_loose_ungrouped`): no canon tier gives it one,
 it is never arriving, and an album that goes into it whole leaves its
 group, year, cover and the group's genres behind. **The canon has the last
-word**: the cascade asks each of its copies alone, named by its folder (a
+word**: the cascade asks each of its copies alone that holds the artist's
+tracks only (a lift moves the whole folder), named by its folder (a
 bracketed leaf by its nearest ancestor that is no mark,
 `album_identity.lifted_title`); a copy that verifies against one release
 group by the bidirectional gate leaves it as that album, the move and the
 group in one transaction (`canon.content._lift`), and the folder rule reads
-the verdict (`scanner.CANON_BOUND`: a group the cascade, the positional
-tier or the person gave — never the AI canon's, never the mint's) as its
-input, so the copy stays out. A share carries the kind; a row that arrived
+the verdict on the copy its files sit in (`scanner.bound_files`,
+`CANON_BOUND`: a group the cascade, the positional tier or the person gave
+— never the AI canon's, never the mint's) as its input, so the copy stays
+out, whatever credit an older scan stored for it. A share carries the kind; a row that arrived
 without it takes it from the files' scan. **A file's title and
 primary artist are a function of the file and MusicBrainz alone** (since
 2026-12-02, CANON-SYNC-1; `canon.occurrence.file_identity`): its tag's

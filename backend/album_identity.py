@@ -41,6 +41,8 @@ from discography import release_match_key
 from uuid_utils import normalize
 
 VARIOUS_ARTISTS = "Various Artists"
+# A credit that names no artist: never anyone's loose tracks
+_NO_ARTIST = frozenset(normalize(n) for n in (VARIOUS_ARTISTS, "Various", "VA", "Various Artist"))
 
 # An artist's loose tracks (SINGLES-1, B-400): the groups the folder rule
 # would title by a folder whose name says no album is there — the artist's
@@ -144,10 +146,14 @@ def _loose_credit(folder_name: str, container: str, credit: str, group: List[dic
     if untagged and _numbered_tracklist(group):
         return None
     if credit != VARIOUS_ARTISTS:
+        if normalize(credit) in _NO_ARTIST:
+            return None
         if bracket_mark(folder_name) or normalize(folder_name) == normalize(credit):
             return credit
         return None
     want = normalize(container)
+    if want in _NO_ARTIST:
+        return None
     for f in group:
         for name in (f["artist_key"], f.get("artist")):
             if name and name.strip() and normalize(name) == want:
@@ -257,7 +263,8 @@ def _rep_artist(group: List[dict]) -> str:
 
 
 def assign_dir_albums(
-    directory_path: str, files: List[dict], bound: frozenset = frozenset(), nominate: bool = True,
+    directory_path: str, files: List[dict], bound: Optional[Dict[str, Tuple[str, str]]] = None,
+    nominate: bool = True,
 ) -> Optional[Dict[str, Tuple[str, str, Optional[int], Optional[int]]]]:
     """Map each file in a directory to ``(album_title, album_artist,
     track_override, disc_override)``, or ``None`` when the directory is a plain
@@ -271,13 +278,16 @@ def assign_dir_albums(
     A group the folder would title (a fold, or a group with no album tag) is
     an artist's loose tracks when its folder's name says no album is here
     (_loose_credit): it takes the title LOOSE and that artist as its credit.
-    The canon has the last word (SINGLES-1 §9): ``bound`` holds the groups
-    (group_key) of the folder's copies whose album the canon bound to a
-    release — a copy found as a folder album, or one the canon lifted out of
-    the artist's loose tracks under its lifted_title — and such a group keeps
-    that assignment. ``nominate`` False is the rule before SINGLES-1: what an
-    older copy was minted under (scanner.backfill_variant_groups).
+    The canon has the last word (SINGLES-1 §9): ``bound`` maps each file of
+    the folder that sits in a copy whose album the canon bound to a release
+    (scanner.bound_files) to that copy's raw group — a copy found as a folder
+    album, or one the canon lifted out of the artist's loose tracks under its
+    lifted_title — and a group holding such a file keeps that copy's group,
+    whatever credit an older scan stored for it. ``nominate`` False is the
+    rule before SINGLES-1: what an older copy was minted under
+    (scanner.backfill_variant_groups).
     """
+    bound = bound or {}
     folder_name = os.path.basename((directory_path or "").replace("\\", "/").rstrip("/"))
     names = _folder_names(directory_path)
     container = names[1] if bracket_mark(folder_name) and len(names) > 1 else folder_name
@@ -286,12 +296,10 @@ def assign_dir_albums(
         if not nominate:
             return title, credit
         loose = _loose_credit(folder_name, container, credit, group, untagged)
-        if loose is None or group_key(title, credit) in bound:
+        if loose is None:
             return title, credit
-        lifted = lifted_title(directory_path)
-        if group_key(lifted, loose) in bound:
-            return lifted, loose
-        return LOOSE, loose
+        held = Counter(bound[f["path"]] for f in group if f["path"] in bound)
+        return held.most_common(1)[0][0] if held else (LOOSE, loose)
 
     groups: Dict[str, List[dict]] = defaultdict(list)
     for f in files:

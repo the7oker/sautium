@@ -61,7 +61,7 @@ def _old_rule(monkeypatch):
     """The folder rule before SINGLES-1: no group is nominated."""
     real = scanner.assign_dir_albums
     monkeypatch.setattr(scanner, "assign_dir_albums",
-                        lambda d, files, bound=frozenset(), nominate=True: real(d, files, bound, nominate=False))
+                        lambda d, files, bound=None, nominate=True: real(d, files, bound, nominate=False))
     return real
 
 
@@ -128,10 +128,19 @@ def test_the_data_step_moves_what_the_rule_makes_loose_once_and_no_track_id(cur,
     assert before["Aero Chord/[TR24]"][1] == "[TR24]"
     # Bo's folder album the canon bound stays; Aero Chord's the AI canon
     # judged keeps no copy out (§9)
+    # Bo's copy an older scan credited to its first file's guest: still the
+    # copy the canon bound
     cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' WHERE id = %s",
                 (RG, before["Music/Bo"][0]))
+    cur.execute("UPDATE album_variants SET raw_artist = 'Bo feat. Mo' WHERE album_id = %s",
+                (before["Music/Bo"][0],))
     cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'ai', release_year = 2016 "
                 "WHERE id = %s", (str(uuid.uuid4()), old))
+    cur.execute("UPDATE album_variants SET release_mbid = %s, edition = 'Deluxe' WHERE album_id = %s",
+                (str(uuid.uuid4()), old))
+    cur.execute("INSERT INTO album_descriptions (album_id, source, content) VALUES (%s, 'agent', 'An EP.')",
+                (old,))
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (old,))
     session = str(uuid.uuid4())
     cur.execute("INSERT INTO listening_sessions (id, origin, title, origin_album_id) "
                 "VALUES (%s, 'album', 'Aero Chord', %s)", (session, old))
@@ -142,13 +151,18 @@ def test_the_data_step_moves_what_the_rule_makes_loose_once_and_no_track_id(cur,
     after = _copies(cur)
     assert after["Music/Aero Chord"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
     assert after["Aero Chord/[TR24]"] == (bucket, LOOSE_NAME, True, None, None, LOOSE, "Aero Chord")
-    assert after["Music/Bo"] == (before["Music/Bo"][0], "Bo", False, RG, "overlap_verified", "Bo", "Bo")
+    assert after["Music/Bo"] == (before["Music/Bo"][0], "Bo", False, RG, "overlap_verified", "Bo", "Bo feat. Mo")
     assert after["Aero Chord/Surface EP"] == before["Aero Chord/Surface EP"]
     cur.execute("SELECT count(*) FROM albums WHERE id = ANY(%s::uuid[])",
                 ([old, before["Aero Chord/[TR24]"][0]],))
     assert cur.fetchone() == (0,)
     cur.execute("SELECT release_year FROM albums WHERE id = %s", (bucket,))
     assert cur.fetchone() == (None,)
+    cur.execute("""SELECT (SELECT count(*) FROM album_descriptions WHERE album_id = %(b)s),
+                          (SELECT count(*) FROM seed_picks WHERE album_id = %(b)s),
+                          (SELECT count(*) FROM album_variants WHERE album_id = %(b)s
+                              AND (release_mbid IS NOT NULL OR edition IS NOT NULL))""", {"b": bucket})
+    assert cur.fetchone() == (0, 0, 0)
     cur.execute("SELECT origin_album_id::text FROM listening_sessions WHERE id = %s", (session,))
     assert cur.fetchone() == (bucket,)
     assert _track_ids(cur) == ids
@@ -178,6 +192,14 @@ def test_an_artist_rename_rekeys_the_bucket_and_a_renormalisation_keeps_it(cur, 
     with SessionLocal() as db:
         assert _verify_identities(db)["albums_single_primary"] == 0
         assert _renormalize_albums(db, dry_run=True)["changing"] == 0
+    # a file read later joins the copy its folder holds: the album keeps the
+    # credit the canon gave it, the tags' old name is no second one
+    _flac(template, library / "Aero Chord" / "Ascend.flac", "Ascend", "Aero Chord")
+    assert _scan()["added"] == 1
+    assert {v[:3] for v in _copies(cur).values()} == {(renamed, LOOSE_NAME, True)}
+    cur.execute("SELECT a.name FROM album_artists aa JOIN artists a ON a.id = aa.artist_id "
+                "WHERE aa.album_id = %s", (renamed,))
+    assert cur.fetchall() == [("Aero Chord Music",)]
 
 
 # -- the canon's last word (§9) ------------------------------------------------
@@ -263,6 +285,27 @@ def test_a_copy_the_cascade_does_not_bind_stays_in_the_loose_tracks(node, cur, l
     assert {v[:4] for v in _copies(cur).values()} == {(bucket, LOOSE_NAME, True, None)}
 
 
+def test_a_copy_holding_another_artist_s_track_is_no_release_of_his(node, cur, library, template):
+    """The lift moves the whole folder: a copy that holds the artist's whole
+    release and a guest's track besides (an artist's remixes and features,
+    Q3) is not lifted on his tracks alone; without the guest's it is."""
+    for t in TITLES:
+        _flac(template, library / "Artist" / f"{t}.flac", t, "Artist", album=f"{t} (Single)")
+    _flac(template, library / "Artist" / "Guest Song.flac", "Guest Song", "Guest", album="Guest Single")
+    _scan()
+    bucket = str(loose_album_uuid("Artist"))
+    assert {v[:2] for v in _copies(cur).values()} == {(bucket, LOOSE_NAME)}
+    with node.cursor() as c:
+        _release(c)
+    assert _apply()["lifted"] == 0
+    assert {v[:2] for v in _copies(cur).values()} == {(bucket, LOOSE_NAME)}
+    # without the guest's file (gone from the catalogue) the copy is his
+    # release, whose whole tracklist needs no title to pass the gate
+    cur.execute("DELETE FROM media_files WHERE file_path LIKE %s", ("%/Guest Song.flac",))
+    assert _apply()["lifted"] == 1
+    assert _copies(cur)["Music/Artist"][:4] == (str(album_uuid("Artist", "Artist")), "Artist", False, RG)
+
+
 def test_the_canon_never_gives_the_loose_tracks_a_group(node, cur, library, template):
     """Two folders of singles whose tracks together are one release: the
     bucket's tracks bind their recordings as any album's do, but neither
@@ -316,6 +359,17 @@ def test_a_share_carries_the_kind_and_a_scan_corrects_a_row_from_before(cur, lib
             seed_import.insert_structural(conn, {"albums": [row]}, fold=False)
             cur.execute("SELECT loose, imported FROM albums WHERE id = %s", (bucket,))
             assert cur.fetchone() == (not before_the_kind, True)
+        # a bundle that names a group with an artist's loose tracks: another
+        # node's word, dropped at the door, the rest of the batch kept
+        cur.execute("TRUNCATE tracks, albums, artists CASCADE")
+        other = {**rows[0], "id": str(uuid.uuid4()), "title": "Kino", "loose": False,
+                 "musicbrainz_id": RG, "mb_match_confidence": "overlap_verified"}
+        seed_import.insert_structural(
+            conn, {"albums": [{**rows[0], "musicbrainz_id": RG, "mb_match_confidence": "overlap_verified"},
+                              other]}, fold=False)
+        cur.execute("SELECT id::text, loose, musicbrainz_id::text, mb_match_confidence::text FROM albums "
+                    "ORDER BY loose")
+        assert cur.fetchall() == [(other["id"], False, RG, "overlap_verified"), (bucket, True, None, None)]
     finally:
         conn.close()
     # a row a bundle from before the kind brought takes it from the files' scan

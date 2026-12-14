@@ -840,20 +840,23 @@ def _loose_copies(artist_id, albums: list) -> list:
     """The copies of the artist's loose tracks among `albums`, each a
     candidate release of its own (SINGLES-1 §9): its folder, where it is
     held, the title it would take lifted (album_identity.lifted_title) and
-    the artist's own tracks in it, which the cascade's fractions count."""
+    its tracks, which the cascade's fractions count. A lift moves the whole
+    folder, so only a copy every track of which is the artist's is asked:
+    one that holds another artist's (the remixes and features of Q3) is no
+    release of his, whatever of his it holds."""
     from album_identity import lifted_title
     rows = db_query("""
         SELECT av.id AS variant, av.album_id::text AS album_id, av.directory_path,
                av.raw_artist, av.location::text AS location, av.hqp_endpoint_id,
-               count(DISTINCT t.id) AS ntracks
+               count(DISTINCT mf.track_id) AS ntracks
           FROM albums a
           JOIN album_variants av ON av.album_id = a.id
           JOIN owned_files mf ON mf.album_variant_id = av.id
-          JOIN tracks t ON t.id = mf.track_id
-          JOIN track_artists ta2 ON ta2.track_id = t.id AND ta2.role = 'primary'
-           AND ta2.artist_id = %(id)s::uuid
          WHERE a.id = ANY(%(albums)s::uuid[]) AND a.loose
-         GROUP BY av.id ORDER BY av.id""", {"id": str(artist_id), "albums": albums})
+         GROUP BY av.id
+        HAVING bool_and(EXISTS (SELECT 1 FROM track_artists ta2 WHERE ta2.track_id = mf.track_id
+                                   AND ta2.role = 'primary' AND ta2.artist_id = %(id)s::uuid))
+         ORDER BY av.id""", {"id": str(artist_id), "albums": albums})
     return [{**r, "title": lifted_title(r["directory_path"])} for r in rows]
 
 
@@ -912,7 +915,8 @@ def resolve_artist(artist_id, name: str, take_arriving: bool = True) -> dict:
 
     An artist's loose tracks (albums.loose) are no release: the cascade binds
     their tracks' recordings as any album's, and never asks for a group. Each
-    of their copies is asked alone instead — the cascade's passes over the
+    of their copies that is the artist's alone (_loose_copies) is asked
+    alone instead — the cascade's passes over the
     copy's own tracks, then the group's bidirectional gate, named by the
     title it would take (SINGLES-1 §9): a copy that verifies against ONE
     release group is `lifts`, which apply_artist moves out of the loose
