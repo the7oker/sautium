@@ -3110,7 +3110,9 @@ TERMS-1 (B-411) on LEGAL-TERMS-1, the owner's answers of 2026-12-13
 - **Clause 8's stop is a local list** (`withheld_records`), per track and
   kind of record, honoured by every serve path of the kind and deleting
   nothing; a CLI writes it (`python -m withhold`), no page: rightholder
-  letters reach the maintainer, not a node's owner.
+  letters reach the maintainer, not a node's owner. The life-data merge
+  carries it by track and kind, and never the acceptance: a node set up
+  anew asks for the terms again (the owner's answers of 2026-12-14).
 
 ## Known Gotchas
 

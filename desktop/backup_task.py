@@ -113,7 +113,8 @@ def describe_event(ev: dict, job: str = "Backup") -> str:
 _MERGE_LABELS = (("listens", "listens"), ("sessions", "sessions"), ("friends", "friends"),
                  ("messages", "messages"), ("chats", "AI chats"), ("gear", "gear"),
                  ("settings", "settings"), ("rotations", "rotation records"),
-                 ("demo_plays", "demo plays"), ("witness", "witness records"))
+                 ("demo_plays", "demo plays"), ("witness", "witness records"),
+                 ("withheld", "withheld records"))
 
 
 def _describe_merge(ev: dict, job: str) -> str:
@@ -125,6 +126,8 @@ def _describe_merge(ev: dict, job: str) -> str:
     if w.get("listens") or w.get("sessions"):
         text += (f" · {w.get('listens', 0):,} listens and {w.get('sessions', 0):,} sessions wait for "
                  f"tracks this node does not know yet")
+    if w.get("withheld"):
+        text += f" · {w['withheld']:,} withheld records wait for tracks this node does not know yet"
     return text
 
 
