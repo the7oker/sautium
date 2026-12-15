@@ -298,6 +298,7 @@ const out = {};
 
 def _sheet_code() -> str:
     return "\n".join([
+        _between(SHELL, "  const SHEET_CLAIM", "\n  // The transport button spins"),
         _between(SHELL, "  async function onceInFlight(el, fn) {", "\n  /* Per-key write chain"),
         _between(SHELL, "  function copyButtonHtml(attr, label) {", "\n  // The demo channel's runtime"),
         _between(SHELL, "  function readAsShown(el) {", "\n  /* ---------- Notices: toasts"),

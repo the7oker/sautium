@@ -586,8 +586,33 @@ The script sets `--sheet-drag` alone; the stylesheet maps it onto the box
 that moves in each layout. A control inside a sheet that drags (a scrubber,
 a slider) carries `data-own-drag` — a field needs none — or a drag that
 lands on it moves the sheet; a sheet's header zone is `touch-action: none`.
-`tests/test_sheet_drag_js.py` runs the two sheets as written on
+`tests/test_sheet_drag_js.py` runs the sheets as written on
 `tests/dom_page.js`, a page under Node for app-shell's sheets (B-242).
+
+**A handle promises the drag** (since 2026-12-15, B-450, the owner's
+answers): every sheet that draws `.sheet-handle` leaves by it, and a sheet
+that does not drag draws none.
+
+- The add-gear family wires it with `addGearDrag(overlay, close)` right after
+  its own close is made — the overlay is the scrim, `.add-gear-sheet` the
+  card, the handle and `.add-gear-head` the header; a filter's name card the
+  same on `.hqp-card` / `.hqp-card-bar`. `close` is the sheet's own, the one
+  its × runs (a picker's answers no pick, Backup's stops listening): a
+  half-filled form drops what was typed, as the scrim and × do. A new sheet
+  of the family is wired the same way, or the count in
+  `test_every_sheet_with_a_handle_drags_through_its_own_close` fails.
+- While the data terms ask, a drag is **Not now** — the button's own answer
+  (`reply`); opened from Network after Accept, a close. A close may return
+  its promise: the sheet stays away until it settles, and one the node
+  refused springs back with its words. The identity sheet's drag is its ×
+  (it has no scrim close; the node's next word asks again).
+- No drag, and no handle: the full-screen sheets (Queue, AI assistant, the
+  filter and modulator picker, Peak meter, Compare by ear), every
+  `<dialog>` card (`confirmDestructive`, `notifyDialog`, the details cards,
+  Sort albums by, Pick variant) and the tablet's section windows.
+- On the tablet no card draws its handle — More's nor the add-gear family's;
+  the card's head takes the handle's room, so the title stands where it
+  stood, and the head still drags.
 
 ### Notices — messages that need no decision
 

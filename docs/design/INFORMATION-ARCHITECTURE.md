@@ -439,6 +439,8 @@ current tab stack (changes hash).
 | **AI FAB chat** | Tap FAB | Sheet with chat messages + session list; closes tap-outside or chevron-down |
 | **"+" inline bar** | Tap "+" on a track row, or + Queue on an album | "Add to: [Next] · [End]" inside the row; the same "+", turned ×, closes it |
 | **More drawer** | Tap More tab | Bottom sheet with entry list; a row closes it and opens its section |
+| **A sheet with a handle** | A row or button that asks for a form, a pick or a card (the add-gear family: a friend's name, invite links, Profile's email, password, Last.fm, ListenBrainz and profile sheets, Add gear, a setting's picker, the AI key, Diagnostics for support, the data terms, Backup, Add a device, the host's diagnostics, the identity sheet, Add device by address, Music folder; HQPlayer's card of a filter's name) | Bottom sheet (a centred card on the tablet, which draws no handle); its × and a scrim tap close it, and on a touch screen a drag down from its handle or head, or from its body at the body's top, through the same close (since 2026-12-15, SHEETS-DRAG-1, B-450) — a half-filled form drops what was typed, a picker answers no pick. While the data terms ask, the drag is Not now; the identity sheet has no scrim close, and its drag is its × |
+| **No drag** | — | The full-screen sheets (Queue, AI assistant, the filter and modulator picker, Peak meter, Compare by ear) and every centred `<dialog>` card — the confirms, Sign out's choice, the notices that must not be missed, the details cards, Sort albums by and Pick variant, which draw no handle (B-450) |
 
 ---
 
@@ -936,7 +938,7 @@ Chrome mapping:
 | Now Playing | full-screen sheet | the same sheet at its native 360px as a centred card over a scrim; the chevron, a scrim tap, Escape or a drag down closes it; it scrolls as a whole, cover included, exactly like the phone |
 | Queue | full-screen over Now Playing | centred card in the same slot, stacked over Now Playing |
 | AI (master-detail) | full-screen, list ⇄ chat | centred card, list ⇄ chat unchanged |
-| Bottom sheets (add-gear style, HQP pickers) | bottom sheet | centred dialog |
+| Bottom sheets (add-gear style, HQP pickers) | bottom sheet | centred dialog; no handle on it (its head takes the handle's room), a drag down from the head still closes those with a handle on the phone (B-450) |
 | `<dialog>` confirms | centred, top layer | same |
 | Shelves (Home, Artist) | run under the right edge | the same — a cut tile is the scroll affordance, never a gutter |
 

@@ -1339,15 +1339,19 @@
   }
 
   // A drag down dismisses a sheet on a touch screen: Now Playing and the
-  // More drawer (B-418). One pointer stream, a finger's or a pen's; the mouse
+  // More drawer (B-418), and the sheets that draw a handle (B-450,
+  // addGearDrag). One pointer stream, a finger's or a pen's; the mouse
   // keeps the chevron, the scrim, the close button and Escape.
   // - The sheet follows the finger by `--sheet-drag`, a transform the
   //   stylesheet puts on the box that moves in each layout: no layout runs.
   // - Released past a quarter of its visible height, or flung down at
   //   SHEET_FLING px/ms over its last SHEET_FLING_MS whatever the distance,
-  //   it leaves by `close`, the chevron's own; otherwise, or flung back up,
-  //   it springs back. Both are CSS transitions ended by their transitionend;
-  //   where the stylesheet runs none (reduced motion) the end is at once.
+  //   it leaves by `close`, the sheet's own (the chevron's, the ×'s);
+  //   otherwise, or flung back up, it springs back. Both are CSS transitions
+  //   ended by their transitionend; where the stylesheet runs none (reduced
+  //   motion) the end is at once. A close that waits for the node (the
+  //   terms' Not now) returns its promise: the sheet stays away until it
+  //   settles, and one the node refused is still there and springs back.
   // - Scrolling wins: a touch is the sheet's only on its header (`zone`) or
   //   where nothing between the finger and the sheet is scrolled off its top
   //   as it lands; a control that drags (the seek bar, a range) keeps its
@@ -1437,7 +1441,11 @@
       const speed = t1 > t0 ? (y1 - y0) / (t1 - t0) : 0;
       const height = Math.min(cardEl.getBoundingClientRect().height, window.innerHeight);
       if (speed >= SHEET_FLING || (y1 - y >= SHEET_SHARE * height && speed > -SHEET_FLING)) {
-        settle(window.innerHeight, () => { close(); rest(); });
+        settle(window.innerHeight, () => {
+          const answered = close();
+          if (answered) answered.then(() => settle(0, rest));
+          else rest();
+        });
       } else {
         settle(0, rest);
       }
@@ -1449,6 +1457,15 @@
       if (taken) settle(0, rest);
     });
     return { rest };
+  }
+
+  // The sheets that draw a handle — a bottom sheet on the phone, a centred
+  // card on the tablet — are the add-gear family's (B-450; a name's card is
+  // HQPlayer's own): the overlay is the scrim, the card moves, the handle
+  // and the head are the header, and `close` is the sheet's own — its ×'s,
+  // and while the terms ask, Not now's.
+  function addGearDrag(overlay, close) {
+    return sheetDrag(overlay, { card: '.add-gear-sheet', zone: '.sheet-handle, .add-gear-head', close });
   }
 
   // The transport button spins while a start is in flight — a slow output's
@@ -6580,7 +6597,6 @@
     `).join('');
     const { el, close } = openModal(`
       <div class="confirm-sheet">
-        <div class="sheet-handle" aria-hidden="true"></div>
         <h4 class="sheet-title">Sort albums by</h4>
         <div class="sort-list">${rows}</div>
       </div>
@@ -6637,7 +6653,6 @@
         row(v.variant_id, variantLabel(v), v.variant_id === currentVid)).join('');
     const { el, close } = openModal(`
       <div class="confirm-sheet">
-        <div class="sheet-handle" aria-hidden="true"></div>
         <h4 class="sheet-title">Pick variant</h4>
         <div class="sort-list">${rows}</div>
       </div>
@@ -9892,6 +9907,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const msg = overlay.querySelector('#frMsg');
@@ -9967,6 +9983,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const listEl = overlay.querySelector('#tokenList');
@@ -10089,6 +10106,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const msg = overlay.querySelector('#tkMsgLine');
@@ -11342,6 +11360,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    sheetDrag(overlay, { card: '.hqp-card', zone: '.sheet-handle, .hqp-card-bar', close });
     // The second tap of a double-tap on ⓘ lands on the scrim: it repeats the
     // wish to open, it is not a wish to close.
     overlay.addEventListener('click', e => { if (e.target === overlay && e.detail < 2) close(); });
@@ -17062,6 +17081,7 @@
     `;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const codeInput = overlay.querySelector('#verifyCode');
@@ -17153,6 +17173,7 @@
     `;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const emailInput = overlay.querySelector('#setEmailInput');
@@ -17258,6 +17279,7 @@
     `;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const nameInput = overlay.querySelector('#idName');
@@ -17392,6 +17414,7 @@
     let wake = null;
     let done = false;
     const close = () => { if (wake) wake.abort(); overlay.remove(); };
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const msg = overlay.querySelector('#lfmMsg');
@@ -17487,6 +17510,7 @@
     if (submitToggle) submitToggle.addEventListener('click', () => submitToggle.classList.toggle('on'));
     setTimeout(() => input.focus(), 50);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const say = (text, tone) => { msg.style.color = tone; msg.textContent = text; };
@@ -17553,6 +17577,7 @@
     `;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     overlay.querySelector('[data-save]').addEventListener('click', async () => {
@@ -17618,6 +17643,7 @@
       `;
       document.body.appendChild(overlay);
       this.el = overlay;
+      addGearDrag(overlay, () => this.close());
       overlay.addEventListener('click', e => { if (e.target === overlay) this.close(); });
       overlay.querySelector('[data-close]').addEventListener('click', () => this.close());
       overlay.querySelectorAll('[data-cat]').forEach(btn => {
@@ -18078,6 +18104,7 @@
       `;
       document.body.appendChild(overlay);
       const close = () => overlay.remove();
+      addGearDrag(overlay, close);
       overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
       overlay.querySelector('[data-cancel]').addEventListener('click', close);
 
@@ -18403,6 +18430,7 @@
           - (list.clientHeight - current.offsetHeight) / 2;
       }
       const close = (id) => { overlay.remove(); resolve(id); };
+      addGearDrag(overlay, () => close(null));
       // The second tap of a double-tap on the trigger lands on the scrim: it
       // repeats the wish to open, it is not a wish to close.
       overlay.addEventListener('click', e => { if (e.target === overlay && e.detail < 2) close(null); });
@@ -18446,6 +18474,7 @@
     setTimeout(() => input.focus(), 50);
 
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
 
@@ -19595,6 +19624,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     overlay.querySelector('[data-later]').addEventListener('click', close);
@@ -19628,7 +19658,8 @@
      hand. Accept and Not now answer that text
      (its version and sha256) through one route; an answer on any page
      takes the asking sheet off every page. No scrim tap or Escape answers
-     for the person: the asking sheet leaves by its two buttons. */
+     for the person: the asking sheet leaves by its two buttons, and a drag
+     down is Not now's (B-450). */
   function termsAcceptedOn(t) {
     return (t.accepted || []).find(a => a.version === t.version) || null;
   }
@@ -19676,13 +19707,14 @@
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
     if (accepted) {
+      addGearDrag(overlay, close);
       overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
       overlay.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', close));
       return;
     }
     const msg = overlay.querySelector('[data-msg]');
     const buttons = [...overlay.querySelectorAll('[data-answer]')];
-    buttons.forEach(btn => btn.addEventListener('click', () => onceInFlight(overlay, async () => {
+    const reply = btn => onceInFlight(overlay, async () => {
       const answer = btn.dataset.answer;
       buttons.forEach(b => { b.disabled = true; });
       msg.textContent = '';
@@ -19707,7 +19739,10 @@
       } finally {
         buttons.forEach(b => { b.disabled = false; });
       }
-    })));
+    });
+    buttons.forEach(btn => btn.addEventListener('click', () => reply(btn)));
+    // a drag down is Not now, its button's own answer (B-450)
+    addGearDrag(overlay, () => reply(overlay.querySelector('[data-answer="not_now"]')));
   }
   // The node's word on the terms: it asks — the sheet opens, if none is
   // open — or it was answered on some page, and a sheet that asked leaves
@@ -19826,6 +19861,7 @@
     }
     const sub = libraryWake.on(refresh);
     const close = () => { sub.abort(); overlay.remove(); };
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     start.addEventListener('click', () => onceInFlight(start, async () => {
@@ -19904,6 +19940,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const p = html => `<p style="margin:0;color:var(--color-text-muted);font-size:calc(12.5*var(--px));line-height:1.5;">${html}</p>`;
@@ -20010,6 +20047,7 @@
     }
     const sub = libraryWake.on(paint);
     const close = () => { sub.abort(); overlay.remove(); };
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     collect.addEventListener('click', () => onceInFlight(collect, async () => {
@@ -20080,6 +20118,7 @@
     const pass = overlay.querySelector('[data-key-pass]');
     const keepBox = overlay.querySelector('[data-key-keep]');
     const close = () => { keySheetOpen = false; overlay.remove(); };
+    addGearDrag(overlay, close);
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const act = async (button, call) => {
       if (!noPassword && !pass.value) { line.textContent = "Type the account's password."; return; }
@@ -21114,6 +21153,7 @@
       </div>`;
     document.body.appendChild(overlay);
     const close = () => overlay.remove();
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     const input = overlay.querySelector('[data-dlna-url]');
@@ -23604,6 +23644,7 @@
     // own listing counts its files, and is asked for by a tap alone.
     const sub = libraryWake.on(() => { if (at === null) show(null); });
     const close = () => { sub.abort(); overlay.remove(); };
+    addGearDrag(overlay, close);
     overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
     overlay.querySelector('[data-cancel]').addEventListener('click', close);
     use.addEventListener('click', () => onceInFlight(overlay, async () => {
