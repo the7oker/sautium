@@ -2780,6 +2780,87 @@ def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, mo
     assert "rate_refused (modulator)" in caplog.text and "refused DMX7" not in caplog.text
 
 
+def _flac_at(rate: int) -> bytes:
+    """A FLAC stream's first bytes, its STREAMINFO declaring `rate`, 2
+    channels and 24 bits a sample; silence after it."""
+    import struct
+    packed = rate << 44 | 1 << 41 | 23 << 36
+    info = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + packed.to_bytes(8, "big") + b"\x00" * 16
+    return b"fLaC" + bytes((0x80, 0, 0, len(info))) + info + b"\x00" * 4096
+
+
+_DSD1024_LISTS = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2" shaper="4" volume="-3"/>',
+                  "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in enumerate(
+                      (0, 2822400, 5644800, 11289600, 22579200, 45158400, 49152000))) + "</GetRates>", 45158400)
+
+
+@pytest.mark.parametrize("filter,cause,claim", [
+    ("demo-sinc-a", "filter",
+     "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped on "
+     "this track. "),
+    ("demo-2s", "rate", "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. ")],
+    ids=["a 2^x filter", "a filter that converts across the families"])
+def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_ways_out(
+        traced, fake, monkeypatch, tmp_path, caplog, filter, cause, claim):
+    """B-465: HQPlayer on another machine, SDM at DSD1024 (45.1584 MHz),
+    stops at once on a 48 kHz stream. Its log is there, its adaptive output
+    rate unread, and the stream has no file row: the stop was "a decoding
+    problem". The stream's rate is the one its bytes declare to HQPlayer; at
+    a rate of the other family — a ceiling under every rate of the 48k
+    family HQPlayer lists, its DSD1024 alone — the verdict says what the
+    rates show and both ways out, each under its "if" — the rate to pick if
+    HQPlayer picks the rate itself, and the filter if it does not, or its
+    log where the filter converts across the families. Logged as a warning:
+    the start did not play."""
+    from hqp_rate_check import Sources
+    from playback import hqp_load
+    from streaming.base import TrackQuery
+    _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, filter=filter, refused=None, lists=_DSD1024_LISTS)
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)                 # HQPlayer elsewhere
+    monkeypatch.setattr(diag, "log_source", lambda link, info: {"kind": "none", "where": None})
+    monkeypatch.setattr(hqp_load, "sources", lambda openers: Sources({}, streamed=1))
+    provider = _GatedStream()
+    provider.data = _flac_at(48000)
+    proxy = streaming_service.get_proxy()
+    tok = proxy.mint(TrackQuery(artist="Artist", title="Stream 9", album="Album", duration=300.0,
+                                track_id="stream-9"), [(provider, None)])
+    assert proxy.wait_ready(tok, timeout=5).audio is not None
+    item = QueueItem(track_id="stream-9", media_file_id=None, source={"kind": "proxy", "token": tok},
+                     title="Stream 9", artist="Artist", album="Album", duration_seconds=300.0,
+                     preview=True, provider="stub")
+    fake.refuse_play.add(tok)
+    caplog.set_level(logging.INFO)
+    traced.queue_replace([item], play=True)
+    traced._queue.replace([item])
+    traced.queue_start()
+    a = _closed(timeout=10.0)
+    assert a.facts["rate"]["source"] == 48000 and a.facts["rate"]["inputs"]["adaptive"] is None, a.facts["rate"]
+    v = a.verdict
+    assert (v["code"], v["cause"], v["title"]) == ("rate_refused", cause, "HQPlayer refused the rate combination"), v
+    assert v["sentence"] == claim + (
+        "If HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate), the 48k family's rate it "
+        "can play this track at is DSD1024 (48k), above it.")
+    assert v["next"] == (
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. " + ("If it does not, pick a filter HQPlayer describes as Any."
+                                      if cause == "filter" else "If it does not, HQPlayer's log names the reason."))
+    assert "decoding" not in json.dumps(v)
+    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused ({cause})" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
+
+
+def test_a_start_hqplayer_did_not_play_is_logged_as_a_warning(traced, fake, monkeypatch, caplog):
+    """B-465: the node said a start HQPlayer opened and never played at
+    INFO, beside its routine lines."""
+    fake.refuse_play.add("A [TR24]/01.flac")
+    caplog.set_level(logging.INFO)
+    assert traced.select(1)
+    a = _closed(timeout=8.0)
+    assert a.verdict["code"] == "not_played", a.verdict
+    said = [r for r in caplog.records if f"attempt {a.id}: not_played" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
+
+
 _STOPPED = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="", position=0.0, length=0.0,
                        volume=-3.0)
 

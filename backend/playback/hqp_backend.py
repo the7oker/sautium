@@ -5504,13 +5504,16 @@ class HqpBackend(PlayerBackend):
         changed = diag.close(att, facts)
         self._last_closed = att
         v = att.verdict
+        # A start HQPlayer did not play is a warning (B-465): what the person
+        # asked for did not happen
         if v["code"] == "rate_refused":
             # Its words may name a refusal an atlas measured: the log line
             # says the cause's kind only (backend.log travels in a warrant)
-            logger.info("HQPlayer %s attempt %d: rate_refused (%s)", att.intent, att.id, v["cause"])
+            logger.warning("HQPlayer %s attempt %d: rate_refused (%s)", att.intent, att.id, v["cause"])
         elif v["code"] not in ("played", "interrupted"):
-            logger.info("HQPlayer %s attempt %d: %s — %s", att.intent, att.id, v["code"],
-                        diag.redact_text(v["sentence"]))
+            logger.log(logging.WARNING if v["code"] == "not_played" else logging.INFO,
+                       "HQPlayer %s attempt %d: %s — %s", att.intent, att.id, v["code"],
+                       diag.redact_text(v["sentence"]))
         if changed:
             _notify_notices()
         if v["code"] == "other_stopped":
@@ -5726,10 +5729,11 @@ class HqpBackend(PlayerBackend):
                 "proxy": hits, "playlist": playlist, "item": who,
                 "context": {**self._context(),
                             "dsp": {"matrix_profile": state.get("matrix_profile") or None}},
-                "rate": self._rate_facts(ticks, item, reads),
+                "rate": self._rate_facts(ticks, item, reads, proxy),
                 "generation": self._queue.generation}
 
-    def _rate_facts(self, ticks: list, item: Optional[QueueItem], reads: Optional[dict]) -> Optional[dict]:
+    def _rate_facts(self, ticks: list, item: Optional[QueueItem], reads: Optional[dict],
+                    proxy) -> Optional[dict]:
         """What the rate check weighs for a slot that never moved
         (diag.rate_facts): HQPlayer's setting and the lists read at the
         close, with the filter and the modulator it ran — its own choice; the
@@ -5739,10 +5743,13 @@ class HqpBackend(PlayerBackend):
         (backend.log, a warrant's playback scope), and neither the node's own
         copy of the atlas nor a file put at the shipped path before its
         release may. The source: the rate HQPlayer reported, a DSD one or
-        not as it said, else the slot's file row; and the PCM rates of the
-        queue from that slot to its end, in the same one query — the verdict
-        names a rate to pick only when every one of them is refused. None
-        without the reads."""
+        not as it said, else the slot's file row, else — a provider's
+        stream, which has no row, on a slot HQPlayer never played — the rate
+        its bytes declare (`proxy`'s source_rate; B-465: a remote HQPlayer's
+        stop on a 48 kHz stream was "a decoding problem"); and the PCM rates
+        of the queue from that slot to its end, in the same one query — the
+        verdict names a rate to pick only when every one of them is refused.
+        None without the reads."""
         import hqp_library
         state, lists = (reads or {}).get("state"), (reads or {}).get("lists") or {}
         if state is None or any(lists.get(k) is None for k in ("modes", "rates", "filters", "shapers")):
@@ -5773,6 +5780,8 @@ class HqpBackend(PlayerBackend):
                 if source is None:
                     source, dsd = (ahead.first, False) if ahead.first else (ahead.first_dsd, bool(ahead.first_dsd))
                 queue = ahead.pcm if slot is not None else None
+            if source is None and item.stream_token and proxy is not None:
+                source = proxy.source_rate(item.stream_token)
         return diag.rate_facts(inputs, source, queue, dsd)
 
     def _queue_refs(self) -> set:

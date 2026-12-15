@@ -285,6 +285,86 @@ def test_a_stop_hqplayer_found_no_rate_for_is_the_adaptive_output_rates_unhedged
     assert rc.verdict_cause(mod, line) == "modulator"
 
 
+def _stop(c, source=48000):
+    v = rc.verdict(c, source, None)
+    return v and (v["sentence"], v["next"], rc.verdict_cause(c, None))
+
+
+def test_a_stop_with_the_adaptive_output_rate_not_known_names_both_ways_out():
+    """B-465: HQPlayer on another machine stopped a 48 kHz stream at once
+    under DSD1024 (45.1584 MHz), sinc-MG (2^x); its log is not read here and
+    its adaptive output rate not known — it was checked. The stop says what
+    the rates show and both ways out, each under its "if": the rate to pick
+    if HQPlayer picks the rate itself — the highest of the 48k family it
+    lists — and a filter that converts across the families if it does not."""
+    src = Sources({48000: 1}, first=48000)
+    # the 48k family listed under the ceiling too: the adaptive rule finds a rate, the highest is named
+    c = rc.stopped(_adaptive(None), src)
+    assert [g.cause for g in c.groups] == ["filter"] and c.top == 49152000 and c.hedged
+    assert _stop(c) == (
+        "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped "
+        "on this track.",
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k).",
+        "filter")
+    # none of the 48k family under it: the adaptive rule's finding said under its "if" too
+    c = rc.stopped(_adaptive(None, rates=SDM_44 + SDM_48[4:]), src)
+    assert _stop(c) == (
+        "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped "
+        "on this track. If HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate), the 48k "
+        "family's rate it can play this track at is DSD1024 (48k), above it.",
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k).",
+        "filter")
+    # "48k DSD" off: its switch is the way out where HQPlayer picks the rate
+    assert _stop(rc.stopped(_adaptive(None, rates=SDM_44), src))[1] == (
+        "If HQPlayer picks the output rate itself, turn on “48k DSD” for this output in its own settings (Output). "
+        "If it does not, pick a filter HQPlayer describes as Any.")
+    # the state known: as before, unhedged — checked names its own way, not checked the filter's
+    assert _stop(rc.stopped(_adaptive("checked", rates=SDM_44 + SDM_48[4:]), src)) == (
+        "HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate): the 48k family's rate it can "
+        "play this 48 kHz track at is DSD1024 (48k), above it, and it stopped on the track.",
+        "Pick DSD1024 (48k) as the output rate: HQPlayer then picks every family's rate up to it.", "rate")
+    assert _stop(rc.stopped(_adaptive("not checked"), src))[1] == (
+        "Pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own settings "
+        "(Output), or pick DSD1024 (48k).")
+    # HQPlayer's line says which: its words alone, as before
+    line = "Requested filter not possible with this rate combination 48000/45158400, stop"
+    assert rc.verdict(rc.stopped(_adaptive(None), src), 48000, line)["next"] == (
+        "Pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own settings "
+        "(Output), or pick DSD1024 (48k).")
+
+
+def test_a_stop_under_a_ceiling_below_the_sources_family_is_named_where_hqplayer_may_pick_the_rate():
+    """B-465, after HQPlayer's restart: any filter, "No suitable output rate
+    for 48000" — not read here. A filter that converts across the families
+    reaches DSD1024 from 48 kHz, so at a fixed rate nothing explains the
+    stop; HQPlayer picking the rate itself, under a ceiling below the 48k
+    family's rates, does. Said under its "if", with the rate to pick; never
+    a decoding problem. Of the source's own family, nothing is said."""
+    src = Sources({48000: 1}, first=48000)
+    c = rc.stopped(_adaptive(None, rates=SDM_44 + SDM_48[4:], ratio="Any"), src)
+    assert [(g.cause, g.why, g.rate) for g in c.groups] == [("rate", "ceiling", 49152000)]
+    assert _stop(c) == (
+        "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. If HQPlayer picks the "
+        "output rate itself, up to DSD1024 (adaptive output rate), the 48k family's rate it can play this track at "
+        "is DSD1024 (48k), above it.",
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. If it does not, HQPlayer's log names the reason.",
+        "rate")
+    # the 48k family under the ceiling too: no finding of the rule's, the highest of the family still named
+    c = rc.stopped(_adaptive(None, ratio="Any"), src)
+    assert not c.groups and c.top == 49152000
+    assert _stop(c) == (
+        "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track.",
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. If it does not, HQPlayer's log names the reason.",
+        "rate")
+    # a 44.1 kHz track under DSD1024: its own family, nothing the rates show
+    same = rc.stopped(_adaptive(None, ratio="Any"), Sources({44100: 1}, first=44100))
+    assert not same.groups and same.top is None and rc.verdict(same, 44100, None) is None
+
+
 # -- The modulator first -------------------------------------------------------------
 
 def test_the_modulator_first_for_the_family_its_refusal_was_measured_from(tmp_path):

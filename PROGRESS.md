@@ -3575,6 +3575,28 @@ browser output answered a refusal with no words.
 - The route answers a Next at the end `{"ok": true, "end": true}`; the
   assistant says "The queue ends here: there is no track after this one."
 
+### A remote HQPlayer's stop names the rates, both ways out (2026-12-15)
+
+PLAY-ENDS-1 (B-465). The owner's HQPlayer Desktop 6.4.2, driven from
+another machine, SDM at 45.1584 MHz with the adaptive output rate checked,
+stopped a 48 kHz stream at once: its log said "Requested filter not
+possible with this rate combination 48000/45158400", then, after a
+restart, "No suitable output rate for 48000"; at 49.152 MHz it played. The
+node called it "a decoding problem": a provider's stream has no file row
+and HQPlayer names a rate only once it plays, so the rate check had no
+source, and on another machine it reads neither HQPlayer's log nor its
+settings.
+
+- The stream's rate is the one its bytes declare to HQPlayer (the media
+  proxy's `source_rate`, a FLAC's STREAMINFO).
+- Where the adaptive output rate is not known and no line was read, a stop
+  is judged by both rules (`hqp_rate_check.stopped`) and said with both ways
+  out, each under its "if": the rate to pick if HQPlayer picks the rate
+  itself — the highest of the track's family it lists — and a filter
+  described as Any if it does not.
+- A start HQPlayer did not play (`not_played`, `rate_refused`) is logged as
+  a warning.
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts
