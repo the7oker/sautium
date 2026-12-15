@@ -2,10 +2,16 @@
 backend/sign_audio.py), on a real PostgreSQL built from the migrations —
 skipped without a cluster: signed only once its owner accepted the terms,
 naming that version; only a vector of a text the public source gave, with
-its hash; the seal a peer's gate rebuilds from what the holder serves; the
-guard sheds it when the vector or its key changes; the migration's step
-gives the vectors made before the hash was kept their text's hash."""
+its hash; the seal a peer's gate rebuilds from what the holder serves —
+a negative zero too, which every importer refused until LYRIC-SEALS-1
+(B-463), and on another node's database, which relays it whole; the guard
+sheds it when the vector or its key changes; the migration's step gives the
+vectors made before the hash was kept their text's hash."""
 
+import base64
+import math
+import random
+import struct
 import sys
 import uuid
 from pathlib import Path
@@ -64,6 +70,22 @@ def conn(scratch_dsn, monkeypatch):
     c.close()
 
 
+@pytest.fixture(scope="module")
+def peer_dsn(scratch_dsn):
+    """Another node's own database: the one that imports what the module's
+    serves (tests/test_two_node_sync.py's launcher_dsn)."""
+    from desktop import db_init
+    from tests.conftest import PG, _recreate
+    name = "sautium_test_lyrics_vectors_sign_peer"
+    assert _recreate(name, create=True)
+    c = psycopg2.connect(dbname=name, **PG)
+    db_init.apply_migrations(c)
+    c.commit()
+    c.close()
+    yield f"postgresql://{PG['user']}:{PG['password']}@{PG['host']}:{PG['port']}/{name}"
+    _recreate(name, create=False)
+
+
 def _own_set(cur, track, *, source="lrclib", sha="cd" * 32, chunks=2) -> None:
     cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'sung')", (track,))
     for i in range(chunks):
@@ -72,6 +94,50 @@ def _own_set(cur, track, *, source="lrclib", sha="cd" * 32, chunks=2) -> None:
                        VALUES (%s, %s, %s::halfvec, %s, %s, %s, %s, 1, 'bf16')""",
                     (track, rs.LYRICS_MODEL_UUID,
                      "[" + ",".join(map(repr, lyric_vector(i + 1))) + "]", i, chunks, source, sha))
+
+
+# The values a half keeps apart from what a float32 holds: one that rounds to
+# -0 (pgvector prints it "-0") and one to +0, an exact -0, a negative and a
+# positive subnormal, ties at half the least subnormal either side.
+EDGES = [-1e-9, 1e-9, -0.0, -3e-8, 6e-8, 2.0 ** -25, -(2.0 ** -25)]
+
+
+def _encoded(seed: int) -> list:
+    """A lyric chunk's vector as the encoder hands it over: float32 values of
+    a unit vector, about N(0, 1/1024) each as BGE-M3's are, and EDGES among
+    them."""
+    rng = random.Random(seed)
+    values = EDGES + [rng.gauss(0, 1 / 32) for _ in range(rs.LYRICS_DIM - len(EDGES))]
+    norm = math.sqrt(sum(x * x for x in values))
+    return list(struct.unpack(f"<{rs.LYRICS_DIM}f",
+                              struct.pack(f"<{rs.LYRICS_DIM}f", *(x / norm for x in values))))
+
+
+def _encoded_sets(scratch_dsn, tracks: dict) -> None:
+    """Each of `tracks` ({chunks: track}) holding a set of that many chunks,
+    written as this node's lyrics pass writes one
+    (lyrics_embeddings.save_lyric_vectors)."""
+    import database
+    from lyrics_embeddings import save_lyric_vectors
+    from sqlalchemy.orm import sessionmaker
+    engine = database.make_engine(scratch_dsn)
+    db = sessionmaker(bind=engine)()
+    try:
+        rows = [(track, "lrclib", "cd" * 32, i, chunks, _encoded(chunks * 10 + i))
+                for chunks, track in tracks.items() for i in range(chunks)]
+        assert save_lyric_vectors(db, rs.LYRICS_MODEL_UUID, "fp32", rows)["chunks"] == len(rows)
+        db.commit()
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def _taken(dsn, answer) -> int:
+    client = sync_client.SyncClient(None, dsn)
+    try:
+        return client._import_items("lyrics", answer)
+    finally:
+        client._close_conn()
 
 
 def _seal(scratch_dsn) -> int:
@@ -121,6 +187,63 @@ def test_a_sealed_own_set_is_served_and_a_peers_gate_takes_it(conn, scratch_dsn)
                     "AND signature IS NULL", (track,))
         assert cur.fetchone() == (1,)
     assert sync_queries.pull_lyrics_vectors(conn, [track], terms_version=1)["items"] == []
+
+
+def test_a_set_holding_a_negative_zero_is_served_as_sealed_and_relayed_by_the_node_that_took_it(
+        conn, scratch_dsn, peer_dsn):
+    """B-463 (LYRIC-SEALS-1): pgvector prints a negative zero as "-0"; the
+    signer read it as -0.0, the serve path's JSON reader as the integer 0,
+    so the bytes served were not the bytes sealed and every importer said
+    "seal invalid" — about one BGE-M3 chunk in 2,600 holds a component that
+    half precision rounds to -0. Sets of one, two and three chunks, written
+    by the lyrics pass, sealed and stamped here, served by the real pull,
+    land on another node's database, which serves them on to a third gate;
+    the holder's own check took them all along. A second seal signs nothing,
+    a second import takes nothing and changes no row."""
+    import sign_audio
+    tracks = {n: str(uuid.uuid4()) for n in (1, 2, 3)}
+    peer = psycopg2.connect(peer_dsn)
+    peer.autocommit = True
+    with conn.cursor() as cur, peer.cursor() as pcur:
+        pcur.execute("TRUNCATE tracks, embedding_models, signing_batches, terms_accepted CASCADE")
+        for c in (cur, pcur):
+            c.execute("INSERT INTO terms_accepted (version, text_sha256) VALUES (1, %s)", (TERMS_TEXT,))
+            c.execute("INSERT INTO tracks (id, title) SELECT t, 'sung' FROM unnest(%s::uuid[]) t",
+                      (list(tracks.values()),))
+    _encoded_sets(scratch_dsn, tracks)
+    with conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM lyrics_embeddings WHERE vector::text LIKE '[-0,0,-0,%'")
+        assert cur.fetchone() == (6,)                     # what the encoder's edges are stored as
+    assert _seal(scratch_dsn) == 6
+    assert sign_audio.verify_all()
+
+    answer = sync_queries.pull_lyrics_vectors(conn, list(tracks.values()), terms_version=1)
+    assert sorted(it["chunks"] for it in answer["items"]) == [1, 2, 3]
+    assert {base64.b64decode(v["v"])[:4] for it in answer["items"] for v in it["vectors"]} == {
+        b"\x00\x80\x00\x00"}                                # -0 served as -0, +0 as +0
+    assert _taken(peer_dsn, answer) == 3
+    with conn.cursor() as cur:
+        cur.execute("SELECT track_id::text, chunk_index, halfvec_send(vector) FROM lyrics_embeddings")
+        stored = {(t, i): struct.pack(f"<{rs.LYRICS_DIM}e", *struct.unpack(
+            f">{rs.LYRICS_DIM}e", bytes(sent)[4:])) for t, i, sent in cur.fetchall()}
+    assert {(it["track_uuid"], v["i"]): base64.b64decode(v["v"])
+            for it in answer["items"] for v in it["vectors"]} == stored    # the bytes held, to the bit
+
+    relayed = sync_queries.pull_lyrics_vectors(peer, list(tracks.values()), terms_version=1)
+    ok = sync_client.SyncClient._batch_verifier(relayed["batches"])
+    assert [sync_client._lyric_set_refused(it, 1, ok) for it in relayed["items"]] == [None] * 3
+    assert ({(it["track_uuid"], v["i"], v["v"]) for it in relayed["items"] for v in it["vectors"]}
+            == {(it["track_uuid"], v["i"], v["v"]) for it in answer["items"] for v in it["vectors"]})
+
+    with peer.cursor() as pcur:
+        pcur.execute("SELECT id, xmin::text FROM lyrics_embeddings ORDER BY id")
+        held = pcur.fetchall()
+    assert _seal(scratch_dsn) == 0
+    assert _taken(peer_dsn, answer) == 0
+    with peer.cursor() as pcur:
+        pcur.execute("SELECT id, xmin::text FROM lyrics_embeddings ORDER BY id")
+        assert pcur.fetchall() == held and len(held) == 6
+    peer.close()
 
 
 def test_the_migration_step_gives_each_vector_its_texts_hash(conn, scratch_dsn):

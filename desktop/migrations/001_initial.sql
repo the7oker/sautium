@@ -2084,8 +2084,12 @@ FOR EACH ROW EXECUTE FUNCTION seal_guard_track_instruments();
 -- The planner asks no peer for a bundle whose digest a refusal under this
 -- revision names: "nothing pulled only to be dropped" holds for a refused
 -- bundle too, asked again only when its seals change (another author, a
--- re-analysis, a re-stamp) or the gate does. State about records, never
--- about peers; never synced.
+-- re-analysis, a re-stamp) or the gate does. Since 2026-12-15
+-- (LYRIC-SEALS-1, B-463) a lyric vector set too: refused on its text rule, a
+-- vector's dimensions or the unit sphere, every chunk's seal checking out,
+-- by the same digest over its chunks (the inventory's fifth lyrics field).
+-- A record whose seals do not check out is never remembered. State about
+-- records, never about peers; never synced.
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS sync_refusals (

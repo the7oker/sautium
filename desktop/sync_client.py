@@ -85,9 +85,10 @@ INVENTORY_CHUNK = 10_000
 # revision: a refusal is the verdict of the rules that made it, so it stands
 # only under the same revision. Moved with any change to those rules — the
 # grid (GRID_VERSION, GRID_WINDOW_S, MAX_GRID_WINDOWS, _on_the_grid's window
-# over), a segment's dimensions or its unit band; tests/p2p/
-# test_sync_refusals_db.py pins them beside it —, and the bundles refused
-# before are then asked for again.
+# over), a segment's dimensions or its unit band, and since 2026-12-15 a
+# lyric set's text rule (LYRICS_TEXT_RULE) and its vectors' dimensions;
+# tests/p2p/test_sync_refusals_db.py pins them beside it —, and the records
+# refused before are then asked for again.
 GATE_REV = 1
 
 # What the columns a bundle lands in hold: vector(512) for the mean and each
@@ -292,11 +293,10 @@ def _is_digest(value) -> bool:
             and all(c in "0123456789abcdef" for c in value))
 
 
-def _bundle_digest(item: dict) -> Optional[str]:
-    """The digest of the seals a segment bundle was handed with, as the
-    inventory that offered it computes it (sync_queries.seals_digest)."""
-    segments = item.get("segments")
-    pieces = [s for s in segments if isinstance(s, dict)] if isinstance(segments, list) else []
+def _seals_digest(pieces: list) -> Optional[str]:
+    """The digest of the seals `pieces` were handed with — a bundle's
+    segments, a lyric set's chunks —, as the inventory that offered them
+    computes it (sync_queries.seals_digest)."""
     seals = [(s.get("i"), s.get("signature"), s.get("batch_root")) for s in pieces]
     if not all(isinstance(i, int) and isinstance(sig, str) and isinstance(root, str)
                for i, sig, root in seals):
@@ -307,22 +307,23 @@ def _bundle_digest(item: dict) -> Optional[str]:
         return None
 
 
-def _authored(item: dict, batch_ok) -> bool:
-    """Every segment of a bundle sealed by its author over exactly what it was
-    handed with — its index, its vector, the provenance and the model its
-    seal names. A refusal on those alone (off the grid, dimensions, the unit
-    band) is then a verdict on the author's own bundle, which any peer
-    serving its seals serves unchanged: the seals are its digest. A bundle
-    whose seals do not check out may have been altered on the way, under
-    seals copied from the real one, and a field no seal covers (its model's
-    name, its analysis version) may be too."""
+def _authored_digest(item: dict, batch_ok) -> Optional[str]:
+    """The digest of a bundle's seals when every segment of it was sealed by
+    its author over exactly what it was handed with — its index, its vector,
+    the provenance and the model its seal names —, else None. A refusal on
+    those alone (off the grid, dimensions, the unit band) is then a verdict
+    on the author's own bundle, which any peer serving its seals serves
+    unchanged: the seals are its digest, the very ones checked here and no
+    list beside them. A bundle whose seals do not check out may have been
+    altered on the way, under seals copied from the real one, and a field no
+    seal covers (its model's name, its analysis version) may be too."""
     prov = item.get("provenance")
     segments = item.get("segments")
     # no more seals than a bundle ever holds: a peer padding one with copies of
     # a genuine segment costs no more verifications than that
     if not (isinstance(prov, dict) and isinstance(segments, list)
             and 0 < len(segments) <= MAX_GRID_WINDOWS):
-        return False
+        return None
     try:
         for s in segments:
             payload = rs.segment_payload(
@@ -332,10 +333,10 @@ def _authored(item: dict, batch_ok) -> bool:
                 grid_version=prov["grid_version"])
             if not _sealed(payload, s.get("signature"), s.get("author_pubkey"),
                            s.get("proof"), s.get("batch_root"), batch_ok):
-                return False
+                return None
     except (KeyError, ValueError, TypeError, AttributeError, struct.error):
-        return False
-    return True
+        return None
+    return _seals_digest(segments)
 
 
 def _is_hex(value, length: int) -> bool:
@@ -369,60 +370,95 @@ def _unix(worker_date: str) -> int:
     return int(datetime.fromisoformat(worker_date.replace("Z", "+00:00")).timestamp())
 
 
-def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[str]:
+def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[tuple]:
     """Why a lyric vector set is not one this node takes, or None: its
     track, its author, the model it was made by (the revision and the record
     version are in every seal), the text's hash and rule, the precision, the
     chunks — all of them, each its dimension and on the unit sphere —, a
     terms version no newer than this node's owner accepted (`accepted`), and
-    every chunk's seal end to end. A field of another type drops the set."""
+    every chunk's seal end to end. A field of another type drops the set.
+    The reason comes with whether the rule read what the seals cover alone
+    (a text rule, a vector's dimension, the unit sphere): a refusal to be
+    remembered when every seal checks out (_lyric_set_authored_digest). Never a
+    seal that does not check out: a peer may have altered what it serves
+    under the real seals, or serve it wrong — a holder's -0 values until
+    LYRIC-SEALS-1 (B-463) —, and its next offer is asked for again."""
     if not _is_uuid(item.get("track_uuid")):
-        return "no track uuid"
+        return "no track uuid", False
     author = item.get("author_pubkey")
     if not _is_pubkey(author):
-        return "no author"
+        return "no author", False
     if item.get("model_uuid") != rs.LYRICS_MODEL_UUID:
-        return "a model this node does not search with"
+        return "a model this node does not search with", False
     sha = item.get("text_sha256")
     if not _is_hex(sha, 64):
-        return "no text hash"
+        return "no text hash", False
     if not (_is_int(item.get("text_rule")) and item["text_rule"] == rs.LYRICS_TEXT_RULE):
-        return "a text rule this build does not cut"
+        return "a text rule this build does not cut", True
     if item.get("precision") is not None and item.get("precision") not in rs.LYRICS_PRECISIONS:
-        return "a precision the record does not name"
+        return "a precision the record does not name", False
     chunks, version = item.get("chunks"), item.get("terms_version")
     if not (_is_int(chunks) and 0 < chunks <= rs.LYRICS_MAX_CHUNKS):
-        return "a chunk count that is not one"
+        return "a chunk count that is not one", False
     if not (_is_int(version) and version > 0):
-        return "no terms version"
+        return "no terms version", False
     if version > accepted:
-        return "terms newer than this node's owner accepted"
+        return "terms newer than this node's owner accepted", False
     vectors = item.get("vectors")
     if not (isinstance(vectors, list) and len(vectors) == chunks
             and all(isinstance(v, dict) for v in vectors)
             and sorted(v.get("i") for v in vectors if _is_int(v.get("i"))) == list(range(chunks))):
-        return "not every chunk of its set"
+        return "not every chunk of its set", False
     if not all(_is_hex(v.get("signature"), 128) and _is_hex(v.get("batch_root"), 64)
                for v in vectors):
-        return "a seal not written as one"
+        return "a seal not written as one", False
     try:
         for v in vectors:
             raw = base64.b64decode(v["v"], validate=True)
             if len(raw) != 2 * rs.LYRICS_DIM:
-                return "a vector of another dimension"
+                return "a vector of another dimension", True
             values = rs.halfvec_from_bytes(raw)
             if not (all(math.isfinite(x) for x in values) and is_unit(values)):
-                return "a vector off the unit sphere"
+                return "a vector off the unit sphere", True
             payload = rs.lyrics_vector_payload(
                 author, item["track_uuid"], sha, rs.LYRICS_TEXT_RULE, rs.LYRICS_MODEL_UUID,
                 rs.LYRICS_MODEL_REVISION, item.get("precision"), v["i"], chunks,
                 rs.vector_hash(raw), version)
             if not _sealed(payload, v.get("signature"), author, v.get("proof"),
                            v.get("batch_root"), batch_ok):
-                return "seal invalid"
+                return "seal invalid", False
     except (KeyError, ValueError, TypeError, struct.error):
-        return "a vector that is not one"
+        return "a vector that is not one", False
     return None
+
+
+def _lyric_set_authored_digest(item: dict, batch_ok) -> Optional[str]:
+    """The digest of a lyric set's seals when every chunk of it was sealed by
+    its author over exactly what it was handed — the fields as the item
+    names them, its text rule among them, and each chunk's bytes — and the
+    whole set is there, else None (_authored_digest, for a segment bundle).
+    A refusal on what those seals cover is then a verdict on the author's own
+    set, which any peer serving its seals serves unchanged."""
+    vectors, chunks = item.get("vectors"), item.get("chunks")
+    if not (isinstance(vectors, list) and _is_int(chunks) and len(vectors) == chunks
+            and all(isinstance(v, dict) for v in vectors)
+            and sorted(v.get("i") for v in vectors if _is_int(v.get("i"))) == list(range(chunks))
+            and _is_int(item.get("text_rule"))):
+        return None
+    author = item.get("author_pubkey")
+    try:
+        for v in vectors:
+            payload = rs.lyrics_vector_payload(
+                author, item["track_uuid"], item["text_sha256"], item["text_rule"],
+                rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_REVISION, item.get("precision"), v["i"],
+                chunks, rs.vector_hash(base64.b64decode(v["v"], validate=True)),
+                item["terms_version"])
+            if not _sealed(payload, v.get("signature"), author, v.get("proof"),
+                           v.get("batch_root"), batch_ok):
+                return None
+    except (KeyError, ValueError, TypeError, AttributeError, struct.error):
+        return None
+    return _seals_digest(vectors)
 
 
 def _item_write(cur, what: str, track: str, write: Callable[[], None]) -> bool:
@@ -1038,7 +1074,10 @@ class SyncClient:
                 and (cat_key != "segments" or (len(row) > 2 and row[2]))}
             if not available_versions:
                 continue
-            refused = self._refused(rows) if cat_key == "segments" else set()
+            refused = (self._refused({row[0]: row[3] for row in rows
+                                      if isinstance(row, list) and len(row) > 3
+                                      and _is_uuid(row[0])})
+                       if cat_key == "segments" else set())
             if refused:
                 self._progress(f"  {cat_key}: {len(refused)} refused before — not pulled again")
                 available_versions = {u: v for u, v in available_versions.items()
@@ -1092,31 +1131,35 @@ class SyncClient:
 
     def _needed_lyrics(self, rows: list) -> list:
         """The tracks whose lyric set the inventory's [uuid, author, newest
-        stamp, terms version] rows offer and this node would keep
-        (lyric_set_replaces), of a terms version no newer than its owner
-        accepted — the gate refuses any other."""
+        stamp, terms version, seals digest] rows offer and this node would
+        keep (lyric_set_replaces), of a terms version no newer than its owner
+        accepted — the gate refuses any other —, and not a set this node's
+        gate refused before (_refused, by the row's digest: a peer older than
+        the digest sends four fields, and its sets are planned as before)."""
         conn = self._get_conn()
         accepted = terms.accepted_version(conn) or 0
-        offered = {row[0]: (row[1], row[2]) for row in rows
+        offered = {row[0]: (row[1], row[2], row[4] if len(row) > 4 else None) for row in rows
                    if isinstance(row, list) and len(row) >= 4 and _is_uuid(row[0])
                    and _is_pubkey(row[1]) and _is_int(row[2]) and _is_int(row[3])
                    and 0 < row[3] <= accepted}
+        refused = self._refused({t: digest for t, (_a, _at, digest) in offered.items()})
+        if refused:
+            self._progress(f"  lyrics: {len(refused)} refused before — not pulled again")
+        offered = {t: o for t, o in offered.items() if t not in refused}
         if not offered:
             return []
         with conn.cursor() as cur:
             held = self._held_lyrics(cur, list(offered))
-        return [t for t, (author, at) in offered.items()
+        return [t for t, (author, at, _digest) in offered.items()
                 if lyric_set_replaces(held.get(t), author, at)]
 
-    def _refused(self, rows: list) -> set:
-        """Of the inventory's embeddings rows, the tracks whose segment
-        bundle — named by its seals' digest, the row's fourth field — this
-        node's gate refused under this revision (sync_refusals): what a pull
-        would only drop. A row with no digest (a peer older than the digest)
-        names no bundle, and is planned as before."""
-        offered = {row[0]: row[3] for row in rows
-                   if isinstance(row, list) and len(row) > 3 and _is_uuid(row[0])
-                   and _is_digest(row[3])}
+    def _refused(self, offered: dict) -> set:
+        """Of `offered` (track uuid -> the digest of the seals a peer's
+        inventory names its segment bundle or lyric set by), the tracks whose
+        record this node's gate refused under this revision (sync_refusals):
+        what a pull would only drop. A track with no digest (a peer older
+        than the digest) names no record, and is planned as before."""
+        offered = {t: d for t, d in offered.items() if _is_digest(d)}
         if not offered:
             return set()
         conn = self._get_conn()
@@ -1257,6 +1300,16 @@ class SyncClient:
         self._note_carried(result.get("authors"), authors)
         return count
 
+    def _served_by(self) -> str:
+        """Who served what an import drops, for its warning: the peer's node
+        id (the key its TLS channel pinned, or a push's deliverer), never its
+        address — a holder serving a record wrong is found by it (B-463: the
+        same lyric sets dropped at every sync for a day, the line naming no
+        holder). A share file names none."""
+        via = (self._delivered_by[0] if self._delivered_by is not None
+               else getattr(self.api, "peer_pubkey", None))
+        return f" (served by node {via[:16]}…)" if isinstance(via, str) and via else ""
+
     # -- Witnessing the authors a payload carried (BIRTH-SYNC slice 2) -------
 
     def _deliverer(self) -> Optional[tuple]:
@@ -1354,12 +1407,12 @@ class SyncClient:
                          "(no %s) — this release has no verifier for it",
                          older, kind, current, added)
         if dropped:
-            logger.warning("sync import: dropped %d %s record(s) — seal invalid",
-                           dropped, kind)
+            logger.warning("sync import: dropped %d %s record(s) — seal invalid%s",
+                           dropped, kind, self._served_by())
         if unsigned:
             logger.warning("sync import: dropped %d unsigned %s record(s) — "
-                           "the peer has not signed this material yet",
-                           unsigned, kind)
+                           "the peer has not signed this material yet%s",
+                           unsigned, kind, self._served_by())
         return kept
 
     def _insert_batches_for(self, conn, batches: dict, items: list) -> None:
@@ -1457,8 +1510,8 @@ class SyncClient:
         def refuse(item, why, of_its_seals=False):
             """Dropped, logged; remembered (_remember_refusals) only when
             `of_its_seals`: the rule read what the seals cover alone."""
-            logger.warning("sync import: dropping track %s — %s",
-                           str(item.get("track_uuid", "?"))[:8], why)
+            logger.warning("sync import: dropping track %s — %s%s",
+                           str(item.get("track_uuid", "?"))[:8], why, self._served_by())
             if of_its_seals:
                 refused.append((item, why))
 
@@ -1520,7 +1573,7 @@ class SyncClient:
                 if len(sealed_by) == 1:
                     authors.update(sealed_by)
 
-        self._remember_refusals(conn, refused, batch_ok)
+        self._remember_refusals(conn, refused, lambda it: _authored_digest(it, batch_ok))
         if not decoded:
             return 0
 
@@ -1746,20 +1799,24 @@ class SyncClient:
         return [i for i in items if i["track_uuid"] not in kept]
 
     @staticmethod
-    def _remember_refusals(conn, refused: list, batch_ok) -> None:
-        """The segment bundles the gate refused on what their seals cover
-        alone, of their author's own (_authored), remembered against the
-        bundle itself — its track, its seals' digest and this gate's revision
-        — so no walk asks any peer for it again until one of them changes;
-        written in the import's transaction. Nothing else is remembered: a
-        bundle whose seals do not check out (one a peer altered, under the
-        real bundle's seals) or refused on a field no seal covers is asked
-        for again of whoever offers it, nor a track the canon merged
-        meanwhile (its row is taken FOR KEY SHARE)."""
+    def _remember_refusals(conn, refused: list,
+                           authored_digest: Callable[[dict], Optional[str]]) -> None:
+        """The segment bundles and lyric sets the gate refused on what their
+        seals cover alone, of their author's own, remembered against the
+        record itself — its track, the digest of the very seals checked
+        (`authored_digest`: _authored_digest, _lyric_set_authored_digest) and
+        this gate's revision — so no walk asks any peer for it again until one
+        of them changes; written in the import's transaction. Nothing else is
+        remembered: a record whose seals do not check out (one a peer altered
+        under the real record's seals, or served wrong — B-463's -0 values,
+        whose seals never changed when the serve path was fixed) or refused on
+        a field no seal covers is asked for again of whoever offers it, nor a
+        track the canon merged meanwhile (its row is taken FOR KEY SHARE)."""
         rows = {}
         for item, why in refused:
-            track, digest = item.get("track_uuid"), _bundle_digest(item)
-            if _is_uuid(track) and digest and _authored(item, batch_ok):
+            track = item.get("track_uuid")
+            digest = authored_digest(item) if _is_uuid(track) else None
+            if digest:
                 rows[(track, digest)] = why
         if not rows:
             return
@@ -1801,13 +1858,13 @@ class SyncClient:
         for item in items:
             if not item.get("signature"):
                 logger.warning(
-                    "sync import: dropping unsigned %s %s", kind,
-                    item.get("track_uuid", "?")[:8])
+                    "sync import: dropping unsigned %s %s%s", kind,
+                    item.get("track_uuid", "?")[:8], self._served_by())
                 continue
             why = _well_formed(item, kind)
             if why:
-                logger.warning("sync import: dropping %s %s — %s",
-                               kind, str(item.get("track_uuid", "?"))[:8], why)
+                logger.warning("sync import: dropping %s %s — %s%s",
+                               kind, str(item.get("track_uuid", "?"))[:8], why, self._served_by())
                 continue
             prov = item["provenance"]
             try:
@@ -1821,8 +1878,8 @@ class SyncClient:
                     and _sealed(payload, item["signature"], item.get("author_pubkey"),
                                 item.get("merkle_proof"), item.get("batch_root"), batch_ok)):
                 logger.warning(
-                    "sync import: dropping %s %s — seal invalid", kind,
-                    item.get("track_uuid", "?")[:8])
+                    "sync import: dropping %s %s — seal invalid%s", kind,
+                    item.get("track_uuid", "?")[:8], self._served_by())
                 continue
             verified.append(item)
             authors.add(item["author_pubkey"].lower())
@@ -1941,11 +1998,15 @@ class SyncClient:
             return 0
         batch_ok = self._batch_verifier(batches)
         taken: dict = {}
+        refused = []
         for item in items:
-            why = _lyric_set_refused(item, accepted, batch_ok)
-            if why:
-                logger.warning("sync import: dropping lyric vectors %s — %s",
-                               str(item.get("track_uuid", "?"))[:8], why)
+            refusal = _lyric_set_refused(item, accepted, batch_ok)
+            if refusal:
+                why, of_its_seals = refusal
+                logger.warning("sync import: dropping lyric vectors %s — %s%s",
+                               str(item.get("track_uuid", "?"))[:8], why, self._served_by())
+                if of_its_seals:
+                    refused.append((item, why))
                 continue
             at = max(_unix(batches[v["batch_root"]]["worker_date"]) for v in item["vectors"])
             first = taken.get(item["track_uuid"])
@@ -1953,6 +2014,8 @@ class SyncClient:
                                                    item["author_pubkey"], at):
                 taken[item["track_uuid"]] = (item, at)
             authors.add(item["author_pubkey"])
+        self._remember_refusals(conn, refused,
+                                lambda it: _lyric_set_authored_digest(it, batch_ok))
         if not taken:
             return 0
         with conn.cursor() as cur:

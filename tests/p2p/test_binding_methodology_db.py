@@ -55,7 +55,8 @@ def test_a_binding_of_the_format_before_v3_is_said_as_that_never_as_a_bad_seal(
     """Seed v4's bindings are genuine records of track_mbid v2: their proof
     and Worker stamp verify, their signature only in the v2 grammar. The gate
     refuses them as the old format, at debug with their count; a binding of
-    the current format whose seal fails is still "seal invalid"."""
+    the current format whose seal fails is still "seal invalid", said with
+    the node that served it (B-463)."""
     author = _key()
     _witnessed(recorder, author)
     track, _recording, served = _served(conn, author, "track_mbids")
@@ -67,12 +68,14 @@ def test_a_binding_of_the_format_before_v3_is_said_as_that_never_as_a_bad_seal(
     envelope = {"category": "track_mbids", "items": [item, altered],
                 "batches": {**old["batches"], **served["batches"]}, "authors": {}}
     caplog.set_level(logging.DEBUG, logger="desktop.sync_client")
-    assert _pull(scratch_dsn, _Peer(pub(_key()), recorder), "track_mbids", track, envelope) == 0
+    peer = _Peer(pub(_key()), recorder)
+    assert _pull(scratch_dsn, peer, "track_mbids", track, envelope) == 0
     said = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "desktop.sync_client"]
     assert said == [
         (logging.DEBUG, "sync import: refused 1 track_mbid record(s) of the format before v3 "
                         "(no matcher_version) — this release has no verifier for it"),
-        (logging.WARNING, "sync import: dropped 1 track_mbid record(s) — seal invalid")]
+        (logging.WARNING, "sync import: dropped 1 track_mbid record(s) — seal invalid "
+                          f"(served by node {peer.peer_pubkey[:16]}…)")]
 
 
 def test_a_newer_methodology_replaces_an_imported_older_one_never_an_own(conn, recorder, scratch_dsn):

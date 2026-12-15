@@ -7,7 +7,6 @@ Used by both the aiohttp P2P sync server and the FastAPI backend.
 
 import base64
 import hashlib
-import json
 import logging
 import threading
 import time
@@ -98,11 +97,6 @@ def _serialize_row(row: dict) -> dict:
     return out
 
 
-def _parse_vector(vec_text: str) -> list[float]:
-    """Parse pgvector text representation '[0.1,0.2,...]' to list of floats."""
-    return json.loads(vec_text)
-
-
 # ---------------------------------------------------------------------------
 # Inventory
 # ---------------------------------------------------------------------------
@@ -189,10 +183,13 @@ HOLDS_LYRICS = f"""EXISTS (SELECT 1 FROM lyrics_embeddings l
 # and stamped, of the pinned model and the current text rule, of an LRCLIB
 # text (an imported set's by its author's declaration), its terms version
 # no newer than {v}, of a track the owner did not withhold. One row a
-# track: (track_id, author_pubkey, its newest stamp, its terms version).
+# track: (track_id, author_pubkey, its newest stamp, its terms version, the
+# digest of its seals — the segments' rule over its chunks in chunk order,
+# seals_digest, since 2026-12-15).
 SERVED_LYRICS = f"""
     SELECT l.track_id, l.author_pubkey, max(b.worker_date) AS sealed_at,
-           max(l.terms_version) AS terms_version
+           max(l.terms_version) AS terms_version,
+           md5(string_agg(l.signature || l.batch_root, '' ORDER BY l.chunk_index)) AS seals
       FROM lyrics_embeddings l
       JOIN signing_batches b ON b.batch_root = l.batch_root
      WHERE l.signature IS NOT NULL AND l.text_source = 'lrclib'
@@ -210,6 +207,7 @@ SERVED_LYRICS = f"""
 # changes it. The inventory serves it (SQL) and the importer computes it from
 # what it was handed (seals_digest): a bundle the gate refused is not asked
 # for again while its digest stands (desktop/sync_client.py, sync_refusals).
+# A lyric set's is the same rule over its chunks (SERVED_LYRICS, 2026-12-15).
 _SEGMENTS_DIGEST = ("md5(string_agg(es.signature || es.batch_root, ''"
                     " ORDER BY es.segment_index, es.signature COLLATE \"C\"))")
 
@@ -244,11 +242,14 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
     reads the leading fields alone).
 
     `lyrics` (since 2026-12-12, LYRICS-VEC-1) are [uuid, author, the unix
-    time of its newest stamp, terms version] rows of the whole sealed lyric
-    vector sets this node serves (SERVED_LYRICS), none before its owner
-    accepted the terms. A kind the owner withheld for a track (since
-    2026-12-13, withheld_records) leaves the track out of that kind's list,
-    as its pull leaves it out. A lyric's TEXT is no part of the protocol
+    time of its newest stamp, terms version, the digest of its seals] rows
+    of the whole sealed lyric vector sets this node serves (SERVED_LYRICS),
+    none before its owner accepted the terms. The digest ends the row since
+    2026-12-15 (LYRIC-SEALS-1), as the embeddings row's does: an asker whose
+    gate refused that set asks for it no more, and an asker older than that
+    reads the leading four fields by index (sync_client._needed_lyrics). A
+    kind the owner withheld for a track (since 2026-12-13, withheld_records)
+    leaves the track out of that kind's list, as its pull leaves it out. A lyric's TEXT is no part of the protocol
     (2026-07-11): verbatim copyrighted text — every node fetches its own
     from the public source. The Last.fm-fetched layer (bios, tags,
     similars, track stats, genre descriptions) left it 2026-09-19 for the
@@ -280,13 +281,16 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
                   FROM {table} WHERE track_id = ANY(%s::uuid[])
                     AND {_SIGNED} AND {not_withheld(category, f"{table}.track_id")}""")
         ]
-    # [uuid, author, its newest stamp (unix), terms version]: what the
-    # asker's precedence reads (sync_client._compute_needed). None while this
-    # node's owner accepted no terms: it serves no lyric vector.
+    # [uuid, author, its newest stamp (unix), terms version, seals digest]:
+    # what the asker's precedence and its refusals read
+    # (sync_client._needed_lyrics). None while this node's owner accepted no
+    # terms: it serves no lyric vector.
     accepted = terms.accepted_version(conn)
     lyrics = [] if accepted is None else [
-        [r["track_id"], r["author_pubkey"], int(r["sealed_at"].timestamp()), r["terms_version"]]
-        for r in q(f"""SELECT track_id::text AS track_id, author_pubkey, sealed_at, terms_version
+        [r["track_id"], r["author_pubkey"], int(r["sealed_at"].timestamp()), r["terms_version"],
+         r["seals"]]
+        for r in q(f"""SELECT track_id::text AS track_id, author_pubkey, sealed_at, terms_version,
+                              seals
                          FROM ({SERVED_LYRICS.format(v=accepted,
                                                      where="AND l.track_id = ANY(%s::uuid[])")}) x""")]
     served = {row[0] for rows in (embeddings, *records.values(), lyrics) for row in rows}
@@ -602,7 +606,7 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
         seg = {
             "i": r["segment_index"],
             "v": base64.b64encode(
-                record_sig.vector_to_bytes(_parse_vector(r["vec"]))
+                record_sig.vector_to_bytes(record_sig.vector_text_values(r["vec"]))
             ).decode("ascii"),
         }
         if r["signature"]:
@@ -750,7 +754,8 @@ def pull_lyrics_vectors(conn, uuids: list[str], own=None, terms_version: Optiona
                 "terms_version": r["terms_version"], "vectors": []}
         item["vectors"].append({
             "i": r["chunk_index"],
-            "v": base64.b64encode(record_sig.halfvec_to_bytes(_parse_vector(r["vec"]))).decode("ascii"),
+            "v": base64.b64encode(record_sig.halfvec_to_bytes(
+                record_sig.vector_text_values(r["vec"]))).decode("ascii"),
             "signature": r["signature"], "batch_root": r["batch_root"],
             "proof": r["merkle_proof"]})
     roots = {r["batch_root"] for r in rows}
