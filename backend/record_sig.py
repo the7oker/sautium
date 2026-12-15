@@ -129,6 +129,19 @@ def vector_from_bytes(raw: bytes) -> list:
     return list(struct.unpack(f"<{len(raw) // 4}f", raw))
 
 
+def vector_text_values(text: str) -> list:
+    """The values of a stored vector or halfvec as pgvector prints it
+    ('[0.25,-0,…]'): the one reading every seal's vector hash is computed
+    over and every holder serves the bytes of, so the signer and the serve
+    path agree to the byte. Each value keeps its sign: pgvector prints a
+    negative zero as '-0', which a JSON reader takes for the integer 0 and
+    packs as +0 — another byte than the seal's, so every lyric set holding
+    one was refused as "seal invalid" by every importer (B-463, 2026-12-15).
+    pgvector prints a float32's shortest decimal, which packs back to the
+    stored value exactly, a half's too."""
+    return [float(x) for x in text.strip("[]").split(",")]
+
+
 # fpcalc's compressed fingerprint is URL-safe base64 (standard base64 passes
 # too). The alphabet is load-bearing twice: the payload is ':'-joined, and the
 # database keys the row on decode(chromaprint, 'escape'), where a backslash

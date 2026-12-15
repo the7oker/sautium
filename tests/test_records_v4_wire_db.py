@@ -23,6 +23,7 @@ readers (2026-11-10), on a real PostgreSQL built from the migrations:
   Now Playing and the assistant read track_instruments.
 Skipped without a cluster."""
 
+import base64
 import logging
 import sys
 import uuid
@@ -183,6 +184,22 @@ def test_an_instruments_record_travels_sealed_and_lands_as_its_authors(conn, scr
     again = sync_queries.pull_instruments(conn, [track])
     assert again["items"][0]["signature"] == item["signature"]
     assert again["authors"].keys() <= {pub(AUTHOR)}
+
+
+def test_a_segment_holding_a_negative_zero_travels_as_its_author_sealed_it(conn, scratch_dsn):
+    """pgvector prints -0.0 as "-0"; the serve path read it with a JSON
+    reader, which takes it for the integer 0, so a bundle holding one was
+    served as +0 under seals over -0 and every gate dropped it (B-463, on
+    the lyric sets; a segment's float32 holds an exact -0 seldom, by the
+    same path). Served as stored, it lands, and is served on from here as
+    it came."""
+    track, payload = _served(conn, AUTHOR, "segments", negative_zero=True)
+    (item,) = payload["items"]
+    assert all(rs.vector_from_bytes(base64.b64decode(s["v"]))[0] == 0.0
+               and base64.b64decode(s["v"])[:4] == b"\x00\x00\x00\x80" for s in item["segments"])
+    assert _import(scratch_dsn, "segments", payload) == 1
+    again = sync_queries.pull_segments(conn, [track])
+    assert [s["v"] for s in again["items"][0]["segments"]] == [s["v"] for s in item["segments"]]
 
 
 @pytest.mark.parametrize("category", ["track-mbids", "track_mbids", "segments",

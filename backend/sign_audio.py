@@ -106,14 +106,16 @@ def _pubkey_hex(key) -> str:
 
 
 def _vector_bytes(text: str) -> bytes:
-    """pgvector text → the canonical float32-LE bytes vector_hash covers."""
-    return rs.vector_to_bytes([float(x) for x in text.strip("[]").split(",")])
+    """pgvector text → the canonical float32-LE bytes vector_hash covers, read
+    as the serve path reads it (record_sig.vector_text_values)."""
+    return rs.vector_to_bytes(rs.vector_text_values(text))
 
 
 def _halfvec_hash(text: str) -> str:
     """A lyric vector's hash (halfvec text → its half-precision bytes, which
-    the text's values pack back to exactly)."""
-    return rs.vector_hash(rs.halfvec_to_bytes([float(x) for x in text.strip("[]").split(",")]))
+    the text's values pack back to exactly), read as the serve path reads it
+    (record_sig.vector_text_values)."""
+    return rs.vector_hash(rs.halfvec_to_bytes(rs.vector_text_values(text)))
 
 
 # A lyric vector signs when it is this node's own, of an LRCLIB text (the

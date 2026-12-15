@@ -103,6 +103,23 @@ def test_a_lyric_vector_packs_as_half_precision_and_back_exactly():
     assert rs.halfvec_to_bytes(halves) == raw and halves[1] == -0.25
 
 
+@pytest.mark.parametrize("copy", [rs, launcher_mirror])
+def test_a_vectors_text_reads_back_to_the_bytes_it_was_printed_from(copy):
+    """pgvector prints a half or a float32 as its float32's shortest decimal,
+    a negative zero as "-0" (pgvector 0.8.7, read 2026-12-15): each reads back
+    to the bytes it was printed from, sign and all — a JSON reader takes
+    "-0" for the integer 0, and lyric sets holding one were served as +0
+    under seals over -0 (B-463)."""
+    # '[-0,0,-5.9604645e-08,5.9604645e-08,-0.5,65504,0.0001,-1,-1e-9]'::halfvec
+    text = "[-0,0,-5.9604645e-08,5.9604645e-08,-0.5,65504,0.000100016594,-1,-0]"
+    halves = [-0.0, 0.0, -(2.0 ** -24), 2.0 ** -24, -0.5, 65504.0, 0.0001, -1.0, -1e-9]
+    assert copy.halfvec_to_bytes(copy.vector_text_values(text)) == copy.halfvec_to_bytes(halves)
+    assert copy.halfvec_to_bytes(copy.vector_text_values(text))[:2] == b"\x00\x80"
+    floats = copy.vector_from_bytes(copy.vector_to_bytes([-0.0, 1e-45, -3.4028235e38, 0.1]))
+    printed = "[-0,1e-45,-3.4028235e+38,0.1]"         # the same floats as a vector
+    assert copy.vector_to_bytes(copy.vector_text_values(printed)) == copy.vector_to_bytes(floats)
+
+
 def test_the_lyric_model_is_the_pinned_one():
     """The model a lyric vector is of, at the revision this build loads, by
     the id the backend gives its name; the chunk cap is the step's own."""

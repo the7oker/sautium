@@ -42,15 +42,17 @@ def seal_track(cur, author_key, track: str, model: str, *, recording: str,
                first_hand: bool = False, chromaprint: str = "AQAAsealed",
                duration: int = 95, segments: int = 3, analysis_version: int = 2,
                stretch: float = 1.0, instruments: dict = None,
-               instruments_version: int = 2, matcher_version: int = rs.MATCHER_VERSION) -> str:
+               instruments_version: int = 2, matcher_version: int = rs.MATCHER_VERSION,
+               negative_zero: bool = False) -> str:
     """An author's whole analysis of `track` on this node: its source (the
     author's own file when `first_hand`, else imported), the mean and
     `segments` sealed segments, sealed features, sealed `instruments` (at
     `instruments_version`) when given, and a sealed binding to `recording`
     (made by `matcher_version`).
     `stretch` (a power of two, so float32 keeps the values) scales the
-    segment vectors off the unit sphere, validly sealed all the same.
-    Returns the batch root."""
+    segment vectors off the unit sphere, validly sealed all the same;
+    `negative_zero` makes each segment's first value -0.0, which pgvector
+    prints "-0" (B-463). Returns the batch root."""
     author = pub(author_key)
     cur.execute("""INSERT INTO analysis_sources (track_id, chromaprint, duration_seconds,
                                                  grid_version, imported)
@@ -65,6 +67,9 @@ def seal_track(cur, author_key, track: str, model: str, *, recording: str,
 
     signed = []                                   # (kind, key, signature)
     held = [[x * stretch for x in vector(i)] for i in range(segments)]
+    if negative_zero:
+        for values in held:
+            values[0] = -0.0
     for i in range(segments):
         raw = rs.vector_to_bytes(held[i])
         payload = rs.segment_payload(author, track, chromaprint, duration, model, i,
@@ -160,14 +165,15 @@ def lyric_vector(seed: int) -> list:
 
 def lyric_set(author_key, track: str, *, chunks: int = 1, seed: int = 1,
               text_sha256: str = LYRIC_TEXT, precision="fp32", terms_version: int = 1,
-              stamped_at: str = STAMPED_AT) -> tuple:
+              stamped_at: str = STAMPED_AT, stretch: float = 1.0) -> tuple:
     """An author's sealed lyric vector set of `track` as a pull answers it:
     (item, batches) — its chunks in one Merkle batch stamped by the test
-    authority."""
+    authority. `stretch` (a power of two, so half precision keeps the values)
+    scales its vectors off the unit sphere, validly sealed all the same."""
     author = pub(author_key)
     vectors = []
     for i in range(chunks):
-        values = lyric_vector(seed * 10 + i)
+        values = [x * stretch for x in lyric_vector(seed * 10 + i)]
         raw = rs.halfvec_to_bytes(values)
         payload = rs.lyrics_vector_payload(author, track, text_sha256, rs.LYRICS_TEXT_RULE,
                                            rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_REVISION,
