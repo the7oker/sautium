@@ -12,6 +12,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -451,6 +452,70 @@ def test_the_launcher_never_runs_the_placeholder_an_earlier_install_left(tmp_pat
     program.write_text(f"#!{sys.executable}\nprint('2.1.332')\n")
     program.chmod(0o755)
     assert utils.get_claude_executable() == program
+
+
+def test_an_install_whose_program_the_system_ends_at_its_start_fails_at_install(
+        fake_npm, tmp_path, monkeypatch):
+    """A build this processor cannot run starts and is ended by a signal
+    (SIGILL: an x64 build that needs AVX, under Rosetta). The signal is
+    the answer's here, not a real one: a crash's core would be captured."""
+    from desktop import agent_login
+    prefix = _launcher_prefix(tmp_path, monkeypatch)
+    run = subprocess.run
+
+    def ended(cmd, **kwargs):
+        if cmd[1:] == ["--version"]:
+            return subprocess.CompletedProcess(cmd, -signal.SIGILL, stdout="", stderr="")
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(agent_login.subprocess, "run", ended)
+    ok, msg = agent_login.install_pinned(fake_npm.path, prefix, "claude-code")
+    assert (ok, msg) == (False, "The Claude Code program npm laid was ended by the system: Illegal instruction")
+    assert not prefix.exists()
+
+
+@pytest.mark.parametrize("system, machine, translated, expected", [
+    ("darwin", "arm64", None, ("darwin", "arm64")),
+    ("darwin", "x86_64", "1", ("darwin", "arm64")),     # a Python under Rosetta on Apple silicon
+    ("darwin", "x86_64", "0", ("darwin", "x64")),       # an Intel Mac
+    ("darwin", "x86_64", "", ("darwin", "x64")),        # a macOS without the key
+    ("win32", "AMD64", None, ("win32", "x64")),
+    ("win32", "ARM64", None, ("win32", "arm64")),
+    ("linux", "aarch64", None, ("linux", "arm64")),
+    ("linux", "x86_64", None, ("linux", "x64")),
+])
+def test_the_install_names_the_machine_s_own_processor(monkeypatch, system, machine, translated, expected):
+    """B-462's third road: an x64 interpreter under Rosetta reads x86_64 on
+    Apple silicon, and Claude Code's x64 build does not run there."""
+    from desktop import agent_login
+    asked = []
+
+    def run(cmd, **kwargs):
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{translated}\n", stderr="")
+
+    monkeypatch.setattr(agent_login.sys, "platform", system)
+    monkeypatch.setattr(agent_login.platform, "machine", lambda: machine)
+    monkeypatch.setattr(agent_login.subprocess, "run", run)
+    agent_login.npm_platform.cache_clear()
+    try:
+        assert agent_login.npm_platform() == expected
+    finally:
+        agent_login.npm_platform.cache_clear()
+    assert asked == ([] if translated is None else [["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"]])
+
+
+def test_only_a_windows_cmd_or_bat_runs_in_a_job(monkeypatch):
+    """B-455: the Job object is for a shim, whose CLI is a grandchild; the
+    CLI's own binary is ended alone (a browser it starts cold is in its job)."""
+    from desktop import agent_login
+    monkeypatch.setattr(agent_login.sys, "platform", "win32")
+    assert agent_login._is_shim([r"C:\Users\someone\AppData\Roaming\npm\claude.cmd", "auth", "login"])
+    assert agent_login._is_shim(["codex.BAT", "login"])
+    assert not agent_login._is_shim([r"C:\prefix\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe"])
+    assert not agent_login._is_shim(["codex"])
+    monkeypatch.setattr(agent_login.sys, "platform", "darwin")
+    assert not agent_login._is_shim(["claude.cmd"])
 
 
 def _agents_to_pin():

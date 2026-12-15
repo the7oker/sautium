@@ -154,6 +154,20 @@ def native_binary(node_modules: Path, cli: str) -> Optional[Path]:
     return None
 
 
+# A program the system ends at its first instructions, as POSIX reports it
+# (a negative return code): a build this processor cannot run (SIGILL — an x64
+# build that needs AVX under Rosetta), a binary that cannot be mapped (SIGBUS,
+# SIGSEGV), a call the kernel refuses (SIGSYS). SIGKILL and the like say
+# nothing about the program.
+CANNOT_RUN_SIGNALS = frozenset(-int(getattr(signal, name)) for name in ("SIGILL", "SIGBUS", "SIGSEGV", "SIGSYS")
+                               if hasattr(signal, name))
+
+
+def signal_words(returncode: int) -> str:
+    """The system's words for the signal that ended a process."""
+    return signal.strsignal(-returncode) or f"signal {-returncode}"
+
+
 def _does_not_run(binary: Path, name: str) -> Optional[str]:
     """Why the installed program does not run here (`--version`, its
     updates shut), or None when it does."""
@@ -166,6 +180,8 @@ def _does_not_run(binary: Path, name: str) -> Optional[str]:
         return f"The {name} program npm laid does not run on this computer: {e}"
     except subprocess.TimeoutExpired:
         return f"The {name} program npm laid did not answer --version within a minute."
+    if result.returncode in CANNOT_RUN_SIGNALS:
+        return f"The {name} program npm laid was ended by the system: {signal_words(result.returncode)}"
     if result.returncode != 0:
         said = (result.stderr or result.stdout or "").strip()[-300:]
         return (f"The {name} program npm laid exited with code {result.returncode}"
@@ -346,7 +362,6 @@ def _kernel32():
             ("CreateJobObjectW", wintypes.HANDLE, (wintypes.LPVOID, wintypes.LPCWSTR)),
             ("OpenProcess", wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)),
             ("AssignProcessToJobObject", wintypes.BOOL, (wintypes.HANDLE, wintypes.HANDLE)),
-            ("TerminateProcess", wintypes.BOOL, (wintypes.HANDLE, wintypes.UINT)),
             ("TerminateJobObject", wintypes.BOOL, (wintypes.HANDLE, wintypes.UINT)),
             ("CreateToolhelp32Snapshot", wintypes.HANDLE, (wintypes.DWORD, wintypes.DWORD)),
             ("Thread32First", wintypes.BOOL, (wintypes.HANDLE, ctypes.POINTER(THREADENTRY32))),
@@ -361,36 +376,45 @@ def _kernel32():
 def _windows_job(pid: int):
     """A Job object holding the suspended process `pid`, then that process
     resumed (its threads, by the documented Toolhelp walk: Popen keeps no
-    thread handle). Returns the job's handle; raises OSError, the process
-    ended, when the job cannot hold it."""
+    thread handle). Returns the job's handle; raises OSError when the job
+    cannot hold it or nothing was resumed — the caller ends the process."""
     import ctypes
     k32, THREADENTRY32 = _kernel32()
     process_set_quota, process_terminate, thread_suspend_resume, snapthread = 0x0100, 0x0001, 0x0002, 0x4
+    invalid_handle, resume_failed = ctypes.c_void_p(-1).value, 0xFFFFFFFF
     job = k32.CreateJobObjectW(None, None)
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     process = k32.OpenProcess(process_set_quota | process_terminate, False, pid)
+    resumed, error = 0, None
     try:
         if not process or not k32.AssignProcessToJobObject(job, process):
             error = ctypes.WinError(ctypes.get_last_error())
-            if process:
-                k32.TerminateProcess(process, 1)
-            k32.CloseHandle(job)
-            raise error
-        snap = k32.CreateToolhelp32Snapshot(snapthread, 0)
-        entry = THREADENTRY32()
-        entry.dwSize = ctypes.sizeof(THREADENTRY32)
-        more = k32.Thread32First(snap, ctypes.byref(entry))
-        while more:
-            if entry.th32OwnerProcessID == pid:
-                thread = k32.OpenThread(thread_suspend_resume, False, entry.th32ThreadID)
-                k32.ResumeThread(thread)
-                k32.CloseHandle(thread)
-            more = k32.Thread32Next(snap, ctypes.byref(entry))
-        k32.CloseHandle(snap)
+        else:
+            snap = k32.CreateToolhelp32Snapshot(snapthread, 0)
+            if snap == invalid_handle:
+                error = ctypes.WinError(ctypes.get_last_error())
+            else:
+                entry = THREADENTRY32()
+                entry.dwSize = ctypes.sizeof(THREADENTRY32)
+                more = k32.Thread32First(snap, ctypes.byref(entry))
+                while more:
+                    if entry.th32OwnerProcessID == pid:
+                        thread = k32.OpenThread(thread_suspend_resume, False, entry.th32ThreadID)
+                        if thread:
+                            resumed += k32.ResumeThread(thread) != resume_failed
+                            k32.CloseHandle(thread)
+                    more = k32.Thread32Next(snap, ctypes.byref(entry))
+                k32.CloseHandle(snap)
+                if not resumed:
+                    error = OSError(f"no thread of process {pid} could be resumed")
     finally:
         if process:
             k32.CloseHandle(process)
+    if error is not None:
+        k32.TerminateJobObject(job, 1)
+        k32.CloseHandle(job)
+        raise error
     return job
 
 
@@ -430,6 +454,7 @@ class AgentLogin:
         self._parsed = parse_output(agent, "")
         self._error: Optional[str] = None
         self._exit_code: Optional[int] = None
+        self._ending = False             # its process exited; its end is being read
         self._completed = False
         self._started_at: Optional[float] = None
 
@@ -472,6 +497,7 @@ class AgentLogin:
             self._parsed = parse_output(self.agent, "")
             self._error = None
             self._exit_code = None
+            self._ending = False
             self._completed = False
             self._started_at = time.time()
             proc = subprocess.Popen(self._cmd, **kwargs)
@@ -480,6 +506,8 @@ class AgentLogin:
                 try:
                     job = _windows_job(proc.pid)
                 except OSError:
+                    # Created suspended: it ends only by a kill
+                    proc.kill()
                     proc.wait()
                     raise
             self._proc, self._job = proc, job
@@ -526,7 +554,7 @@ class AgentLogin:
         name for why, which the run's end carries (`cancelled_by`) for the
         page to say."""
         with self._lock:
-            if self._proc is None or self._exit_code is not None:
+            if self._proc is None or self._exit_code is not None or self._ending:
                 return
             self._cancelled = True
             self._cancelled_by = by
@@ -559,7 +587,7 @@ class AgentLogin:
 
     def _expire(self) -> None:
         with self._lock:
-            if self._proc is None or self._exit_code is not None:
+            if self._proc is None or self._exit_code is not None or self._ending:
                 return
             self._timed_out = True
             self._kill_locked()
@@ -614,6 +642,9 @@ class AgentLogin:
                 self._kill_locked()
         rc = proc.wait()
         with self._lock:
+            # From here a Cancel or the deadline has nothing to end, and
+            # changes nothing the end reads (the store's look takes seconds)
+            self._ending = True
             killed = reader_failed or self._timed_out or self._cancelled
             started_at = self._started_at
         landed = rc != 0 and killed and self._landed(started_at)

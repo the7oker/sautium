@@ -1257,8 +1257,11 @@ class SetupWizard(ctk.CTkToplevel):
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_claude_login_change(snap)),
             # A run the Cancel or the deadline killed, its credential stored
-            # all the same, ends as a completion; the probe then decides
-            stored=lambda started_at: claude_authenticated(),
+            # all the same, ends as a completion; the probe then decides.
+            # Over a stored sign-in the probe found dead the store reads
+            # signed in before the run too, and says nothing of it
+            stored=(None if self._claude_verified is False
+                    else lambda started_at: claude_authenticated()),
         )
         try:
             login.start()

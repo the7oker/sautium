@@ -396,6 +396,7 @@ def _cli_status() -> Optional[dict]:
     if claude is None:
         return None
     from claude_code_runner import spawn_kwargs
+    from desktop.agent_login import CANNOT_RUN_SIGNALS, signal_words
     kwargs = spawn_kwargs(os.environ.copy())
     kwargs.update(capture_output=True, text=True, encoding="utf-8",
                   errors="replace", timeout=STATUS_TIMEOUT_SECONDS)
@@ -406,6 +407,8 @@ def _cli_status() -> Optional[dict]:
     except subprocess.TimeoutExpired as e:
         logger.warning(f"claude auth status did not answer: {e}")
         return None
+    if out.returncode in CANNOT_RUN_SIGNALS:
+        return {"cannot_run": signal_words(out.returncode)}
     try:
         status = json.loads(out.stdout)
         signed_in = bool(status["loggedIn"])
@@ -426,6 +429,11 @@ def _cli_status() -> Optional[dict]:
 
 
 auth = AgentAuth("Claude Code", _cli_status)
+
+
+def _answered(status: Optional[dict]) -> bool:
+    """A status look that read the store: the program ran and answered."""
+    return status is not None and "cannot_run" not in status
 
 AGENTS_DIR = Path(__file__).resolve().parent / "agents"
 
@@ -539,21 +547,24 @@ def prepare_signin(on_change) -> Callable[[], dict]:
     claude = claude_to_run()
     if claude is None:
         raise RuntimeError("Claude Code CLI not installed")
-    # Who the store says is signed in before the run (the first read asks),
-    # against which a killed run's end reads whether it signed in anyway
-    auth.signed_in()
-    before = auth.verdict()
+    # What the store says before the run, against which a killed run's end
+    # reads whether it signed in anyway: the CLI's own answer, never the
+    # verdict, which reads "signed in" where the look had no answer
+    before = _cli_status()
 
     def stored(started_at: float) -> bool:
         """A killed `claude auth login` that still signed in: the store now
-        reads signed in where it did not, or names another account than the
-        one it named. Claude keeps the old credential while it signs in, so
-        the same account signed in again reads as no change — and is none,
-        as is a store that named no account before."""
-        signed_in = auth.signed_in(fresh=True)
-        after = auth.verdict()
-        return signed_in and (not before["signed_in"] or (
-            before["account"] is not None and after["account"] != before["account"]))
+        reads signed in where it did not, or where nothing was known, or
+        names another account than the one it named. Claude keeps the old
+        credential while it signs in, so the same account signed in again
+        reads as no change — and is none, as is a store that named no
+        account before."""
+        after = _cli_status()
+        if not _answered(after) or not after["signed_in"]:
+            return False
+        if not _answered(before) or not before["signed_in"]:
+            return True
+        return before["account"] is not None and after["account"] != before["account"]
 
     def changed(snap: dict) -> None:
         if not snap["running"] and _signin is driver:

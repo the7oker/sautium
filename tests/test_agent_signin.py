@@ -19,6 +19,7 @@ the connection pool pointed at it.
 
 import math
 import select
+import signal
 import stat
 import subprocess
 import sys
@@ -53,6 +54,9 @@ with open(os.environ["FAKE_CLI_LOG"], "a", encoding="utf-8") as log:
 store = os.environ.get("FAKE_CLAUDE_STORE", "")
 
 if args[:2] == ["auth", "status"]:
+    if os.environ.get("FAKE_SILENT_UNTIL_STORED") and not os.path.exists(store):
+        print("Unexpected token in JSON")
+        sys.exit(1)
     logged_in = os.environ["FAKE_LOGGED_IN"] == "1" or os.path.exists(store)
     status = {"loggedIn": logged_in, "authMethod": "claude.ai" if logged_in else "none",
               "apiProvider": "firstParty"}
@@ -639,24 +643,36 @@ def _placeholder(tmp_path) -> Path:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="ENOEXEC of a script with no #! is POSIX's")
 @pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("how, reason", [("placeholder", "Exec format error"),
+                                         ("ended", "Illegal instruction")])
 def test_a_program_that_cannot_run_here_is_said_never_read_as_signed_in(cli, codex, tmp_path, monkeypatch,
-                                                                        agent):
+                                                                        agent, how, reason):
     """B-462: on the Mac launcher the found binary was the placeholder; the
     status look could not start it, which read as "no evidence against the
-    sign-in" — the AI screen said ready, and every turn failed. The look
-    that cannot start the program is a state of its own; one that runs it
-    ends that state."""
+    sign-in" — the AI screen said ready, and every turn failed. So does a
+    build the processor cannot run, which the system ends at its start
+    (SIGILL; the answer's here, not a real crash, whose core would be
+    captured). The look that cannot run the program is a state of its own;
+    one that runs it ends that state."""
     module = claude_code if agent == "claude" else codex_cli
     found = "get_claude_executable" if agent == "claude" else "get_codex_executable"
     runnable = getattr(module, found)()
-    monkeypatch.setattr(module, found, lambda: _placeholder(tmp_path))
+    if how == "placeholder":
+        monkeypatch.setattr(module, found, lambda: _placeholder(tmp_path))
+    else:
+        run = subprocess.run
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, -signal.SIGILL, stdout="", stderr=""))
     assert module.get_state(fresh=True) == "cannot_run"
-    assert module.auth.cannot_run()["reason"] == "Exec format error"
+    assert module.auth.cannot_run()["reason"] == reason
     since = module.auth.cannot_run()["since"]
     assert module.get_state(fresh=True) == "cannot_run"
     assert module.auth.cannot_run()["since"] == since             # one episode, its onset kept
 
-    monkeypatch.setattr(module, found, lambda: runnable)
+    if how == "placeholder":
+        monkeypatch.setattr(module, found, lambda: runnable)
+    else:
+        monkeypatch.setattr(subprocess, "run", run)
     assert module.get_state(fresh=True) == "ready"
     assert module.auth.cannot_run() is None
 
@@ -713,9 +729,16 @@ def test_a_codex_store_is_the_run_s_own_only_when_new_and_a_chatgpt_sign_in(code
     ("1", "store-then-hang", "owner@example.com", False),    # the same account again: no change
     ("1", "hang", None, False),                              # stopped before it stored anything
     ("0", "hang", None, False),
+    ("silent", "store-then-hang", "owner@example.com", True),  # nothing known before, signed in after
 ])
 def test_a_claude_sign_in_stopped_is_one_only_when_the_store_changed(
         cli, tmp_path, monkeypatch, before, login, new_email, signs_in):
+    """The store before the run is the CLI's own answer: the verdict reads
+    "signed in" where a look had no answer, and a sign-in made from there
+    would go unsaid."""
+    if before == "silent":
+        monkeypatch.setenv("FAKE_SILENT_UNTIL_STORED", "1")
+        before = "0"
     monkeypatch.setenv("FAKE_LOGGED_IN", before)
     monkeypatch.setenv("FAKE_CLAUDE_STORE", str(tmp_path / "stored-account"))
     monkeypatch.setenv("FAKE_CLAUDE_LOGIN", login)

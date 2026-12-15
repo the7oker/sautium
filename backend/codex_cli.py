@@ -144,6 +144,7 @@ def _cli_status() -> Optional[dict]:
         from config import settings
         return {"signed_in": bool(settings.codex_mint_key), "account": None}
     from codex_runner import _spawn_kwargs
+    from desktop.agent_login import CANNOT_RUN_SIGNALS, signal_words
     kwargs = _spawn_kwargs(os.environ.copy())
     kwargs.update(capture_output=True, timeout=STATUS_TIMEOUT_SECONDS)
     try:
@@ -153,6 +154,8 @@ def _cli_status() -> Optional[dict]:
     except subprocess.TimeoutExpired as e:
         logger.warning(f"codex login status did not answer: {e}")
         return None
+    if out.returncode in CANNOT_RUN_SIGNALS:
+        return {"cannot_run": signal_words(out.returncode)}
     return {"signed_in": out.returncode == 0, "account": None}
 
 
