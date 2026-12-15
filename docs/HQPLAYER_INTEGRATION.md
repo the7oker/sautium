@@ -1098,8 +1098,8 @@ comes after the control port answers again — so neither can end the wait.
     node judges the end itself (`PlayerBackend.beside`: the slot after it
     that HQPlayer holds or will hold, a slot it refused passed over), and
     the track plays on — from the entry HQPlayer's status names as the
-    word's turn comes where its own advance since the last tick would
-    change the step (read only there). Where the slot beside is one
+    word's turn comes where no tick named it yet or its own advance since
+    the last tick would change the step (read only there). Where the slot beside is one
     HQPlayer holds no entry for (the horizon's, a landed one not yet
     handed, one whose bytes are away), Next is a tap on its row; a horizon
     whose stream failed is passed over. Where the queue ends rides on every

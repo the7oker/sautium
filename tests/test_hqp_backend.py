@@ -2793,7 +2793,7 @@ _DSD1024_LISTS = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2"
 @pytest.mark.parametrize("filter,claim,other", [
     ("demo-sinc-a",
      "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped on "
-     "this track. ", "If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k)."),
+     "this track. ", "If it does not, pick a filter HQPlayer describes as Any."),
     ("demo-2s", "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. ",
      "If it does not, HQPlayer's log names the reason.")],
     ids=["a 2^x filter", "a filter that converts across the families"])

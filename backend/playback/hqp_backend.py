@@ -6402,14 +6402,13 @@ class HqpBackend(PlayerBackend):
             # land on the entry before it with the removed one still behind
             # that — the slot before its place starts, as a press
             at = self._out_at(passing, layout.items)
-            target = self._queue.item_at(layout.held(at, by))
-            if target is None:
-                t = self.beside(layout.items, at - by, by)
-                if t is None:
-                    self.poke()
-                    return None                 # the queue's head: nowhere to go
+            t = self.beside(layout.items, at - by, by)
+            if t is None:
+                self.poke()
+                return None                     # the queue's head: nowhere to go
+            target = layout.items[t - 1]
+            if layout.entry(t) is None:
                 # a slot before it HQPlayer was never handed, as `near` below
-                target = layout.items[t - 1]
                 if target.opener().get("kind") == "pending":
                     return self._park(target, 0, _PENDING)
                 self._move_mirror("lost", by="press")
@@ -6471,10 +6470,12 @@ class HqpBackend(PlayerBackend):
 
             here = self._here(now)
             moved = now.held(here + 1, 1) if here is not None else None
-            if moved is not None and not plain(moved if by > 0 else here):
-                # HQPlayer's own advance since the last tick (onto `moved`)
-                # would change what the step does: where it stands is read
-                # in the sequence — only where it would, never at each press
+            if here is None or (moved is not None and not (plain(here) and plain(moved))):
+                # No tick named HQPlayer's entry yet, or its own advance since
+                # the last one (onto `moved`) would change what the step does:
+                # where it stands is read in the sequence — only there, never
+                # at each press. Elsewhere the attempt is aimed from the last
+                # tick's slot, a slot short after such an advance, as ever
                 here = self._here(now, read=h.get_status)
             if here is not None and not plain(here):
                 after = self.beside(now.items, here, by)

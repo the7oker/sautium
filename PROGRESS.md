@@ -3560,11 +3560,11 @@ browser output answered a refusal with no words.
   (`PlayerBackend.beside`): the nearest slot that way the output holds or
   will hold — on HQPlayer a slot it refused is passed over, a pending one
   counts. None: nothing is sent, nothing refused, the track plays on, and
-  the output says so (`next()` None). On HQPlayer, where HQPlayer's own
-  advance since the last status read would change what the step does (onto
-  the last slot, or before one it holds no entry for), the step reads where
-  HQPlayer stands in its own command sequence — only there, never at each
-  press; every branch of the step (a stopped spot, a press, a start waiting
+  the output says so (`next()` None). On HQPlayer, where no status has
+  named its entry yet, or where its own advance since the last status read
+  would change what the step does (onto the last slot, or past or before
+  one it holds no entry for), the step reads where HQPlayer stands in its
+  own command sequence — only there, never at each press; every branch of the step (a stopped spot, a press, a start waiting
   for its stream, a removal playing out) counts by the same judgement. Where
   the slot beside is one HQPlayer holds no entry for (the horizon's, a
   landed slot not yet handed, one whose bytes are away), Next is a tap on
