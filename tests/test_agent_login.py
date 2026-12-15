@@ -421,6 +421,7 @@ def test_a_stop_after_the_cli_exited_changes_nothing_its_end_reads(fake_cli):
     changes.wait_for(lambda s: s["accepts_code"])
     login.cancel()
     assert looking.wait(10)
+    assert not changes.wait_for(lambda s: s["running"] and s["cancelled"])["accepts_code"]   # said at once
     login._expire()
     login.cancel(by="sign_out")
     assert not login.snapshot()["accepts_code"]
@@ -458,5 +459,5 @@ def test_a_shim_the_job_cannot_hold_is_ended_not_left_suspended(fake_cli, monkey
         login.start()
     assert time.monotonic() - began < 10                  # killed, not waited out (60 s)
     [proc] = spawned
-    assert proc.returncode is not None
+    assert proc.returncode is not None and proc.stdin.closed and proc.stdout.closed
     assert not login.snapshot()["running"]

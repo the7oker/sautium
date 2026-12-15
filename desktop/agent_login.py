@@ -507,10 +507,14 @@ class AgentLogin:
                 try:
                     job = _windows_job(proc.pid)
                 except OSError:
-                    # Created suspended: it ends only by a kill; leaving the
-                    # block closes its pipes and waits for it
-                    with proc:
+                    # Created suspended: it ends only by a kill, and is
+                    # waited for only once that kill went through
+                    try:
                         proc.kill()
+                    finally:
+                        proc.stdin.close()
+                        proc.stdout.close()
+                    proc.wait()
                     raise
             self._proc, self._job = proc, job
             self._timer = threading.Timer(self._deadline, self._expire)
@@ -647,8 +651,11 @@ class AgentLogin:
             # From here a Cancel or the deadline has nothing to end, and
             # changes nothing the end reads (the store's look takes seconds)
             self._ending = True
+            offered = self._parsed["accepts_code"]
             killed = reader_failed or self._timed_out or self._cancelled
             started_at = self._started_at
+        if offered:
+            self._notify()                   # the code box goes: nothing reads a code now
         landed = rc != 0 and killed and self._landed(started_at)
         with self._lock:
             if self._timer is not None:
