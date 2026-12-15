@@ -229,13 +229,20 @@ _HQP_TRANSPORT = {"play": ("start playback", "Playback started."),
                   "volume": ("set volume", "Volume set to {level}.")}
 
 
+# A Next or Previous the output found at that end of the queue (`end`): nothing
+# sent, what plays plays on (B-464)
+_QUEUE_ENDS = {"next": "The queue ends here: there is no track after this one.",
+               "previous": "The queue starts here: there is no track before this one."}
+
+
 def hqp_transport_text(command: str, outcome: dict, **values) -> str:
     """A transport command's outcome as the assistant tells it: done — or,
-    for a Next on the queue's last track, that the queue ends there (`end`)
-    — or refused in the output's own words (routers.player._transport)."""
+    for a Next or Previous at that end of the queue, that it ends there
+    (`end`) — or refused in the output's own words
+    (routers.player._transport)."""
     failed, done = _HQP_TRANSPORT[command]
     if outcome.get("ok") and outcome.get("end"):
-        return "The queue ends here: there is no track after this one."
+        return _QUEUE_ENDS[command]
     if outcome.get("ok"):
         return done.format(**values)
     return f"Failed to {failed}: {outcome.get('refusal') or 'HQPlayer did not confirm it'}"

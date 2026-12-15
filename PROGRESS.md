@@ -3559,21 +3559,31 @@ browser output answered a refusal with no words.
 - **Whether a step exists is the output's one judgement**
   (`PlayerBackend.beside`): the nearest slot that way the output holds or
   will hold — on HQPlayer a slot it refused is passed over, a pending one
-  counts. None: nothing is sent, nothing refused, the track plays on. At the
-  last slot HQPlayer holds before the horizon the start waits on the
-  horizon's slot, its stream landed or not.
+  counts. None: nothing is sent, nothing refused, the track plays on, and
+  the output says so (`next()` None). On HQPlayer the step reads where
+  HQPlayer stands in its own command sequence — its own advance may have
+  moved it since the last status read — and every branch of the step (a
+  stopped spot, a press, a start waiting for its stream) counts by the same
+  judgement. At the last slot HQPlayer holds before the horizon, Next is a
+  tap on the horizon's row: its stream waited for while on its way, one in
+  hand handed with the queue from it.
 - **The status says it** (`at_end`, folded in where every status passes,
   `PlaybackManager._push_status`; said again after a queue edit that moves
-  the end while the output's slot stays). Never in radio, which refills
-  ahead. Now Playing's and the mini player's Next are dimmed by it, and the
+  the end while the output's slot stays, judged at the track the status
+  named where it sits now, never by its stale number, and set under the
+  status lock so no newer status is overwritten). Never in radio, which
+  refills ahead. Now Playing's and the mini player's Next are dimmed by it, and the
   browser output's lock-screen Next is taken away with it; the page counts
   nothing itself.
 - **Previous stays enabled** on the first track: past its first 3 s it
   restarts the track on every output, as it did; within them, on HQPlayer,
   it now sends nothing (HQPlayer's own Previous went before), and on the
   renderers it restarts the track, as before.
-- The route answers a Next at the end `{"ok": true, "end": true}`; the
-  assistant says "The queue ends here: there is no track after this one."
+- The route answers a step the output found at the end `{"ok": true,
+  "end": true}`, from what the output did; the assistant says "The queue
+  ends here: there is no track after this one." (Next) or "The queue starts
+  here: there is no track before this one." (Previous within the first 3 s
+  of the first track, on HQPlayer).
 
 ### A remote HQPlayer's stop names the rates, both ways out (2026-12-15)
 
@@ -3592,10 +3602,14 @@ settings.
 - Where the adaptive output rate is not known and no line was read, a stop
   is judged by both rules (`hqp_rate_check.stopped`) and said with both ways
   out, each under its "if": the rate to pick if HQPlayer picks the rate
-  itself — the highest of the track's family it lists — and a filter
-  described as Any if it does not.
-- A start HQPlayer did not play (`not_played`, `rate_refused`) is logged as
-  a warning.
+  itself — the highest of the track's family it lists — and, if it does
+  not, the fixed rate's fix (a filter described as Any, or the adaptive
+  output rate turned on). With the state not known and a line of HQPlayer's
+  read that is not its "No suitable output rate", the adaptive rule is not
+  said as a fact.
+- A start that never sounded through a fault (`not_played`,
+  `rate_refused`, `rejected`, `no_fetch`, `proxy_error`, `unreachable`) is
+  logged as a warning.
 
 ## Known Gotchas
 

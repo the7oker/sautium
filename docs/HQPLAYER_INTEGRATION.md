@@ -1096,10 +1096,11 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer plays or pauses there: its own Next at its last entry is
     refused with no words ("HQPlayer refused Next", Desktop 6.4.2), so the
     node judges the end itself (`PlayerBackend.beside`: the slot after it
-    that HQPlayer holds or will hold, a slot it refused passed over) and
-    the track plays on. At the last slot HQPlayer holds before the horizon
-    the start waits on the horizon's slot, its stream landed or not. Where
-    the queue ends rides on every status (`at_end`).
+    that HQPlayer holds or will hold, a slot it refused passed over), from
+    the entry HQPlayer's status names as the word's turn comes, and the
+    track plays on. At the last slot HQPlayer holds before the horizon,
+    Next is a tap on the horizon's row. Where the queue ends rides on every
+    status (`at_end`).
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new
   order, a re-bind's or the reconverge's rebuild, the radio's clear — and,
   since 2026-10-14, a "play next" and a removal, which move HQPlayer's
@@ -2725,11 +2726,14 @@ else the highest rate of the track's family HQPlayer lists above the chosen
 one (Desktop 6.4.2, adaptive output rate checked: a 48 kHz stream stopped
 under 45.1584 MHz, "No suitable output rate for 48000", and played under
 49.152 MHz); if it does not, the fixed rate's fix (a filter described as
-Any for a class's refusal), or HQPlayer's log where nothing at the fixed
-rate explains the stop. Such a verdict is never "a decoding problem". A
-provider's stream has no file row: its rate is the one its bytes declare
-to HQPlayer (`StreamProxy.source_rate`, a FLAC's STREAMINFO), read for the
-verdict when HQPlayer named none.
+Any or the adaptive output rate turned on, for a class's refusal), or
+HQPlayer's log where nothing at the fixed rate explains the stop. Such a
+verdict is never "a decoding problem". With the state not known and a line
+of HQPlayer's read that is not its "No suitable output rate" (Embedded's
+web log), the adaptive rule is not said as a fact: the fixed rate's finding,
+or the line, speaks. A provider's stream has no file row: its rate is the
+one its bytes declare to HQPlayer (`MediaProxy.source_rate`, a FLAC's
+STREAMINFO), read for the verdict when HQPlayer named none.
 
 Since 2026-10-21 the check also says what Sautium measured of HQPlayer's
 "up" on engine 6.2.4 (Desktop, PCM mode, each filter in both slots, the
@@ -2853,8 +2857,9 @@ atlas only as the site published it — the shipped file, and of it only an
 entry whose release has a date: a trace and the log travel in a support
 warrant, and neither the node's own copy nor a file put at the shipped path
 before its release may. The log line of a `rate_refused` verdict says the
-cause's kind alone; it and a `not_played` verdict's line are warnings
-(since 2026-12-15, B-465): a start HQPlayer did not play. Lines read `<mark> YYYY/MM/DD
+cause's kind alone; it and the line of every start that never sounded
+through a fault (`not_played`, `rejected`, `no_fetch`, `proxy_error`,
+`unreachable`) are warnings (since 2026-12-15, B-465). Lines read `<mark> YYYY/MM/DD
 HH:MM:SS <text>` on Desktop and Embedded alike, in HQPlayer's LOCAL time (the
 Pi logs UTC, the Desktop here local time, the Docker node runs UTC), so an
 attempt's lines are found by its URI, never by time — the cause is read from

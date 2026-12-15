@@ -1265,7 +1265,7 @@ def test_next_on_the_queues_last_track_loads_nothing_and_says_no_stop(tmp_path, 
     push = manager._push_status
     monkeypatch.setattr(manager, "_push_status", lambda data: (states.append(data.get("state")), push(data)))
     loads = len(r.called("SetAVTransportURI"))
-    assert manager.backend().next()
+    assert manager.backend().next() is None
     plays_until(r, lambda: len(states) >= 3, seconds=6, what="three statuses after the Next")
     assert len(r.called("SetAVTransportURI")) == loads
     assert "stopped" not in states and manager.latest_status["state"] == "playing", states

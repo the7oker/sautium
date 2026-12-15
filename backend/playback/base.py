@@ -218,10 +218,13 @@ class PlayerBackend(ABC):
         return None
 
     @abstractmethod
-    def next(self) -> bool: ...
+    def next(self) -> Optional[bool]:
+        """True once said, False refused (refusal), None at the queue's end
+        (beside): nothing sent, nothing refused, what plays plays on (B-464).
+        Previous likewise, where an output's own does nothing at the head."""
 
     @abstractmethod
-    def previous(self) -> bool: ...
+    def previous(self) -> Optional[bool]: ...
 
     @abstractmethod
     def select(self, index: int, track_id: Optional[str] = None) -> bool:

@@ -207,7 +207,7 @@ IF_PICKS = {
     "modulator": "If HQPlayer picks the output rate itself, pick another modulator, or another output rate.",
 }
 IF_NOT = "If it does not, {fix}"
-IF_NOT_ANY = "pick a filter HQPlayer describes as Any{or_rate}."
+IF_NOT_DOWN = "If it does not, pick a filter HQPlayer describes without “up”, or as the output rate {rates}."
 IF_NOT_LOG = "If it does not, HQPlayer's log names the reason."
 
 BASE_LIMIT = 50_000       # a source under it runs the 1x filter (running_slot)
@@ -488,7 +488,11 @@ def stopped(inp: Inputs, src: Sources) -> Check:
     (`top`): chosen, it leaves HQPlayer every rate of both families up to it
     — Desktop 6.4.2 with adaptive output rate checked stopped a 48 kHz stream
     under 45.1584 MHz ("No suitable output rate for 48000") and played it
-    under 49.152 MHz (the owner's, 2026-12-15, B-465)."""
+    under 49.152 MHz (the owner's, 2026-12-15, B-465). `top` is named where
+    the checked rule finds no stop too — a rate of the family under the
+    chosen one listed: that stop is evidence the rule does not cover (in SDM
+    HQPlayer may keep to the chosen rate's multiple), and the rate to pick
+    stands on what was heard, said under its "if" (_either_way)."""
     c = check(inp, src)
     if inp.adaptive is not None or inp.mode is None or not inp.rate:
         return c
@@ -692,10 +696,15 @@ def _speaking(c: Check, line: Optional[str]) -> Check:
     rate" says its adaptive output rate was on, so the adaptive output
     rate's groups alone, unhedged — none, where the check names no such
     cause (a settings.xml read "not checked", stale or unknown): HQPlayer's
-    line then speaks alone, never a fixed rate's words it contradicts."""
-    if not (line and line.startswith(NO_RATE)):
-        return c
-    return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
+    line then speaks alone, never a fixed rate's words it contradicts.
+    Another line of HQPlayer's, the adaptive output rate not known: that
+    rule's groups go — judged as checked (stopped), they are no claim — and
+    the fixed rate's, or the line, speak."""
+    if line and line.startswith(NO_RATE):
+        return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
+    if line and c.hedged:
+        return c._replace(groups=tuple(g for g in c.groups if g.cause != "rate"))
+    return c
 
 
 def verdict_cause(c: Check, line: Optional[str]) -> str:
@@ -703,11 +712,16 @@ def verdict_cause(c: Check, line: Optional[str]) -> str:
     settings" action opens (app-shell.js HQP_PICKER_FOR): "filter",
     "modulator", "rate" — or "line", HQPlayer's line alone."""
     no_rate_said = bool(line and line.startswith(NO_RATE))
+    if c.hedged and not line:
+        # Each way out under its "if" (_either_way): the first, the adaptive
+        # output rate's, names the picker
+        own = next((g for g in c.groups if g.cause == "rate"), None)
+        if own is not None or c.top:
+            return "modulator" if own is not None and own.why == "modulator" else "rate"
     c = _speaking(c, line)
     if not c.groups:
-        # HQPlayer's no-rate line alone still names the output rate, as the
-        # rate a stop names to pick does (_either_way)
-        return "rate" if no_rate_said or (c.top and c.hedged and not line) else "line"
+        # HQPlayer's no-rate line alone still names the output rate
+        return "rate" if no_rate_said else "line"
     g = c.groups[0]
     return "modulator" if g.cause == "rate" and g.why == "modulator" else g.cause
 
@@ -776,19 +790,20 @@ def _either_way(c: Check, source: int) -> Optional[Dict[str, str]]:
     the chosen rate is of another family; the adaptive rule's finding under
     its "if"; then the way out if HQPlayer picks the rate itself — the
     finding's, or the slot's family's highest rate (`top`) — and the way out
-    if it does not: the fixed rate's fix, a filter that converts across the
-    families, or, with no finding of its own, HQPlayer's log. None where
-    there is no rate to pick and no adaptive finding: the fixed rate's
-    finding alone (verdict)."""
+    if it does not: the fixed rate's fix (for a ratio class, a filter
+    HQPlayer describes as Any or the adaptive output rate turned on; for an
+    "up" filter under the source, one without "up"), or, with no finding of
+    its own, HQPlayer's log. None where there is no rate to pick and no
+    adaptive finding: the fixed rate's finding alone (verdict)."""
     fixed = next((g for g in c.groups if g.cause != "rate"), None)
     own = next((g for g in c.groups if g.cause == "rate"), None)
     if own is None and c.top is None:
         return None
     if fixed is not None:
         sentence, fix = _fixed_words(c, fixed, source, None, False)
-        other = IF_NOT.format(fix=IF_NOT_ANY.format(
-            or_rate=OR_RATE.format(rate=rate_name(c.fix_rate)) if c.fix_rate else "")
-            if fixed.cause == "filter" and fixed.why == "class" else fix[0].lower() + fix[1:])
+        other = (IF_NOT_DOWN.format(rates=OWN_RATES.format(rate=rate_name(source)))
+                 if fixed.cause == "filter" and fixed.why in DOWNWARD
+                 else IF_NOT.format(fix=fix[0].lower() + fix[1:]))
     else:
         sentence = (VERDICT_CROSS.format(out=rate_name(c.rate), family=_family(source), source=rate_name(source))
                     if not same_family(c.rate, source) else VERDICT_STOPPED.format(source=rate_name(source)))

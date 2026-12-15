@@ -184,9 +184,10 @@ def test_next_on_the_last_slot_hqplayer_holds_waits_on_the_horizon_whether_or_no
         fake, lane, monkeypatch):
     """B-464: Next on the last slot HQPlayer holds, the horizon's stream
     landed and its append not yet made (the mutation that appends it waits
-    its turn): HQPlayer's own Next was sent onto no entry, and refused. The
-    start waits on the horizon instead, as it does while the stream is on
-    its way, and HQPlayer plays it once handed."""
+    its turn): HQPlayer's own Next was sent onto no entry, and refused. It
+    is a tap on the horizon's row instead — a stream still on its way is
+    waited for, one in hand is handed with the queue from it — and HQPlayer
+    plays it."""
     prov, _proxy = lane
     mgr, b = _playing((lane, monkeypatch), fake, monkeypatch,
                       [_item("E:/Music/A/01.flac", 1), _streamed(2)])
@@ -202,6 +203,33 @@ def test_next_on_the_last_slot_hqplayer_holds_waits_on_the_horizon_whether_or_no
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track >= 1
                      and "/preview/" in fake.playlist[fake.track - 1]), (fake.state, fake.track, fake.playlist)
         assert "Next" not in [c for c, _ in fake.commands[n:]]
+    finally:
+        prov.land("stream-2")
+        b.shutdown()
+
+
+def test_next_at_a_spot_before_a_stream_still_to_come_moves_the_spot_onto_it(fake, lane, monkeypatch):
+    """HQPlayer stopped at a spot on slot 1; slot 2's stream is still on its
+    way, so HQPlayer holds no entry for it. The status says a track follows
+    (`at_end` false: the slot will be held), and Next moves the spot onto it
+    as onto any slot — no command, nothing sounds — where it did nothing
+    under a Next the page showed live (B-464)."""
+    prov, _proxy = lane
+    mgr = _manager(lane, monkeypatch, [_item("E:/Music/A/01.flac", 1), _streamed(2)])
+    with fake._lock:
+        fake.state, fake.track = int(PlaybackState.STOPPED), 1
+    b = _attach(mgr)
+    try:
+        b.resume_at(1, 0.0)
+        assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 1
+                     and mgr._latest_status.get("state") == "stopped"), mgr._latest_status
+        assert mgr.queue.item_at(2).opener().get("kind") == "pending"
+        assert mgr.latest_status["at_end"] is False
+        n = len(fake.commands)
+        assert b.next() is True
+        assert _wait(lambda: (mgr._latest_status.get("resume") or {}).get("index") == 2), mgr._latest_status
+        assert mgr.latest_status["at_end"] is True
+        assert not [c for c, _ in fake.commands[n:] if c in ("SelectTrack", "Play", "Next", "PlaylistClear")]
     finally:
         prov.land("stream-2")
         b.shutdown()

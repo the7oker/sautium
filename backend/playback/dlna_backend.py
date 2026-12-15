@@ -2866,7 +2866,7 @@ class DlnaBackend(PlayerBackend):
             self._emit_now("stopped")
         return self._call(_s())
 
-    def next(self) -> bool:
+    def next(self) -> Optional[bool]:
         if self._held_with_no_spot():
             return False
         if self._unslotted is not None:
@@ -2879,7 +2879,7 @@ class DlnaBackend(PlayerBackend):
             # or a take-back waiting for its stream, stays — as on HQPlayer.
             # A load run off the end said "stopped" while the renderer played
             # on (B-464)
-            return True
+            return None
         return self._call_async(self._load_and_play(self._index + 1))
 
     def previous(self) -> bool:

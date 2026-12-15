@@ -180,6 +180,12 @@ class PlaybackManager:
 
         self._latest_status: dict = {"state": "disconnected"}
         self._status_version = 0
+        # The latest status's place, set and read as one step: `at_end`
+        # judged again after a queue edit never overwrites a newer status
+        # (_end_follows). `_end_pin`: the slot item `at_end` was judged at,
+        # where the status's numbers named it on the queue they were read on
+        self._status_lock = threading.Lock()
+        self._end_pin: Optional[QueueItem] = None
         self._sse_clients: list = []      # (asyncio.Event, asyncio.AbstractEventLoop)
         self._sse_clients_lock = threading.Lock()
         self._observers: list[Callable] = []
@@ -1042,13 +1048,16 @@ class PlaybackManager:
             new_data["stream_event"] = self._stream_event
         else:
             new_data.pop("stream_event", None)
-        new_data["at_end"] = self._at_end(new_data)
         # The one switch the node's background passes wait on: set here,
         # where every status the node says passes (LISTEN-YIELD-1)
         load_meter.listening.set(self._listening_here(new_data), "node")
-        if new_data != self._latest_status:
-            self._latest_status = new_data
-            self._status_version += 1
+        with self._status_lock:
+            new_data["at_end"] = self._at_end(new_data)
+            changed = new_data != self._latest_status
+            if changed:
+                self._latest_status = new_data
+                self._status_version += 1
+        if changed:
             self.wake_sse()
 
     def _at_end(self, status: dict) -> bool:
@@ -1056,11 +1065,22 @@ class PlaybackManager:
         names — the spot a Play resumes at, else the slot it plays: no slot
         after it that the output's Next would go to (PlayerBackend.beside)?
         What the page draws its Next by (B-464). Never in radio, which
-        refills ahead; never with no slot named."""
+        refills ahead; never with no slot named. The slot is the item the
+        status's number named on the queue it was read on (its
+        `playlist_version`; a status of the manager's own, with none, is
+        made now): a status said again after an edit moved the slots
+        (_end_follows, a radio switch) counts from where that item sits now,
+        never from its stale number. Under the status lock."""
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
         backend = self._active
-        return (not self.radio_mode and backend is not None and isinstance(at, int) and at >= 1
-                and backend.beside(self.queue.snapshot(), at, 1) is None)
+        if self.radio_mode or backend is None or not isinstance(at, int) or at < 1:
+            return False
+        items, version, _ = self.queue.view()
+        if status.get("playlist_version") in (None, version):
+            self._end_pin = items[at - 1] if at <= len(items) else None
+        else:
+            at = next((s for s, it in enumerate(items, 1) if it is self._end_pin), None)
+        return at is not None and backend.beside(items, at, 1) is None
 
     def _listening_here(self, status: dict) -> bool:
         """HQPlayer plays on this machine — what every background pass of
@@ -1483,11 +1503,19 @@ class PlaybackManager:
         — a track added after the last one, the ones after the playing slot
         removed — while an output whose slot did not move says no status of
         its own (a paused browser tab, the built-in player): the latest
-        status is said again when its `at_end` no longer holds."""
-        status = self._latest_status
-        if (status.get("state") not in (None, "disconnected")
-                and bool(status.get("at_end")) != self._at_end(status)):
-            self._push_status(dict(status))
+        status is said again, its `at_end` judged anew, when that changed —
+        read and set under the status lock, so a newer status an output
+        said meanwhile is never overwritten by this one."""
+        with self._status_lock:
+            status = self._latest_status
+            if status.get("state") in (None, "disconnected"):
+                return
+            at_end = self._at_end(status)
+            if bool(status.get("at_end")) == at_end:
+                return
+            self._latest_status = {**status, "at_end": at_end}
+            self._status_version += 1
+        self.wake_sse()
 
     def _lane_follows(self) -> None:
         """After a mutation: a slot that left cancels its fetch at the source,
@@ -1690,13 +1718,14 @@ class PlaybackManager:
         if isinstance(at, int) and 1 <= at + step <= len(self.queue):
             self.before_start(backend, at + step)
 
-    def previous(self, backend: PlayerBackend) -> bool:
+    def previous(self, backend: PlayerBackend) -> Optional[bool]:
         """Previous — one rule for every caller (the Now Playing button, the
         lock screen's control, the assistant) and every output: past the
         first RESTART_AFTER_S of the track it restarts it, a Seek to 0 that
         keeps the transport's state (paused stays paused, a spot the output
         rests on moves without sound); within them, the track before
-        (before_step, then the output's own step). The second is the one the
+        (before_step, then the output's own step: None at the queue's head
+        where that does nothing, PlayerBackend.next). The second is the one the
         latest status shows — `position` while playing or paused, the held
         spot's where the output rests on one. A start under way (pressing)
         has no second of its own yet, and what another controller plays is

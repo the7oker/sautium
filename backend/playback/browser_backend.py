@@ -525,9 +525,9 @@ class BrowserBackend(PlayerBackend):
         self._emit_now()
         return True
 
-    def next(self) -> bool:
+    def next(self) -> Optional[bool]:
         if self.beside(self._queue.snapshot(), self._index, 1) is None:
-            return True             # the queue's end: what plays plays on (B-464)
+            return None             # the queue's end: what plays plays on (B-464)
         return self._start_at(self._index + 1, play=True)
 
     def previous(self) -> bool:
