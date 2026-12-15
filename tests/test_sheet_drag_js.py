@@ -12,7 +12,17 @@ through the sheet's own close, and springs back otherwise; scrolling wins in a
 list scrolled off its top, the header zone does not wait for it; a control that
 drags keeps its drag; a mouse drags nothing; a settle ends at its
 transitionend, never sooner; and the stylesheet gives the browser no pan where
-the sheet takes the drag. Skipped where Node is not."""
+the sheet takes the drag.
+
+The sheets that draw a handle leave by the same drag (SHEETS-DRAG-1, B-450,
+the owner's answers of 2026-12-15), each built by its own opener as written:
+a form drops what was typed and its field keeps its drag, the Add gear sheet
+hides, a picker answers no pick, a name's card and the Backup sheet leave by
+their own close; the data terms' drag is Not now while they ask — the button's
+own answer, the sheet away until the node takes it — and a close once they
+are accepted; the identity sheet's is its ×. Sort albums by and Pick variant
+draw no handle, and on the tablet no card does, while they still drag.
+Skipped where Node is not."""
 
 import json
 import re
@@ -41,7 +51,8 @@ def _object(name: str) -> str:
 
 
 def _function(head: str) -> str:
-    start = SHELL.index(f"\n  function {head}(") + 1
+    at = SHELL.find(f"\n  function {head}(")
+    start = (at if at >= 0 else SHELL.index(f"\n  async function {head}(")) + 1
     return SHELL[start:SHELL.index("\n  }\n", start) + len("\n  }")]
 
 
@@ -575,13 +586,16 @@ def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag(
     """The zones the script names are the stylesheet's touch-action: none,
     and so is the drawer's scrim; on the tablet Now Playing's is pinch-zoom
     (no pan either, a pinch still the card's); every
-    scroller of the two sheets contains its overscroll, and the page beneath
-    an open sheet does not overscroll at all — no pull to refresh. The finger
-    moves the sheet by --sheet-drag alone (a transform: no layout), mapped onto
-    the card on the tablet; a settle's duration is --sheet-settle, none under
-    reduced motion. The seek bar owns its drag in the markup."""
+    scroller of the two sheets and the pickers' list contain their overscroll,
+    and the page beneath an open sheet does not overscroll at all — no pull to
+    refresh. The finger moves the sheet by --sheet-drag alone (a transform: no
+    layout), mapped onto the card on the tablet, and onto the card of a sheet
+    with a handle over its scrim in both layouts; a settle's duration is
+    --sheet-settle, none under reduced motion. The seek bar owns its drag in
+    the markup."""
     zones = set(re.findall(r"zone: '([^']+)'", SHELL))
-    assert zones == {".np-control-bar", ".drawer-handle, .drawer-title-row"}
+    assert zones == {".np-control-bar", ".drawer-handle, .drawer-title-row",
+                     ".sheet-handle, .add-gear-head", ".sheet-handle, .hqp-card-bar"}
     phone = set(_no_pan())
     for zone in zones:
         assert set(s.strip() for s in zone.split(",")) <= phone, zone
@@ -594,7 +608,9 @@ def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag(
     assert rules[".np-sheet"]["overscroll-behavior-y"] == "contain"
     assert tablet[".np-sheet > .np-screen"]["overscroll-behavior-y"] == "contain"
     assert rules[".more-list"]["overscroll-behavior"] == "contain"
-    assert ":root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden])) { overscroll-behavior-y: contain; }" in CSS
+    assert rules[".add-gear-results"]["overscroll-behavior"] == "contain"
+    assert (":root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden]), .add-gear-overlay:not([hidden]), "
+            ".hqp-card-overlay) {\n  overscroll-behavior-y: contain;\n}") in CSS
 
     assert rules[".np-sheet.is-dragged"] == {"transform": "translateY(var(--sheet-drag))"}
     assert rules[".more-overlay .drawer.is-dragged"] == {"transform": "translateY(var(--sheet-drag))"}
@@ -602,13 +618,475 @@ def test_the_stylesheet_gives_the_browser_no_pan_where_the_sheet_takes_the_drag(
     assert tablet[".np-sheet.is-dragged > .np-screen"] == {"transform": "translateY(var(--sheet-drag))"}
     assert tablet[".more-overlay .drawer.is-dragged"] == {
         "transform": "translate(-50%, calc(-50% + var(--sheet-drag)))"}
+    cards = (".add-gear-overlay", ".add-gear-sheet"), (".hqp-card-overlay", ".hqp-card")
     settle = "transform var(--sheet-settle) var(--ease-standard)"
     assert rules[".np-sheet.is-settling"] == rules[".more-overlay .drawer.is-settling"] == {"transition": settle}
     assert tablet[".np-sheet.is-settling > .np-screen"] == {"transition": settle}
-    assert rules[".np-sheet"]["--sheet-settle"] == "var(--dur-base)"
-    assert _rules(CSS, "(prefers-reduced-motion: reduce)")[".np-sheet"] == {"--sheet-settle": "0s"}
+    for scrim, card in cards:          # the card moves, never its scrim; the same in both layouts
+        assert rules[f"{scrim}.is-dragged > {card}"] == {"transform": "translateY(var(--sheet-drag))"}
+        assert rules[f"{scrim}.is-settling > {card}"] == {"transition": settle}
+        assert f"{scrim}.is-dragged > {card}" not in tablet and "transform" not in tablet[card]
+    reduced = _rules(CSS, "(prefers-reduced-motion: reduce)")
+    for box in (".np-sheet", ".add-gear-overlay", ".hqp-card-overlay"):
+        assert rules[box]["--sheet-settle"] == "var(--dur-base)"
+        assert reduced[box] == {"--sheet-settle": "0s"}
     # the script moves the sheet by the property alone and never by a length of its own
     drag = _between(SHELL, "  function sheetDrag(", "\n  // The transport button spins")
     assert re.findall(r"\.style\.(\w+)", drag) == ["setProperty", "removeProperty"]
 
     assert '<div class="np-progress-track" id="npProgressTrack" data-own-drag>' in INDEX
+
+
+# -- The sheets that draw a handle (B-450) ---------------------------------
+
+FAMILY_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window, Ev, finger } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const flush = () => new Promise(r => setImmediate(r));
+
+// A page that runs the openers as written; `answers` is the node: a path and
+// what it answers to a request (or a promise of it)
+function page({ width = 360, height = 800, panNone = input.panNone, answers = {} } = {}) {
+  const win = new Window({ innerWidth: width, innerHeight: height });
+  const document = win.document;
+  const asked = [], toasts = [], aborted = [];
+  const ctx = {
+    window: win, document, console, setTimeout: () => 0,
+    escapeHtml: s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`),
+    escapeProfileHtml: s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`),
+    PROFILE_ICONS: { close: 'x' }, SETTINGS_ICONS: { check: 'v', rightCh: '>' },
+    ADDABLE_CATEGORIES: [{ id: 'headphones', label: 'Headphones' }, { id: 'dac', label: 'DAC' }],
+    ALBUMS_SORT_CHECK_SVG: '<svg></svg>', variantLabel: v => v.label,
+    mdToHtml: s => `<p>${s}</p>`, fmtDayHm: () => 'Dec 14, 10:00', hqpPhrase: s => String(s),
+    openCompareByEar() {}, stepUpHostNote: () => '', parseHash: () => 'home', render() {},
+    notices: { toast: t => toasts.push(t.title), ownChange: () => 'own' },
+    libraryWake: { on: () => ({ abort: () => aborted.push('library') }) },
+    openModal: html => {
+      const d = document.createElement('dialog');
+      d.innerHTML = html;
+      document.body.appendChild(d);
+      return { el: d, close() {} };
+    },
+    fetch: async (url, opts = {}) => {
+      asked.push({ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
+      return answers[url] ? answers[url](opts) : { ok: false, json: async () => ({}) };
+    },
+  };
+  win.confirmDestructive = async () => false;
+  win.Sautium = { auth: {
+    status: async () => ({ password_login: true }),
+    passwordField: (v, id, ac, attr) => `<div class="pw-field"><input class="add-gear-input" type="password" ${attr}></div>`,
+    NEW_IDENTITY_COSTS: 'A new identity starts with no friends.',
+  } };
+  vm.createContext(ctx);
+  vm.runInContext(input.code + `
+    this.__ = { openFriendActions, openSettingsPicker, addGearSheet, openHqpCard, openBackupSheet,
+                openTermsSheet, askAboutTheKey, openAlbumsSortPicker, openVariantPicker };`, ctx);
+  return { win, document, asked, toasts, aborted, ...ctx.__,
+           finger: (el, x, y, o = {}) => finger(win, el, x, y, { panNone, ...o }) };
+}
+
+// A slow finger from y0 down to y1, rested before it lifts: a drag by its distance alone
+function drag(p, el, y0, y1, { steps = 12, ms = 16, hold = 200, x = 100, type = 'touch' } = {}) {
+  const f = p.finger(el, x, y0, { type });
+  for (let i = 1; i <= steps; i++) f.move(x, y0 + (y1 - y0) * i / steps, ms);
+  f.up(hold);
+  return f;
+}
+// What a sheet shows: in the page or not, its classes, the finger's offset
+const at = o => ({ shown: !!o.parentNode && !o.hidden, classes: o.className, offset: o.style.getPropertyValue('--sheet-drag') });
+const sized = (o, card = '.add-gear-sheet') => { o.querySelector(card)._rect = { y: 400, height: 400 }; };  // a quarter: 100
+const posts = p => p.asked.filter(a => a.method !== 'GET');
+const TERMS = { version: 1, sha256: 'ab12', title: 'Data terms', body: 'Records computed from music.', accepted: [] };
+const termsPage = (post, terms = TERMS) => page({ answers: {
+  '/api/settings/terms': opts => (opts.method === 'POST' ? post(opts) : { ok: true, json: async () => terms }),
+} });
+const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds another version now.' }) });
+
+(async () => {
+  const out = {};
+
+  // -- a form: its field keeps its drag; the head's drag closes it, nothing saved
+  {
+    const p = page();
+    const friend = { id: 7, display_name: 'Ada', username: 'ada', invite_code: 'X1', source: 'friend' };
+    p.openFriendActions(friend, () => {});
+    const o = p.document.querySelector('.add-gear-overlay');
+    sized(o);
+    const field = drag(p, o.querySelector('#frName'), 470, 640);
+    const onField = { panned: field.panning, ...at(o) };
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    p.openFriendActions(friend, () => {});
+    out.form = { onField, dragged: at(o), posts: posts(p),
+                 reopened: p.document.querySelector('#frName').getAttribute('value') };
+  }
+
+  // -- the Add gear sheet, made once and hidden: its own close
+  {
+    const p = page();
+    p.addGearSheet.open();
+    const o = p.addGearSheet.el;
+    sized(o);
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    out.addGear = { ...at(o), isOpen: p.addGearSheet.isOpen };
+    p.addGearSheet.open();
+    out.addGear.again = { ...at(o), isOpen: p.addGearSheet.isOpen };
+  }
+
+  // -- a picker: its list scrolled to its choice scrolls; the head's drag is no pick
+  {
+    const p = page();
+    const options = Array.from({ length: 12 }, (_, i) => ({ id: 'm' + i, label: 'Modulator ' + i }));
+    const picked = [];
+    p.openSettingsPicker({ title: 'Modulator', options, currentId: null }).then(id => picked.push(id));
+    const o = p.document.querySelector('.add-gear-overlay');
+    sized(o);
+    const list = o.querySelector('.add-gear-results');
+    list._scrollMax = 300;
+    list.scrollTop = 120;
+    const f = drag(p, o.querySelector('[data-pick="m5"]'), 420, 600);
+    await flush();
+    const scrolled = { panned: f.panning, scrollTop: list.scrollTop, ...at(o), picked: picked.slice() };
+    const pen = { steps: 6, type: 'pen' };
+    drag(p, o.querySelector('[data-pick="m5"]'), 420, 470, pen);     // its click lands on the overlay: the scrim
+    await flush();
+    const penBack = { ...at(o), picked: picked.slice() };
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    out.picker = { scrolled, penBack, ...at(o), picked };
+  }
+
+  // -- a name's card: its body scrolled scrolls; its bar's drag closes it
+  {
+    const p = page({ answers: { '/api/hqplayer/facts?kind=filter&name=poly-sinc-gauss-long': () => ({
+      ok: true, json: async () => ({ title: 'poly-sinc-gauss-long', status: [['A long Gaussian filter.']], sections: [], link: null }),
+    }) } });
+    await p.openHqpCard('filter', 'poly-sinc-gauss-long');
+    const o = p.document.querySelector('.hqp-card-overlay');
+    sized(o, '.hqp-card');
+    const body = o.querySelector('.hqp-card-body');
+    body._scrollMax = 200;
+    body.scrollTop = 50;
+    const f = drag(p, o.querySelector('.hqp-card-status'), 470, 640);
+    const scrolled = { panned: f.panning, scrollTop: body.scrollTop, ...at(o) };
+    drag(p, o.querySelector('.hqp-card-title'), 410, 560);
+    out.card = { scrolled, ...at(o) };
+  }
+
+  // -- Backup: its close stops listening to the node's words
+  {
+    const p = page();
+    p.openBackupSheet();
+    const o = p.document.querySelector('[data-backup-sheet]');
+    sized(o);
+    drag(p, o.querySelector('.sheet-handle'), 408, 560);
+    await flush();
+    out.backup = { ...at(o), aborted: p.aborted };
+  }
+
+  // -- the terms while they ask: Not now's button, and a drag
+  {
+    const p = termsPage(() => ({ ok: true, json: async () => ({}) }));
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    const handle = !!o.querySelector('.sheet-handle');
+    o.querySelector('[data-answer="not_now"]').click();
+    await flush();
+    out.termsButton = { handle, ...at(o), posts: posts(p), toasts: p.toasts };
+  }
+  {
+    let answer = null;
+    const p = termsPage(() => new Promise(r => { answer = r; }));
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    sized(o);
+    const handle = !!o.querySelector('.sheet-handle');
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    const waiting = { ...at(o), disabled: o.querySelector('[data-answer="accept"]').disabled };
+    if (answer) answer({ ok: true, json: async () => ({}) });
+    await flush();
+    out.termsDrag = { handle, waiting, ...at(o), posts: posts(p), toasts: p.toasts };
+  }
+  {
+    let answer = null;
+    const p = termsPage(() => new Promise(r => { answer = r; }));
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    sized(o);
+    o.querySelector('[data-answer="accept"]').click();
+    await flush();
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    const waiting = at(o);
+    if (answer) answer({ ok: true, json: async () => ({}) });
+    await flush();
+    out.termsAccepting = { waiting, ...at(o), posts: posts(p).map(a => a.body.answer), toasts: p.toasts };
+  }
+  {
+    const p = termsPage(refused);
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    o.querySelector('[data-answer="not_now"]').click();
+    await flush();
+    const q = termsPage(refused);
+    await q.openTermsSheet();
+    const n = q.document.querySelector('[data-terms-sheet]');
+    sized(n);
+    drag(q, n.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    const said = s => ({ msg: s.querySelector('[data-msg]').textContent, disabled: s.querySelector('[data-answer="not_now"]').disabled });
+    out.termsRefused = { button: { ...at(o), ...said(o), posts: posts(p) }, drag: { ...at(n), ...said(n), posts: posts(q) } };
+  }
+  // -- the terms opened from Network once accepted: a drag closes them
+  {
+    const p = termsPage(refused, { ...TERMS, accepted: [{ version: 1, at: '2026-12-14T10:00:00Z' }] });
+    await p.openTermsSheet({ fromRow: true });
+    const o = p.document.querySelector('[data-terms-sheet]');
+    sized(o);
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    out.termsAccepted = { ...at(o), posts: posts(p) };
+  }
+
+  // -- the identity sheet: no scrim; its field keeps its drag, its scrolled body
+  //    scrolls first, and a drag is its ×: the node's next word asks again
+  {
+    const p = page();
+    await p.askAboutTheKey('another_identity');
+    const o = p.document.querySelector('.add-gear-overlay');
+    sized(o);
+    const body = o.querySelector('.add-gear-row');
+    body._scrollMax = 200;
+    o.click();
+    const scrim = at(o);
+    const onField = drag(p, o.querySelector('[data-key-pass]'), 470, 640);
+    const field = { panned: onField.panning, ...at(o) };
+    body.scrollTop = 60;
+    const f = drag(p, body.querySelector('p'), 450, 620);
+    const scrolled = { panned: f.panning, scrollTop: body.scrollTop, ...at(o) };
+    drag(p, body.querySelector('p'), 450, 620);
+    const dragged = at(o);
+    await p.askAboutTheKey('interrupted');
+    const next = p.document.querySelector('.add-gear-overlay');
+    const asked = { again: next !== o, title: next.querySelector('.add-gear-title').textContent };
+    next.querySelector('[data-cancel]').click();
+    await p.askAboutTheKey('interrupted');
+    const third = p.document.querySelector('.add-gear-overlay');
+    out.identity = { handle: !!o.querySelector('.sheet-handle'), scrim, field, scrolled, dragged, asked,
+                     byX: { closed: !next.parentNode, again: !!third && third !== next } };
+  }
+
+  // -- Sort albums by and Pick variant: centred cards with no handle
+  {
+    const p = page();
+    p.openAlbumsSortPicker('release_year', () => {});
+    p.openVariantPicker([{ variant_id: 1, label: '96 kHz · 24-bit' }, { variant_id: 2, label: '44.1 kHz · 16-bit' }],
+                        1, false, () => {});
+    out.centred = p.document.querySelectorAll('dialog > .confirm-sheet').map(c => ({
+      title: c.querySelector('.sheet-title').textContent,
+      handle: !!c.querySelector('.sheet-handle'),
+      rows: c.querySelectorAll('.sort-row').length,
+    }));
+  }
+
+  // -- the tablet: the card drags by its head, through the card's own transition
+  {
+    const p = page({ width: 818, height: 1180, panNone: input.panNoneTablet });
+    p.addGearSheet.open();
+    const o = p.addGearSheet.el;
+    const card = o.querySelector('.add-gear-sheet');
+    card._rect = { y: 300, height: 560 };     // a quarter: 140
+    p.document.animations = (el, opts) => (opts.subtree && el === o && o.classList.contains('is-settling')
+      ? [{ transitionProperty: 'transform', effect: { target: card } }] : []);
+    drag(p, o.querySelector('.add-gear-title'), 330, 520);
+    const released = { ...at(o), isOpen: p.addGearSheet.isOpen };
+    o.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));    // the scrim's: not it
+    const scrimEnd = { isOpen: p.addGearSheet.isOpen };
+    card.dispatchEvent(new Ev('transitionend', { bubbles: true, propertyName: 'transform' }));
+    out.tablet = { released, scrimEnd, ended: { ...at(o), isOpen: p.addGearSheet.isOpen } };
+  }
+
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+
+def _run_family() -> dict:
+    code = "\n".join([
+        _between(SHELL, "  const SHEET_CLAIM", "\n  // The transport button spins"),
+        _function("onceInFlight"),
+        _function("openFriendActions"),
+        _function("openSettingsPicker"),
+        _object("addGearSheet"),
+        _function("openHqpCard"),
+        _function("openBackupSheet"),
+        _between(SHELL, "  function termsAcceptedOn(", "\n  // The node's word on the terms"),
+        _between(SHELL, "  let keySheetOpen = false;", "\n  // The key's making in words"),
+        _between(SHELL, "  const ALBUMS_SORTS = [", "\n  const ALBUMS_SORT_CHECK_SVG"),
+        _function("openAlbumsSortPicker"),
+        _function("openVariantPicker"),
+    ])
+    payload = json.dumps({"code": code, "panNone": _no_pan(), "panNoneTablet": _no_pan(TABLET)})
+    result = subprocess.run([NODE, "-e", FAMILY_DRIVER, str(REPO_ROOT / "tests" / "dom_page.js")],
+                            input=payload, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.fixture(scope="module")
+def family():
+    if NODE is None:
+        pytest.skip("node not installed")
+    return _run_family()
+
+
+GONE = {"shown": False, "offset": ""}
+
+
+def test_a_drag_down_closes_a_form_and_its_field_keeps_its_drag(family):
+    """The friend's sheet, a form (his answer 1): a drag that lands in its
+    field is the field's — the browser's, the sheet never moves — and the same
+    drag from its head closes it as the scrim and × do: nothing is saved, and
+    the sheet opened again holds the friend's name, not what was typed."""
+    f = family["form"]
+    assert f["onField"] == {"panned": True, "shown": True, "classes": "add-gear-overlay", "offset": ""}
+    assert f["dragged"] == {**GONE, "classes": "add-gear-overlay"}
+    assert f["posts"] == [] and f["reopened"] == "Ada"
+
+
+def test_the_add_gear_sheet_and_backup_leave_by_their_own_close(family):
+    """Add gear, made once and hidden between opens, hides by its own close
+    and opens again at rest; Backup's close stops listening to the node's
+    words, which a drag's leaving does too."""
+    assert family["addGear"] == {**GONE, "classes": "add-gear-overlay", "isOpen": False,
+                                 "again": {"shown": True, "classes": "add-gear-overlay", "offset": "", "isOpen": True}}
+    assert family["backup"] == {**GONE, "classes": "add-gear-overlay", "aborted": ["library"]}
+
+
+def test_a_picker_leaves_by_no_pick_and_its_scrolled_list_scrolls_first(family):
+    """A setting's picker opened down its list: a drag down on a row scrolls
+    the list to its top and picks nothing; a pen's short drag on a row springs
+    back, and the click it ends in — on the overlay that held it, which is the
+    scrim — neither picks nor closes; the head's drag closes it as its × does,
+    answering no pick."""
+    pk = family["picker"]
+    assert pk["scrolled"] == {"panned": True, "scrollTop": 0, "shown": True, "classes": "add-gear-overlay",
+                              "offset": "", "picked": []}
+    # a pen's drag that springs back: its click lands on the overlay holding it, the scrim, and closes nothing
+    assert pk["penBack"] == {"shown": True, "classes": "add-gear-overlay", "offset": "", "picked": []}
+    assert {k: pk[k] for k in ("shown", "offset", "picked")} == {**GONE, "picked": [None]}
+
+
+def test_a_names_card_leaves_by_its_close_and_its_scrolled_body_scrolls_first(family):
+    """HQPlayer's card of a filter's (or a modulator's) name: its body scrolled down scrolls, its
+    bar's drag closes the card."""
+    c = family["card"]
+    assert c["scrolled"] == {"panned": True, "scrollTop": 0, "shown": True, "classes": "hqp-card-overlay", "offset": ""}
+    assert {k: c[k] for k in ("shown", "offset")} == GONE
+
+
+def test_while_the_terms_ask_a_drag_down_is_not_now(family):
+    """His answer 3: while the terms ask, a drag down is Not now — the
+    button's own answer through the same code, the same request and the same
+    end — and the handle stays. The sheet stays away while the node takes the
+    answer, its buttons latched as the button's tap latches them."""
+    button, dragged = family["termsButton"], family["termsDrag"]
+    not_now = [{"url": "/api/settings/terms", "method": "POST",
+                "body": {"answer": "not_now", "version": 1, "sha256": "ab12", "act": ""}}]
+    assert button["posts"] == dragged["posts"] == not_now
+    assert button["handle"] is dragged["handle"] is True
+    assert {k: button[k] for k in ("shown", "toasts")} == {k: dragged[k] for k in ("shown", "toasts")} == {
+        "shown": False, "toasts": []}
+    assert dragged["waiting"] == {"shown": True, "classes": "add-gear-overlay terms-overlay is-dragged is-settling",
+                                  "offset": "800px", "disabled": True}
+
+
+def test_a_drag_while_accept_is_in_flight_waits_for_that_answer(family):
+    """A drag while the node takes Accept gives no second answer: the sheet
+    stays away until Accept's answer comes, then is gone with its toast."""
+    a = family["termsAccepting"]
+    assert a["waiting"] == {"shown": True, "classes": "add-gear-overlay terms-overlay is-dragged is-settling",
+                            "offset": "800px"}
+    assert {k: a[k] for k in ("shown", "posts", "toasts")} == {"shown": False, "posts": ["accept"],
+                                                               "toasts": ["Terms accepted"]}
+
+
+def test_a_not_now_the_node_refuses_brings_the_terms_back_with_its_words(family):
+    """A drag's Not now the node refuses ends as the button's: the sheet is
+    back where it rests, the node's words under the buttons, the buttons free
+    again."""
+    r = family["termsRefused"]
+    assert r["drag"]["posts"] == r["button"]["posts"] and len(r["drag"]["posts"]) == 1
+    rest = {"shown": True, "classes": "add-gear-overlay terms-overlay", "offset": "",
+            "msg": "The node holds another version now.", "disabled": False}
+    assert {k: r["drag"][k] for k in rest} == {k: r["button"][k] for k in rest} == rest
+
+
+def test_the_accepted_terms_leave_by_a_drag(family):
+    """Opened from Network after Accept, a drag closes the terms and answers
+    nothing."""
+    assert family["termsAccepted"] == {**GONE, "classes": "add-gear-overlay terms-overlay", "posts": []}
+
+
+def test_the_identity_sheets_drag_is_its_x_and_its_scrolled_body_scrolls_first(family):
+    """His answer 4: Another identity keeps its handle and no scrim close; its
+    password field keeps its drag; its body scrolled down scrolls to its top
+    first; at its top a drag closes it as × does — closing decides nothing,
+    so the node's next word asks again, as it does after ×."""
+    i = family["identity"]
+    still = {"shown": True, "classes": "add-gear-overlay", "offset": ""}
+    assert i["handle"] is True and i["scrim"] == still
+    assert i["field"] == {"panned": True, **still}
+    assert i["scrolled"] == {"panned": True, "scrollTop": 0, **still}
+    assert i["dragged"] == {**GONE, "classes": "add-gear-overlay"}
+    assert i["asked"] == {"again": True, "title": "Finish your identity"}
+    assert i["byX"] == {"closed": True, "again": True}
+
+
+def test_sort_albums_by_and_pick_variant_draw_no_handle(family):
+    """His answer 5: the two centred cards keep their rows and lose the
+    handle, which promised a drag they do not have."""
+    assert family["centred"] == [{"title": "Sort albums by", "handle": False, "rows": 5},
+                                 {"title": "Pick variant", "handle": False, "rows": 2}]
+    for opener in ("openAlbumsSortPicker", "openVariantPicker"):
+        assert "sheet-handle" not in _function(opener) and "Drag(" not in _function(opener)
+
+
+def test_on_the_tablet_the_cards_hide_their_handle_and_still_drag(family):
+    """His answer 7: on the tablet no card draws its handle — the head takes
+    its room, so the title stands where it stood — and the card still leaves
+    by a drag on its head, through the card's own transition (the scrim's end
+    is not it)."""
+    tablet = _rules(CSS, TABLET)
+    assert tablet[".sheet-handle"] == {"display": "none"}
+    assert tablet[".add-gear-head"]["padding-top"] == tablet[".hqp-card-bar"]["padding-top"] == "calc(20 * var(--px))"
+    t = family["tablet"]
+    assert t["released"] == {"shown": True, "classes": "add-gear-overlay is-dragged is-settling", "offset": "1180px",
+                             "isOpen": True}
+    assert t["scrimEnd"] == {"isOpen": True}
+    assert t["ended"] == {**GONE, "classes": "add-gear-overlay", "isOpen": False}
+
+
+def test_every_sheet_with_a_handle_drags_through_its_own_close():
+    """Every add-gear sheet the shell builds is wired to the drag right after
+    its own close is made, and the name's card too — none left without it,
+    none with a second gesture."""
+    opened = len(re.findall(r"overlay\.className = 'add-gear-overlay", SHELL))
+    wired = [(m.end(), m.group(1)) for m in re.finditer(r"\n\s*addGearDrag\(overlay, ([^\n]+)\);", SHELL)]
+    assert opened == len(wired) - 1 == 21      # the terms are wired twice: asking, and accepted
+    card = "sheetDrag(overlay, { card: '.hqp-card', zone: '.sheet-handle, .hqp-card-bar', close });"
+    assert card in SHELL
+    wired.append((SHELL.index(card) + len(card), "close"))
+    assert SHELL.count("sheetDrag(") == 5      # its definition, Now Playing, More, the helper, the card
+    not_now = "() => reply(overlay.querySelector('[data-answer=\"not_now\"]'))"
+    for at, close in wired:
+        if close == not_now:                   # the asking terms: Not now's own answer, as its button gives it
+            assert "buttons.forEach(btn => btn.addEventListener('click', () => reply(btn)));" in SHELL[at - 400:at]
+            continue
+        # the × the opener wires next runs the same close
+        x = re.search(r"\[data-(?:cancel|close)\]'\)(?:\.forEach\(b => b\.addEventListener\('click', (.+)\)\);"
+                      r"|\.addEventListener\('click', (.+)\);)\n", SHELL[at:at + 600])
+        assert x and (x.group(1) or x.group(2)) == close, (close, SHELL[at:at + 200])

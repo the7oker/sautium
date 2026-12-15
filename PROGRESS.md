@@ -3514,6 +3514,37 @@ announced, listed and relayed there.
   knock in `test_relay_admit.py`, the port in `test_node_hints.py`,
   `test_directory_volunteer_backend.py` and `test_addrs.py`.
 
+### A handle promises the drag (2026-12-15)
+
+SHEETS-DRAG-1 (B-450) on the owner's answers of 2026-12-15 to UI-TILES-1's
+survey of 37 sheets, given after their screenshots. The drag down that
+closes Now Playing and More (SWIPE-SHEETS-1, 2026-12-13, B-418) is the one
+gesture; what changed is where it is wired and where a handle is drawn.
+
+- **Every sheet that draws a handle leaves by a drag down**: the add-gear
+  family's 21 sheets (`addGearDrag`) and the card of a filter's or a
+  modulator's name, each through its own close — its ×'s, so a picker
+  answers no pick and Backup stops listening. A half-filled form drops what
+  was typed, as the scrim and × do (answer 1).
+- **While the data terms ask, a drag is Not now** (answer 3): the button's
+  own answer, the same request, the handle kept. A close may return its
+  promise, and the sheet stays away until it settles: one the node refused
+  springs back with the node's words, as the button's tap leaves it. A drag
+  while Accept is in flight waits for that answer and gives none of its own.
+  Opened from Network after Accept, the drag closes them.
+- **The identity sheet's drag is its ×** (answer 4): closing decides
+  nothing, and the node's next word asks again; it still has no scrim close.
+- **A sheet that does not drag draws no handle**: Sort albums by and Pick
+  variant lost theirs and stay centred cards (answer 5; the reference's
+  bottom sheet is not built). The full-screen sheets and the centred
+  dialogs are as they were (answers 2, 6).
+- **The tablet's cards draw no handle** (answer 7), as More's card: the
+  head takes the handle's room, so the title stands where it stood, and the
+  head still drags.
+- Tests: `tests/test_sheet_drag_js.py` runs each family's opener as
+  written on `tests/dom_page.js`, and counts the wired sheets against the
+  ones the shell builds.
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts

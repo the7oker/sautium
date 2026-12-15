@@ -546,24 +546,36 @@ body.sautium-base {
 }
 .np-sheet[hidden] { display: none !important; }
 
-/* Dragged down to dismiss (sheetDrag in app-shell.js, B-418): the finger's
-   travel rides --sheet-drag onto the box that moves — this sheet on the
-   phone, its card on the tablet, the More drawer in both — and a settle
-   back or away is a transition the script waits on; with reduced motion
-   it runs none. Its header zone (.np-control-bar, the drawer's handle and
-   title row) takes no pan of the browser's. */
+/* Dragged down to dismiss (sheetDrag in app-shell.js, B-418, B-450): the
+   finger's travel rides --sheet-drag onto the box that moves — this sheet on
+   the phone, its card on the tablet, the More drawer in both, and the card of
+   a sheet with a handle (the add-gear family, a name's card) over its scrim in
+   both — and a settle back or away is a transition the script waits on; with
+   reduced motion it runs none. Its header zone (.np-control-bar, the drawer's
+   handle and title row, a card's handle and head) takes no pan of the
+   browser's. */
 .np-sheet,
-.more-overlay .drawer { --sheet-settle: var(--dur-base); }
+.more-overlay .drawer,
+.add-gear-overlay,
+.hqp-card-overlay { --sheet-settle: var(--dur-base); }
 @media (prefers-reduced-motion: reduce) {
   .np-sheet,
-  .more-overlay .drawer { --sheet-settle: 0s; }
+  .more-overlay .drawer,
+  .add-gear-overlay,
+  .hqp-card-overlay { --sheet-settle: 0s; }
 }
 .np-sheet.is-dragged,
-.more-overlay .drawer.is-dragged { transform: translateY(var(--sheet-drag)); }
+.more-overlay .drawer.is-dragged,
+.add-gear-overlay.is-dragged > .add-gear-sheet,
+.hqp-card-overlay.is-dragged > .hqp-card { transform: translateY(var(--sheet-drag)); }
 .np-sheet.is-settling,
-.more-overlay .drawer.is-settling { transition: transform var(--sheet-settle) var(--ease-standard); }
+.more-overlay .drawer.is-settling,
+.add-gear-overlay.is-settling > .add-gear-sheet,
+.hqp-card-overlay.is-settling > .hqp-card { transition: transform var(--sheet-settle) var(--ease-standard); }
 /* Under an open sheet the page never overscrolls: no pull to refresh */
-:root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden])) { overscroll-behavior-y: contain; }
+:root:has(.np-sheet:not([hidden]), .more-overlay:not([hidden]), .add-gear-overlay:not([hidden]), .hqp-card-overlay) {
+  overscroll-behavior-y: contain;
+}
 
 /* =====================================================================
  * AI assistant sheet
@@ -2162,9 +2174,9 @@ body.sautium-base {
   border-left: 1px dashed var(--color-divider);
 }
 
-/* Bottom-sheet rows for the Albums sort picker. Built on the same
-   `.confirm-overlay` / `.confirm-sheet` shell already used by the
-   AI Provider picker — only the row layout is local. */
+/* The rows of the Albums sort picker and Pick variant: a centred card on
+   the `.confirm-overlay` / `.confirm-sheet` shell, with no handle — it does
+   not drag (B-450) — only the row layout is local. */
 .sort-list { display: flex; flex-direction: column; }
 .sort-row {
   position: relative;
@@ -5287,6 +5299,7 @@ a.am-kind { text-decoration: none; }
   gap: calc(8 * var(--px));
   padding: 0 calc(12 * var(--px)) calc(4 * var(--px)) calc(20 * var(--px));
   flex-shrink: 0;
+  touch-action: none;   /* the card's drag zone, with its handle */
 }
 .hqp-card-title {
   margin: 0;
@@ -6702,12 +6715,14 @@ a.am-kind { text-decoration: none; }
   margin: calc(8 * var(--px)) auto calc(8 * var(--px));
   background: rgba(237, 226, 212, 0.4);
   border-radius: calc(2 * var(--px));
+  touch-action: none;   /* the sheet's drag zone, with its head */
 }
 .add-gear-head {
   padding: 0 calc(20 * var(--px)) calc(8 * var(--px));
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  touch-action: none;
 }
 .add-gear-title {
   margin: 0;
@@ -6871,6 +6886,7 @@ select.add-gear-input {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0 calc(16 * var(--px));
 }
 .add-gear-result {
@@ -8713,6 +8729,12 @@ html { -webkit-tap-highlight-color: transparent; }
     box-shadow: var(--shadow-4);
   }
   .add-gear-sheet.terms-sheet { width: var(--window-w-wide); }
+  /* The handle is a phone gesture, as More's card hides its own (B-450):
+     the card still drags by its head, which takes the handle's room, so the
+     title stands where it stood. */
+  .sheet-handle { display: none; }
+  .add-gear-head,
+  .hqp-card-bar { padding-top: calc(20 * var(--px)); }
   /* The HQPlayer filter picker: the phone's full-screen sheet is the
      scrim, its bar and body a centred card like the add-gear dialogs. */
   .hqp-sheet {
