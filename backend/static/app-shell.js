@@ -1443,7 +1443,7 @@
       if (speed >= SHEET_FLING || (y1 - y >= SHEET_SHARE * height && speed > -SHEET_FLING)) {
         settle(window.innerHeight, () => {
           const answered = close();
-          if (answered) answered.then(() => settle(0, rest));
+          if (answered) answered.finally(() => settle(0, rest));
           else rest();
         });
       } else {
@@ -19714,7 +19714,10 @@
     }
     const msg = overlay.querySelector('[data-msg]');
     const buttons = [...overlay.querySelectorAll('[data-answer]')];
-    const reply = btn => onceInFlight(overlay, async () => {
+    // the answer in flight: a drag while it runs waits for it, as the
+    // latched buttons do, and gives no second one
+    let answering = null;
+    const reply = btn => answering || (answering = onceInFlight(overlay, async () => {
       const answer = btn.dataset.answer;
       buttons.forEach(b => { b.disabled = true; });
       msg.textContent = '';
@@ -19739,7 +19742,7 @@
       } finally {
         buttons.forEach(b => { b.disabled = false; });
       }
-    });
+    }).finally(() => { answering = null; }));
     buttons.forEach(btn => btn.addEventListener('click', () => reply(btn)));
     // a drag down is Not now, its button's own answer (B-450)
     addGearDrag(overlay, () => reply(overlay.querySelector('[data-answer="not_now"]')));

@@ -3522,14 +3522,15 @@ closes Now Playing and More (SWIPE-SHEETS-1, 2026-12-13, B-418) is the one
 gesture; what changed is where it is wired and where a handle is drawn.
 
 - **Every sheet that draws a handle leaves by a drag down**: the add-gear
-  family's 21 sheets (`addGearDrag`) and a filter's name card, each through
-  its own close — its ×'s, so a picker answers no pick and Backup stops
-  listening. A half-filled form drops what was typed, as the scrim and ×
-  do (answer 1).
+  family's 21 sheets (`addGearDrag`) and the card of a filter's or a
+  modulator's name, each through its own close — its ×'s, so a picker
+  answers no pick and Backup stops listening. A half-filled form drops what
+  was typed, as the scrim and × do (answer 1).
 - **While the data terms ask, a drag is Not now** (answer 3): the button's
   own answer, the same request, the handle kept. A close may return its
   promise, and the sheet stays away until it settles: one the node refused
-  springs back with the node's words, as the button's tap leaves it.
+  springs back with the node's words, as the button's tap leaves it. A drag
+  while Accept is in flight waits for that answer and gives none of its own.
   Opened from Network after Accept, the drag closes them.
 - **The identity sheet's drag is its ×** (answer 4): closing decides
   nothing, and the node's next word asks again; it still has no scrim close.

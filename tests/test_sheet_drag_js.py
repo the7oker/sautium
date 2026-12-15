@@ -689,8 +689,8 @@ function page({ width = 360, height = 800, panNone = input.panNone, answers = {}
 }
 
 // A slow finger from y0 down to y1, rested before it lifts: a drag by its distance alone
-function drag(p, el, y0, y1, { steps = 12, ms = 16, hold = 200, x = 100 } = {}) {
-  const f = p.finger(el, x, y0);
+function drag(p, el, y0, y1, { steps = 12, ms = 16, hold = 200, x = 100, type = 'touch' } = {}) {
+  const f = p.finger(el, x, y0, { type });
   for (let i = 1; i <= steps; i++) f.move(x, y0 + (y1 - y0) * i / steps, ms);
   f.up(hold);
   return f;
@@ -749,9 +749,13 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     const f = drag(p, o.querySelector('[data-pick="m5"]'), 420, 600);
     await flush();
     const scrolled = { panned: f.panning, scrollTop: list.scrollTop, ...at(o), picked: picked.slice() };
+    const pen = { steps: 6, type: 'pen' };
+    drag(p, o.querySelector('[data-pick="m5"]'), 420, 470, pen);     // its click lands on the overlay: the scrim
+    await flush();
+    const penBack = { ...at(o), picked: picked.slice() };
     drag(p, o.querySelector('.add-gear-title'), 410, 560);
     await flush();
-    out.picker = { scrolled, ...at(o), picked };
+    out.picker = { scrolled, penBack, ...at(o), picked };
   }
 
   // -- a name's card: its body scrolled scrolls; its bar's drag closes it
@@ -805,6 +809,21 @@ const refused = () => ({ ok: false, json: async () => ({ detail: 'The node holds
     if (answer) answer({ ok: true, json: async () => ({}) });
     await flush();
     out.termsDrag = { handle, waiting, ...at(o), posts: posts(p), toasts: p.toasts };
+  }
+  {
+    let answer = null;
+    const p = termsPage(() => new Promise(r => { answer = r; }));
+    await p.openTermsSheet();
+    const o = p.document.querySelector('[data-terms-sheet]');
+    sized(o);
+    o.querySelector('[data-answer="accept"]').click();
+    await flush();
+    drag(p, o.querySelector('.add-gear-title'), 410, 560);
+    await flush();
+    const waiting = at(o);
+    if (answer) answer({ ok: true, json: async () => ({}) });
+    await flush();
+    out.termsAccepting = { waiting, ...at(o), posts: posts(p).map(a => a.body.answer), toasts: p.toasts };
   }
   {
     const p = termsPage(refused);
@@ -949,16 +968,20 @@ def test_the_add_gear_sheet_and_backup_leave_by_their_own_close(family):
 
 def test_a_picker_leaves_by_no_pick_and_its_scrolled_list_scrolls_first(family):
     """A setting's picker opened down its list: a drag down on a row scrolls
-    the list to its top and picks nothing; the head's drag closes it as its ×
-    does, answering no pick."""
+    the list to its top and picks nothing; a pen's short drag on a row springs
+    back, and the click it ends in — on the overlay that held it, which is the
+    scrim — neither picks nor closes; the head's drag closes it as its × does,
+    answering no pick."""
     pk = family["picker"]
     assert pk["scrolled"] == {"panned": True, "scrollTop": 0, "shown": True, "classes": "add-gear-overlay",
                               "offset": "", "picked": []}
+    # a pen's drag that springs back: its click lands on the overlay holding it, the scrim, and closes nothing
+    assert pk["penBack"] == {"shown": True, "classes": "add-gear-overlay", "offset": "", "picked": []}
     assert {k: pk[k] for k in ("shown", "offset", "picked")} == {**GONE, "picked": [None]}
 
 
 def test_a_names_card_leaves_by_its_close_and_its_scrolled_body_scrolls_first(family):
-    """HQPlayer's card of a filter's name: its body scrolled down scrolls, its
+    """HQPlayer's card of a filter's (or a modulator's) name: its body scrolled down scrolls, its
     bar's drag closes the card."""
     c = family["card"]
     assert c["scrolled"] == {"panned": True, "scrollTop": 0, "shown": True, "classes": "hqp-card-overlay", "offset": ""}
@@ -979,6 +1002,16 @@ def test_while_the_terms_ask_a_drag_down_is_not_now(family):
         "shown": False, "toasts": []}
     assert dragged["waiting"] == {"shown": True, "classes": "add-gear-overlay terms-overlay is-dragged is-settling",
                                   "offset": "800px", "disabled": True}
+
+
+def test_a_drag_while_accept_is_in_flight_waits_for_that_answer(family):
+    """A drag while the node takes Accept gives no second answer: the sheet
+    stays away until Accept's answer comes, then is gone with its toast."""
+    a = family["termsAccepting"]
+    assert a["waiting"] == {"shown": True, "classes": "add-gear-overlay terms-overlay is-dragged is-settling",
+                            "offset": "800px"}
+    assert {k: a[k] for k in ("shown", "posts", "toasts")} == {"shown": False, "posts": ["accept"],
+                                                               "toasts": ["Terms accepted"]}
 
 
 def test_a_not_now_the_node_refuses_brings_the_terms_back_with_its_words(family):
@@ -1042,7 +1075,18 @@ def test_every_sheet_with_a_handle_drags_through_its_own_close():
     its own close is made, and the name's card too — none left without it,
     none with a second gesture."""
     opened = len(re.findall(r"overlay\.className = 'add-gear-overlay", SHELL))
-    wired = re.findall(r"\n(\s*)addGearDrag\(overlay, ([^\n]+)\);", SHELL)
+    wired = [(m.end(), m.group(1)) for m in re.finditer(r"\n\s*addGearDrag\(overlay, ([^\n]+)\);", SHELL)]
     assert opened == len(wired) - 1 == 21      # the terms are wired twice: asking, and accepted
-    assert "sheetDrag(overlay, { card: '.hqp-card', zone: '.sheet-handle, .hqp-card-bar', close });" in SHELL
+    card = "sheetDrag(overlay, { card: '.hqp-card', zone: '.sheet-handle, .hqp-card-bar', close });"
+    assert card in SHELL
+    wired.append((SHELL.index(card) + len(card), "close"))
     assert SHELL.count("sheetDrag(") == 5      # its definition, Now Playing, More, the helper, the card
+    not_now = "() => reply(overlay.querySelector('[data-answer=\"not_now\"]'))"
+    for at, close in wired:
+        if close == not_now:                   # the asking terms: Not now's own answer, as its button gives it
+            assert "buttons.forEach(btn => btn.addEventListener('click', () => reply(btn)));" in SHELL[at - 400:at]
+            continue
+        # the × the opener wires next runs the same close
+        x = re.search(r"\[data-(?:cancel|close)\]'\)(?:\.forEach\(b => b\.addEventListener\('click', (.+)\)\);"
+                      r"|\.addEventListener\('click', (.+)\);)\n", SHELL[at:at + 600])
+        assert x and (x.group(1) or x.group(2)) == close, (close, SHELL[at:at + 200])

@@ -595,16 +595,18 @@ that does not drag draws none.
 
 - The add-gear family wires it with `addGearDrag(overlay, close)` right after
   its own close is made — the overlay is the scrim, `.add-gear-sheet` the
-  card, the handle and `.add-gear-head` the header; a filter's name card the
-  same on `.hqp-card` / `.hqp-card-bar`. `close` is the sheet's own, the one
-  its × runs (a picker's answers no pick, Backup's stops listening): a
-  half-filled form drops what was typed, as the scrim and × do. A new sheet
-  of the family is wired the same way, or the count in
-  `test_every_sheet_with_a_handle_drags_through_its_own_close` fails.
+  card, the handle and `.add-gear-head` the header; the card of a filter's or a
+  modulator's name the same on `.hqp-card` / `.hqp-card-bar`. `close` is the
+  sheet's own, the one its × runs (a picker's answers no pick, Backup's stops
+  listening): a half-filled form drops what was typed, as the scrim and × do.
+  A new sheet of the family is wired the same way, or
+  `test_every_sheet_with_a_handle_drags_through_its_own_close` fails — it
+  counts the wired sheets and holds each one's close to its ×'s.
 - While the data terms ask, a drag is **Not now** — the button's own answer
   (`reply`); opened from Network after Accept, a close. A close may return
   its promise: the sheet stays away until it settles, and one the node
-  refused springs back with its words. The identity sheet's drag is its ×
+  refused springs back with its words; a drag while an answer is in flight
+  waits for that answer and gives none. The identity sheet's drag is its ×
   (it has no scrim close; the node's next word asks again).
 - No drag, and no handle: the full-screen sheets (Queue, AI assistant, the
   filter and modulator picker, Peak meter, Compare by ear), every
