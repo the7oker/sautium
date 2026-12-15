@@ -3547,6 +3547,17 @@ gesture; what changed is where it is wired and where a handle is drawn.
 
 ## Known Gotchas
 
+- **pgvector prints a negative zero as `-0`, and a JSON reader takes it for
+  the integer 0.** A vector's text read with `json.loads` packs `-0` as
+  `+0`: another byte than a seal made over `float()`'s `-0.0`. Until
+  2026-12-15 (LYRIC-SEALS-1, B-463) the serve path read it so, and every
+  lyric set with a component half precision rounds to -0 (about one chunk in
+  2,600, some ten sets in 26k vectors) was dropped as "seal invalid" by every
+  importer at every sync, while the holder's own `verify_all` held. A stored
+  vector's text is read by `record_sig.vector_text_values` alone, wherever
+  its bytes are sealed or served. halfvec and vector `=` hold `-0 = +0`, so
+  `IS DISTINCT FROM` does not see a sign change of a zero either.
+
 - **A write of segments with the triggers off leaves the seal counts
   behind.** Since 2026-12-11 (ANALYSED-SET-1, migration 108) the readers
   of "held", "first-hand sealed" and "owed a seal" read `embedding_seals`,

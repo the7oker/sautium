@@ -872,7 +872,19 @@ holds the text of against the request's key, does not store the statement
 (the request goes to its contact log as any peer request does), answers 403
 without one, and serves only sets sealed under a version no newer. The
 inventory and holdings say only that a set exists (author, newest stamp,
-terms version).
+terms version, and since 2026-12-15 the digest of its seals, which an asker
+older than it does not read).
+
+A vector travels as the bytes its holder stores, read off pgvector's text by
+one rule (`record_sig.vector_text_values`) that the signer reads by too.
+Until 2026-12-15 (LYRIC-SEALS-1, B-463) the serve path read that text as
+JSON, which takes pgvector's `-0` for the integer 0: a set holding a
+component that half precision rounds to a negative zero (about one chunk in
+2,600) was served as `+0` under seals over `-0`, and every importer dropped
+it as "seal invalid" at every sync. The seals were right and stay; a holder
+serves such a set whole once it runs the fix, and until then an asker that
+runs it still refuses the set. Every import drop names the node that served
+it by its node id (`served by node <16 hex>…`), never its address.
 
 **Withheld records** (since 2026-12-13, TERMS-1; the terms' clause 8): a
 node serves none of a kind its owner withheld for a track
@@ -934,8 +946,13 @@ it (`sync_refusals`: the track, the digest, the gate's revision
 its seals or the gate change. Such a bundle is its author's own, which any
 peer serving those seals serves unchanged; one whose seals do not check out,
 or refused on a field no seal covers (its model's name), may have been
-altered on the way and is asked for again of whoever offers it. State about
-records, never about peers; a peer older than the digest is asked as before.
+altered on the way and is asked for again of whoever offers it. A lyric
+vector set likewise since 2026-12-15 (LYRIC-SEALS-1): its inventory row ends
+with the same digest over its chunks, and a set refused on its text rule, a
+vector's dimensions or the unit sphere, every chunk's seal checking out, is
+remembered by it; a set whose seals do not check out never is — B-463's ten
+were sets served wrong under seals that never changed. State about records,
+never about peers; a peer older than the digest is asked as before.
 `/offer` still answers by existence: its taste filter is the carrier's own
 catalogue, so closing it is a carry-design change. Since 2026-12-08
 `/carry-filters` publishes the same answer as a Bloom filter over the
