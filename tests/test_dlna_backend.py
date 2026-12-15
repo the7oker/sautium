@@ -1247,6 +1247,31 @@ def test_previous_past_three_seconds_seeks_the_renderer_to_the_tracks_start(tmp_
     assert manager.latest_status["track_index"] == 2
 
 
+def test_next_on_the_queues_last_track_loads_nothing_and_says_no_stop(tmp_path, proxy, renderers,
+                                                                     manager, quality, monkeypatch):
+    """B-464 on a renderer: Next on the queue's last track ran its load off
+    the queue's end, which said "stopped" while the renderer played on — the
+    page's player stopped, and the node took the queue for ended. Nothing is
+    loaded and nothing said: the track plays on, the status says the end."""
+    r = renderers()
+    items = [track(tmp_path, n, seconds=60.0) for n in (1, 2)]
+    manager.store.update({"output.type": "dlna", "output.dlna_renderer": r.record})
+    manager.activate("dlna", renderer=r.record)
+    manager.replace_queue(items, play=True, start=(items[1], 0.0))
+    plays_until(r, lambda: manager.latest_status.get("state") == "playing"
+                and manager.latest_status.get("position", 0) >= 2, what="slot 2 playing")
+    assert manager.latest_status["track_index"] == 2
+    states = []
+    push = manager._push_status
+    monkeypatch.setattr(manager, "_push_status", lambda data: (states.append(data.get("state")), push(data)))
+    loads = len(r.called("SetAVTransportURI"))
+    assert manager.backend().next()
+    plays_until(r, lambda: len(states) >= 3, seconds=6, what="three statuses after the Next")
+    assert len(r.called("SetAVTransportURI")) == loads
+    assert "stopped" not in states and manager.latest_status["state"] == "playing", states
+    assert manager.latest_status["track_index"] == 2 and manager.latest_status.get("at_end") is True
+
+
 def _lost_mid_track(r: FakeRenderer, manager) -> float:
     """The renderer stops answering two seconds into slot 1 (20 s long) —
     lost at the third read missed in a row, three seconds on — and plays on,

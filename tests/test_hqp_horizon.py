@@ -180,6 +180,33 @@ def test_hqplayer_that_plays_out_the_last_slot_it_holds_waits_on_the_horizon(fak
         b.shutdown()
 
 
+def test_next_on_the_last_slot_hqplayer_holds_waits_on_the_horizon_whether_or_not_it_landed(
+        fake, lane, monkeypatch):
+    """B-464: Next on the last slot HQPlayer holds, the horizon's stream
+    landed and its append not yet made (the mutation that appends it waits
+    its turn): HQPlayer's own Next was sent onto no entry, and refused. The
+    start waits on the horizon instead, as it does while the stream is on
+    its way, and HQPlayer plays it once handed."""
+    prov, _proxy = lane
+    mgr, b = _playing((lane, monkeypatch), fake, monkeypatch,
+                      [_item("E:/Music/A/01.flac", 1), _streamed(2)])
+    try:
+        assert fake.playlist == ["file:///E:/Music/A/01.flac"]
+        with mgr._mutate_lock:                          # the append behind the landing waits
+            prov.land("stream-2")
+            assert _wait(lambda: mgr.queue.item_at(2).opener().get("kind") == "proxy")
+            assert b._horizon is mgr.queue.item_at(2)
+            n = len(fake.commands)
+            assert b.next()
+            assert "Next" not in [c for c, _ in fake.commands[n:]]
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track >= 1
+                     and "/preview/" in fake.playlist[fake.track - 1]), (fake.state, fake.track, fake.playlist)
+        assert "Next" not in [c for c, _ in fake.commands[n:]]
+    finally:
+        prov.land("stream-2")
+        b.shutdown()
+
+
 def test_a_streamed_album_played_waits_on_slot_one_and_hqplayer_takes_it_as_it_lands(fake, lane,
                                                                                   monkeypatch):
     """Play on a streamed album: every slot in the queue at once, HQPlayer's

@@ -1838,6 +1838,10 @@
           'data-state', data.radio_mode ? 'on' : 'off',
         );
       }
+      // No Next where the queue ends: the output's own judgement, said on
+      // the status (`at_end`; radio refills ahead, so it never says it).
+      // Previous stays — on the first track it restarts the track (B-464)
+      if (this.next) this.next.disabled = !!data.at_end;
 
       if (!data.song) return;
 
@@ -2173,6 +2177,7 @@
       const artist = data.artist || '';
       const album = data.album || '';
       this.artist.textContent = album ? `${artist} · ${album}` : artist;
+      if (this.next) this.next.disabled = !!data.at_end;     // as Now Playing's (sheet.onStatus)
 
       if (this.playPauseIcon) {
         this.playPauseIcon.setAttribute('d',

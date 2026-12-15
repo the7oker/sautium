@@ -94,6 +94,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [UI] A past listening session can be played or queued again: the only restorable list — `POST /api/player/play-session`, `/queue-session`; it shows where its listen stopped (a blue dot, the track and its second; since 2026-11-25) and Resume plays it from there, a tap moving the dot — `session_tracks.stop_seconds`; `playback/tracker.py: stop_in`
 - [UI] An album from the chosen track: "▶ From here" in a row's "+" bar on the album page queues the whole album and starts at that track — `start_track_id` on `POST /api/player/play-tracks`, `/play-entities`, `/play-phantom-album`
 - [UI][AI] Previous restarts the track past its first 3 s, else goes to the track before — every output, the lock screen and the assistant alike — `playback/manager.py: PlaybackManager.previous`
+- [UI][AI] At the queue's ends a step sends nothing (since 2026-12-15, B-464): Next on the last track the output holds or will hold leaves it playing, the assistant saying the queue ends there; Previous on the first track restarts it past its first 3 s, within them does nothing. The status says where the queue ends (`at_end`, never in radio, which refills ahead), and Now Playing's and the mini player's Next are dimmed by it, the lock screen's Next gone with it — `playback/base.py: PlayerBackend.beside`; `playback/manager.py: _at_end`; `static/app-shell.js`, `static/player.js: nextAt`
 - [UI][AI] Lyrics are searchable by meaning (BGE-M3 over lyric chunks, the node's own and peers' sealed vectors, over a halfvec HNSW index) — `discovery_engine.py: TOOLS["lyrics"]`; `mcp/assistant_server.py: search_lyrics`
 
 ## 4. Beyond your library
@@ -127,7 +128,7 @@ code disagree, the code is what this file records and § 14 names the doc.
 - [auto] Status reaches every tab over one event stream — `GET /api/events`
 - [auto] Listens are recorded per track identity; Last.fm scrobble after half the track or 4 minutes — `playback/tracker.py: _SCROBBLE_MIN_SECONDS`
 - [UI] ListenBrainz submission at the same point, with now-playing at a listen's start, behind the person's switch (off by default): an outbox sent on events, MBIDs and the length with it — `listenbrainz_submit.py: queue`, `drain`; `PUT /api/profile/listenbrainz/submit`
-- [auto] Lock-screen metadata and play, pause, previous, next — browser output only — `static/player.js: _mediaSession`
+- [auto] Lock-screen metadata and play, pause, previous, next (none at the queue's end) — browser output only — `static/player.js: _mediaSession`, `nextAt`
 
 | Output | Gapless | Seek | Volume | Exclusive mode | Formats and transcoding | How it is found |
 |---|---|---|---|---|---|---|

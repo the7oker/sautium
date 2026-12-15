@@ -3545,6 +3545,36 @@ gesture; what changed is where it is wired and where a handle is drawn.
   written on `tests/dom_page.js`, and counts the wired sheets against the
   ones the shell builds.
 
+### A step at the queue's end sends nothing (2026-12-15)
+
+PLAY-ENDS-1 (B-464). Next on the queue's last track, playing on HQPlayer
+Desktop 6.4.2, showed "HQPlayer did not take Next: HQPlayer refused Next":
+HQPlayer refuses its own Next at its last entry, with no words, and the
+node's step on an in-step mirror sent it there, never asking whether a slot
+followed. A tap a moment behind another device's, and the assistant's
+`hqplayer_next`, met the same. The other outputs shared the cause: a DLNA
+renderer's load past the end said "stopped" while it played on, the
+browser output answered a refusal with no words.
+
+- **Whether a step exists is the output's one judgement**
+  (`PlayerBackend.beside`): the nearest slot that way the output holds or
+  will hold — on HQPlayer a slot it refused is passed over, a pending one
+  counts. None: nothing is sent, nothing refused, the track plays on. At the
+  last slot HQPlayer holds before the horizon the start waits on the
+  horizon's slot, its stream landed or not.
+- **The status says it** (`at_end`, folded in where every status passes,
+  `PlaybackManager._push_status`; said again after a queue edit that moves
+  the end while the output's slot stays). Never in radio, which refills
+  ahead. Now Playing's and the mini player's Next are dimmed by it, and the
+  browser output's lock-screen Next is taken away with it; the page counts
+  nothing itself.
+- **Previous stays enabled** on the first track: past its first 3 s it
+  restarts the track on every output, as it did; within them, on HQPlayer,
+  it now sends nothing (HQPlayer's own Previous went before), and on the
+  renderers it restarts the track, as before.
+- The route answers a Next at the end `{"ok": true, "end": true}`; the
+  assistant says "The queue ends here: there is no track after this one."
+
 ## Known Gotchas
 
 - **A write of segments with the triggers off leaves the seal counts

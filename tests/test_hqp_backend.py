@@ -840,6 +840,10 @@ class FakeHqp:
                 if self.state == int(PlaybackState.PLAYING):
                     self.state = int(PlaybackState.PAUSED)
                 return '<Pause result="OK"/>'
+            if cmd == "Next" and self.playlist and self.track >= len(self.playlist):
+                # Its last entry has no next: refused, no words (Desktop 6.4.2,
+                # the owner's log of 2026-12-15: "HQPlayer refused Next", B-464)
+                return '<Next result="Error"/>'
             if cmd == "SelectTrack" and self.state == int(PlaybackState.STOPPED) and self.cuda_polls:
                 if self.playlist:
                     self._cuda, self.track, self.position = [int(attrs["index"]), self.cuda_polls], 0, 0.0
@@ -7430,6 +7434,113 @@ def test_next_and_previous_move_the_spot_a_refused_start_left(fake, output, monk
     assert sent == [] and fake.state == int(PlaybackState.STOPPED)
 
 
+def _playing_slot(mgr, fake, slot, position=41.0):
+    """HQPlayer, in step with the queue, plays its entry `slot` at `position`
+    — the status names that slot."""
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), slot, position
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == slot
+                    and mgr._latest_status.get("state") == "playing"
+                    and abs(mgr._latest_status.get("position", -9) - position) < 2.5), \
+        {k: mgr._latest_status.get(k) for k in ("state", "track_index", "position", "source", "resume")}
+
+
+def _sent(fake, n):
+    return [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
+
+
+def test_next_on_the_queues_last_track_sends_hqplayer_nothing(fake, output):
+    """B-464 (the owner's Mac node, 0.3.13): Next on the queue's last track
+    went to HQPlayer as its own Next, which it refuses at its last entry —
+    "HQPlayer did not take Next: HQPlayer refused Next" in the log and on
+    the page. At the queue's end the track plays on: nothing sent, the
+    word taken, no refusal to say."""
+    mgr, b = output
+    _playing_slot(mgr, fake, 3)
+    n = len(fake.commands)
+    assert b.next()
+    _polls(fake, 2)
+    assert _sent(fake, n) == []
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"]) == ("playing", 3) and "diagnosis" not in st, st
+
+
+def test_previous_on_the_queues_first_track_within_its_first_seconds_sends_hqplayer_nothing(
+        fake, output, monkeypatch):
+    """Previous within the first seconds of the queue's first track: no
+    track before it, nothing sent — HQPlayer's own Previous at its first
+    entry was sent before. Past them Previous restarts the track, on the
+    first track as on any (PlaybackManager.previous: a Seek to 0), which is
+    why the page keeps Previous there (B-464)."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _playing_slot(mgr, fake, 1, position=0.0)
+    assert mgr.latest_status["position"] < 3
+    n = len(fake.commands)
+    assert player_router.previous_track() == {"ok": True}
+    _polls(fake, 2)
+    assert _sent(fake, n) == []
+    assert mgr.latest_status["track_index"] == 1
+    _playing_slot(mgr, fake, 1, position=41.0)
+    n = len(fake.commands)
+    assert player_router.previous_track() == {"ok": True}
+    assert _sent(fake, n) == ["Seek"] and fake.commands[n:][-1][1].get("position") == "0"
+
+
+def test_the_assistants_next_on_the_queues_last_track_says_the_queue_ends_there(fake, output,
+                                                                               monkeypatch):
+    """hqplayer_next goes the page's way (routers.player): on the queue's last
+    track nothing reaches HQPlayer, and the assistant is told the queue ends
+    there — never "Skipped", never HQPlayer's refusal."""
+    from routers import settings as settings_router
+    from tools import definitions
+    mgr, b = output
+    _routes_on(monkeypatch, mgr)
+    monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "hqplayer"}.get(key))
+    _playing_slot(mgr, fake, 3)
+    n = len(fake.commands)
+    assert definitions._h_hqplayer_next() == "The queue ends here: there is no track after this one."
+    assert _sent(fake, n) == []
+    _playing_slot(mgr, fake, 2)
+    assert definitions._h_hqplayer_next() == "Skipped to next track."
+    assert "Next" in _sent(fake, n)
+
+
+def test_the_status_says_where_the_queue_ends_and_radio_keeps_next(fake, output):
+    """The status the page draws Next by carries the output's own judgement
+    (PlayerBackend.beside, the one its step makes): `at_end` on the queue's
+    last track, gone once a track is added after it; radio refills ahead,
+    so it never says it."""
+    mgr, b = output
+    assert mgr.latest_status["at_end"] is False
+    _playing_slot(mgr, fake, 3)
+    assert mgr.latest_status["at_end"] is True
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    assert _read_on(fake, lambda: mgr.latest_status["at_end"] is False), mgr.latest_status
+    _playing_slot(mgr, fake, 4)
+    assert mgr.latest_status["at_end"] is True
+    mgr.set_radio_mode(True)
+    assert mgr.latest_status["at_end"] is False
+    mgr.set_radio_mode(False)
+    assert mgr.latest_status["at_end"] is True
+
+
+def test_a_slot_hqplayer_refused_after_the_playing_one_is_no_next(fake, output):
+    """The only slot after the playing one is a file HQPlayer refused when it
+    was added (a gap of this HQPlayer's): Next has nowhere to go — nothing
+    is sent, and the status says the end."""
+    mgr, b = output
+    fake.refuse.add("A/05.flac")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4), _item("E:/Music/A/05.flac", 5)]) == 2
+    assert len(fake.playlist) == 4 and b.gap(mgr.queue.item_at(5)) is not None
+    _playing_slot(mgr, fake, 4)
+    n = len(fake.commands)
+    assert b.next()
+    _polls(fake, 2)
+    assert _sent(fake, n) == [] and mgr.latest_status["track_index"] == 4
+    assert mgr.latest_status.get("at_end") is True
+
+
 class _GatedStream(StreamProvider):
     """A stream provider whose every fetch waits for `go` — the refetch of
     bytes the RAM budget dropped, held until the test lets it land — and
@@ -9955,7 +10066,7 @@ def test_next_and_previous_at_the_spot_move_it_and_send_nothing(fake, listens, m
         fake.commands.clear()
         assert player_router.next_track() == {"ok": True}
         assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 3, "position": 0})
-        assert player_router.next_track() == {"ok": True}           # the last slot: it stays
+        assert player_router.next_track() == {"ok": True, "end": True}     # the last slot: it stays
         assert player_router.previous_track() == {"ok": True}
         assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 2, "position": 0})
         assert not [c for c, _ in fake.commands if c not in _QUESTIONS]   # the gate asks, no more

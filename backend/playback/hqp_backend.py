@@ -6304,7 +6304,11 @@ class HqpBackend(PlayerBackend):
         nothing is sent, said in words: the queue has no place to count
         from. Otherwise HQPlayer's own Next or
         Previous — onto the entry beside, the slot it holds beside — a start
-        taken that spends a spot. On a playlist that is no mirror the slot
+        taken that spends a spot; at either end of the queue (beside: no slot
+        that way HQPlayer holds or will hold) nothing is sent — HQPlayer
+        refuses its own Next at its last entry (B-464) — and at the last
+        slot it holds, before the horizon, the start waits on the horizon's
+        slot, landed or not. On a playlist that is no mirror the slot
         beside is started by a play press, and at either end of the queue
         nothing is sent: HQPlayer's own Next would move it in a playlist
         that is not the queue's. While the node's own removal plays out,
@@ -6388,6 +6392,12 @@ class HqpBackend(PlayerBackend):
                 return True                     # the queue's end: nowhere to go
             return self._press(target, 0)
         here = self._queue.index_of(last.item) if last is not None and last.item is not None else None
+        if here and self.beside(layout.items, here, by) is None:
+            # The queue's end: no slot that way HQPlayer holds or will hold —
+            # its own Next is refused at its last entry (B-464), its Previous
+            # at its first would move nothing of the queue's
+            self.poke()
+            return True
         near = self._queue.item_at(here + by) if here else None
         if (near is not None and self.gap(near) is None and layout.entry(here + by) is None
                 and (by < 0 or layout.cut is None or here + by < layout.cut)):
@@ -6399,10 +6409,13 @@ class HqpBackend(PlayerBackend):
             self._move_mirror("lost", by="press")
             return self._press(near, 0)
         beside = self._queue.item_at(layout.held(here + by, by)) if here else None
-        if by > 0 and beside is None and here and layout.cut is not None:
-            # The last slot HQPlayer holds: the next is the horizon's, its
-            # stream still on its way — the start waits on it
-            beside = self._horizon
+        if by > 0 and beside is None and here and layout.cut is not None and here < layout.cut:
+            # The last slot HQPlayer holds: the next is the horizon's — its
+            # stream still on its way, or landed with its append still to
+            # come (HQPlayer's own Next there met no entry, B-464): the start
+            # waits on it, and goes once it is in HQPlayer's hands
+            horizon = layout.items[layout.cut - 1]
+            return self._park(horizon, 0, self._bytes_away(horizon) or _PENDING)
         token = self._bytes_away(beside)
         if token is not None:
             # HQPlayer's own Next would open a stream whose bytes the proxy
@@ -6411,10 +6424,14 @@ class HqpBackend(PlayerBackend):
 
         def step(h: HQPlayerClient) -> Optional[str]:
             # Watched, as its turn comes, only where HQPlayer has an entry
-            # beside the one it stands on to land on (_here)
+            # beside the one it stands on to land on (_here); where the
+            # mirror names its entry and none lies that way — HQPlayer moved
+            # on to its end since the word was said — nothing is sent
             now = self._layout()
             here = self._here(now)
             beside = now.held(here + by, by) if here is not None else None
+            if here is not None and beside is None:
+                return None
             with self._intent(name.lower()) if beside is not None else nullcontext() as att:
                 if att is not None:
                     # HQPlayer's own Next or Previous starts the entry beside, from 0

@@ -1092,7 +1092,14 @@ comes after the control port answers again — so neither can end the wait.
     the playlist drifted, the start going at HQPlayer's own entry for the
     target — a target removed starts the next track still queued. Next and
     Previous at a stopped spot only move it; at either end of the queue they
-    send nothing.
+    send nothing — and since 2026-12-15 (B-464) neither do they while
+    HQPlayer plays or pauses there: its own Next at its last entry is
+    refused with no words ("HQPlayer refused Next", Desktop 6.4.2), so the
+    node judges the end itself (`PlayerBackend.beside`: the slot after it
+    that HQPlayer holds or will hold, a slot it refused passed over) and
+    the track plays on. At the last slot HQPlayer holds before the horizon
+    the start waits on the horizon's slot, its stream landed or not. Where
+    the queue ends rides on every status (`at_end`).
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new
   order, a re-bind's or the reconverge's rebuild, the radio's clear — and,
   since 2026-10-14, a "play next" and a removal, which move HQPlayer's

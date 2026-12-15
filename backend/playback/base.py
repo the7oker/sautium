@@ -312,6 +312,19 @@ class PlayerBackend(ABC):
         held; HQPlayer's playlist leaves out what it cannot open."""
         return None
 
+    def beside(self, items: list, slot: int, by: int) -> Optional[int]:
+        """The slot of `items` (the queue) that Next (`by` 1) or Previous (-1)
+        goes to from `slot`: the nearest one this output holds or will hold,
+        a gap passed over — or None at that end of the queue, where the step
+        stays and nothing is sent (B-464). One judgement: every output's own
+        step and the status the page draws its Next by (`at_end`)."""
+        s = slot + by
+        while 1 <= s <= len(items):
+            if self.gap(items[s - 1]) is None:
+                return s
+            s += by
+        return None
+
     # The three take what the output took of `items` into the queue — all of
     # them here and on HQPlayer, which has a gap for what it did not open;
     # nothing when HQPlayer refused them whole (mirror-first). A play next
