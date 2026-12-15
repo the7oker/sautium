@@ -133,21 +133,19 @@ def get_claude_prefix() -> Path:
 def get_claude_executable() -> Optional[Path]:
     """Path to the native Claude Code binary — is it here; what a spawn
     runs is `claude_to_run()`. See desktop/utils.py for the rationale about
-    bypassing the npm .cmd shim on Windows. On an image that fetches it
-    (agent_install), the pinned version's copy in the node's cache."""
+    bypassing the npm .cmd shim on Windows. On the launcher, the prefix's
+    platform package (agent_login.native_binary); on an image that fetches
+    it (agent_install), the pinned version's copy in the node's cache."""
     if sys.platform == "linux":
         import agent_install
         if agent_install.on_demand():
             return agent_install.present()
-    bin_rel = (
-        Path("node_modules") / "@anthropic-ai" / "claude-code"
-        / "bin" / "claude.exe"
-    )
     # Linux is the Docker node, whose CLI is the image's, on PATH: a prefix
     # under the node user's home is a folder that user's own agents can write
     if sys.platform != "linux":
-        bundled = get_claude_prefix() / bin_rel
-        if bundled.is_file():
+        from desktop.agent_login import native_binary
+        bundled = native_binary(get_claude_prefix() / "node_modules", "claude-code")
+        if bundled is not None:
             return bundled
 
     shim = shutil.which("claude")
@@ -218,6 +216,10 @@ class AgentAuth:
         # said so; a call that went through ends it, and a process starts
         # without one (an update brings another version)
         self._version_refused: Optional[dict] = None
+        # The CLI's program would not start at the last look (B-462): the
+        # system's words, since when; a look that ran it, or a call that
+        # went through, ends it
+        self._cannot_run: Optional[dict] = None
         self._observed = 0               # calls and sign-ins seen; a look started
                                          # before the latest one is out of date
         self._lock = threading.Lock()
@@ -257,17 +259,37 @@ class AgentAuth:
             with self._lock:
                 if self._observed != observed:
                     flipped = False      # a call or a sign-in answered meanwhile
-                elif status is None:
-                    # No answer: nothing learned. Nothing known either →
-                    # no evidence against it; the first call says.
+                elif status is None or "cannot_run" in status:
+                    # No answer: nothing learned about the sign-in. Nothing
+                    # known either → no evidence against it; the first call
+                    # says. A program that would not start is the state's
+                    # own (cannot_run), never a verdict on the sign-in.
+                    self._cannot_run = self._would_not_start(status)
                     flipped = self._verdict is None and self._set(True)
                 else:
+                    self._cannot_run = None
                     flipped = self._set(status["signed_in"])
                     self._account = status["account"] if status["signed_in"] else None
                 now = self._verdict["signed_in"]
         if flipped:
             self._announce(now)
         return now
+
+    def cannot_run(self) -> Optional[dict]:
+        """The CLI's program would not start at the last look — the
+        system's words (`reason`), `since` — or None. A look that ran it
+        ends it, and so does any call's answer."""
+        return self._cannot_run
+
+    def _would_not_start(self, status: Optional[dict]) -> Optional[dict]:
+        """The look's `cannot_run`, keeping the episode's onset."""
+        if status is None:
+            return None
+        since = (self._cannot_run["since"] if self._cannot_run is not None
+                 else datetime.now(timezone.utc).isoformat())
+        if self._cannot_run is None:
+            logger.error("%s cannot run here: %s", self.name, status["cannot_run"])
+        return {"reason": status["cannot_run"], "since": since}
 
     def version_refused(self) -> Optional[dict]:
         """The standing refusal of this CLI's version — version, minimum
@@ -278,6 +300,7 @@ class AgentAuth:
         """The runner: the vendor no longer accepts this version of the CLI."""
         with self._lock:
             self._observed += 1
+            self._cannot_run = None
             onset = self._version_refused is None
             self._version_refused = {
                 "version": version, "minimum": minimum, "words": words,
@@ -298,6 +321,7 @@ class AgentAuth:
         """The runner: the CLI refused a call for authentication."""
         with self._lock:
             self._observed += 1
+            self._cannot_run = None
             flipped = self._set(False, refused=True, reason=reason)
         if flipped:
             self._announce(False)
@@ -306,6 +330,7 @@ class AgentAuth:
         """The runner: a call went through."""
         with self._lock:
             self._observed += 1
+            self._cannot_run = None
             flipped = self._set(True)
             accepted = self._version_refused is not None
             self._version_refused = None
@@ -353,11 +378,20 @@ class AgentAuth:
                 logger.exception(f"{self.name} sign-in listener failed")
 
 
+def would_not_start(e: OSError) -> str:
+    """The system's words for a program that did not start: ENOEXEC's "Exec
+    format error" (a placeholder, another system's file; Windows' WinError
+    193 maps to it), EACCES (not executable), ENOENT (its interpreter
+    missing), macOS's EBADARCH (another processor's)."""
+    return os.strerror(e.errno) if e.errno else str(e)
+
+
 def _cli_status() -> Optional[dict]:
     """`claude auth status --json` → loggedIn and the account (email, plan —
     `subscriptionType`, 2.1.295), spawned like a chat turn so it reads the
     store those turns use (the agent user's HOME in Docker, the Keychain on
-    macOS); None when the CLI gives no answer."""
+    macOS); `cannot_run` when its program did not start (AgentAuth); None
+    when the CLI gives no answer."""
     claude = claude_to_run()
     if claude is None:
         return None
@@ -367,8 +401,10 @@ def _cli_status() -> Optional[dict]:
                   errors="replace", timeout=STATUS_TIMEOUT_SECONDS)
     try:
         out = subprocess.run([str(claude), "auth", "status", "--json"], **kwargs)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"claude auth status did not run: {e}")
+    except OSError as e:
+        return {"cannot_run": would_not_start(e)}
+    except subprocess.TimeoutExpired as e:
+        logger.warning(f"claude auth status did not answer: {e}")
         return None
     try:
         status = json.loads(out.stdout)
@@ -419,10 +455,12 @@ def version_refused_answer(refusal: dict) -> str:
 def get_state(fresh: bool = False) -> str:
     """Return one of: 'host_unsupported', 'node_missing', 'claude_missing',
     'installable', 'installing', 'install_failed' (an image that fetches it,
-    agent_install), 'version_refused', 'not_authed', 'ready'. `fresh` asks the CLI again (an
-    explicit look). A present CLI whose version Anthropic refused is
-    'version_refused' whatever its sign-in: no turn runs until the next
-    release brings another version.
+    agent_install), 'version_refused', 'cannot_run', 'not_authed', 'ready'.
+    `fresh` asks the CLI again (an explicit look). A present CLI whose
+    version Anthropic refused is 'version_refused' whatever its sign-in: no
+    turn runs until the next release brings another version. A present CLI
+    whose program would not start at the look is 'cannot_run' (B-462: the
+    Mac launcher's placeholder read as "signed in", no evidence against it).
 
     Fact-based detection runs first: when the `claude` binary is
     present and signed in (`auth`), the CLI is ready regardless
@@ -441,8 +479,12 @@ def get_state(fresh: bool = False) -> str:
             return agent_install.state()
     if claude is not None and auth.version_refused() is not None:
         return "version_refused"
-    if claude is not None and auth.signed_in(fresh):
-        return "ready"
+    if claude is not None:
+        signed_in = auth.signed_in(fresh)
+        if auth.cannot_run() is not None:
+            return "cannot_run"
+        if signed_in:
+            return "ready"
     if not is_launcher_mode():
         return "not_authed" if claude is not None else "host_unsupported"
     node_ver = detect_node_version()
@@ -457,7 +499,9 @@ def get_state(fresh: bool = False) -> str:
 
 def install_claude_runtime() -> Tuple[bool, str]:
     """Claude Code into its prefix at the release's pin: `npm ci` of the
-    tree's package.json and lockfile (agent_login.install_pinned).
+    tree's package.json and lockfile (agent_login.install_pinned), its
+    program run before it is kept — then the CLI asked again, so the
+    verdict and whether it runs are the new program's.
     Long-running and network-bound — caller must run from a worker
     thread / background task. Caller is responsible for verifying Node
     is present (use `detect_node_version` first)."""
@@ -468,8 +512,7 @@ def install_claude_runtime() -> Tuple[bool, str]:
     ok, msg = install_pinned(npm, get_claude_prefix(), "claude-code")
     if not ok:
         return False, msg
-    if get_claude_executable() is None:
-        return False, "Install reported success but claude binary not found in prefix"
+    auth.signed_in(fresh=True)
     return True, "Claude Code installed"
 
 
@@ -496,6 +539,21 @@ def prepare_signin(on_change) -> Callable[[], dict]:
     claude = claude_to_run()
     if claude is None:
         raise RuntimeError("Claude Code CLI not installed")
+    # Who the store says is signed in before the run (the first read asks),
+    # against which a killed run's end reads whether it signed in anyway
+    auth.signed_in()
+    before = auth.verdict()
+
+    def stored(started_at: float) -> bool:
+        """A killed `claude auth login` that still signed in: the store now
+        reads signed in where it did not, or names another account than the
+        one it named. Claude keeps the old credential while it signs in, so
+        the same account signed in again reads as no change — and is none,
+        as is a store that named no account before."""
+        signed_in = auth.signed_in(fresh=True)
+        after = auth.verdict()
+        return signed_in and (not before["signed_in"] or (
+            before["account"] is not None and after["account"] != before["account"]))
 
     def changed(snap: dict) -> None:
         if not snap["running"] and _signin is driver:
@@ -503,7 +561,7 @@ def prepare_signin(on_change) -> Callable[[], dict]:
         on_change(snap)
 
     driver = AgentLogin("claude", claude_login_command(claude),
-                        spawn_kwargs(os.environ.copy()), on_change=changed)
+                        spawn_kwargs(os.environ.copy()), on_change=changed, stored=stored)
 
     def start() -> dict:
         global _signin

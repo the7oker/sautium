@@ -1920,9 +1920,12 @@ user brings.
   where a failure is (draft words), no change report and no support
   failure; a start that answers a run under way leaves the run the key
   that spawned it. A CLI killed between storing its credentials and its
-  exit would sign in unsaid (milliseconds), and the kill reaches the
-  process the node spawned: the native binary both resolvers look for
-  first; through the npm shim they fall back to, the shim alone (B-455).
+  exit signed in unsaid (milliseconds), and the kill reached the process
+  the node spawned alone — through an npm shim, the shim (B-455). Since
+  2026-12-15 (AGENT-CLI-1) the kill ends the run's process group (POSIX)
+  or a shim's Job object (Windows), and a killed run's end reads the
+  store: a sign-in stored before the kill ends `completed`, reported as
+  one, and the AI screen says it had finished before it could be stopped.
   The Last.fm flow keeps the token that started it: a change ends it as
   its deadline does ("The Last.fm page expired."), a start under another
   token gets a flow of its own, and the callback keeps the session only
@@ -4026,6 +4029,18 @@ gesture; what changed is where it is wired and where a handle is drawn.
 - **A BYO plugin's fetch tool writes its tracebacks to STDOUT.** Every failure
   on the Windows launcher surfaced as a bare `rc=1`; the lossless plugin now
   runs its tool with a per-process config and reads stdout for the real error.
+- **Claude Code's npm `bin/claude.exe` is a placeholder until a script runs**
+  (2026-12-15, AGENT-CLI-1, B-462). The package ships 500 bytes of shell
+  text with no `#!` there; its postinstall puts the platform package's
+  program in its place. A person's `ignore-scripts=true`, `omit=optional`,
+  an x64 Node under Rosetta on Apple silicon (npm lays darwin-x64, the
+  postinstall wants darwin-arm64) or a platform package that did not come
+  all leave the placeholder with `npm ci` exiting 0, and exec refuses it:
+  `[Errno 8] Exec format error` on the Mac launcher, read as "no evidence
+  against the sign-in" until then. The launcher names the platform, runs no
+  vendor script, and runs `@anthropic-ai/claude-code-<os>-<cpu>/claude`
+  (`agent_login.native_binary`) after its `--version` answered. Codex has
+  no script; its program is the platform package's `vendor/<triple>/bin/codex`.
 
 ## References
 

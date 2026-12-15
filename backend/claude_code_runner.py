@@ -28,7 +28,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -217,59 +216,11 @@ def _claude_env() -> dict:
 
 
 def _resolve_claude_executable() -> Optional[str]:
-    """Path to the native Claude Code binary, bypassing npm's shim.
-
-    The .cmd shim that npm creates on Windows runs through cmd.exe, which
-    caps the command line at 8191 characters and re-parses it; the native
-    binary is started by CreateProcessW (32,767). No call puts text on the
-    command line since 2026-11-19 (module doc), so either would hold it;
-    the binary keeps cmd.exe's parsing out. It is named `claude.exe` on
-    every platform (the postinstall script copies a platform-matched
-    ELF/Mach-O/PE over the placeholder).
-
-    Resolution order: bundled per-user prefix (wizard install) → npm shim
-    in PATH redirected to its sibling .exe → raw shim as last resort. On an
-    image that fetches it, the copy that checks before this run
-    (agent_install.checked), or none."""
-    if sys.platform == "linux":
-        import agent_install
-        if agent_install.on_demand():
-            exe = agent_install.checked()
-            return str(exe) if exe else None
-    bin_rel = (
-        Path("node_modules") / "@anthropic-ai" / "claude-code"
-        / "bin" / "claude.exe"
-    )
-
-    if sys.platform == "win32":
-        appdata = os.environ.get("LOCALAPPDATA")
-        if appdata:
-            bundled = Path(appdata) / "Sautium" / "claude-prefix" / bin_rel
-            if bundled.is_file():
-                return str(bundled)
-    elif sys.platform == "darwin":
-        bundled = (
-            Path.home() / "Library" / "Application Support"
-            / "Sautium" / "claude-prefix" / bin_rel
-        )
-        if bundled.is_file():
-            return str(bundled)
-
-    shim = shutil.which("claude")
-    if shim:
-        shim_dir = Path(shim).parent
-        # npm layout 1 (local prefix): shim in node_modules/.bin/, exe in
-        # node_modules/<scope>/<pkg>/bin/ — two dirs up from shim.
-        # npm layout 2 (global, Windows): shim in <prefix>/, exe in
-        # <prefix>/node_modules/<scope>/<pkg>/bin/ — one dir up.
-        for cand in (
-            shim_dir.parent / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
-            shim_dir / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe",
-        ):
-            if cand.is_file():
-                return str(cand)
-        return shim
-    return None
+    """The Claude Code binary a call runs (claude_code.claude_to_run, the
+    one resolver): the launcher prefix's platform package, the image's, or
+    on an image that fetches it the copy that checks before this run."""
+    exe = claude_code.claude_to_run()
+    return str(exe) if exe else None
 
 
 def _not_here() -> str:

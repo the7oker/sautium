@@ -18999,12 +18999,22 @@
   const SIGNIN_ENDED_BY_SIGN_OUT = 'Sign out › All other devices ended this sign-in. Start it again.';
 
   function _signinEndedBySignOut(sg) {
-    return !!(sg && !sg.running && !sg.error && sg.cancelled_by === 'sign_out');
+    return !!(sg && !sg.running && !sg.error && !sg.completed && sg.cancelled_by === 'sign_out');
+  }
+
+  // A run the node stopped (Cancel, the deadline, a sign-out) whose CLI had
+  // stored its sign-in first (desktop/agent_login.py `stored`, B-455): it
+  // signed in, and is said as a sign-in. Draft words, for the owner's yes.
+  function _signinLandedLine(sg) {
+    return sg && !sg.running && sg.completed && (sg.cancelled || sg.timed_out)
+      ? '<div class="row-stack-sub">The sign-in had finished before it could be stopped, so it stands.</div>' : '';
   }
 
   // The words of a sign-in that ended badly, under a block that still says
   // "signed in": Claude keeps the old credential when a switch fails.
   function _signinFailureLine(sg) {
+    const landed = _signinLandedLine(sg);
+    if (landed) return landed;
     if (_signinEndedBySignOut(sg)) return `<div class="row-stack-sub">${SIGNIN_ENDED_BY_SIGN_OUT}</div>`;
     return sg && !sg.running && sg.error
       ? `<div class="row-stack-sub" style="color:var(--color-negative);">The last sign-in failed: ${escapeProfileHtml(sg.error)}</div>`
@@ -19040,6 +19050,33 @@
           <div class="row-stack-value" style="${_cliSigninProse}">
             ${vendor} no longer accepts ${name} ${escapeProfileHtml((r && r.version) || '')}, the version this Sautium carries.${asks} The next Sautium update brings a newer one; until then you can pick another assistant.
           </div>
+        </div>`;
+  }
+
+  // The CLI is here but its program would not start at the last look
+  // (backend/claude_code.py AgentAuth.cannot_run, B-462): the system's words,
+  // and what helps — on the launcher an install again, which runs the
+  // program before it keeps it; elsewhere the node's update.
+  function _cannotRunBlock(name, st, action) {
+    const why = st.cannot_run && st.cannot_run.reason;
+    const installing = st.install && st.install.running;
+    const installErr = st.install && st.install.error;
+    const fix = st.launcher_mode
+      ? "Install it again: Sautium puts in this release's version for this computer and checks that it starts."
+      : 'Update Sautium on this machine, or rebuild its image.';
+    return `
+        <div class="form-row stacked">
+          <div class="row-stack">
+            <span class="row-stack-label">Setup</span>
+            <span></span>
+          </div>
+          <div class="row-stack-value" style="${_cliSigninProse}">
+            ${name} is installed, but its program does not run on this computer${why ? ` (the system said: ${escapeProfileHtml(why)})` : ''}. ${fix}
+          </div>
+          ${installErr ? `<div class="row-stack-sub" style="color:var(--color-negative);white-space:pre-wrap;">${escapeProfileHtml(installErr)}</div>` : ''}
+          ${st.launcher_mode ? `<div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
+            <button class="btn btn-primary" data-action="${action}" ${installing ? 'disabled' : ''}>${installing ? 'Installing…' : 'Install again'}</button>
+          </div>` : ''}
         </div>`;
   }
 
@@ -19107,6 +19144,7 @@
         </div>`;
     }
     if (s === 'version_refused') return _versionRefusedBlock('Claude Code', 'Anthropic', cc.version_refused);
+    if (s === 'cannot_run') return _cannotRunBlock('Claude Code', cc, 'cc-install');
     if (s === 'installable' || s === 'installing' || s === 'install_failed') return _claudeFetchBlock(cc.agent_install || {});
     if (s === 'host_unsupported') {
       const run = consoleCommandHtml('setup --assistant claude');
@@ -19235,6 +19273,7 @@
         </div>`;
     }
     if (s === 'version_refused') return _versionRefusedBlock('Codex', 'OpenAI', cx.version_refused);
+    if (s === 'cannot_run') return _cannotRunBlock('Codex', cx, 'cx-install');
     if (s === 'host_unsupported') {
       const run = consoleCommandHtml('setup --assistant codex');
       return `

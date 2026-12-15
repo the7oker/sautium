@@ -246,7 +246,7 @@ def test_an_api_turn_with_a_queue_sends_a_prompt_that_names_none_of_it(monkeypat
 # -- the command line ----------------------------------------------------------------
 
 _WIN_EXE = (r"C:\Users\someone\AppData\Local\Sautium\claude-prefix\node_modules"
-            r"\@anthropic-ai\claude-code\bin\claude.exe")
+            r"\@anthropic-ai\claude-code-win32-x64\claude.exe")
 _WIN_MCP = r"C:\Program Files\Sautium\app\backend\mcp-windows.json"
 
 

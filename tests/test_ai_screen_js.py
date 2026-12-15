@@ -432,6 +432,7 @@ def test_a_sign_in_a_sign_out_ended_says_so_where_its_failure_would():
         "const consoleCommandHtml = () => null;",
         SHELL[SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT"):SHELL.index(";\n", SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT")) + 1],
         _function("_signinEndedBySignOut(sg)"),
+        _function("_signinLandedLine(sg)"),
         _function("_signinFailureLine(sg)"),
         _function("_signinEndLine(sg, refused, agentName)"),
         _function("_renderCodexBlock(cx)"),
@@ -458,3 +459,85 @@ def test_a_sign_in_a_sign_out_ended_says_so_where_its_failure_would():
     assert "Sign-in timed out" in out["failed"] and "color-negative" in out["failed"]
     assert SIGNED_OUT_WORDS not in out["failed"] and SIGNED_OUT_WORDS not in out["cancelled"]
     assert ">Sign in to Claude</button>" in out["cancelled"]
+
+
+LANDED_WORDS = "The sign-in had finished before it could be stopped, so it stands."
+
+
+def _blocks(calls: str) -> dict:
+    """The AI screen's two agent blocks, as written, rendering `calls`."""
+    driver = "\n".join([
+        "'use strict';",
+        "const _cliSigninProse = '';",
+        "const escapeProfileHtml = (text) => String(text);",
+        "const _codexVia = () => 'Signed in with ChatGPT', _signedInSince = () => '', _claudeAccount = () => '';",
+        "const consoleCommandHtml = () => null;",
+        SHELL[SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT"):SHELL.index(";\n", SHELL.index("const SIGNIN_ENDED_BY_SIGN_OUT")) + 1],
+        _function("_signinEndedBySignOut(sg)"),
+        _function("_signinLandedLine(sg)"),
+        _function("_signinFailureLine(sg)"),
+        _function("_signinEndLine(sg, refused, agentName)"),
+        _function("_cannotRunBlock(name, st, action)"),
+        _function("_renderCodexBlock(cx)"),
+        _function("_renderClaudeCodeBlock(cc)"),
+        f"process.stdout.write(JSON.stringify({calls}));",
+    ])
+    proc = subprocess.run([NODE, "-e", driver], capture_output=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr.decode()
+    return {k: " ".join(v.split()) for k, v in json.loads(proc.stdout).items()}
+
+
+def test_a_sign_in_stopped_after_its_cli_stored_it_is_said_as_one():
+    """B-455: a run the node stopped — Cancel, the deadline, a sign-out —
+    whose CLI had stored its sign-in first ends `completed`: the block reads
+    signed in and says the run had finished, never a failure or the
+    sign-out's "start it again"."""
+    out = _blocks("""{
+      cancelled: _renderClaudeCodeBlock({ state: 'ready', signin: { running: false, cancelled: true,
+                                          cancelled_by: null, completed: true, error: null } }),
+      bySignOut: _renderCodexBlock({ state: 'ready', auth_method: 'chatgpt', signin: { running: false,
+                                     cancelled: true, cancelled_by: 'sign_out', completed: true, error: null } }),
+      timedOut: _renderClaudeCodeBlock({ state: 'ready', signin: { running: false, timed_out: true,
+                                         completed: true, error: null } }),
+      byItself: _renderClaudeCodeBlock({ state: 'ready', signin: { running: false, completed: true,
+                                         cancelled: false, timed_out: false, error: null } }),
+    }""")
+    line = f'<div class="row-stack-sub">{LANDED_WORDS}</div>'
+    for block in ("cancelled", "bySignOut", "timedOut"):
+        assert line in out[block] and SIGNED_OUT_WORDS not in out[block], block
+        assert "Signed in" in out[block] and "failed" not in out[block], block
+    assert LANDED_WORDS not in out["byItself"]
+
+
+def test_a_program_that_cannot_run_here_says_the_system_s_words_and_what_helps():
+    """B-462: the found CLI's program would not start at the status look —
+    on the Mac launcher, Claude Code's placeholder ("Exec format error").
+    The block says so with the system's words; on the launcher it offers the
+    install again (which runs the program before it keeps it), elsewhere the
+    node's update; no sign-in is offered, which could not run either."""
+    out = _blocks("""{
+      launcher: _renderClaudeCodeBlock({ state: 'cannot_run', launcher_mode: true,
+                                         cannot_run: { reason: 'Exec format error', since: 'x' },
+                                         install: { running: false, error: null } }),
+      installing: _renderClaudeCodeBlock({ state: 'cannot_run', launcher_mode: true,
+                                           cannot_run: { reason: 'Exec format error', since: 'x' },
+                                           install: { running: true, error: null } }),
+      failed: _renderCodexBlock({ state: 'cannot_run', launcher_mode: true,
+                                  cannot_run: { reason: 'Exec format error', since: 'x' },
+                                  install: { running: false,
+                                             error: 'npm laid no Codex program for this computer (darwin-arm64). Try again.' } }),
+      image: _renderCodexBlock({ state: 'cannot_run', launcher_mode: false,
+                                 cannot_run: { reason: 'Permission denied', since: 'x' } }),
+    }""")
+    assert ("Claude Code is installed, but its program does not run on this computer (the system said: "
+            "Exec format error). Install it again: Sautium puts in this release's version for this computer "
+            "and checks that it starts.") in out["launcher"]
+    assert 'data-action="cc-install" >Install again</button>' in out["launcher"]
+    assert 'data-action="cc-install" disabled>Installing…</button>' in out["installing"]
+    assert 'data-action="cx-install"' in out["failed"]
+    assert "npm laid no Codex program for this computer (darwin-arm64). Try again." in out["failed"]
+    assert ("Codex is installed, but its program does not run on this computer (the system said: "
+            "Permission denied). Update Sautium on this machine, or rebuild its image.") in out["image"]
+    assert "data-action" not in out["image"]
+    for block in out.values():
+        assert "signin" not in block and "Signed in" not in block

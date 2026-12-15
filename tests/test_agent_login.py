@@ -4,11 +4,13 @@ script that replays the real CLIs' lines (captured 2026-09-09 from
 claude-code 2.1.266 and codex-cli 0.149). The real OAuth flows are verified
 by hand on the launcher and the Docker node."""
 
+import math
 import sys
 import textwrap
 import threading
 import time
 
+import psutil
 import pytest
 
 from desktop import agent_login
@@ -94,8 +96,17 @@ def test_login_commands():
 # --- the driver against a stand-in CLI -------------------------------------
 
 FAKE_CLI = textwrap.dedent("""\
-    import sys, time
+    import os, sys, time
     mode = sys.argv[1]
+    if mode == "store-then-hang":
+        # Killed between storing its credential and its exit
+        with open(os.environ["FAKE_STORE"], "w") as f:
+            f.write("{}")
+        mode = "codex-device"
+    if mode == "cli-of-a-shim":
+        with open(os.environ["FAKE_PID_FILE"], "w") as f:
+            f.write(str(os.getpid()))
+        mode = "codex-device"
     if mode == "claude":
         sys.stdout.write("Opening browser to sign in…\\n")
         sys.stdout.write("If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=x\\n")
@@ -274,3 +285,102 @@ def test_deadline_kills_and_reports_a_timeout(fake_cli):
     login.start()
     done = changes.wait_for(lambda s: not s["running"], timeout=10.0)
     assert done["timed_out"] and "timed out" in done["error"]
+
+
+# --- what a kill ends (B-455) ------------------------------------------------
+
+def _ended(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a session per sign-in is POSIX's; the Windows "
+                    "job is run on a Windows host (docs/design/NODE-RUNTIME.md § agent CLIs)")
+@pytest.mark.parametrize("end", ["cancel", "deadline"])
+def test_a_kill_ends_the_cli_a_shim_started_not_the_shim_alone(fake_cli, tmp_path, monkeypatch, end):
+    """Through an npm shim the CLI is the spawned process's child. Ending the
+    shim alone left the CLI running, its pipe open — the run never ended,
+    and the CLI could finish a sign-in the page said was over."""
+    shim = tmp_path / "shim"
+    shim.write_text(f'#!/bin/sh\n"{sys.executable}" -u "{fake_cli[2]}" cli-of-a-shim\n'
+                    'echo "the shim outlived its CLI"\n')
+    shim.chmod(0o755)
+    pid_file = tmp_path / "cli.pid"
+    monkeypatch.setenv("FAKE_PID_FILE", str(pid_file))
+    changes = Changes()
+    login = AgentLogin("codex", [str(shim)], {}, on_change=changes, flow="device",
+                       deadline=1.0 if end == "deadline" else agent_login.DEADLINE_SECONDS)
+    login.start()
+    changes.wait_for(lambda s: s["code"] is not None)
+    cli = int(pid_file.read_text())
+    if end == "cancel":
+        login.cancel()
+    done = changes.wait_for(lambda s: not s["running"], timeout=10.0)
+    assert _ended(cli)
+    assert (done["cancelled"], done["timed_out"]) == (end == "cancel", end == "deadline")
+    assert not done["completed"]
+
+
+def _store_look(store):
+    """A store as `stored` reads one: a credential written since the run began."""
+    return lambda started_at: store.exists() and store.stat().st_mtime >= math.floor(started_at)
+
+
+@pytest.mark.parametrize("end", ["cancel", "deadline"])
+def test_a_run_stopped_after_its_cli_stored_the_sign_in_ends_as_one(fake_cli, tmp_path, monkeypatch, end):
+    """A kill that came after the CLI stored its credential (B-455): the run
+    signed the agent in, and its end says so as a completion does — stopped
+    too, so the page can say both."""
+    store = tmp_path / "auth.json"
+    monkeypatch.setenv("FAKE_STORE", str(store))
+    changes = Changes()
+    login = AgentLogin("codex", fake_cli + ["store-then-hang"], {}, on_change=changes, flow="device",
+                       deadline=1.0 if end == "deadline" else agent_login.DEADLINE_SECONDS,
+                       stored=_store_look(store))
+    login.start()
+    changes.wait_for(lambda s: s["code"] is not None)
+    if end == "cancel":
+        login.cancel()
+    done = changes.wait_for(lambda s: not s["running"], timeout=10.0)
+    assert done["completed"] and done["error"] is None and done["exit_code"] != 0
+    assert (done["cancelled"], done["timed_out"]) == (end == "cancel", end == "deadline")
+
+
+def test_a_run_stopped_before_its_cli_stored_anything_is_no_sign_in(fake_cli, tmp_path):
+    store = tmp_path / "auth.json"
+    changes = Changes()
+    login = AgentLogin("codex", fake_cli + ["codex-device"], {}, on_change=changes, flow="device",
+                       stored=_store_look(store))
+    login.start()
+    changes.wait_for(lambda s: s["code"] is not None)
+    login.cancel()
+    done = changes.wait_for(lambda s: not s["running"])
+    assert done["cancelled"] and not done["completed"] and done["error"] is None
+
+
+def test_a_store_that_cannot_be_read_after_the_kill_still_ends_the_run(fake_cli, caplog):
+    def unreadable(started_at):
+        raise PermissionError(13, "Permission denied")
+    changes = Changes()
+    login = AgentLogin("codex", fake_cli + ["codex-device"], {}, on_change=changes, flow="device",
+                       stored=unreadable)
+    login.start()
+    changes.wait_for(lambda s: s["code"] is not None)
+    login.cancel()
+    done = changes.wait_for(lambda s: not s["running"])
+    assert done["cancelled"] and not done["completed"]
+    assert "the store could not be read after the kill" in caplog.text
+
+
+def test_a_cli_that_exits_by_itself_is_never_looked_at_again(fake_cli):
+    looks = []
+    changes = Changes()
+    login = AgentLogin("claude", fake_cli + ["claude"], {}, on_change=changes,
+                       stored=lambda started_at: looks.append(started_at) or True)
+    login.start()
+    changes.wait_for(lambda s: s["accepts_code"])
+    login.take_code("bogus")()
+    done = changes.wait_for(lambda s: not s["running"])
+    assert done["exit_code"] == 1 and not done["completed"] and looks == []

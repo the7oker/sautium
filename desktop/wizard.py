@@ -1256,6 +1256,9 @@ class SetupWizard(ctk.CTkToplevel):
             "claude", claude_login_command(claude), native_popen_kwargs(env),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_claude_login_change(snap)),
+            # A run the Cancel or the deadline killed, its credential stored
+            # all the same, ends as a completion; the probe then decides
+            stored=lambda started_at: claude_authenticated(),
         )
         try:
             login.start()
@@ -1284,7 +1287,7 @@ class SetupWizard(ctk.CTkToplevel):
             return
         self._claude_signin_frame.pack_forget()
         self._claude_signin_btn.configure(state="normal", text="Sign in to Claude")
-        if snap["timed_out"]:
+        if snap["timed_out"] and not snap["completed"]:
             self._diag_spool("agent.signin_timeout", {"agent": "claude"})
             self._claude_signin_status.configure(
                 text=snap["error"], text_color="orange")
@@ -1570,6 +1573,9 @@ class SetupWizard(ctk.CTkToplevel):
             native_popen_kwargs(os.environ.copy()),
             on_change=lambda snap: self.ui_call(
                 lambda: self._on_codex_login_change(snap)),
+            # `codex login` removes auth.json first: one there after a kill
+            # is the run's own
+            stored=lambda started_at: codex_authenticated(),
         )
         try:
             login.start()
@@ -1596,7 +1602,7 @@ class SetupWizard(ctk.CTkToplevel):
             return
         self._codex_signin_frame.pack_forget()
         self._codex_signin_btn.configure(state="normal", text="Sign in to ChatGPT")
-        if snap["timed_out"]:
+        if snap["timed_out"] and not snap["completed"]:
             self._diag_spool("agent.signin_timeout", {"agent": "codex"})
             self._codex_signin_status.configure(
                 text=snap["error"], text_color="orange")

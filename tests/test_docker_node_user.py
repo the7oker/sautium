@@ -579,6 +579,8 @@ def test_a_cli_put_under_the_node_users_home_never_stands_in_for_the_images(tmp_
     arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
     planted = [tmp_path / "Sautium" / "claude-prefix" / "node_modules" / "@anthropic-ai" / "claude-code"
                / "bin" / "claude.exe",
+               tmp_path / "Sautium" / "claude-prefix" / "node_modules" / "@anthropic-ai"
+               / f"claude-code-linux-{arch}" / "claude",
                tmp_path / "Sautium" / "codex-prefix" / "node_modules" / "@openai" / f"codex-linux-{arch}"
                / "vendor" / "x86_64-unknown-linux-musl" / "bin" / "codex"]
     for path in planted:
