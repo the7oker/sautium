@@ -4489,7 +4489,12 @@ a.am-kind { text-decoration: none; }
    bottom edge, scrolled or not (the owner's look, 2026-12-09): on the
    phone the chrome under it — the mini-player, else the nav — draws the
    one line where they meet with its own top border, and the tablet card
-   ends at its radius, so the tiles draw none there. */
+   ends at its radius, so the tiles draw none there. Every icon and every
+   label's first line stand at one height across the tiles, 19 down (the
+   owner's values, picked by eye in a copy of this drawer, 2026-12-15,
+   B-449): a label that wraps ("Beyond your library") takes its second line
+   from the room the others keep empty below — never centred, which would
+   drop the one-line tiles' icons below its icon. */
 .more-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4500,14 +4505,15 @@ a.am-kind { text-decoration: none; }
   border-top: 1px solid var(--color-divider);
 }
 .more-tile {
+  --tile-top: calc(19 * var(--px));   /* where the icon stands; its guide dot rides it */
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: calc(5 * var(--px));
-  min-height: calc(84 * var(--px));
-  padding: calc(12 * var(--px)) calc(6 * var(--px)) calc(10 * var(--px));
+  gap: calc(4 * var(--px));
+  min-height: calc(93 * var(--px));
+  padding: var(--tile-top) calc(6 * var(--px)) 0;
   border: 0;
   background: var(--color-surface);
   color: var(--color-text);
@@ -4516,12 +4522,12 @@ a.am-kind { text-decoration: none; }
   cursor: pointer;
 }
 .more-tile[hidden] { display: none; }
-.more-tile .more-icon { margin-bottom: calc(1 * var(--px)); }
+.more-tile .more-icon { margin-bottom: calc(2 * var(--px)); }
 /* two lines at most (the words sitting holds labels to ~18 characters) */
 .more-tile-label {
   font-size: calc(13 * var(--px));
   font-weight: 500;
-  line-height: 1.2;
+  line-height: 1.1;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -8285,7 +8291,7 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .more-tile.is-guided::after {
   position: absolute;
-  top: calc(10 * var(--px));
+  top: calc(var(--tile-top) - 2 * var(--px));   /* the icon's top-right corner */
   left: 50%;
   margin-left: calc(12 * var(--px));
 }
