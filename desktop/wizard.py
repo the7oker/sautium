@@ -1259,9 +1259,10 @@ class SetupWizard(ctk.CTkToplevel):
             # A run the Cancel or the deadline killed, its credential stored
             # all the same, ends as a completion; the probe then decides.
             # Over a stored sign-in the probe found dead the store reads
-            # signed in before the run too, and says nothing of it
-            stored=(None if self._claude_verified is False
-                    else lambda started_at: claude_authenticated()),
+            # signed in before the run too: there only a live turn that
+            # goes through is the run's own credential
+            stored=(lambda started_at: claude_auth_verified()) if self._claude_verified is False
+            else (lambda started_at: claude_authenticated()),
         )
         try:
             login.start()

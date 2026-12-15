@@ -154,11 +154,12 @@ def native_binary(node_modules: Path, cli: str) -> Optional[Path]:
     return None
 
 
-# A program the system ends at its first instructions, as POSIX reports it
-# (a negative return code): a build this processor cannot run (SIGILL — an x64
-# build that needs AVX under Rosetta), a binary that cannot be mapped (SIGBUS,
-# SIGSEGV), a call the kernel refuses (SIGSYS). SIGKILL and the like say
-# nothing about the program.
+# A program the system ends for what it is, as POSIX reports it (a negative
+# return code): a build this processor cannot run (SIGILL — an x64 build that
+# needs AVX under Rosetta), a binary that cannot be mapped (SIGBUS, SIGSEGV),
+# a call the kernel refuses (SIGSYS). A crash in the middle of a status look
+# reads the same until the next look; SIGKILL and the like say nothing about
+# the program.
 CANNOT_RUN_SIGNALS = frozenset(-int(getattr(signal, name)) for name in ("SIGILL", "SIGBUS", "SIGSEGV", "SIGSYS")
                                if hasattr(signal, name))
 
@@ -506,9 +507,10 @@ class AgentLogin:
                 try:
                     job = _windows_job(proc.pid)
                 except OSError:
-                    # Created suspended: it ends only by a kill
-                    proc.kill()
-                    proc.wait()
+                    # Created suspended: it ends only by a kill; leaving the
+                    # block closes its pipes and waits for it
+                    with proc:
+                        proc.kill()
                     raise
             self._proc, self._job = proc, job
             self._timer = threading.Timer(self._deadline, self._expire)
@@ -533,7 +535,7 @@ class AgentLogin:
             raise ValueError("Paste the code first")
         with self._lock:
             proc = self._proc
-            if proc is None or self._exit_code is not None:
+            if proc is None or self._exit_code is not None or self._ending:
                 raise RuntimeError("No sign-in is in progress")
             if not self._parsed["accepts_code"]:
                 raise RuntimeError("This sign-in does not take a pasted code")
@@ -570,7 +572,7 @@ class AgentLogin:
             "running": running,
             "url": self._parsed["url"],
             "code": self._parsed["code"],
-            "accepts_code": running and self._parsed["accepts_code"],
+            "accepts_code": running and not self._ending and self._parsed["accepts_code"],
             "error": self._error,
             "timed_out": self._timed_out,
             "cancelled": self._cancelled,

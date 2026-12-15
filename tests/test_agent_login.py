@@ -406,7 +406,8 @@ def test_a_cli_that_exits_by_itself_is_never_looked_at_again(fake_cli):
 def test_a_stop_after_the_cli_exited_changes_nothing_its_end_reads(fake_cli):
     """The store's look after a kill takes seconds (a status command): a
     deadline or a sign-out landing then has no process to end and must not
-    turn a cancelled run into a timed-out one."""
+    turn a cancelled run into a timed-out one, and a code pasted then has
+    no CLI to read it."""
     looking, go_on = threading.Event(), threading.Event()
 
     def slow_look(started_at):
@@ -415,18 +416,20 @@ def test_a_stop_after_the_cli_exited_changes_nothing_its_end_reads(fake_cli):
         return False
 
     changes = Changes()
-    login = AgentLogin("codex", fake_cli + ["codex-device"], {}, on_change=changes, flow="device",
-                       stored=slow_look)
+    login = AgentLogin("claude", fake_cli + ["claude-deaf"], {}, on_change=changes, stored=slow_look)
     login.start()
-    changes.wait_for(lambda s: s["code"] is not None)
+    changes.wait_for(lambda s: s["accepts_code"])
     login.cancel()
     assert looking.wait(10)
     login._expire()
     login.cancel(by="sign_out")
+    assert not login.snapshot()["accepts_code"]
+    with pytest.raises(RuntimeError, match="No sign-in is in progress"):
+        login.take_code("late#code")
     go_on.set()
     done = changes.wait_for(lambda s: not s["running"])
     assert done["cancelled"] and done["cancelled_by"] is None
-    assert not done["timed_out"] and done["error"] is None
+    assert not done["timed_out"] and done["error"] is None and not done["code_sent"]
 
 
 def test_a_shim_the_job_cannot_hold_is_ended_not_left_suspended(fake_cli, monkeypatch):

@@ -547,6 +547,8 @@ def prepare_signin(on_change) -> Callable[[], dict]:
     claude = claude_to_run()
     if claude is None:
         raise RuntimeError("Claude Code CLI not installed")
+    if _signin is not None and _signin.running:
+        return _signin.snapshot
     # What the store says before the run, against which a killed run's end
     # reads whether it signed in anyway: the CLI's own answer, never the
     # verdict, which reads "signed in" where the look had no answer
@@ -562,7 +564,13 @@ def prepare_signin(on_change) -> Callable[[], dict]:
         after = _cli_status()
         if not _answered(after) or not after["signed_in"]:
             return False
-        if not _answered(before) or not before["signed_in"]:
+        if not _answered(before):
+            # A sign-in said that may have been there already, over one left
+            # unsaid: the report is how the owner learns whose account it is
+            logger.warning("Claude Code reads signed in after a stopped sign-in, and the look before "
+                           "it gave no answer: said as a sign-in")
+            return True
+        if not before["signed_in"]:
             return True
         return before["account"] is not None and after["account"] != before["account"]
 

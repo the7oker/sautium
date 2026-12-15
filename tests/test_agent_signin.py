@@ -732,11 +732,12 @@ def test_a_codex_store_is_the_run_s_own_only_when_new_and_a_chatgpt_sign_in(code
     ("silent", "store-then-hang", "owner@example.com", True),  # nothing known before, signed in after
 ])
 def test_a_claude_sign_in_stopped_is_one_only_when_the_store_changed(
-        cli, tmp_path, monkeypatch, before, login, new_email, signs_in):
+        cli, tmp_path, monkeypatch, caplog, before, login, new_email, signs_in):
     """The store before the run is the CLI's own answer: the verdict reads
     "signed in" where a look had no answer, and a sign-in made from there
-    would go unsaid."""
-    if before == "silent":
+    would go unsaid — said instead, and the log says on what."""
+    silent = before == "silent"
+    if silent:
         monkeypatch.setenv("FAKE_SILENT_UNTIL_STORED", "1")
         before = "0"
     monkeypatch.setenv("FAKE_LOGGED_IN", before)
@@ -749,6 +750,7 @@ def test_a_claude_sign_in_stopped_is_one_only_when_the_store_changed(
                      lambda snap: snap["url"])
     assert ended["cancelled"] and ended["error"] is None
     assert ended["completed"] is signs_in
+    assert ("the look before it gave no answer" in caplog.text) is silent
     assert claude_code.get_state() == ("ready" if before == "1" or signs_in else "not_authed")
 
 
