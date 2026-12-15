@@ -883,8 +883,9 @@ component that half precision rounds to a negative zero (about one chunk in
 2,600) was served as `+0` under seals over `-0`, and every importer dropped
 it as "seal invalid" at every sync. The seals were right and stay; a holder
 serves such a set whole once it runs the fix, and until then an asker that
-runs it still refuses the set. Every import drop names the node that served
-it by its node id (`served by node <16 hex>…`), never its address.
+runs it still refuses the set. A record the import gate drops is said with
+the node that served it, by its node id (`served by node <16 hex>…`), never
+its address; a share file's or the seed's names none.
 
 **Withheld records** (since 2026-12-13, TERMS-1; the terms' clause 8): a
 node serves none of a kind its owner withheld for a track

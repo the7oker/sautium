@@ -244,7 +244,7 @@ def test_the_inventorys_digest_is_the_one_the_importer_computes(conn):
     inventory = sync_queries.get_inventory(conn, [track])
     bundle = sync_queries.PULL_HANDLERS["segments"](conn, [track])["items"][0]
     assert len(bundle["segments"]) == 6
-    assert inventory["embeddings"][0][3] == sync_client._bundle_digest(bundle)
+    assert inventory["embeddings"][0][3] == sync_client._seals_digest(bundle["segments"])
 
 
 # -- lyric vector sets (LYRIC-SEALS-1, B-463) ---------------------------------
@@ -298,6 +298,11 @@ def _lyric_rows(conn, track) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM lyrics_embeddings WHERE track_id = %s", (track,))
         return cur.fetchone()[0]
+
+
+def _own_digest(item) -> str:
+    return sync_queries.seals_digest([(v["i"], v["signature"], v["batch_root"])
+                                      for v in item["vectors"]])
 
 
 def _sung(conn) -> str:
@@ -414,6 +419,63 @@ def test_the_inventorys_lyric_digest_is_the_one_the_importer_computes(conn, acce
     with conn.cursor() as cur:
         hold_lyric_set(cur, item, batches, first_hand=True)
     [row] = sync_queries.get_inventory(conn, [track])["lyrics"]
-    [served] = sync_queries.pull_lyrics_vectors(conn, [track], terms_version=1)["items"]
-    assert row[4] == sync_client._bundle_digest(served) == sync_queries.seals_digest(
-        [(v["i"], v["signature"], v["batch_root"]) for v in item["vectors"]])
+    answer = sync_queries.pull_lyrics_vectors(conn, [track], terms_version=1)
+    [served] = answer["items"]
+    assert row[4] == sync_client._lyric_set_authored_digest(
+        served, sync_client.SyncClient._batch_verifier(answer["batches"])) == _own_digest(item)
+
+
+@pytest.mark.parametrize("made, handed, why, remembered", [
+    ({"text_rule": 2}, {}, "a text rule this build does not cut", True),
+    ({"dim": 512}, {}, "a vector of another dimension", True),
+    ({"stretch": 2.0}, {}, "a vector off the unit sphere", True),
+    ({}, {"model_uuid": str(uuid.uuid4())}, "a model this node does not search with", False)])
+def test_a_lyric_set_is_remembered_refused_on_what_its_seals_cover_alone(
+        conn, accepted, scratch_dsn, made, handed, why, remembered):
+    """A newer author's text rule, a vector of another dimension, one off the
+    unit sphere — each sealed over by its author — are verdicts on the set,
+    remembered by its seals; a field no seal covers (the model's id) is not,
+    and the set is asked for again."""
+    track = _sung(conn)
+    item, batches = lyric_set(AUTHOR, track, chunks=2, **made)
+    client = sync_client.SyncClient(None, scratch_dsn)
+    try:
+        assert client._import_items("lyrics", {"items": [dict(item, **handed)],
+                                               "batches": batches}) == 0
+    finally:
+        client._close_conn()
+    assert _refusals(conn) == ([(track, _own_digest(item), sync_client.GATE_REV, why)]
+                               if remembered else [])
+
+
+@pytest.mark.parametrize("copied", ["lyric set", "segment bundle"])
+def test_a_refusal_is_remembered_by_the_seals_checked_never_by_seals_handed_beside_them(
+        conn, accepted, scratch_dsn, copied):
+    """No peer plants a refusal of another author's record: a lyric set it
+    sealed itself off the unit sphere, handed with a list of seals copied
+    from the track's honest lyric set or segment bundle beside its chunks
+    (and the honest batch), is remembered by its own chunks' seals alone —
+    never by the honest record's digest, which every peer's inventory names
+    it by, and which stays asked for (LYRIC-SEALS-1's review, 2026-12-15)."""
+    track = _sung(conn)
+    honest, batches = lyric_set(AUTHOR, track)
+    decoy, decoy_digest = honest["vectors"], _own_digest(honest)
+    if copied == "segment bundle":
+        with conn.cursor() as cur:
+            seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()))
+        answer = sync_queries.PULL_HANDLERS["segments"](conn, [track])
+        decoy, batches = answer["items"][0]["segments"], answer["batches"]
+        [row] = sync_queries.get_inventory(conn, [track])["embeddings"]
+        decoy_digest = row[3]
+    bent, bent_batches = lyric_set(OTHER_AUTHOR, track, seed=3, stretch=2.0)
+    planted = dict(bent, segments=[{k: s[k] for k in ("i", "signature", "batch_root")}
+                                   for s in decoy])
+    client = sync_client.SyncClient(None, scratch_dsn)
+    try:
+        assert client._import_items("lyrics", {"items": [planted],
+                                               "batches": {**batches, **bent_batches}}) == 0
+    finally:
+        client._close_conn()
+    assert _refusals(conn) == [(track, _own_digest(bent), sync_client.GATE_REV,
+                                "a vector off the unit sphere")]
+    assert decoy_digest != _own_digest(bent)

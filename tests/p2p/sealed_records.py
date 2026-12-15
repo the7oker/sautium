@@ -165,17 +165,19 @@ def lyric_vector(seed: int) -> list:
 
 def lyric_set(author_key, track: str, *, chunks: int = 1, seed: int = 1,
               text_sha256: str = LYRIC_TEXT, precision="fp32", terms_version: int = 1,
-              stamped_at: str = STAMPED_AT, stretch: float = 1.0) -> tuple:
+              stamped_at: str = STAMPED_AT, stretch: float = 1.0,
+              text_rule: int = rs.LYRICS_TEXT_RULE, dim: int = rs.LYRICS_DIM) -> tuple:
     """An author's sealed lyric vector set of `track` as a pull answers it:
     (item, batches) — its chunks in one Merkle batch stamped by the test
     authority. `stretch` (a power of two, so half precision keeps the values)
-    scales its vectors off the unit sphere, validly sealed all the same."""
+    scales its vectors off the unit sphere, `text_rule` names another cut of
+    its text, `dim` cuts its vectors short: validly sealed all the same."""
     author = pub(author_key)
     vectors = []
     for i in range(chunks):
-        values = [x * stretch for x in lyric_vector(seed * 10 + i)]
+        values = [x * stretch for x in lyric_vector(seed * 10 + i)][:dim]
         raw = rs.halfvec_to_bytes(values)
-        payload = rs.lyrics_vector_payload(author, track, text_sha256, rs.LYRICS_TEXT_RULE,
+        payload = rs.lyrics_vector_payload(author, track, text_sha256, text_rule,
                                            rs.LYRICS_MODEL_UUID, rs.LYRICS_MODEL_REVISION,
                                            precision, i, chunks, rs.vector_hash(raw),
                                            terms_version)
@@ -190,7 +192,7 @@ def lyric_set(author_key, track: str, *, chunks: int = 1, seed: int = 1,
                                                                          ip_hash)).hex(),
                       "authority": ISSUER, "timestamp_version": 2}}
     item = {"track_uuid": track, "author_pubkey": author, "model_uuid": rs.LYRICS_MODEL_UUID,
-            "text_sha256": text_sha256, "text_rule": rs.LYRICS_TEXT_RULE,
+            "text_sha256": text_sha256, "text_rule": text_rule,
             "precision": precision, "chunks": chunks, "terms_version": terms_version,
             "vectors": vectors}
     return item, batches

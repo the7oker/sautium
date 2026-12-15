@@ -293,12 +293,10 @@ def _is_digest(value) -> bool:
             and all(c in "0123456789abcdef" for c in value))
 
 
-def _bundle_digest(item: dict) -> Optional[str]:
-    """The digest of the seals a segment bundle or a lyric set was handed
-    with, as the inventory that offered it computes it
-    (sync_queries.seals_digest)."""
-    segments = item.get("segments", item.get("vectors"))      # a bundle's, a lyric set's
-    pieces = [s for s in segments if isinstance(s, dict)] if isinstance(segments, list) else []
+def _seals_digest(pieces: list) -> Optional[str]:
+    """The digest of the seals `pieces` were handed with — a bundle's
+    segments, a lyric set's chunks —, as the inventory that offered them
+    computes it (sync_queries.seals_digest)."""
     seals = [(s.get("i"), s.get("signature"), s.get("batch_root")) for s in pieces]
     if not all(isinstance(i, int) and isinstance(sig, str) and isinstance(root, str)
                for i, sig, root in seals):
@@ -309,22 +307,23 @@ def _bundle_digest(item: dict) -> Optional[str]:
         return None
 
 
-def _authored(item: dict, batch_ok) -> bool:
-    """Every segment of a bundle sealed by its author over exactly what it was
-    handed with — its index, its vector, the provenance and the model its
-    seal names. A refusal on those alone (off the grid, dimensions, the unit
-    band) is then a verdict on the author's own bundle, which any peer
-    serving its seals serves unchanged: the seals are its digest. A bundle
-    whose seals do not check out may have been altered on the way, under
-    seals copied from the real one, and a field no seal covers (its model's
-    name, its analysis version) may be too."""
+def _authored_digest(item: dict, batch_ok) -> Optional[str]:
+    """The digest of a bundle's seals when every segment of it was sealed by
+    its author over exactly what it was handed with — its index, its vector,
+    the provenance and the model its seal names —, else None. A refusal on
+    those alone (off the grid, dimensions, the unit band) is then a verdict
+    on the author's own bundle, which any peer serving its seals serves
+    unchanged: the seals are its digest, the very ones checked here and no
+    list beside them. A bundle whose seals do not check out may have been
+    altered on the way, under seals copied from the real one, and a field no
+    seal covers (its model's name, its analysis version) may be too."""
     prov = item.get("provenance")
     segments = item.get("segments")
     # no more seals than a bundle ever holds: a peer padding one with copies of
     # a genuine segment costs no more verifications than that
     if not (isinstance(prov, dict) and isinstance(segments, list)
             and 0 < len(segments) <= MAX_GRID_WINDOWS):
-        return False
+        return None
     try:
         for s in segments:
             payload = rs.segment_payload(
@@ -334,10 +333,10 @@ def _authored(item: dict, batch_ok) -> bool:
                 grid_version=prov["grid_version"])
             if not _sealed(payload, s.get("signature"), s.get("author_pubkey"),
                            s.get("proof"), s.get("batch_root"), batch_ok):
-                return False
+                return None
     except (KeyError, ValueError, TypeError, AttributeError, struct.error):
-        return False
-    return True
+        return None
+    return _seals_digest(segments)
 
 
 def _is_hex(value, length: int) -> bool:
@@ -380,7 +379,7 @@ def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[tuple]:
     every chunk's seal end to end. A field of another type drops the set.
     The reason comes with whether the rule read what the seals cover alone
     (a text rule, a vector's dimension, the unit sphere): a refusal to be
-    remembered when every seal checks out (_lyric_set_authored). Never a
+    remembered when every seal checks out (_lyric_set_authored_digest). Never a
     seal that does not check out: a peer may have altered what it serves
     under the real seals, or serve it wrong — a holder's -0 values until
     LYRIC-SEALS-1 (B-463) —, and its next offer is asked for again."""
@@ -433,18 +432,19 @@ def _lyric_set_refused(item: dict, accepted: int, batch_ok) -> Optional[tuple]:
     return None
 
 
-def _lyric_set_authored(item: dict, batch_ok) -> bool:
-    """Every chunk of a lyric set sealed by its author over exactly what it
-    was handed — the fields as the item names them, its text rule among
-    them, and each chunk's bytes — and the whole set there (_authored, for a
-    segment bundle). A refusal on what those seals cover is then a verdict on
-    the author's own set, which any peer serving its seals serves unchanged."""
+def _lyric_set_authored_digest(item: dict, batch_ok) -> Optional[str]:
+    """The digest of a lyric set's seals when every chunk of it was sealed by
+    its author over exactly what it was handed — the fields as the item
+    names them, its text rule among them, and each chunk's bytes — and the
+    whole set is there, else None (_authored_digest, for a segment bundle).
+    A refusal on what those seals cover is then a verdict on the author's own
+    set, which any peer serving its seals serves unchanged."""
     vectors, chunks = item.get("vectors"), item.get("chunks")
     if not (isinstance(vectors, list) and _is_int(chunks) and len(vectors) == chunks
             and all(isinstance(v, dict) for v in vectors)
             and sorted(v.get("i") for v in vectors if _is_int(v.get("i"))) == list(range(chunks))
             and _is_int(item.get("text_rule"))):
-        return False
+        return None
     author = item.get("author_pubkey")
     try:
         for v in vectors:
@@ -455,10 +455,10 @@ def _lyric_set_authored(item: dict, batch_ok) -> bool:
                 item["terms_version"])
             if not _sealed(payload, v.get("signature"), author, v.get("proof"),
                            v.get("batch_root"), batch_ok):
-                return False
+                return None
     except (KeyError, ValueError, TypeError, AttributeError, struct.error):
-        return False
-    return True
+        return None
+    return _seals_digest(vectors)
 
 
 def _item_write(cur, what: str, track: str, write: Callable[[], None]) -> bool:
@@ -1573,7 +1573,7 @@ class SyncClient:
                 if len(sealed_by) == 1:
                     authors.update(sealed_by)
 
-        self._remember_refusals(conn, refused, lambda it: _authored(it, batch_ok))
+        self._remember_refusals(conn, refused, lambda it: _authored_digest(it, batch_ok))
         if not decoded:
             return 0
 
@@ -1799,22 +1799,24 @@ class SyncClient:
         return [i for i in items if i["track_uuid"] not in kept]
 
     @staticmethod
-    def _remember_refusals(conn, refused: list, authored: Callable[[dict], bool]) -> None:
+    def _remember_refusals(conn, refused: list,
+                           authored_digest: Callable[[dict], Optional[str]]) -> None:
         """The segment bundles and lyric sets the gate refused on what their
-        seals cover alone, of their author's own (`authored`: _authored,
-        _lyric_set_authored), remembered against the record itself — its
-        track, its seals' digest and this gate's revision — so no walk asks
-        any peer for it again until one of them changes; written in the
-        import's transaction. Nothing else is remembered: a record whose
-        seals do not check out (one a peer altered under the real record's
-        seals, or served wrong — B-463's -0 values, whose seals never
-        changed when the serve path was fixed) or refused on a field no seal
-        covers is asked for again of whoever offers it, nor a track the canon
-        merged meanwhile (its row is taken FOR KEY SHARE)."""
+        seals cover alone, of their author's own, remembered against the
+        record itself — its track, the digest of the very seals checked
+        (`authored_digest`: _authored_digest, _lyric_set_authored_digest) and
+        this gate's revision — so no walk asks any peer for it again until one
+        of them changes; written in the import's transaction. Nothing else is
+        remembered: a record whose seals do not check out (one a peer altered
+        under the real record's seals, or served wrong — B-463's -0 values,
+        whose seals never changed when the serve path was fixed) or refused on
+        a field no seal covers is asked for again of whoever offers it, nor a
+        track the canon merged meanwhile (its row is taken FOR KEY SHARE)."""
         rows = {}
         for item, why in refused:
-            track, digest = item.get("track_uuid"), _bundle_digest(item)
-            if _is_uuid(track) and digest and authored(item):
+            track = item.get("track_uuid")
+            digest = authored_digest(item) if _is_uuid(track) else None
+            if digest:
                 rows[(track, digest)] = why
         if not rows:
             return
@@ -2012,7 +2014,8 @@ class SyncClient:
                                                    item["author_pubkey"], at):
                 taken[item["track_uuid"]] = (item, at)
             authors.add(item["author_pubkey"])
-        self._remember_refusals(conn, refused, lambda it: _lyric_set_authored(it, batch_ok))
+        self._remember_refusals(conn, refused,
+                                lambda it: _lyric_set_authored_digest(it, batch_ok))
         if not taken:
             return 0
         with conn.cursor() as cur:
