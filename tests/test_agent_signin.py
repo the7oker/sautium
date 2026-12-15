@@ -423,7 +423,9 @@ def test_a_look_reads_whose_sign_in_it_is_and_a_switch_shows(cli, monkeypatch):
     monkeypatch.setenv("FAKE_EMAIL", "partner@example.com")   # the other account
     looks = cli.looks()
     _wait_for_exit(lambda cb: claude_code.prepare_signin(cb)())
-    assert cli.looks() == looks + 1
+    # The store before the run (what a stopped run's end reads against,
+    # B-455) and the look after it
+    assert cli.looks() == looks + 2
     assert claude_code.auth.verdict()["account"]["email"] == "partner@example.com"
 
     claude_code.auth.refused(REFUSAL)
