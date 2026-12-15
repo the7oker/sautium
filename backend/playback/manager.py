@@ -1072,15 +1072,17 @@ class PlaybackManager:
         (_end_follows, a radio switch) counts from where that item sits now,
         never from its stale number. Under the status lock."""
         at = (status.get("resume") or {}).get("index") or status.get("track_index")
-        backend = self._active
-        if self.radio_mode or backend is None or not isinstance(at, int) or at < 1:
+        if not isinstance(at, int) or at < 1:
             return False
         items, version, _ = self.queue.view()
         if status.get("playlist_version") in (None, version):
+            # pinned in radio too: the status said again as it ends counts from here
             self._end_pin = items[at - 1] if at <= len(items) else None
         else:
             at = next((s for s, it in enumerate(items, 1) if it is self._end_pin), None)
-        return at is not None and backend.beside(items, at, 1) is None
+        backend = self._active
+        return (not self.radio_mode and backend is not None and at is not None
+                and backend.beside(items, at, 1) is None)
 
     def _listening_here(self, status: dict) -> bool:
         """HQPlayer plays on this machine — what every background pass of
@@ -1235,16 +1237,19 @@ class PlaybackManager:
                 self._schedule_persist()
             return
 
+        # The slot and the queue's version read together: the status's number
+        # holds for the version it names (_at_end pins its item by it)
+        items, version, _ = self.queue.view()
         if s.item is not None:
             # Identified by the backend: its slot is wherever it sits now —
             # gone with a mutation that committed meanwhile, it is no slot;
             # a slot the queue let go that plays out (`out_after`) is no slot
             # either, and still the listen it was.
-            idx = self.queue.index_of(s.item) or 0
+            idx = next((n for n, it in enumerate(items, 1) if it is s.item), 0)
             item = s.item if idx or s.out_after is not None else None
         else:
             idx = s.queue_index
-            item = self.queue.item_at(idx)
+            item = items[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(items) else None
         # A provider's stream — queued as one, or the way in of a slot this
         # output reaches no copy of (playback.substitute): the provider's own
         # metadata and badges either way.
@@ -1291,7 +1296,7 @@ class PlaybackManager:
                                       if s.length > 0 else 0.0, 1),
             "position_formatted": format_time(s.position),
             "length_formatted": format_time(s.length),
-            "playlist_version": self.queue.version,
+            "playlist_version": version,
             "radio_mode": self.radio_mode,
             "preview": preview,
             "provider": item.provider if preview else None,

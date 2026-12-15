@@ -207,6 +207,9 @@ IF_PICKS = {
     "modulator": "If HQPlayer picks the output rate itself, pick another modulator, or another output rate.",
 }
 IF_NOT = "If it does not, {fix}"
+# Never "turn on adaptive output rate" here: on at the chosen rate, it is the
+# stop the "if" before it names (B-465: under 45.1584 MHz)
+IF_NOT_ANY = "If it does not, pick a filter HQPlayer describes as Any{or_rate}."
 IF_NOT_DOWN = "If it does not, pick a filter HQPlayer describes without “up”, or as the output rate {rates}."
 IF_NOT_LOG = "If it does not, HQPlayer's log names the reason."
 
@@ -791,9 +794,10 @@ def _either_way(c: Check, source: int) -> Optional[Dict[str, str]]:
     its "if"; then the way out if HQPlayer picks the rate itself — the
     finding's, or the slot's family's highest rate (`top`) — and the way out
     if it does not: the fixed rate's fix (for a ratio class, a filter
-    HQPlayer describes as Any or the adaptive output rate turned on; for an
-    "up" filter under the source, one without "up"), or, with no finding of
-    its own, HQPlayer's log. None where there is no rate to pick and no
+    HQPlayer describes as Any — never the adaptive output rate turned on,
+    which at the chosen rate is the stop the first "if" names; for an "up"
+    filter under the source, one without "up"), or, with no finding of its
+    own, HQPlayer's log. None where there is no rate to pick and no
     adaptive finding: the fixed rate's finding alone (verdict)."""
     fixed = next((g for g in c.groups if g.cause != "rate"), None)
     own = next((g for g in c.groups if g.cause == "rate"), None)
@@ -801,9 +805,12 @@ def _either_way(c: Check, source: int) -> Optional[Dict[str, str]]:
         return None
     if fixed is not None:
         sentence, fix = _fixed_words(c, fixed, source, None, False)
-        other = (IF_NOT_DOWN.format(rates=OWN_RATES.format(rate=rate_name(source)))
-                 if fixed.cause == "filter" and fixed.why in DOWNWARD
-                 else IF_NOT.format(fix=fix[0].lower() + fix[1:]))
+        if fixed.cause == "filter" and fixed.why in DOWNWARD:
+            other = IF_NOT_DOWN.format(rates=OWN_RATES.format(rate=rate_name(source)))
+        elif fixed.cause == "filter" and fixed.why != "one":
+            other = IF_NOT_ANY.format(or_rate=OR_RATE.format(rate=rate_name(c.fix_rate)) if c.fix_rate else "")
+        else:
+            other = IF_NOT.format(fix=fix[0].lower() + fix[1:])
     else:
         sentence = (VERDICT_CROSS.format(out=rate_name(c.rate), family=_family(source), source=rate_name(source))
                     if not same_family(c.rate, source) else VERDICT_STOPPED.format(source=rate_name(source)))

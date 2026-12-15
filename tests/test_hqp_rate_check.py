@@ -279,19 +279,20 @@ def test_a_stop_hqplayer_found_no_rate_for_is_the_adaptive_output_rates_unhedged
         "family (“48k DSD” is off for this output), and it stopped on this 96 kHz track. HQPlayer's log: "
         "“No suitable output rate for 96000, stop”.")
     assert v["next"] == "Turn on “48k DSD” for this output in HQPlayer's own settings (Output)."
-    assert rc.verdict_cause(c, line) == "rate" and rc.verdict_cause(c, None) == "filter"
+    # with no line, each way under its "if": the first, the rate's, names the picker
+    assert rc.verdict_cause(c, line) == "rate" and rc.verdict_cause(c, None) == "rate"
     refused = {r: 48000 for r in SDM_48[:4]}
     mod = rc.check(_adaptive(rates=SDM_44 + SDM_48[:4], refused=refused, ratio="Any"), _src(96000))
     assert rc.verdict_cause(mod, line) == "modulator"
 
 
-def _said(c, line, source=48000):
+def _verdict(c, line, source=48000):
     v = rc.verdict(c, source, line)
     return v and (v["sentence"], v["next"], rc.verdict_cause(c, line))
 
 
 def _stop(c, source=48000):
-    return _said(c, None, source)
+    return _verdict(c, None, source)
 
 
 def test_a_stop_with_the_adaptive_output_rate_not_known_names_both_ways_out():
@@ -300,9 +301,10 @@ def test_a_stop_with_the_adaptive_output_rate_not_known_names_both_ways_out():
     its adaptive output rate not known — it was checked. The stop says what
     the rates show and both ways out, each under its "if": the rate to pick
     if HQPlayer picks the rate itself — the highest of the 48k family it
-    lists — and, if it does not, the fixed rate's fix as the screen says it:
-    a filter that converts across the families, or the adaptive output rate
-    turned on. The setting the action opens is the first way's: the rate."""
+    lists — and, if it does not, a filter that converts across the
+    families: never the adaptive output rate turned on, which at the chosen
+    rate is the stop the first "if" names. The setting the action opens is
+    the first way's: the rate."""
     src = Sources({48000: 1}, first=48000)
     # the 48k family listed under the ceiling too: the adaptive rule finds a rate, the highest is named
     c = rc.stopped(_adaptive(None), src)
@@ -311,8 +313,7 @@ def test_a_stop_with_the_adaptive_output_rate_not_known_names_both_ways_out():
         "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped "
         "on this track.",
         "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
-        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or turn on adaptive output "
-        "rate in HQPlayer's own settings (Output), or pick DSD1024 (48k).",
+        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k).",
         "rate")
     # none of the 48k family under it: the adaptive rule's finding said under its "if" too
     c = rc.stopped(_adaptive(None, rates=SDM_44 + SDM_48[4:]), src)
@@ -321,14 +322,12 @@ def test_a_stop_with_the_adaptive_output_rate_not_known_names_both_ways_out():
         "on this track. If HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate), the 48k "
         "family's rate it can play this track at is DSD1024 (48k), above it.",
         "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
-        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or turn on adaptive output "
-        "rate in HQPlayer's own settings (Output), or pick DSD1024 (48k).",
+        "family's rate up to it. If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k).",
         "rate")
     # "48k DSD" off: its switch is the way out where HQPlayer picks the rate
     assert _stop(rc.stopped(_adaptive(None, rates=SDM_44), src))[1] == (
         "If HQPlayer picks the output rate itself, turn on “48k DSD” for this output in its own settings (Output). "
-        "If it does not, pick a filter HQPlayer describes as Any, or turn on adaptive output rate in HQPlayer's own "
-        "settings (Output).")
+        "If it does not, pick a filter HQPlayer describes as Any.")
     # the state known: as before, unhedged — checked names its own way, not checked the filter's
     assert _stop(rc.stopped(_adaptive("checked", rates=SDM_44 + SDM_48[4:]), src)) == (
         "HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate): the 48k family's rate it can "
@@ -355,11 +354,11 @@ def test_a_line_of_hqplayers_not_its_own_no_rate_one_leaves_the_unknown_adaptive
     c = rc.stopped(_adaptive(None, rates=SDM_44 + SDM_48[4:], ratio="Any"), src)
     assert [(g.cause, g.why) for g in c.groups] == [("rate", "ceiling")] and c.hedged
     line = "Requested filter not possible with this rate combination 48000/45158400, stop"
-    assert _said(c, line) == (
+    assert _verdict(c, line) == (
         "HQPlayer stopped on it: “Requested filter not possible with this rate combination 48000/45158400, stop”.",
         "Pick another filter, modulator or output rate.", "line")
     line = "No suitable output rate for 48000, stop"
-    assert _said(c, line) == (
+    assert _verdict(c, line) == (
         "HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate): the 48k family's rate it can "
         "play this 48 kHz track at is DSD1024 (48k), above it, and it stopped on the track. HQPlayer's log: “No "
         "suitable output rate for 48000, stop”.",
@@ -373,7 +372,7 @@ def test_a_stop_by_an_up_filter_under_the_source_with_the_adaptive_output_rate_n
     pick the rate — a filter without “up”, or the track's own rate — said as
     a way, never the screen's sentence on what “up” filters are made for."""
     c = rc.stopped(_measured("sinc-short", 44100, adaptive=None), Sources({96000: 1}, first=96000))
-    assert _said(c, None, source=96000) == (
+    assert _verdict(c, None, source=96000) == (
         "HQPlayer describes sinc-short as Any up: 44.1 kHz is under 96 kHz, and HQPlayer stopped on this track. If "
         "HQPlayer picks the output rate itself, up to 44.1 kHz (adaptive output rate), the 48k family's rate it can "
         "play this track at is 96 kHz, above it.",

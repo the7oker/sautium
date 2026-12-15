@@ -2673,7 +2673,7 @@ def test_a_hedged_claim_is_judged_at_the_window_not_at_hqplayers_first_stop(trac
     a = _closed(timeout=10.0)
     assert a.end == "window" and a.facts["closed"] - a.facts["t0"] >= 3.0
     assert a.facts["rate"]["inputs"]["adaptive"] is None
-    assert (a.verdict["code"], a.verdict["cause"]) == ("rate_refused", "filter")
+    assert (a.verdict["code"], a.verdict["cause"]) == ("rate_refused", "rate")    # the first way's picker
 
 
 def test_a_rate_the_filter_does_not_reach_is_judged_at_hqplayers_first_stop(traced, fake, monkeypatch,
@@ -2790,14 +2790,15 @@ _DSD1024_LISTS = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2"
                       (0, 2822400, 5644800, 11289600, 22579200, 45158400, 49152000))) + "</GetRates>", 45158400)
 
 
-@pytest.mark.parametrize("filter,cause,claim", [
-    ("demo-sinc-a", "filter",
+@pytest.mark.parametrize("filter,claim,other", [
+    ("demo-sinc-a",
      "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped on "
-     "this track. "),
-    ("demo-2s", "rate", "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. ")],
+     "this track. ", "If it does not, pick a filter HQPlayer describes as Any, or pick DSD1024 (48k)."),
+    ("demo-2s", "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. ",
+     "If it does not, HQPlayer's log names the reason.")],
     ids=["a 2^x filter", "a filter that converts across the families"])
 def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_ways_out(
-        traced, fake, monkeypatch, tmp_path, caplog, filter, cause, claim):
+        traced, fake, monkeypatch, tmp_path, caplog, filter, claim, other):
     """B-465: HQPlayer on another machine, SDM at DSD1024 (45.1584 MHz),
     stops at once on a 48 kHz stream. Its log is there, its adaptive output
     rate unread, and the stream has no file row: the stop was "a decoding
@@ -2806,8 +2807,10 @@ def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_wa
     family HQPlayer lists, its DSD1024 alone — the verdict says what the
     rates show and both ways out, each under its "if" — the rate to pick if
     HQPlayer picks the rate itself, and the filter if it does not, or its
-    log where the filter converts across the families. Logged as a warning:
-    the start did not play."""
+    log where the filter converts across the families; the setting the
+    action opens is the first way's, the rate. Never "turn on adaptive output
+    rate" for the second: on at this rate, it is the stop the first names.
+    Logged as a warning: the start did not play."""
     from hqp_rate_check import Sources
     from playback import hqp_load
     from streaming.base import TrackQuery
@@ -2832,16 +2835,15 @@ def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_wa
     a = _closed(timeout=10.0)
     assert a.facts["rate"]["source"] == 48000 and a.facts["rate"]["inputs"]["adaptive"] is None, a.facts["rate"]
     v = a.verdict
-    assert (v["code"], v["cause"], v["title"]) == ("rate_refused", cause, "HQPlayer refused the rate combination"), v
+    assert (v["code"], v["cause"], v["title"]) == ("rate_refused", "rate", "HQPlayer refused the rate combination"), v
     assert v["sentence"] == claim + (
         "If HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate), the 48k family's rate it "
         "can play this track at is DSD1024 (48k), above it.")
     assert v["next"] == (
         "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
-        "family's rate up to it. " + ("If it does not, pick a filter HQPlayer describes as Any."
-                                      if cause == "filter" else "If it does not, HQPlayer's log names the reason."))
+        "family's rate up to it. " + other)
     assert "decoding" not in json.dumps(v)
-    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused ({cause})" in r.getMessage()]
+    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused (rate)" in r.getMessage()]
     assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
@@ -7589,17 +7591,16 @@ def test_the_assistants_next_on_the_queues_last_track_says_the_queue_ends_there(
     mgr, b = output
     _routes_on(monkeypatch, mgr)
     monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "hqplayer"}.get(key))
-    _playing_slot(mgr, fake, 3)
+    _playing_slot(mgr, fake, 1, position=0.0)
     n = len(fake.commands)
+    assert definitions._h_hqplayer_previous() == "The queue starts here: there is no track before this one."
+    assert _sent(fake, n) == []
+    _playing_slot(mgr, fake, 3)
     assert definitions._h_hqplayer_next() == "The queue ends here: there is no track after this one."
     assert _sent(fake, n) == []
     _playing_slot(mgr, fake, 2)
     assert definitions._h_hqplayer_next() == "Skipped to next track."
     assert "Next" in _sent(fake, n)
-    _playing_slot(mgr, fake, 1, position=0.0)
-    n = len(fake.commands)
-    assert definitions._h_hqplayer_previous() == "The queue starts here: there is no track before this one."
-    assert _sent(fake, n) == []
 
 
 def test_the_status_says_where_the_queue_ends_and_radio_keeps_next(fake, output):
@@ -7683,6 +7684,27 @@ def test_where_the_queue_ends_follows_an_edit_before_a_tick_names_the_slots_anew
         assert st["track_index"] == 3 and st["at_end"] is False, st
         assert mgr.remove(3, "track-4")
         assert mgr.latest_status["at_end"] is True, mgr.latest_status
+    finally:
+        go.set()
+
+
+def test_where_the_queue_ends_after_radio_counts_from_the_track_radio_last_named(fake, output, monkeypatch):
+    """Radio says no end, but the track each status names is kept all the
+    same: radio switched off after an edit moved the slots, before a tick
+    names them anew, the end is judged at the track that plays — never at
+    one named before radio began."""
+    mgr, b = output
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    _playing_slot(mgr, fake, 3)
+    mgr.set_radio_mode(True)
+    _playing_slot(mgr, fake, 4)
+    assert mgr.latest_status["at_end"] is False
+    go = _holding_ticks(monkeypatch)
+    try:
+        assert mgr.remove(1, "track-1")
+        mgr.set_radio_mode(False)
+        st = mgr.latest_status
+        assert st["track_index"] == 4 and st["at_end"] is True, st
     finally:
         go.set()
 
@@ -12174,7 +12196,7 @@ def test_previous_after_a_removal_before_the_play_out_counts_from_its_place_now(
     try:
         assert mgr.remove(1, "track-1")
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3", "track-4"]
-        assert b.previous()
+        assert b.previous() is None                     # the queue's head: nothing sent
         _settled(fake, tick_held=True)
         assert fake.track == 2 and fake.playlist[1] == _A.format(2), (fake.playlist, fake.track)
     finally:
@@ -13447,7 +13469,7 @@ def test_next_or_previous_at_the_queues_end_sends_nothing_to_a_playlist_that_is_
     want = "track-1" if press == "previous" else "track-3"
     assert _wait(lambda: mgr._latest_status.get("track_id") == want, timeout=5)
     fake.commands.clear()
-    assert getattr(b, press)()
+    assert getattr(b, press)() is None                  # the queue's end
     assert [c for c, _ in fake.commands if c in ("Next", "Previous", "Stop", "PlaylistAdd")] == []
 
 

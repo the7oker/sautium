@@ -1096,10 +1096,13 @@ comes after the control port answers again — so neither can end the wait.
     HQPlayer plays or pauses there: its own Next at its last entry is
     refused with no words ("HQPlayer refused Next", Desktop 6.4.2), so the
     node judges the end itself (`PlayerBackend.beside`: the slot after it
-    that HQPlayer holds or will hold, a slot it refused passed over), from
-    the entry HQPlayer's status names as the word's turn comes, and the
-    track plays on. At the last slot HQPlayer holds before the horizon,
-    Next is a tap on the horizon's row. Where the queue ends rides on every
+    that HQPlayer holds or will hold, a slot it refused passed over), and
+    the track plays on — from the entry HQPlayer's status names as the
+    word's turn comes where its own advance since the last tick would
+    change the step (read only there). Where the slot beside is one
+    HQPlayer holds no entry for (the horizon's, a landed one not yet
+    handed, one whose bytes are away), Next is a tap on its row; a horizon
+    whose stream failed is passed over. Where the queue ends rides on every
     status (`at_end`).
 - **Words during a queue mutation** (since 2026-10-13). A replace, a new
   order, a re-bind's or the reconverge's rebuild, the radio's clear — and,
@@ -2725,9 +2728,10 @@ then both ways out: if HQPlayer picks the rate itself, that finding's fix,
 else the highest rate of the track's family HQPlayer lists above the chosen
 one (Desktop 6.4.2, adaptive output rate checked: a 48 kHz stream stopped
 under 45.1584 MHz, "No suitable output rate for 48000", and played under
-49.152 MHz); if it does not, the fixed rate's fix (a filter described as
-Any or the adaptive output rate turned on, for a class's refusal), or
-HQPlayer's log where nothing at the fixed rate explains the stop. Such a
+49.152 MHz); if it does not, the fixed rate's fix (for a class's refusal a
+filter described as Any — never the adaptive output rate turned on, which
+at the chosen rate is the stop the first "if" names), or HQPlayer's log
+where nothing at the fixed rate explains the stop. Such a
 verdict is never "a decoding problem". With the state not known and a line
 of HQPlayer's read that is not its "No suitable output rate" (Embedded's
 web log), the adaptive rule is not said as a fact: the fixed rate's finding,

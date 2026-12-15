@@ -18,7 +18,7 @@ if str(BACKEND) not in sys.path:
 
 pytest.importorskip("sqlalchemy")
 
-from test_hqp_backend import (FakeHqp, _attach, _item, _queue_stays_in_memory,  # noqa: F401,E402
+from test_hqp_backend import (FakeHqp, _attach, _holding_ticks, _item, _queue_stays_in_memory,  # noqa: F401,E402
                               _wait, fake, listens)
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
@@ -205,6 +205,57 @@ def test_next_on_the_last_slot_hqplayer_holds_waits_on_the_horizon_whether_or_no
         assert "Next" not in [c for c, _ in fake.commands[n:]]
     finally:
         prov.land("stream-2")
+        b.shutdown()
+
+
+def test_next_on_the_last_slot_hqplayer_holds_passes_over_a_horizon_whose_stream_failed(fake, lane,
+                                                                                         monkeypatch):
+    """The horizon's stream failed, and the step that mirrors its gap waits
+    its turn behind a queue edit: Next on the last slot HQPlayer holds counts
+    past it — here to the queue's end: nothing sent, nothing refused. A tap on
+    the failed row was refused in its gap's words, the error toast B-464
+    takes away."""
+    prov, _proxy = lane
+    mgr, b = _playing((lane, monkeypatch), fake, monkeypatch, [_item("E:/Music/A/01.flac", 1), _streamed(2)])
+    try:
+        assert fake.playlist == ["file:///E:/Music/A/01.flac"]
+        with mgr._mutate_lock:                          # the horizon's mirror step waits
+            prov.fails.add("stream-2")
+            prov.land("stream-2")
+            assert _wait(lambda: b.gap(mgr.queue.item_at(2)) is not None)
+            assert b._layout().cut == 2
+            n = len(fake.commands)
+            assert b.next() is None
+            assert not [c for c, _ in fake.commands[n:] if c in ("Next", "SelectTrack", "Play", "PlaylistClear")]
+    finally:
+        b.shutdown()
+
+
+def test_next_right_after_hqplayers_own_advance_onto_the_last_slot_it_holds_waits_on_the_horizon(
+        fake, lane, monkeypatch):
+    """HQPlayer moved on by its own advance to the last slot it holds, the
+    horizon's stream still on its way, and no tick has named it: Next, judged
+    from where HQPlayer stands as its turn comes, is a tap on the horizon's
+    row — a start that waits for the stream — where it did nothing."""
+    prov, _proxy = lane
+    mgr, b = _playing((lane, monkeypatch), fake, monkeypatch,
+                      [_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2), _streamed(3)])
+    try:
+        assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
+        go = _holding_ticks(monkeypatch)
+        try:
+            with fake._lock:
+                fake.track, fake.position = 2, 0.0
+                fake._took()
+            n = len(fake.commands)
+            assert b.next() is True
+            park = b._parked_now()
+            assert park is not None and park.item is mgr.queue.item_at(3)
+            assert "Next" not in [c for c, _ in fake.commands[n:]]
+        finally:
+            go.set()
+    finally:
+        prov.land("stream-3")
         b.shutdown()
 
 
