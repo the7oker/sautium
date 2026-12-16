@@ -264,8 +264,8 @@ def test_a_bio_is_embedded_again_only_when_its_text_changed(cur, sent):
     sent.artists["Chapterhouse"] = artist_info("Chapterhouse", summary="A band.", content="A band from Reading.")
 
     def pending() -> bool:
-        cur.execute(f"SELECT count(*) FROM ({enrichment_embeddings.bio_pending_sql()}) p "
-                    f"WHERE p.artist_id = %(a)s",
+        pending_sql = enrichment_embeddings.bio_pending_sql().replace(":rule", "%(rule)s")
+        cur.execute(f"SELECT count(*) FROM ({pending_sql}) p WHERE p.artist_id = %(a)s",
                     {"a": artist, "rule": enrichment_embeddings.BIO_TEXT_RULE})
         return cur.fetchone()[0] == 1
 
