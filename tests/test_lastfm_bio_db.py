@@ -1,5 +1,6 @@
 """The Last.fm bio step (background_enrichment._step_missing_artists) asks
-about an artist once a window: a not-found verdict is kept 90 days, and the
+about an artist once a window: a not-found verdict is kept a year (90 days
+until LASTFM-WORKER-2), and the
 step reads the verdict's time (external_metadata.updated_at). Until
 2026-11-28 a verdict written again over an expired one of the same words
 left that time where it was — the ORM sends no UPDATE for a row whose values
@@ -85,7 +86,7 @@ def test_an_artist_lastfm_does_not_know_is_asked_once_a_window(cur, asked):
     # The verdict of an earlier ask, its window over
     cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
                 "data, fetch_status, error_message, updated_at) VALUES ('artist', %s, 'lastfm', "
-                "'bio', '{}', 'not_found', 'Artist not found on Last.fm', now() - interval '100 days')",
+                "'bio', '{}', 'not_found', 'Artist not found on Last.fm', now() - interval '370 days')",
                 (unknown,))
 
     first = background_enrichment._step_missing_artists(30)
@@ -105,7 +106,7 @@ def test_the_artists_last_fm_does_not_know_hold_no_batch_from_one_it_was_never_a
         cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
                     "data, fetch_status, error_message, updated_at) VALUES ('artist', %s, "
                     "'lastfm', 'bio', '{}', 'not_found', 'Artist not found on Last.fm', "
-                    "now() - interval '100 days')", (_owned_artist(cur, f"A{n}"),))
+                    "now() - interval '370 days')", (_owned_artist(cur, f"A{n}"),))
     _owned_artist(cur, "Quiet Atlas")
 
     for _ in range(3):

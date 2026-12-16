@@ -45,7 +45,7 @@ def cur(scratch_dsn, monkeypatch):
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     monkeypatch.setattr(lastfm, "_asking", set())
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
@@ -197,8 +197,13 @@ def test_an_answer_is_kept_until_the_workers_word_then_the_top_set_asks_it_again
 
     cur.execute("UPDATE artist_bios SET tags_expires_at = now() - INTERVAL '1 hour' WHERE artist_id = %s",
                 (artist,))
+    sent.top_tags = [{"name": "dream pop", "count": 100, "url": "https://www.last.fm/tag/dream+pop"}]
     background_enrichment._step_missing_artists(30)
     assert sent.methods()[3:] == ["artist.getTopTags"]
+    # the refreshed answer is the copy: a tag Last.fm no longer gives goes
+    cur.execute("SELECT t.name FROM artist_tags x JOIN tags t ON t.id = x.tag_id WHERE x.artist_id = %s",
+                (artist,))
+    assert [r[0] for r in cur.fetchall()] == ["dream pop"]
 
     cur.execute("UPDATE artist_bios SET info_expires_at = now() - INTERVAL '1 hour', "
                 "similar_expires_at = now() - INTERVAL '1 hour' WHERE artist_id = %s", (artist,))
@@ -231,11 +236,14 @@ def test_a_refresh_last_fm_answers_not_found_keeps_the_copy_and_waits_out_the_ve
     assert _has(cur, "SELECT count(*) FROM artist_bios WHERE artist_id = %s AND summary = 'A band.'", artist) == 1
 
 
-def test_a_person_says_so_to_the_worker_and_the_background_does_not(cur, sent):
+def test_an_opened_page_says_a_person_waits_and_a_show_and_the_background_do_not(cur, sent):
+    """A page is what a person waits for (lastfm.PAGE); Now Playing and the
+    queue's next item are shown, not asked: they would spend the key's
+    person claims at the Worker on what no one opened."""
     sent.artists["Ride"] = artist_info("Ride")
-    lastfm.LastFmService(lastfm.PERSON).get_artist_info("Ride", ("info",))
-    lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Ride", ("info",))
-    assert sent.persons == [True, False]
+    for lane in (lastfm.PAGE, lastfm.PERSON, lastfm.BACKGROUND):
+        lastfm.LastFmService(lane).get_artist_info("Ride", ("info",))
+    assert sent.persons == [True, False, False]
 
 
 def test_the_top_set_is_asked_by_name_canonised_or_not(cur, sent):
@@ -301,6 +309,12 @@ def test_the_cap_removes_an_unengaged_artists_expired_layer_and_keeps_the_rest(c
     _layer(cur, fresh, expires="now() + INTERVAL '1 day'")
     for artist in (engaged, opened, gone, fresh):
         _vectors(cur, artist)
+    # similars stored before any bio row (the top set's backfill), answered 31 days ago
+    loose = _stub(cur, "Loose")
+    cur.execute("INSERT INTO artists (id, name) VALUES (%s, 'Stub of Loose')", (str(uuid.uuid4()),))
+    cur.execute("INSERT INTO similar_artists (artist_id, similar_artist_id, match_score, source) "
+                "SELECT %s, id, 0.5, 'lastfm' FROM artists WHERE name = 'Stub of Loose'", (loose,))
+    cur.execute("UPDATE artists SET last_similar_sync = now() - INTERVAL '31 days' WHERE id = %s", (loose,))
     owned_genre, phantom_genre, opened_genre = (str(uuid.uuid4()) for _ in range(3))
     for genre, name, album, at in ((owned_genre, "shoegaze", _album(cur, "Owned", True), None),
                                    (phantom_genre, "dream pop", _album(cur, "Phantom", False), None),
@@ -312,7 +326,8 @@ def test_the_cap_removes_an_unengaged_artists_expired_layer_and_keeps_the_rest(c
                     f"VALUES (%s, 'lastfm', 'A genre.', now() - INTERVAL '1 day', {at or 'NULL'})", (genre,))
 
     out = _keep_to_cap()
-    assert (out["artists"], out["genres"], out["evicted"]) == (1, 1, 0)
+    assert (out["artists"], out["genres"], out["evicted"]) == (2, 1, 0)
+    assert _has(cur, "SELECT count(*) FROM similar_artists WHERE artist_id = %s", loose) == 0
 
     cur.execute("SELECT artist_id FROM artist_bios")
     assert {r[0] for r in cur.fetchall()} == {engaged, opened, fresh}
@@ -370,6 +385,15 @@ def test_an_opened_page_is_marked_whatever_it_asks(cur, sent, woken):
     cur.execute("SELECT count(*) FROM artist_bios WHERE opened_at > now() - INTERVAL '1 minute' "
                 "AND artist_id IN (%s, %s, %s)", (kept, new, expired))
     assert cur.fetchone()[0] == 3
+
+    # the same process, a day later, past the Worker's word again: asked again
+    cur.execute("UPDATE artist_bios SET info_expires_at = now() - INTERVAL '1 hour' WHERE artist_id = %s",
+                (expired,))
+    assert lastfm.ask_page(expired, "Expired Page") is None      # asked today
+    lastfm._asked[("page", expired)] -= 86_400
+    assert lastfm.ask_page(expired, "Expired Page") == "pending"
+    assert woken()
+    assert sent.log[6:] == [("artist.getInfo", "Expired Page")]
 
 
 # -- 9.3 ------------------------------------------------------------------------------------

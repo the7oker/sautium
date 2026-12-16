@@ -91,6 +91,13 @@ def _scan(**kw):
     return scanner.LibraryScanner().scan_and_import(**kw)
 
 
+def _kept(parts) -> dict:
+    """An answer's clock as get_artist_info gives it: each part asked, kept
+    the Worker's 30 days (LASTFM-WORKER-2)."""
+    from datetime import datetime, timedelta, timezone
+    return {part: datetime.now(timezone.utc) + timedelta(days=30) for part in parts}
+
+
 def _clean(cur):
     for table in ("listening_history", "album_genres", "album_artists", "track_artists",
                   "track_credits", "hqp_library_files", "album_variants", "hqp_endpoints",
@@ -265,11 +272,11 @@ def test_a_composer_is_no_engaged_artist_even_after_his_page_fetched_his_bio(
         asked.append((name, parts))
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
                 "stats": {"listeners": 1}, "lastfm_mbid": None,
-                "tags": [{"name": "baroque", "count": 100}], "similar": []}
+                "tags": [{"name": "baroque", "count": 100}], "similar": [], "expires": _kept(parts)}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
     monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: ids == [bach] and done.set())
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     assert lastfm.ask_page(bach, BACH) == "pending"
     assert done.wait(30)
     # an opened page is the person's explicit interest: the full set
@@ -1239,7 +1246,7 @@ def test_an_opened_composer_page_asks_once_whatever_came_of_it(cur, library, tem
     _scan()
     bach = _artist_id(cur, BACH)
     FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     calls = []
 
     def broken(self, name, parts):
@@ -1274,13 +1281,14 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners, playcount) "
                 "VALUES (%s, 'lastfm', %s, 9, 30)", (bach, page_url))
     FakeWorker().install(monkeypatch)       # a born node: it may ask (its road faked)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     asked = []
 
     def info(self, name, parts):
         asked.append(name)
         return {"bio": {"content": f"{name} was a composer.", "summary": "A composer."},
-                "stats": {"listeners": 9}, "lastfm_mbid": None, "tags": [], "similar": []}
+                "stats": {"listeners": 9}, "lastfm_mbid": None, "tags": [], "similar": [],
+                "expires": _kept(parts)}
     monkeypatch.setattr(lastfm.LastFmService, "get_artist_info", info)
     done = threading.Event()
     monkeypatch.setattr(artists_router, "wake_artist_clients", lambda ids: ids == [bach] and done.set())
@@ -1296,7 +1304,7 @@ def test_a_composer_page_whose_bio_row_holds_counts_alone_shows_none_and_asks(cu
     # Last.fm's "found, no bio": not asked inside its window, asked past it
     cur.execute("UPDATE artist_bios SET summary = NULL, content = NULL, url = %s, listeners = 9 "
                 "WHERE artist_id = %s", (page_url, bach))
-    for days, due in ((30, False), (100, True)):
+    for days, due in ((300, False), (370, True)):
         # inserted, not updated: an UPDATE's trigger stamps updated_at now
         cur.execute("DELETE FROM external_metadata WHERE entity_id = %s", (bach,))
         cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, data, "

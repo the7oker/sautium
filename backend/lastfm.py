@@ -75,11 +75,17 @@ class Lane(NamedTuple):
     worker: str
     part: float
     patience: float
+    # A person waits for the answer: said to the Worker, which serves it
+    # first and from its person reserve (X-Sautium-Ask, _send)
+    waited: bool = False
 
 
-# A person is looking: an artist or genre page, Now Playing, the queue's
-# next item.
+# A person is looking: Now Playing, the queue's next item — and an opened
+# artist or genre page (PAGE), the one ask a person waits for, which says so
+# to the Worker. A show does not: it would spend the key's person claims on
+# what no one asked for (the Worker holds them to 30 at once, 120 a day).
 PERSON = Lane("person", 0, "lookup", 1.0, 20.0)
+PAGE = PERSON._replace(waited=True)
 # The person connecting their account (auth.getSession): their own act,
 # in a lane of its own at the Worker — a spent scrobble share never keeps
 # the account from connecting, the connection that sends what waits.
@@ -300,7 +306,7 @@ def _send(path: str, envelope: Dict[str, Any], person: bool) -> Tuple[int, Any]:
     not JSON — a page of Cloudflare's own). A connection that never opened
     raises _NotSent; one lost after the request left raises httpx's own.
 
-    `person`: a lookup a person waits for (the PERSON lane), said in a header
+    `person`: a lookup a person waits for (Lane.waited: PAGE), said in a header
     the Worker serves first and from its person reserve (LASTFM-WORKER-2).
     Unsigned, as nothing in it needs a signature: it is this node's own claim,
     which the Worker bounds per key and serves as background past that bound,
@@ -433,7 +439,7 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
         envelope = _envelope(path, req)
         key = envelope["cert"]["pubkey"]
         try:
-            status, body = _send(path, envelope, lane is PERSON)
+            status, body = _send(path, envelope, lane.waited)
         except _NotSent as e:
             failure, unsent = f"the Last.fm proxy cannot be reached ({e})", True
         except httpx.HTTPError as e:
@@ -849,7 +855,7 @@ class LastFmService:
         stored = {"bio": False, "tags": False, "similar_artists": False}
         if data["bio"] is not None:
             self._store_bio(db, artist_id, artist_name, data, stored)
-        if data["tags"]:
+        if data["tags"] is not None:
             tags_count = self._store_artist_tags(db, artist_id, artist_name, data["tags"])
             stored["tags"] = tags_count > 0
             logger.debug(f"Stored {tags_count} tags for artist {artist_id} ({artist_name})")
@@ -1011,7 +1017,8 @@ class LastFmService:
         )
 
     def _store_similar_artists(
-        self, db: Session, artist_id, artist_name: str, similar_data: List[Dict[str, Any]]
+        self, db: Session, artist_id, artist_name: str, similar_data: List[Dict[str, Any]],
+        answered: bool = True,
     ) -> int:
         """Store Last.fm similar artists as edges, minting a phantom artist row
         (no media_files) for any not yet in the library — those become the
@@ -1024,6 +1031,10 @@ class LastFmService:
         A minted stub only becomes a similar-seed once a human completes a
         listen on it (backfill_similar's engagement gate), so expansion is
         linear in listening — no unconditional similar-of-similar cascade.
+        `answered`: the list is Last.fm's answer, the artist's similars now
+        (a refresh past the Worker's word, LASTFM-WORKER-2) — his edges it no
+        longer gives go, their neighbours' rows stay; a verdict instead
+        changes none.
         Returns the number of new edges stored.
         """
         from uuid_utils import artist_uuid
@@ -1091,6 +1102,10 @@ class LastFmService:
                     ))
                     stored_count += 1
 
+        if answered:
+            db.execute(text("DELETE FROM similar_artists WHERE artist_id = :id AND source = 'lastfm' "
+                            "AND similar_artist_id <> ALL(CAST(:kept AS uuid[]))"),
+                       {"id": str(artist_id), "kept": sorted(str(s) for s in seen)})
         return stored_count
 
     def fetch_and_store_similar(self, db: Session, artist_id, artist_name: str) -> Dict[str, Any]:
@@ -1116,7 +1131,8 @@ class LastFmService:
                 result["status"] = "error"
             similar_data = []
             until = None
-        result["stored"] = self._store_similar_artists(db, artist_id, artist_name, similar_data)
+        result["stored"] = self._store_similar_artists(db, artist_id, artist_name, similar_data,
+                                                       answered=result["status"] == "success")
         db.execute(text("UPDATE artist_bios SET similar_expires_at = "
                         "coalesce(:at, now() + CAST(:verdict AS interval)) "
                         "WHERE artist_id = :id AND source = 'lastfm'"),
@@ -1140,6 +1156,7 @@ class LastFmService:
 
         # Track tag IDs processed in this batch to avoid duplicates in same transaction
         processed_tag_ids = set()
+        kept = set()
 
         for tag_item in tags_data:
             raw_tag_name = tag_item.get("name")
@@ -1167,6 +1184,7 @@ class LastFmService:
                     db.add(tag)
                     db.flush()
                     logger.debug(f"Created new tag: {tag_name} (ID: {tag.id})")
+                kept.add(str(tag.id))
 
                 # Check if we already processed this tag in current batch
                 if tag.id in processed_tag_ids:
@@ -1198,6 +1216,11 @@ class LastFmService:
                     stored_count += 1
                     logger.debug(f"Added tag: {artist_name} - {tag_name} (weight: {tag_weight})")
 
+        # The answer is the artist's tags now (a refresh past the Worker's
+        # word, LASTFM-WORKER-2): what Last.fm no longer gives goes
+        db.execute(text("DELETE FROM artist_tags WHERE artist_id = :id AND source = 'lastfm' "
+                        "AND tag_id <> ALL(CAST(:kept AS uuid[]))"),
+                   {"id": str(artist_id), "kept": sorted(kept)})
         return stored_count
 
     def _upsert_metadata(
@@ -1562,7 +1585,8 @@ class LastFmService:
 
 # --- On request: what a person is shown (LASTFM-LAZY-1) ----------------------
 # Outside the top set nothing is fetched ahead: an artist's Last.fm data is
-# asked when a person is shown him, through the PERSON lane, and its arrival
+# asked when a person is shown him, through the PERSON lane (an opened page's
+# through PAGE, which tells the Worker a person waits), and its arrival
 # reaches his open page over /api/events ('artist' with his id, routers/artists
 # .wake_artist_clients), which re-reads its own snapshot.
 #   - an opened artist page: whichever of the three calls he still lacks
@@ -1571,10 +1595,12 @@ class LastFmService:
 #   - Now Playing and the queue's next item: getInfo alone, the bio, where
 #     it is due — a show the person did not ask for;
 #   - an opened genre page: its one tag.getInfo, where its text is due.
-# Each at most once per process (a failure that leaves no marker would
-# otherwise ask again at every re-read of the page), unless the node's share
-# refused it: then the page's re-read asks again within what is left, or
-# says the text comes later (the Worker's word on when its share frees).
+# Each at most once a day in a process (a failure that leaves no marker would
+# otherwise ask again at every re-read of the page; an answer is kept a day
+# at least, kept_until, so a day later a page past the Worker's word on it
+# asks again), unless the node's share refused it: then the page's re-read
+# asks again within what is left, or says the text comes later (the Worker's
+# word on when its share frees).
 #
 # One fetch at a time per ENTITY, whoever asks: a page, playback or the
 # background's top-set steps (`claim`/`release`). Two fetches of one artist
@@ -1584,7 +1610,12 @@ class LastFmService:
 # during a bio-only fetch takes the full set then).
 _ask_lock = threading.Lock()
 _asking: set = set()          # entities in flight: ("artist" | "genre", id)
-_asked: set = set()           # (kind, id) asked this process
+_asked: Dict[tuple, float] = {}   # (kind, id) → when this process asked it (monotonic)
+
+
+def _asked_lately(key: tuple) -> bool:
+    at = _asked.get(key)
+    return at is not None and time.monotonic() - at < _KEEP_MIN.total_seconds()
 
 
 def claim(entity: tuple) -> bool:
@@ -1626,7 +1657,7 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
     with _ask_lock:
         if entity in _asking:
             return "pending"
-        if key in _asked:
+        if _asked_lately(key):
             return None
     if cooling_down("lastfm") or not available():
         return None
@@ -1639,9 +1670,9 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
     with _ask_lock:
         if entity in _asking:
             return "pending"
-        if key in _asked:
+        if _asked_lately(key):
             return None
-        _asked.add(key)
+        _asked[key] = time.monotonic()
         _asking.add(entity)
 
     def run() -> None:
@@ -1655,7 +1686,7 @@ def _ask(key: tuple, due_sql: str, entity_id: str, fetch: Callable[[dict], str],
                 # The share, not the source, refused it: the page's re-read
                 # asks within what is left, or says the text comes later
                 with _ask_lock:
-                    _asked.discard(key)
+                    _asked.pop(key, None)
         except Exception:
             logger.error("%s: the Last.fm fetch failed", what, exc_info=True)
         finally:
@@ -1669,10 +1700,10 @@ def _status(result: Dict[str, Any]) -> str:
     return "budget_spent" if result.get("budget_spent") else result["status"]
 
 
-def _enrich(artist_id: str, name: str, parts: Tuple[str, ...]) -> str:
+def _enrich(artist_id: str, name: str, parts: Tuple[str, ...], lane: Lane) -> str:
     from database import get_db_context
     with get_db_context() as db:
-        return _status(LastFmService(PERSON).enrich_artist(db, artist_id, name, parts))
+        return _status(LastFmService(lane).enrich_artist(db, artist_id, name, parts))
 
 
 # A person opened the page: what it shows is kept 30 days from that day,
@@ -1701,7 +1732,7 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
         owed = tuple(p for p in ARTIST_PARTS if lacks[p])
         left = budget_left(PERSON)
         parts = owed if left is None else owed[:left]
-        status = _enrich(artist_id, name, parts) if parts else "budget_spent"
+        status = _enrich(artist_id, name, parts, PAGE) if parts else "budget_spent"
         _opened("artist", artist_id)
         # a fetch the share cut short is not the page's done: a page opened
         # once it frees asks for the rest
@@ -1713,7 +1744,7 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
 def ask_shown(artist_id: str, name: str) -> Optional[str]:
     """An artist Now Playing or the queue's next item shows: his bio."""
     return _ask(("shown", artist_id), _ARTIST_BIO_DUE, artist_id,
-                lambda due: _enrich(artist_id, name, ("info",)), f"Playing artist {artist_id}")
+                lambda due: _enrich(artist_id, name, ("info",), PERSON), f"Playing artist {artist_id}")
 
 
 def ask_genre(genre_id: str, name: str) -> Optional[str]:
@@ -1721,7 +1752,7 @@ def ask_genre(genre_id: str, name: str) -> Optional[str]:
     def fetch(due: dict) -> str:
         from database import get_db_context
         with get_db_context() as db:
-            status = _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
+            status = _status(LastFmService(PAGE).enrich_genre(db, genre_id, name))
         _opened("genre", genre_id)
         return status
     _opened("genre", genre_id)

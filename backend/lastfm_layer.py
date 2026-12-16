@@ -83,14 +83,20 @@ _GENRE_ENGAGED = """EXISTS (SELECT 1 FROM album_genres ag
 
 # The artists whose layer goes: none here engages him, no page opened him
 # within OPENED_KEEPS, and every part is past the Worker's word (a part never
-# asked has no clock to wait for)
+# asked has no clock to wait for; similars stored before his bio row are
+# kept from their answer, sql_queries.ARTIST_SIMILAR_EXPIRED)
 _ARTISTS_GONE = f"""
-    SELECT ab.artist_id FROM artist_bios ab
-     WHERE ab.source = 'lastfm'
-       AND (ab.opened_at IS NULL OR ab.opened_at <= now() - INTERVAL '{OPENED_KEEPS}')
+    SELECT l.artist_id
+      FROM (SELECT artist_id FROM artist_bios WHERE source = 'lastfm'
+            UNION SELECT artist_id FROM artist_tags WHERE source = 'lastfm'
+            UNION SELECT artist_id FROM similar_artists WHERE source = 'lastfm') l
+      JOIN artists a ON a.id = l.artist_id
+      LEFT JOIN artist_bios ab ON ab.artist_id = l.artist_id AND ab.source = 'lastfm'
+     WHERE (ab.opened_at IS NULL OR ab.opened_at <= now() - INTERVAL '{OPENED_KEEPS}')
        AND greatest(coalesce(ab.info_expires_at, '-infinity'), coalesce(ab.tags_expires_at, '-infinity'),
-                    coalesce(ab.similar_expires_at, '-infinity')) <= now()
-       AND ab.artist_id NOT IN ({ARTIST_ENGAGED_SET})"""
+                    coalesce(ab.similar_expires_at, a.last_similar_sync + INTERVAL '{OPENED_KEEPS}',
+                             '-infinity')) <= now()
+       AND l.artist_id NOT IN ({ARTIST_ENGAGED_SET})"""
 
 _GENRES_GONE = f"""
     SELECT gd.genre_id FROM genre_descriptions gd
@@ -252,10 +258,13 @@ def keep_to_cap(db: Session, cap: int = LAYER_CAP_BYTES,
     genres = [str(r[0]) for r in db.execute(text(_GENRES_GONE))]
     _drop_artists(db, artists)
     _drop_genres(db, genres)
-    evicted = db.execute(text(_EVICT), {"cap": cap}).fetchall()
-    _drop_artists(db, [r.id for r in evicted if r.kind == "artist"])
-    _drop_genres(db, [r.id for r in evicted if r.kind == "genre"])
     size = layer_bytes(db)
+    evicted = []
+    if size > cap:      # the rank reads the whole layer: only when there is something to cut
+        evicted = db.execute(text(_EVICT), {"cap": cap}).fetchall()
+        _drop_artists(db, [r.id for r in evicted if r.kind == "artist"])
+        _drop_genres(db, [r.id for r in evicted if r.kind == "genre"])
+        size = layer_bytes(db)
     db.commit()
     if artists or genres or evicted:
         logger.info("Last.fm layer: %d artists' and %d genres' copies past their 30 days removed, "

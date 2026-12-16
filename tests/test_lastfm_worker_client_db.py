@@ -209,15 +209,15 @@ def test_an_artist_and_a_genre_come_shaped_and_counted_in_the_nodes_share(node, 
 
 
 def test_a_persons_lookup_is_a_persons_at_the_worker_and_kept_until_its_word(node, harness):
-    """LASTFM-WORKER-2: the PERSON lane's lookups reach the desk as a
-    person's (X-Sautium-Ask), the background's as background; the node keeps
+    """LASTFM-WORKER-2: an opened page's lookups (lastfm.PAGE) reach the desk
+    as a person's (X-Sautium-Ask), the background's as background; the node keeps
     an answer until the Worker's expires_at, a UTC midnight 30 days from its
     fetch day."""
     def classes() -> list:
         return httpx.get(harness.url + "/__harness/classes", timeout=10).json()
 
     before = len(classes())
-    person = lastfm.LastFmService(lastfm.PERSON).get_artist_info("Slowdive", ("info",))
+    person = lastfm.LastFmService(lastfm.PAGE).get_artist_info("Slowdive", ("info",))
     background = lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Ride", ("info",))
     assert classes()[before:] == ["person", "background"]
     assert person["expires"]["info"] == background["expires"]["info"] == _day(30)

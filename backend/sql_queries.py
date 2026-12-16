@@ -449,16 +449,24 @@ NEGATIVE_CACHE_WINDOW = f"""
 # "no bio", which waits out its year (NEGATIVE_CACHE_WINDOW). A refresh Last.fm
 # answered "not found" or with an error waits out that verdict's window too,
 # every part of it: the copy stays as it was, and is not asked again each pass.
-_ARTIST_PART_EXPIRED = """EXISTS (SELECT 1 FROM artist_bios abx
-                 WHERE abx.artist_id = a.id AND abx.source = 'lastfm' AND abx.{part}_expires_at <= now(){text})
-     AND NOT EXISTS (SELECT 1 FROM external_metadata em
+_NO_RECENT_MISS = """NOT EXISTS (SELECT 1 FROM external_metadata em
                       WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'
                         AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + ")"
-ARTIST_INFO_EXPIRED = "(" + _ARTIST_PART_EXPIRED.format(
-    part="info", text="\n                   AND (abx.summary IS NOT NULL OR abx.content IS NOT NULL)") + ")"
-ARTIST_TAGS_EXPIRED = "(" + _ARTIST_PART_EXPIRED.format(part="tags", text="") + ")"
-ARTIST_SIMILAR_EXPIRED = "(" + _ARTIST_PART_EXPIRED.format(part="similar", text="") + ")"
+ARTIST_INFO_EXPIRED = f"""(EXISTS (SELECT 1 FROM artist_bios abx
+                 WHERE abx.artist_id = a.id AND abx.source = 'lastfm' AND abx.info_expires_at <= now()
+                   AND (abx.summary IS NOT NULL OR abx.content IS NOT NULL))
+     AND {_NO_RECENT_MISS})"""
+ARTIST_TAGS_EXPIRED = f"""(EXISTS (SELECT 1 FROM artist_bios abx
+                 WHERE abx.artist_id = a.id AND abx.source = 'lastfm' AND abx.tags_expires_at <= now())
+     AND {_NO_RECENT_MISS})"""
+# The similars' clock where his row has none — they were stored before it
+# (lastfm.backfill_similar asks the top set's, a bio or not): their answer's
+# day and the Worker's longest
+ARTIST_SIMILAR_EXPIRED = f"""(coalesce((SELECT abx.similar_expires_at FROM artist_bios abx
+                WHERE abx.artist_id = a.id AND abx.source = 'lastfm'),
+               a.last_similar_sync + INTERVAL '30 days') <= now()
+     AND {_NO_RECENT_MISS})"""
 # Any of the three: the top set's step takes him again
 ARTIST_LASTFM_EXPIRED = f"({ARTIST_INFO_EXPIRED} OR {ARTIST_TAGS_EXPIRED} OR {ARTIST_SIMILAR_EXPIRED})"
 

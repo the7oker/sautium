@@ -1313,8 +1313,10 @@ away, charged to the lending lane's number (`lane_flows`), so no lane and not
 the network ever pass their numbers. The turns go to a person's lookups
 first, then over the keys waiting in alternation, oldest first within a key;
 a background lookup never takes the last quarter of the lookups' bucket. A
-node says a lookup is a person's in the header `X-Sautium-Ask: person` (its
-`PERSON` lane, `lastfm._send`), unsigned: it is the node's own claim, held
+node says a lookup is a person's in the header `X-Sautium-Ask: person` — an
+opened artist or genre page's asks alone (`lastfm.PAGE`; Now Playing and the
+queue's next item are shown, not asked, and would spend the claims), sent by
+`lastfm._send` — unsigned: it is the node's own claim, held
 per key to 30 at once and 120 a day and served as background past that,
 never refused; a node before it sends none and is served as background, and
 it reads nothing back, so it works with the Worker before and after. A hit
@@ -1613,8 +1615,10 @@ the Worker's `expires_at` on it, a day at least (`lastfm.kept_until`;
 `artist_bios.info_expires_at`, `tags_expires_at`, `similar_expires_at`,
 `genre_descriptions.expires_at`); past it the top set's step asks that part
 again (`sql_queries.ARTIST_LASTFM_EXPIRED`) and so does a page that opens
-him, while a refresh Last.fm answers "not found" or with an error keeps the
-copy and waits out its verdict. A page a person opens marks the row
+him (a page is asked at most once a day in a process), while a refresh Last.fm
+answers "not found" or with an error keeps the copy and waits out its
+verdict; a refreshed list of tags or similars replaces the old one (an edge
+Last.fm no longer gives goes; the neighbour's artist row stays). A page a person opens marks the row
 (`opened_at`, at most once a day). At the end of each background pass, the
 step "the Last.fm layer's cap" (`lastfm_layer.keep_to_cap`, HARDWARE-TIERS
 § 7) removes the layer of every artist no one here engages with
