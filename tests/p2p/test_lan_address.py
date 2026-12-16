@@ -306,13 +306,20 @@ def test_an_event_windows_will_not_make_is_said_and_never_holds_the_loop():
             raise OSError(1450, "CreateEventW failed")
         return made()
     api.overlapped = second_refused
+    feed, raised, loop = WindowsFeed(api=api), [], asyncio.new_event_loop()
 
-    async def scene():
-        feed = WindowsFeed(api=api)
-        with pytest.raises(OSError):
-            feed.open(asyncio.get_running_loop(), lambda: None)
-        return feed
-    feed = asyncio.run(asyncio.wait_for(scene(), 10))
+    def opening():
+        try:
+            feed.open(loop, lambda: None)
+        except OSError as e:
+            raised.append(e)
+    # On a thread of the test's own: a regression holds open() for good,
+    # which no wait on the loop could interrupt
+    opener = threading.Thread(target=opening, daemon=True)
+    opener.start()
+    opener.join(10)
+    loop.close()
+    assert not opener.is_alive() and len(raised) == 1
     assert not feed._thread.is_alive() and api.cancelled == [api.addr.hEvent]
     assert sorted(api.closed) == ["event1", "event2"]                     # the first request's event, the stop's
 

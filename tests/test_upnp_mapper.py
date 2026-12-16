@@ -1073,19 +1073,22 @@ def test_a_move_heard_before_the_keeper_runs_is_followed_by_its_first_round_wher
     rounds = []
 
     async def scene():
-        loop, heard, done = asyncio.get_running_loop(), [], asyncio.Event()
-        real = upnp._keep_round
+        heard, back = [], asyncio.Event()
+        real_round, real_due, waits = upnp._keep_round, upnp._until_due, []
 
         def counted(moved):
-            rounds.append((moved, real(moved)))
-            loop.call_soon_threadsafe(done.set)
+            rounds.append((moved, real_round(moved)))
             return rounds[-1][1]
-        upnp._keep_round = counted
+
+        def due():
+            waits.append(1)
+            if len(waits) == 2:                          # the keeper back at its wait: the round told what it tells
+                back.set()
+            return real_due()
+        upnp._keep_round, upnp._until_due = counted, due
         task = asyncio.create_task(upnp.keep_mapped(8801, lambda ext: heard.append(("external", ext)),
                                                     lambda ext: heard.append(("followed", ext))))
-        await asyncio.wait_for(done.wait(), 10)          # its first round, at once
-        for _ in range(5):
-            await asyncio.sleep(0)                       # what the keeper tells after it
+        await asyncio.wait_for(back.wait(), 10)          # its first round, at once
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

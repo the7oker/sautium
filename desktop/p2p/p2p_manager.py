@@ -515,6 +515,13 @@ class P2PManager:
             await self._sharing_changed()
             await self._lan_discovery.start()
 
+            # The router's mapping, the beacon, the DHT and the verdict follow
+            # this machine's LAN address as it moves. Heard from before the
+            # first mapping: a move while it is made is the keeper's first
+            # round's to follow (UPnPService.address_moved)
+            self._address_watch_task = asyncio.create_task(AddressWatch(self._lan_moved).run())
+            self._address_watch_task.add_done_callback(_said_if_failed("the LAN address's watch"))
+
             # Try UPnP port mapping (best-effort) — of a port something holds
             if self._upnp.is_available and not self._no_listener:
                 _progress("Trying UPnP port mapping...")
@@ -532,10 +539,6 @@ class P2PManager:
                 # so a router that appears later still gets picked up.
                 self._upnp_renewal_task = asyncio.create_task(
                     self._upnp.keep_mapped(self._http_port, self._mapping_changed, self._mapping_followed))
-            # The router's mapping, the beacon, the DHT and the verdict follow
-            # this machine's LAN address as it moves
-            self._address_watch_task = asyncio.create_task(AddressWatch(self._lan_moved).run())
-            self._address_watch_task.add_done_callback(_said_if_failed("the LAN address's watch"))
 
             # Cheap local CGNAT tells gate the very first announces — an
             # unreachable node's announces are dead-address DHT pollution.
