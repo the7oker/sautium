@@ -465,8 +465,9 @@ def test_a_next_the_browser_cannot_play_is_said_once(monkeypatch):
 
 
 def test_a_next_with_nothing_after_it_is_no_refusal(monkeypatch):
-    """The browser output on the queue's last track: Next has nowhere to go,
-    and says nothing — no words, no toast."""
+    """The browser output on the queue's last track: Next has nowhere to go —
+    taken, nothing started, no words, no toast (B-464: it answered a refusal
+    with no words, which the page happened to say nothing of)."""
     import routers.player as player
     from playback.browser_backend import BrowserBackend
 
@@ -479,8 +480,11 @@ def test_a_next_with_nothing_after_it_is_no_refusal(monkeypatch):
     mgr._active = b
     b.resume_at(2)
     monkeypatch.setattr(player, "manager", mgr)
+    sent = []
+    monkeypatch.setattr(b, "_push", sent.append)
     answer = player.next_track()
-    assert answer == {"ok": False, "refusal": ""}
+    assert answer == {"ok": True, "end": True} and sent == [] and mgr.latest_status["track_index"] == 2
+    assert mgr.latest_status.get("at_end") is True
     assert _ui([{"np": dict(mgr.latest_status)}, {"cmd": "next"}],
                {"/api/player/next": {"status": 200, "body": answer}}) == []
 
@@ -564,6 +568,91 @@ def test_the_transport_button_spins_while_a_start_is_in_flight_in_now_playing_an
     assert json.loads(proc.stdout) == [[True, True, False, False, True], [True, True, False, False, True],
                                        [False, False, True, True, True], [True, True, False, False, True],
                                        [False, False, True, True, True]]
+
+
+# Where the queue ends (B-464): each status the stream brings — player.js
+# as it runs, Now Playing's and the mini player's status handlers of
+# app-shell.js — dims Next by the status's `at_end` alone, and the lock
+# screen's Next (the media session of the tab that is the browser output)
+# goes with it: no handler there, which hides it, and back after
+
+_NEXT_AT = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const [playerPath, shellPath] = process.argv.slice(-2);
+const shell = fs.readFileSync(shellPath, 'utf8');
+const cut = (from, to) => {
+  const a = shell.indexOf(from), b = shell.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error('marker not found: ' + (a < 0 ? from : to));
+  return shell.slice(a, b);
+};
+const el = () => ({ hidden: false, textContent: '', dataset: {}, setAttribute() {} });
+const icon = { setAttribute() {}, closest: () => ({ classList: { toggle() {} } }) };
+const np = { excerptBadge: el(), timeCurrent: el(), timeTotal: el(), radioBtn: el(), next: { disabled: false },
+             prev: { disabled: false }, playPauseIcon: icon, _paintProgress() {}, tryFetchDetail() {},
+             lastTrackKey: 'Song|Artist' };
+const mp = { el: el(), title: el(), artist: el(), next: { disabled: false }, playPauseIcon: icon,
+             lastSongKey: 'Song|Album' };
+const handlers = {}, store = {}, painted = [];
+let onMessage = null;
+const ctx = {
+  window: { addEventListener() {}, dispatchEvent() {}, reportPlaybackResult: async () => false,
+            sseStream: (url, fn) => { onMessage = fn; return { abort() {} }; } },
+  navigator: { mediaSession: { metadata: null, setActionHandler(a, fn) { handlers[a] = fn; } } },
+  MediaMetadata: class { constructor(m) { Object.assign(this, m); } },
+  document: { readyState: 'complete', visibilityState: 'visible', body: { classList: { add() {}, remove() {} } },
+              addEventListener(type, fn) {},
+              dispatchEvent(e) { if (e.type === 'np-update') painted.push(e.detail); } },
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, tracks: [] }) }),
+  sessionStorage: { getItem: k => store[k] || null, setItem: (k, v) => { store[k] = v; } },
+  crypto: require('node:crypto').webcrypto, AbortController,
+  CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o && o.detail; } },
+  console: { warn() {}, log() {}, error() {}, debug() {} }, setTimeout, clearTimeout,
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(playerPath, 'utf8'), ctx);
+vm.runInContext([
+  cut('  function transportBusy(data) {', '\n  const sheet = {'),
+  'this.__np = { ' + cut('    onStatus(data) {', '\n    // One similar path for owned AND preview') + ' };',
+  'this.__mp = { ' + cut('    update(data) {', '\n    setCover(detail) {') + ' };',
+].join('\n'), ctx);
+ctx.window.browserRenderer.ctrl = {};             // this tab is the browser output (active)
+ctx.window.browserRenderer._mediaSession({ title: 'Song' });
+const out = [];
+(async () => {
+  for (const status of JSON.parse(fs.readFileSync(0, 'utf8'))) {
+    onMessage({ data: JSON.stringify({ t: 'status', d: status }) });
+    await new Promise(r => setTimeout(r, 20));
+    const said = painted[painted.length - 1];
+    ctx.__np.onStatus.call(np, said);
+    ctx.__mp.update.call(mp, said);
+    out.push([np.next.disabled, mp.next.disabled, typeof handlers.nexttrack, np.prev.disabled,
+              typeof handlers.previoustrack]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { process.stderr.write(String(e && e.stack)); process.exit(1); });
+"""
+
+
+def test_next_is_dimmed_and_off_the_lock_screen_where_the_status_says_the_queue_ends():
+    """B-464, the owner's word: Next dimmed on the last track, and the lock
+    screen's and the headphones' Next gone there — both from the status's
+    `at_end`, the output's own judgement, never a count of the page's;
+    back as soon as a status says a track follows (one added after it, or
+    radio, which the status folds in). Previous stays: on the first track
+    it restarts the track."""
+    base = {"song": "Song", "artist": "Artist", "album": "Album", "track_id": "t", "state": "playing",
+            "progress_percent": 0, "position_formatted": "0:10", "length_formatted": "5:00"}
+    statuses = [{**base, "track_index": 2, "at_end": False},
+                {**base, "track_index": 3, "at_end": True},
+                {**base, "track_index": 3, "at_end": False},       # a track added after it
+                {**base, "track_index": 4, "at_end": True},
+                {**base, "track_index": 1, "at_end": False}]
+    proc = subprocess.run([NODE, "-e", _NEXT_AT, "--", str(REPO_ROOT / "backend" / "static" / "player.js"),
+                           str(REPO_ROOT / "backend" / "static" / "app-shell.js")],
+                          input=json.dumps(statuses).encode(), capture_output=True)
+    assert proc.returncode == 0, proc.stderr.decode()
+    on, off = [False, False, "function", False, "function"], [True, True, "object", False, "function"]
+    assert json.loads(proc.stdout) == [on, off, on, off, on]
 
 
 # Another app holding the output (`source` external): what plays is none of

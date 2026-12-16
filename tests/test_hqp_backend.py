@@ -2673,7 +2673,7 @@ def test_a_hedged_claim_is_judged_at_the_window_not_at_hqplayers_first_stop(trac
     a = _closed(timeout=10.0)
     assert a.end == "window" and a.facts["closed"] - a.facts["t0"] >= 3.0
     assert a.facts["rate"]["inputs"]["adaptive"] is None
-    assert (a.verdict["code"], a.verdict["cause"]) == ("rate_refused", "filter")
+    assert (a.verdict["code"], a.verdict["cause"]) == ("rate_refused", "rate")    # the first way's picker
 
 
 def test_a_rate_the_filter_does_not_reach_is_judged_at_hqplayers_first_stop(traced, fake, monkeypatch,
@@ -2774,6 +2774,101 @@ def test_a_published_atlas_names_the_modulator_hqplayer_refused(traced, fake, mo
     assert a.verdict["next"] == "Pick another modulator, or another output rate."
     # the log line says the cause's kind, no sentence built from the atlas
     assert "rate_refused (modulator)" in caplog.text and "refused DMX7" not in caplog.text
+
+
+def _flac_at(rate: int) -> bytes:
+    """A FLAC stream's first bytes, its STREAMINFO declaring `rate`, 2
+    channels and 24 bits a sample; silence after it."""
+    import struct
+    packed = rate << 44 | 1 << 41 | 23 << 36
+    info = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + packed.to_bytes(8, "big") + b"\x00" * 16
+    return b"fLaC" + bytes((0x80, 0, 0, len(info))) + info + b"\x00" * 4096
+
+
+_DSD1024_LISTS = ('<State mode="2" rate="5" filter="2" filter1x="2" filterNx="2" shaper="4" volume="-3"/>',
+                  "<GetRates>" + "".join(f'<RatesItem index="{i}" rate="{r}"/>' for i, r in enumerate(
+                      (0, 2822400, 5644800, 11289600, 22579200, 45158400, 49152000))) + "</GetRates>", 45158400)
+
+
+@pytest.mark.parametrize("filter,claim,other", [
+    ("demo-sinc-a",
+     "HQPlayer describes demo-sinc-a as 2^x: DSD1024 is no power-of-two multiple of 48 kHz, and HQPlayer stopped on "
+     "this track. ", "If it does not, pick a filter HQPlayer describes as Any."),
+    ("demo-2s", "DSD1024 is no rate of the 48k family, and HQPlayer stopped on this 48 kHz track. ",
+     "If it does not, HQPlayer's log names the reason.")],
+    ids=["a 2^x filter", "a filter that converts across the families"])
+def test_a_remote_hqplayers_stop_on_a_48k_stream_under_a_441k_rate_names_both_ways_out(
+        traced, fake, monkeypatch, tmp_path, caplog, filter, claim, other):
+    """B-465: HQPlayer on another machine, SDM at DSD1024 (45.1584 MHz),
+    stops at once on a 48 kHz stream. Its log is there, its adaptive output
+    rate unread, and the stream has no file row: the stop was "a decoding
+    problem". The stream's rate is the one its bytes declare to HQPlayer; at
+    a rate of the other family — a ceiling under every rate of the 48k
+    family HQPlayer lists, its DSD1024 alone — the verdict says what the
+    rates show and both ways out, each under its "if" — the rate to pick if
+    HQPlayer picks the rate itself, and the filter if it does not, or its
+    log where the filter converts across the families; the setting the
+    action opens is the first way's, the rate. Never "turn on adaptive output
+    rate" for the second: on at this rate, it is the stop the first names.
+    Logged as a warning: the start did not play."""
+    from hqp_rate_check import Sources
+    from playback import hqp_load
+    from streaming.base import TrackQuery
+    _refusing(traced, fake, monkeypatch, tmp_path, sdm=True, filter=filter, refused=None, lists=_DSD1024_LISTS)
+    monkeypatch.setattr(hb, "_stream_mode", lambda: True)                 # HQPlayer elsewhere
+    monkeypatch.setattr(diag, "log_source", lambda link, info: {"kind": "none", "where": None})
+    monkeypatch.setattr(hqp_load, "sources", lambda openers: Sources({}, streamed=1))
+    provider = _GatedStream()
+    provider.data = _flac_at(48000)
+    proxy = streaming_service.get_proxy()
+    tok = proxy.mint(TrackQuery(artist="Artist", title="Stream 9", album="Album", duration=300.0,
+                                track_id="stream-9"), [(provider, None)])
+    assert proxy.wait_ready(tok, timeout=5).audio is not None
+    item = QueueItem(track_id="stream-9", media_file_id=None, source={"kind": "proxy", "token": tok},
+                     title="Stream 9", artist="Artist", album="Album", duration_seconds=300.0,
+                     preview=True, provider="stub")
+    fake.refuse_play.add(tok)
+    caplog.set_level(logging.INFO)
+    traced.queue_replace([item], play=True)
+    traced._queue.replace([item])
+    traced.queue_start()
+    a = _closed(timeout=10.0)
+    assert a.facts["rate"]["source"] == 48000 and a.facts["rate"]["inputs"]["adaptive"] is None, a.facts["rate"]
+    v = a.verdict
+    assert (v["code"], v["cause"], v["title"]) == ("rate_refused", "rate", "HQPlayer refused the rate combination"), v
+    assert v["sentence"] == claim + (
+        "If HQPlayer picks the output rate itself, up to DSD1024 (adaptive output rate), the 48k family's rate it "
+        "can play this track at is DSD1024 (48k), above it.")
+    assert v["next"] == (
+        "If HQPlayer picks the output rate itself, pick DSD1024 (48k) as the output rate: it then picks every "
+        "family's rate up to it. " + other)
+    assert "decoding" not in json.dumps(v)
+    said = [r for r in caplog.records if f"attempt {a.id}: rate_refused (rate)" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
+
+
+def test_a_start_hqplayer_did_not_play_is_logged_as_a_warning(traced, fake, monkeypatch, caplog):
+    """B-465: the node said a start HQPlayer opened and never played at
+    INFO, beside its routine lines."""
+    fake.refuse_play.add("A [TR24]/01.flac")
+    caplog.set_level(logging.INFO)
+    assert traced.select(1)
+    a = _closed(timeout=8.0)
+    assert a.verdict["code"] == "not_played", a.verdict
+    said = [r for r in caplog.records if f"attempt {a.id}: not_played" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
+
+
+def test_a_start_hqplayer_refused_is_logged_as_a_warning(traced, fake, caplog):
+    """Every start that never sounded through a fault is a warning, as the
+    one HQPlayer did not play is — here one it refused to Play."""
+    fake.replies["Play"] = '<Play result="Error">Empty transport</Play>'
+    caplog.set_level(logging.INFO)
+    assert traced.play() is False
+    a = _closed(timeout=5.0)
+    assert a.verdict["code"] == "rejected", a.verdict
+    said = [r for r in caplog.records if f"attempt {a.id}: rejected" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING], caplog.text[-2000:]
 
 
 _STOPPED = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="", position=0.0, length=0.0,
@@ -7430,6 +7525,190 @@ def test_next_and_previous_move_the_spot_a_refused_start_left(fake, output, monk
     assert sent == [] and fake.state == int(PlaybackState.STOPPED)
 
 
+def _playing_slot(mgr, fake, slot, position=41.0):
+    """HQPlayer, in step with the queue, plays its entry `slot` at `position`
+    — the status names that slot."""
+    with fake._lock:
+        fake.state, fake.track, fake.position = int(PlaybackState.PLAYING), slot, position
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_index") == slot
+                    and mgr._latest_status.get("state") == "playing"
+                    and abs(mgr._latest_status.get("position", -9) - position) < 2.5), \
+        {k: mgr._latest_status.get(k) for k in ("state", "track_index", "position", "source", "resume")}
+
+
+def _sent(fake, n):
+    return [c for c, _ in fake.commands[n:] if c not in _QUESTIONS]
+
+
+def test_next_on_the_queues_last_track_sends_hqplayer_nothing(fake, output, monkeypatch):
+    """B-464 (the owner's Mac node, 0.3.13): Next on the queue's last track
+    went to HQPlayer as its own Next, which it refuses at its last entry —
+    "HQPlayer did not take Next: HQPlayer refused Next" in the log and on
+    the page. At the queue's end the track plays on: nothing sent, the
+    end said (None), no refusal to say."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    _playing_slot(mgr, fake, 3)
+    n = len(fake.commands)
+    assert b.next() is None
+    _polls(fake, 2)
+    assert _sent(fake, n) == []
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"]) == ("playing", 3) and "diagnosis" not in st, st
+
+
+def test_previous_on_the_queues_first_track_within_its_first_seconds_sends_hqplayer_nothing(
+        fake, output, monkeypatch):
+    """Previous within the first seconds of the queue's first track: no
+    track before it, nothing sent — HQPlayer's own Previous at its first
+    entry was sent before. Past them Previous restarts the track, on the
+    first track as on any (PlaybackManager.previous: a Seek to 0), which is
+    why the page keeps Previous there (B-464)."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _playing_slot(mgr, fake, 1, position=0.0)
+    assert mgr.latest_status["position"] < 3
+    n = len(fake.commands)
+    assert player_router.previous_track() == {"ok": True, "end": True}
+    _polls(fake, 2)
+    assert _sent(fake, n) == []
+    assert mgr.latest_status["track_index"] == 1
+    _playing_slot(mgr, fake, 1, position=41.0)
+    n = len(fake.commands)
+    assert player_router.previous_track() == {"ok": True}
+    assert _sent(fake, n) == ["Seek"] and fake.commands[n:][-1][1].get("position") == "0"
+
+
+def test_the_assistants_next_on_the_queues_last_track_says_the_queue_ends_there(fake, output,
+                                                                               monkeypatch):
+    """hqplayer_next goes the page's way (routers.player): on the queue's last
+    track nothing reaches HQPlayer, and the assistant is told the queue ends
+    there — never "Skipped", never HQPlayer's refusal."""
+    from routers import settings as settings_router
+    from tools import definitions
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    _routes_on(monkeypatch, mgr)
+    monkeypatch.setattr(settings_router, "_read", lambda key: {"output.type": "hqplayer"}.get(key))
+    _playing_slot(mgr, fake, 1, position=0.0)
+    n = len(fake.commands)
+    assert definitions._h_hqplayer_previous() == "The queue starts here: there is no track before this one."
+    assert _sent(fake, n) == []
+    _playing_slot(mgr, fake, 3)
+    assert definitions._h_hqplayer_next() == "The queue ends here: there is no track after this one."
+    assert _sent(fake, n) == []
+    _playing_slot(mgr, fake, 2)
+    assert definitions._h_hqplayer_next() == "Skipped to next track."
+    assert "Next" in _sent(fake, n)
+
+
+def test_the_status_says_where_the_queue_ends_and_radio_keeps_next(fake, output):
+    """The status the page draws Next by carries the output's own judgement
+    (PlayerBackend.beside, the one its step makes): `at_end` on the queue's
+    last track, gone once a track is added after it; radio refills ahead,
+    so it never says it."""
+    mgr, b = output
+    assert mgr.latest_status["at_end"] is False
+    _playing_slot(mgr, fake, 3)
+    assert mgr.latest_status["at_end"] is True
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    assert _read_on(fake, lambda: mgr.latest_status["at_end"] is False), mgr.latest_status
+    _playing_slot(mgr, fake, 4)
+    assert mgr.latest_status["at_end"] is True
+    mgr.set_radio_mode(True)
+    assert mgr.latest_status["at_end"] is False
+    mgr.set_radio_mode(False)
+    assert mgr.latest_status["at_end"] is True
+
+
+def test_a_slot_hqplayer_refused_after_the_playing_one_is_no_next(fake, output, monkeypatch):
+    """The only slot after the playing one is a file HQPlayer refused when it
+    was added (a gap of this HQPlayer's): Next has nowhere to go — nothing
+    is sent, and the status says the end."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    fake.refuse.add("A/05.flac")
+    assert mgr.append([_item("E:/Music/A/04.flac", 4), _item("E:/Music/A/05.flac", 5)]) == 2
+    assert len(fake.playlist) == 4 and b.gap(mgr.queue.item_at(5)) is not None
+    _playing_slot(mgr, fake, 4)
+    n = len(fake.commands)
+    assert b.next() is None
+    _polls(fake, 2)
+    assert _sent(fake, n) == [] and mgr.latest_status["track_index"] == 4
+    assert mgr.latest_status.get("at_end") is True
+
+
+def test_next_right_after_hqplayers_own_advance_onto_the_last_track_sends_nothing(fake, output,
+                                                                                   monkeypatch):
+    """HQPlayer moved on to the queue's last track by its own advance, and
+    no tick has named it yet: the status still says a track follows, and
+    Next counted from the last tick sent HQPlayer's own Next onto no entry,
+    refused. As its turn comes the word reads where HQPlayer stands: the
+    queue's end — nothing sent, the end answered, from what the output
+    found and not from the status the page saw (B-464)."""
+    _moving_transport(fake, monkeypatch)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _playing_slot(mgr, fake, 2)
+    assert mgr.latest_status["at_end"] is False
+    go = _holding_ticks(monkeypatch)
+    try:
+        with fake._lock:
+            fake.track, fake.position = 3, 0.0
+            fake._took()
+        assert b._last_entry == hb.Entry(2)
+        n = len(fake.commands)
+        assert player_router.next_track() == {"ok": True, "end": True}
+        assert _sent(fake, n) == []
+    finally:
+        go.set()
+
+
+def test_where_the_queue_ends_follows_an_edit_before_a_tick_names_the_slots_anew(fake, output,
+                                                                                 monkeypatch):
+    """Track 3 of four plays; a removal before it moves it to slot 2 and no
+    tick has said so: the status's number (3) now names the last slot, but
+    the queue's end is judged at the playing track where it sits — a track
+    still follows. The last slot removed then, the end moves to it, said
+    with no tick."""
+    mgr, b = output
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    _playing_slot(mgr, fake, 3)
+    assert mgr.latest_status["at_end"] is False
+    go = _holding_ticks(monkeypatch)
+    try:
+        assert mgr.remove(1, "track-1")
+        assert mgr.queue.item_at(2).track_id == "track-3"
+        st = mgr.latest_status
+        assert st["track_index"] == 3 and st["at_end"] is False, st
+        assert mgr.remove(3, "track-4")
+        assert mgr.latest_status["at_end"] is True, mgr.latest_status
+    finally:
+        go.set()
+
+
+def test_where_the_queue_ends_after_radio_counts_from_the_track_radio_last_named(fake, output, monkeypatch):
+    """Radio says no end, but the track each status names is kept all the
+    same: radio switched off after an edit moved the slots, before a tick
+    names them anew, the end is judged at the track that plays — never at
+    one named before radio began."""
+    mgr, b = output
+    assert mgr.append([_item("E:/Music/A/04.flac", 4)]) == 1
+    _playing_slot(mgr, fake, 3)
+    mgr.set_radio_mode(True)
+    _playing_slot(mgr, fake, 4)
+    assert mgr.latest_status["at_end"] is False
+    go = _holding_ticks(monkeypatch)
+    try:
+        assert mgr.remove(1, "track-1")
+        mgr.set_radio_mode(False)
+        st = mgr.latest_status
+        assert st["track_index"] == 4 and st["at_end"] is True, st
+    finally:
+        go.set()
+
+
 class _GatedStream(StreamProvider):
     """A stream provider whose every fetch waits for `go` — the refetch of
     bytes the RAM budget dropped, held until the test lets it land — and
@@ -9955,7 +10234,7 @@ def test_next_and_previous_at_the_spot_move_it_and_send_nothing(fake, listens, m
         fake.commands.clear()
         assert player_router.next_track() == {"ok": True}
         assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 3, "position": 0})
-        assert player_router.next_track() == {"ok": True}           # the last slot: it stays
+        assert player_router.next_track() == {"ok": True, "end": True}     # the last slot: it stays
         assert player_router.previous_track() == {"ok": True}
         assert _wait(lambda: mgr._latest_status.get("resume") == {"index": 2, "position": 0})
         assert not [c for c, _ in fake.commands if c not in _QUESTIONS]   # the gate asks, no more
@@ -11842,7 +12121,8 @@ def test_previous_while_a_removal_plays_out_never_brings_the_removed_track_back(
 def _moving_transport(fake, monkeypatch, *, transit=0):
     """Next and Previous move as HQPlayer's own do — onto the entry beside,
     a new take, playing (its position held for start_polls reads, as a
-    Play's), stopping on an entry it refuses (refuse_play) — where the
+    Play's), stopping on an entry it refuses (refuse_play); Next at the last
+    entry refused, as HQPlayer refuses it (B-464) — where the
     fake's answer and stay. `transit`: that many Status reads after each
     name the new take with the entry before's track index, position and
     length (FakeHqp._transit)."""
@@ -11854,6 +12134,10 @@ def _moving_transport(fake, monkeypatch, *, transit=0):
         with fake._lock:
             fake.commands.append((cmd, attrs))
             to = fake.track + (1 if cmd == "Next" else -1)
+            if cmd == "Next" and fake.playlist and to > len(fake.playlist):
+                # Its last entry has no next: refused, no words (Desktop 6.4.2,
+                # the owner's log of 2026-12-15: "HQPlayer refused Next", B-464)
+                return '<Next result="Error"/>'
             if 1 <= to <= len(fake.playlist):
                 before = [fake.track, fake.position, fake.length, transit]
                 fake.track, fake.position, fake.state = to, 0.0, int(PlaybackState.PLAYING)
@@ -11912,7 +12196,7 @@ def test_previous_after_a_removal_before_the_play_out_counts_from_its_place_now(
     try:
         assert mgr.remove(1, "track-1")
         assert [it.track_id for it in mgr.queue.snapshot()] == ["track-3", "track-4"]
-        assert b.previous()
+        assert b.previous() is None                     # the queue's head: nothing sent
         _settled(fake, tick_held=True)
         assert fake.track == 2 and fake.playlist[1] == _A.format(2), (fake.playlist, fake.track)
     finally:
@@ -13185,7 +13469,7 @@ def test_next_or_previous_at_the_queues_end_sends_nothing_to_a_playlist_that_is_
     want = "track-1" if press == "previous" else "track-3"
     assert _wait(lambda: mgr._latest_status.get("track_id") == want, timeout=5)
     fake.commands.clear()
-    assert getattr(b, press)()
+    assert getattr(b, press)() is None                  # the queue's end
     assert [c for c, _ in fake.commands if c in ("Next", "Previous", "Stop", "PlaylistAdd")] == []
 
 
@@ -16793,11 +17077,14 @@ def test_a_rebind_whose_playlist_hqplayer_did_not_give_loses_the_mirror(fake, ho
 def _tap_switched_out_after_its_check(monkeypatch, b, player_router, index, track_id,
                                       at=None):
     """A tap whose thread is switched out right after HqpBackend.select read
-    that no mutation holds words (its first gap() call) — or at its first
-    call of `at`, (an object, a method's name): returns (thread, the route's
-    answer, release)."""
+    that no mutation holds words (and that the slot is no gap: its first
+    _unpark() call, next to that) — or at its first call of `at`, (an
+    object, a method's name): returns (thread, the route's answer, release).
+    Not at its gap() call: every status the tap's thread says on its way
+    there asks the output's gap() of the slots after the playing one
+    (PlaybackManager._at_end), under the locks it holds."""
     entered, go = threading.Event(), threading.Event()
-    owner, name = at or (b, "gap")
+    owner, name = at or (b, "_unpark")
     method = getattr(owner, name)
     tapper, said = {}, {}
 

@@ -79,7 +79,9 @@ class LocalBackend(PlayerBackend):
         self._engine.post("stop")
         return True
 
-    def next(self) -> bool:
+    def next(self) -> Optional[bool]:
+        if self.beside(self._queue.snapshot(), self._engine_index(), 1) is None:
+            return None             # the queue's end: what plays plays on (B-464)
         self._engine.post("select", index=self._engine_index() + 1)
         return True
 

@@ -1318,7 +1318,7 @@ def _rate_check(rate: Optional[dict], source: Optional[int],
         ahead = {int(r): n for r, n in rate["queue"].items()}
         ahead.setdefault(source, 1)
         fix = rc.check(inputs, rc.Sources(ahead, first=source)).fix_rate
-    return rc.check(inputs, rc.Sources({source: 1}, first=source, of_dsd=of_dsd))._replace(fix_rate=fix)
+    return rc.stopped(inputs, rc.Sources({source: 1}, first=source, of_dsd=of_dsd))._replace(fix_rate=fix)
 
 
 def names_cause(rate: Optional[dict]) -> bool:
@@ -1338,8 +1338,9 @@ def _rate_refused(f: dict, log: Optional[dict]) -> Optional[dict]:
     """rate_refused's words for an attempt that never moved and stopped: the
     rate check's cause, the filter's or the modulator's, and HQPlayer's line
     when its log was read — or that line alone; None with neither. The
-    source is the slot's rate as HQPlayer reported it or its file row gave
-    it (_facts), else the rate the log names its engine took in (classify's
+    source is the slot's rate as HQPlayer reported it, its file row gave
+    it or a provider's stream's bytes declare it (_facts), else the rate the
+    log names its engine took in (classify's
     `rate_in`); a DSD track's, that rate alone — the PCM rate HQPlayer
     converted it to, never its DSD rate: none named, and only the line
     speaks."""

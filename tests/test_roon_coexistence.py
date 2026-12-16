@@ -3042,7 +3042,7 @@ def test_b_next_at_the_last_slot_under_another_controller_keeps_the_held_listen(
     spot = manager.latest_status.get("resume")
     t2 = "00000000-0000-0000-0000-000000000002"
     mark = len(r.calls)
-    assert manager.backend().next()
+    assert manager.backend().next() is None             # the queue's end: nothing sent
     r.stage.reads(2)
     assert _sent(r, mark) == [] and manager.latest_status.get("resume") == spot
     assert [t for t, _ in listened if t == t2] == []

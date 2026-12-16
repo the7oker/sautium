@@ -675,7 +675,8 @@ NOW_PLAYING_HANDLERS = {
     "sheet": {
         "reads": {"excerpt", "length", "progress_percent", "position_formatted", "length_formatted", "state",
                   "source", "radio_mode", "song", "artist", "album", "cover_id", "media_file_id", "cover_url",
-                  "provider_cover_url", "preview", "preview_track_id", "provider", "album_id", "track_id"},
+                  "provider_cover_url", "preview", "preview_track_id", "provider", "album_id", "track_id",
+                  "at_end"},
         "writes": ["this.excerptBadge.hidden = !data.excerpt",
                    "this.timeCurrent.textContent = data.position_formatted || '0:00'",
                    "this.timeTotal.textContent = data.length_formatted || '0:00'",
@@ -688,11 +689,11 @@ NOW_PLAYING_HANDLERS = {
         "source": "        const playing = data.state === 'playing' && data.source !== 'external';",
         "attributes": {"d", "data-state"}, "classes": {"is-loading"},
         "assigned": {"_identity", "_npAlbumId", "_npMfId", "_npPreviewTid", "_npProvider", "_trackLength", "hidden",
-                     "lastTrackKey", "textContent"},
+                     "lastTrackKey", "textContent", "disabled"},
     },
     "mp": {
         "reads": {"album", "artist", "cover_id", "cover_url", "media_file_id", "provider_cover_url", "song", "source",
-                  "state"},
+                  "state", "at_end"},
         "writes": ["this.el.hidden = true", "this.el.hidden = false", "this.title.textContent = data.song || '—'",
                    "this.artist.textContent = album ? `${artist} · ${album}` : artist"],
         "calls": {"btn.classList.toggle", "coverPlaceholderColors", "document.body.classList.add",
@@ -700,7 +701,7 @@ NOW_PLAYING_HANDLERS = {
                   "this.playPauseIcon.setAttribute", "this.setCover", "transportBusy", "update"},
         "source": "          playing && data.source !== 'external'",
         "attributes": {"d"}, "classes": {"has-miniplayer", "is-loading"},
-        "assigned": {"backgroundImage", "hidden", "lastSongKey", "textContent"},
+        "assigned": {"backgroundImage", "hidden", "lastSongKey", "textContent", "disabled"},
     },
 }
 _VOID = {"img", "input", "br", "hr", "line", "rect", "circle", "path", "meta", "link"}

@@ -3548,6 +3548,77 @@ gesture; what changed is where it is wired and where a handle is drawn.
   written on `tests/dom_page.js`, and counts the wired sheets against the
   ones the shell builds.
 
+### A step at the queue's end sends nothing (2026-12-15)
+
+PLAY-ENDS-1 (B-464). Next on the queue's last track, playing on HQPlayer
+Desktop 6.4.2, showed "HQPlayer did not take Next: HQPlayer refused Next":
+HQPlayer refuses its own Next at its last entry, with no words, and the
+node's step on an in-step mirror sent it there, never asking whether a slot
+followed. A tap a moment behind another device's, and the assistant's
+`hqplayer_next`, met the same. The other outputs shared the cause: a DLNA
+renderer's load past the end said "stopped" while it played on, the
+browser output answered a refusal with no words.
+
+- **Whether a step exists is the output's one judgement**
+  (`PlayerBackend.beside`): the nearest slot that way the output holds or
+  will hold — on HQPlayer a slot it refused is passed over, a pending one
+  counts. None: nothing is sent, nothing refused, the track plays on, and
+  the output says so (`next()` None). On HQPlayer, where no status has
+  named its entry yet, or where its own advance since the last status read
+  would change what the step does (onto the last slot, or past or before
+  one it holds no entry for), the step reads where HQPlayer stands in its
+  own command sequence — only there, never at each press; every branch of the step (a stopped spot, a press, a start waiting
+  for its stream, a removal playing out) counts by the same judgement. Where
+  the slot beside is one HQPlayer holds no entry for (the horizon's, a
+  landed slot not yet handed, one whose bytes are away), Next is a tap on
+  its row: a stream on its way waited for, one in hand handed with the
+  queue from it; a horizon whose stream failed is passed over.
+- **The status says it** (`at_end`, folded in where every status passes,
+  `PlaybackManager._push_status`; said again after a queue edit that moves
+  the end while the output's slot stays, judged at the track the status
+  named where it sits now, never by its stale number — its number and the
+  queue's version read from one view of the queue, the track kept in radio
+  too — and set under the status lock so no newer status is overwritten).
+  Never in radio, which refills ahead. Now Playing's and the mini player's Next are dimmed by it, and the
+  browser output's lock-screen Next is taken away with it; the page counts
+  nothing itself.
+- **Previous stays enabled** on the first track: past its first 3 s it
+  restarts the track on every output, as it did; within them, on HQPlayer,
+  it now sends nothing (HQPlayer's own Previous went before), and on the
+  renderers it restarts the track, as before.
+- The route answers a step the output found at the end `{"ok": true,
+  "end": true}`, from what the output did; the assistant says "The queue
+  ends here: there is no track after this one." (Next) or "The queue starts
+  here: there is no track before this one." (Previous within the first 3 s
+  of the first track, on HQPlayer).
+
+### A remote HQPlayer's stop names the rates, both ways out (2026-12-15)
+
+PLAY-ENDS-1 (B-465). The owner's HQPlayer Desktop 6.4.2, driven from
+another machine, SDM at 45.1584 MHz with the adaptive output rate checked,
+stopped a 48 kHz stream at once: its log said "Requested filter not
+possible with this rate combination 48000/45158400", then, after a
+restart, "No suitable output rate for 48000"; at 49.152 MHz it played. The
+node called it "a decoding problem": a provider's stream has no file row
+and HQPlayer names a rate only once it plays, so the rate check had no
+source, and on another machine it reads neither HQPlayer's log nor its
+settings.
+
+- The stream's rate is the one its bytes declare to HQPlayer (the media
+  proxy's `source_rate`, a FLAC's STREAMINFO).
+- Where the adaptive output rate is not known and no line was read, a stop
+  is judged by both rules (`hqp_rate_check.stopped`) and said with both ways
+  out, each under its "if": the rate to pick if HQPlayer picks the rate
+  itself — the highest of the track's family it lists — and, if it does
+  not, the fixed rate's fix (a filter described as Any; never the adaptive
+  output rate turned on, which at the chosen rate is the stop the first
+  "if" names). With the state not known and a line of HQPlayer's
+  read that is not its "No suitable output rate", the adaptive rule is not
+  said as a fact.
+- A start that never sounded through a fault (`not_played`,
+  `rate_refused`, `rejected`, `no_fetch`, `proxy_error`, `unreachable`) is
+  logged as a warning.
+
 ## Known Gotchas
 
 - **pgvector prints a negative zero as `-0`, and a JSON reader takes it for

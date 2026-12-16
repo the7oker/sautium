@@ -493,6 +493,9 @@ body.sautium-base {
   color: var(--color-text);
 }
 #mpPlayPause { color: var(--color-amber); }
+/* Next where the queue ends (the status's at_end, B-464): dimmed, no tap —
+   Now Playing's the same (.np-tbtn:disabled) */
+.mp-action:disabled { color: var(--color-text-dim); cursor: default; }
 /* Spinning (.is-loading) it still takes the tap, and does nothing with it:
    a tap let through would land on the bar and open Now Playing. */
 #mpPlayPause.is-loading { pointer-events: auto; cursor: default; }
@@ -1638,6 +1641,7 @@ body.sautium-base {
   color: var(--color-text);
   flex-shrink: 0;
 }
+.np-tbtn:disabled { color: var(--color-text-dim); cursor: default; }
 .np-tbtn-secondary {
   width: calc(44 * var(--px));
   height: calc(44 * var(--px));

@@ -368,6 +368,7 @@
       _floorOwed = null;
     }
     window.currentStatus = data;
+    if (browserRenderer.active) browserRenderer.nextAt(data);
     document.dispatchEvent(new CustomEvent('np-update', { detail: data }));
   }
 
@@ -1014,7 +1015,21 @@
         playerCmd('pause');
       });
       navigator.mediaSession.setActionHandler('previoustrack', () => playerCmd('previous'));
-      navigator.mediaSession.setActionHandler('nexttrack', () => playerCmd('next'));
+      this._nextOff = undefined;
+      this.nextAt(window.currentStatus);
+    },
+
+    // The lock screen's and the headphones' Next as the page's (app-shell's
+    // Now Playing and mini-player): none where the queue ends — the status's
+    // `at_end`, the output's own judgement (B-464); a control with no
+    // handler is hidden — and back with the first status that has a track
+    // after this one. Previous stays: on the first track it restarts it.
+    nextAt(status) {
+      if (!('mediaSession' in navigator)) return;
+      const off = !!(status && status.at_end);
+      if (off === this._nextOff) return;
+      this._nextOff = off;
+      navigator.mediaSession.setActionHandler('nexttrack', off ? null : () => playerCmd('next'));
     },
   };
 

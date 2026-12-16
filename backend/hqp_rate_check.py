@@ -57,12 +57,18 @@ play:
 Where the adaptive output rate is not known (an HQPlayer on another
 machine), every claim is hedged: the fixed rate's "unless its adaptive output
 rate is on", and the adaptive rule's, judged as grayed (the wider of the two:
-a source it finds no rate for, checked finds none for either), "if" it is. DSD and streamed tracks are not checked
+a source it finds no rate for, checked finds none for either), "if" it is.
+A stop there that HQPlayer's log does not name (`stopped`, `verdict`) is
+judged by the fixed rate's rule and by the adaptive rule as checked, the
+narrower, and its words name both ways out, each under its "if": the rate to
+pick if HQPlayer picks the rate itself, and the fix if it does not (since
+2026-12-15, B-465). DSD and streamed tracks are not checked
 before they play: a DSD file reaches the filter at a PCM rate HQPlayer
 names only as it converts it — its log's "Rate:" (176.4 kHz for DSD64 on
-6.2.4), never assumed here — and a stream's rate is known only once it
-plays. After the fact a DSD track is judged in PCM mode by that rate, as
-HQPlayer's log names it (`Sources.of_dsd`).
+6.2.4), never assumed here — and a stream's rate is known only once its
+bytes are in hand. After the fact a DSD track is judged in PCM mode by that
+rate, as HQPlayer's log names it (`Sources.of_dsd`), and a provider's stream
+by the rate its bytes declare (the media proxy's `source_rate`).
 
 The words state HQPlayer's description, the arithmetic and what was
 measured, never a reading of the class beyond it ("made for upsampling, not
@@ -180,6 +186,32 @@ VERDICT_RATE = {
                  "to it, and it stopped on this {source} track.",
 }
 OR = " or "
+# A stop HQPlayer's log does not name, its adaptive output rate not known — an
+# HQPlayer on another machine (B-465): what the rates show, then each way out
+# under its own "if"
+VERDICT_CROSS = "{out} is no rate of the {family} family, and HQPlayer stopped on this {source} track."
+VERDICT_STOPPED = "HQPlayer stopped on this {source} track."
+VERDICT_RATE_IF = {
+    "family": "{lead} it lists no rate of the {family} family{dsd}.",
+    "ceiling": "{lead} the {family} family's rate it can play this track at is {above}, above it.",
+    "modulator": "{lead} it refused {modulator} at {refused} on engine {engine}, the {family} family's rates up "
+                 "to it.",
+}
+IF_PICKS = {
+    "ceiling": "If HQPlayer picks the output rate itself, pick {above} as the output rate: it then picks every "
+               "family's rate up to it.",
+    "family": "If HQPlayer picks the output rate itself, pick another output rate, or turn that off in its own "
+              "settings (Output).",
+    "dsd": "If HQPlayer picks the output rate itself, turn on “{family} DSD” for this output in its own settings "
+           "(Output).",
+    "modulator": "If HQPlayer picks the output rate itself, pick another modulator, or another output rate.",
+}
+IF_NOT = "If it does not, {fix}"
+# Never "turn on adaptive output rate" here: on at the chosen rate, it is the
+# stop the "if" before it names (B-465: under 45.1584 MHz)
+IF_NOT_ANY = "If it does not, pick a filter HQPlayer describes as Any{or_rate}."
+IF_NOT_DOWN = "If it does not, pick a filter HQPlayer describes without “up”, or as the output rate {rates}."
+IF_NOT_LOG = "If it does not, HQPlayer's log names the reason."
 
 BASE_LIMIT = 50_000       # a source under it runs the 1x filter (running_slot)
 # The adaptive output rate's states in which HQPlayer picks the rate as it
@@ -341,6 +373,10 @@ class Check(NamedTuple):
     # key (B-271). Not part of `key`: what HQPlayer was heard playing at a setting
     # (HqpBackend.rate_heard) holds whatever rates it lists
     rates: Tuple[int, ...] = ()
+    # A stop's (stopped), the adaptive output rate not known: the highest rate of
+    # the slot's family HQPlayer lists above the chosen one, of another family,
+    # that the filter and the modulator take
+    top: Optional[int] = None
 
 
 def check(inp: Inputs, src: Sources) -> Check:
@@ -408,31 +444,66 @@ def no_rate(inp: Inputs, s: int, stage: bool = False) -> Optional[Tuple[str, int
     if base not in (44100, 48000) or not inp.rates:
         return None
     f = running_slot(inp.nx, inp.x1, s)
-
-    def refuses(r: int) -> bool:
-        fs_in = inp.refused.get(r) if inp.mode == "sdm" and inp.modulator else None
-        return fs_in is not None and same_family(s, fs_in)
-
-    def takes(r: int) -> bool:
-        why = refusal(f, s, r, inp.measured, stage) if f is not None and f.ratio else None
-        return why in (None, "may") and not refuses(r)
-
     own = inp.adaptive == "checked"
-    if any(takes(r) for r in inp.rates if r <= inp.rate and (not own or _base(r) == base)):
+    if any(_takes(inp, s, r, stage) for r in inp.rates if r <= inp.rate and (not own or _base(r) == base)):
         return None
     family = [r for r in inp.rates if _base(r) == base]
     if not family:
         return "family", base, ()
-    above = [r for r in family if r > inp.rate and r >= s and takes(r)]
+    above = [r for r in family if r > inp.rate and r >= s and _takes(inp, s, r, stage)]
     if above:
         return "ceiling", min(above), ()
     under = [r for r in family if r <= inp.rate]
     # the modulator's alone: the filter takes each of them, so another modulator would
-    if inp.mode == "sdm" and inp.modulator and under and all(refuses(r) and not (
+    if inp.mode == "sdm" and inp.modulator and under and all(_refuses(inp, s, r) and not (
             f is not None and f.ratio and refusal(f, s, r, inp.measured, stage) not in (None, "may"))
             for r in under):
         return "modulator", base, tuple(under)
     return None
+
+
+def _refuses(inp: Inputs, s: int, r: int) -> bool:
+    """In SDM, the modulator measured refusing the output rate `r` for the
+    source `s`'s family."""
+    fs_in = inp.refused.get(r) if inp.mode == "sdm" and inp.modulator else None
+    return fs_in is not None and same_family(s, fs_in)
+
+
+def _takes(inp: Inputs, s: int, r: int, stage: bool = False) -> bool:
+    """HQPlayer converts the PCM source `s` to the output rate `r`, as far as
+    the rule reads: the filter that runs it reaches `r` — under the source by
+    what was measured alone (an "up" filter's "may" is no claim of a stop) —
+    and the modulator was not measured refusing it (`stage`: refusal's)."""
+    f = running_slot(inp.nx, inp.x1, s)
+    why = refusal(f, s, r, inp.measured, stage) if f is not None and f.ratio else None
+    return why in (None, "may") and not _refuses(inp, s, r)
+
+
+def stopped(inp: Inputs, src: Sources) -> Check:
+    """The check a stop at the start is judged by (verdict): `check`, and,
+    where the adaptive output rate is not known — an HQPlayer on another
+    machine, whose settings this node does not read — what HQPlayer picking
+    the rate itself would explain too: the adaptive rule's findings judged as
+    checked, the state that keeps to the source's family (it finds no rate
+    wherever grayed finds none), and, for the slot read when the chosen rate
+    is of another family, the highest rate of the slot's family HQPlayer
+    lists above the chosen one that the filter and the modulator take
+    (`top`): chosen, it leaves HQPlayer every rate of both families up to it
+    — Desktop 6.4.2 with adaptive output rate checked stopped a 48 kHz stream
+    under 45.1584 MHz ("No suitable output rate for 48000") and played it
+    under 49.152 MHz (the owner's, 2026-12-15, B-465). `top` is named where
+    the checked rule finds no stop too — a rate of the family under the
+    chosen one listed: that stop is evidence the rule does not cover (in SDM
+    HQPlayer may keep to the chosen rate's multiple), and the rate to pick
+    stands on what was heard, said under its "if" (_either_way)."""
+    c = check(inp, src)
+    if inp.adaptive is not None or inp.mode is None or not inp.rate:
+        return c
+    s, stage = src.first, src.of_dsd is not None
+    top = max((r for r in inp.rates if r > inp.rate and _base(r) == _base(s) and _takes(inp, s, r, stage)),
+              default=None) if s and _base(s) in (44100, 48000) and not same_family(inp.rate, s) else None
+    own = check(inp._replace(adaptive="checked"), src)
+    return c._replace(groups=tuple(g for g in c.groups if g.cause != "rate") + own.groups, top=top)
 
 
 def _base(hz: int) -> Optional[int]:
@@ -628,10 +699,15 @@ def _speaking(c: Check, line: Optional[str]) -> Check:
     rate" says its adaptive output rate was on, so the adaptive output
     rate's groups alone, unhedged — none, where the check names no such
     cause (a settings.xml read "not checked", stale or unknown): HQPlayer's
-    line then speaks alone, never a fixed rate's words it contradicts."""
-    if not (line and line.startswith(NO_RATE)):
-        return c
-    return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
+    line then speaks alone, never a fixed rate's words it contradicts.
+    Another line of HQPlayer's, the adaptive output rate not known: that
+    rule's groups go — judged as checked (stopped), they are no claim — and
+    the fixed rate's, or the line, speak."""
+    if line and line.startswith(NO_RATE):
+        return c._replace(groups=tuple(g for g in c.groups if g.cause == "rate"), hedged=False)
+    if line and c.hedged:
+        return c._replace(groups=tuple(g for g in c.groups if g.cause != "rate"))
+    return c
 
 
 def verdict_cause(c: Check, line: Optional[str]) -> str:
@@ -639,6 +715,12 @@ def verdict_cause(c: Check, line: Optional[str]) -> str:
     settings" action opens (app-shell.js HQP_PICKER_FOR): "filter",
     "modulator", "rate" — or "line", HQPlayer's line alone."""
     no_rate_said = bool(line and line.startswith(NO_RATE))
+    if c.hedged and not line:
+        # Each way out under its "if" (_either_way): the first, the adaptive
+        # output rate's, names the picker
+        own = next((g for g in c.groups if g.cause == "rate"), None)
+        if own is not None or c.top:
+            return "modulator" if own is not None and own.why == "modulator" else "rate"
     c = _speaking(c, line)
     if not c.groups:
         # HQPlayer's no-rate line alone still names the output rate
@@ -656,7 +738,14 @@ def verdict(c: Check, source: Optional[int], line: Optional[str],
     not tried is said as one measured stopping. `dsd`: a DSD track's own
     rate, `source` then the PCM rate HQPlayer's log named it converted the
     track to. HQPlayer's "No suitable output rate" lets the adaptive output
-    rate's cause speak alone (_speaking)."""
+    rate's cause speak alone (_speaking). With no line and the adaptive
+    output rate not known, each way out is said under its "if"
+    (_either_way), and a fixed rate's fix alone is hedged as the screen's."""
+    unknown = c.hedged and not line
+    if unknown and not dsd:
+        either = _either_way(c, source)
+        if either is not None:
+            return either
     c = _speaking(c, line)._replace(hedged=False)
     if not c.groups:
         if not line:
@@ -665,26 +754,72 @@ def verdict(c: Check, source: Optional[int], line: Optional[str],
                 "next": RATE_FIX["family"] if line.startswith(NO_RATE)
                 else LINE_FIX["sdm" if c.mode == "sdm" else "pcm"]}
     g = c.groups[0]
-    # a DSD file whose tags give no DSD rate (WavPack's) is named DSD alone
-    dsd_name = rate_name(dsd) if dsd else ""
-    of = (STAGE.format(stage=rate_name(source), dsd=dsd_name if dsd_name.startswith("DSD") else "DSD") if dsd
-          else rate_name(source))
     if g.cause == "rate":
+        # a DSD file whose tags give no DSD rate (WavPack's) is named DSD alone
+        dsd_name = rate_name(dsd) if dsd else ""
         # a DSD track by its own name: the family judged is its converted rate's
         sentence = _rate_words(c, g, VERDICT_RATE, source=(dsd_name if dsd_name.startswith("DSD") else "DSD")
                                if dsd else rate_name(source))
         nxt = _rate_fix(c, g)
-    elif g.cause == "modulator":
-        sentence = VERDICT_MODULATOR.format(modulator=g.name, rate=rate_name(c.rate), engine=c.engine,
-                                            source=rate_name(source))
-        nxt = MODULATOR_FIX
-    elif g.why == "one":
-        sentence = VERDICT_ONE.format(filter=g.name, engine=c.measured, source=rate_name(source))
-        nxt = ONE_FIX
     else:
-        sentence = VERDICT_FILTER["down" if g.why in DOWNWARD else g.ratio.split(" ")[0]].format(
-            filter=g.name, ratio=g.ratio, out=rate_name(c.rate), of=of)
-        nxt = (VERDICT_DOWN_FIX.format(rates=(STAGE_RATES if dsd else OWN_RATES).format(rate=rate_name(source)))
-               if g.why in DOWNWARD else _filter_fix(c, g.why, False))
+        sentence, nxt = _fixed_words(c, g, source, dsd, unknown)
     return {"title": VERDICT_TITLE, "sentence": sentence + (VERDICT_LOG.format(line=line) if line else ""),
             "next": nxt}
+
+
+def _fixed_words(c: Check, g: Group, source: int, dsd: Optional[int], hedged: bool) -> Tuple[str, str]:
+    """A stop's sentence and fix for a fixed rate's finding — the
+    modulator's or the filter's; `hedged`: the filter's fix as the screen
+    hedges it, the adaptive output rate not known."""
+    if g.cause == "modulator":
+        return (VERDICT_MODULATOR.format(modulator=g.name, rate=rate_name(c.rate), engine=c.engine,
+                                         source=rate_name(source)), MODULATOR_FIX)
+    if g.why == "one":
+        return VERDICT_ONE.format(filter=g.name, engine=c.measured, source=rate_name(source)), ONE_FIX
+    dsd_name = rate_name(dsd) if dsd else ""
+    of = (STAGE.format(stage=rate_name(source), dsd=dsd_name if dsd_name.startswith("DSD") else "DSD") if dsd
+          else rate_name(source))
+    sentence = VERDICT_FILTER["down" if g.why in DOWNWARD else g.ratio.split(" ")[0]].format(
+        filter=g.name, ratio=g.ratio, out=rate_name(c.rate), of=of)
+    if g.why in DOWNWARD:
+        return sentence, VERDICT_DOWN_FIX.format(rates=(STAGE_RATES if dsd else OWN_RATES).format(
+            rate=rate_name(source)))
+    return sentence, _filter_fix(c, g.why, hedged)
+
+
+def _either_way(c: Check, source: int) -> Optional[Dict[str, str]]:
+    """A stop's words where HQPlayer's log said nothing and its adaptive
+    output rate is not known (stopped): the fixed rate's finding, else that
+    the chosen rate is of another family; the adaptive rule's finding under
+    its "if"; then the way out if HQPlayer picks the rate itself — the
+    finding's, or the slot's family's highest rate (`top`) — and the way out
+    if it does not: the fixed rate's fix (for a ratio class, a filter
+    HQPlayer describes as Any — never the adaptive output rate turned on,
+    which at the chosen rate is the stop the first "if" names; for an "up"
+    filter under the source, one without "up"), or, with no finding of its
+    own, HQPlayer's log. None where there is no rate to pick and no
+    adaptive finding: the fixed rate's finding alone (verdict)."""
+    fixed = next((g for g in c.groups if g.cause != "rate"), None)
+    own = next((g for g in c.groups if g.cause == "rate"), None)
+    if own is None and c.top is None:
+        return None
+    if fixed is not None:
+        sentence, fix = _fixed_words(c, fixed, source, None, False)
+        if fixed.cause == "filter" and fixed.why in DOWNWARD:
+            other = IF_NOT_DOWN.format(rates=OWN_RATES.format(rate=rate_name(source)))
+        elif fixed.cause == "filter" and fixed.why != "one":
+            other = IF_NOT_ANY.format(or_rate=OR_RATE.format(rate=rate_name(c.fix_rate)) if c.fix_rate else "")
+        else:
+            other = IF_NOT.format(fix=fix[0].lower() + fix[1:])
+    else:
+        sentence = (VERDICT_CROSS.format(out=rate_name(c.rate), family=_family(source), source=rate_name(source))
+                    if not same_family(c.rate, source) else VERDICT_STOPPED.format(source=rate_name(source)))
+        other = IF_NOT_LOG
+    if own is None:
+        way = IF_PICKS["ceiling"].format(above=rate_name(c.top))
+    else:
+        sentence += " " + _rate_words(c, own, VERDICT_RATE_IF)
+        family = _family(own.sources[0])
+        way = (IF_PICKS["dsd"].format(family=family) if own.why == "family" and c.mode == "sdm" and family == "48k"
+               else IF_PICKS[own.why].format(above=rate_name(own.rate)))
+    return {"title": VERDICT_TITLE, "sentence": sentence, "next": way + " " + other}

@@ -197,6 +197,10 @@ class _Elsewhere:
     def queue_reorder(self, plan) -> dict:
         return {"removed": 0, "added": 0, "interrupted": False}
 
+    def beside(self, items, slot: int, by: int):
+        s = slot + by
+        return s if 1 <= s <= len(items) else None
+
     def __getattr__(self, name):
         if name in ("play", "pause", "stop", "next", "previous", "select", "seek",
                     "set_volume", "volume_up", "volume_down"):

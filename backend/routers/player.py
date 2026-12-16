@@ -2204,7 +2204,9 @@ def _transport(intent: bool, command: str, *args) -> dict:
     quotes and the shell says (reportPlaybackResult). While a play intent
     goes on behind the answer (HQPlayer taking the queue again, or a queue
     mutation in flight) `starts` names the track it will start — null when
-    a Pause, a Stop or any newer intent that supersedes it dropped it."""
+    a Pause, a Stop or any newer intent that supersedes it dropped it. A Next
+    or a Previous the output found at that end of the queue is answered with
+    `end`: nothing sent, what plays plays on (PlayerBackend.next, B-464)."""
     try:
         b = manager.ensure_active() if intent else manager.backend()
         if command == "play":
@@ -2216,7 +2218,7 @@ def _transport(intent: bool, command: str, *args) -> dict:
         ok = manager.previous(b) if command == "previous" else getattr(b, command)(*args)
     except Exception as e:
         raise _output_error(e)
-    return _starting(b, {"ok": True} if ok else _refused(b))
+    return _starting(b, {"ok": True, "end": True} if ok is None else {"ok": True} if ok else _refused(b))
 
 
 def _refused(b) -> dict:

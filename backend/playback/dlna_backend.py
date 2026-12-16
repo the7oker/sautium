@@ -2866,7 +2866,7 @@ class DlnaBackend(PlayerBackend):
             self._emit_now("stopped")
         return self._call(_s())
 
-    def next(self) -> bool:
+    def next(self) -> Optional[bool]:
         if self._held_with_no_spot():
             return False
         if self._unslotted is not None:
@@ -2874,10 +2874,12 @@ class DlnaBackend(PlayerBackend):
             # loads, as from a removal playing out (§6.1 P13) — Next loads
             # that very slot, Previous (below) the one before it
             return self._call_async(self._load_and_play(self._index if self._index >= 1 else 1))
-        if self._external and self._queue.item_at(self._index + 1) is None:
-            # The queue's end: the spot — or the take-back waiting for its
-            # stream — stays, as on HQPlayer
-            return True
+        if self.beside(self._queue.snapshot(), self._index, 1) is None:
+            # The queue's end: nothing loaded, what plays plays on — the spot,
+            # or a take-back waiting for its stream, stays — as on HQPlayer.
+            # A load run off the end said "stopped" while the renderer played
+            # on (B-464)
+            return None
         return self._call_async(self._load_and_play(self._index + 1))
 
     def previous(self) -> bool:

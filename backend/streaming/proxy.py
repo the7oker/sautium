@@ -1033,6 +1033,18 @@ class MediaProxy:
                 "excerpt": bool(e.audio is not None and e.audio.excerpt),
                 "fetch_seconds": e.fetch_seconds}
 
+    def source_rate(self, token: str) -> Optional[int]:
+        """The sample rate a provider's stream declares to HQPlayer in its
+        own bytes — a FLAC's STREAMINFO, a WAV's header: the rate HQPlayer's
+        filter takes in, where no file row gives one (the rate check's
+        verdict, B-465). None for an MP3, a token not held, or bytes the
+        budget dropped."""
+        with self._lock:
+            e = self._entries.get(token)
+        audio = e.audio if e is not None else None
+        fmt = from_second.stream_format(audio.data) if audio is not None else None
+        return fmt[1] if fmt is not None and fmt[0] in ("flac", "wav") else None
+
     def preview_meta(self, token: str) -> Optional[dict]:
         """Provider metadata for a current-session preview token — Now
         Playing / the queue panel use it because HQPlayer only knows the

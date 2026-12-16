@@ -218,10 +218,13 @@ class PlayerBackend(ABC):
         return None
 
     @abstractmethod
-    def next(self) -> bool: ...
+    def next(self) -> Optional[bool]:
+        """True once said, False refused (refusal), None at the queue's end
+        (beside): nothing sent, nothing refused, what plays plays on (B-464).
+        Previous likewise, where an output's own does nothing at the head."""
 
     @abstractmethod
-    def previous(self) -> bool: ...
+    def previous(self) -> Optional[bool]: ...
 
     @abstractmethod
     def select(self, index: int, track_id: Optional[str] = None) -> bool:
@@ -310,6 +313,19 @@ class PlayerBackend(ABC):
         """Why this output does not hold the queue's slot `item` — it stays
         in the queue, named with this — or None. Default: every slot is
         held; HQPlayer's playlist leaves out what it cannot open."""
+        return None
+
+    def beside(self, items: list, slot: int, by: int) -> Optional[int]:
+        """The slot of `items` (the queue) that Next (`by` 1) or Previous (-1)
+        goes to from `slot`: the nearest one this output holds or will hold,
+        a gap passed over — or None at that end of the queue, where the step
+        stays and nothing is sent (B-464). One judgement: every output's own
+        step and the status the page draws its Next by (`at_end`)."""
+        s = slot + by
+        while 1 <= s <= len(items):
+            if self.gap(items[s - 1]) is None:
+                return s
+            s += by
         return None
 
     # The three take what the output took of `items` into the queue — all of
