@@ -178,14 +178,14 @@ def _does_not_run(binary: Path, name: str) -> Optional[str]:
     try:
         result = subprocess.run([str(binary), "--version"], **kwargs)
     except OSError as e:
-        return f"The {name} program npm laid does not run on this computer: {e}"
+        return f"The installed {name} program does not run on this computer: {e}"
     except subprocess.TimeoutExpired:
-        return f"The {name} program npm laid did not answer --version within a minute."
+        return f"The installed {name} program did not answer --version within a minute."
     if result.returncode in CANNOT_RUN_SIGNALS:
-        return f"The {name} program npm laid was ended by the system: {signal_words(result.returncode)}"
+        return f"The installed {name} program was ended by the system: {signal_words(result.returncode)}"
     if result.returncode != 0:
         said = (result.stderr or result.stdout or "").strip()[-300:]
-        return (f"The {name} program npm laid exited with code {result.returncode}"
+        return (f"The installed {name} program exited with code {result.returncode}"
                 + (f": {said}" if said else "."))
     logger.info("%s runs here: %s", name, result.stdout.strip()[:80])
     return None
@@ -230,7 +230,7 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
     binary = native_binary(staging / "node_modules", cli)
     if binary is None:
         _remove_quietly(staging)
-        return False, f"npm laid no {name} program for this computer ({os_name}-{cpu}). Try again."
+        return False, f"The download brought no {name} program for this computer ({os_name}-{cpu}). Try again."
     failure = _does_not_run(binary, name)
     if failure is not None:
         _remove_quietly(staging)

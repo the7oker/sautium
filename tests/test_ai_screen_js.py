@@ -525,7 +525,7 @@ def test_a_program_that_cannot_run_here_says_the_system_s_words_and_what_helps()
       failed: _renderCodexBlock({ state: 'cannot_run', launcher_mode: true,
                                   cannot_run: { reason: 'Exec format error', since: 'x' },
                                   install: { running: false,
-                                             error: 'npm laid no Codex program for this computer (darwin-arm64). Try again.' } }),
+                                             error: 'The download brought no Codex program for this computer (darwin-arm64). Try again.' } }),
       image: _renderCodexBlock({ state: 'cannot_run', launcher_mode: false,
                                  cannot_run: { reason: 'Permission denied', since: 'x' } }),
     }""")
@@ -535,7 +535,7 @@ def test_a_program_that_cannot_run_here_says_the_system_s_words_and_what_helps()
     assert 'data-action="cc-install" >Install again</button>' in out["launcher"]
     assert 'data-action="cc-install" disabled>Installing…</button>' in out["installing"]
     assert 'data-action="cx-install"' in out["failed"]
-    assert "npm laid no Codex program for this computer (darwin-arm64). Try again." in out["failed"]
+    assert "The download brought no Codex program for this computer (darwin-arm64). Try again." in out["failed"]
     assert ("Codex is installed, but its program does not run on this computer (the system said: "
             "Permission denied). Update Sautium on this machine, or rebuild its image.") in out["image"]
     assert "data-action" not in out["image"]

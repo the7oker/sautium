@@ -418,9 +418,9 @@ def test_the_install_names_this_machine_and_runs_no_vendor_script(fake_npm, tmp_
 
 
 @pytest.mark.parametrize("lays, says", [
-    ("placeholder", "The Claude Code program npm laid does not run on this computer: "
+    ("placeholder", "The installed Claude Code program does not run on this computer: "
                     "[Errno 8] Exec format error"),
-    ("nothing", "npm laid no Claude Code program for this computer"),
+    ("nothing", "The download brought no Claude Code program for this computer"),
 ])
 def test_an_install_whose_program_does_not_run_fails_at_install_and_keeps_the_old_one(
         fake_npm, tmp_path, monkeypatch, lays, says):
@@ -470,7 +470,7 @@ def test_an_install_whose_program_the_system_ends_at_its_start_fails_at_install(
 
     monkeypatch.setattr(agent_login.subprocess, "run", ended)
     ok, msg = agent_login.install_pinned(fake_npm.path, prefix, "claude-code")
-    assert (ok, msg) == (False, "The Claude Code program npm laid was ended by the system: Illegal instruction")
+    assert (ok, msg) == (False, "The installed Claude Code program was ended by the system: Illegal instruction")
     assert not prefix.exists()
 
 
