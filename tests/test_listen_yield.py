@@ -325,6 +325,7 @@ def test_the_canon_step_waits_before_it_takes_the_canon_s_lock(bg, monkeypatch):
     monkeypatch.setattr(bg, "_step_canonize", lambda n: {})
     monkeypatch.setattr(bg, "_step_sync_discographies", lambda n: {})
     monkeypatch.setattr(bg, "_step_backfill_name_latin", lambda n: {})
+    monkeypatch.setattr(bg, "_step_lastfm_cap", lambda: {})
     load_meter.listening.set(True)
     t, _ = _thread(bg._run_db_steps)
     assert _until(lambda: bg.status()["waiting"] == load_meter.LISTENING_WAIT)
