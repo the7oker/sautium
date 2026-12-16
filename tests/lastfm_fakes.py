@@ -10,7 +10,10 @@ end, in tests/test_lastfm_worker_client_db.py.
 - `log`: (Last.fm's method, the artist or tag) of every request that reached
   Last.fm — the Worker charged it; `requests`: (path, request) of every one
   the node sent; `sizes`: each one's body in bytes, as it would go; `stamps`:
-  the second each was signed at.
+  the second each was signed at; `persons`: whether each said it is a
+  person's (the Worker's X-Sautium-Ask header).
+- `expires_at`: the instant a lookup's answer is kept until, as the Worker
+  says it (an ISO time); None: the answer says none.
 - `artists`, `tags`: what Last.fm knows, by name (artist_info, tag_info);
   any other name is its error 6.
 - `mbids`: the page Last.fm answers an MBID with (artist_info); any other
@@ -107,6 +110,8 @@ class FakeWorker:
         self.down = False
         self.scrobbled: list = []
         self.clock_lead = 0.0
+        self.persons: list = []
+        self.expires_at: Optional[str] = None
         self.sent = threading.Semaphore(0)
         self._lock = threading.Lock()
 
@@ -126,11 +131,12 @@ class FakeWorker:
     def methods(self) -> list:
         return [method for method, _ in self.log]
 
-    def _send(self, path: str, envelope: dict):
+    def _send(self, path: str, envelope: dict, person: bool):
         import lastfm
         req = json.loads(envelope["req"])
         with self._lock:
             self.requests.append((path, req))
+            self.persons.append(person)
             self.sizes.append(len(lastfm._body(envelope)))
             self.stamps.append(envelope["ts"])
             try:
@@ -163,6 +169,8 @@ class FakeWorker:
         share["spent"] += 1
         self.log.append((METHODS[path], req.get("artist") or req.get("tag") or req.get("mbid")))
         said = {"charged": True, "share": self._word(lane)}
+        if lane == "lookup" and self.expires_at is not None:
+            said["expires_at"] = self.expires_at
         name = req.get("artist") or req.get("tag")
         if path == "/v1/artist/info" and "mbid" in req:
             if req["mbid"] not in self.mbids:

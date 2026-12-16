@@ -134,7 +134,7 @@ def test_a_lane_told_to_come_back_later_waits_out_of_the_queue(clock, slots):
     within its patience, holding neither the pace nor the history's walk,
     which takes its slots meanwhile."""
     clock.held = 10
-    lastfm._busy_until["lookup"] = clock.now + 15
+    lastfm._busy_until[lastfm.PERSON] = clock.now + 15
     person = _thread(lastfm.PERSON)
     assert clock.holding.wait(30)
     history = _thread(lastfm.HISTORY, 2)
@@ -144,13 +144,25 @@ def test_a_lane_told_to_come_back_later_waits_out_of_the_queue(clock, slots):
     clock.release.set()
     person.join(30)
     assert [lane for lane, _ in slots] == ["history", "history", "person"]
-    assert slots[-1][1] >= lastfm._busy_until["lookup"]
+    assert slots[-1][1] >= lastfm._busy_until[lastfm.PERSON]
+
+
+def test_a_background_lookup_told_to_wait_holds_no_page(clock, slots):
+    """LASTFM-WORKER-2: the Worker keeps the last quarter of the lookups for
+    the persons, and tells a background lookup to come back in up to an
+    hour; that word is the background's alone — an opened page still asks."""
+    lastfm._busy_until[lastfm.BACKGROUND] = clock.now + 3_600
+    page = _thread(lastfm.PAGE)
+    page.join(30)
+    assert not page.is_alive() and [lane for lane, _ in slots] == ["person"]
+    with pytest.raises(lastfm.WorkerBusy):
+        lastfm._take_slot(lastfm.BACKGROUND)
 
 
 @pytest.mark.parametrize("lane, busy", [(lastfm.PERSON, 21.0), (lastfm.BACKGROUND, 121.0),
                                         (lastfm.SCROBBLE, 1.0), (lastfm.NOW_PLAYING, 1.0)])
 def test_past_its_patience_a_lane_gives_up_at_once(clock, slots, lane, busy):
-    lastfm._busy_until[lane.worker] = clock.now + busy
+    lastfm._busy_until[lane] = clock.now + busy
     with pytest.raises(lastfm.WorkerBusy) as raised:
         lastfm._take_slot(lane)
     assert raised.value.retry_after == busy and slots == [] and clock.now == 1_000.0

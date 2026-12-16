@@ -166,7 +166,7 @@ def test_a_no_bio_verdict_past_its_window_is_asked_again(cur, lastfm):
                 "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Airily', 3)", (artist,))
     cur.execute("INSERT INTO external_metadata (entity_type, entity_id, source, metadata_type, "
                 "data, fetch_status, updated_at) VALUES ('artist', %s, 'lastfm', 'bio', "
-                "'{\"found\": true, \"no_bio\": true}', 'success', now() - interval '100 days')",
+                "'{\"found\": true, \"no_bio\": true}', 'success', now() - interval '370 days')",
                 (artist,))
     answers["Airily"] = _info("Airily", summary="An ambient project. " + LINK.format(name="Airily"),
                               content="An ambient project from Leeds. "
@@ -188,7 +188,8 @@ def _asked_at(cur, artist: str, status: str, days: int, data: str = "{}"):
 
 def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
     """The bio step reads ARTIST_BIO_DUE: a row of counts alone is no bio, a
-    "not found" and a "found, no bio" wait 90 days, an error 7 — before
+    "not found" and a "found, no bio" wait a year (90 days until
+    LASTFM-WORKER-2), an error 7 — before
     P2-CODE-1 a not-found was never asked again by the CLI's run (whose
     Last.fm half went with LASTFM-PACE-1) and a counts row read as a bio. A
     name no one engaged with is not asked at all."""
@@ -198,9 +199,9 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
                 "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Counts+Only', 4)", (due["Counts Only"],))
     due["Lost Long Ago"] = _owned_artist(cur, "Lost Long Ago")
-    _asked_at(cur, due["Lost Long Ago"], "not_found", 100)
+    _asked_at(cur, due["Lost Long Ago"], "not_found", 370)
     waiting["Lost Lately"] = _owned_artist(cur, "Lost Lately")
-    _asked_at(cur, waiting["Lost Lately"], "not_found", 10)
+    _asked_at(cur, waiting["Lost Lately"], "not_found", 300)
     due["Failed Last Week"] = _owned_artist(cur, "Failed Last Week")
     _asked_at(cur, due["Failed Last Week"], "error", 8)
     waiting["Failed Lately"] = _owned_artist(cur, "Failed Lately")
@@ -208,12 +209,12 @@ def test_the_bio_step_asks_by_its_own_windows(cur, lastfm):
     waiting["Unwritten"] = _owned_artist(cur, "Unwritten")
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
                 "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Unwritten', 2)", (waiting["Unwritten"],))
-    _asked_at(cur, waiting["Unwritten"], "success", 30, '{"found": true, "no_bio": true}')
+    _asked_at(cur, waiting["Unwritten"], "success", 300, '{"found": true, "no_bio": true}')
     due["Unwritten Long Ago"] = _owned_artist(cur, "Unwritten Long Ago")
     cur.execute("INSERT INTO artist_bios (artist_id, source, url, listeners) "
                 "VALUES (%s, 'lastfm', 'https://www.last.fm/music/Unwritten+Long+Ago', 2)",
                 (due["Unwritten Long Ago"],))
-    _asked_at(cur, due["Unwritten Long Ago"], "success", 100, '{"found": true, "no_bio": true}')
+    _asked_at(cur, due["Unwritten Long Ago"], "success", 370, '{"found": true, "no_bio": true}')
     waiting["Written"] = _owned_artist(cur, "Written")
     cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
                 "VALUES (%s, 'lastfm', 'A duo.', 'A duo from Turku.', 8)", (waiting["Written"],))
@@ -249,10 +250,10 @@ def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
     assert _verdict(cur, artist) is None
 
 
-def _chunk(cur, artist: str, text: str, model: str, rule: int = 1):
+def _chunk(cur, artist: str, model: str, rule: int = 1):
     cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, "
-                "chunk_text, text_rule) VALUES (%s, %s, %s, 0, %s, %s)",
-                (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]", text, rule))
+                "text_rule) VALUES (%s, %s, %s, 0, %s)",
+                (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]", rule))
 
 
 def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothing_else(
@@ -275,10 +276,9 @@ def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothi
     cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
                 "VALUES (%s, 'lastfm', 'A pianist.', %s, 99)",
                 (real, "Art Tatum was a jazz pianist. " + LINK.format(name="Art Tatum") + TAIL))
-    _chunk(cur, counted, "Artist: 121569. Read more on Last.fm", model)
-    _chunk(cur, bare, "Artist: [data]. Read more on Last.fm", model)
-    _chunk(cur, real, "Artist: Art Tatum. Art Tatum was a jazz pianist. Read more on Last.fm",
-           model)
+    _chunk(cur, counted, model)
+    _chunk(cur, bare, model)
+    _chunk(cur, real, model)
 
     conn = psycopg2.connect(scratch_dsn)
     try:
@@ -316,8 +316,8 @@ def test_delta_088_brings_an_older_database_to_001s_and_runs_twice(cur):
     model = str(uuid.uuid4())
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'm', 1024)", (model,))
     cur.execute("ALTER TABLE artist_bio_embeddings DROP COLUMN text_rule")
-    cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, chunk_text) "
-                "VALUES (%s, %s, %s, 0, 'Artist: Tia London.')",
+    cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index) "
+                "VALUES (%s, %s, %s, 0)",
                 (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]"))
     for _ in range(2):
         cur.execute(delta)

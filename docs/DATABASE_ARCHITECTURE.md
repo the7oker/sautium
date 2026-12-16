@@ -1291,7 +1291,66 @@ and it lives to that very midnight: whole days from the start of its fetch
 day, as many as its life allows (30 at most, a shorter `Cache-Control` or
 `Expires` winning; under a day, nothing is kept), so a node asking an item
 until its first miss learns the day it was fetched alone. The cache keeps
-the day each item was last asked, never its moment. A
+the day each item was last asked, never its moment. Since 2026-12-16
+(LASTFM-WORKER-2, the owner's yes of 2026-12-15) it holds 50 MB (40 before;
+key and answer, UTF-8 bytes): when it is full, what goes first is what the
+fewest keys asked for each byte it holds, aged (GDSF, never the least
+recently asked), and a newcomer enters only if it is asked more for its
+bytes than what it would push out (TinyLFU) — popularity counted as keys
+answered (from the cache, or once Last.fm has answered the call they made or
+joined, before the admission reads it, so askers at once count as many;
+never an ask refused at its admission or at its turn, never a key in its
+first week), one vote a
+key an item a UTC day (a Bloom doorkeeper in memory alone: a restart lets a
+key vote once more that day), in a Count-Min sketch of fixed size (4 × 65 536
+16-bit counters, hashed, no name in them, halved every 7 days, its changed
+blocks written a minute after the first vote and at the sweep). An answer
+whose votes outran its stored priority has that priority brought up to date
+and is passed over: only a current one refuses a newcomer (the walk reads at
+most 256 answers). Its figures — hits, misses, not-found, evictions,
+refusals, expiries and the bytes held — are kept by UTC day, method and how
+an item was asked (by MBID, name or tag), 400 days, and name no one
+(`cache_days`). An artist is asked by name, canonised or not; by his MBID
+only in B-407's second ask (the design session's call of 2026-12-16:
+canonisation is no gate). Each lane fills a bucket at the pace its 32 days
+allow — what is left of its number over the time to its count's renewal,
+continuous, no jump at midnight: at today's totals a 33rd of its number a
+day, 1 000 lookups — and holds a day of it, its tokens stored as a whole
+number projected to the end of the UTC hour and held to a full bucket, with
+that hour, never an instant (a full bucket stores the same number whatever
+the minute of a take; a new instance reads back up to an hour's refill
+short, never more);
+a lane with no token takes one a full bucket would throw away, charged to
+the lending lane's number (`lane_flows`), so no lane and not the network
+ever pass their numbers. The turns go to a person's lookups first, then by
+turns over the keys waiting, the key served going to the back; a background
+lookup never takes the last quarter of the lookups' bucket. A node says a
+lookup is a person's in the header `X-Sautium-Ask: person` — an opened
+artist or genre page's asks alone (`lastfm.PAGE`; Now Playing and the
+queue's next item are shown, not asked, and would spend the claims), sent by
+`lastfm._send` — unsigned: it is the node's own claim, held per key past its
+first week to 30 at once and 120 a day (a new instance starts every claim
+empty, so a restart grants none) and served as background past that, never
+refused; a node before it sends none and is served as background, and it
+reads nothing back, so it works with the Worker before and after. The
+claims bound each key, not a crowd: keys past their first week can take the
+persons' reserve between them, each at its claims' pace and within its
+share, and then share the persons' turns by turns (a limit, said). A second
+asker of an item already on its way takes that answer only if Last.fm was
+asked or on a stop or a spent cap, never the first asker's share refusal or
+wait, and is answered as a hit is; a person's ask joining a background wait
+lifts it to the persons' turns on its own claim, given back if no call comes
+of it. A key that keeps asking an item it cannot be served (its share spent,
+its first week) learns when another's ask first kept it — never whose. A hit
+spends no share, no token and no claim. A key
+at its share on a lane a full bucket could lend to is refused as its share's
+(403 `share_spent`), not as the lane's. The desk's "come back later" (429,
+its `retry_after`) says the whole minute of the clock to come back at — one
+token's time at the lane's pace from the ask, or the end of a 29's backoff —
+and up to 30 s more at random, at most an hour: never a bucket's level,
+whose moves would date the others' asks (deep in the persons' reserve, a
+background lookup so comes back sooner than a token: an ask more, no call);
+the node holds only its lane that heard it (`lastfm._busy_until`). A
 request is the node's birth certificate and an Ed25519 signature over its
 path, its second, a nonce and its digest, good for a minute either side of
 the Worker's clock, its signature kept a minute past that (since
@@ -1550,7 +1609,9 @@ bundle's word (its row's `mb_gender`) in `carried_gender`, which the Last.fm
 writer never touches, until its own MusicBrainz rows give one; a bundle made
 before 2026-12-10 carries its exporter's bio reading in `gender` alone, kept
 as a bio's word (`bio_gender`). An artist Last.fm does not know is asked
-once in 90 days: the verdict's `updated_at` is when it was asked; so is
+once a year (since 2026-12-16, LASTFM-WORKER-2, the owner's word of
+2026-12-15; 90 days before; an error 7 days, `sql_queries.VERDICT_KEPT`):
+the verdict's `updated_at` is when it was asked; so is
 one it knows and has no bio for — an answer that is its link line alone
 is no bio (`lastfm.bio_text`, since 2026-12-05: the row keeps its page and
 counts, the text is not stored, and the embedding pass embeds the text
@@ -1574,6 +1635,45 @@ and listener counts aggregated from the ListenBrainz statistics dump (CC0,
 LOWER BOUNDS: each LB user's top-1000 list), reached through `track_mbids`,
 held whole on a dump node or as per-artist P2P slices
 (`lb_slice_fetches` / `lb_slice_blobs` / `lb_slice_requests`).
+
+**The node's copy follows the Worker's clock and a cap of its own** (since
+2026-12-16, LASTFM-WORKER-2, the owner's word of 2026-12-15;
+`backend/lastfm_layer.py`). Each part of an artist's answer is kept until
+the Worker's `expires_at` on it, a day at least (`lastfm.kept_until`;
+`artist_bios.info_expires_at`, `tags_expires_at`, `similar_expires_at`,
+`genre_descriptions.expires_at`); past it the top set's step asks that part
+again (`sql_queries.ARTIST_LASTFM_EXPIRED`) and so does a page that opens
+him (a page is asked at most once a day in a process), while a refresh Last.fm
+answers "not found" or with an error keeps the copy and waits out its
+verdict; a refreshed list of tags or similars replaces the old one (an edge
+Last.fm no longer gives goes; the neighbour's artist row stays). A page a person opens marks the row
+(`opened_at`, at most once a day). At the end of each background pass, the
+step "the Last.fm layer's cap" (`lastfm_layer.keep_to_cap`, HARDWARE-TIERS
+§ 7) removes the layer of every artist no one here engages with
+(`ARTIST_ENGAGED_SET`) whose page no one opened within 30 days and every part
+of which is past its time — bio row, tags, similars (the neighbours'
+artist rows stay) — and the text of a genre no owned album
+carries likewise; then, while the layer's UTF-8 bytes exceed 50 MB
+(`LAYER_CAP_BYTES`, the Worker's cache cap), whole items from the bottom of
+the node's own rank (the top set, the pages opened, the owned albums'
+genres, the other engaged artists, the rest). Idempotent. What was derived
+stays, each marked as Last.fm's by its table or column: the bio's and the
+genre's vectors (`artist_bio_embeddings`, `genre_desc_embeddings`, which
+keep no chunk's text since 121 — only its digest, `text_md5`, so a text that
+returns unchanged is not embedded again; a vector made before 121 reads as
+made from the text stored now, and whatever replaces or removes that text
+pins its digest first, `lastfm_layer.pin_bio_digests`), a track's vector
+made with his tags (`text_embeddings.lastfm_tags`, NULL before 121, read as
+such), `bio_gender` and `is_vocalist`. Last.fm's 9.3 (delete its data and
+what was derived from it) is one written step a person runs, never the
+node: `python -m lastfm_layer forget --confirm` (`forget_all`; the person's
+imported listens stay — his data). On the master's copy (rel038's clone,
+2026-12-16): 89 MB before, 28 980 artists' layers (72.6 MB of bios, 259 509
+tags, 14 338 similars) and 1 795 genres' texts (1.7 MB) go on the first
+pass, ≈ 15 MB stay, none evicted by the cap; their 22 481 vectors are
+pinned first, in batches of 1 000 between seams (~42 s on the reference
+rig); the delta takes 3 s. A node with a person's library holds under a
+megabyte at first, ~2.8 KB an engaged artist.
 
 ### `similar_artists` - Artist Similarity Relationships
 

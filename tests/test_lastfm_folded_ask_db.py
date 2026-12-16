@@ -47,7 +47,7 @@ def cur(scratch_dsn, monkeypatch):
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     monkeypatch.setattr(lastfm, "_asking", set())
     import api_cooldown
     monkeypatch.setattr(api_cooldown, "_cache", {})

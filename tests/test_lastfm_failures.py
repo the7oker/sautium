@@ -62,7 +62,7 @@ def road(monkeypatch):
     state = SimpleNamespace(answers=[], sent=[], heard=[], spent=[], armed=[], cleared=[], key=key,
                             cert={"v": 4, "pubkey": pub}, clock=_Clock())
 
-    def send(path, envelope):
+    def send(path, envelope, person):
         state.sent.append((path, envelope))
         answer = state.answers.pop(0)
         if isinstance(answer, BaseException):
@@ -323,9 +323,11 @@ def test_the_door_posts_the_envelope_and_reads_what_came_back(monkeypatch):
     real = httpx.Client
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler),
                                                            timeout=kw["timeout"]))
-    assert lastfm._send("/v1/artist/info", {"req": '{"artist":"Ólafur Arnalds"}'}) == (200, {"ok": True})
-    assert lastfm._send("/v1/page", {}) == (503, None)
+    assert lastfm._send("/v1/artist/info", {"req": '{"artist":"Ólafur Arnalds"}'}, False) == (200, {"ok": True})
+    assert lastfm._send("/v1/page", {}, True) == (503, None)
     assert str(seen[0].url) == lastfm.WORKER_URL + "/v1/artist/info" and seen[0].method == "POST"
+    # a person's ask says so in a header, unsigned (LASTFM-WORKER-2); the background's says nothing
+    assert "x-sautium-ask" not in seen[0].headers and seen[1].headers["x-sautium-ask"] == "person"
     assert json.loads(seen[0].content) == {"req": '{"artist":"Ólafur Arnalds"}'}
     assert seen[0].headers["user-agent"] == "Sautium" and seen[0].headers["content-type"] == "application/json"
     # the node's own encoding, a letter outside ASCII in its UTF-8 bytes: the
@@ -337,13 +339,13 @@ def test_the_door_posts_the_envelope_and_reads_what_came_back(monkeypatch):
         raise httpx.ConnectError("no route", request=request)
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(unreachable)))
     with pytest.raises(lastfm._NotSent):
-        lastfm._send("/v1/artist/info", {})
+        lastfm._send("/v1/artist/info", {}, False)
 
     def lost(request):
         raise httpx.ReadTimeout("no answer", request=request)
     monkeypatch.setattr(httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(lost)))
     with pytest.raises(httpx.ReadTimeout):
-        lastfm._send("/v1/artist/info", {})
+        lastfm._send("/v1/artist/info", {}, False)
 
 
 # -- the background's drain -----------------------------------------------------------

@@ -426,15 +426,49 @@ ARTIST_UNPERFORMED = f"""(NOT EXISTS (SELECT 1 FROM track_artists ta
 # minute, an artist absent today gets added tomorrow, a bio no one wrote today
 # gets written — without a window the first bad answer we ever got about an
 # entity is the last answer we ever accept. An error is kept 7 days; a "not
-# found" and a "found, no bio" (`success` with no text stored) 90.
+# found" and a "found, no bio" (`success` with no text stored) a year (the
+# owner's word of 2026-12-15, LASTFM-WORKER-2: 90 days until then) — a node
+# asks the network's share of Last.fm again for a page it said is not there
+# once a year, not four times. The window is read here alone: a verdict's
+# updated_at stays when it was asked, so no row changes with it.
 #
 # No attempt counter and no exponential curve: a repeated failure refreshes
 # updated_at, so the window itself already spaces the retries.
-NEGATIVE_CACHE_WINDOW = """
+VERDICT_KEPT = {"error": "7 days", "not_found": "1 year"}
+NEGATIVE_CACHE_WINDOW = f"""
     AND em.updated_at > NOW() - (CASE em.fetch_status
-                                     WHEN 'error' THEN INTERVAL '7 days'
-                                     ELSE INTERVAL '90 days' END)
+                                     WHEN 'error' THEN INTERVAL '{VERDICT_KEPT["error"]}'
+                                     ELSE INTERVAL '{VERDICT_KEPT["not_found"]}' END)
 """
+
+# A part of Last.fm's answer on an artist (aliased `a`) kept past the Worker's
+# word on how long it may be (artist_bios' info_/tags_/similar_expires_at,
+# LASTFM-WORKER-2): asked again by the top set and by a page (the full set) or
+# a show (the bio) — a refreshed copy, never a static one (the terms' 4.3.4).
+# The info's clock only where a text is stored: a page with no bio is Last.fm's
+# "no bio", which waits out its year (NEGATIVE_CACHE_WINDOW). A refresh Last.fm
+# answered "not found" or with an error waits out that verdict's window too,
+# every part of it: the copy stays as it was, and is not asked again each pass.
+_NO_RECENT_MISS = """NOT EXISTS (SELECT 1 FROM external_metadata em
+                      WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
+                        AND em.source = 'lastfm' AND em.metadata_type = 'bio'
+                        AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + ")"
+ARTIST_INFO_EXPIRED = f"""(EXISTS (SELECT 1 FROM artist_bios abx
+                 WHERE abx.artist_id = a.id AND abx.source = 'lastfm' AND abx.info_expires_at <= now()
+                   AND (abx.summary IS NOT NULL OR abx.content IS NOT NULL))
+     AND {_NO_RECENT_MISS})"""
+ARTIST_TAGS_EXPIRED = f"""(EXISTS (SELECT 1 FROM artist_bios abx
+                 WHERE abx.artist_id = a.id AND abx.source = 'lastfm' AND abx.tags_expires_at <= now())
+     AND {_NO_RECENT_MISS})"""
+# The similars' clock where his row has none — they were stored before it
+# (lastfm.backfill_similar asks the top set's, a bio or not): their answer's
+# day and the Worker's longest
+ARTIST_SIMILAR_EXPIRED = f"""(coalesce((SELECT abx.similar_expires_at FROM artist_bios abx
+                WHERE abx.artist_id = a.id AND abx.source = 'lastfm'),
+               a.last_similar_sync + INTERVAL '30 days') <= now()
+     AND {_NO_RECENT_MISS})"""
+# Any of the three: the top set's step takes him again
+ARTIST_LASTFM_EXPIRED = f"({ARTIST_INFO_EXPIRED} OR {ARTIST_TAGS_EXPIRED} OR {ARTIST_SIMILAR_EXPIRED})"
 
 # Whether an artist (aliased `a`) was asked of Last.fm under a spelling it
 # no longer asks by — his `reask` mark (lastfm_folded_ask_v1, B-407): every
@@ -446,7 +480,8 @@ ARTIST_REASK = """EXISTS (SELECT 1 FROM external_metadata em
 
 # Whether Last.fm is due to be asked for the bio of an `artists` row aliased
 # `a`: no text of one stored (a row of its page and counts alone is no bio,
-# B-27) and no verdict of the source within its window, or his reask mark —
+# B-27) and no verdict of the source within its window, the stored text past
+# the Worker's word (ARTIST_INFO_EXPIRED), or his reask mark —
 # the precondition of the background step's top set and of every on-request
 # ask (lastfm.ask_page, ask_shown). Never of Various Artists (ARTIST_VARIOUS),
 # a reask mark or not, nor his full set or similars below, and LASTFM_TOP_SET
@@ -458,7 +493,7 @@ ARTIST_BIO_DUE = f"""NOT {ARTIST_VARIOUS}
      AND NOT EXISTS (SELECT 1 FROM external_metadata em
                       WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
                         AND em.source = 'lastfm' AND em.metadata_type = 'bio'""" \
-    + NEGATIVE_CACHE_WINDOW + "))\n     OR " + ARTIST_REASK + ")"
+    + NEGATIVE_CACHE_WINDOW + "))\n     OR " + ARTIST_INFO_EXPIRED + "\n     OR " + ARTIST_REASK + ")"
 
 # Whether an artist (aliased `a`) of whom only the bio was fetched — the
 # `info` row a passive show leaves (lastfm.enrich_artist, LASTFM-LAZY-1) —
@@ -478,18 +513,20 @@ ARTIST_FULL_OWED = f"""NOT {ARTIST_VARIOUS}
 # bio is due; getTopTags where a passive show fetched the bio alone (the
 # `info` row) or nothing was ever fetched; getSimilar where none was ever
 # answered (`last_similar_sync`) and Last.fm's last verdict on the name is
-# not a miss or an error within its window. All three while his reask mark
-# stands. An opened page and the top set's
-# fill ask exactly these, each counted.
+# not a miss or an error within its window; the tags and the similars also
+# once past the Worker's word on them (ARTIST_TAGS_EXPIRED,
+# ARTIST_SIMILAR_EXPIRED). All three while his reask mark stands. An opened
+# page and the top set's fill ask exactly these, each counted.
 ARTIST_LASTFM_LACKS = f"""
        ({ARTIST_BIO_DUE}) AS info,
        ({ARTIST_FULL_OWED}
-        OR (NOT {ARTIST_VARIOUS} AND {ARTIST_REASK})
+        OR (NOT {ARTIST_VARIOUS} AND ({ARTIST_REASK} OR {ARTIST_TAGS_EXPIRED}))
         OR ({ARTIST_BIO_DUE}
             AND NOT EXISTS (SELECT 1 FROM artist_tags at
                              WHERE at.artist_id = a.id AND at.source = 'lastfm'))) AS tags,
        (NOT {ARTIST_VARIOUS}
         AND ({ARTIST_REASK}
+             OR {ARTIST_SIMILAR_EXPIRED}
              OR (a.last_similar_sync IS NULL
                  AND NOT EXISTS (SELECT 1 FROM external_metadata em
                                   WHERE em.entity_type = 'artist' AND em.entity_id = a.id::text
@@ -505,14 +542,21 @@ ARTIST_UNCREDITED = """NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artis
               AND NOT EXISTS (SELECT 1 FROM album_credits ac WHERE ac.artist_id = {a}.id)"""
 
 # Whether Last.fm is due to be asked for the text of a `genres` row aliased
-# `g`: none stored and no verdict within its window. Asked only by an opened
-# genre page (lastfm.ask_genre, LASTFM-LAZY-1).
-GENRE_TEXT_DUE = """NOT EXISTS (SELECT 1 FROM genre_descriptions gd
+# `g`: none stored and no verdict within its window, or the stored one past the
+# Worker's word on it (LASTFM-WORKER-2). Asked only by an opened genre page
+# (lastfm.ask_genre, LASTFM-LAZY-1).
+GENRE_TEXT_DUE = """((NOT EXISTS (SELECT 1 FROM genre_descriptions gd
                     WHERE gd.genre_id = g.id AND gd.source = 'lastfm')
      AND NOT EXISTS (SELECT 1 FROM external_metadata em
                       WHERE em.entity_type = 'genre' AND em.entity_id = g.id::text
                         AND em.source = 'lastfm' AND em.metadata_type = 'description'""" \
-    + NEGATIVE_CACHE_WINDOW + ")"
+    + NEGATIVE_CACHE_WINDOW + """))
+     OR (EXISTS (SELECT 1 FROM genre_descriptions gd
+                  WHERE gd.genre_id = g.id AND gd.source = 'lastfm' AND gd.expires_at <= now())
+         AND NOT EXISTS (SELECT 1 FROM external_metadata em
+                          WHERE em.entity_type = 'genre' AND em.entity_id = g.id::text
+                            AND em.source = 'lastfm' AND em.metadata_type = 'description'
+                            AND em.fetch_status IN ('not_found', 'error')""" + NEGATIVE_CACHE_WINDOW + """)))"""
 
 # ---------------------------------------------------------------------------
 # The top set: the artists Last.fm is asked about AHEAD (LASTFM-LAZY-1)

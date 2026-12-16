@@ -1671,6 +1671,10 @@ CREATE TABLE IF NOT EXISTS text_embeddings (
     vector vector(1024) NOT NULL,
     model_id UUID NOT NULL REFERENCES embedding_models(id) ON DELETE CASCADE ON UPDATE CASCADE,
     track_id UUID NOT NULL REFERENCES tracks(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    -- Its text carried the artist's Last.fm tags ("Artist style"): a value
+    -- derived from Last.fm, which 9.3's step deletes (lastfm_layer.forget_all);
+    -- NULL, made before the mark (121), is read as derived
+    lastfm_tags BOOLEAN,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (track_id, model_id)
@@ -2156,6 +2160,17 @@ CREATE TABLE IF NOT EXISTS artist_bios (
     url TEXT,
     listeners INTEGER,
     playcount BIGINT,
+    -- How long each of Last.fm's three answers may be kept: the Worker's
+    -- expires_at of getInfo, getTopTags and getSimilar (LASTFM-WORKER-2). A
+    -- part past it is asked again by the top set and by a page or a show
+    -- (sql_queries.ARTIST_LASTFM_EXPIRED); an unengaged artist's layer goes
+    -- once all three passed and no page opened him within 30 days
+    -- (lastfm_layer.keep_to_cap)
+    info_expires_at TIMESTAMPTZ,
+    tags_expires_at TIMESTAMPTZ,
+    similar_expires_at TIMESTAMPTZ,
+    -- When a person last opened his page (lastfm.ask_page), at most once a day
+    opened_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_artist_bios UNIQUE (artist_id, source),
@@ -2192,6 +2207,10 @@ CREATE TABLE IF NOT EXISTS genre_descriptions (
     summary TEXT,
     content TEXT,
     url TEXT,
+    -- The Worker's expires_at of the tag.getInfo answer, and when a person
+    -- last opened the genre's page (as artist_bios, LASTFM-WORKER-2)
+    expires_at TIMESTAMPTZ,
+    opened_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_genre_descriptions UNIQUE (genre_id, source),
@@ -2987,11 +3006,18 @@ CREATE TABLE IF NOT EXISTS artist_bio_embeddings (
     model_id UUID NOT NULL REFERENCES embedding_models(id) ON DELETE CASCADE ON UPDATE CASCADE,
     vector vector(1024) NOT NULL,
     chunk_index INTEGER NOT NULL DEFAULT 0,
-    chunk_text TEXT,
     -- The rule of the text the chunk was made from
     -- (enrichment_embeddings.BIO_TEXT_RULE; 088): a bio whose chunks are of
     -- an older rule is embedded again by the background pass
     text_rule SMALLINT NOT NULL,
+    -- The digest of the stored text the chunks were made from
+    -- (enrichment_embeddings.BIO_MD5): a bio is embedded again only when it
+    -- differs, so one the layer's cap removed and a page brought back
+    -- unchanged costs no forward; NULL, made before the digest (121), reads
+    -- as the text stored now until a writer pins it (pin_bio_digests). No
+    -- chunk's text is kept: it is Last.fm's (LASTFM-WORKER-2), while the
+    -- vector, derived, stays with the cap
+    text_md5 UUID,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (artist_id, model_id, chunk_index)
@@ -3003,7 +3029,8 @@ CREATE TABLE IF NOT EXISTS genre_desc_embeddings (
     model_id UUID NOT NULL REFERENCES embedding_models(id) ON DELETE CASCADE ON UPDATE CASCADE,
     vector vector(1024) NOT NULL,
     chunk_index INTEGER NOT NULL DEFAULT 0,
-    chunk_text TEXT,
+    -- As artist_bio_embeddings.text_md5 (enrichment_embeddings.GENRE_MD5)
+    text_md5 UUID,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (genre_id, model_id, chunk_index)

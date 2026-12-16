@@ -93,7 +93,8 @@ from sqlalchemy import text
 import library_counts
 from api_cooldown import cooling_down
 from database import get_db_context
-from sql_queries import ARTIST_BIO_DUE, ARTIST_FULL_OWED, ARTIST_LASTFM_LACKS, LASTFM_TOP_SET
+from sql_queries import (ARTIST_BIO_DUE, ARTIST_FULL_OWED, ARTIST_LASTFM_EXPIRED, ARTIST_LASTFM_LACKS,
+                         LASTFM_TOP_SET)
 
 logger = logging.getLogger(__name__)
 
@@ -279,8 +280,11 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     """Fetch what Last.fm's full set (getInfo, getTopTags, getSimilar) still
     lacks (sql_queries.ARTIST_LASTFM_LACKS) for the TOP SET
     (sql_queries.LASTFM_TOP_SET, LASTFM-LAZY-1): the artists of the person's
-    own recent listening, then of the owned duration — whose bio is due, or
-    of whom a passive show fetched only the bio (the `info` row).
+    own recent listening, then of the owned duration — whose bio is due, of
+    whom a passive show fetched only the bio (the `info` row), or a part of
+    whose answer is past the Worker's word on how long it may be kept
+    (ARTIST_LASTFM_EXPIRED, LASTFM-WORKER-2): the set's copy is refreshed on
+    its due, never kept static.
     Everyone else is asked when a person is shown him (lastfm.ask_page,
     ask_shown): the node's share of the network's lookups cannot fetch
     every engaged artist ahead, and the 2026-08-28 rule that every page of the discovery graph
@@ -304,7 +308,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
         SELECT a.id, a.name
         FROM ({LASTFM_TOP_SET}) top
         JOIN artists a ON a.id = top.artist_id
-        WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED})
+        WHERE ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED} OR {ARTIST_LASTFM_EXPIRED})
         AND a.id <> ALL(CAST(:skip AS uuid[]))
         ORDER BY top.rank
         LIMIT :batch
@@ -313,7 +317,7 @@ def _step_missing_artists(limit: int) -> Dict[str, int]:
     # What he lacks is read under his claim: a page may have fetched him
     # since the batch was read
     lacking = text(f"""
-        SELECT ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED}) AS due, {ARTIST_LASTFM_LACKS}
+        SELECT ({ARTIST_BIO_DUE} OR {ARTIST_FULL_OWED} OR {ARTIST_LASTFM_EXPIRED}) AS due, {ARTIST_LASTFM_LACKS}
         FROM artists a WHERE a.id = :id
     """)
 
@@ -468,6 +472,18 @@ def _step_sync_discographies(limit: int) -> Dict[str, int]:
 # ============================================================
 # Loop
 # ============================================================
+
+def _step_lastfm_cap() -> Dict[str, int]:
+    """The Last.fm layer's cap (lastfm_layer.keep_to_cap, LASTFM-WORKER-2):
+    the node's copy of Last.fm held to the Worker's clock and to 50 MB. A
+    whole step at each pass, as the selection and the cap read the layer
+    whole: idempotent, so a pass that finds nothing past its time removes
+    nothing. Its one long part, the first pass's pins of the vectors made
+    before 121, waits for the music between its batches."""
+    import lastfm_layer
+    with get_db_context() as db:
+        return lastfm_layer.keep_to_cap(db, stop=_heavy_seam)
+
 
 def _step_backfill_name_latin(limit: int) -> Dict[str, int]:
     """Backfill name_latin/title_latin for phantom rows minted before Phase 0a.
@@ -822,6 +838,14 @@ def _run_db_steps() -> Dict[str, Any]:
     _set(current_step="name_latin")
     summary["name_latin"] = _step_backfill_name_latin(_NAME_LATIN_PER_BATCH)
     _bump("name_latin", sum(summary["name_latin"].values()))
+
+    if _heavy_seam():
+        return summary
+
+    # After the network steps of the same pass, which refresh the top set's
+    # copy and store what pages asked: what is left past its 30 days goes
+    _set(current_step="lastfm_cap")
+    summary["lastfm_cap"] = _step_lastfm_cap()
 
     # MB canonicalization is NOT a background step — it runs at its real trigger
     # points (post-scan, post-MB-dump-load) against the local dump. The background

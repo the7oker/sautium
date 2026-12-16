@@ -128,13 +128,13 @@ def library(scratch_dsn):
         track(aid, f"{name} song", owned)
         for chunk, cos in enumerate(cosines):
             cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, "
-                        "chunk_text, text_rule) VALUES (%s, %s, %s, %s, %s, 2)",
-                        (aid, model, _vec(cos), chunk, f"Artist: {name}."))
+                        "text_rule) VALUES (%s, %s, %s, %s, 2)",
+                        (aid, model, _vec(cos), chunk))
     for name, (cos, albums) in GENRES.items():
         gid = str(uuid.uuid4())
         cur.execute("INSERT INTO genres (id, name) VALUES (%s, %s)", (gid, name))
-        cur.execute("INSERT INTO genre_desc_embeddings (genre_id, model_id, vector, chunk_text) "
-                    "VALUES (%s, %s, %s, %s)", (gid, model, _vec(cos), name))
+        cur.execute("INSERT INTO genre_desc_embeddings (genre_id, model_id, vector) "
+                    "VALUES (%s, %s, %s)", (gid, model, _vec(cos)))
         for owned in albums:
             cur.execute("INSERT INTO album_genres (album_id, genre_id, source) VALUES (%s, %s, 'mb')",
                         (album if owned else phantom_album, gid))

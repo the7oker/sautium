@@ -54,7 +54,7 @@ def cur(scratch_dsn, monkeypatch):
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
     pool = psycopg2.pool.ThreadedConnectionPool(1, 8, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     monkeypatch.setattr(lastfm, "_asking", set())
     monkeypatch.setattr(api_cooldown, "_cache", {})
     # the retry's two seconds, never waited; the clocks the pace reads, real
@@ -534,7 +534,7 @@ def test_an_answer_lost_after_the_request_left_arms_nothing(cur, worker, monkeyp
     Last.fm — no outage, no window, and the batch still ends."""
     import httpx
 
-    def lost(path, envelope):
+    def lost(path, envelope, person):
         raise httpx.ReadTimeout("faked after the request left")
     monkeypatch.setattr(lastfm, "_send", lost)
     with pytest.raises(lastfm.SourceUnavailable) as raised:

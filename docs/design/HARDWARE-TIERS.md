@@ -625,6 +625,14 @@ A second, `lastfm_bio_stubs_v1` (B-27), at his own yes of 2026-12-05 for
 that named step, clears what was never a bio — Last.fm's link and
 licence stored as one — and its embeddings, a row of no counts with them:
 the node's own copy of Last.fm, asked again by the bio step.
+A third, a background step at each pass, not a start-up one: "the Last.fm
+layer's cap" (`lastfm_layer.keep_to_cap`, LASTFM-WORKER-2, at his yes on
+the slice's numbers, which its merge is) removes the node's copy of Last.fm
+that no one here engages with, whose page no one opened within 30 days and
+whose answer is past the Worker's word on it, then holds what is left to
+50 MB from the bottom of the node's rank; the values derived from it stay
+(DATABASE_ARCHITECTURE § "The Last.fm layer"). Last.fm's 9.3 step
+(`forget_all`) is written and run by a person alone.
 
 ### Background work waits while HQPlayer plays on this machine
 

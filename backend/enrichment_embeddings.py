@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from database import get_db_context
 from lastfm import bio_text, strip_html
+from lastfm_layer import BIO_MD5, GENRE_MD5
 from models import EmbeddingModel
 from text_embeddings import coverage_of, save_vectors
 from uuid_utils import embedding_model_uuid
@@ -49,12 +50,14 @@ BIO_TEXT_RULE = 2
 
 def bio_pending_sql(force: bool = False) -> str:
     """The artists the bio step embeds: a bio and, unless `force`, no chunk
-    of this rule (:rule, BIO_TEXT_RULE). A row of Last.fm's page and counts
-    alone holds no text (lastfm.store_artist_metadata)."""
-    fresh = "" if force else """
+    of this rule (:rule, BIO_TEXT_RULE) made from this text (BIO_MD5). A row
+    of Last.fm's page and counts alone holds no text
+    (lastfm.store_artist_metadata)."""
+    fresh = "" if force else f"""
           AND NOT EXISTS (SELECT 1 FROM artist_bio_embeddings abe
-                           WHERE abe.artist_id = a.id AND abe.text_rule = :rule)"""
-    return f"""SELECT a.id as artist_id, a.name, ab.content, ab.summary
+                           WHERE abe.artist_id = a.id AND abe.text_rule = :rule
+                             AND (abe.text_md5 = {BIO_MD5} OR abe.text_md5 IS NULL))"""
+    return f"""SELECT a.id as artist_id, a.name, ab.content, ab.summary, {BIO_MD5} AS text_md5
           FROM artists a
           JOIN artist_bios ab ON ab.artist_id = a.id AND ab.source = 'lastfm'
          WHERE (ab.content IS NOT NULL OR ab.summary IS NOT NULL){fresh}"""
@@ -63,9 +66,13 @@ def bio_pending_sql(force: bool = False) -> str:
 def genre_pending_sql(force: bool = False) -> str:
     """The genres the wiki step embeds, one row each with its fullest text
     (the caller orders it: `ORDER BY g.id, gd.content IS NOT NULL DESC`): a
-    description and, unless `force`, no chunk yet."""
-    owed = "" if force else " AND g.id NOT IN (SELECT DISTINCT gde.genre_id FROM genre_desc_embeddings gde)"
-    return f"""SELECT DISTINCT ON (g.id) g.id as genre_id, g.name, gd.content, gd.summary
+    description and, unless `force`, no chunk made from it (GENRE_MD5)."""
+    owed = "" if force else f"""
+           AND NOT EXISTS (SELECT 1 FROM genre_desc_embeddings gde
+                            WHERE gde.genre_id = g.id
+                              AND (gde.text_md5 = {GENRE_MD5} OR gde.text_md5 IS NULL))"""
+    return f"""SELECT DISTINCT ON (g.id) g.id as genre_id, g.name, gd.content, gd.summary,
+                  {GENRE_MD5} AS text_md5
           FROM genres g
           JOIN genre_descriptions gd ON gd.genre_id = g.id AND gd.source = 'lastfm'
          WHERE (gd.content IS NOT NULL OR gd.summary IS NOT NULL){owed}"""
@@ -188,6 +195,7 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             self.load_model()
             batch_rows = rows[batch_start:batch_start + self.rows]
             all_chunks = []  # (artist_id, chunk_index, chunk_text)
+            md5 = {row.artist_id: str(row.text_md5) for row in batch_rows}
 
             for row in batch_rows:
                 cleaned = bio_text(row.summary, row.content)
@@ -223,17 +231,18 @@ class ArtistBioEmbeddingGenerator(_BaseEnrichmentGenerator):
             # An artist a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
             batch_failed = {all_chunks[i][0] for i in left_out}
-            batch_vectors = [(artist_id, chunk_index, chunk_text[:500], vector)
-                    for (artist_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
+            batch_vectors = [(artist_id, chunk_index, vector)
+                    for (artist_id, chunk_index, _), vector in zip(all_chunks, embeddings)
                     if artist_id not in batch_failed]
-            # An older rule's chunks give way in the transaction that writes
-            # the new ones: a bio is searched by one set or the other
-            db.execute(sa_text("DELETE FROM artist_bio_embeddings "
-                               "WHERE artist_id = ANY(CAST(:ids AS uuid[])) AND text_rule <> :rule"),
-                       {"ids": list({str(r[0]) for r in batch_vectors}), "rule": BIO_TEXT_RULE})
+            # An older rule's or an older text's chunks give way in the
+            # transaction that writes the new ones: a bio is searched by one
+            # set or the other
+            db.execute(sa_text("DELETE FROM artist_bio_embeddings WHERE artist_id = ANY(CAST(:ids AS uuid[]))"),
+                       {"ids": list({str(r[0]) for r in batch_vectors})})
             rows_written = save_vectors(db, "artist_bio_embeddings", "artist_id", "artists",
                                         model_record.id, batch_vectors,
-                                        fixed={"text_rule": BIO_TEXT_RULE})
+                                        fixed={"text_rule": BIO_TEXT_RULE},
+                                        each={"text_md5": ("uuid[]", [md5[r[0]] for r in batch_vectors])})
             stats["chunks"] += len(rows_written)
             written = set(rows_written)
             stats["failed"] += len(batch_failed)
@@ -316,6 +325,7 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             self.load_model()
             batch_rows = rows[batch_start:batch_start + self.rows]
             all_chunks = []
+            md5 = {row.genre_id: str(row.text_md5) for row in batch_rows}
 
             for row in batch_rows:
                 raw = row.content or row.summary or ""
@@ -351,11 +361,15 @@ class GenreDescEmbeddingGenerator(_BaseEnrichmentGenerator):
             # A genre a text of which did not fit on the device even alone fails
             # whole, the rest of the batch is written
             batch_failed = {all_chunks[i][0] for i in left_out}
-            batch_vectors = [(genre_id, chunk_index, chunk_text[:500], vector)
-                    for (genre_id, chunk_index, chunk_text), vector in zip(all_chunks, embeddings)
+            batch_vectors = [(genre_id, chunk_index, vector)
+                    for (genre_id, chunk_index, _), vector in zip(all_chunks, embeddings)
                     if genre_id not in batch_failed]
+            # A changed text's chunks give way to the new ones, in one transaction
+            db.execute(sa_text("DELETE FROM genre_desc_embeddings WHERE genre_id = ANY(CAST(:ids AS uuid[]))"),
+                       {"ids": list({str(r[0]) for r in batch_vectors})})
             rows_written = save_vectors(db, "genre_desc_embeddings", "genre_id", "genres",
-                                        model_record.id, batch_vectors)
+                                        model_record.id, batch_vectors,
+                                        each={"text_md5": ("uuid[]", [md5[r[0]] for r in batch_vectors])})
             stats["chunks"] += len(rows_written)
             written = set(rows_written)
             stats["failed"] += len(batch_failed)

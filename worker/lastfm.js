@@ -1,5 +1,6 @@
 /**
- * sautium-lastfm — the network's one road to Last.fm (LASTFM-WORKER-1).
+ * sautium-lastfm — the network's one road to Last.fm (LASTFM-WORKER-1; its
+ * cache's order, the turns and the buckets, LASTFM-WORKER-2).
  *
  * Last.fm's API key and secret are this Worker's secrets alone
  * (LASTFM_API_KEY, LASTFM_API_SECRET, set with `wrangler secret put` by the
@@ -10,11 +11,17 @@
  *   - an artist's info, top tags and similar artists, by name or MBID, and a
  *     tag's info: one item a request, the answer reshaped to the fields the
  *     app uses — every image dropped, Last.fm's `url` fields and the bios'
- *     licence notices kept — and kept in one countable cache: at most 40 MB,
+ *     licence notices kept — and kept in one countable cache: at most 50 MB,
  *     an answer kept whole days from the start of its fetch day, at most 30
  *     and never longer than an upstream Cache-Control or Expires allows
  *     (under a day, not at all), gone 14 days after the day it was last
- *     asked, filled only by a node's request;
+ *     asked, filled only by a node's request; when it is full, what goes
+ *     first is what the fewest keys asked for each byte it holds, aged
+ *     (GDSF), and a newcomer enters only if it is asked more for its bytes
+ *     than what it would push out (TinyLFU) — popularity counted as keys
+ *     answered, once a key a UTC day and none in its first week, in a sketch
+ *     of fixed size halved weekly; a second asker of an item on its way
+ *     shares the first one's answer, never its refusal;
  *   - the person's own account, through the ticket their node was handed at
  *     the session exchange: the scrobble (batches of at most 50), the
  *     now-playing, the newest listens of their history. The Worker signs
@@ -23,20 +30,38 @@
  * One Durable Object (LastfmDesk) holds the network's exact counter — at
  * most 49 000 calls in any 32 days, every call, retry and error counted, in
  * lanes for lookups, history, scrobbles, the session exchange and
- * now-playing — each key's share,
- * the one pace of 0.6 s, the stops (Last.fm's error 26 or 10 stops
- * everything, 33 everything but the scrobbling methods, its 29 backs the
- * pace off), and the cache. It keeps no record of who asked for what: one
- * count per key and lane over the key's own 32 days (never a day of it), the
- * network's count per lane and day, the cache's answers (lookups only,
- * nobody's in particular, each under exactly what Last.fm was asked, with the
- * day each was last asked), and the signatures of the last three minutes.
+ * now-playing — each key's share, the one pace of 0.6 s, the stops
+ * (Last.fm's error 26 or 10 stops everything, 33 everything but the
+ * scrobbling methods, its 29 backs the pace off), and the cache. Each lane
+ * fills a bucket at the pace its 32 days allow, a day's worth at most; a lane
+ * with no token takes one a full bucket would throw away, charged to that
+ * lane's number. The turns go to the persons first — a node says a lookup is
+ * a person's with the header `X-Sautium-Ask: person`, held per key past its
+ * first week to what a person asks by hand, a restart granting none — then
+ * by turns over the keys waiting, the key served going to the back; a
+ * background lookup never takes the last quarter of the lookups' bucket. The
+ * desk keeps no record of who asked for what: one count per key and lane
+ * over the key's own 32 days (never a day of it), the network's count per
+ * lane and day and what one lane lent another, each lane's tokens as the
+ * whole number its bucket would hold by the end of the hour of its last
+ * take, held to a full bucket (never the instant of a take), the cache's answers (lookups only, nobody's in
+ * particular, each under exactly what Last.fm was asked, with the day each
+ * was last asked), the cache's figures by day, method and how an item was
+ * asked, the sketch's counters (hashed, no name in them), and the signatures
+ * of the last three minutes.
  * Workers Logs are off for this Worker (lastfm.toml), and nothing here logs a
  * request's contents. What an answer tells a node of the others is in its
  * share — the level their counts leave it and, once it has spent its share,
  * the first day one of their 32 days ends that would carry it further
- * (`moves_at`, a UTC midnight) — and in a kept answer: that the item was asked
- * before, and on which day (`fetched_at`, a UTC midnight); never whose.
+ * (`moves_at`, a UTC midnight) — in a kept answer: that the item was asked
+ * before, and on which day (`fetched_at`, a UTC midnight); never whose (an
+ * answer joined to another's call is said as a hit; a key that keeps asking
+ * an item it cannot be served learns when another's ask first kept it, never
+ * whose) — and in a wait's `retry_after`: the whole minute of the clock to
+ * come back at, a random half-minute more, from one token's time at the
+ * lane's pace — never the second a token comes, nor a bucket's level. The
+ * persons' claims are bounded per key: keys past their first week can take
+ * the persons' reserve between them, each at its claims' pace.
  *
  * The owner's variables (Cloudflare's dashboard; keep_vars keeps them over a
  * deploy): PAUSED ("true": every route refuses), LASTFM_RESUMED_AT (an ISO
@@ -85,12 +110,40 @@ const SKEW_S = 60;
 const MAX_BODY_BYTES = 64 * 1024;
 // The cache: what it keeps, in UTF-8 bytes of key and answer (the terms
 // allow 50 MB, 4.3.4), how long a fetch lives, how long one unasked stays.
-const CACHE_CAP_BYTES = 40_000_000;
+const CACHE_CAP_BYTES = 50_000_000;
 const CACHE_LIFE_MS = 30 * DAY;
 const CACHE_IDLE_MS = 14 * DAY;
 const SWEEP_MS = 6 * HOUR;
+// What a full cache keeps (GDSF, TinyLFU's admission) reads an item's
+// popularity off a Count-Min sketch of fixed size: SKETCH_DEPTH rows of
+// SKETCH_WIDTH 16-bit counters (512 KiB), stored in rows of SKETCH_BLOCK
+// counters (2 KiB), the rows votes changed written together SKETCH_WRITE_MS
+// after the first of them, every counter halved each HALF_LIFE_MS. A key's
+// vote for an item counts once a UTC day: the doorkeeper is a Bloom filter of
+// DOOR_BITS bits (256 KiB) and DOOR_HASHES hashes, in memory alone. An
+// admission reads at most ADMIT_READS answers of the cache. The cache's
+// figures are kept COUNTS_KEPT_DAYS.
+const SKETCH_DEPTH = 4;
+const SKETCH_WIDTH = 65_536;
+const SKETCH_BLOCK = 1_024;
+const SKETCH_MAX = 65_535;
+const SKETCH_WRITE_MS = MINUTE;
+const HALF_LIFE_MS = 7 * DAY;
+const DOOR_BITS = 2 ** 21;
+const DOOR_HASHES = 3;
+const ADMIT_READS = 256;
+const COUNTS_KEPT_DAYS = 400;
+// Each lane's bucket holds this long of its refill. Of the lookups' bucket,
+// a background lookup never takes the last PERSON_RESERVE: a person's ask
+// may. A key's claim that a person asks is held to PERSON_BURST at once and
+// PERSON_PER_DAY a day, and a key born within YOUNG_MS has none.
+const BUCKET_MS = DAY;
+const PERSON_RESERVE = 0.25;
+const PERSON_BURST = 30;
+const PERSON_PER_DAY = 120;
 // Keys born this recently share at most half of the lookup lane between
-// them: a wave of fresh keys cannot take the network's month.
+// them, claim no person's turn and cast no vote: a wave of fresh keys cannot
+// take the network's month, the persons' reserve or the cache.
 const YOUNG_MS = 7 * DAY;
 const SCROBBLE_BATCH = 50;
 const HISTORY_PAGE = 200;
@@ -113,6 +166,9 @@ const LANES = {
 };
 // Error 33 (Pro is gone) stops these; the scrobbling methods go on.
 const READ_LANES = new Set(["lookup", "history"]);
+// A person is waiting on these, whoever asks: their turns come before the
+// bulk's (the background's lookups, the history).
+const PERSON_LANES = new Set(["connect", "scrobble", "nowplaying"]);
 
 // The six methods Last.fm exempts for scrobbling (LASTFM-PROXY-LEGAL-1 § 5.2):
 // the only ones a server may sign. This Worker signs three of them.
@@ -313,10 +369,16 @@ export default {
     const ask = await route.read(who.req, who.pubkey, env);
     if (ask.error) return json({ error: ask.error }, ask.status);
     if (ask.answer) return json(ask.answer);
+    // A lookup a person waits for, by the node's word: its own claim, bounded
+    // per key at the desk (claim), so it needs no signature. A Worker before
+    // this one ignores the header, and a node that sends none is the
+    // background.
+    const person = ask.lane === "lookup"
+      && (request.headers.get("X-Sautium-Ask") || "").trim().toLowerCase() === "person";
     const desk = env.DESK.get(env.DESK.idFromName("desk"));
     return desk.fetch("https://desk/ask", {
       method: "POST",
-      body: JSON.stringify({ ...ask, pubkey: who.pubkey, born: who.born, sig: who.sig, until: who.until }),
+      body: JSON.stringify({ ...ask, person, pubkey: who.pubkey, born: who.born, sig: who.sig, until: who.until }),
     });
   },
 };
@@ -412,22 +474,50 @@ export class LastfmDesk {
     this.state = state;
     this.env = env;
     this.sql = state.storage.sql;
-    // The pace's next start, and the backoff Last.fm's rate limit set: kept
-    // in storage too while one is armed, so a restart does not forget it.
-    this.next = 0;
+    // The instance's start: the persons' claims, in memory alone, count from
+    // it (claim).
+    this.startedAt = Date.now();
+    // The last start Last.fm was asked at, and the backoff its rate limit
+    // set: kept in storage too while one is armed, so a restart does not
+    // forget it.
+    this.lastStart = 0;
     this.backoffMs = 0;
     this.backoffUntil = 0;
-    this.lastStart = 0;
-    // The window's counts, the network's and each lane's, in memory: read
-    // from storage once a day (the window moves by days), kept with every
-    // turn given or given back in between — no request sums the store.
+    // The window's counts, the network's, each lane's and each lane's by
+    // day, in memory: read from storage once a day (the window moves by
+    // days), kept with every turn given or given back in between — no
+    // request sums the store.
     this.totals = null;
     // Each lane's water level (levelOf), until a call in the lane is counted
     // or given back, or time moves it.
     this.levels = new Map();
-    // Lookups on their way upstream, by cache key: a second asker of the
-    // same item waits for the first one's answer instead of a call of its own.
+    // Lookups on their way upstream, by cache key — the run that answers
+    // the first asker and its place in the queue: a second asker of the same
+    // item waits for that answer instead of a call of its own.
     this.inflight = new Map();
+    // The requests waiting for a turn, by class and then by key, each key's
+    // oldest first, the keys in the order of their turns (pick); the one
+    // timer that wakes the queue (pump).
+    this.waiting = { person: new Map(), bulk: new Map() };
+    this.timer = null;
+    // Each lane's bucket as last refilled (bucketOf), and, until its first
+    // use in this instance, as stored (storeBucket).
+    this.buckets = new Map();
+    this.stored = new Map();
+    // What each key may still claim as a person's (claim): in memory alone,
+    // and a key the instance has not seen starts empty at the instance's
+    // start, so a restart grants no claim.
+    this.persons = new Map();
+    // The popularity sketch, read at its first use; its row seeds; its
+    // blocks votes changed since the last write, and the one timer that
+    // writes them; the doorkeeper of the UTC day under way (vote); GDSF's
+    // age, the priority of the last answer the cap pushed out.
+    this.sketch = null;
+    this.seeds = null;
+    this.dirty = new Set();
+    this.writeTimer = null;
+    this.door = null;
+    this.aging = 0;
     state.blockConcurrencyWhile(async () => {
       for (const ddl of [
         `CREATE TABLE IF NOT EXISTS lane_calls (lane TEXT NOT NULL, day INTEGER NOT NULL, n INTEGER NOT NULL,
@@ -441,12 +531,43 @@ export class LastfmDesk {
         "CREATE INDEX IF NOT EXISTS seen_until ON seen (until)",
         `CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, bytes INTEGER NOT NULL,
                                            used INTEGER NOT NULL, expires INTEGER NOT NULL)`,
-        "CREATE INDEX IF NOT EXISTS cache_used ON cache (used)",
         `CREATE TABLE IF NOT EXISTS backoff (id INTEGER PRIMARY KEY CHECK (id = 1), until INTEGER NOT NULL,
                                              ms INTEGER NOT NULL)`,
+        // The cache's figures by UTC day, Last.fm method and how the item was
+        // asked (mbid, name, tag): no key, no address, no instant
+        `CREATE TABLE IF NOT EXISTS cache_days (day INTEGER NOT NULL, method TEXT NOT NULL, asked TEXT NOT NULL,
+                                                hits INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0,
+                                                not_found INTEGER NOT NULL DEFAULT 0,
+                                                evicted INTEGER NOT NULL DEFAULT 0,
+                                                refused INTEGER NOT NULL DEFAULT 0,
+                                                expired INTEGER NOT NULL DEFAULT 0,
+                                                held_bytes INTEGER NOT NULL DEFAULT 0,
+                                                PRIMARY KEY (day, method, asked)) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS sketch (block INTEGER PRIMARY KEY, cells BLOB NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS desk_meta (k TEXT PRIMARY KEY, v NOT NULL) WITHOUT ROWID`,
+        `CREATE TABLE IF NOT EXISTS buckets (lane TEXT PRIMARY KEY, tokens INTEGER NOT NULL, hour INTEGER NOT NULL)
+           WITHOUT ROWID`,
+        // A call one lane served on a token another lane lent it, by day
+        `CREATE TABLE IF NOT EXISTS lane_flows (day INTEGER NOT NULL, served TEXT NOT NULL, charged TEXT NOT NULL,
+                                                n INTEGER NOT NULL, PRIMARY KEY (day, served, charged)) WITHOUT ROWID`,
       ]) this.sql.exec(ddl);
+      if (Number(this.meta("schema") ?? 1) < 2) {
+        // A desk of before GDSF (LASTFM-WORKER-1's, stamped by none): its
+        // answers enter the order as if each had had one asker, and the
+        // least recently asked order goes with it. A stamp, never the
+        // table's columns read back: the runtime's SQL may refuse a pragma.
+        state.storage.transactionSync(() => {
+          this.sql.exec("ALTER TABLE cache ADD COLUMN h REAL NOT NULL DEFAULT 0");
+          this.sql.exec("UPDATE cache SET h = 1.0 / bytes");
+          this.setMeta("schema", 2);
+        });
+      }
+      this.sql.exec("DROP INDEX IF EXISTS cache_used");
+      this.sql.exec("CREATE INDEX IF NOT EXISTS cache_h ON cache (h)");
       const armed = this.sql.exec("SELECT until, ms FROM backoff").toArray()[0];
-      if (armed) [this.next, this.backoffMs, this.backoffUntil] = [armed.until, armed.ms, armed.until];
+      if (armed) [this.backoffUntil, this.backoffMs] = [armed.until, armed.ms];
+      for (const b of this.sql.exec("SELECT lane, tokens, hour FROM buckets").toArray()) this.stored.set(b.lane, b);
+      this.aging = Number(this.meta("aging") ?? 0);
       if ((await state.storage.getAlarm()) === null) await state.storage.setAlarm(Date.now() + SWEEP_MS);
     });
   }
@@ -462,7 +583,7 @@ export class LastfmDesk {
   }
 
   async ask(ask) {
-    const now = Date.now();
+    let now = Date.now();
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
     if (!this.sql.exec("INSERT INTO seen (sig, until) VALUES (?, ?) ON CONFLICT (sig) DO NOTHING RETURNING sig",
                        ask.sig, ask.until).toArray().length) {
@@ -471,24 +592,46 @@ export class LastfmDesk {
     const stop = this.stopFor(ask.lane);
     if (stop) return [503, { error: "stopped", since: new Date(stop.at).toISOString() }];
     const extra = ask.lane === "history" ? { bound: ask.bound } : {};
-    if (ask.cacheKey !== null) {
-      const kept = this.cached(ask.cacheKey, now);
+    // An item another asker's turn is bringing is that asker's answer — if
+    // Last.fm was asked, or the refusal is every asker's alike (a stop, a
+    // spent cap) — said as a hit is: a joiner's answer tells no one that
+    // another key asks the item now. A refusal of that asker's own — its
+    // share, its class's wait — is never another's: the joiner then asks as
+    // itself.
+    while (ask.cacheKey !== null) {
+      const kept = this.cached(ask, now);
       if (kept) return [200, { ...kept, ...extra, cached: true, charged: false, share: this.shareOf(ask, now) }];
-      const pending = this.inflight.get(ask.cacheKey);
-      if (pending) {
-        const [status, body] = await pending;
-        return [status, { ...body, ...extra, charged: false, share: this.shareOf(ask, Date.now()) }];
+      const flight = this.inflight.get(ask.cacheKey);
+      if (flight === undefined) break;
+      // A person waiting for an item the background waits for lifts that
+      // wait to the persons' turns, on the person's own claim — given back
+      // if no call comes of it
+      const lifted = flight.w.queued && flight.w.cls === "bulk" && this.classOf(ask, now) === "person";
+      if (lifted) this.promote(flight.w);
+      flight.joiners.push(ask);
+      const [status, body, charged = true] = await flight.run;
+      now = Date.now();
+      if (lifted && !charged) this.unclaim(ask.pubkey);
+      if (charged || status === 503) {
+        if (status === 200) {
+          this.countDay(ask.cacheKey, { hits: 1, not_found: body.lastfm?.error === 6 ? 1 : 0 }, now);
+        }
+        return [status, { ...body, ...extra, cached: true, charged: false, share: this.shareOf(ask, now) }];
       }
     }
-    const refusal = this.reserve(ask, now);
+    const refusal = this.admit(ask, now);
     if (refusal) return refusal;
-    const call = this.call(ask);
-    if (ask.cacheKey !== null) this.inflight.set(ask.cacheKey, call);
+    // The item is in flight from the moment its asker joins the queue: a
+    // second asker meanwhile waits for this turn's answer, and votes with it
+    const { w, given } = this.turn(ask, now);
+    const joiners = [];
+    const flight = { w, joiners, run: given.then((refused) => refused ?? this.call(ask, joiners)) };
+    if (ask.cacheKey !== null) this.inflight.set(ask.cacheKey, flight);
     try {
-      const [status, body, charged = true] = await call;
+      const [status, body, charged = true] = await flight.run;
       return [status, { ...body, ...extra, charged, share: this.shareOf(ask, Date.now()) }];
     } finally {
-      if (ask.cacheKey !== null) this.inflight.delete(ask.cacheKey);
+      if (ask.cacheKey !== null && this.inflight.get(ask.cacheKey) === flight) this.inflight.delete(ask.cacheKey);
     }
   }
 
@@ -498,20 +641,28 @@ export class LastfmDesk {
     return { ...LANES.history, min: pages + 10, max: 2 * pages + 30 };
   }
 
-  reserve(ask, now) {
-    // The network's cap, the lane's, the key's share (and the young keys'
-    // half of the lookups), then a turn in the pace — counted when given,
-    // before the call: what Last.fm receives, answered or not, is a call.
+  admit(ask, now) {
+    // The caps and the key's share (and the young keys' half of the
+    // lookups), before a request joins the queue. Read again at its turn.
+    return this.capped(ask.lane, now) ?? this.overShare(ask, now);
+  }
+
+  capped(lane, now) {
+    // The network's cap, and the lane's unless a full bucket can lend it a
+    // token.
+    const totals = this.totalsAt(Math.floor(now / DAY));
+    if (totals.network < NETWORK_CAP && (this.underCap(lane, now) || this.lender(lane, now) !== null)) return null;
+    return this.spent(lane, totals);
+  }
+
+  spent(lane, totals) {
+    // Free again when the window's oldest day of what is full leaves it.
+    const oldest = totals.network >= NETWORK_CAP ? Math.min(...totals.oldest.values()) : totals.oldest.get(lane);
+    return [503, { error: "spent", lane, frees_at: new Date((oldest + WINDOW_DAYS + 1) * DAY).toISOString() }];
+  }
+
+  overShare(ask, now) {
     const lane = this.laneOf(ask.lane);
-    const day = Math.floor(now / DAY);
-    const totals = this.totalsAt(day);
-    const inLane = totals.lanes.get(ask.lane) ?? 0;
-    if (totals.network >= NETWORK_CAP || inLane >= lane.cap) {
-      // Free again when the window's oldest day of what is full leaves it.
-      const oldest = totals.network >= NETWORK_CAP ? Math.min(...totals.oldest.values()) : totals.oldest.get(ask.lane);
-      return [503, { error: "spent", lane: ask.lane,
-                     frees_at: new Date((oldest + WINDOW_DAYS + 1) * DAY).toISOString() }];
-    }
     const share = this.shareOf(ask, now);
     const young = ask.lane === "lookup" && now - ask.born < YOUNG_MS
       && this.levelOf("lookup", now).young >= Math.floor(lane.cap / 2);
@@ -523,64 +674,391 @@ export class LastfmDesk {
                              share.spent >= share.share ? Date.parse(share.moves_at ?? share.renews_at) : 0);
       return [403, { error: "share_spent", share, young, frees_at: new Date(frees).toISOString() }];
     }
-    const slot = Math.max(now, this.next);
-    if (slot - now > lane.waitMs) return busy429(slot - now);
-    this.next = slot + PACE_MS;
+    return null;
+  }
+
+  // -- Turns: who asks Last.fm next ------------------------------------------
+
+  turn(ask, now) {
+    // A request waits here for its turn (`w`, its place in the queue):
+    // `given` is null when the turn is given, or the answer that ends its wait.
+    const cls = this.classOf(ask, now);
+    const w = { ask, cls, claimed: cls === "person" && ask.lane === "lookup",
+                deadline: now + this.laneOf(ask.lane).waitMs };
+    const given = new Promise((resolve) => { w.resolve = resolve; });
+    this.enqueue(w);
+    this.pump();
+    return { w, given };
+  }
+
+  classOf(ask, now) {
+    // A person's lookup goes with the person lanes, as long as its key is
+    // past its first week and may still claim one (claim); a background
+    // lookup and the history are the bulk.
+    if (PERSON_LANES.has(ask.lane)) return "person";
+    return ask.lane === "lookup" && ask.person === true && now - ask.born >= YOUNG_MS && this.claim(ask.pubkey, now)
+      ? "person" : "bulk";
+  }
+
+  enqueue(w) {
+    // At the back of its key's requests; a key not waiting yet, at the back
+    // of its class's turns
+    const queue = this.waiting[w.cls];
+    if (!queue.has(w.ask.pubkey)) queue.set(w.ask.pubkey, []);
+    queue.get(w.ask.pubkey).push(w);
+    w.queued = true;
+  }
+
+  promote(w) {
+    // A background wait a person's joins becomes a person's. The joiner's
+    // claim pays for it (classOf), and the joiner gives it back if no call
+    // comes of it (ask): none is the waiting key's to give back.
+    this.unqueue(w);
+    w.cls = "person";
+    this.enqueue(w);
+    this.pump();
+  }
+
+  pump() {
+    // Give the turns that can be given now, one a pace, and arm the one timer
+    // for the next: the pace's next start, a token's arrival, or a waiter's
+    // patience ending — whichever comes first while anyone waits.
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    for (;;) {
+      const now = Date.now();
+      const start = Math.max(this.lastStart + PACE_MS, this.backoffUntil);
+      const waiters = [...this.waiting.person.values(), ...this.waiting.bulk.values()].flat();
+      if (!waiters.length) return;
+      const stops = new Map();
+      let wake = Infinity;
+      for (const w of waiters) {
+        if (!stops.has(w.ask.lane)) stops.set(w.ask.lane, this.stopFor(w.ask.lane));
+        const stop = stops.get(w.ask.lane);
+        if (stop) {
+          this.answer(w, [503, { error: "stopped", since: new Date(stop.at).toISOString() }]);
+          continue;
+        }
+        const spent = this.capped(w.ask.lane, now);
+        if (spent) {
+          this.answer(w, spent);
+          continue;
+        }
+        // The soonest its turn could come: told now when that is past its
+        // patience, rather than at its end
+        const ready = Math.max(start, this.tokenAt(w, now));
+        if (ready > w.deadline || now >= w.deadline) {
+          this.answer(w, busy429(this.comeBack(w, start, now), now));
+          continue;
+        }
+        wake = Math.min(wake, ready, w.deadline);
+      }
+      if (wake === Infinity) return;
+      if (now < start) {
+        this.arm(Math.min(wake, start), now);
+        return;
+      }
+      const pick = this.pick(now);
+      if (pick === null) {
+        this.arm(wake, now);
+        return;
+      }
+      this.grant(pick, now);
+    }
+  }
+
+  comeBack(w, start, now) {
+    // How long a waiter refused its turn is told to stay away: till the
+    // pace's next start, or one token's time at its lane's even pace —
+    // never till its bucket's next token, whose instant moves with every
+    // turn another key takes and would date them to a run of asks. Deep in
+    // the persons' reserve, a background lookup comes back sooner than a
+    // token: an ask more, no call.
+    const even = this.paceOf(w.ask.lane, now, 0).even;
+    return Math.min(HOUR, Math.max(start - now, even > 0 ? 1 / even : HOUR));
+  }
+
+  arm(at, now) {
+    this.timer = setTimeout(() => this.pump(), Math.max(1, at - now));
+  }
+
+  pick(now) {
+    // The persons' turns first; within a class, the first key in its turns —
+    // a key served goes to their back (grant), one that comes to wait joins
+    // there — and that key's oldest request a token can serve: one key alone
+    // takes every turn.
+    for (const cls of ["person", "bulk"]) {
+      for (const own of this.waiting[cls].values()) {
+        for (const w of own) {
+          const source = this.sourceOf(w, now);
+          if (source !== null) return { w, source };
+        }
+      }
+    }
+    return null;
+  }
+
+  answer(w, [status, body]) {
+    // A wait ended with no turn: nothing counted, a person's claim given back.
+    this.unqueue(w);
+    if (w.claimed) this.unclaim(w.ask.pubkey);
+    w.resolve([status, body, false]);
+  }
+
+  unqueue(w) {
+    const queue = this.waiting[w.cls];
+    const own = queue.get(w.ask.pubkey);
+    own.splice(own.indexOf(w), 1);
+    if (!own.length) queue.delete(w.ask.pubkey);
+    w.queued = false;
+  }
+
+  grant({ w, source }, now) {
+    // The turn, counted when given, before the call: what Last.fm receives,
+    // answered or not, is a call. The caps and the key's share are read
+    // again — other turns were counted while it waited.
+    const ask = w.ask;
+    const day = Math.floor(now / DAY);
+    const totals = this.totalsAt(day);
+    if (totals.network >= NETWORK_CAP || (totals.lanes.get(source) ?? 0) >= this.laneOf(source).cap) {
+      this.answer(w, this.spent(source, totals));
+      return;
+    }
+    const refusal = this.overShare(ask, now);
+    if (refusal) {
+      this.answer(w, refusal);
+      return;
+    }
+    this.unqueue(w);
+    // The key served goes to the back of its class's turns (pick)
+    const queue = this.waiting[w.cls];
+    const rest = queue.get(ask.pubkey);
+    if (rest) {
+      queue.delete(ask.pubkey);
+      queue.set(ask.pubkey, rest);
+    }
+    const bucket = this.buckets.get(source);
+    bucket.tokens -= 1;
     const since = day - WINDOW_DAYS;
     const started = this.state.storage.transactionSync(() => {
       this.sql.exec(`INSERT INTO lane_calls (lane, day, n) VALUES (?, ?, 1)
-                     ON CONFLICT (lane, day) DO UPDATE SET n = n + 1`, ask.lane, day);
+                     ON CONFLICT (lane, day) DO UPDATE SET n = n + 1`, source, day);
+      if (source !== ask.lane) {
+        this.sql.exec(`INSERT INTO lane_flows (day, served, charged, n) VALUES (?, ?, ?, 1)
+                       ON CONFLICT (day, served, charged) DO UPDATE SET n = n + 1`, day, ask.lane, source);
+      }
+      this.storeBucket(source, now);
+      if (ask.cacheKey !== null) this.countDay(ask.cacheKey, { misses: 1 }, now);
       this.sql.exec(`INSERT INTO nodes (pubkey, born) VALUES (?, ?)
                      ON CONFLICT (pubkey) DO UPDATE SET born = excluded.born`, ask.pubkey, ask.born);
-      // The key's count, or a new one once its 32 days have ended
+      // The key's count, in the lane it asked in, or a new one once its 32 days have ended
       return this.sql.exec(`INSERT INTO node_spend (lane, pubkey, started, n) VALUES (?, ?, ?, 1)
                             ON CONFLICT (lane, pubkey) DO UPDATE SET
                               n = CASE WHEN started > ? THEN n + 1 ELSE 1 END,
                               started = CASE WHEN started > ? THEN started ELSE excluded.started END
                             RETURNING started`, ask.lane, ask.pubkey, day, since, since).one().started;
     });
-    totals.network += 1;
-    totals.lanes.set(ask.lane, inLane + 1);
-    if (!totals.oldest.has(ask.lane)) totals.oldest.set(ask.lane, day);
+    this.tally(totals, source, day, 1);
     this.levels.delete(ask.lane);
-    Object.assign(ask, { slot, day, started });
-    return null;
+    this.lastStart = now;
+    Object.assign(ask, { day, started, charged: source, claimed: w.claimed });
+    w.resolve(null);
   }
 
   release(ask) {
     // A turn given and not taken — a stop, or the backoff a 29 began, came
-    // while it waited: Last.fm was asked nothing, and nothing is counted.
+    // between the turn and its call: Last.fm was asked nothing, and nothing
+    // is counted — on the day the turn counted it — the lent token, the
+    // bucket's and a person's claim included.
+    const bucket = this.buckets.get(ask.charged);
+    bucket.tokens += 1;
     this.state.storage.transactionSync(() => {
-      this.sql.exec("UPDATE lane_calls SET n = n - 1 WHERE lane = ? AND day = ?", ask.lane, ask.day);
+      this.sql.exec("UPDATE lane_calls SET n = n - 1 WHERE lane = ? AND day = ?", ask.charged, ask.day);
+      this.sql.exec("UPDATE lane_flows SET n = n - 1 WHERE day = ? AND served = ? AND charged = ?",
+                    ask.day, ask.lane, ask.charged);
+      this.sql.exec("DELETE FROM lane_flows WHERE day = ? AND served = ? AND charged = ? AND n = 0",
+                    ask.day, ask.lane, ask.charged);
       this.sql.exec("UPDATE node_spend SET n = n - 1 WHERE lane = ? AND pubkey = ? AND started = ?",
                     ask.lane, ask.pubkey, ask.started);
       // A count the turn began is no count: the key has none, as before it.
       this.sql.exec("DELETE FROM node_spend WHERE lane = ? AND pubkey = ? AND n = 0", ask.lane, ask.pubkey);
+      this.storeBucket(ask.charged, Date.now());
+      if (ask.cacheKey !== null) this.countDay(ask.cacheKey, { misses: -1 }, ask.day * DAY);
     });
-    if (this.totals !== null) {
-      this.totals.network -= 1;
-      this.totals.lanes.set(ask.lane, this.totals.lanes.get(ask.lane) - 1);
-    }
+    if (ask.claimed) this.unclaim(ask.pubkey);
+    if (this.totals !== null && this.totals.day === ask.day) this.tally(this.totals, ask.charged, ask.day, -1);
     this.levels.delete(ask.lane);
   }
 
-  totalsAt(day) {
-    // The window's counts, the network's and each lane's, and each lane's
-    // oldest counted day, as of this day: read from storage when the day
-    // turns (and a new instance's first ask), kept with every turn given or
-    // given back in between.
-    if (this.totals !== null && this.totals.day === day) return this.totals;
-    const lanes = new Map();
-    const oldest = new Map();
-    let network = 0;
-    for (const r of this.sql.exec(`SELECT lane, sum(n) AS n, min(day) AS first FROM lane_calls
-                                    WHERE day >= ? AND n > 0 GROUP BY lane`, day - WINDOW_DAYS).toArray()) {
-      lanes.set(r.lane, r.n);
-      oldest.set(r.lane, r.first);
-      network += r.n;
+  tally(totals, lane, day, n) {
+    totals.network += n;
+    totals.lanes.set(lane, (totals.lanes.get(lane) ?? 0) + n);
+    if (!totals.days.has(lane)) totals.days.set(lane, new Map());
+    totals.days.get(lane).set(day, (totals.days.get(lane).get(day) ?? 0) + n);
+    if (!totals.oldest.has(lane)) totals.oldest.set(lane, day);
+  }
+
+  // -- Buckets: each lane's pace over its 32 days ----------------------------
+
+  sourceOf(w, now) {
+    // The lane whose token serves this request now, or null: its own lane's,
+    // above the persons' reserve for a background lookup, while the lane is
+    // under its number; else a token a full bucket lends.
+    const lane = w.ask.lane;
+    const own = this.bucketOf(lane, now);
+    if (this.underCap(lane, now) && own.tokens - this.floorOf(w, own) >= 1) return lane;
+    return this.lender(lane, now);
+  }
+
+  floorOf(w, bucket) {
+    // The persons' reserve: a background lookup never takes the last of it.
+    return w.ask.lane === "lookup" && w.cls === "bulk" ? bucket.capacity * PERSON_RESERVE : 0;
+  }
+
+  tokenAt(w, now) {
+    // When a token could serve this request at the soonest, as its own
+    // bucket fills: the timer's guess and a refused waiter's `retry_after`.
+    if (this.sourceOf(w, now) !== null) return now;
+    const own = this.bucketOf(w.ask.lane, now);
+    const need = this.floorOf(w, own) + 1;
+    if (!this.underCap(w.ask.lane, now) || own.rate <= 0 || need > own.capacity) return Infinity;
+    return now + Math.ceil((need - own.tokens) / own.rate);
+  }
+
+  underCap(lane, now) {
+    return (this.totalsAt(Math.floor(now / DAY)).lanes.get(lane) ?? 0) < this.laneOf(lane).cap;
+  }
+
+  lender(lane, now) {
+    // Another lane whose bucket is full lends a token its next refill would
+    // throw away, charged to that lane's own number: every lane's count and
+    // the network's stay within theirs, and the lender keeps a day of its
+    // own less that one token.
+    for (const name of Object.keys(LANES)) {
+      if (name === lane) continue;
+      const b = this.bucketOf(name, now);
+      if (b.tokens >= 1 && b.tokens >= b.capacity - 1e-9 && this.underCap(name, now)) return name;
     }
-    this.totals = { day, network, lanes, oldest };
-    return this.totals;
+    return null;
+  }
+
+  bucketOf(lane, now) {
+    // The lane's bucket refilled to now, up to its capacity — BUCKET_MS of
+    // the lane's even pace (paceOf). In a new instance, what is left now of
+    // the level stored (storeBucket); a lane never taken from starts full.
+    const kept = this.buckets.get(lane);
+    const pace = this.paceOf(lane, now, kept ? kept.tokens : 0);
+    const capacity = pace.even * BUCKET_MS;
+    if (!kept) {
+      const stored = this.stored.get(lane);
+      const tokens = stored ? stored.tokens + pace.even * (now - (stored.hour + 1) * HOUR) : capacity;
+      this.buckets.set(lane, { tokens: Math.min(capacity, tokens), at: now });
+    } else if (now > kept.at) {
+      Object.assign(kept, { tokens: Math.min(capacity, kept.tokens + pace.fill * (now - kept.at)), at: now });
+    } else kept.tokens = Math.min(capacity, kept.tokens);
+    return { tokens: this.buckets.get(lane).tokens, capacity, rate: pace.fill };
+  }
+
+  storeBucket(lane, now) {
+    // What a take or a give-back leaves, stored as the level the bucket would
+    // reach by the end of the UTC hour at the lane's even pace, held to its
+    // capacity — a whole number of tokens, under it — and that hour; read
+    // back (bucketOf), what is left of it at the instant of the read. Never
+    // the instant of the take, which would date the lane's last call (the
+    // scrobbles' and the now-playings', a person's listening), nor a
+    // fraction, which would date it too. So projected, the level stands
+    // nearly still between takes — it drifts only by what the bucket's own
+    // filling falls behind the even pace, a 33rd of it — and a take moves it
+    // by one whenever in the hour it comes; a full bucket, which fills no
+    // more, stores its capacity whatever the minute — only a take in the
+    // hour's last token's time shows under it. A read within the hour finds
+    // up to an hour's refill less than there was, never more. And no refill
+    // is lost to a new instance — the runtime starts one whenever the desk
+    // has sat idle, and at a quiet hour nearly every ask meets one:
+    // refilling from that start alone would empty every bucket. Read back,
+    // the bucket has refilled at the even pace, not at its own (paceOf's
+    // `fill`, a little under it as the bucket fills): a little more over the
+    // time it sat idle, under every cap.
+    const hour = Math.floor(now / HOUR);
+    const even = this.paceOf(lane, now, 0).even;
+    const level = Math.min(even * BUCKET_MS, this.buckets.get(lane).tokens + even * ((hour + 1) * HOUR - now));
+    this.sql.exec(`INSERT INTO buckets (lane, tokens, hour) VALUES (?, ?, ?)
+                   ON CONFLICT (lane) DO UPDATE SET tokens = excluded.tokens, hour = excluded.hour`,
+                  lane, Math.floor(level), hour);
+  }
+
+  paceOf(lane, now, tokens) {
+    // The lane's even pace from now on: the fastest at which it would never
+    // pass its number in any of the coming days. What the window has left
+    // grows as each of its oldest days leaves it, one each midnight, so the
+    // pace is the least, over the next 33 midnights, of what will have been
+    // left by each over the time until it. The bucket fills at that pace less
+    // what its tokens already hold of it (`fill`), so tokens and refill
+    // together never outrun the window either. Never a refill at a midnight:
+    // the pace moves as the window does, the tokens grow by the instant.
+    const day = Math.floor(now / DAY);
+    const totals = this.totalsAt(day);
+    const byDay = totals.days.get(lane);
+    let left = this.laneOf(lane).cap - (totals.lanes.get(lane) ?? 0);
+    let even = Infinity;
+    let fill = Infinity;
+    for (let k = 0; k <= WINDOW_DAYS; k++) {
+      if (k > 0) left += byDay?.get(day - WINDOW_DAYS + k - 1) ?? 0;
+      const until = (day + k + 1) * DAY - now;
+      even = Math.min(even, left / until);
+      fill = Math.min(fill, (left - tokens) / until);
+    }
+    // And past those days, every window is 33 whole days to come: the pace a
+    // lane can hold for good. It is the term each midnight brings in, so
+    // with it the pace never jumps at one.
+    const whole = (WINDOW_DAYS + 1) * DAY;
+    const cap = this.laneOf(lane).cap;
+    return { even: Math.max(0, Math.min(even, cap / whole)),
+             fill: Math.max(0, Math.min(fill, (cap - tokens) / whole)) };
+  }
+
+  claim(pubkey, now) {
+    // A key's word that a person asks, held to PERSON_BURST at once and
+    // PERSON_PER_DAY a day: past it, its ask waits with the background's —
+    // above the persons' reserve, by turns — and is never refused for it. A
+    // key the instance has not seen has what an empty claim has refilled
+    // since the instance started: a restart grants no claim. The bound is a
+    // key's, not a crowd's: keys past their first week, each at its claims'
+    // pace and within its share, can take the reserve between them, then
+    // share the persons' turns with the persons by turns (a limit, said in
+    // DATABASE_ARCHITECTURE). An empty claim costs an honest person nothing
+    // while the lookups are quiet — the bucket is then above the reserve,
+    // and the background's turn comes at once.
+    const p = this.persons.get(pubkey) ?? { tokens: 0, at: this.startedAt };
+    p.tokens = Math.min(PERSON_BURST, p.tokens + (now - p.at) * PERSON_PER_DAY / DAY);
+    p.at = now;
+    this.persons.set(pubkey, p);
+    if (p.tokens < 1) return false;
+    p.tokens -= 1;
+    return true;
+  }
+
+  unclaim(pubkey) {
+    const p = this.persons.get(pubkey);
+    if (p) p.tokens = Math.min(PERSON_BURST, p.tokens + 1);
+  }
+
+  // -- The window and the shares ---------------------------------------------
+
+  totalsAt(day) {
+    // The window's counts, the network's, each lane's and each lane's by
+    // day, and each lane's oldest counted day, as of this day: read from
+    // storage when the day turns (and a new instance's first ask), kept with
+    // every turn given or given back in between.
+    if (this.totals !== null && this.totals.day === day) return this.totals;
+    const totals = { day, network: 0, lanes: new Map(), oldest: new Map(), days: new Map() };
+    for (const r of this.sql.exec("SELECT lane, day, n FROM lane_calls WHERE day >= ? AND n > 0",
+                                  day - WINDOW_DAYS).toArray()) {
+      this.tally(totals, r.lane, r.day, r.n);
+      totals.oldest.set(r.lane, Math.min(totals.oldest.get(r.lane), r.day));
+    }
+    this.totals = totals;
+    return totals;
   }
 
   ownOf(lane, pubkey, now) {
@@ -656,33 +1134,39 @@ export class LastfmDesk {
              moves_at: moves === null ? null : new Date(moves).toISOString() };
   }
 
-  async call(ask) {
-    // Its turn, and never closer to the last start than the pace, whatever a
-    // timer's lateness did to the turns given before. The answer, and
-    // whether Last.fm was asked: a turn given back unasked is no charge.
-    for (let wait = ask.slot - Date.now(); wait > 0; wait = ask.slot - Date.now()) await sleep(wait);
-    for (let wait = this.lastStart + PACE_MS - Date.now(); wait > 0; wait = this.lastStart + PACE_MS - Date.now()) {
-      await sleep(wait);
+  // -- Last.fm --------------------------------------------------------------
+
+  async call(ask, joiners) {
+    // Its turn, given at the pace's start: the answer, and whether Last.fm
+    // was asked — a turn given back unasked is no charge. A stop, or the
+    // backoff a 29 began, that came between the turn and this call holds
+    // for it too.
+    try {
+      const stop = this.stopFor(ask.lane);
+      if (stop) {
+        this.release(ask);
+        return [503, { error: "stopped", since: new Date(stop.at).toISOString() }, false];
+      }
+      const now = Date.now();
+      if (this.backoffUntil > now) {
+        this.release(ask);
+        return [...busy429(this.backoffUntil - now, now), false];
+      }
+      return await this.asked(ask, joiners);
+    } finally {
+      // What the answer changed — a stop, a backoff — answers the waiting now
+      this.pump();
     }
-    // What Last.fm said while the turn waited holds for it too: a stop, or
-    // the backoff its 29 began, gives the turn back unasked.
-    const stop = this.stopFor(ask.lane);
-    if (stop) {
-      this.release(ask);
-      return [503, { error: "stopped", since: new Date(stop.at).toISOString() }, false];
-    }
-    if (this.backoffUntil > Date.now()) {
-      this.release(ask);
-      return [...busy429(this.backoffUntil - Date.now()), false];
-    }
+  }
+
+  async asked(ask, joiners) {
     const started = Date.now();
-    this.lastStart = started;
     const answer = await upstream(ask, this.env);
     const now = Date.now();
     // A call that left before the backoff now armed — another call's 29
     // came while it was on its way — answers within that backoff's episode:
     // its 29 doubles nothing, its success ends nothing, and the turns
-    // waiting go back unasked until the backoff is over.
+    // waiting are told to come back once the backoff is over.
     const fresh = started >= this.backoffUntil;
     if (answer.kind === "stop") {
       this.sql.exec(`INSERT INTO stops (kind, at, code) VALUES (?, ?, ?)
@@ -693,11 +1177,10 @@ export class LastfmDesk {
     if (answer.kind === "refused") {
       if (fresh) this.backoffMs = Math.min(BACKOFF_LAST_MS, Math.max(BACKOFF_FIRST_MS, this.backoffMs * 2));
       this.backoffUntil = Math.max(this.backoffUntil, now + this.backoffMs);
-      this.next = Math.max(this.next, this.backoffUntil);
       this.sql.exec(`INSERT INTO backoff (id, until, ms) VALUES (1, ?, ?)
                      ON CONFLICT (id) DO UPDATE SET until = excluded.until, ms = excluded.ms`,
                     this.backoffUntil, this.backoffMs);
-      return busy429(this.next - now);
+      return busy429(this.backoffUntil - now, now);
     }
     if (answer.kind === "transient") return [502, { error: "upstream" }];
     if (this.backoffMs && fresh) {
@@ -710,6 +1193,7 @@ export class LastfmDesk {
       body = { ok: false, lastfm: { error: answer.code, message: answer.message } };
       // Not found is Last.fm's word on the item, kept like an answer.
       if (answer.code !== 6 || ask.cacheKey === null) return [200, body];
+      this.countDay(ask.cacheKey, { not_found: 1 }, now);
     } else {
       const data = SHAPES[ask.shape](answer.doc);
       if (ask.shape === "session") {
@@ -719,6 +1203,10 @@ export class LastfmDesk {
       if (ask.cacheKey === null) return [200, { ok: true, data }];
       body = { ok: true, data };
     }
+    // The votes of the asker and of every asker that joined its call, now
+    // that Last.fm has answered: before the admission reads the item's
+    // popularity, so askers at once count as many
+    for (const a of [ask, ...joiners]) this.vote(a, now);
     const life = Math.min(CACHE_LIFE_MS, answer.lifeMs);
     // Kept whole days from the start of its fetch day, as many as its life
     // allows, none under a day, and said as those days: a hit costs nothing,
@@ -731,35 +1219,236 @@ export class LastfmDesk {
     return [200, body];
   }
 
-  cached(key, now) {
-    const row = this.sql.exec("SELECT body, used, expires FROM cache WHERE k = ?", key).toArray()[0];
+  // -- The cache: GDSF, with TinyLFU's admission ------------------------------
+
+  cached(ask, now) {
+    // The item's kept answer, a vote for it: null when none is kept.
+    const key = ask.cacheKey;
+    const row = this.sql.exec("SELECT body, bytes, used, expires FROM cache WHERE k = ?", key).toArray()[0];
     if (!row) return null;
     if (row.expires <= now || row.used <= now - CACHE_IDLE_MS) {
       this.sql.exec("DELETE FROM cache WHERE k = ?", key);
+      this.countDay(key, { expired: 1 }, now);
       return null;
     }
-    // The order the cap evicts in, and the 14 days unasked, read in days: a
-    // hit writes the day it came, never its instant, at most once a day.
-    if (row.used < midnight(now)) this.sql.exec("UPDATE cache SET used = ? WHERE k = ?", midnight(now), key);
-    return JSON.parse(row.body);
+    this.vote(ask, now);
+    // The 14 days unasked, read in days, and the priority the item's
+    // popularity now gives it: a hit writes the day it came, never its
+    // instant, at most once a day.
+    if (row.used < midnight(now)) {
+      this.sql.exec("UPDATE cache SET used = ?, h = ? WHERE k = ?", midnight(now),
+                    this.aging + this.popularity(key) / row.bytes, key);
+    }
+    const body = JSON.parse(row.body);
+    this.countDay(key, { hits: 1, not_found: body.lastfm?.error === 6 ? 1 : 0 }, now);
+    return body;
   }
 
   keep(key, body, now, expires) {
-    // Into the cache, under the day it was asked: the least recently asked
-    // going first while it is full.
+    // Into the cache under its priority, GDSF's H = L + popularity × cost /
+    // size — the cost one call for every answer, L the priority of the last
+    // answer the cap pushed out, so an item asked long ago gives way to one
+    // asked as often since. Into a full cache only if its popularity per byte
+    // beats that of every answer it would push out (TinyLFU's admission):
+    // else not kept, and its asker answered all the same. A priority is
+    // written when its answer is kept and at most once a day after (cached),
+    // while votes come with every answer: an answer whose votes outran its
+    // priority neither goes nor refuses the newcomer — its priority is
+    // brought to what its votes give it now, and the walk goes on to the
+    // next least. Only an answer whose priority is current refuses one. The
+    // walk reads ADMIT_READS answers at most, a refusal past them; what it
+    // brought up to date stays, so the next admission reads past it.
     const text = JSON.stringify(body);
     const bytes = utf8(key).byteLength + utf8(text).byteLength;
-    if (bytes > CACHE_CAP_BYTES) return;
+    const worth = this.popularity(key) / bytes;
     this.state.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM cache WHERE k = ?", key);
-      let total = this.sql.exec("SELECT coalesce(sum(bytes), 0) AS n FROM cache").one().n;
-      while (total + bytes > CACHE_CAP_BYTES) {
-        total -= this.sql.exec(`DELETE FROM cache WHERE k = (SELECT k FROM cache ORDER BY used LIMIT 1)
-                                RETURNING bytes`).one().bytes;
+      let room = CACHE_CAP_BYTES - this.sql.exec("SELECT coalesce(sum(bytes), 0) AS n FROM cache").one().n;
+      if (bytes > room) room += this.drop(now);
+      const out = [];
+      let after = null;
+      let reads = 0;
+      while (bytes > room && bytes <= CACHE_CAP_BYTES && reads < ADMIT_READS) {
+        const rows = after === null
+          ? this.sql.exec("SELECT rowid AS id, k, bytes, h FROM cache ORDER BY h, rowid LIMIT 32").toArray()
+          : this.sql.exec(`SELECT rowid AS id, k, bytes, h FROM cache WHERE (h, rowid) > (?, ?)
+                           ORDER BY h, rowid LIMIT 32`, after.h, after.id).toArray();
+        if (!rows.length) break;
+        for (const r of rows) {
+          if (bytes <= room || reads >= ADMIT_READS) break;
+          reads += 1;
+          after = r;
+          const live = this.popularity(r.k) / r.bytes;
+          if (live < worth) {
+            out.push(r);
+            room += r.bytes;
+          } else if (r.h >= this.aging + live) {
+            this.countDay(key, { refused: 1 }, now);
+            return;
+          } else {
+            this.sql.exec("UPDATE cache SET h = ? WHERE k = ?", this.aging + live, r.k);
+          }
+        }
       }
-      this.sql.exec("INSERT INTO cache (k, body, bytes, used, expires) VALUES (?, ?, ?, ?, ?)",
-                    key, text, bytes, midnight(now), expires);
+      if (bytes > room) {
+        this.countDay(key, { refused: 1 }, now);
+        return;
+      }
+      for (const r of out) {
+        this.sql.exec("DELETE FROM cache WHERE k = ?", r.k);
+        this.countDay(r.k, { evicted: 1 }, now);
+        this.aging = Math.max(this.aging, r.h);
+      }
+      if (out.length) this.setMeta("aging", this.aging);
+      this.sql.exec("INSERT INTO cache (k, body, bytes, used, expires, h) VALUES (?, ?, ?, ?, ?, ?)",
+                    key, text, bytes, midnight(now), expires, this.aging + worth);
     });
+  }
+
+  drop(now) {
+    // What has outlived its life or its 14 days unasked; the bytes it held.
+    const gone = this.sql.exec("DELETE FROM cache WHERE expires <= ? OR used <= ? RETURNING k, bytes",
+                               now, now - CACHE_IDLE_MS).toArray();
+    for (const r of gone) this.countDay(r.k, { expired: 1 }, now);
+    return gone.reduce((sum, r) => sum + r.bytes, 0);
+  }
+
+  countDay(key, counts, now) {
+    // The cache's figures for the item's method and how it was asked, today.
+    const columns = Object.keys(counts).filter((c) => counts[c] !== 0);
+    if (!columns.length) return;
+    const [method, asked] = sliceOf(key);
+    this.sql.exec(`INSERT INTO cache_days (day, method, asked, ${columns.join(", ")})
+                   VALUES (?, ?, ?, ${columns.map(() => "?").join(", ")})
+                   ON CONFLICT (day, method, asked) DO UPDATE SET
+                   ${columns.map((c) => `${c} = ${c} + excluded.${c}`).join(", ")}`,
+                  Math.floor(now / DAY), method, asked, ...columns.map((c) => counts[c]));
+  }
+
+  // -- Popularity: a Count-Min sketch, one vote per key, item and day ---------
+
+  vote(ask, now) {
+    // An item's popularity is how many keys ask it, never how many requests:
+    // a key's vote for an item counts once a UTC day, and only an ask that
+    // is answered votes — from the cache, or once Last.fm has answered the
+    // call it made or joined (asked) — never one refused, at its admission
+    // or at its turn; a key in its first week casts none. The doorkeeper that knows whether it has is a Bloom filter
+    // in memory alone, salted anew each day — what it held of the day before
+    // cannot be read — and never stored: no record of who asked survives the
+    // day, or a restart (which lets a key vote once more that day).
+    if (now - ask.born < YOUNG_MS) return;
+    const day = Math.floor(now / DAY);
+    if (this.door === null || this.door.day !== day) {
+      this.door = { day, bits: new Uint8Array(DOOR_BITS / 8),
+                    seeds: Array.from(crypto.getRandomValues(new Uint32Array(DOOR_HASHES))) };
+    }
+    const text = `${ask.pubkey}\n${ask.cacheKey}`;
+    let fresh = false;
+    for (const seed of this.door.seeds) {
+      const bit = hash32(text, seed) & (DOOR_BITS - 1);
+      const mask = 1 << (bit & 7);
+      if (!(this.door.bits[bit >>> 3] & mask)) {
+        fresh = true;
+        this.door.bits[bit >>> 3] |= mask;
+      }
+    }
+    if (fresh) this.raise(ask.cacheKey);
+  }
+
+  raise(key) {
+    // One more vote, by conservative update: only the item's least counters
+    // rise, so an item that shares a counter with a popular one is overrated
+    // less. A counter stops at its largest value.
+    const sketch = this.sketchOf();
+    const cells = this.cellsOf(key);
+    const least = Math.min(...cells.map((i) => sketch[i]));
+    if (least >= SKETCH_MAX) return;
+    for (const i of cells) {
+      if (sketch[i] === least) {
+        sketch[i] = least + 1;
+        this.dirty.add(Math.floor(i / SKETCH_BLOCK));
+      }
+    }
+    // Written a minute after the first vote of them, together, and at the
+    // sweep: a flood of asks costs one write a minute. An instance evicted
+    // meanwhile loses up to a minute of votes — an estimate a little short,
+    // which nothing counts on.
+    if (this.writeTimer === null) this.writeTimer = setTimeout(() => this.writeSketch(), SKETCH_WRITE_MS);
+  }
+
+  writeSketch() {
+    if (this.writeTimer !== null) clearTimeout(this.writeTimer);
+    this.writeTimer = null;
+    if (!this.dirty.size) return;
+    this.state.storage.transactionSync(() => {
+      for (const b of this.dirty) this.writeBlock(b);
+    });
+    this.dirty.clear();
+  }
+
+  popularity(key) {
+    // The sketch's estimate of the keys that asked the item: never under the
+    // truth, over it only where the item's every row shares a counter.
+    const sketch = this.sketchOf();
+    return Math.max(1, Math.min(...this.cellsOf(key).map((i) => sketch[i])));
+  }
+
+  cellsOf(key) {
+    return this.seedsOf().map((seed, row) => row * SKETCH_WIDTH + (hash32(key, seed) & (SKETCH_WIDTH - 1)));
+  }
+
+  seedsOf() {
+    // The rows' hash seeds: random, kept in the desk, so no asker can aim an
+    // item at another's counters; the halving's clock starts with them.
+    if (this.seeds === null) {
+      let stored = this.meta("sketch_seeds");
+      if (stored === null) {
+        stored = Array.from(crypto.getRandomValues(new Uint32Array(SKETCH_DEPTH))).join(" ");
+        this.setMeta("sketch_seeds", stored);
+        this.setMeta("halved_at", Date.now());
+      }
+      this.seeds = String(stored).split(" ").map(Number);
+    }
+    return this.seeds;
+  }
+
+  sketchOf() {
+    if (this.sketch === null) {
+      this.sketch = new Uint16Array(SKETCH_DEPTH * SKETCH_WIDTH);
+      for (const r of this.sql.exec("SELECT block, cells FROM sketch").toArray()) {
+        this.sketch.set(new Uint16Array(new Uint8Array(r.cells).slice().buffer), r.block * SKETCH_BLOCK);
+      }
+    }
+    return this.sketch;
+  }
+
+  writeBlock(b) {
+    const bytes = SKETCH_BLOCK * Uint16Array.BYTES_PER_ELEMENT;
+    this.sql.exec(`INSERT INTO sketch (block, cells) VALUES (?, ?)
+                   ON CONFLICT (block) DO UPDATE SET cells = excluded.cells`,
+                  b, this.sketch.buffer.slice(b * bytes, (b + 1) * bytes));
+  }
+
+  halve(now) {
+    // Every counter halved each week: an item's popularity has a half-life
+    // of seven days, so last month's favourite gives way to this week's.
+    const at = Number(this.meta("halved_at") ?? now);
+    const weeks = Math.min(16, Math.floor((now - at) / HALF_LIFE_MS));
+    if (weeks < 1) return;
+    const sketch = this.sketchOf();
+    for (let i = 0; i < sketch.length; i++) sketch[i] >>>= weeks;
+    this.state.storage.transactionSync(() => {
+      for (const r of this.sql.exec("SELECT block FROM sketch").toArray()) this.writeBlock(r.block);
+      this.setMeta("halved_at", at + weeks * HALF_LIFE_MS);
+    });
+  }
+
+  meta(k) {
+    return this.sql.exec("SELECT v FROM desk_meta WHERE k = ?", k).toArray()[0]?.v ?? null;
+  }
+
+  setMeta(k, v) {
+    this.sql.exec("INSERT INTO desk_meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", k, v);
   }
 
   stopFor(lane) {
@@ -774,21 +1463,60 @@ export class LastfmDesk {
 
   sweep(now) {
     const day = Math.floor(now / DAY);
-    this.sql.exec("DELETE FROM cache WHERE expires <= ? OR used <= ?", now, now - CACHE_IDLE_MS);
+    this.drop(now);
+    this.halve(now);
+    this.writeSketch();
+    // What the cache holds now, by method and how it was asked: the day's
+    // last sweep leaves the day's figure
+    const held = new Map();
+    for (const r of this.sql.exec("SELECT k, bytes FROM cache").toArray()) {
+      const slice = sliceOf(r.k).join("\n");
+      held.set(slice, (held.get(slice) ?? 0) + r.bytes);
+    }
+    this.sql.exec("UPDATE cache_days SET held_bytes = 0 WHERE day = ?", day);
+    for (const [slice, bytes] of held) {
+      const [method, asked] = slice.split("\n");
+      this.sql.exec(`INSERT INTO cache_days (day, method, asked, held_bytes) VALUES (?, ?, ?, ?)
+                     ON CONFLICT (day, method, asked) DO UPDATE SET held_bytes = excluded.held_bytes`,
+                    day, method, asked, bytes);
+    }
+    this.sql.exec("DELETE FROM cache_days WHERE day < ?", day - COUNTS_KEPT_DAYS);
+    this.sql.exec("DELETE FROM lane_flows WHERE day < ?", day - COUNTS_KEPT_DAYS);
     this.sql.exec("DELETE FROM lane_calls WHERE day < ?", day - WINDOW_DAYS);
     this.sql.exec("DELETE FROM node_spend WHERE started <= ?", day - WINDOW_DAYS);
     this.sql.exec("DELETE FROM nodes WHERE pubkey NOT IN (SELECT pubkey FROM node_spend)");
     this.sql.exec("DELETE FROM seen WHERE until < ?", now);
+    // A key whose claim has refilled holds nothing a fresh one would not
+    for (const [pubkey, p] of this.persons) {
+      if (p.tokens + (now - p.at) * PERSON_PER_DAY / DAY >= PERSON_BURST) this.persons.delete(pubkey);
+    }
   }
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function midnight(ms) {
   // The UTC day an instant falls in, as its first millisecond
   return Math.floor(ms / DAY) * DAY;
+}
+
+function sliceOf(key) {
+  // A cache key's Last.fm method and how the item was asked: by MBID, by
+  // name, or a tag by its name.
+  const bar = key.indexOf("|");
+  const method = key.slice(0, bar);
+  return [method, method === "tag.getInfo" ? "tag" : key.startsWith("mbid:", bar + 1) ? "mbid" : "name"];
+}
+
+function hash32(text, seed) {
+  // FNV-1a over the UTF-16 code units from a seed, then MurmurHash3's
+  // finaliser: well spread, and fast enough to run at every ask.
+  let h = (0x811c9dc5 ^ seed) >>> 0;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
 }
 
 function waterLevel(capacity, spends) {
@@ -940,8 +1668,14 @@ function busy(retryAfterS) {
   });
 }
 
-function busy429(waitMs) {
-  return [429, { error: "busy", retry_after: Math.max(1, Math.ceil(waitMs / 1000)) }];
+function busy429(waitMs, now) {
+  // When to come back: the whole minute of the clock the wait ends in, and
+  // up to half a minute more at random, an hour at most — the same minute
+  // whenever in the wait it is asked, so a run of asks reads nothing off
+  // its rounding but that minute (comeBack: never a bucket's level).
+  const at = Math.ceil((now + waitMs) / MINUTE) * MINUTE;
+  const seconds = Math.ceil((at - now) / 1000) + Math.floor(Math.random() * 31);
+  return [429, { error: "busy", retry_after: Math.min(HOUR / 1000, Math.max(1, seconds)) }];
 }
 
 function invalid() {

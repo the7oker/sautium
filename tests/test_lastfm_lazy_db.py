@@ -42,7 +42,7 @@ def cur(scratch_dsn, monkeypatch):
                         sessionmaker(autocommit=False, autoflush=False, bind=engine))
     pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn)
     monkeypatch.setattr(db_pool, "_pool", pool)
-    monkeypatch.setattr(lastfm, "_asked", set())
+    monkeypatch.setattr(lastfm, "_asked", {})
     monkeypatch.setattr(lastfm, "_asking", set())
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
@@ -265,7 +265,7 @@ def test_a_spent_share_asks_nothing_and_the_page_says_later(cur, sent):
     page = get_artist(artist, sort="release_year", mbid=None)
 
     assert page["bio_pending"] is False and page["bio_later"] is True
-    assert sent.requests == [] and lastfm._asked == set()
+    assert sent.requests == [] and lastfm._asked == {}
 
 
 def test_a_page_with_two_requests_left_takes_what_fits_and_the_rest_waits(cur, sent, woken):
