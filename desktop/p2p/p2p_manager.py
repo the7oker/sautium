@@ -27,6 +27,7 @@ from desktop.p2p.chat_service import ChatService
 from desktop.p2p.dht_service import DHTService
 from desktop.p2p.diag_worker import DiagIdentity, DiagWorker, seal_with
 from desktop.p2p.dht_state import DhtStateStore
+from desktop.p2p.lan_address import AddressWatch
 from desktop.p2p.lan_discovery import LANDiscovery
 from desktop.p2p.lb_slice_cycle import LbSliceCycle
 from desktop.p2p.mb_slice_cycle import MbSliceCycle
@@ -109,6 +110,7 @@ class P2PManager:
         self._reannounce_task: Optional[asyncio.Task] = None
         self._dht_online_task: Optional[asyncio.Task] = None
         self._upnp_renewal_task: Optional[asyncio.Task] = None
+        self._address_watch_task: Optional[asyncio.Task] = None
         self._pending_accepts_task: Optional[asyncio.Task] = None
         # One pickup at a time (_pick_up); created on the loop at start,
         # before the sync server can take a nudge. `_pickup_waiting`: the
@@ -189,6 +191,31 @@ class P2PManager:
         self._dht_service.set_announce_port(ext or self._http_port)
         if self._chat_client:
             self._chat_client.recheck_reachability()
+
+    def _mapping_followed(self, ext: Optional[int]) -> None:
+        """The router's mapping followed a move of this machine's LAN address
+        (the keeper's round after _lan_moved): told as any change of it is,
+        and the DHT's keys told again at once — the one re-announce of a
+        move (backend/main._peer_port_followed, the Docker node's)."""
+        self._mapping_changed(ext)
+        self._dht_service.reannounce_now()
+
+    async def _lan_moved(self, old: Optional[str], new: Optional[str]) -> None:
+        """The address this machine's default route leaves from moved
+        (desktop/p2p/lan_address.AddressWatch): the LAN beacon goes out from
+        the new one now; the router's mapping follows in its keeper, which
+        then re-announces and asks the verdict (_mapping_followed) — with no
+        keeper running (no miniupnpc, no listener), both are asked here.
+        No default route is nowhere to set anything up: the next route is a
+        move again (backend/main._lan_moved, the Docker node's)."""
+        if new is None:
+            return
+        self._lan_discovery.beacon_now()
+        if self._upnp.address_moved():
+            return
+        if self._chat_client:
+            self._chat_client.recheck_reachability()
+        self._dht_service.reannounce_now()
 
     def start(self, node_id: str = "", progress_cb: Callable = None):
         """Start P2P services in a background thread."""
@@ -488,6 +515,13 @@ class P2PManager:
             await self._sharing_changed()
             await self._lan_discovery.start()
 
+            # The router's mapping, the beacon, the DHT and the verdict follow
+            # this machine's LAN address as it moves. Heard from before the
+            # first mapping: a move while it is made is the keeper's first
+            # round's to follow (UPnPService.address_moved)
+            self._address_watch_task = asyncio.create_task(AddressWatch(self._lan_moved).run())
+            self._address_watch_task.add_done_callback(_said_if_failed("the LAN address's watch"))
+
             # Try UPnP port mapping (best-effort) — of a port something holds
             if self._upnp.is_available and not self._no_listener:
                 _progress("Trying UPnP port mapping...")
@@ -504,7 +538,7 @@ class P2PManager:
                 # renew_ports() retries a full open when nothing is mapped,
                 # so a router that appears later still gets picked up.
                 self._upnp_renewal_task = asyncio.create_task(
-                    self._upnp.keep_mapped(self._http_port, self._mapping_changed))
+                    self._upnp.keep_mapped(self._http_port, self._mapping_changed, self._mapping_followed))
 
             # Cheap local CGNAT tells gate the very first announces — an
             # unreachable node's announces are dead-address DHT pollution.
@@ -781,7 +815,7 @@ class P2PManager:
                      self._sync_request_listen_task, self._sync_request_task,
                      self._auto_sync_task,
                      *self._mb_cycle_tasks, *self._lb_cycle_tasks,
-                     self._upnp_renewal_task,
+                     self._upnp_renewal_task, self._address_watch_task,
                      self._relay_cap_task, self._volunteer_task):
             if task:
                 task.cancel()

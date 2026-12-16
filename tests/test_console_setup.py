@@ -71,10 +71,13 @@ pcie_gen3, journal_in_memory = setup.pcie_gen3, setup.journal_in_memory      # t
 
 @pytest.fixture(autouse=True)
 def boot_and_journal_unread(monkeypatch):
-    """The machine running the tests keeps its own config.txt and journald
-    files out of every test but those that hand theirs (B-298)."""
+    """The machine running the tests keeps its own config.txt, journald
+    files and network links out of every test but those that hand theirs
+    (B-298, B-473)."""
     monkeypatch.setattr(setup, "pcie_gen3", lambda: None)
     monkeypatch.setattr(setup, "journal_in_memory", lambda: None)
+    monkeypatch.setattr(setup, "shared_network", lambda: None)
+shared_network = setup.shared_network       # the function itself, where the fixture replaces it
 
 
 @pytest.fixture
@@ -468,6 +471,103 @@ def test_the_setup_offers_both_steps_and_says_what_the_paste_did(checkout, journ
     assert capsys.readouterr().out.endswith("PCIe: Gen 2 from the machine's next start.\nJournal: kept on disk.\n")
     setup.root_steps(types.SimpleNamespace(yes=False), {})
     assert capsys.readouterr().out == ""                               # nothing left to offer
+
+
+IP_ADDR_TWO_LINKS = """\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: eth0    inet 192.168.7.40/24 brd 192.168.7.255 scope global dynamic noprefixroute eth0\\       valid_lft 85000sec
+3: wlan0    inet 192.168.7.41/24 brd 192.168.7.255 scope global dynamic noprefixroute wlan0\\       valid_lft 85000sec
+4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever
+5: br-0123456789ab    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-0123456789ab\\       valid_lft forever
+6: tailscale0    inet 100.64.0.7/32 scope global tailscale0\\       valid_lft forever
+"""
+
+
+def _arp(conf, link, ignore, announce):
+    (conf / link).mkdir(parents=True, exist_ok=True)
+    (conf / link / "arp_ignore").write_text(f"{ignore}\n")
+    (conf / link / "arp_announce").write_text(f"{announce}\n")
+
+
+def test_two_links_on_one_network_are_read_as_the_kernel_answers_arp(tmp_path):
+    """B-473: the master's cable and Wi-Fi on one network, the kernel's
+    defaults — each link answered for the other's address, and the Wi-Fi's
+    was dropped as taken once the cable was out. Never a container runtime's
+    bridge; each value the greater of the link's and all's, as the kernel
+    reads them."""
+    assert setup.links_on_one_network(IP_ADDR_TWO_LINKS) == [("192.168.7.0/24", ["eth0", "wlan0"])]
+    assert setup.links_on_one_network(IP_ADDR_TWO_LINKS.replace("192.168.7.41/24", "192.168.2.9/24")) == []
+    conf = tmp_path / "conf"
+    for link in ("all", "eth0", "wlan0"):
+        _arp(conf, link, 0, 0)                                                   # the kernel's defaults
+    assert setup.answers_for_others(["eth0", "wlan0"], str(conf)) is True
+    _arp(conf, "all", 1, 2)                                                      # what the step sets
+    assert setup.answers_for_others(["eth0", "wlan0"], str(conf)) is False
+    _arp(conf, "all", 0, 0)
+    _arp(conf, "eth0", 1, 2)                                                     # one link set by hand
+    assert setup.answers_for_others(["eth0", "wlan0"], str(conf)) is True
+    _arp(conf, "wlan0", 2, 2)                                                    # stricter still
+    assert setup.answers_for_others(["eth0", "wlan0"], str(conf)) is False
+    _arp(conf, "all", 1, 1)
+    _arp(conf, "eth0", 1, 0)
+    assert setup.answers_for_others(["eth0", "wlan0"], str(conf)) is True       # still speaks from another's
+    assert setup.answers_for_others(["eth1"], str(tmp_path / "gone")) is True    # unread: the kernel's default
+
+
+def test_the_arp_step_is_offered_where_two_links_share_a_network_and_its_lines_set_it(checkout, monkeypatch, capsys):
+    monkeypatch.setattr(setup, "lingering", lambda: True)
+    monkeypatch.setattr(setup, "automount_installed", lambda: True)
+    monkeypatch.setattr(setup, "automount_stale", lambda files, places=None: False)
+    monkeypatch.setattr(setup, "ntfs_3g", lambda: True)
+    shared = [("192.168.7.0/24", ["eth0", "wlan0"])]
+    monkeypatch.setattr(setup, "shared_network", lambda: shared[0] if shared else None)
+    setup.root_steps(types.SimpleNamespace(yes=True), {})
+    said = capsys.readouterr().out
+    assert said.startswith("\n── Two network links on one network (recommended) ──")
+    assert ("eth0 and wlan0 both hold an address on the network 192.168.7.0/24. By default each answers for the\n"
+            "other's address, and once one is unplugged the network can go on taking its answer for the\n"
+            "other's: the address left is then dropped as taken, and this machine is off its network until the\n"
+            "cable is back. With this each link answers for its own address alone. It acts at once.\n") in said
+    pasted = [line[4:] for line in said.splitlines() if line.startswith("    ")]
+    assert pasted == [
+        "F=/etc/sysctl.d/90-sautium-arp.conf",
+        "echo 'net.ipv4.conf.all.arp_ignore = 1' | sudo tee \"$F\"",
+        "echo 'net.ipv4.conf.all.arp_announce = 2' | sudo tee -a \"$F\"",
+        'sudo sysctl -p "$F"',
+        "sudo rm -f /etc/sysctl.d/90-sautium-arp.conf",
+        "sudo sysctl -w net.ipv4.conf.all.arp_ignore=0",
+        "sudo sysctl -w net.ipv4.conf.all.arp_announce=0"]
+    assert max(len(line) for line in pasted) <= 76                   # never wrapped on its way to a terminal
+    # what the paste writes, where it writes it (tee's own, run here on the test's file)
+    target = checkout / "90-sautium-arp.conf"
+    for line in pasted[1:3]:
+        subprocess.run(["sh", "-c", line.replace("sudo ", "").replace('"$F"', str(target))],
+                       capture_output=True, check=True)
+    assert target.read_text() == "net.ipv4.conf.all.arp_ignore = 1\nnet.ipv4.conf.all.arp_announce = 2\n"
+    assert said.endswith("Two network links on one network: not set — each still answers for the other's address.\n")
+
+    def paste(*_):
+        shared.clear()                                  # the person pasted it in the other terminal
+        return ""
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", paste)
+    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    assert capsys.readouterr().out.endswith("Two network links on one network: each answers for its own address.\n")
+    setup.root_steps(types.SimpleNamespace(yes=False), {})
+    assert capsys.readouterr().out == ""                               # nothing left to offer
+
+
+def test_the_arp_step_reads_this_machines_links(monkeypatch, tmp_path):
+    conf = tmp_path / "conf"
+    for link in ("all", "eth0", "wlan0"):
+        _arp(conf, link, 0, 0)
+    monkeypatch.setattr(setup, "run", lambda args, **kw: types.SimpleNamespace(
+        returncode=0, stdout=(IP_ADDR_TWO_LINKS if args[:4] == ["ip", "-o", "-4", "addr"] else "").encode(),
+        stderr=b""))
+    monkeypatch.setattr(setup.answers_for_others, "__defaults__", (str(conf),))
+    assert shared_network() == ("192.168.7.0/24", ["eth0", "wlan0"])
+    _arp(conf, "all", 1, 2)
+    assert shared_network() is None
 
 
 def test_postgres_is_sized_for_the_board():

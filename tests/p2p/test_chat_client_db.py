@@ -560,7 +560,7 @@ def test_a_mapping_of_the_peer_port_asks_the_verdict_again(monkeypatch):
     upnp = SimpleNamespace(is_available=True, open_ports=lambda: "198.51.100.1",
                            get_external_port=lambda p: 28801)
 
-    async def keep(port, on_external):
+    async def keep(port, on_external, on_followed):
         on_external(28802)                            # the router rebooted, a new external port
     upnp.keep_mapped = keep
     monkeypatch.setattr(main, "_upnp", upnp)
@@ -586,7 +586,7 @@ def test_a_lost_mapping_announces_the_local_port_and_asks_the_verdict_again(monk
     upnp = SimpleNamespace(is_available=True, open_ports=lambda: "198.51.100.1",
                            get_external_port=lambda p: 8802)
 
-    async def keep(port, on_external):
+    async def keep(port, on_external, on_followed):
         on_external(None)
     upnp.keep_mapped = keep
     monkeypatch.setattr(main, "_upnp", upnp)

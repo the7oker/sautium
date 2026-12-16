@@ -669,6 +669,53 @@ no mapping and an `error` line — once, and again when what is wrong changes
 the check from inside shows the port leads here all the same (a forward of
 the router's own to the master) it is no error.
 
+**The mapping follows the LAN address** (since 2026-12-16, NET-ADDR-1,
+B-473). A mapping names the address this node speaks to the router from —
+the routing table's answer toward the IGD's control-URL host, read at each
+request (`upnp_service.lan_address`) — not miniupnpc's `lanaddr`, the
+address of the moment of discovery, which stands in only where the router's
+control URL names it by a host name. Where the default route leads to the
+router, as on every home network, that is the default route's interface
+address. Where the default route leads elsewhere, such as a VPN's, only the
+address toward the router can be mapped: a router in secure mode
+(miniupnpd's default) maps a port only to the address that asks, and
+miniupnpc cannot choose the address it asks from. The master on the Pi held
+a cable and Wi-Fi on one network. After the cable was pulled, its renewal
+asked from the Wi-Fi's address for the cable's and was refused, and the
+router's own lease kept 8801 from it for 45 minutes more. A node now hears
+the address its default route leaves from move as an event of the system's
+(`desktop/p2p/lan_address.AddressWatch`):
+- the Docker node on the host's network hears netlink;
+- the macOS launcher hears a routing socket;
+- the Windows launcher hears `NotifyAddrChange`/`NotifyRouteChange`;
+- a bridge-networked container maps nothing itself and runs none.
+
+The node reads the routing table only once every message queued has been
+read: a burst is one reading, and news that comes later asks again. Then:
+- the beacon goes out at once;
+- the router is found again. A mapping of the node's own to the address it
+  left is removed where the router lets the new address remove it, on that
+  router and within a lease of the move (after that, a mapping to that
+  address may be another device's). Each port is mapped to the new address
+  as at the start, the declared port alone;
+- the DHT's keys are announced again and the verdict is asked at the port
+  named then.
+
+A renewal that finds the router spoken to from another address than its
+mappings name follows in the same way: this covers a move the system did
+not say. Where the router keeps the old mapping, a node that declares its
+port asks for it again at the one instant the router names for that
+lease's end (`GetSpecificPortMappingEntry`'s lease), once, and takes no
+other; a router that names no end, or holds it still then, is asked at each
+renewal. The lease is 10 minutes, renewed at 7.5, so that wait is 10 minutes
+at most; it was an hour until 2026-12-16. A router that maps only for good (UPnP error
+725) gets no mapping, said once at `warning`. A permanent mapping would
+outlive the node, and after a move would lead to whoever next holds the
+address it left. With no mapping the node announces its own port, and the
+probe's verdict at that port stands. The DHT's announces let out again
+by a verdict (the gate opening) go at once, not at the keys cycle's next
+turn.
+
 **The verdict keeps its port** (since 2026-12-14, P2P-OFFER-1, B-441). The
 probe's verdict is the verdict at the port it asked the master to dial back;
 the passive proof's, at the port its request's Host names
@@ -695,8 +742,8 @@ min), never at a relay's word (its "reachable" asks the probe again, nothing
 more); a relay that let the node go not asked again for the `retry_after` it
 names (an hour from `relay_admit`; the client keeps any between 60 s and
 24 h); the master's voucher once per stream connect; its call-back once a
-minute per key (its cooldown); a port's move only at a mapping's renewal or
-the identity's event. Before, the verdict was a bare status: after a lost
+minute per key (its cooldown); a port's move only at a mapping's renewal,
+the identity's event or a move of the node's LAN address (since 2026-12-16). Before, the verdict was a bare status: after a lost
 mapping, until the next probe, the node announced, listed and relayed at its
 fallback port, where a client's pinned handshake fails.
 
@@ -2418,6 +2465,7 @@ not exist.
 - `desktop/p2p/mb_slice_cycle.py` + `desktop/p2p/slice_sources.py` — The MB slice requester shared by the launcher's P2PManager and the Docker backend (one pool of every reason canon waits on, drawn at random in one form and asked at one pace — imported-scrobble names once their import session stops —, `mb.search_sources`, `mb_slice.status`) and the source finder both slice families share (every DHT holder; the directory and the master hint whenever no primary source is usable; the verified set kept between runs)
 - `desktop/p2p/lb_slice_queries.py` + `desktop/p2p/lb_slice_cycle.py` — The LB slice protocol (per-artist-MBID signed blobs, versioned serve/verify/import, the pending pool — an opened page's MBIDs and a random draw of the owned and engaged) and the requester cycle shared by the launcher's P2PManager and the Docker backend (sources through `slice_sources.py`, `min_version`, one request to a source a minute, an opened page's MBIDs asked at once)
 - `backend/notary.py` + `backend/sign_audio.py` — The sealing owner (one thread, woken by every producer of signable state) and its two stages: `sign()` author-signs at once, `stamp()` Merkle-batches + Worker-timestamps on the notary's cadence
+- `desktop/p2p/upnp_service.py` + `desktop/p2p/lan_address.py` — The router's mapping of the peer port (both runtimes' `UPnPService`: the look before an ask, the check from inside, the declared port, the 10-minute lease and its keeper) and the LAN address it follows: `AddressWatch` hears the system say its addresses or routes changed (netlink, a routing socket, `NotifyAddrChange`) and tells when the default route's source moved; the keeper re-maps at once (since 2026-12-16, NET-ADDR-1)
 - `desktop/p2p/chat_client.py` — The client half of chat, one implementation for the launcher's P2PManager and the Docker backend (`p2p_chat.start_client`): the friends' addresses, the Support contact and the handshakes, the outbox (direct push, relay forward with the recipient's receipt, the master's Worker mailbox — "kept", not delivered, until a proof), the history pull, the wake streams it holds, the reachability verdict and the port it was made at (`reachable_at`, every consumer's one question); the master runs none, a launcher-mode backend builds none (one deliverer per database)
 - `desktop/p2p/node_hints.py` — The capability directory on both runtimes: `fetch` (20 random fresh volunteers per capability, cached per capability, the master hint a separate last tier) and `Volunteer`, the one rule of who lists itself and when (§ "Master node + relay protocol"), which the launcher's P2PManager and the Docker backend build alike (`_build_volunteer`); `capabilities`, what a node offers strangers, which the listing and the DHT's capability keys both read (each runtime's `_offer`)
 - `desktop/p2p/diag_worker.py` + `backend/diag_node.py` — Support diagnostics on a node: the one worker both runtimes run (warrants verified, the person's decision awaited, bundles collected over the runtime's `diag_bundle.Sources`, boxed and uploaded, event reports shipped; one connection of its own), and a Docker node's side of it — built beside its chat client, its LISTEN, its sources (a config view, its own API on loopback through `diag_bundle.BACKEND_READS`, the host agent's report asked and awaited as an event), `node.started` once the Web UI's server listens

@@ -115,3 +115,25 @@ def test_the_lan_beacons_port_is_not_mapped(router):
     with pytest.raises(SystemExit):
         _map(LAN_DISCOVERY_PORT, udp=True)
     assert router == []
+
+
+def test_a_router_that_maps_only_for_good_is_said_and_given_no_lease_it_refused(monkeypatch, tmp_path):
+    """NET-ADDR-1: UPnP 725 to a lease asked — said, nothing mapped."""
+    class Igd:
+        lanaddr = "127.0.0.1"
+
+        def externalipaddress(self):
+            return "192.0.2.1"
+    monkeypatch.setattr(portmap, "_igd_or_exit", lambda: Igd())
+
+    def permanent_only(_u, ext, *_a):
+        raise portmap.PermanentOnly(ext)
+    monkeypatch.setattr(portmap, "add_mapping", permanent_only)
+    server = _serve({"type": "sautium-peer"}, tls_dir=tmp_path)
+    port = server.server_address[1]
+    with pytest.raises(SystemExit) as said:
+        portmap.cmd_map(argparse.Namespace(port=port, external=None, udp=False, lease=600, name="",
+                                           keep=False, pcp=False))
+    server.shutdown()
+    assert str(said.value) == f"Router maps {port}/TCP only for good (UPnP error 725), not for the 600s asked - " \
+        "nothing mapped."

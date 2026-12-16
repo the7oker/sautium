@@ -106,6 +106,13 @@ class LANDiscovery:
         self._sharing = on
         self._wake.set()
 
+    def beacon_now(self) -> None:
+        """The beacon at once (on the event loop): this host's LAN address
+        moved, and LAN peers know a node by the address its beacon comes
+        from — they meet the new one now, not at the next interval. The one
+        they knew ends at its expiry (PEER_EXPIRY)."""
+        self._wake.set()
+
     @property
     def peers(self) -> list[Tuple[str, int]]:
         """Return list of (ip, sync_port) for live LAN peers."""

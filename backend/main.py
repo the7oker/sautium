@@ -491,7 +491,7 @@ async def _map_peer_port() -> None:
     await _peer_ready.wait()
     if await asyncio.to_thread(_upnp.open_ports):
         _peer_port_mapped(_announce_port())
-    await _upnp.keep_mapped(_listen_port(), _peer_port_mapped)
+    await _upnp.keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)
 
 
 def _peer_port_mapped(ext: Optional[int]) -> None:
@@ -503,6 +503,37 @@ def _peer_port_mapped(ext: Optional[int]) -> None:
     client = chat_client()
     if client is not None:
         client.recheck_reachability()
+
+
+def _peer_port_followed(ext: Optional[int]) -> None:
+    """The router's mapping followed a move of this host's LAN address (the
+    keeper's round after _lan_moved): told as any change of it is, and the
+    DHT's keys told again at once — the one re-announce of a move."""
+    _peer_port_mapped(ext)
+    if _dht_service is not None:
+        _dht_service.reannounce_now()
+
+
+async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
+    """The address this host's default route leaves from moved
+    (desktop/p2p/lan_address.AddressWatch): what was set up at the old one
+    is set up at the new. The LAN beacon goes out from it now; the router's
+    mapping follows in its keeper, which then re-announces and asks the
+    verdict (_peer_port_followed) — with no keeper running, both are asked
+    here. No default route is nowhere to set anything up: the next route is
+    a move again."""
+    if new is None:
+        return
+    if _lan_discovery is not None:
+        _lan_discovery.beacon_now()
+    if _upnp is not None and _upnp.address_moved():
+        return
+    from p2p_chat import chat_client
+    client = chat_client()
+    if client is not None:
+        client.recheck_reachability()
+    if _dht_service is not None:
+        _dht_service.reannounce_now()
 
 
 def _tls_dir() -> _Path:
@@ -1445,6 +1476,11 @@ async def lifespan(app: FastAPI):
             diag_record("p2p.start_failed", {"step": "chat client", "error": str(e)[:500]})
         if _upnp is not None:
             _host_tasks.append(_host_task(_map_peer_port()))
+            # On the host's network alone, as the mapping and the beacon: a
+            # bridge-networked container hears only its own namespace, whose
+            # address does not move (lan_address)
+            from desktop.p2p.lan_address import AddressWatch
+            _host_tasks.append(_host_task(AddressWatch(_lan_moved).run()))
         _volunteer = _build_volunteer()
         _host_tasks.append(_host_task(_volunteer.run()))
         from routers.settings import relay_hooks
