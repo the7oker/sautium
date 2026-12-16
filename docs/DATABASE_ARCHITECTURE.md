@@ -1297,32 +1297,47 @@ key and answer, UTF-8 bytes): when it is full, what goes first is what the
 fewest keys asked for each byte it holds, aged (GDSF, never the least
 recently asked), and a newcomer enters only if it is asked more for its
 bytes than what it would push out (TinyLFU) — popularity counted as keys
-asking, one vote a key an item a UTC day (a Bloom doorkeeper in memory
-alone: a restart lets a key vote once more that day), in a Count-Min sketch
-of fixed size (4 × 65 536 16-bit counters, hashed, no name in them, halved
-every 7 days). Its figures — hits, misses, not-found, evictions, refusals,
-expiries and the bytes held — are kept by UTC day, method and how an item
-was asked (by MBID, name or tag), 400 days, and name no one (`cache_days`).
-An artist is asked by name, canonised or not; by his MBID only in B-407's
-second ask (the design session's call of 2026-12-16: canonisation is no
-gate). Each lane fills a bucket at the pace its 32 days allow — what is left
-of its number over the time to its count's renewal, continuous, no jump at
-midnight: at today's totals a 33rd of its number a day, 1 000 lookups — and
-holds a day of it; a lane with no token takes one a full bucket would throw
-away, charged to the lending lane's number (`lane_flows`), so no lane and not
-the network ever pass their numbers. The turns go to a person's lookups
-first, then over the keys waiting in alternation, oldest first within a key;
-a background lookup never takes the last quarter of the lookups' bucket. A
-node says a lookup is a person's in the header `X-Sautium-Ask: person` — an
-opened artist or genre page's asks alone (`lastfm.PAGE`; Now Playing and the
+answered (from the cache, by the call admitted, or by another asker's call
+they joined; never a refused ask, never a key in its first week), one vote a
+key an item a UTC day (a Bloom doorkeeper in memory alone: a restart lets a
+key vote once more that day), in a Count-Min sketch of fixed size (4 × 65 536
+16-bit counters, hashed, no name in them, halved every 7 days, its changed
+blocks written a minute after the first vote and at the sweep). An answer
+whose votes outran its stored priority has that priority brought up to date
+and is passed over: only a current one refuses a newcomer (the walk reads at
+most 256 answers). Its figures — hits, misses, not-found, evictions,
+refusals, expiries and the bytes held — are kept by UTC day, method and how
+an item was asked (by MBID, name or tag), 400 days, and name no one
+(`cache_days`). An artist is asked by name, canonised or not; by his MBID
+only in B-407's second ask (the design session's call of 2026-12-16:
+canonisation is no gate). Each lane fills a bucket at the pace its 32 days
+allow — what is left of its number over the time to its count's renewal,
+continuous, no jump at midnight: at today's totals a 33rd of its number a
+day, 1 000 lookups — and holds a day of it, its tokens stored as a whole
+number projected to the end of the UTC day with that day, never an instant;
+a lane with no token takes one a full bucket would throw away, charged to
+the lending lane's number (`lane_flows`), so no lane and not the network
+ever pass their numbers. The turns go to a person's lookups first, then by
+turns over the keys waiting, the key served going to the back; a background
+lookup never takes the last quarter of the lookups' bucket. A node says a
+lookup is a person's in the header `X-Sautium-Ask: person` — an opened
+artist or genre page's asks alone (`lastfm.PAGE`; Now Playing and the
 queue's next item are shown, not asked, and would spend the claims), sent by
-`lastfm._send` — unsigned: it is the node's own claim, held
-per key to 30 at once and 120 a day and served as background past that,
-never refused; a node before it sends none and is served as background, and
-it reads nothing back, so it works with the Worker before and after. A hit
-spends no share, no token and no claim. A key at its share on a lane a full
-bucket could lend to is refused as its share's (403 `share_spent`), not as
-the lane's. A
+`lastfm._send` — unsigned: it is the node's own claim, held per key past its
+first week to 30 at once and 120 a day (a new instance starts every claim
+empty, so a restart grants none) and served as background past that, never
+refused; a node before it sends none and is served as background, and it
+reads nothing back, so it works with the Worker before and after. A second
+asker of an item already on its way takes that answer only if Last.fm was
+asked or on a stop or a spent cap, never the first asker's share refusal or
+wait; a person's ask joining a background wait lifts it to the persons'
+turns on its own claim. A hit spends no share, no token and no claim. A key
+at its share on a lane a full bucket could lend to is refused as its share's
+(403 `share_spent`), not as the lane's. The desk's "come back later" (429)
+says whole minutes and up to 30 s more at random, at most an hour (its
+`retry_after`, a 29's backoff's too): never the second a bucket would fill,
+which would date the others' asks; the node holds only its lane that heard
+it (`lastfm._busy_until`). A
 request is the node's birth certificate and an Ed25519 signature over its
 path, its second, a nonce and its digest, good for a minute either side of
 the Worker's clock, its signature kept a minute past that (since

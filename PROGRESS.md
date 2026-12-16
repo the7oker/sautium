@@ -2098,20 +2098,27 @@ DATABASE_ARCHITECTURE § "Rate-limit external APIs" has the Worker's side,
 
 - **Popularity per byte, never recency.** The Worker's full cache lets go of
   what the fewest keys asked for each byte (GDSF) and admits a newcomer only
-  if it beats what it would push out (TinyLFU). Popularity is distinct keys,
-  one vote a key a day, in a sketch with no names: one node asking an item
-  all day is one vote, and the cache's figures say how it is asked, never by
-  whom.
+  if it beats what it would push out (TinyLFU). Popularity is distinct keys
+  answered, one vote a key a day, in a sketch with no names: one node asking
+  an item all day is one vote, a refused ask and a key in its first week
+  none (free keys cannot pump an entry), and the cache's figures say how it
+  is asked, never by whom.
 - **Buckets, not a midnight.** Each lane refills continuously at what is
   left of its 32 days over the time to its renewal; turns alternate over the
   keys waiting, a person's lookups first, and a full bucket lends to a lane
   at its cap, charged to the lender — the network's and every lane's number
   still hold (a randomized test pins it).
 - **The person's claim is unsigned on purpose.** A header, bounded per key
-  (30 at once, 120 a day) and served as background past that: the worst a
-  lying node gets is its own claims' worth of priority, never more calls.
-  An old Worker ignores it and an old node sends none, so either side
-  updates alone.
+  (30 at once, 120 a day, none in a key's first week, none granted by a
+  restart) and served as background past that: the worst a lying node gets
+  is its own claims' worth of priority, never more calls. Only an opened
+  page claims; a show does not. An old Worker ignores it and an old node
+  sends none, so either side updates alone.
+- **Nothing one key is told comes from another's wait.** A second asker of
+  an item in flight takes the answer only if Last.fm was asked; a "come
+  back later" is whole minutes and a random half minute, never the second a
+  bucket fills (that would date the others' asks); a bucket is stored as a
+  whole number for its day, never an instant.
 - **A year for "not found" and "no bio"** (90 days before): the network's
   share is spent four times less on pages Last.fm said are not there.
 - **The node's cap removes what no one here uses, keeps what was derived.**
