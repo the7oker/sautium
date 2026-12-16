@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -38,6 +38,7 @@ from claude_code import (
     detect_node_version,
     get_npm_executable,
     is_launcher_mode,
+    would_not_start,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,34 +58,18 @@ def get_codex_prefix() -> Path:
     return base / "Sautium" / "codex-prefix"
 
 
-def _native_binary_in(node_modules: Path) -> Optional[Path]:
-    """Native codex binary under a node_modules dir. The JS shim
-    `bin/codex.js` spawns a platform binary from a separate platform
-    package (`@openai/codex-<os>-<arch>/vendor/<triple>/bin/codex[.exe]`)
-    — npm places that package HOISTED next to @openai/codex on local
-    `--prefix` installs but NESTED inside it on global installs
-    (measured both, 2026-08-23). Callers pass every candidate
-    node_modules dir; the rust triple is globbed so target renames
-    don't break resolution. Mirror of desktop/utils.py — keep in sync."""
-    plat = {"win32": "win32", "darwin": "darwin"}.get(sys.platform, "linux")
-    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
-    exe = "codex.exe" if sys.platform == "win32" else "codex"
-    vendor = node_modules / "@openai" / f"codex-{plat}-{arch}" / "vendor"
-    if not vendor.is_dir():
-        return None
-    for cand in sorted(vendor.glob(f"*/bin/{exe}")):
-        if cand.is_file():
-            return cand
-    return None
-
-
 def get_codex_executable() -> Optional[Path]:
     """Path to the codex CLI. Prefers the native binary (skips the
     node shim hop); a shim is the fallback. The assistant prompt travels
     as an instructions file on disk, so codex's argv is its flags and the
     chat's message — under cmd.exe's 8191-character cap through a shim,
-    under CreateProcessW's 32,767 for the binary. Shim priority: the
-    prefix's own node_modules/.bin before whatever is on PATH."""
+    under CreateProcessW's 32,767 for the binary. The binary is the
+    platform package's (agent_login.native_binary), HOISTED next to
+    @openai/codex on a local `--prefix` install and NESTED inside it on a
+    global one (measured both, 2026-08-23): every candidate node_modules
+    is asked. Shim priority: the prefix's own node_modules/.bin before
+    whatever is on PATH."""
+    from desktop.agent_login import native_binary
     nm_candidates: list = []
     shim_candidates: list = []
     # Linux is the Docker node, whose CLI is the image's, on PATH: a prefix
@@ -114,7 +99,7 @@ def get_codex_executable() -> Optional[Path]:
         shim_candidates.append(Path(path_shim))
 
     for nm in nm_candidates:
-        native = _native_binary_in(nm)
+        native = native_binary(nm, "codex")
         if native is not None:
             return native
     return shim_candidates[0] if shim_candidates else None
@@ -149,8 +134,9 @@ def _cli_status() -> Optional[dict]:
     logged in; the words go to stderr, and they name no account — how the
     node is signed in is codex_auth_method's), spawned like a turn — the
     agent user's CODEX_HOME in Docker. No auth.json with an API key at hand
-    is signed in: the runner mints the file from it on first use. None when
-    the CLI gives no answer."""
+    is signed in: the runner mints the file from it on first use.
+    `cannot_run` when its program did not start (AgentAuth); None when the
+    CLI gives no answer."""
     codex = get_codex_executable()
     if codex is None:
         return None
@@ -158,13 +144,18 @@ def _cli_status() -> Optional[dict]:
         from config import settings
         return {"signed_in": bool(settings.codex_mint_key), "account": None}
     from codex_runner import _spawn_kwargs
+    from desktop.agent_login import CANNOT_RUN_SIGNALS, signal_words
     kwargs = _spawn_kwargs(os.environ.copy())
     kwargs.update(capture_output=True, timeout=STATUS_TIMEOUT_SECONDS)
     try:
         out = subprocess.run([str(codex), "login", "status"], **kwargs)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        logger.warning(f"codex login status did not run: {e}")
+    except OSError as e:
+        return {"cannot_run": would_not_start(e)}
+    except subprocess.TimeoutExpired as e:
+        logger.warning(f"codex login status did not answer: {e}")
         return None
+    if out.returncode in CANNOT_RUN_SIGNALS:
+        return {"cannot_run": signal_words(out.returncode)}
     return {"signed_in": out.returncode == 0, "account": None}
 
 
@@ -203,20 +194,39 @@ def codex_auth_method() -> Optional[str]:
     return None
 
 
+def chatgpt_stored_since(started_at: float) -> bool:
+    """A killed `codex login` that still signed in: an auth.json of a
+    ChatGPT sign-in written since the run started (the login removes the
+    file before it authorizes anything, so one there and that new is the
+    run's own — a key minted meanwhile is `api_key`). The second is floored:
+    a file system that keeps whole seconds stamps a write in the run's first
+    second before its start."""
+    try:
+        written = codex_auth_file().stat().st_mtime
+    except FileNotFoundError:
+        return False
+    return written >= math.floor(started_at) and codex_auth_method() == "chatgpt"
+
+
 # --- State machine -----------------------------------------------------------
 
 def get_state(fresh: bool = False) -> str:
     """One of: 'host_unsupported', 'node_missing', 'codex_missing',
-    'version_refused', 'not_authed', 'ready'. `fresh` asks the CLI again (an
-    explicit look). Same fact-based-first ordering as
+    'version_refused', 'cannot_run', 'not_authed', 'ready'. `fresh` asks the
+    CLI again (an explicit look). Same fact-based-first ordering as
     claude_code.get_state() — a present CLI whose version OpenAI refused is
-    'version_refused', one that is signed out is 'not_authed' on every
+    'version_refused', one whose program would not start at the look
+    'cannot_run', one that is signed out is 'not_authed' on every
     runtime, 'host_unsupported' is a container without the CLI."""
     codex = get_codex_executable()
     if codex is not None and auth.version_refused() is not None:
         return "version_refused"
-    if codex is not None and auth.signed_in(fresh):
-        return "ready"
+    if codex is not None:
+        signed_in = auth.signed_in(fresh)
+        if auth.cannot_run() is not None:
+            return "cannot_run"
+        if signed_in:
+            return "ready"
     if not is_launcher_mode():
         return "not_authed" if codex is not None else "host_unsupported"
     node_ver = detect_node_version()
@@ -230,8 +240,10 @@ def get_state(fresh: bool = False) -> str:
 # --- Install -----------------------------------------------------------------
 
 def install_codex_runtime() -> Tuple[bool, str]:
-    """Codex into its prefix at the release's pin (agent_login.install_pinned).
-    Long-running and network-bound — caller must run from a worker thread."""
+    """Codex into its prefix at the release's pin (agent_login.install_pinned),
+    its program run before it is kept — then the CLI asked again, as for
+    Claude Code. Long-running and network-bound — caller must run from a
+    worker thread."""
     from desktop.agent_login import install_pinned
     npm = get_npm_executable()
     if npm is None:
@@ -239,8 +251,7 @@ def install_codex_runtime() -> Tuple[bool, str]:
     ok, msg = install_pinned(npm, get_codex_prefix(), "codex")
     if not ok:
         return False, msg
-    if get_codex_executable() is None:
-        return False, "Install reported success but codex binary not found in prefix"
+    auth.signed_in(fresh=True)
     return True, "Codex installed"
 
 
@@ -283,7 +294,8 @@ def prepare_signin(on_change, device: bool) -> Callable[[], dict]:
         on_change(snap)
 
     driver = AgentLogin("codex", codex_login_command(codex, device),
-                        _spawn_kwargs(os.environ.copy()), on_change=changed, flow=flow)
+                        _spawn_kwargs(os.environ.copy()), on_change=changed, flow=flow,
+                        stored=chatgpt_stored_since)
 
     def start() -> dict:
         global _signin

@@ -30,19 +30,34 @@ every parsed change and on exit, which is what wakes the SSE clients — the
 2-second credential polls both surfaces used to run are gone.
 
 Also here, as both surfaces' one copy: every spawn's updates shut
-(`UPDATES_SHUT`), and the launcher's install of a CLI at the release's pin
+(`UPDATES_SHUT`), the launcher's install of a CLI at the release's pin
 (`install_pinned`, B-174 point 2) — `npm ci` of the tree's own package.json
 and lockfile, the version and hashes the signed release names, never "the
-newest at install".
+newest at install" — and where that install's program is (`native_binary`).
+
+The program a launcher runs is the platform package's own binary, which the
+install lays with no script of the vendor's (since 2026-12-15, AGENT-CLI-1,
+B-462). Claude Code's main package ships `bin/claude.exe` as a 500-byte
+shell text with no `#!`, which its postinstall replaces with the platform
+binary — and every way that script does not (the person's npm config with
+`ignore-scripts` or `omit=optional`, an x64 Node under Rosetta 2, a platform
+package that did not download) leaves the placeholder with `npm ci` exiting
+0: the Mac launcher said "installed", and the first spawn failed with
+"[Errno 8] Exec format error". So the install names the platform itself,
+keeps the vendor's scripts out, and runs the program it laid (`--version`)
+before it takes the installed one's place.
 """
 
 from __future__ import annotations
 
 import codecs
+import functools
 import logging
 import os
+import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -100,24 +115,107 @@ def _remove(path: Path) -> None:
         shutil.rmtree(path)
 
 
+CLI_NAMES = {"claude-code": "Claude Code", "codex": "Codex"}
+
+
+@functools.lru_cache(maxsize=1)
+def npm_platform() -> Tuple[str, str]:
+    """npm's names (`os`, `cpu`) for this machine: the platform package an
+    install lays and runs. The machine's own processor, not the
+    interpreter's: a Python translated by Rosetta 2 on Apple silicon says
+    x86_64, and Claude Code's x64 build does not run there (it needs AVX) —
+    the vendor's own postinstall asks the same sysctl."""
+    cpu = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    if sys.platform == "darwin" and cpu == "x64":
+        translated = subprocess.run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"],
+                                    capture_output=True, text=True).stdout.strip()
+        if translated == "1":
+            cpu = "arm64"
+    return {"win32": "win32", "darwin": "darwin"}.get(sys.platform, "linux"), cpu
+
+
+def native_binary(node_modules: Path, cli: str) -> Optional[Path]:
+    """The CLI's own program for this machine under `node_modules`, in its
+    platform package: `@anthropic-ai/claude-code-<os>-<cpu>/claude[.exe]`,
+    `@openai/codex-<os>-<cpu>/vendor/<triple>/bin/codex[.exe]` (the rust
+    triple globbed, so a renamed target still resolves). None when that
+    package is not there."""
+    os_name, cpu = npm_platform()
+    exe = ".exe" if os_name == "win32" else ""
+    if cli == "claude-code":
+        binary = node_modules / "@anthropic-ai" / f"claude-code-{os_name}-{cpu}" / f"claude{exe}"
+        return binary if binary.is_file() else None
+    vendor = node_modules / "@openai" / f"codex-{os_name}-{cpu}" / "vendor"
+    if not vendor.is_dir():
+        return None
+    for binary in sorted(vendor.glob(f"*/bin/codex{exe}")):
+        if binary.is_file():
+            return binary
+    return None
+
+
+# A program the system ends for what it is, as POSIX reports it (a negative
+# return code): a build this processor cannot run (SIGILL — an x64 build that
+# needs AVX under Rosetta), a binary that cannot be mapped (SIGBUS, SIGSEGV),
+# a call the kernel refuses (SIGSYS). A crash in the middle of a status look
+# reads the same until the next look; SIGKILL and the like say nothing about
+# the program.
+CANNOT_RUN_SIGNALS = frozenset(-int(getattr(signal, name)) for name in ("SIGILL", "SIGBUS", "SIGSEGV", "SIGSYS")
+                               if hasattr(signal, name))
+
+
+def signal_words(returncode: int) -> str:
+    """The system's words for the signal that ended a process."""
+    return signal.strsignal(-returncode) or f"signal {-returncode}"
+
+
+def _does_not_run(binary: Path, name: str) -> Optional[str]:
+    """Why the installed program does not run here (`--version`, its
+    updates shut), or None when it does."""
+    kwargs = native_popen_kwargs(os.environ.copy())
+    kwargs.update(capture_output=True, text=True, encoding="utf-8", errors="replace",
+                  stdin=subprocess.DEVNULL, timeout=60)
+    try:
+        result = subprocess.run([str(binary), "--version"], **kwargs)
+    except OSError as e:
+        return f"The installed {name} program does not run on this computer: {e}"
+    except subprocess.TimeoutExpired:
+        return f"The installed {name} program did not answer --version within a minute."
+    if result.returncode in CANNOT_RUN_SIGNALS:
+        return f"The installed {name} program was ended by the system: {signal_words(result.returncode)}"
+    if result.returncode != 0:
+        said = (result.stderr or result.stdout or "").strip()[-300:]
+        return (f"The installed {name} program exited with code {result.returncode}"
+                + (f": {said}" if said else "."))
+    logger.info("%s runs here: %s", name, result.stdout.strip()[:80])
+    return None
+
+
 def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
     """`npm ci` of the release's package.json and lockfile for `cli`
     (`claude-code`, `codex`), in a folder beside `prefix` that takes its
-    place only once it is complete — a failed install (offline) leaves the
-    CLI that was there. Long-running and network-bound: a worker thread's.
-    Returns (ok, message)."""
+    place only once it is complete and its program runs — a failed install
+    (offline, a program that does not run here) leaves the CLI that was
+    there. The platform is named (`npm_platform`) and the vendor's scripts
+    stay off, so neither the person's npm config nor the Node that runs npm
+    decides what lands (module doc). Long-running and network-bound: a
+    worker thread's. Returns (ok, message)."""
+    name = CLI_NAMES[cli]
     staging = prefix.with_name(prefix.name + ".next")
     try:
         _remove(staging)
         staging.mkdir(parents=True)
-        for name in PINNED_FILES:
-            shutil.copyfile(AGENT_TREES / cli / name, staging / name)
+        for f in PINNED_FILES:
+            shutil.copyfile(AGENT_TREES / cli / f, staging / f)
     except OSError as e:
         return False, f"Install failed: {e}"
+    os_name, cpu = npm_platform()
     kwargs = native_popen_kwargs(os.environ.copy())
     kwargs.update(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     try:
-        result = subprocess.run([str(npm), "ci", "--prefix", str(staging), "--no-audit", "--no-fund"], **kwargs)
+        result = subprocess.run([str(npm), "ci", "--prefix", str(staging), "--no-audit", "--no-fund",
+                                 "--ignore-scripts", "--include=optional",
+                                 f"--os={os_name}", f"--cpu={cpu}"], **kwargs)
     except subprocess.TimeoutExpired:
         _remove_quietly(staging)
         return False, "Install timed out after 10 minutes. Check internet connection."
@@ -129,6 +227,14 @@ def install_pinned(npm: Path, prefix: Path, cli: str) -> Tuple[bool, str]:
         err = (result.stderr or result.stdout or "").strip()
         # npm errors are verbose — the tail usually has the cause
         return False, err[-600:] if err else f"npm exited with code {result.returncode}"
+    binary = native_binary(staging / "node_modules", cli)
+    if binary is None:
+        _remove_quietly(staging)
+        return False, f"The download brought no {name} program for this computer ({os_name}-{cpu}). Try again."
+    failure = _does_not_run(binary, name)
+    if failure is not None:
+        _remove_quietly(staging)
+        return False, failure
     # On Windows a rename meets a file another process holds (a scanner
     # reading the fresh tree, a CLI still running): the CLI that was there
     # is put back, never left under another name.
@@ -214,22 +320,131 @@ def failure_message(text: str) -> str:
     return last or "The sign-in process exited without a message."
 
 
+# -- what a kill ends (B-455) ---------------------------------------------------
+#
+# Through an npm shim the CLI is a grandchild of the process the node spawns
+# (claude.cmd → cmd.exe → claude.exe; codex → node codex.js → codex), and
+# ending that process alone left the CLI alive, its pipe open, able to finish
+# a device code after the page said the run had ended. On POSIX every sign-in
+# is a session of its own and a kill ends its process group. On Windows a
+# shim (.cmd, .bat) runs in a Job object, created suspended, put in the job,
+# then resumed — so nothing it starts is outside it — and a kill ends the
+# job; the CLI's own binary, the direct child, is ended alone. Both CLIs open
+# the browser from the CLI itself (ShellExecuteExW, rundll32 url.dll,
+# Start-Process, read in 2.1.332 and 0.174.0): a browser started cold that
+# way is inside the job, and ending the job would close it with every tab, so
+# the job is only where the CLI is a grandchild. On macOS LaunchServices
+# starts the browser under launchd, outside the session.
+
+_SHIMS = (".cmd", ".bat")
+_CREATE_SUSPENDED = 0x00000004
+
+
+def _is_shim(cmd: list) -> bool:
+    return sys.platform == "win32" and Path(str(cmd[0])).suffix.lower() in _SHIMS
+
+
+@functools.lru_cache(maxsize=1)
+def _kernel32():
+    """kernel32 with the prototypes a sign-in's job needs (handles are
+    pointer-wide: an undeclared restype would cut them to 32 bits), and the
+    Toolhelp thread record."""
+    import ctypes
+    from ctypes import wintypes
+
+    class THREADENTRY32(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ThreadID", wintypes.DWORD), ("th32OwnerProcessID", wintypes.DWORD),
+                    ("tpBasePri", wintypes.LONG), ("tpDeltaPri", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for fn, res, args in (
+            ("CreateJobObjectW", wintypes.HANDLE, (wintypes.LPVOID, wintypes.LPCWSTR)),
+            ("OpenProcess", wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)),
+            ("AssignProcessToJobObject", wintypes.BOOL, (wintypes.HANDLE, wintypes.HANDLE)),
+            ("TerminateJobObject", wintypes.BOOL, (wintypes.HANDLE, wintypes.UINT)),
+            ("CreateToolhelp32Snapshot", wintypes.HANDLE, (wintypes.DWORD, wintypes.DWORD)),
+            ("Thread32First", wintypes.BOOL, (wintypes.HANDLE, ctypes.POINTER(THREADENTRY32))),
+            ("Thread32Next", wintypes.BOOL, (wintypes.HANDLE, ctypes.POINTER(THREADENTRY32))),
+            ("OpenThread", wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)),
+            ("ResumeThread", wintypes.DWORD, (wintypes.HANDLE,)),
+            ("CloseHandle", wintypes.BOOL, (wintypes.HANDLE,))):
+        getattr(k32, fn).restype, getattr(k32, fn).argtypes = res, args
+    return k32, THREADENTRY32
+
+
+def _windows_job(pid: int):
+    """A Job object holding the suspended process `pid`, then that process
+    resumed (its threads, by the documented Toolhelp walk: Popen keeps no
+    thread handle). Returns the job's handle; raises OSError when the job
+    cannot hold it or nothing was resumed — the caller ends the process."""
+    import ctypes
+    k32, THREADENTRY32 = _kernel32()
+    process_set_quota, process_terminate, thread_suspend_resume, snapthread = 0x0100, 0x0001, 0x0002, 0x4
+    invalid_handle, resume_failed = ctypes.c_void_p(-1).value, 0xFFFFFFFF
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    process = k32.OpenProcess(process_set_quota | process_terminate, False, pid)
+    resumed, error = 0, None
+    try:
+        if not process or not k32.AssignProcessToJobObject(job, process):
+            error = ctypes.WinError(ctypes.get_last_error())
+        else:
+            snap = k32.CreateToolhelp32Snapshot(snapthread, 0)
+            if snap == invalid_handle:
+                error = ctypes.WinError(ctypes.get_last_error())
+            else:
+                entry = THREADENTRY32()
+                entry.dwSize = ctypes.sizeof(THREADENTRY32)
+                more = k32.Thread32First(snap, ctypes.byref(entry))
+                while more:
+                    if entry.th32OwnerProcessID == pid:
+                        thread = k32.OpenThread(thread_suspend_resume, False, entry.th32ThreadID)
+                        if thread:
+                            resumed += k32.ResumeThread(thread) != resume_failed
+                            k32.CloseHandle(thread)
+                    more = k32.Thread32Next(snap, ctypes.byref(entry))
+                k32.CloseHandle(snap)
+                if not resumed:
+                    error = OSError(f"no thread of process {pid} could be resumed")
+    finally:
+        if process:
+            k32.CloseHandle(process)
+    if error is not None:
+        k32.TerminateJobObject(job, 1)
+        k32.CloseHandle(job)
+        raise error
+    return job
+
+
 class AgentLogin:
     """One sign-in at a time for one agent. `start()` on a finished
     instance starts over; on a running one it returns the current
-    snapshot, so a second click is harmless."""
+    snapshot, so a second click is harmless.
+
+    `stored(started_at)` is the caller's look at the CLI's store after a
+    run this driver killed (the page's Cancel, the deadline, a sign-out):
+    True when the run left a credential there — a CLI killed between storing
+    it and its exit, or one the kill did not reach in time. Such a run ends
+    `completed`, as one that exited 0 does, and says it was stopped too
+    (`cancelled`, `timed_out`): its sign-in is the caller's to report."""
 
     def __init__(self, agent: str, cmd: list, popen_kwargs: dict,
                  on_change: Optional[Callable[[dict], None]] = None,
-                 flow: str = "browser", deadline: float = DEADLINE_SECONDS):
+                 flow: str = "browser", deadline: float = DEADLINE_SECONDS,
+                 stored: Optional[Callable[[float], bool]] = None):
         self.agent = agent
         self.flow = flow
         self._cmd = list(cmd)
         self._popen_kwargs = dict(popen_kwargs)
         self._on_change = on_change
         self._deadline = deadline
+        self._stored = stored
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
+        self._job = None
         self._timer: Optional[threading.Timer] = None
         self._text = ""
         self._cancelled = False
@@ -240,6 +455,8 @@ class AgentLogin:
         self._parsed = parse_output(agent, "")
         self._error: Optional[str] = None
         self._exit_code: Optional[int] = None
+        self._ending = False             # its process exited; its end is being read
+        self._completed = False
         self._started_at: Optional[float] = None
 
     # -- state ---------------------------------------------------------
@@ -267,6 +484,11 @@ class AgentLogin:
                 kwargs.pop(key, None)
             kwargs.update(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT)
+            shim = _is_shim(self._cmd)
+            if shim:
+                kwargs["creationflags"] = kwargs.get("creationflags", 0) | _CREATE_SUSPENDED
+            elif sys.platform != "win32":
+                kwargs["start_new_session"] = True
             self._text = ""
             self._cancelled = False
             self._cancelled_by = None
@@ -276,13 +498,30 @@ class AgentLogin:
             self._parsed = parse_output(self.agent, "")
             self._error = None
             self._exit_code = None
+            self._ending = False
+            self._completed = False
             self._started_at = time.time()
-            self._proc = subprocess.Popen(self._cmd, **kwargs)
+            proc = subprocess.Popen(self._cmd, **kwargs)
+            job = None
+            if shim:
+                try:
+                    job = _windows_job(proc.pid)
+                except OSError:
+                    # Created suspended: it ends only by a kill, and is
+                    # waited for only once that kill went through
+                    try:
+                        proc.kill()
+                    finally:
+                        proc.stdin.close()
+                        proc.stdout.close()
+                    proc.wait()
+                    raise
+            self._proc, self._job = proc, job
             self._timer = threading.Timer(self._deadline, self._expire)
             self._timer.daemon = True
             self._timer.start()
-            proc = self._proc
-            logger.info("%s sign-in started (%s flow, pid %s)", self.agent, self.flow, proc.pid)
+            logger.info("%s sign-in started (%s flow, pid %s%s)", self.agent, self.flow, proc.pid,
+                        ", a shim in a job" if job is not None else "")
         threading.Thread(target=self._read, args=(proc,), daemon=True,
                          name=f"{self.agent}-signin").start()
         return self.snapshot()
@@ -300,7 +539,7 @@ class AgentLogin:
             raise ValueError("Paste the code first")
         with self._lock:
             proc = self._proc
-            if proc is None or self._exit_code is not None:
+            if proc is None or self._exit_code is not None or self._ending:
                 raise RuntimeError("No sign-in is in progress")
             if not self._parsed["accepts_code"]:
                 raise RuntimeError("This sign-in does not take a pasted code")
@@ -321,12 +560,11 @@ class AgentLogin:
         name for why, which the run's end carries (`cancelled_by`) for the
         page to say."""
         with self._lock:
-            proc = self._proc
-            if proc is None or self._exit_code is not None:
+            if self._proc is None or self._exit_code is not None or self._ending:
                 return
             self._cancelled = True
             self._cancelled_by = by
-        self._kill(proc)
+            self._kill_locked()
 
     # -- internals -----------------------------------------------------
 
@@ -338,14 +576,15 @@ class AgentLogin:
             "running": running,
             "url": self._parsed["url"],
             "code": self._parsed["code"],
-            "accepts_code": running and self._parsed["accepts_code"],
+            "accepts_code": running and not self._ending and self._parsed["accepts_code"],
             "error": self._error,
             "timed_out": self._timed_out,
             "cancelled": self._cancelled,
             "cancelled_by": self._cancelled_by,
             "exit_code": self._exit_code,
-            # The CLI exited 0 on its own: it stored a fresh credential.
-            "completed": self._exit_code == 0 and self._error is None,
+            # The CLI exited 0, or a run the driver killed left a credential
+            # in the store (`stored`): either way a fresh sign-in.
+            "completed": self._completed,
             # A code went in from the page — else a browser callback ended
             # it (the tab the CLI opened itself, on the launcher).
             "code_sent": self._code_sent,
@@ -354,19 +593,32 @@ class AgentLogin:
 
     def _expire(self) -> None:
         with self._lock:
-            proc = self._proc
-            if proc is None or self._exit_code is not None:
+            if self._proc is None or self._exit_code is not None or self._ending:
                 return
             self._timed_out = True
+            self._kill_locked()
         logger.warning("%s sign-in timed out after %ds", self.agent, self._deadline)
-        self._kill(proc)
 
-    @staticmethod
-    def _kill(proc: subprocess.Popen) -> None:
+    def _kill_locked(self) -> None:
+        """End the run under way — its whole process group on POSIX, its job
+        on Windows when it is a shim, the CLI itself otherwise (§ what a
+        kill ends). Under the lock the run's end takes to close the job, so
+        a handle is never ended after it was closed: a kill and no wait."""
+        proc, job = self._proc, self._job
         try:
-            proc.kill()
+            if job is not None:
+                k32 = _kernel32()[0]
+                if not k32.TerminateJobObject(job, 1):
+                    import ctypes
+                    raise ctypes.WinError(ctypes.get_last_error())
+            elif sys.platform != "win32":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except ProcessLookupError:
+            logger.debug("%s sign-in: nothing left to end", self.agent)
         except OSError as e:
-            logger.debug("sign-in process kill: %s", e)
+            logger.warning("%s sign-in could not be ended: %s", self.agent, e)
 
     def _read(self, proc: subprocess.Popen) -> None:
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -392,25 +644,45 @@ class AgentLogin:
             # sign-in would look alive forever: end it and say so.
             logger.exception("%s sign-in reader failed", self.agent)
             reader_failed = True
-            self._kill(proc)
+            with self._lock:
+                self._kill_locked()
         rc = proc.wait()
+        with self._lock:
+            # From here a Cancel or the deadline has nothing to end, and
+            # changes nothing the end reads (the store's look takes seconds)
+            self._ending = True
+            offered = self._parsed["accepts_code"]
+            killed = reader_failed or self._timed_out or self._cancelled
+            started_at = self._started_at
+        if offered:
+            self._notify()                   # the code box goes: nothing reads a code now
+        landed = rc != 0 and killed and self._landed(started_at)
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
+            if self._job is not None:
+                _kernel32()[0].CloseHandle(self._job)
+                self._job = None
             self._exit_code = rc
-            if reader_failed:
+            self._completed = rc == 0 or landed
+            if self._completed:
+                self._error = None
+            elif reader_failed:
                 self._error = "Sautium could not read the sign-in process — see the log."
             elif self._timed_out:
                 self._error = "Sign-in timed out — start again when you are ready."
             elif self._cancelled:
                 self._error = None
-            elif rc != 0:
+            else:
                 self._error = failure_message(self._text)
             try:
                 proc.stdin.close()
             except OSError:
                 pass
+        if landed:
+            logger.warning("%s sign-in was stopped, but the CLI had stored its credential first: "
+                           "a sign-in, said as one", self.agent)
         if self._error:
             logger.warning("%s sign-in ended: rc=%s — %s", self.agent, rc, self._error)
         else:
@@ -419,6 +691,18 @@ class AgentLogin:
                 how = f" (cancelled: {self._cancelled_by})" if self._cancelled_by else " (cancelled)"
             logger.info("%s sign-in ended: rc=%s%s", self.agent, rc, how)
         self._notify()
+
+    def _landed(self, started_at: float) -> bool:
+        """After a kill: the caller's look at the store (`stored`), as a
+        completion's end looks. A look that fails is no evidence, and the
+        run still ends."""
+        if self._stored is None:
+            return False
+        try:
+            return bool(self._stored(started_at))
+        except Exception:
+            logger.exception("%s sign-in: the store could not be read after the kill", self.agent)
+            return False
 
     def _notify(self) -> None:
         if self._on_change is None:

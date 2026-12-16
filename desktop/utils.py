@@ -18,7 +18,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import psutil
 
-from desktop.agent_login import UPDATES_SHUT
+from desktop.agent_login import UPDATES_SHUT, native_binary
 
 logger = logging.getLogger(__name__)
 
@@ -172,18 +172,15 @@ def get_claude_executable() -> Optional[Path]:
     """Path to the native Claude Code binary, bypassing npm's shim.
 
     The .cmd shim on Windows runs through cmd.exe (8191-character limit,
-    and its own parsing); the native binary (`bin/claude.exe`, same name
-    on every platform — postinstall copies the platform-matched binary
-    over the placeholder) is started by CreateProcessW (32,767). No call
-    puts text on Claude's command line since 2026-11-19 (the prompt is a
-    file, the message stdin). Lookup order: bundled prefix → npm
-    shim in PATH redirected to its sibling .exe → raw shim as last resort."""
-    bin_rel = (
-        Path("node_modules") / "@anthropic-ai" / "claude-code"
-        / "bin" / "claude.exe"
-    )
-    bundled = get_claude_prefix() / bin_rel
-    if bundled.is_file():
+    and its own parsing); the native binary is started by CreateProcessW
+    (32,767). No call puts text on Claude's command line since 2026-11-19
+    (the prompt is a file, the message stdin). Lookup order: the prefix's
+    platform package (agent_login.native_binary — never its `bin/claude.exe`,
+    a placeholder until the vendor's postinstall replaces it) → npm shim in
+    PATH redirected to its sibling `bin/claude.exe` (an install of the
+    person's own, its postinstall run) → raw shim as last resort."""
+    bundled = native_binary(get_claude_prefix() / "node_modules", "claude-code")
+    if bundled is not None:
         return bundled
 
     shim = shutil.which("claude")
@@ -283,7 +280,9 @@ def claude_auth_verified(timeout: float = 90.0) -> bool:
 
 def install_claude_runtime(progress_cb=None) -> Tuple[bool, str]:
     """Claude Code into its prefix at the release's pin: `npm ci` of the
-    tree's package.json and lockfile (agent_login.install_pinned).
+    tree's package.json and lockfile (agent_login.install_pinned), its
+    program run before it is kept — a broken install fails here, in the
+    returned message, never at its first use.
 
     Long-running and network-dependent — call from a worker thread. The
     caller is responsible for verifying Node is present (use
@@ -298,8 +297,6 @@ def install_claude_runtime(progress_cb=None) -> Tuple[bool, str]:
     ok, msg = install_pinned(npm, get_claude_prefix(), "claude-code")
     if not ok:
         return False, msg
-    if get_claude_executable() is None:
-        return False, "Install reported success but claude binary not found in prefix"
     return True, "Claude Code installed"
 
 
@@ -320,35 +317,17 @@ def get_codex_prefix() -> Path:
     return base / "Sautium" / "codex-prefix"
 
 
-def _codex_native_binary(node_modules: Path) -> Optional[Path]:
-    """Native codex binary under a node_modules dir. The JS shim
-    `bin/codex.js` spawns a platform binary from a separate platform
-    package (`@openai/codex-<os>-<arch>/vendor/<triple>/bin/codex[.exe]`)
-    — and npm places that package HOISTED next to @openai/codex on
-    local `--prefix` installs but NESTED inside it on global installs
-    (measured both, 2026-08-23; the nested-only assumption made the
-    wizard report "binary not found in prefix" right after a successful
-    install). Callers pass every candidate node_modules dir; the rust
-    triple is globbed so target renames don't break lookup."""
-    plat = {"win32": "win32", "darwin": "darwin"}.get(sys.platform, "linux")
-    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
-    exe = "codex.exe" if sys.platform == "win32" else "codex"
-    vendor = node_modules / "@openai" / f"codex-{plat}-{arch}" / "vendor"
-    if not vendor.is_dir():
-        return None
-    for cand in sorted(vendor.glob(f"*/bin/{exe}")):
-        if cand.is_file():
-            return cand
-    return None
-
-
 def get_codex_executable() -> Optional[Path]:
     """Prefer the native binary (skips the node shim hop); a shim is the
     fallback. The assistant prompt travels as an instructions file on disk,
     so codex's argv is its flags and the chat's message — under cmd.exe's
-    8191-character cap through a shim. Shim priority: the
-    prefix's own node_modules/.bin (survives any future vendor-layout
-    change) before whatever is on PATH."""
+    8191-character cap through a shim. The JS shim `bin/codex.js` spawns
+    the platform package's binary (agent_login.native_binary), which npm
+    places HOISTED next to @openai/codex on local `--prefix` installs but
+    NESTED inside it on global installs (measured both, 2026-08-23): every
+    candidate node_modules dir is asked. Shim priority: the prefix's own
+    node_modules/.bin (survives any future vendor-layout change) before
+    whatever is on PATH."""
     prefix_nm = get_codex_prefix() / "node_modules"
     nm_candidates = [
         prefix_nm,                                          # local --prefix: hoisted
@@ -374,7 +353,7 @@ def get_codex_executable() -> Optional[Path]:
         shim_candidates.append(Path(path_shim))
 
     for nm in nm_candidates:
-        native = _codex_native_binary(nm)
+        native = native_binary(nm, "codex")
         if native is not None:
             return native
     return shim_candidates[0] if shim_candidates else None
@@ -465,8 +444,8 @@ def codex_auth_verified(timeout: float = 90.0) -> bool:
 
 
 def install_codex_runtime(progress_cb=None) -> Tuple[bool, str]:
-    """Codex into its prefix at the release's pin (agent_login.install_pinned).
-    Long-running and network-dependent — call from a worker thread; caller
+    """Codex into its prefix at the release's pin (agent_login.install_pinned),
+    its program run before it is kept. Long-running and network-dependent — call from a worker thread; caller
     verifies Node first (`detect_node_version()`)."""
     from desktop.agent_login import install_pinned
     npm = get_npm_executable()
@@ -477,8 +456,6 @@ def install_codex_runtime(progress_cb=None) -> Tuple[bool, str]:
     ok, msg = install_pinned(npm, get_codex_prefix(), "codex")
     if not ok:
         return False, msg
-    if get_codex_executable() is None:
-        return False, "Install reported success but codex binary not found in prefix"
     return True, "Codex installed"
 
 

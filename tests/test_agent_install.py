@@ -12,11 +12,13 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -318,11 +320,45 @@ if os.environ.get("FAKE_NPM_FAIL"):
     sys.exit(1)
 prefix = args[args.index("--prefix") + 1]
 with open(os.path.join(prefix, "package.json"), encoding="utf-8") as f:
-    (version,) = json.load(f)["dependencies"].values()
-os.makedirs(os.path.join(prefix, "node_modules"))
-with open(os.path.join(prefix, "node_modules", "installed"), "w", encoding="utf-8") as f:
+    ((package, version),) = json.load(f)["dependencies"].items()
+nm = os.path.join(prefix, "node_modules")
+os.makedirs(nm)
+with open(os.path.join(nm, "installed"), "w", encoding="utf-8") as f:
     f.write(version)
+# As npm 10 and 11 lay the release's lockfiles (measured 2026-12-15): the main
+# package, Claude Code's with its placeholder, and the one platform package
+# --os/--cpu name, exiting 0 whatever its program is or whether it came
+named = dict(a[2:].split("=", 1) for a in args if a.startswith(("--os=", "--cpu=")))
+if package == "@anthropic-ai/claude-code":
+    placeholder = os.path.join(nm, "@anthropic-ai", "claude-code", "bin", "claude.exe")
+    os.makedirs(os.path.dirname(placeholder))
+    with open(placeholder, "w", encoding="utf-8") as f:
+        f.write('echo "Error: claude native binary not installed." >&2\nexit 1\n')
+    os.chmod(placeholder, 0o755)
+lays = os.environ.get("FAKE_NPM_LAYS", "program")
+if named and lays != "nothing":
+    platform = f"{named['os']}-{named['cpu']}"
+    exe = ".exe" if named["os"] == "win32" else ""
+    binary = (os.path.join(nm, "@anthropic-ai", f"claude-code-{platform}", f"claude{exe}")
+              if package == "@anthropic-ai/claude-code" else
+              os.path.join(nm, "@openai", f"codex-{platform}", "vendor", "triple", "bin", f"codex{exe}"))
+    os.makedirs(os.path.dirname(binary))
+    with open(binary, "w", encoding="utf-8") as f:
+        f.write(f"#!{sys.executable}\nprint('{version}')\n" if lays == "program"
+                else 'echo "Error: claude native binary not installed." >&2\nexit 1\n')
+    os.chmod(binary, 0o755)
 '''
+
+
+@pytest.fixture
+def fake_npm(tmp_path, monkeypatch):
+    """npm as the launcher runs it, writing what it was asked to a log."""
+    npm = tmp_path / "npm"
+    npm.write_text("#!" + sys.executable + "\n" + FAKE_NPM, encoding="utf-8")
+    npm.chmod(0o755)
+    log = tmp_path / "npm.log"
+    monkeypatch.setenv("FAKE_NPM_LOG", str(log))
+    return types.SimpleNamespace(path=npm, asked=lambda: json.loads(log.read_text().splitlines()[-1]))
 
 
 def test_the_launcher_installs_a_cli_by_the_tree_s_lockfile_and_keeps_the_old_one_on_failure(tmp_path, monkeypatch):
@@ -350,6 +386,173 @@ def test_the_launcher_installs_a_cli_by_the_tree_s_lockfile_and_keeps_the_old_on
     assert agent_login.at_pin(prefix, "claude-code")
     assert (prefix / "node_modules" / "installed").read_text() == claude_code.pinned_version("claude-code")
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("claude-prefix")) == ["claude-prefix"]
+
+
+def _launcher_prefix(tmp_path, monkeypatch, cli="claude-code"):
+    """The launcher's prefix for `cli` under a data root of the test's, and
+    no CLI of the person's own on PATH."""
+    from desktop import utils
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(utils.shutil, "which", lambda name: None)
+    return utils.get_claude_prefix() if cli == "claude-code" else utils.get_codex_prefix()
+
+
+@pytest.mark.parametrize("cli", ["claude-code", "codex"])
+def test_the_install_names_this_machine_and_runs_no_vendor_script(fake_npm, tmp_path, monkeypatch, cli):
+    """B-462: the Mac launcher's `npm ci` exited 0 with Claude Code's
+    placeholder left in bin/claude.exe — the vendor's postinstall had not
+    replaced it (the person's npm config, a Rosetta Node, a package that did
+    not come all leave it so) — and the first spawn failed with "Exec format
+    error". The install names the platform, keeps the vendor's scripts out,
+    and the launcher runs the platform package's own program."""
+    from desktop import agent_login, utils
+    prefix = _launcher_prefix(tmp_path, monkeypatch, cli)
+    assert agent_login.install_pinned(fake_npm.path, prefix, cli) == (True, "installed")
+    os_name, cpu = agent_login.npm_platform()
+    asked = fake_npm.asked()
+    assert {"--ignore-scripts", "--include=optional", f"--os={os_name}", f"--cpu={cpu}"} <= set(asked)
+    found = utils.get_claude_executable() if cli == "claude-code" else utils.get_codex_executable()
+    assert found == agent_login.native_binary(prefix / "node_modules", cli)
+    assert f"{cli}-{os_name}-{cpu}" in str(found)
+    assert subprocess.run([str(found)], capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("lays, says", [
+    ("placeholder", "The installed Claude Code program does not run on this computer: "
+                    "[Errno 8] Exec format error"),
+    ("nothing", "The download brought no Claude Code program for this computer"),
+])
+def test_an_install_whose_program_does_not_run_fails_at_install_and_keeps_the_old_one(
+        fake_npm, tmp_path, monkeypatch, lays, says):
+    from desktop import agent_login
+    prefix = _launcher_prefix(tmp_path, monkeypatch)
+    (prefix / "node_modules").mkdir(parents=True)
+    (prefix / "package.json").write_text('{"dependencies": {"@anthropic-ai/claude-code": "^2.1.200"}}')
+    monkeypatch.setenv("FAKE_NPM_LAYS", lays)
+    ok, msg = agent_login.install_pinned(fake_npm.path, prefix, "claude-code")
+    assert not ok and msg.startswith(says)
+    assert (prefix / "package.json").read_text().count("^2.1.200") == 1       # the old one stays
+    assert sorted(p.name for p in prefix.parent.iterdir()) == ["claude-prefix"]
+
+
+def test_the_launcher_never_runs_the_placeholder_an_earlier_install_left(tmp_path, monkeypatch):
+    """A prefix laid before 2026-12-15 whose postinstall did not run: its
+    platform package, when it came, is the program; without one there is no
+    Claude Code here — never the placeholder."""
+    from desktop import agent_login, utils
+    prefix = _launcher_prefix(tmp_path, monkeypatch)
+    placeholder = prefix / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    placeholder.parent.mkdir(parents=True)
+    placeholder.write_text('echo "Error: claude native binary not installed." >&2\nexit 1\n')
+    placeholder.chmod(0o755)
+    assert utils.get_claude_executable() is None
+    os_name, cpu = agent_login.npm_platform()
+    program = prefix / "node_modules" / "@anthropic-ai" / f"claude-code-{os_name}-{cpu}" / "claude"
+    program.parent.mkdir(parents=True)
+    program.write_text(f"#!{sys.executable}\nprint('2.1.332')\n")
+    program.chmod(0o755)
+    assert utils.get_claude_executable() == program
+
+
+def test_an_install_whose_program_the_system_ends_at_its_start_fails_at_install(
+        fake_npm, tmp_path, monkeypatch):
+    """A build this processor cannot run starts and is ended by a signal
+    (SIGILL: an x64 build that needs AVX, under Rosetta). The signal is
+    the answer's here, not a real one: a crash's core would be captured."""
+    from desktop import agent_login
+    prefix = _launcher_prefix(tmp_path, monkeypatch)
+    run = subprocess.run
+
+    def ended(cmd, **kwargs):
+        if cmd[1:] == ["--version"]:
+            return subprocess.CompletedProcess(cmd, -signal.SIGILL, stdout="", stderr="")
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(agent_login.subprocess, "run", ended)
+    ok, msg = agent_login.install_pinned(fake_npm.path, prefix, "claude-code")
+    assert (ok, msg) == (False, "The installed Claude Code program was ended by the system: Illegal instruction")
+    assert not prefix.exists()
+
+
+@pytest.mark.parametrize("system, machine, translated, expected", [
+    ("darwin", "arm64", None, ("darwin", "arm64")),
+    ("darwin", "x86_64", "1", ("darwin", "arm64")),     # a Python under Rosetta on Apple silicon
+    ("darwin", "x86_64", "0", ("darwin", "x64")),       # an Intel Mac
+    ("darwin", "x86_64", "", ("darwin", "x64")),        # a macOS without the key
+    ("win32", "AMD64", None, ("win32", "x64")),
+    ("win32", "ARM64", None, ("win32", "arm64")),
+    ("linux", "aarch64", None, ("linux", "arm64")),
+    ("linux", "x86_64", None, ("linux", "x64")),
+])
+def test_the_install_names_the_machine_s_own_processor(monkeypatch, system, machine, translated, expected):
+    """B-462's third road: an x64 interpreter under Rosetta reads x86_64 on
+    Apple silicon, and Claude Code's x64 build does not run there."""
+    from desktop import agent_login
+    asked = []
+
+    def run(cmd, **kwargs):
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{translated}\n", stderr="")
+
+    monkeypatch.setattr(agent_login.sys, "platform", system)
+    monkeypatch.setattr(agent_login.platform, "machine", lambda: machine)
+    monkeypatch.setattr(agent_login.subprocess, "run", run)
+    agent_login.npm_platform.cache_clear()
+    try:
+        assert agent_login.npm_platform() == expected
+    finally:
+        agent_login.npm_platform.cache_clear()
+    assert asked == ([] if translated is None else [["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"]])
+
+
+def test_only_a_windows_cmd_or_bat_runs_in_a_job(monkeypatch):
+    """B-455: the Job object is for a shim, whose CLI is a grandchild; the
+    CLI's own binary is ended alone (a browser it starts cold is in its job)."""
+    from desktop import agent_login
+    monkeypatch.setattr(agent_login.sys, "platform", "win32")
+    assert agent_login._is_shim([r"C:\Users\someone\AppData\Roaming\npm\claude.cmd", "auth", "login"])
+    assert agent_login._is_shim(["codex.BAT", "login"])
+    assert not agent_login._is_shim([r"C:\prefix\node_modules\@anthropic-ai\claude-code-win32-x64\claude.exe"])
+    assert not agent_login._is_shim(["codex"])
+    monkeypatch.setattr(agent_login.sys, "platform", "darwin")
+    assert not agent_login._is_shim(["claude.cmd"])
+
+
+def _agents_to_pin():
+    """desktop/launcher.py's _agents_to_pin, read out of its source:
+    customtkinter is not in the suite's image (as
+    tests/test_identity_missing_db.py reads the launcher's methods)."""
+    import ast
+    import logging
+    import textwrap
+    source = (Path(__file__).resolve().parent.parent / "desktop" / "launcher.py").read_text(encoding="utf-8")
+    [cls] = [n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "LauncherApp"]
+    [method] = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name == "_agents_to_pin"]
+    ns = {"logger": logging.getLogger("launcher")}
+    exec(textwrap.dedent(ast.get_source_segment(source, method)), ns)
+    return lambda: ns["_agents_to_pin"](None, lambda message: None)
+
+
+def test_a_start_installs_again_a_prefix_at_the_pin_without_this_machine_s_program(tmp_path, monkeypatch):
+    from desktop import agent_login, utils
+    prefix = _launcher_prefix(tmp_path, monkeypatch)
+    (prefix / "node_modules" / "@anthropic-ai" / "claude-code" / "bin").mkdir(parents=True)
+    for f in agent_login.PINNED_FILES:
+        shutil.copyfile(agent_login.AGENT_TREES / "claude-code" / f, prefix / f)
+    assert agent_login.at_pin(prefix, "claude-code")
+    installed = []
+    monkeypatch.setattr(utils, "install_claude_runtime", lambda: installed.append("claude-code") or (True, ""))
+    monkeypatch.setattr(utils, "install_codex_runtime", lambda: installed.append("codex") or (True, ""))
+    start = _agents_to_pin()
+    start()
+    assert installed == ["claude-code"]                   # Codex was never installed here
+
+    os_name, cpu = agent_login.npm_platform()
+    program = prefix / "node_modules" / "@anthropic-ai" / f"claude-code-{os_name}-{cpu}" / "claude"
+    program.parent.mkdir(parents=True)
+    program.write_text("#!/bin/sh\n")
+    start()
+    assert installed == ["claude-code"]
 
 
 def _checked_in_a_thread():

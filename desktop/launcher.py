@@ -453,18 +453,22 @@ class LauncherApp(ctk.CTk):
         self._check_updates_background()
 
     def _agents_to_pin(self, progress) -> None:
-        """An update that moved an agent CLI's pin: the CLI installed in its
+        """An update that moved an agent CLI's pin, or a prefix without the
+        program this machine runs (an install made before 2026-12-15 that
+        left Claude Code's placeholder, B-462): the CLI installed in its
         prefix is installed again at this release's version, before the
         backend that runs it starts (B-174). A CLI never installed here is
         left to the person's pick; a failed install (offline) leaves the
         one in place and says so in the log — the next start tries again."""
         from desktop import utils
-        from desktop.agent_login import at_pin
+        from desktop.agent_login import at_pin, native_binary
         for cli, name, prefix, install in (
                 ("claude-code", "Claude Code", utils.get_claude_prefix(), utils.install_claude_runtime),
                 ("codex", "Codex", utils.get_codex_prefix(), utils.install_codex_runtime)):
             try:
-                if not (prefix / "node_modules").is_dir() or at_pin(prefix, cli):
+                if not (prefix / "node_modules").is_dir():
+                    continue
+                if at_pin(prefix, cli) and native_binary(prefix / "node_modules", cli) is not None:
                     continue
                 progress(f"Installing this release's {name}...")
                 ok, msg = install()

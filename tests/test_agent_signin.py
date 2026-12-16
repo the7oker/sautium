@@ -17,7 +17,9 @@ database tests run on the module's scratch database (conftest.scratch_dsn),
 the connection pool pointed at it.
 """
 
+import math
 import select
+import signal
 import stat
 import subprocess
 import sys
@@ -43,19 +45,27 @@ CODEX_REFUSAL = ("unexpected status 401 Unauthorized: Your access token could no
                  "out and sign in again.")
 
 FAKE_CLAUDE_BODY = r'''
-import json, os, sys
+import json, os, sys, time
 
 args = sys.argv[1:]
 with open(os.environ["FAKE_CLI_LOG"], "a", encoding="utf-8") as log:
     log.write(" ".join(args[:2]) + "\n")
+# A sign-in a login run stored: the account it names
+store = os.environ.get("FAKE_CLAUDE_STORE", "")
 
 if args[:2] == ["auth", "status"]:
-    logged_in = os.environ["FAKE_LOGGED_IN"] == "1"
+    if os.environ.get("FAKE_SILENT_UNTIL_STORED") and not os.path.exists(store):
+        print("Unexpected token in JSON")
+        sys.exit(1)
+    logged_in = os.environ["FAKE_LOGGED_IN"] == "1" or os.path.exists(store)
     status = {"loggedIn": logged_in, "authMethod": "claude.ai" if logged_in else "none",
               "apiProvider": "firstParty"}
     if logged_in:
-        status.update(email=os.environ.get("FAKE_EMAIL", "owner@example.com"),
-                      orgName="Owner's Organization", subscriptionType="max")
+        email = os.environ.get("FAKE_EMAIL", "owner@example.com")
+        if os.path.exists(store):
+            with open(store, encoding="utf-8") as f:
+                email = f.read()
+        status.update(email=email, orgName="Owner's Organization", subscriptionType="max")
     print(json.dumps(status, indent=2))
     sys.exit(0 if logged_in else 1)
 
@@ -73,6 +83,14 @@ if os.environ["FAKE_CALL"] == "too_old":
                           "session_id": "s-1", "errors": [words],
                           "startup_failure_reason": "cli_version_too_old"}))
     sys.exit(1)
+
+if args[:2] == ["auth", "login"] and os.environ.get("FAKE_CLAUDE_LOGIN"):
+    # Killed after it stored the account (or before storing anything)
+    if os.environ["FAKE_CLAUDE_LOGIN"] == "store-then-hang":
+        with open(store, "w", encoding="utf-8") as f:
+            f.write(os.environ["FAKE_NEW_EMAIL"])
+    print("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true", flush=True)
+    time.sleep(60)
 
 if args[:2] == ["auth", "login"]:
     print("Opening browser to sign in...")
@@ -117,8 +135,12 @@ if args[:1] == ["login"]:
     print("1. Open this link in your browser and sign in to your account")
     print("   https://auth.openai.com/codex/device")
     print("2. Enter this one-time code (expires in 15 minutes)")
+    if os.environ["FAKE_CODEX_LOGIN"] == "store-then-wait":
+        # Killed after it stored the sign-in
+        with open(auth, "w", encoding="utf-8") as f:
+            f.write('{"auth_mode": "chatgpt"}')
     print("   ABCD-EFGHI", flush=True)
-    if os.environ["FAKE_CODEX_LOGIN"] == "wait":
+    if os.environ["FAKE_CODEX_LOGIN"] in ("wait", "store-then-wait"):
         time.sleep(60)
     with open(auth, "w", encoding="utf-8") as f:
         f.write("{}")
@@ -401,7 +423,9 @@ def test_a_look_reads_whose_sign_in_it_is_and_a_switch_shows(cli, monkeypatch):
     monkeypatch.setenv("FAKE_EMAIL", "partner@example.com")   # the other account
     looks = cli.looks()
     _wait_for_exit(lambda cb: claude_code.prepare_signin(cb)())
-    assert cli.looks() == looks + 1
+    # The store before the run (what a stopped run's end reads against,
+    # B-455) and the look after it
+    assert cli.looks() == looks + 2
     assert claude_code.auth.verdict()["account"]["email"] == "partner@example.com"
 
     claude_code.auth.refused(REFUSAL)
@@ -607,6 +631,129 @@ def test_a_codex_sign_in_replaced_by_another_flow_leaves_the_verdict_alone(codex
     assert first_exited.wait(30)
     assert flips == []                            # never "signed out" halfway
     assert codex_cli.auth.signed_in()
+
+
+def _placeholder(tmp_path) -> Path:
+    """Claude Code's bin/claude.exe as npm lays it, before the vendor's
+    postinstall puts the platform's program in its place: shell text with
+    no #!, which exec refuses (ENOEXEC)."""
+    path = tmp_path / "claude.exe"
+    path.write_text('echo "Error: claude native binary not installed." >&2\nexit 1\n')
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="ENOEXEC of a script with no #! is POSIX's")
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+@pytest.mark.parametrize("how, reason", [("placeholder", "Exec format error"),
+                                         ("ended", "Illegal instruction")])
+def test_a_program_that_cannot_run_here_is_said_never_read_as_signed_in(cli, codex, tmp_path, monkeypatch,
+                                                                        agent, how, reason):
+    """B-462: on the Mac launcher the found binary was the placeholder; the
+    status look could not start it, which read as "no evidence against the
+    sign-in" — the AI screen said ready, and every turn failed. So does a
+    build the processor cannot run, which the system ends at its start
+    (SIGILL; the answer's here, not a real crash, whose core would be
+    captured). The look that cannot run the program is a state of its own;
+    one that runs it ends that state."""
+    module = claude_code if agent == "claude" else codex_cli
+    found = "get_claude_executable" if agent == "claude" else "get_codex_executable"
+    runnable = getattr(module, found)()
+    if how == "placeholder":
+        monkeypatch.setattr(module, found, lambda: _placeholder(tmp_path))
+    else:
+        run = subprocess.run
+        monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(
+            cmd, -signal.SIGILL, stdout="", stderr=""))
+    assert module.get_state(fresh=True) == "cannot_run"
+    assert module.auth.cannot_run()["reason"] == reason
+    since = module.auth.cannot_run()["since"]
+    assert module.get_state(fresh=True) == "cannot_run"
+    assert module.auth.cannot_run()["since"] == since             # one episode, its onset kept
+
+    if how == "placeholder":
+        monkeypatch.setattr(module, found, lambda: runnable)
+    else:
+        monkeypatch.setattr(subprocess, "run", run)
+    assert module.get_state(fresh=True) == "ready"
+    assert module.auth.cannot_run() is None
+
+
+def _stopped(start, cancel, shown) -> dict:
+    """Start a sign-in, cancel it once `shown(snap)`, and return its end."""
+    ended, exited = {}, threading.Event()
+
+    def on_change(snap):
+        if snap["running"] and shown(snap):
+            threading.Thread(target=cancel).start()
+        if not snap["running"]:
+            ended.update(snap)
+            exited.set()
+
+    start(on_change)
+    assert exited.wait(30)
+    return ended
+
+
+def test_a_codex_sign_in_stopped_after_it_stored_chatgpt_is_a_sign_in(codex, monkeypatch):
+    """B-455: a kill that came after `codex login` stored its sign-in ends
+    a run that signed the node in, and says so as a completion does — never
+    "signed out" halfway (its exit observes the store)."""
+    flips = []
+    assert codex_cli.auth.signed_in()
+    codex_cli.auth.on_change(flips.append)
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", "store-then-wait")
+
+    ended = _stopped(lambda cb: codex_cli.prepare_signin(cb, device=True)(), codex_cli.cancel_signin,
+                     lambda snap: snap["code"])
+    assert ended["completed"] and ended["cancelled"] and ended["error"] is None
+    assert flips == [] and codex_cli.auth.signed_in()
+    assert codex_cli.codex_auth_method() == "chatgpt"
+
+
+def test_a_codex_store_is_the_run_s_own_only_when_new_and_a_chatgpt_sign_in(codex):
+    codex.write_text('{"auth_mode": "chatgpt"}', encoding="utf-8")
+    written = codex.stat().st_mtime
+    assert codex_cli.chatgpt_stored_since(written)
+    # A file system of whole seconds stamps a write in the run's first second
+    # before its start
+    assert codex_cli.chatgpt_stored_since(math.floor(written) + 0.9)
+    assert not codex_cli.chatgpt_stored_since(written + 1)
+    codex.write_text('{"auth_mode": "apikey"}', encoding="utf-8")
+    assert not codex_cli.chatgpt_stored_since(codex.stat().st_mtime)
+    codex.unlink()
+    assert not codex_cli.chatgpt_stored_since(0)
+
+
+@pytest.mark.parametrize("before, login, new_email, signs_in", [
+    ("0", "store-then-hang", "owner@example.com", True),     # signed out, then in
+    ("1", "store-then-hang", "other@example.com", True),     # a switch of accounts
+    ("1", "store-then-hang", "owner@example.com", False),    # the same account again: no change
+    ("1", "hang", None, False),                              # stopped before it stored anything
+    ("0", "hang", None, False),
+    ("silent", "store-then-hang", "owner@example.com", True),  # nothing known before, signed in after
+])
+def test_a_claude_sign_in_stopped_is_one_only_when_the_store_changed(
+        cli, tmp_path, monkeypatch, caplog, before, login, new_email, signs_in):
+    """The store before the run is the CLI's own answer: the verdict reads
+    "signed in" where a look had no answer, and a sign-in made from there
+    would go unsaid — said instead, and the log says on what."""
+    silent = before == "silent"
+    if silent:
+        monkeypatch.setenv("FAKE_SILENT_UNTIL_STORED", "1")
+        before = "0"
+    monkeypatch.setenv("FAKE_LOGGED_IN", before)
+    monkeypatch.setenv("FAKE_CLAUDE_STORE", str(tmp_path / "stored-account"))
+    monkeypatch.setenv("FAKE_CLAUDE_LOGIN", login)
+    if new_email:
+        monkeypatch.setenv("FAKE_NEW_EMAIL", new_email)
+
+    ended = _stopped(lambda cb: claude_code.prepare_signin(cb)(), claude_code.cancel_signin,
+                     lambda snap: snap["url"])
+    assert ended["cancelled"] and ended["error"] is None
+    assert ended["completed"] is signs_in
+    assert ("the look before it gave no answer" in caplog.text) is silent
+    assert claude_code.get_state() == ("ready" if before == "1" or signs_in else "not_authed")
 
 
 def test_the_codex_notice_is_raised_only_while_the_assistant_runs_on_it(codex, cur):

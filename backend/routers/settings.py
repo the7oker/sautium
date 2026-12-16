@@ -1970,7 +1970,7 @@ def _signin_changed(agent: str, snap: Dict[str, Any]) -> None:
                 started = {}          # a run this node's pages did not start, or one a newer start replaced
         report_change(f"change.signin.{agent}", started.get("address"), act=started.get("act", ""))
     _diag_observe_agent(agent, state)
-    if snap.get("timed_out") or snap.get("error"):
+    if not snap.get("completed") and (snap.get("timed_out") or snap.get("error")):
         from desktop.p2p import diag_events
         kind = "agent.signin_timeout" if snap.get("timed_out") else "agent.signin_failed"
         with get_conn() as conn:
@@ -3370,6 +3370,7 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
         "signed_in_at":   changed_at("change.signin.claude") if state == "ready" else None,
         "auth":           auth.verdict() if claude else None,
         "version_refused": auth.version_refused(),
+        "cannot_run":     auth.cannot_run() if claude else None,
         # An image that fetches Claude Code at its first pick: where that stands
         "agent_install":  agent_install.snapshot() if agent_install.on_demand() else None,
     }
@@ -3379,7 +3380,9 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
 def post_claude_install() -> Dict[str, Any]:
     """Install Claude Code in a worker thread: on an image that fetches it,
     the release's pinned version from npm, checked (agent_install); on the
-    launcher, `npm install @anthropic-ai/claude-code`. Returns at once; its
+    launcher, the release's pin by `npm ci`, its program run before it is
+    kept (agent_login.install_pinned) — the AI screen's "Install again" of a
+    program that cannot run here too. Returns at once; its
     progress and end are the Library's word `claude`, after which the page
     reads /state again. Idempotent — calling while a job is already running
     returns the in-flight state."""
@@ -3580,12 +3583,13 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
         "signed_in_at":   changed_at("change.signin.codex") if state == "ready" else None,
         "auth":           codex_cli.auth.verdict() if codex else None,
         "version_refused": codex_cli.auth.version_refused(),
+        "cannot_run":     codex_cli.auth.cannot_run() if codex else None,
     }
 
 
 @router.post("/ai/codex/install")
 def post_codex_install() -> Dict[str, Any]:
-    """Kick off `npm install @openai/codex` in a worker thread —
+    """Codex at the release's pin in a worker thread (agent_login.install_pinned) —
     mirror of /ai/claude/install."""
     import threading
     import codex_cli
