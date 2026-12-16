@@ -60,11 +60,18 @@ def coverage(db: Session) -> Dict[str, int]:
     return coverage_of(db, pending_sql)
 
 
+# The line of a track's text that carries its artist's tags — Last.fm's
+# (artist_tags): a vector of such a text is marked derived from Last.fm
+# (text_embeddings.lastfm_tags), for 9.3's step (lastfm_layer.forget_all)
+ARTIST_STYLE = "Artist style: "
+
+
 def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
-                 rows: List[Tuple[Any, Optional[int], Optional[str], np.ndarray]],
-                 fixed: Optional[Dict[str, int]] = None) -> List[str]:
+                 rows: List[Tuple[Any, Optional[int], np.ndarray]],
+                 fixed: Optional[Dict[str, int]] = None,
+                 each: Optional[Dict[str, Tuple[str, list]]] = None) -> List[str]:
     """Write one batch of the text model's vectors into `table` — `rows` are
-    (owner id, chunk index, chunk text, vector), the chunk None for a table of
+    (owner id, chunk index, vector), the chunk None for a table of
     one vector an owner (text_embeddings) — in one statement that takes each
     owner's row of `owners` FOR KEY SHARE: an owner the canon merged or removed
     while the batch was encoded is not there to take and is skipped, and none
@@ -79,17 +86,24 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
     each flushed row by row, and one owner merged under a batch failed the
     flush and the session with it — the rest of the batch was lost, or rolled
     back while counted written (MASTER-PI F23, NODE-FIXES-2 B-210). `fixed`
-    names columns every row of the batch takes the same value of."""
+    names columns every row of the batch takes the same value of, `each`
+    columns of a value per row ({column: (its SQL array type, the values)}).
+    No chunk's text is kept: a bio's or a genre's is Last.fm's
+    (LASTFM-WORKER-2)."""
     if not rows:
         return []
-    chunked = rows[0][1] is not None
     params = {"model": str(model_id),
               "owners": [str(r[0]) for r in rows],
-              "vectors": ["[" + ",".join(str(float(x)) for x in r[3]) + "]" for r in rows]}
-    columns, source = "", ""
-    if chunked:
-        columns, source = ", chunk_index, chunk_text", ", r.chunk_index, r.chunk_text"
-        params.update(chunks=[r[1] for r in rows], texts=[r[2] for r in rows])
+              "vectors": ["[" + ",".join(str(float(x)) for x in r[2]) + "]" for r in rows]}
+    per_row = {"chunk_index": ("int[]", [r[1] for r in rows])} if rows[0][1] is not None else {}
+    per_row.update(each or {})
+    columns, source, arrays = "", "", ""
+    for column, (array_type, values) in per_row.items():
+        columns += f", {column}"
+        source += f", r.{column}"
+        arrays += f", CAST(:each_{column} AS {array_type})"
+        params[f"each_{column}"] = values
+    names = columns
     for column, value in (fixed or {}).items():
         columns += f", {column}"
         source += f", :fixed_{column}"
@@ -97,9 +111,8 @@ def save_vectors(db: Session, table: str, owner: str, owners: str, model_id,
     written = db.execute(sa_text(f"""
         INSERT INTO {table} ({owner}, model_id, vector{columns})
         SELECT r.owner, CAST(:model AS uuid), CAST(r.vector AS vector){source}
-          FROM unnest(CAST(:owners AS uuid[]), CAST(:vectors AS text[])
-                      {", CAST(:chunks AS int[]), CAST(:texts AS text[])" if chunked else ""})
-               AS r(owner, vector{", chunk_index, chunk_text" if chunked else ""})
+          FROM unnest(CAST(:owners AS uuid[]), CAST(:vectors AS text[]){arrays})
+               AS r(owner, vector{names})
          WHERE r.owner IN (SELECT id FROM {owners}
                             WHERE id = ANY(CAST(:owners AS uuid[])) FOR KEY SHARE)
            AND NOT EXISTS (SELECT 1 FROM {table} x
@@ -233,7 +246,7 @@ class TextEmbeddingGenerator:
 
             # Tags
             if row.artist_tags:
-                parts.append(f"Artist style: {row.artist_tags}")
+                parts.append(f"{ARTIST_STYLE}{row.artist_tags}")
 
             result[row.track_id] = "\n".join(parts)
 
@@ -393,14 +406,15 @@ class TextEmbeddingGenerator:
             embeddings, left_out = encoded
 
             # Create text embeddings linked to tracks
-            batch_vectors = []
+            batch_vectors, lastfm_tags = [], []
             for i, (sid, vector) in enumerate(zip(ordered_ids, embeddings)):
                 if i in left_out:
                     stats["failed"] += 1        # its text did not fit on the device even alone
                     continue
-                batch_vectors.append((sid, None, None, vector))
+                batch_vectors.append((sid, None, vector))
+                lastfm_tags.append(f"\n{ARTIST_STYLE}" in ordered_texts[i])
             written = set(save_vectors(db, "text_embeddings", "track_id", "tracks", model_record.id,
-                                       batch_vectors))
+                                       batch_vectors, each={"lastfm_tags": ("boolean[]", lastfm_tags)}))
             stats["success"] += len(written)
             if len(written) < len(batch_vectors):
                 # a track the canon merged meanwhile: its survivor is selected next pass

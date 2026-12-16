@@ -840,6 +840,7 @@ class TextEmbedding(Base):
     vector = Column(Vector(1024), nullable=False)
     model_id = Column(UUID(as_uuid=True), ForeignKey("embedding_models.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
     track_id = Column(UUID(as_uuid=True), ForeignKey("tracks.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
+    lastfm_tags = Column(Boolean)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -910,8 +911,8 @@ class ArtistBioEmbedding(Base):
     model_id = Column(UUID(as_uuid=True), ForeignKey("embedding_models.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
     vector = Column(Vector(1024), nullable=False)
     chunk_index = Column(Integer, nullable=False, default=0)
-    chunk_text = Column(Text)
     text_rule = Column(SmallInteger, nullable=False)
+    text_md5 = Column(UUID(as_uuid=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -938,7 +939,7 @@ class GenreDescEmbedding(Base):
     model_id = Column(UUID(as_uuid=True), ForeignKey("embedding_models.id", ondelete="CASCADE", onupdate="CASCADE"), nullable=False)
     vector = Column(Vector(1024), nullable=False)
     chunk_index = Column(Integer, nullable=False, default=0)
-    chunk_text = Column(Text)
+    text_md5 = Column(UUID(as_uuid=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -1063,6 +1064,8 @@ class GenreDescription(Base):
     summary = Column(Text)
     content = Column(Text)
     url = Column(Text)
+    expires_at = Column(DateTime(timezone=True))
+    opened_at = Column(DateTime(timezone=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -1182,6 +1185,10 @@ class ArtistBio(Base):
     url = Column(Text)
     listeners = Column(Integer)
     playcount = Column(BigInteger)
+    info_expires_at = Column(DateTime(timezone=True))
+    tags_expires_at = Column(DateTime(timezone=True))
+    similar_expires_at = Column(DateTime(timezone=True))
+    opened_at = Column(DateTime(timezone=True))
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now())

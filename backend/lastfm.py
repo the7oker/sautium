@@ -28,11 +28,12 @@ from decimal import Decimal
 
 from config import settings
 from desktop import tls_trust
-from sql_queries import ARTIST_BIO_DUE, ARTIST_LASTFM_LACKS, GENRE_TEXT_DUE, LASTFM_TOP_SET
+from sql_queries import ARTIST_BIO_DUE, ARTIST_LASTFM_LACKS, GENRE_TEXT_DUE, LASTFM_TOP_SET, VERDICT_KEPT
 from models import (
     ExternalMetadata, Artist, SimilarArtist, Genre, GenreDescription,
     ArtistBio, Tag, ArtistTag, Album, TrackArtist
 )
+from lastfm_layer import pin_bio_digests, pin_genre_digests
 from uuid_utils import tag_uuid
 
 logger = logging.getLogger(__name__)
@@ -162,7 +163,7 @@ def _take_slot(lane: Lane) -> None:
 #   1. LAST.FM'S VERDICT about what was asked: the Worker's 200 with `ok:
 #      false` (LastFmError) — status 6 (not found) or another per-entity
 #      refusal. Cached in external_metadata so the planner backs off for the
-#      window (not_found 90 days, error 7 days).
+#      window (not_found and "no bio" a year, error 7 days).
 #   2. THE ROAD IS CLOSED to us, for now: Last.fm failed (the Worker's 502,
 #      retried once), the Worker cannot be reached, or it says to come back
 #      later (its 429, waited out within the lane's patience) — SourceUnavailable;
@@ -294,15 +295,24 @@ def _body(envelope: Dict[str, Any]) -> bytes:
     return json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _send(path: str, envelope: Dict[str, Any]) -> Tuple[int, Any]:
+def _send(path: str, envelope: Dict[str, Any], person: bool) -> Tuple[int, Any]:
     """One POST to the Worker: its status and its JSON body (None when it is
     not JSON — a page of Cloudflare's own). A connection that never opened
-    raises _NotSent; one lost after the request left raises httpx's own."""
+    raises _NotSent; one lost after the request left raises httpx's own.
+
+    `person`: a lookup a person waits for (the PERSON lane), said in a header
+    the Worker serves first and from its person reserve (LASTFM-WORKER-2).
+    Unsigned, as nothing in it needs a signature: it is this node's own claim,
+    which the Worker bounds per key and serves as background past that bound,
+    and a Worker before it reads no header — so this end works with the
+    Worker before and after it."""
+    headers = {"User-Agent": _USER_AGENT, "Accept": "application/json",
+               "Content-Type": "application/json"}
+    if person:
+        headers["X-Sautium-Ask"] = "person"
     try:
         with httpx.Client(timeout=_TIMEOUT, verify=tls_trust.context()) as client:
-            resp = client.post(WORKER_URL + path, content=_body(envelope),
-                               headers={"User-Agent": _USER_AGENT, "Accept": "application/json",
-                                        "Content-Type": "application/json"})
+            resp = client.post(WORKER_URL + path, content=_body(envelope), headers=headers)
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError) as e:
         # Not chained: a transport's own words may quote the request
         raise _NotSent(type(e).__name__) from None
@@ -320,6 +330,22 @@ def _when(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return at - timedelta(seconds=_skew) if at else None
+
+
+# The least a node keeps an answer before it asks again: an answer the Worker
+# kept under a day (Last.fm's own Cache-Control said so) or did not date would
+# otherwise be due at the next pass, and at every pass after it
+_KEEP_MIN = timedelta(days=1)
+
+
+def kept_until(answer: Dict[str, Any]) -> datetime:
+    """How long this node keeps a Worker's answer (LASTFM-WORKER-2): its
+    `expires_at`, the cache's own clock — at most 30 days from its fetch day,
+    the same day on every node that asked within them — and never under a
+    day."""
+    floor = datetime.now(timezone.utc) + _KEEP_MIN
+    at = _when(answer.get("expires_at"))
+    return max(at, floor) if at else floor
 
 
 def node_pubkey() -> Optional[str]:
@@ -407,7 +433,7 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
         envelope = _envelope(path, req)
         key = envelope["cert"]["pubkey"]
         try:
-            status, body = _send(path, envelope)
+            status, body = _send(path, envelope, lane is PERSON)
         except _NotSent as e:
             failure, unsent = f"the Last.fm proxy cannot be reached ({e})", True
         except httpx.HTTPError as e:
@@ -775,6 +801,7 @@ class LastFmService:
           lastfm_mbid ("info")
         - tags: [{name, count}, ...] ("tags")
         - similar: [{name, match}, ...] ("similar")
+        - expires: {part: until when it is kept (kept_until)}, each part asked
         """
         # getInfo, getTopTags and getSimilar, each where asked. Nothing is
         # caught per section: a missing section reads as None or [], and an
@@ -786,17 +813,22 @@ class LastFmService:
         # (LASTFM-LAZY-1 Q4).
         ask = {"artist": asked_name(artist_name)}
         out: Dict[str, Any] = {"bio": None, "stats": None, "lastfm_mbid": None,
-                               "tags": None, "similar": None}
+                               "tags": None, "similar": None, "expires": {}}
         try:
             if "info" in parts:
-                info = _artist_info(_ask_worker(self.lane, "/v1/artist/info", ask)["data"])
+                answer = _ask_worker(self.lane, "/v1/artist/info", ask)
+                info = _artist_info(answer["data"])
                 out.update(bio=info["bio"], stats=info["stats"], lastfm_mbid=info["mbid"])
+                out["expires"]["info"] = kept_until(answer)
             if "tags" in parts:
-                out["tags"] = [{"name": t["name"], "count": int(t["count"])}
-                               for t in _ask_worker(self.lane, "/v1/artist/tags", ask)["data"]["tags"]]
+                answer = _ask_worker(self.lane, "/v1/artist/tags", ask)
+                out["tags"] = [{"name": t["name"], "count": int(t["count"])} for t in answer["data"]["tags"]]
+                out["expires"]["tags"] = kept_until(answer)
             if "similar" in parts:
+                answer = _ask_worker(self.lane, "/v1/artist/similar", ask)
                 out["similar"] = [{"name": a["name"], "match": float(a["match"])}
-                                  for a in _ask_worker(self.lane, "/v1/artist/similar", ask)["data"]["similar"]]
+                                  for a in answer["data"]["similar"]]
+                out["expires"]["similar"] = kept_until(answer)
             return out
 
         except LastFmError as e:
@@ -831,6 +863,16 @@ class LastFmService:
             stored["similar_artists"] = similar_count > 0
             db.execute(text("UPDATE artists SET last_similar_sync = NOW() WHERE id = :id"),
                        {"id": str(artist_id)})
+        # Each part asked is kept until the Worker's word on it, an empty
+        # answer too: it is Last.fm's word as much as a list
+        # (sql_queries.ARTIST_LASTFM_EXPIRED). The info's rides on its row
+        # (_store_bio).
+        db.flush()
+        for part in ("tags", "similar"):
+            if part in data["expires"]:
+                db.execute(text(f"UPDATE artist_bios SET {part}_expires_at = :at "
+                                "WHERE artist_id = :id AND source = 'lastfm'"),
+                           {"at": data["expires"][part], "id": str(artist_id)})
         db.commit()
         return stored
 
@@ -862,12 +904,17 @@ class LastFmService:
         if row is None:
             row = ArtistBio(artist_id=artist_id, source="lastfm")
             db.add(row)
+        elif has_bio:
+            # the vectors of the text replaced keep its digest: a refresh
+            # that changed it is embedded again, one that did not is not
+            pin_bio_digests(db, [str(artist_id)])
         if has_bio:
             row.summary = bio.get("summary")
             row.content = bio.get("content")
         row.url = bio.get("url")
         row.listeners = stats.get("listeners")
         row.playcount = stats.get("playcount")
+        row.info_expires_at = data["expires"]["info"]
         stored["bio"] = has_bio
         if has_bio:
             # A verdict of before (a not-found of the spelling asked then)
@@ -1053,21 +1100,27 @@ class LastFmService:
         so this is a getSimilar-only call. Idempotent."""
         result = {"status": "success", "stored": 0}
         try:
-            similar_data = [{"name": a["name"], "match": float(a["match"])}
-                            for a in _ask_worker(self.lane, "/v1/artist/similar",
-                                                 {"artist": asked_name(artist_name)})["data"]["similar"]]
+            answer = _ask_worker(self.lane, "/v1/artist/similar", {"artist": asked_name(artist_name)})
+            similar_data = [{"name": a["name"], "match": float(a["match"])} for a in answer["data"]["similar"]]
+            until = kept_until(answer)
         except LastFmError as e:
             # Last.fm's verdict about this name — not found, or another
             # per-entity refusal (the road's own failures raised
             # SourceUnavailable). Nothing to store either way, and the stamp
-            # below keeps the backfill from asking again.
+            # below keeps the backfill from asking again; the expiry keeps a
+            # refresh from asking before the verdict's own window ends.
             if self._is_genuine_not_found(e):
                 result["status"] = "not_found"
             else:
                 logger.warning("Last.fm error for the similars of artist %s: %s", artist_id, e)
                 result["status"] = "error"
             similar_data = []
+            until = None
         result["stored"] = self._store_similar_artists(db, artist_id, artist_name, similar_data)
+        db.execute(text("UPDATE artist_bios SET similar_expires_at = "
+                        "coalesce(:at, now() + CAST(:verdict AS interval)) "
+                        "WHERE artist_id = :id AND source = 'lastfm'"),
+                   {"at": until, "verdict": VERDICT_KEPT.get(result["status"]), "id": str(artist_id)})
         # Stamped on every verdict, not only on a list: a dead name is asked once.
         db.execute(text("UPDATE artists SET last_similar_sync = NOW() WHERE id = :id"),
                    {"id": str(artist_id)})
@@ -1381,17 +1434,19 @@ class LastFmService:
         - url: Last.fm tag page URL
         """
         try:
-            data = _ask_worker(self.lane, "/v1/tag/info", {"tag": tag_name})["data"]
+            answer = _ask_worker(self.lane, "/v1/tag/info", {"tag": tag_name})
         except LastFmError as e:
             if self._is_genuine_not_found(e):
                 logger.debug("Tag not found on Last.fm: %s", tag_name)
                 return None
             raise
+        data = answer["data"]
         wiki = data.get("wiki") or {}
         summary, content = wiki.get("summary") or None, wiki.get("content") or None
         if not summary and not content:
             return None
-        return {"summary": summary, "content": content, "url": data.get("url") or None}
+        return {"summary": summary, "content": content, "url": data.get("url") or None,
+                "expires_at": kept_until(answer)}
 
     def enrich_genre(self, db: Session, genre_id: int, genre_name: str) -> Dict[str, Any]:
         """
@@ -1432,10 +1487,12 @@ class LastFmService:
             ).first()
 
             if existing:
-                # Update existing
+                # Update existing; its vectors keep the replaced text's digest
+                pin_genre_digests(db, [str(genre_id)])
                 existing.summary = data.get("summary")
                 existing.content = data.get("content")
                 existing.url = data.get("url")
+                existing.expires_at = data["expires_at"]
                 logger.debug(f"Updated description for genre {genre_id} ({genre_name})")
             else:
                 # Create new
@@ -1445,6 +1502,7 @@ class LastFmService:
                     summary=data.get("summary"),
                     content=data.get("content"),
                     url=data.get("url"),
+                    expires_at=data["expires_at"],
                 )
                 db.add(description)
                 logger.debug(f"Created description for genre {genre_id} ({genre_name})")
@@ -1617,6 +1675,24 @@ def _enrich(artist_id: str, name: str, parts: Tuple[str, ...]) -> str:
         return _status(LastFmService(PERSON).enrich_artist(db, artist_id, name, parts))
 
 
+# A person opened the page: what it shows is kept 30 days from that day,
+# whoever else engages the artist or the genre (lastfm_layer.keep_to_cap). At
+# most one write a day; read again after a fetch, whose row may be new.
+_OPENED = {
+    "artist": """UPDATE artist_bios SET opened_at = now()
+                  WHERE artist_id = %(id)s::uuid AND source = 'lastfm'
+                    AND (opened_at IS NULL OR opened_at < now() - INTERVAL '1 day')""",
+    "genre": """UPDATE genre_descriptions SET opened_at = now()
+                 WHERE genre_id = %(id)s::uuid AND source = 'lastfm'
+                   AND (opened_at IS NULL OR opened_at < now() - INTERVAL '1 day')""",
+}
+
+
+def _opened(kind: str, entity_id: str) -> None:
+    from db_pool import db_execute
+    db_execute(_OPENED[kind], {"id": entity_id})
+
+
 def ask_page(artist_id: str, name: str) -> Optional[str]:
     """An opened artist page (see above): the calls he lacks, as many as
     the node's share has left, in ARTIST_PARTS' order — the rest stays
@@ -1626,9 +1702,11 @@ def ask_page(artist_id: str, name: str) -> Optional[str]:
         left = budget_left(PERSON)
         parts = owed if left is None else owed[:left]
         status = _enrich(artist_id, name, parts) if parts else "budget_spent"
+        _opened("artist", artist_id)
         # a fetch the share cut short is not the page's done: a page opened
         # once it frees asks for the rest
         return "budget_spent" if status == "success" and len(parts) < len(owed) else status
+    _opened("artist", artist_id)
     return _ask(("page", artist_id), _ARTIST_LACKS, artist_id, fetch, f"Opened page of artist {artist_id}")
 
 
@@ -1643,7 +1721,10 @@ def ask_genre(genre_id: str, name: str) -> Optional[str]:
     def fetch(due: dict) -> str:
         from database import get_db_context
         with get_db_context() as db:
-            return _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
+            status = _status(LastFmService(PERSON).enrich_genre(db, genre_id, name))
+        _opened("genre", genre_id)
+        return status
+    _opened("genre", genre_id)
     return _ask(("genre", genre_id), _GENRE_DUE, genre_id, fetch, f"Opened genre {genre_id}")
 
 

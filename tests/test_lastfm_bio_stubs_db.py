@@ -249,10 +249,10 @@ def test_a_stub_answer_leaves_a_bio_stored_before(cur, lastfm):
     assert _verdict(cur, artist) is None
 
 
-def _chunk(cur, artist: str, text: str, model: str, rule: int = 1):
+def _chunk(cur, artist: str, model: str, rule: int = 1):
     cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, "
-                "chunk_text, text_rule) VALUES (%s, %s, %s, 0, %s, %s)",
-                (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]", text, rule))
+                "text_rule) VALUES (%s, %s, %s, 0, %s)",
+                (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]", rule))
 
 
 def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothing_else(
@@ -275,10 +275,9 @@ def test_the_data_step_takes_the_text_and_chunks_of_bios_that_are_none_and_nothi
     cur.execute("INSERT INTO artist_bios (artist_id, source, summary, content, listeners) "
                 "VALUES (%s, 'lastfm', 'A pianist.', %s, 99)",
                 (real, "Art Tatum was a jazz pianist. " + LINK.format(name="Art Tatum") + TAIL))
-    _chunk(cur, counted, "Artist: 121569. Read more on Last.fm", model)
-    _chunk(cur, bare, "Artist: [data]. Read more on Last.fm", model)
-    _chunk(cur, real, "Artist: Art Tatum. Art Tatum was a jazz pianist. Read more on Last.fm",
-           model)
+    _chunk(cur, counted, model)
+    _chunk(cur, bare, model)
+    _chunk(cur, real, model)
 
     conn = psycopg2.connect(scratch_dsn)
     try:
@@ -316,8 +315,8 @@ def test_delta_088_brings_an_older_database_to_001s_and_runs_twice(cur):
     model = str(uuid.uuid4())
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'm', 1024)", (model,))
     cur.execute("ALTER TABLE artist_bio_embeddings DROP COLUMN text_rule")
-    cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, chunk_text) "
-                "VALUES (%s, %s, %s, 0, 'Artist: Tia London.')",
+    cur.execute("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index) "
+                "VALUES (%s, %s, %s, 0)",
                 (artist, model, "[" + ",".join(["0.03125"] * 1024) + "]"))
     for _ in range(2):
         cur.execute(delta)

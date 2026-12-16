@@ -235,12 +235,12 @@ def _text_pass(db, device_name="cpu"):
 # the end line's heads: stopped and done, and the done line of ten)
 PASSES = {
     "genre wikis": (_genres, _genre_pass, "SELECT DISTINCT genre_id FROM genre_desc_embeddings",
-                    "SELECT chunk_text, (vector::real[])[1] FROM genre_desc_embeddings",
+                    None,       # a genre's vector keeps its text's digest, never a chunk (Last.fm's)
                     "enrichment_embeddings", "Genre desc embeddings stopped: ",
                     "Genre desc embeddings done: ",
                     "Genre desc embeddings done: 10 genres, 10 chunks, 0 failed"),
     "artist bios": (_bios, _bio_pass, "SELECT DISTINCT artist_id FROM artist_bio_embeddings",
-                    "SELECT chunk_text, (vector::real[])[1] FROM artist_bio_embeddings",
+                    None,       # a bio's vector keeps its text's digest, never a chunk (Last.fm's)
                     "enrichment_embeddings", "Artist bio embeddings stopped: ",
                     "Artist bio embeddings done: ",
                     "Artist bio embeddings done: 10 artists, 10 chunks, 0 failed"),
@@ -497,21 +497,23 @@ def test_a_bio_is_embedded_without_lastfms_tail_and_an_older_rules_chunks_are_ma
                {"id": model, "n": gen.model_name})
     old = "Artist: demo-artist-0. A synthetic bio, number 0. Read more on Last.fm. User-contributed"
     db.execute(text("INSERT INTO artist_bio_embeddings (artist_id, model_id, vector, chunk_index, "
-                    "chunk_text, text_rule) VALUES (:a, :m, CAST(:v AS vector), 0, :t, 1)"),
-               {"a": _id(0), "m": model, "t": old,
+                    "text_rule) VALUES (:a, :m, CAST(:v AS vector), 0, 1)"),
+               {"a": _id(0), "m": model,
                 "v": "[" + ",".join(str(x) for x in _vector(_mark(old))) + "]"})
     db.commit()
 
     def rows():
-        return sorted(db.execute(text("SELECT artist_id, chunk_text, text_rule "
+        return sorted(db.execute(text("SELECT artist_id, (vector::real[])[1], text_rule "
                                       "FROM artist_bio_embeddings")).fetchall())
 
     assert gen.generate_all(db, limit=2)["success"] == 2
     assert [(r[0], r[2]) for r in rows()] == [(_id(0), 1), (_id(1), BIO_TEXT_RULE),
                                               (_id(2), BIO_TEXT_RULE)]
     assert gen.generate_all(db)["success"] == 1
-    assert rows() == [(_id(i), f"Artist: demo-artist-{i}. A synthetic bio, number {i}.",
-                       BIO_TEXT_RULE) for i in range(3)]
+    made = rows()
+    assert [(r[0], r[2]) for r in made] == [(_id(i), BIO_TEXT_RULE) for i in range(3)]
+    for i, row in enumerate(made):
+        assert abs(row[1] - _mark(f"Artist: demo-artist-{i}. A synthetic bio, number {i}.")) < 1e-6
     assert _embedded(db, "artist bios") == {0, 1, 2}
     assert gen.generate_all(db)["processed"] == 0
 
