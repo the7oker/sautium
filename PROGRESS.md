@@ -3556,7 +3556,9 @@ it declares, so the router's lease of the cable's mapping then kept 8801 from
 it for 45 minutes more.
 
 - **A mapping names the address toward the router, read at each request**
-  (`upnp_service.lan_address`), never miniupnpc's `lanaddr` of discovery.
+  (`upnp_service.lan_address`), not miniupnpc's `lanaddr` of discovery
+  (which stands in only where the control URL names the router by a host
+  name).
   Where the default route leads to the router, that is the default route's
   interface address.
 - **The node hears the default route's source move** (`lan_address.AddressWatch`).

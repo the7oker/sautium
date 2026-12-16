@@ -136,8 +136,8 @@ def cmd_map(args) -> None:
             else:
                 sys.exit(f"Router refused to map {external}/{proto}.")
     except PermanentOnly:
-        sys.exit(f"Router maps {external}/{proto} only for good (UPnP error 725) - "
-                 f"run without --lease for a permanent mapping.")
+        sys.exit(f"Router maps {external}/{proto} only for good (UPnP error 725), "
+                 f"not for the {lease}s asked - nothing mapped.")
 
     here = lan_address(u)
     print(f"mapped {u.externalipaddress()}:{external}/{proto} -> "

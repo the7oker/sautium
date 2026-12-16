@@ -23,6 +23,7 @@ the router's lease kept the port from it 45 minutes more.
 import asyncio
 import errno
 import inspect
+import logging
 import socket
 import struct
 import sys
@@ -89,23 +90,60 @@ def _paired(feed_type):
     return feed_type(sock=ours), theirs
 
 
-def test_netlink_tells_of_addresses_and_routes_and_nothing_else():
+def test_netlink_tells_of_links_addresses_and_routes_and_nothing_else():
     feed, kernel = _paired(NetlinkFeed)
     try:
         assert feed.drain() is False                                     # nothing queued
-        kernel.send(_nl(16))                                             # RTM_NEWLINK: no group of ours
         kernel.send(_nl(2))                                              # NLMSG_ERROR
+        kernel.send(_nl(3))                                              # NLMSG_DONE
+        kernel.send(_nl(28))                                             # RTM_NEWNEIGH: no group of ours
         assert feed.drain() is False
-        for kind in (20, 21, 24, 25):                                    # NEWADDR, DELADDR, NEWROUTE, DELROUTE
+        for kind in (16, 17, 20, 21, 24, 25):                            # NEW/DELLINK, NEW/DELADDR, NEW/DELROUTE
             kernel.send(_nl(kind))
             assert feed.drain() is True
-        kernel.send(_nl(16) + _nl(3) + _nl(21))                          # several in one datagram, framed
+        kernel.send(_nl(2) + _nl(3) + _nl(21))                           # several in one datagram, framed
         assert feed.drain() is True
         kernel.send(struct.pack("=IHHII", 8, 20, 0, 0, 0))               # a length shorter than its header
         assert feed.drain() is False                                     # is the end of the datagram
     finally:
         feed.close()
         kernel.close()
+
+
+def test_a_socket_that_fails_its_read_is_said_once_and_heard_no_more(caplog):
+    """Review round 1: an error the read raises is no loop's exception to
+    log at every turn — said once; the renewal's check is what is left."""
+    feed, kernel = _paired(NetlinkFeed)
+    told = []
+
+    class Failing:
+        def __init__(self, sock):
+            self.sock = sock
+
+        def fileno(self):
+            return self.sock.fileno()
+
+        def setblocking(self, flag):
+            self.sock.setblocking(flag)
+
+        def recv(self, _n):
+            raise OSError(errno.EBADF, "Bad file descriptor")
+
+        def close(self):
+            self.sock.close()
+    feed._sock = Failing(feed._sock)
+
+    async def scene():
+        loop = asyncio.get_running_loop()
+        feed.open(loop, lambda: told.append(1))
+        kernel.send(_nl(20))
+        await _settle()
+        assert loop.remove_reader(feed._sock.fileno()) is False          # no longer read
+    with caplog.at_level(logging.WARNING, logger=lan_address.logger.name):
+        asyncio.run(scene())
+    feed.close()
+    kernel.close()
+    assert told == [] and caplog.text.count("the system's word of address changes stopped") == 1
 
 
 def test_a_netlink_queue_that_overflowed_is_news():
@@ -154,14 +192,17 @@ def test_the_kernels_netlink_socket_opens_unprivileged():
 
 class FakeIphlpapi:
     """iphlpapi and kernel32 as WindowsFeed calls them: events the test
-    signals, arms counted, cancels and closes recorded."""
+    signals, arms counted, cancels and closes recorded. A cancel completes
+    its request — signals its event — unless `stuck`; `refuse`: the arm
+    that raises."""
 
-    def __init__(self):
+    def __init__(self, stuck=False, refuse=None):
         self.lock = threading.Condition()
         self.signalled = []
         self.armed = {"addr": 0, "route": 0}
         self.cancelled, self.closed = [], []
         self.n = 0
+        self.stuck, self.refuse = stuck, refuse
 
     def event(self, manual=False):
         self.n += 1
@@ -175,6 +216,8 @@ class FakeIphlpapi:
         self.addr = ov
 
     def notify_route_change(self, ov):
+        if self.refuse == "route":
+            raise OSError(50, "NotifyRouteChange failed")
         self.armed["route"] += 1
         self.route = ov
 
@@ -196,6 +239,15 @@ class FakeIphlpapi:
 
     def cancel(self, ov):
         self.cancelled.append(ov.hEvent)
+        if not self.stuck:
+            self.signal(ov.hEvent)
+
+    def wait_one(self, handle, ms):
+        with self.lock:
+            if handle in self.signalled:
+                self.signalled.remove(handle)
+                return True
+            return False
 
     def close(self, handle):
         self.closed.append(handle)
@@ -222,7 +274,38 @@ def test_windows_signals_are_re_armed_before_the_loop_hears_and_the_stop_ends_th
     thread = asyncio.run(scene())
     assert not thread.is_alive()
     assert sorted(api.cancelled) == sorted([api.addr.hEvent, api.route.hEvent])
-    assert len(api.closed) == 3                                           # both events and the stop's
+    assert sorted(api.closed) == sorted([api.addr.hEvent, api.route.hEvent, "event1"])   # each once, the stop's last
+    assert api.closed[-1] == "event1"
+
+
+def test_a_cancelled_request_is_seen_to_its_end_before_its_memory_goes(caplog):
+    """Review round 1: the kernel writes into a request's OVERLAPPED until it
+    completes. One that a cancel did not end is kept, never freed."""
+    api = FakeIphlpapi(stuck=True)
+    lan_address._UNFINISHED.clear()
+
+    async def scene():
+        feed = WindowsFeed(api=api)
+        feed.open(asyncio.get_running_loop(), lambda: None)
+        feed.close()
+    with caplog.at_level(logging.WARNING, logger=lan_address.logger.name):
+        asyncio.run(scene())
+    assert api.closed == ["event1"]                                      # the stop's alone
+    assert lan_address._UNFINISHED == [api.addr, api.route] and "did not end" in caplog.text
+    lan_address._UNFINISHED.clear()
+
+
+def test_an_arm_windows_refuses_is_said_and_ends_what_was_armed():
+    api = FakeIphlpapi(refuse="route")
+
+    async def scene():
+        feed = WindowsFeed(api=api)
+        with pytest.raises(OSError):
+            feed.open(asyncio.get_running_loop(), lambda: None)
+        return feed
+    feed = asyncio.run(scene())
+    assert not feed._thread.is_alive() and api.cancelled == [api.addr.hEvent]
+    assert sorted(api.closed) == ["event1", "event2", "event3"]           # both requests' events and the stop's
 
 
 def test_the_platforms_feeds():
@@ -232,9 +315,14 @@ def test_the_platforms_feeds():
     assert type(feed) is expected.get(platform, type(None))
 
 
-def test_the_routing_tables_answer_is_read_without_a_packet():
+def test_the_routing_tables_answer_is_read_without_a_packet(monkeypatch):
     assert source_toward("127.0.0.1") == "127.0.0.1"
-    assert source_toward("not an address") is None                        # no route there: none
+
+    class Unrouted(socket.socket):
+        def connect(self, address):
+            raise OSError(101, "Network is unreachable")
+    monkeypatch.setattr(lan_address.socket, "socket", Unrouted)
+    assert source_toward("192.0.2.1") is None                             # no route there: none
 
 
 # -- the watch -------------------------------------------------------------------------
@@ -369,7 +457,6 @@ def test_a_failed_following_is_said_and_the_next_move_still_heard(caplog):
 
 def test_a_system_with_no_word_runs_no_watch_and_says_what_is_left(monkeypatch, caplog):
     monkeypatch.setattr(lan_address, "platform_feed", lambda: None)
-    import logging
     with caplog.at_level(logging.INFO, logger=lan_address.logger.name):
         asyncio.run(asyncio.wait_for(AddressWatch(lambda o, n: None).run(), 5))
     assert "checked at each renewal only" in caplog.text
@@ -546,6 +633,26 @@ def test_announces_let_out_again_go_at_once(monkeypatch):
         await asyncio.sleep(0.05)
         assert sent == [] and not dht._keys_now.is_set()
         dht.set_verdict("reachable", 8801)
+        while not sent:
+            await asyncio.sleep(0.01)
+        dht._running = False
+        task.cancel()
+        await dht._lane.stop()
+    asyncio.run(asyncio.wait_for(scene(), 10))
+    assert sent == [8801]
+
+
+def test_announces_let_out_before_the_cycle_runs_go_as_it_starts(monkeypatch):
+    """Review round 1: the gate opened while the start's announces were
+    held, before the keys cycle ran — its first turn is at once, not an
+    interval on."""
+    dht, sent = _dht(monkeypatch)
+    dht.set_verdict("unreachable", None)
+    dht.set_verdict("reachable", 8801)                   # no cycle yet
+
+    async def scene():
+        dht._lane.start()
+        task = asyncio.create_task(dht._reannounce_keys())
         while not sent:
             await asyncio.sleep(0.01)
         dht._running = False

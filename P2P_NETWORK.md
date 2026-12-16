@@ -672,8 +672,9 @@ the router's own to the master) it is no error.
 **The mapping follows the LAN address** (since 2026-12-16, NET-ADDR-1,
 B-473). A mapping names the address this node speaks to the router from —
 the routing table's answer toward the IGD's control-URL host, read at each
-request (`upnp_service.lan_address`) — never miniupnpc's `lanaddr`, the
-address of the moment of discovery. Where the default route leads to the
+request (`upnp_service.lan_address`) — not miniupnpc's `lanaddr`, the
+address of the moment of discovery, which stands in only where the router's
+control URL names it by a host name. Where the default route leads to the
 router, as on every home network, that is the default route's interface
 address. Where the default route leads elsewhere, such as a VPN's, only the
 address toward the router can be mapped: a router in secure mode
@@ -693,9 +694,10 @@ The node reads the routing table only once every message queued has been
 read: a burst is one reading, and news that comes later asks again. Then:
 - the beacon goes out at once;
 - the router is found again. A mapping of the node's own to the address it
-  left is removed where the router lets the new address remove it. Each
-  port is mapped to the new address as at the start, the declared port
-  alone;
+  left is removed where the router lets the new address remove it, on that
+  router and within a lease of the move (after that, a mapping to that
+  address may be another device's). Each port is mapped to the new address
+  as at the start, the declared port alone;
 - the DHT's keys are announced again and the verdict is asked at the port
   named then.
 
@@ -703,9 +705,10 @@ A renewal that finds the router spoken to from another address than its
 mappings name follows in the same way: this covers a move the system did
 not say. Where the router keeps the old mapping, a node that declares its
 port asks for it again at the one instant the router names for that
-lease's end (`GetSpecificPortMappingEntry`'s lease) and takes no other. The
-lease is 10 minutes, renewed at 7.5, so that wait is 10 minutes at most; it
-was an hour until 2026-12-16. A router that maps only for good (UPnP error
+lease's end (`GetSpecificPortMappingEntry`'s lease), once, and takes no
+other; a router that names no end, or holds it still then, is asked at each
+renewal. The lease is 10 minutes, renewed at 7.5, so that wait is 10 minutes
+at most; it was an hour until 2026-12-16. A router that maps only for good (UPnP error
 725) gets no mapping, said once at `warning`. A permanent mapping would
 outlive the node, and after a move would lead to whoever next holds the
 address it left. With no mapping the node announces its own port, and the

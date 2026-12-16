@@ -91,7 +91,14 @@ class _SocketFeed:
         self._loop = loop
 
         def readable() -> None:
-            if self.drain():
+            try:
+                told = self.drain()
+            except OSError as e:
+                logger.warning("LAN address: the system's word of address changes stopped (%s) — "
+                               "the router's mapping is checked at each renewal only", e)
+                loop.remove_reader(self._sock.fileno())
+                return
+            if told:
                 news()
         loop.add_reader(self._sock.fileno(), readable)
 
@@ -123,22 +130,27 @@ class _SocketFeed:
         self._sock = None
 
 
-# Linux rtnetlink: the multicast groups of IPv4 addresses and routes, and the
-# messages they carry (linux/rtnetlink.h).
+# Linux rtnetlink: the multicast groups of links, IPv4 addresses and IPv4
+# routes, and the messages they carry (linux/rtnetlink.h). Links too: where a
+# link's carrier goes while its addresses and routes stay (a daemon that
+# keeps them, ignore_routes_with_linkdown), the kernel's route lookup moves
+# with no address or route message.
+RTMGRP_LINK = 0x1
 RTMGRP_IPV4_IFADDR = 0x10
 RTMGRP_IPV4_ROUTE = 0x40
+RTM_NEWLINK, RTM_DELLINK = 16, 17
 RTM_NEWADDR, RTM_DELADDR, RTM_NEWROUTE, RTM_DELROUTE = 20, 21, 24, 25
 _NLMSGHDR = struct.Struct("=IHHII")
 
 
 class NetlinkFeed(_SocketFeed):
-    """Linux: an rtnetlink socket joined to the IPv4 address and route groups
-    (the standard library's socket; no dependency). A datagram may hold
-    several messages, each nlmsghdr-framed and 4-byte aligned."""
+    """Linux: an rtnetlink socket joined to the link, IPv4 address and IPv4
+    route groups (the standard library's socket; no dependency). A datagram
+    may hold several messages, each nlmsghdr-framed and 4-byte aligned."""
 
     def _open_socket(self) -> socket.socket:
         sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE)
-        sock.bind((0, RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE))
+        sock.bind((0, RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE))
         return sock
 
     def _relevant(self, datagram: bytes) -> bool:
@@ -147,7 +159,7 @@ class NetlinkFeed(_SocketFeed):
             length, kind, _flags, _seq, _pid = _NLMSGHDR.unpack_from(datagram, offset)
             if length < _NLMSGHDR.size:
                 return False
-            if kind in (RTM_NEWADDR, RTM_DELADDR, RTM_NEWROUTE, RTM_DELROUTE):
+            if kind in (RTM_NEWLINK, RTM_DELLINK, RTM_NEWADDR, RTM_DELADDR, RTM_NEWROUTE, RTM_DELROUTE):
                 return True
             offset += (length + 3) & ~3
         return False
@@ -181,12 +193,10 @@ class RouteSocketFeed(_SocketFeed):
 
 class WindowsFeed:
     """Windows: NotifyAddrChange and NotifyRouteChange (iphlpapi, IPv4),
-    overlapped, waited on by a thread of their own beside a stop event — the
-    launcher's loop is a proactor, which reads no socket by readiness. Each
-    signal is re-armed before the loop is told. `api`: a test's stand-in for
-    the calls into iphlpapi and kernel32."""
-
-    WAIT_OBJECT_0 = 0
+    overlapped, on a thread of their own beside a stop event — the launcher's
+    loop is a proactor, which reads no socket by readiness. Each signal is
+    re-armed before the loop is told. `api`: a test's stand-in for the calls
+    into iphlpapi and kernel32."""
 
     def __init__(self, api=None):
         self._api = api
@@ -195,29 +205,33 @@ class WindowsFeed:
 
     def open(self, loop: asyncio.AbstractEventLoop, news: Callable[[], None]) -> None:
         api = self._api = self._api or _WindowsApi()
-        arms = (api.notify_addr_change, api.notify_route_change)
         stop = api.event(manual=True)
-        watches = [api.overlapped(), api.overlapped()]
+        armed, failed = threading.Event(), []
 
-        def end() -> None:
-            for ov in watches:
-                api.cancel(ov)
-                api.close(ov.hEvent)
-            api.close(stop)
-        try:
-            for arm, ov in zip(arms, watches):
-                arm(ov)
-        except OSError:
-            end()
-            raise
-
-        def wait() -> None:
+        def watch() -> None:
+            # Each request is this thread's from its arming to its end: the
+            # kernel writes into its OVERLAPPED until it completes, so one
+            # cancelled is waited for before its memory and event go
+            arms = (api.notify_addr_change, api.notify_route_change)
+            watches = [api.overlapped() for _ in arms]
+            pending = set()
             try:
+                try:
+                    for i, arm in enumerate(arms):
+                        arm(watches[i])
+                        pending.add(i)
+                except OSError as e:
+                    failed.append(e)
+                    return
+                finally:
+                    armed.set()
                 while True:
-                    which = api.wait_any([stop] + [ov.hEvent for ov in watches]) - self.WAIT_OBJECT_0
+                    which = api.wait_any([stop] + [ov.hEvent for ov in watches])
                     if which == 0:
                         return
+                    pending.discard(which - 1)
                     arms[which - 1](watches[which - 1])
+                    pending.add(which - 1)
                     loop.call_soon_threadsafe(news)
             except OSError as e:
                 logger.warning("LAN address: Windows stopped telling address changes (%s) — "
@@ -225,17 +239,37 @@ class WindowsFeed:
             except RuntimeError:        # the loop closed while a stop was on its way
                 pass
             finally:
-                end()
-        self._stop = stop
-        self._thread = threading.Thread(target=wait, name="lan-address-watch", daemon=True)
+                for i, ov in enumerate(watches):
+                    if i in pending:
+                        api.cancel(ov)
+                        if not api.wait_one(ov.hEvent, CANCEL_WAIT_MS):
+                            _UNFINISHED.append(ov)
+                            logger.warning("LAN address: a cancelled change request did not end — "
+                                           "its memory is kept for the process's life")
+                            continue
+                    api.close(ov.hEvent)
+        self._thread = threading.Thread(target=watch, name="lan-address-watch", daemon=True)
         self._thread.start()
+        armed.wait()
+        self._stop = stop
+        if failed:
+            self.close()
+            raise failed[0]
 
     def close(self) -> None:
         if self._stop is None:
             return
         self._api.set(self._stop)
-        self._thread.join(5)
+        self._thread.join()
+        self._api.close(self._stop)
         self._stop = None
+
+
+# A cancelled request completes on its own time; one that has not within
+# this long is never freed (WindowsFeed), the one safe end for memory the
+# kernel may still write
+CANCEL_WAIT_MS = 5000
+_UNFINISHED: list = []
 
 
 class _WindowsApi:
@@ -270,6 +304,8 @@ class _WindowsApi:
         kernel32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
                                                     wintypes.BOOL, wintypes.DWORD]
         kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
 
     def event(self, manual: bool = False):
         handle = self._kernel32.CreateEventW(None, manual, False, None)
@@ -305,6 +341,9 @@ class _WindowsApi:
 
     def cancel(self, ov) -> None:
         self._iphlpapi.CancelIPChangeNotify(self._ctypes.byref(ov))
+
+    def wait_one(self, handle, ms: int) -> bool:
+        return self._kernel32.WaitForSingleObject(handle, ms) == 0
 
     def set(self, handle) -> None:
         self._kernel32.SetEvent(handle)
@@ -348,13 +387,14 @@ class AddressWatch:
                         "the router's mapping is checked at each renewal only")
             return
         news = asyncio.Event()
-        self.address = self._source()
         try:
             feed.open(asyncio.get_running_loop(), news.set)
         except OSError as e:
             logger.warning("LAN address: the system's word of address changes cannot be heard (%s) — "
                            "the router's mapping is checked at each renewal only", e)
             return
+        # Read once the feed hears: a change between the two is news
+        self.address = self._source()
         logger.info("LAN address: %s, followed as it moves", self.address or "none (no default route)")
         try:
             while True:

@@ -19,7 +19,6 @@ import socket
 import ssl
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -472,7 +471,7 @@ def test_the_master_asks_for_the_port_it_declares_and_never_the_next(igd, caplog
 
 
 def test_what_is_wrong_with_the_declared_port_is_an_error_once_and_again_when_it_changes(igd, caplog):
-    """Review round 1: the mapping is asked again at every renewal (45 min)
+    """Review round 1: the mapping is asked again at every renewal (7.5 min)
     for as long as it lasts — one error for one thing wrong, not 32 a day."""
     igd.table[(8801, "TCP")] = (NEIGHBOUR, 8801, "another node's")
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
@@ -801,7 +800,7 @@ def test_on_a_secure_router_the_declared_port_waits_for_the_old_lease_and_no_oth
     at the instant the router names for the old lease's end."""
     clock = [1000.0]
     router = _routed(monkeypatch, Router(moving, clock=lambda: clock[0]))
-    monkeypatch.setattr(upnp_service.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(upnp_service, "_now", lambda: clock[0])
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
     upnp.open_ports()
     clock[0] += 100                                      # the cable pulled 100 s after a renewal
@@ -834,7 +833,7 @@ def test_a_move_heard_before_the_router_answers_from_the_new_link_is_followed_at
     own, never another device's."""
     clock = [0.0]
     router = _routed(monkeypatch, Router(moving, clock=lambda: clock[0]))
-    monkeypatch.setattr(upnp_service.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(upnp_service, "_now", lambda: clock[0])
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
     upnp.open_ports()
     moving[0] = WIFI
@@ -866,7 +865,7 @@ def test_the_cable_back_with_the_wifi_still_up_is_no_outage(moving, monkeypatch,
     here, said at info, and the port moves to the cable's at its lease's end."""
     clock = [0.0]
     router = _routed(monkeypatch, Router(moving, clock=lambda: clock[0]))
-    monkeypatch.setattr(upnp_service.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(upnp_service, "_now", lambda: clock[0])
     moving[0] = WIFI
     upnp = UPnPService(ports=[8801], declared=lambda: 8801, leads_here=lambda ip, port: True)
     upnp.open_ports()
@@ -952,11 +951,13 @@ def test_the_keeper_follows_a_move_at_once_not_at_its_renewal(moving, monkeypatc
 
 def test_the_keeper_retries_at_the_instant_the_router_named(moving, monkeypatch):
     """One retry, at the old lease's end as the router says it — not at the
-    next renewal, and not a loop."""
-    router = _routed(monkeypatch, Router(moving, clock=time.monotonic))
+    next renewal, and not a loop. The router's clock is the test's: its
+    lease ends when the test says, however long the follow took."""
+    router_clock = [0.0]
+    router = _routed(monkeypatch, Router(moving, clock=lambda: router_clock[0]))
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
     upnp.open_ports()
-    router.table[8801] = (WIRED, 8801, "Sautium (8801)", time.monotonic() + 1.5)   # a moment left on the old lease
+    router.table[8801] = (WIRED, 8801, "Sautium (8801)", 1.0)            # a second left on the old lease
     moving[0] = WIFI
 
     async def scene():
@@ -965,9 +966,94 @@ def test_the_keeper_retries_at_the_instant_the_router_named(moving, monkeypatch)
         await asyncio.sleep(0)
         upnp.address_moved()
         assert await asyncio.wait_for(heard.get(), 10) is None              # followed: the port is held
+        assert upnp._until_due() <= 2                                       # the retry, not the renewal (450 s)
+        router_clock[0] = 1.0                                               # the router's lease ends
         assert await asyncio.wait_for(heard.get(), 10) == 8801              # the retry, ~2 s on
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     asyncio.run(scene())
     assert router.table[8801][:2] == (WIFI, 8801)
+
+
+def test_what_was_left_is_never_taken_for_this_nodes_after_a_lease(moving, monkeypatch, caplog):
+    """Review round 1: away longer than a lease, the address this node left
+    may be another device's, and its mapping there that device's — never
+    removed, never waited for as this node's own."""
+    clock = [0.0]
+    router = _routed(monkeypatch, Router(moving, secure=False, clock=lambda: clock[0]))
+    monkeypatch.setattr(upnp_service, "_now", lambda: clock[0])
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
+    upnp.open_ports()
+    moving[0] = None                                     # the cable out, no Wi-Fi yet
+    monkeypatch.setattr(upnp_service, "discover_igd", lambda: None)
+    assert upnp.follow_address() is False and upnp._left is not None
+    clock[0] = 7200                                      # hours on: another node has that address and port
+    router.table[8801] = (WIRED, 8801, "another node's", None)
+    _routed(monkeypatch, router)
+    moving[0] = WIFI
+    with caplog.at_level(logging.INFO, logger=upnp_service.logger.name):
+        assert upnp.follow_address() is False
+    assert router.removed == [] and router.table[8801][0] == WIRED and upnp._left is None
+    assert "this node's address before it moved" not in caplog.text
+    assert _errors(caplog)[0].startswith("UPnP: 8801, the port this node declares, is held")
+
+
+def test_a_move_a_renewal_finds_is_told_as_a_move(moving, monkeypatch):
+    """Review round 1: a move the system did not say (a VPN's default route,
+    a word missed) is followed at the renewal and told as a heard one is —
+    the re-announce and the verdict's probe — though its port stayed."""
+    _routed(monkeypatch, Router(moving, secure=False))
+    upnp = UPnPService(ports=[8801])
+    upnp.open_ports()
+    moving[0] = WIFI                                     # nobody says so
+    upnp._renew_at = 0.0                                 # the renewal is due
+
+    async def scene():
+        followed, changed = asyncio.Queue(), []
+        task = asyncio.create_task(upnp.keep_mapped(8801, changed.append, followed.put_nowait))
+        ext = await asyncio.wait_for(followed.get(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return ext, changed
+    assert asyncio.run(scene()) == (8801, [])
+
+
+def test_a_search_the_router_did_not_answer_after_a_heard_move_keeps_what_still_leads_here(moving, monkeypatch):
+    """Review round 1: a move of the default route that leaves the way to
+    the router as it was (a VPN), and a lost reply to the search: the
+    mappings still lead here, renewed through the router as found before."""
+    router = _routed(monkeypatch, Router(moving))
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
+    upnp.open_ports()
+    monkeypatch.setattr(upnp_service, "discover_igd", lambda: None)
+    assert upnp.follow_address() is True
+    assert upnp.get_external_port(8801) == 8801 and router.asked == [(8801, WIRED, 600)] * 2
+
+
+def test_the_retry_is_one_and_then_the_renewals_ask(moving, monkeypatch):
+    """Review round 1: a router that still holds the old mapping at the
+    instant it named — and names another — gets no second retry: the
+    renewals ask from then."""
+    clock = [0.0]
+    router = _routed(monkeypatch, Router(moving, clock=lambda: clock[0]))
+    monkeypatch.setattr(upnp_service, "_now", lambda: clock[0])
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
+    upnp.open_ports()
+    router.table[8801] = (WIRED, 8801, "Sautium (8801)", 5.0)
+    moving[0] = WIFI
+    upnp.follow_address()
+    assert upnp._retry_at == 6.0
+    router.table[8801] = (WIRED, 8801, "Sautium (8801)", 9.0)           # its clock is not ours: still held
+    clock[0] = 6.0
+    assert upnp.renew_ports() is False
+    assert upnp._retry_at is None and upnp._until_due() == 450
+
+
+def test_a_move_heard_before_the_keeper_runs_is_the_runtimes_to_tell(moving, monkeypatch):
+    """Review round 1: the keeper that starts later maps at the address of
+    its start; it does not follow a move that came before it again."""
+    _routed(monkeypatch, Router(moving))
+    upnp = UPnPService(ports=[8801])
+    assert upnp.address_moved() is False and upnp._follow is False
