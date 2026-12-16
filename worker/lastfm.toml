@@ -23,7 +23,7 @@ invocation_logs = false
 enabled = false
 
 # The desk: one SQLite-backed Durable Object — the network's exact counter,
-# each key's share, the one pace, the stops and the cache (≤ 40 MB).
+# each key's share, the one pace, the stops and the cache (≤ 50 MB).
 [[durable_objects.bindings]]
 name = "DESK"
 class_name = "LastfmDesk"

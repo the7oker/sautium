@@ -12,7 +12,10 @@ export function sqlHandle(db) {
   const handle = {
     trace: null,
     failOn: null,
-    exec(query, ...params) {
+    exec(query, ...bound) {
+      // A BLOB is bound as Cloudflare's SQL takes it, an ArrayBuffer;
+      // node:sqlite takes a view of one
+      const params = bound.map((p) => (p instanceof ArrayBuffer ? new Uint8Array(p) : p));
       if (handle.trace) handle.trace.push([query, params]);
       if (handle.failOn && handle.failOn.test(query)) throw new Error("SQLITE_FULL: database or disk is full");
       const stmt = db.prepare(query);

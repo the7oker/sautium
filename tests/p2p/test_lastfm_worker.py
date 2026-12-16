@@ -23,6 +23,10 @@ DAY_MS = 86_400_000
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 
 LOOKUP = "lookup: { cap: 33_000, min: 100, max: 5_000, waitMs: 10_000 },"
+CACHE_CAP = "const CACHE_CAP_BYTES = 50_000_000;"
+# A lane's bucket holds a day of its pace, ~cap/33: a test of the caps or the
+# shares on a lane of 100 makes its buckets 40 days long, so none binds first.
+LONG_BUCKETS = {"const BUCKET_MS = DAY;": "const BUCKET_MS = 40 * DAY;"}
 
 
 @functools.cache
@@ -264,19 +268,125 @@ def test_two_nodes_asking_the_same_item_at_once_cost_one_call():
     assert together["calls"] == 1 and together["charged"] == [False, True] and together["same"]
 
 
+def _gdsf() -> dict:
+    return _patched("gdsf", {CACHE_CAP: "const CACHE_CAP_BYTES = 4000;"}, "--cache-cap", "4000")
+
+
 def test_the_cache_counts_its_bytes_and_never_holds_more_than_its_cap():
     assert _run("cache")["bytesOk"] is True
-    r = _patched("eviction", {"const CACHE_CAP_BYTES = 40_000_000;": "const CACHE_CAP_BYTES = 4000;"},
-                 "--cache-cap", "4000")
-    assert r["total"] <= 4000 and r["count"] < 12
-    assert r["firstAgain"] is True          # asked again before the others: kept
-    assert r["secondAgain"] is False        # the least recently asked went first
-    assert r["callsForTheTwo"] == 1
-    assert r["usedAreDays"] is True         # a hit writes its day, never its instant
+    r = _gdsf()
+    assert all(step["total"] <= 4000 for step in r["snapshots"])
+    assert len(r["snapshots"][-1]["held"]) < 16
+    # a hit writes its day, never its instant
+    assert all(row["used"] % DAY_MS == 0 for row in r["afterTwo"].values())
 
 
-def test_the_cap_is_forty_megabytes():
-    assert "const CACHE_CAP_BYTES = 40_000_000;" in (WORKER / "lastfm.js").read_text()
+def test_a_full_cache_lets_go_of_the_least_asked_for_its_bytes_aged_never_the_least_recently_asked():
+    """GDSF: what goes first when the cache is full is the answer with the
+    least priority H = L + popularity / bytes. Heavy, one key's, its answer
+    some times another's, goes first — asked after Popular, three keys'
+    and the least recently asked of all, which stays (LRU would have dropped
+    it first). L, the age, is the priority of the last answer pushed out:
+    what enters after it starts above it."""
+    r = _gdsf()
+    held = [step["held"] for step in r["snapshots"]]
+    single = r["afterTwo"]["Single 07"]["bytes"]
+    assert all("Popular" in h for h in held)
+    pushed = next(i for i, h in enumerate(held) if r["heavy"] in held[i - 1] and r["heavy"] not in h)
+    assert held[pushed - 1][2:] == held[pushed][1:-1]           # Heavy alone went, every Single stayed
+    assert r["snapshots"][pushed - 1]["total"] + single > 4000  # pushed out because the newcomer had no room
+    # the age moved: what entered after Heavy went starts at its priority
+    entered = held[pushed][-1]
+    assert r["before"][entered]["h"] == pytest.approx(1 / _heavy_bytes(r) + 1 / single)
+
+
+def _heavy_bytes(r: dict) -> int:
+    # Heavy's bytes, read off the cache's running total when it entered
+    totals = [step["total"] for step in r["snapshots"]]
+    at = next(i for i, step in enumerate(r["snapshots"]) if step["asked"] == r["heavy"])
+    return totals[at] - totals[at - 1]
+
+
+def test_a_newcomer_enters_a_full_cache_only_if_asked_more_for_its_bytes_than_what_it_would_push_out():
+    """TinyLFU's admission: once the cache is full, a one-key Single is not
+    let in against answers as popular for their bytes — its asker answered
+    all the same, the refusal counted. Double, at its first key, is refused
+    too; at its second, it pushes out the least of them, and L becomes that
+    one's priority."""
+    r = _gdsf()
+    last = r["snapshots"][-3]["held"]                              # before Double
+    refused = [s["asked"] for s in r["snapshots"] if s["asked"].startswith("Single") and s["asked"] not in s["held"]]
+    assert refused and "Single 11" in refused and all(name not in last for name in refused)
+    assert list(r["afterOne"]) == list(r["before"])                # one key: refused
+    gone = min(r["before"], key=lambda k: (r["before"][k]["h"], list(r["before"]).index(k)))
+    assert gone.startswith("Single")
+    assert set(r["afterTwo"]) == set(r["before"]) - {gone} | {"Double 00"}
+    assert r["doubleCalls"] == 2                                   # asked twice, answered twice
+    assert r["aging"] == pytest.approx(r["before"][gone]["h"])
+    double = r["afterTwo"]["Double 00"]
+    assert double["h"] == pytest.approx(r["aging"] + 2 / double["bytes"])
+    assert r["counts"] == {"evicted": 2, "refused": len(refused) + 1}
+
+
+def test_a_desk_of_before_takes_its_cache_into_the_new_order_at_its_first_start():
+    """A desk of LASTFM-WORKER-1's: its cache gains its priority column, its
+    answers the priority of an answer one key asked (L is 0 then), the index
+    of the least recently asked gives way to the priority's — once."""
+    r = _run("upgrade")
+    for state in (r["first"], r["again"]):
+        assert state["columns"] == ["k", "body", "bytes", "used", "expires", "h"]
+        assert state["indexes"] == ["cache_h"]
+        assert state["rows"] == [{"k": "tag.getInfo|name:Old", "h": pytest.approx(1 / 400)}]
+
+
+def test_the_cap_is_fifty_megabytes():
+    assert CACHE_CAP in (WORKER / "lastfm.js").read_text()
+
+
+def test_a_key_votes_for_an_item_once_a_utc_day_hit_or_miss():
+    """An item's popularity is the keys that ask it: the same key twice in a
+    day is one vote, a second key a second, the first key the next day a
+    third — a miss and a hit alike."""
+    r = _run("sketch")
+    assert (r["once"], r["sameKeySameDay"], r["twoKeys"], r["nextDay"]) == (1, 1, 2, 3)
+
+
+def test_the_sketch_is_kept_in_blocks_and_halves_every_seven_days():
+    """4 × 65 536 counters of 16 bits, stored as 2 KiB blocks (only those
+    voted in), its seeds and the halving's clock in desk_meta: the votes
+    outlive a restart, and the sweep halves them once seven days have passed
+    since the last halving, not before."""
+    r = _run("sketch")
+    assert r["cells"] == 4 * 65_536 and r["blockBytes"] == [2048] and 1 <= r["blocks"] <= 8
+    assert r["afterRestart"] == 3 and r["beforeAWeek"] == 3 and r["afterAWeek"] == 1
+    assert r["metaKeys"] == ["halved_at", "sketch_seeds"]
+
+
+def test_the_caches_figures_are_kept_by_day_method_and_how_asked_and_name_no_one():
+    """cache_days: per UTC day, Last.fm method and how the item was asked
+    (mbid, name, tag), the hits, misses, not-founds, evictions, refusals and
+    expiries, counted with the events; what the cache holds written at the
+    sweep. No key, no address, no name of an item."""
+    r = _run("counts")
+    assert r["columns"] == ["asked", "day", "evicted", "expired", "held_bytes", "hits", "method", "misses",
+                            "not_found", "refused"]
+    rows, day = r["rows"], r["day"]
+    zero = {"evicted": 0, "refused": 0, "expired": 0}
+    by_name = rows[f"artist.getInfo|name|{day}"]
+    assert {k: by_name[k] for k in ("hits", "misses", "not_found")} == {"hits": 2, "misses": 2, "not_found": 2}
+    assert {k: rows[f"artist.getInfo|mbid|{day}"][k] for k in ("hits", "misses", "not_found")} == \
+        {"hits": 1, "misses": 1, "not_found": 0}
+    assert rows[f"tag.getInfo|tag|{day}"]["misses"] == 1 and rows[f"artist.getTopTags|name|{day}"]["misses"] == 1
+    assert all({k: row[k] for k in zero} == zero for row in rows.values())
+    assert sum(row["held_bytes"] for row in rows.values()) == r["held"]
+    assert set(rows) == {f"{m}|{day}" for m in ("artist.getInfo|name", "artist.getInfo|mbid", "tag.getInfo|tag",
+                                                 "artist.getTopTags|name")}
+
+
+def test_a_hit_spends_no_share_no_token_and_no_claim():
+    r = _run("hits")
+    assert r["cached"] == [True] * 5 and r["spentWord"] == [1] * 5
+    assert r["before"] == r["after"]
 
 
 # --- Volume: one exact counter, 49 000 in any 32 days, lanes, shares ---------
@@ -317,11 +427,59 @@ def test_the_lanes_add_up_to_the_network_cap():
     assert len(caps) == 5 and sum(caps) == 49_000
 
 
+def _lanes() -> dict:
+    return _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 2, max: 5, waitMs: 10_000 },", **LONG_BUCKETS})
+
+
 def test_a_full_lane_leaves_the_others_theirs():
-    r = _patched("lanes", {LOOKUP: "lookup: { cap: 5, min: 1, max: 5, waitMs: 10_000 },"})
-    assert r["lookup"] == [503, "spent"]
+    """A lane at its cap is spent once no other lane's bucket is full to lend
+    it a token; the others go on with theirs."""
+    r = _lanes()
+    assert r["lookups"][-1] == [503, "spent", None]
     assert r["history"] == 200 and r["scrobble"] == 200
-    assert r["lanes"] == {"lookup": 5, "history": 1, "connect": 1, "scrobble": 1}
+    assert r["lanes"]["lookup"] == 5
+
+
+def test_a_lane_at_its_cap_borrows_a_token_a_full_bucket_lends_charged_to_that_lane():
+    """Flowing lanes: past its cap, a lookup is served on a token from a lane
+    whose bucket is full — a token its next refill would throw away —
+    counted in that lane's number, never the lookups'; the asking key's count
+    stays in the lookups. One loan a full bucket: a lender is full no more."""
+    r = _lanes()
+    assert [s[0] for s in r["lookups"]] == [200] * 9 + [503]
+    assert r["lanes"] == {"lookup": 5, "history": 2, "scrobble": 2, "connect": 2, "nowplaying": 1}
+    assert sorted(r["flows"]) == [["lookup", lane, 1] for lane in ("connect", "history", "nowplaying", "scrobble")]
+    assert r["flowColumns"] == ["charged", "day", "n", "served"]
+    assert sorted(n for lane, n in r["spends"] if lane == "lookup") == [2, 2, 5]
+
+
+def _caps_patches(caps: dict, network: int) -> dict:
+    return {
+        LOOKUP: f"lookup: {{ cap: {caps['lookup']}, min: 2, max: {caps['lookup']}, waitMs: 10_000 }},",
+        "history: { cap: 5_000, waitMs: 10_000 },": f"history: {{ cap: {caps['history']}, waitMs: 10_000 }},",
+        "scrobble: { cap: 5_500, min: 60, max: 600, waitMs: 20_000 },":
+            f"scrobble: {{ cap: {caps['scrobble']}, min: 2, max: {caps['scrobble']}, waitMs: 20_000 }},",
+        "connect: { cap: 500, min: 10, max: 20, waitMs: 20_000 },":
+            f"connect: {{ cap: {caps['connect']}, min: 2, max: {caps['connect']}, waitMs: 20_000 }},",
+        "nowplaying: { cap: 5_000, min: 0, max: 1_500, waitMs: 2_000 },":
+            f"nowplaying: {{ cap: {caps['nowplaying']}, min: 2, max: {caps['nowplaying']}, waitMs: 2_000 }},",
+        "const NETWORK_CAP = 49_000;": f"const NETWORK_CAP = {network};",
+        "const BUCKET_MS = DAY;": "const BUCKET_MS = 10 * DAY;",
+    }
+
+
+def test_no_lane_and_not_the_network_ever_passes_its_number():
+    """600 asks of every lane by three keys over some 75 days, a seeded draw,
+    lanes lending and borrowing: after every answer, and in every window of
+    33 days counted again from the store, no lane's count passes its cap and
+    the network's total passes NETWORK_CAP never."""
+    caps = {"lookup": 40, "history": 15, "scrobble": 15, "connect": 8, "nowplaying": 15}
+    r = _patched("invariants", _caps_patches(caps, 60), "--caps", json.dumps(caps), "--network", "60")
+    assert r["violations"] == []
+    assert r["calls"] == r["counted"]
+    # the run pressed every bound: lanes spent, buckets empty, tokens lent
+    assert r["statuses"].get("503", 0) > 50 and r["statuses"].get("429", 0) > 10 and r["lent"] >= 1
+    assert r["days"] > 60
 
 
 def _day(iso: str) -> int:
@@ -329,14 +487,17 @@ def _day(iso: str) -> int:
 
 
 def test_a_keys_share_is_what_is_left_over_the_live_keys():
-    r = _patched("shares", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },"})
+    r = _patched("shares", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },", **LONG_BUCKETS})
     a, b = r["aStop"][1]["share"], r["bStop"][1]["share"]
     assert r["aStop"][0] == 403 and (a["lane"], a["spent"], a["share"]) == ("lookup", 60, 60)
     # with C live, B's share is (100 - 60) / 2
     assert r["bStop"][0] == 403 and (b["lane"], b["spent"], b["share"]) == ("lookup", 20, 20)
     # its count began today: it frees when its 32 days end
     assert r["bStop"][1]["frees_at"] == b["renews_at"] and _day(b["renews_at"]) == r["day0"] + 32
-    assert r["cStop"][0] == 503 and r["cStop"][1]["error"] == "spent"
+    # C fills the lane; a full bucket would lend the lane a token, but C's
+    # share is what was left of it
+    c = r["cStop"][1]["share"]
+    assert r["cStop"][0] == 403 and (c["spent"], c["share"]) == (20, 20)
     assert r["spent"] == {"a": 60, "b": 20, "c": 20}
     assert r["cachedForSpent"] is True
 
@@ -371,7 +532,7 @@ def test_a_key_with_no_count_hears_its_word_again_the_next_day():
 
 
 def test_keys_born_this_week_share_half_the_lookups_between_them():
-    r = _patched("young", {LOOKUP: "lookup: { cap: 100, min: 5, max: 40, waitMs: 10_000 },"})
+    r = _patched("young", {LOOKUP: "lookup: { cap: 100, min: 5, max: 40, waitMs: 10_000 },", **LONG_BUCKETS})
     assert (r["young1"], r["young2"]) == (40, 10)
     assert r["refusal"]["young"] is True
     assert r["refusalFreesAfterBirthDays"] == 7       # its first week's end, not its window's
@@ -465,6 +626,67 @@ def test_a_turn_further_than_the_lane_waits_is_refused_with_its_wait_and_costs_n
     assert 2 <= served <= 4 and r["statuses"].count(429) == 12 - served     # 2 s of turns at 0.6 s
     assert all(b["retry_after"] >= 1 for b in r["busy"])
     assert r["counted"] == r["nowPlayingCalls"] == served
+
+
+def test_a_lanes_bucket_fills_by_the_instant_at_the_pace_its_32_days_allow():
+    """Each lane's bucket fills at the fastest even pace that would carry it
+    past its number in none of the windows to come — on an empty window
+    about cap / 33 a day (cap / 32.5 at noon by today's days alone, the
+    33 whole days to come binding) — holds a day of it, and fills by the
+    instant: an hour, an hour's worth. Across a midnight, the window's oldest
+    day leaving it, the pace does not jump. What a take leaves is stored, and
+    a new instance reads it back."""
+    r = _run("buckets")
+    caps = {"lookup": 33_000, "history": 5_000, "scrobble": 5_500, "connect": 500, "nowplaying": 5_000}
+    for lane, cap in caps.items():
+        assert cap / 33 - 1e-9 <= r["fresh"][lane] <= cap / 32.5 + 1e-9
+    before, after = r["around"]["before"], r["around"]["after"]
+    assert after["even"] == pytest.approx(before["even"], rel=1e-4)
+    assert after["fill"] == pytest.approx(before["fill"], rel=1e-4)
+    assert r["capacity"] == pytest.approx(r["around"]["after"]["even"] * DAY_MS, rel=1e-3)
+    hour = r["hourLater"]
+    assert hour["tokens"] == pytest.approx(hour["rate"] * 3_600_000, rel=1e-6) and 0 < hour["tokens"] < 50
+    assert r["asked"] == 200 and r["stored"]["lane"] == "lookup"
+    assert r["readBack"] == {"tokens": r["stored"]["tokens"], "at": r["stored"]["at"]}
+
+
+def test_keys_waiting_take_the_turns_in_alternation_and_a_lone_key_takes_them_all():
+    """Turns, not first come first served: two keys' lookups waiting at once
+    alternate; one key alone takes every turn, a pace apart. A person's
+    lookup goes at the first turn it waits at, before the background's."""
+    r = _run("turns", "--real-pace")
+    assert r["statuses"] == [200] * 8
+    assert all(x != y for x, y in zip(r["order"], r["order"][1:])) and Counter(r["order"]) == {"A": 4, "B": 4}
+    assert r["loneStatuses"] == [200] * 4 and min(r["loneGaps"]) > 590
+    assert r["mixedStatuses"] == [200] * 4 and r["mixedOrder"].index("Person") <= 1
+
+
+def test_a_background_lookup_stops_at_the_persons_reserve_and_a_persons_goes_below_it():
+    """A quarter of the lookups' bucket is the persons': a background lookup
+    takes a token only above it, and is told when one over it comes; a
+    person's lookup takes one below it. No lane lends here."""
+    r = _run("reserve")
+    steps = {name: (status, error, retry) for name, status, error, retry, _ in r["steps"]}
+    assert r["reserve"] == r["capacity"] / 4
+    assert steps["Background 0"][0] == 200
+    assert steps["Background 1"][:2] == (429, "busy") and steps["Background 1"][2] >= 1
+    assert steps["Person 0"][0] == 200 and steps["Person 1"][0] == 200
+    assert steps["Background 2"][:2] == (429, "busy")
+    assert r["steps"][3][4] < 0                                    # the persons went below the reserve
+    assert r["classes"] == ["background", "background", "person", "person", "background"]
+    assert r["upstream"] == ["Background 0", "Person 0", "Person 1"] and r["lent"] == 0
+
+
+def test_a_key_claiming_a_person_past_its_bound_is_served_as_background_never_refused():
+    """X-Sautium-Ask: person is the node's word, unsigned: a key may claim
+    it 30 times at once and 120 a day. Past that its lookups are the
+    background's — served, never refused for the claim; the claim refills
+    by the instant (one each 12 minutes), and a restart forgets it."""
+    r = _run("abuse")
+    assert r["statuses"] == [[200, None]] * 31
+    assert r["first"] == ["person"] * 30 + ["background"]
+    assert r["refilled"] == [200, 200] and r["second"] == ["person", "background"]
+    assert r["afterRestart"] == 200 and r["third"] == ["person"]
 
 
 # --- Stops: fail closed at 33, 26, 10 or the owner's word; back off at 29 ----
