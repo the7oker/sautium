@@ -104,9 +104,12 @@ NOW_PLAYING = Lane("nowplaying", 0, "nowplaying", 1.0, 0.0)
 
 _turn = threading.Condition()
 _waiting = [0, 0, 0]          # callers waiting for a slot, by Lane.rank
-# The Worker's word to come back later (its 429), by its lane: when this
-# node may ask in it again, on the monotonic clock
-_busy_until: Dict[str, float] = {}
+# The Worker's word to come back later (its 429), by this node's lane: when
+# it may ask again, on the monotonic clock. By the node's lane, not the
+# Worker's: a background lookup's wait above the Worker's person reserve
+# (up to an hour) never holds a page, which the reserve serves
+# (LASTFM-WORKER-2)
+_busy_until: Dict[Lane, float] = {}
 _said_spent: set = set()
 # The Worker's clock less this machine's, in whole seconds, as its last answer
 # said it (`now`, in every one): every request is signed by it, and every
@@ -140,7 +143,7 @@ def _take_slot(lane: Lane) -> None:
     outside every lock and out of the queue — holding no other lane — or
     gives up past its patience (WorkerBusy)."""
     while True:
-        busy = _busy_until.get(lane.worker, 0.0) - time.monotonic()
+        busy = _busy_until.get(lane, 0.0) - time.monotonic()
         if busy > lane.patience:
             raise WorkerBusy(busy)
         if busy > 0:
@@ -153,7 +156,7 @@ def _take_slot(lane: Lane) -> None:
                 while any(_waiting[:lane.rank]):
                     _turn.wait()
             with _pace_lock:
-                if not any(_waiting[:lane.rank]) and _busy_until.get(lane.worker, 0.0) <= time.monotonic():
+                if not any(_waiting[:lane.rank]) and _busy_until.get(lane, 0.0) <= time.monotonic():
                     _stamp()
                     return
         finally:
@@ -467,7 +470,7 @@ def _ask_worker(lane: Lane, path: str, req: Dict[str, Any], retries: int = 1) ->
                     raise LastFmError(int(verdict.get("error") or 0), str(verdict.get("message") or ""))
                 if status == 429:
                     wait = float(body.get("retry_after") or 60)
-                    _busy_until[lane.worker] = max(_busy_until.get(lane.worker, 0.0), time.monotonic() + wait)
+                    _busy_until[lane] = max(_busy_until.get(lane, 0.0), time.monotonic() + wait)
                     if wait <= lane.patience and attempt < retries:
                         attempt += 1
                         continue
