@@ -13,8 +13,12 @@ import logging
 import socket
 import ssl
 import threading
+import time
+import urllib.parse
 import urllib.request
 from typing import Callable, Optional, Tuple
+
+from desktop.p2p.lan_address import source_toward
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +28,43 @@ try:
 except ImportError:
     HAS_UPNP = False
 
-LEASE_DURATION = 3600  # 1 hour
+# Ten minutes, renewed at three quarters (RENEW_RATIO). A mapping this node
+# can no longer renew or remove — one to the address it left, on a router
+# that lets only that address touch it (B-473) — keeps the port from it for
+# at most this long; an hour until 2026-12-16 kept the master off the
+# internet for most of one after its cable was pulled.
+LEASE_DURATION = 600
+RENEW_RATIO = 0.75
+
+
+class PermanentOnly(Exception):
+    """The router maps a port only for good (UPnP error 725,
+    OnlyPermanentLeasesSupported). This node never maps one so: a permanent
+    mapping outlives the node, and the address it names outlives the node's
+    own stay at it — after a move nothing ends it, and the router forwards
+    the port to whoever holds that address next."""
+
+
+class Igd:
+    """A router as discover_igd found it: miniupnpc's handle — its calls go
+    through — and the host its control URL names (`router`, an address; None
+    where the URL names a host by name, which would have to be resolved)."""
+
+    def __init__(self, handle, control_url: str):
+        self._handle = handle
+        self.control_url = control_url
+        host = urllib.parse.urlsplit(control_url or "").hostname
+        try:
+            self.router = ipaddress.ip_address(host).compressed if host else None
+        except ValueError:
+            self.router = None
+
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
 
 
 def discover_igd():
-    """Find the router's IGD and return a ready miniupnpc handle, or None.
+    """Find the router's IGD and return it ready (Igd), or None.
 
     Shared by the service and the `portmap` CLI — every UPnP operation
     starts here, and a router that answers SSDP is the precondition for
@@ -40,21 +76,37 @@ def discover_igd():
         u.discoverdelay = 2000
         if u.discover() == 0:
             return None
-        u.selectigd()
-        return u
+        return Igd(u, u.selectigd())
     except Exception as e:
         logger.info(f"UPnP discovery failed: {e}")
         return None
 
 
-def held_elsewhere(u, external: int, internal: int,
-                   protocol: str = "TCP") -> Optional[Tuple[str, int]]:
+def lan_address(u) -> Optional[str]:
+    """The address this machine speaks to the router from at this moment —
+    the one a mapping must name: a router in secure mode (miniupnpd's
+    default) maps a port only to the address that asks, and miniupnpc asks
+    from whatever the routing table picks at each request. Where the default
+    route leads to the router, as on every home network, it is the default
+    route's interface address; where it leads elsewhere (a VPN's) only this
+    one can be mapped. Read from the table at each call, never miniupnpc's
+    lanaddr, the address of the moment of discovery: the master's renewal
+    asked from its Wi-Fi's address for its cable's, which was gone, and was
+    refused (B-473). lanaddr stands in where the router's address is not
+    known. None where no route leads to the router."""
+    router = getattr(u, "router", None)
+    return source_toward(router) if router else u.lanaddr
+
+
+def held_elsewhere(u, external: int, internal: int, protocol: str = "TCP",
+                   here: Optional[str] = None) -> Optional[Tuple[str, int]]:
     """(LAN address, port) the router's mapping of `external` leads to where
-    that is not this machine's `internal` port — another device's, or
-    another port of this machine. None where the router holds no mapping of
-    it, holds this very one, or does not say in a way that can be compared
-    (an error, a host name for the client): the mapper then asks as it did
-    before it looked, and the check from inside is what is left."""
+    that is not this machine's `internal` port at `here` (lan_address, read
+    now, by default) — another device's, another port of this machine, or
+    this machine's at an address it has left. None where the router holds
+    no mapping of it, holds this very one, or does not say in a way that can
+    be compared (an error, a host name for the client): the mapper then asks
+    as it did before it looked, and the check from inside is what is left."""
     try:
         mapping = u.getspecificportmapping(external, protocol)
     except Exception as e:      # miniupnpc raises bare Exception for a router's error
@@ -62,30 +114,50 @@ def held_elsewhere(u, external: int, internal: int,
         return None
     if not mapping:
         return None
+    here = here or lan_address(u)
     try:
         held = (ipaddress.ip_address(mapping[0]).compressed, int(mapping[1]))
-        here = (ipaddress.ip_address(u.lanaddr).compressed, internal)
+        mine = (ipaddress.ip_address(here).compressed, internal)
     except (ValueError, TypeError) as e:
         logger.debug("UPnP: who holds port %s cannot be compared (the router names %r, this machine %r): %s",
-                     external, mapping[0], getattr(u, "lanaddr", None), e)
+                     external, mapping[0], here, e)
         return None
-    return None if held == here else held
+    return None if held == mine else held
+
+
+def lease_left(u, external: int, protocol: str = "TCP") -> int:
+    """The seconds the router says its mapping of `external` has left (its
+    GetSpecificPortMappingEntry's lease) — 0 where it is for good, or the
+    router does not say."""
+    try:
+        mapping = u.getspecificportmapping(external, protocol)
+        return max(0, int(mapping[4])) if mapping else 0
+    except Exception as e:      # a router's error, or an entry with no lease field
+        logger.debug("UPnP: the router did not say how long port %s is held: %s", external, e)
+        return 0
 
 
 def add_mapping(u, external: int, internal: int, protocol: str = "TCP",
-                lease: int = LEASE_DURATION, description: str = "") -> bool:
+                lease: int = LEASE_DURATION, description: str = "",
+                here: Optional[str] = None) -> bool:
     """Add one port mapping to the IGD, or renew this machine's own of that
-    very port. Never asked over a mapping that leads elsewhere: a router
-    that says yes to anyone would hand a neighbour's port over (a second
-    node behind one router asked for the first one's 8801, PI-NODE-2B §8.3).
-    Returns True on success."""
-    if held_elsewhere(u, external, internal, protocol) is not None:
+    very port, to `here` (lan_address, read now, by default). Never asked
+    over a mapping that leads elsewhere: a router that says yes to anyone
+    would hand a neighbour's port over (a second node behind one router
+    asked for the first one's 8801, PI-NODE-2B §8.3). Returns True on
+    success; raises PermanentOnly where the router takes only a mapping for
+    good and `lease` is not one."""
+    here = here or lan_address(u)
+    if here is None or held_elsewhere(u, external, internal, protocol, here) is not None:
         return False
     try:
         return bool(u.addportmapping(
-            external, protocol, u.lanaddr, internal,
+            external, protocol, here, internal,
             description or f"Sautium ({internal})", "", lease))
-    except Exception:
+    except Exception as e:      # miniupnpc raises bare Exception, its text the UPnP error's name
+        if lease and str(e) == "OnlyPermanentLeasesSupported":
+            raise PermanentOnly(external) from e
+        logger.debug("UPnP: the router refused a mapping of %s: %s", external, e)
         return False
 
 
@@ -184,13 +256,34 @@ class UPnPService:
         self._identity = identity
         self._declared = declared
         self._declared_wrong: Optional[str] = None   # what was last said to be wrong with the declared port
+        self._permanent_said = False                 # the router's 725, said once at warning
         self._gate_misses = 0
         self._upnp = None
         self._mapped: list[Tuple[int, int]] = []  # (external, internal)
+        # The address the mappings name (lan_address at the time they were
+        # made) and the router they are on (its external address and control
+        # URL). After a move, `_left` keeps what the router may still hold of
+        # this node's at the address it left — (that address, that router,
+        # [(external, internal)]) — until each port is mapped again; kept
+        # across a discovery that finds no router yet (a link just up)
+        self._at: Optional[str] = None
+        self._on: Optional[Tuple[str, str]] = None
+        self._left: Optional[Tuple[str, Optional[Tuple[str, str]], list]] = None
         # One caller of the router at a time: the renewal runs in the loop's
         # executor, and the identity's event asks its recheck from a thread
         self._lock = threading.RLock()
         self._external_ip: Optional[str] = None
+        # The keeper's (keep_mapped) instants, on the monotonic clock: the
+        # next renewal, and the one retry at the end of a lease the router
+        # named for a mapping that keeps the declared port from this node.
+        # Set under the lock by each round with the router, read by the
+        # keeper between rounds.
+        self._renew_at: Optional[float] = None
+        self._retry_at: Optional[float] = None
+        # The address moved (address_moved): the keeper follows it. Both on
+        # the keeper's loop; `_wake` exists while the keeper runs.
+        self._follow = False
+        self._wake: Optional[asyncio.Event] = None
 
     @property
     def is_available(self) -> bool:
@@ -215,13 +308,23 @@ class UPnPService:
         with self._lock:
             return self._open_ports()
 
-    def _open_ports(self) -> Optional[str]:
+    def _round(self) -> None:
+        """A round with the router begins: the next renewal is a renewal's
+        interval from now, and a retry waiting is this round's to make."""
+        self._renew_at = time.monotonic() + LEASE_DURATION * RENEW_RATIO
+        self._retry_at = None
+
+    def _open_ports(self, u=None) -> Optional[str]:
+        """The full map: the router found (`u`, where the caller has just
+        found it) and each port mapped to the address this node speaks to it
+        from."""
         if not HAS_UPNP:
             logger.info("miniupnpc not installed — UPnP disabled")
             return None
 
         if not self._ports:
             return None
+        self._round()
         if self._identity is not None and not self._identity():
             logger.info("UPnP: this node has no identity yet — %s is mapped once its account is made", self._ports)
             return None
@@ -230,9 +333,13 @@ class UPnPService:
             return None
 
         try:
-            u = discover_igd()
+            u = u or discover_igd()
             if u is None:
                 logger.info("No UPnP devices found")
+                return None
+            here = lan_address(u)
+            if here is None:
+                logger.info("UPnP: no route leads to the router — nothing mapped")
                 return None
 
             external_ip = u.externalipaddress()
@@ -242,13 +349,18 @@ class UPnPService:
 
             self._upnp = u
             self._external_ip = external_ip
+            self._at = here
+            self._on = (external_ip, getattr(u, "control_url", None))
+            self._release_left(u, here)
 
             for internal_port in self._ports:
                 if self.get_external_port(internal_port):
                     continue                    # held already: a recheck made it before this open
-                ext = self._map_port(u, internal_port)
+                ext = self._map_port(u, internal_port, here)
                 if ext:
                     self._mapped.append((ext, internal_port))
+            if len(self._mapped) == len(self._ports):
+                self._left = None
 
             if self._mapped:
                 mapped_str = ", ".join(
@@ -261,24 +373,41 @@ class UPnPService:
             logger.info(f"UPnP failed: {e}")
             return None
 
-    def _declared_not_mine(self, wrong: str, message: str, *args) -> None:
-        """Said as an error when it is found and when what is wrong changes;
+    def _declared_not_mine(self, wrong: str, message: str, *args, level: int = logging.ERROR) -> None:
+        """Said at `level` when it is found and when what is wrong changes;
         a renewal that finds the same thing says it at info — the mapping is
-        asked again every 45 minutes for as long as it lasts."""
-        logger.log(logging.INFO if wrong == self._declared_wrong else logging.ERROR, message, *args)
+        asked again every 7.5 minutes for as long as it lasts."""
+        logger.log(logging.INFO if wrong == self._declared_wrong else level, message, *args)
         self._declared_wrong = wrong
 
-    def _map_declared(self, u, declared: int, internal_port: int) -> Optional[int]:
+    def _permanent_only(self, port: int) -> None:
+        """The router's 725: once at warning, then quietly — it is asked
+        again at each renewal, and says the same."""
+        logger.log(logging.DEBUG if self._permanent_said else logging.WARNING,
+                   "UPnP: the router maps a port only for good (UPnP error 725) — this node maps none so: a "
+                   "permanent mapping would outlive it, and after a move would lead to whoever next holds the "
+                   "address it left. %d is not mapped: this node is reachable from the internet only where a "
+                   "forward of the router's own leads here", port)
+        self._permanent_said = True
+
+    def _map_declared(self, u, declared: int, internal_port: int, here: str) -> Optional[int]:
         """The one port a node that states its port elsewhere asks for. Where
         the router gives it and no other node answers there, it is this
         node's. Where it does not — held for another device, refused, or
         another node answering — no other port is taken: the node's stated
         port would name nobody, or a neighbour. That is an error said,
         unless the check from inside shows the port leads here all the same
-        (a forward of the router's own to this node)."""
-        if add_mapping(u, declared, internal_port):
+        (a forward of the router's own to this node). Where it is held for
+        this node's own address before a move, the router would not let it
+        go: it is asked for again once the router says its lease ends."""
+        try:
+            added = add_mapping(u, declared, internal_port, here=here)
+        except PermanentOnly:
+            self._permanent_only(declared)
+            return None
+        if added:
             if self._leads_here is None or self._leads_here(self._external_ip, declared) is not False:
-                logger.info(f"UPnP: {self._external_ip}:{declared} -> {u.lanaddr}:{internal_port}")
+                logger.info(f"UPnP: {self._external_ip}:{declared} -> {here}:{internal_port}")
                 self._declared_wrong = None
                 return declared
             try:
@@ -290,7 +419,10 @@ class UPnPService:
                 "there (a forward of the router's own) — mapping removed, no other port taken: this node is "
                 "not reachable at the port it declares", declared)
             return None
-        held = held_elsewhere(u, declared, internal_port)
+        held = held_elsewhere(u, declared, internal_port, here=here)
+        if held is not None and self._left is not None and held == (self._left[0], internal_port):
+            self._stale_own(u, declared, internal_port)
+            return None
         leads = self._leads_here(self._external_ip, declared) if self._leads_here is not None else None
         if leads is True:
             logger.info("UPnP: %d, the port this node declares, is not mapped by it and leads here all the "
@@ -313,21 +445,53 @@ class UPnPService:
                 "it declares only where a forward of the router's own leads here", declared)
         return None
 
-    def _map_port(self, u, internal_port: int) -> Optional[int]:
+    def _stale_own(self, u, declared: int, internal_port: int) -> None:
+        """The declared port held for this node's own address before a move,
+        which the router would not let the new one remove (_release): it is
+        free when its lease ends — the router says when — and is asked for
+        again then (keep_mapped's one retry). A router that names no end
+        holds it for good or will not say: the renewals ask on."""
+        left, gone = lease_left(u, declared), self._left[0]
+        # The address left may still be this machine's (a cable put back
+        # while Wi-Fi stays): the old mapping then still leads here
+        leads = self._leads_here(self._external_ip, declared) if self._leads_here is not None else None
+        meanwhile = ("it still leads here, through that address" if leads is True else
+                     "until then this node is not reachable at the port it declares")
+        level = logging.INFO if leads is True else logging.WARNING
+        if left:
+            self._retry_at = time.monotonic() + left + 1
+            self._declared_not_mine(
+                f"stale {gone} {leads}", "UPnP: %d, the port this node declares, is held on the "
+                "router for %s:%d, this node's address before it moved, and the router would not let it go — "
+                "its lease ends in %d s, and the port is asked for again then; %s", declared, gone,
+                internal_port, left, meanwhile, level=level)
+        else:
+            self._declared_not_mine(
+                f"stale {gone} {leads} for good", "UPnP: %d, the port this node declares, is held on "
+                "the router for %s:%d, this node's address before it moved; the router would not let it go "
+                "and names no end to it — asked for again at each renewal; %s", declared, gone,
+                internal_port, meanwhile, level=level)
+
+    def _map_port(self, u, internal_port: int, here: str) -> Optional[int]:
         """Map a single port, trying the same external port first. A port
         the router maps and another node answers on is given back: the
         announce would name a neighbour. A node that declares its port asks
         for that one alone (_map_declared)."""
         declared = self._declared() if self._declared is not None else None
         if declared:
-            return self._map_declared(u, declared, internal_port)
+            return self._map_declared(u, declared, internal_port, here)
         port = internal_port
         for _ in range(5):
-            if add_mapping(u, port, internal_port):
+            try:
+                added = add_mapping(u, port, internal_port, here=here)
+            except PermanentOnly:
+                self._permanent_only(port)
+                return None
+            if added:
                 if self._leads_here is None or self._leads_here(self._external_ip, port) is not False:
                     logger.info(
                         f"UPnP: {self._external_ip}:{port} -> "
-                        f"{u.lanaddr}:{internal_port}"
+                        f"{here}:{internal_port}"
                     )
                     return port
                 logger.warning("UPnP: the router mapped %d, but another node answers there "
@@ -344,15 +508,19 @@ class UPnPService:
         """Refresh the lease on existing mappings. Routers drop a mapping
         after LEASE_DURATION; re-adding the same (ext, int) pair resets the
         timer. Without this the node silently loses internet reachability
-        one hour after launch — outbound still works, so it looks like
+        ten minutes after launch — outbound still works, so it looks like
         'the friend is offline'. A mapping the router will not renew — or
         that now leads elsewhere — is lost and forgotten: the node stops
         announcing its port. With none left (router rebooted, IGD gone)
-        falls back to a full re-discover + re-map. Returns True while at
+        falls back to a full re-discover + re-map. A router this node now
+        reaches from another address than its mappings name is an address
+        that moved unheard (a system with no word of it, or a word missed):
+        followed as a heard move is (follow_address). Returns True while at
         least one mapping is active."""
         if not HAS_UPNP:
             return False
         with self._lock:
+            self._round()
             if self._gate is not None and self._mapped:
                 # Two renewals in a row: one probe the node's own busy loop was
                 # slow to answer is no reason to drop the mapping for a lease.
@@ -363,18 +531,109 @@ class UPnPService:
                     self.close_ports()
                     return False
             if self._upnp and self._mapped:
-                for ext, intn in list(self._mapped):
-                    if not add_mapping(self._upnp, ext, intn):
-                        logger.warning("UPnP: the mapping %d -> %d was not renewed — lost", ext, intn)
-                        self._mapped.remove((ext, intn))
-                if self._mapped:
-                    logger.debug("UPnP: %d mappings renewed", len(self._mapped))
+                here = lan_address(self._upnp)
+                if here != self._at:
+                    logger.info("UPnP: this node reaches the router from %s, its mappings name %s — "
+                                "following the address", here or "nowhere (no route)", self._at)
+                    return self._follow_address()
+                if self._renew_held(here):
                     return True
                 logger.info("UPnP: no mapping left after renewal — re-discovering")
                 self._upnp = None
                 self._external_ip = None
-            self.open_ports()
+            self._open_ports()
             return bool(self._mapped)
+
+    def _renew_held(self, here: str) -> bool:
+        """Each mapping held asked again at `here`, the address it names; one
+        the router will not renew is lost. True while one is left."""
+        for ext, intn in list(self._mapped):
+            try:
+                renewed = add_mapping(self._upnp, ext, intn, here=here)
+            except PermanentOnly:
+                self._permanent_only(ext)
+                renewed = False
+            if not renewed:
+                logger.warning("UPnP: the mapping %d -> %d was not renewed — lost", ext, intn)
+                self._mapped.remove((ext, intn))
+        if self._mapped:
+            logger.debug("UPnP: %d mappings renewed", len(self._mapped))
+        return bool(self._mapped)
+
+    def follow_address(self) -> bool:
+        """The address this node leaves from moved (keep_mapped, woken by
+        address_moved): the router is found again — the move may have been to
+        another network — and where this node now speaks to it from another
+        address than its mappings name, they follow: each mapping of this
+        node's at the address it left is removed where the router lets the
+        new address remove it (one that names any client does; one in secure
+        mode, miniupnpd's default, does not), and each port is mapped to the
+        new address as at the start — the declared port alone, never the
+        next, which waits for the old mapping's lease where the router keeps
+        it (_stale_own). Where nothing moved for the router the mappings are
+        renewed. Returns True while at least one mapping is active."""
+        if not HAS_UPNP:
+            return False
+        with self._lock:
+            return self._follow_address()
+
+    def _follow_address(self) -> bool:
+        self._round()
+        u = discover_igd()
+        here = lan_address(u) if u is not None else None
+        try:
+            external_ip = u.externalipaddress() if here is not None else None
+        except Exception as e:      # miniupnpc raises bare Exception for a router's error
+            logger.info("UPnP: the router found did not say its external address: %s", e)
+            external_ip = None
+        if not external_ip:
+            logger.info("UPnP: no router answers from here now — mapped again at the next move or renewal")
+            self._leave()
+            self._upnp, self._external_ip = None, None
+            return False
+        if (external_ip, getattr(u, "control_url", None)) == self._on and here == self._at and self._mapped:
+            self._upnp = u
+            if self._renew_held(here):
+                return True
+        self._leave()
+        self._open_ports(u)
+        return bool(self._mapped)
+
+    def _leave(self) -> None:
+        """The mappings held name an address this node no longer speaks to
+        the router from: kept in `_left` for _release_left and _stale_own,
+        and no longer this node's to announce."""
+        if self._mapped and self._at is not None:
+            self._left = (self._at, self._on, list(self._mapped))
+        self._mapped.clear()
+        self._at = None
+
+    def _release_left(self, u, here: str) -> None:
+        """Each mapping of this node's at the address it left, removed where
+        the router lets `here` remove it — only on the router that held it,
+        and only where that router still names exactly that address and port,
+        so it is never another device's."""
+        if self._left is None:
+            return
+        gone, on, ports = self._left
+        if gone == here:
+            self._left = None               # back at that address: its mappings are this node's again
+            return
+        if on != self._on:
+            logger.info("UPnP: the router found is not the one that held this node's mappings to %s — "
+                        "they lapse there", gone)
+            self._left = None
+            return
+        logger.info("UPnP: this node now speaks to the router from %s (its mappings named %s)", here, gone)
+        for ext, intn in ports:
+            if held_elsewhere(u, ext, intn, here=here) != (gone, intn):
+                continue
+            try:
+                u.deleteportmapping(ext, "TCP")
+                logger.info("UPnP: the mapping of %d to %s, the address this node left, removed", ext, gone)
+            except Exception as e:      # miniupnpc raises bare Exception for a router's error
+                logger.info("UPnP: the router would not let %s remove the mapping of %d to %s, the address "
+                            "this node left (%s) — it ends with its lease", here, ext, gone, e)
 
     def recheck(self) -> bool:
         """For the moment the node's key appears or changes. A node that had
@@ -403,36 +662,77 @@ class UPnPService:
                 if self._gate is not None and not self._gate():
                     logger.warning("UPnP: %d does not answer as the peer surface — not mapped again", intn)
                     continue
-                taken = self._map_port(self._upnp, intn)
+                here = lan_address(self._upnp)
+                taken = self._map_port(self._upnp, intn, here) if here else None
                 if taken:
                     self._mapped.append((taken, intn))
             return changed
 
-    async def keep_mapped(self, internal_port: int, on_external: Callable[[int], None]) -> None:
-        """Re-map before the 1-hour lease expires (at 75% of LEASE_DURATION)
-        — both runtimes' renewal. Lease renewal is a timer-based protocol
-        requirement, not state polling: without it the router silently drops
-        the mapping after an hour and the node loses internet reachability
-        (outbound still works, so it just looks like 'the friend is
-        offline'). renew_ports() also recovers a rebooted router via full
-        re-discover; an external port that changed goes to `on_external`
-        (the DHT's announce port, which the 15-min re-announce publishes) —
-        None when the mapping is gone."""
-        interval = LEASE_DURATION * 0.75
+    def address_moved(self) -> bool:
+        """The address this node leaves from moved (lan_address.AddressWatch),
+        told on the keeper's loop: the keeper follows it now
+        (follow_address) and tells its listener as it does a renewal's
+        change — the runtime's re-announce and the verdict's probe at the
+        port named then. False where no keeper runs (no miniupnpc, no
+        listener, not started yet): the runtime asks the verdict itself, and
+        a keeper that starts later follows first."""
+        self._follow = True
+        if self._wake is None:
+            return False
+        self._wake.set()
+        return True
+
+    def _until_due(self) -> float:
+        due = self._renew_at if self._renew_at is not None else time.monotonic() + LEASE_DURATION * RENEW_RATIO
+        if self._retry_at is not None:
+            due = min(due, self._retry_at)
+        return max(0.0, due - time.monotonic())
+
+    async def keep_mapped(self, internal_port: int, on_external: Callable[[Optional[int]], None],
+                          on_followed: Optional[Callable[[Optional[int]], None]] = None) -> None:
+        """Both runtimes' keeper of the mappings. Re-maps before the lease
+        expires (at RENEW_RATIO of LEASE_DURATION): lease renewal is a
+        timer-based protocol requirement, not state polling — without it the
+        router silently drops the mapping and the node loses internet
+        reachability (outbound still works, so it just looks like 'the
+        friend is offline'). renew_ports() also recovers a rebooted router
+        via full re-discover. Between renewals it waits on two things more:
+        an address that moved (address_moved, an event — followed at once),
+        and the one instant a router named for the end of a lease that keeps
+        the declared port from this node (_stale_own). After a renewal an
+        external port that changed goes to `on_external` (the DHT's announce
+        port, the verdict's probe) — None when the mapping is gone; after a
+        move the external port goes to `on_followed` whatever it is (the
+        router's mapping moved, if its port did not), else to `on_external`."""
         loop = asyncio.get_running_loop()
-        while True:
-            await asyncio.sleep(interval)
-            try:
-                # Read at each renewal: what a recheck() changed since the
-                # last one its own caller has told
-                before = self.get_external_port(internal_port)
-                if not await loop.run_in_executor(None, self.renew_ports):
-                    logger.info("UPnP: no active mapping after renewal attempt")
-                ext_port = self.get_external_port(internal_port)
-                if ext_port != before:
-                    on_external(ext_port)
-            except Exception as e:
-                logger.warning(f"UPnP renewal loop error: {e}")
+        self._wake = asyncio.Event()
+        if self._follow:
+            self._wake.set()
+        try:
+            while True:
+                try:
+                    await asyncio.wait_for(self._wake.wait(), self._until_due())
+                except asyncio.TimeoutError:
+                    pass
+                self._wake.clear()
+                moved, self._follow = self._follow, False
+                try:
+                    # Read at each round: what a recheck() changed since the
+                    # last one its own caller has told
+                    before = self.get_external_port(internal_port)
+                    held = await loop.run_in_executor(None, self.follow_address if moved else self.renew_ports)
+                    if not held:
+                        logger.info("UPnP: no active mapping after %s",
+                                    "following the address" if moved else "renewal attempt")
+                    ext_port = self.get_external_port(internal_port)
+                    if moved:
+                        (on_followed or on_external)(ext_port)
+                    elif ext_port != before:
+                        on_external(ext_port)
+                except Exception as e:
+                    logger.warning(f"UPnP renewal loop error: {e}")
+        finally:
+            self._wake = None
 
     def close_ports(self):
         """Remove all UPnP port mappings."""

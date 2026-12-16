@@ -417,7 +417,15 @@ puts `pciex1_gen=2` in its place), and a journal journald keeps in memory
 Pi OS Trixie the vendor's `40-rpi-volatile-storage.conf`, whatever
 `/var/log/journal` is) on a disk known to be no card or stick: the step is
 the drop-in `/etc/systemd/journald.conf.d/50-persistent.conf`, offered only
-where it would decide and is not there yet.
+where it would decide and is not there yet. Since 2026-12-16 (NET-ADDR-1,
+B-473) `setup` also offers `/etc/sysctl.d/90-sautium-arp.conf`
+(`net.ipv4.conf.all.arp_ignore = 1`, `arp_announce = 2`) where two links
+of the machine (a container runtime's bridges left out) hold addresses on
+one home network and one of them still answers ARP for the other's address
+(the greater of the link's value and `all`'s, as the kernel reads them).
+The kernel's defaults had the master's cable answer for its Wi-Fi's
+address. Once the cable was out, the network answered the Wi-Fi's conflict
+probe with the cable's MAC, and NetworkManager dropped the Wi-Fi's address.
 `SAUTIUM_BIRTH_PRESET`
 (`nano`) is read once per database (`db_migrate`, `birth_preset_v1`).
 Since 2026-11-22 (PI-NODE-2C): a root's bind makes its own folder

@@ -3545,6 +3545,43 @@ gesture; what changed is where it is wired and where a handle is drawn.
   written on `tests/dom_page.js`, and counts the wired sheets against the
   ones the shell builds.
 
+### A node follows its LAN address as it moves (2026-12-16)
+
+NET-ADDR-1 (B-473). On 2026-12-15 the master Pi's cable was pulled while its
+Wi-Fi held the same network, and the master was off the internet for 86
+minutes. Its renewal of 8801, 41 minutes on, asked the router from the
+Wi-Fi's address for the cable's. The router, in secure mode, maps a port only
+to the address that asks, and refused. The master takes no port but the one
+it declares, so the router's lease of the cable's mapping then kept 8801 from
+it for 45 minutes more.
+
+- **A mapping names the address toward the router, read at each request**
+  (`upnp_service.lan_address`), never miniupnpc's `lanaddr` of discovery.
+  Where the default route leads to the router, that is the default route's
+  interface address.
+- **The node hears the default route's source move** (`lan_address.AddressWatch`).
+  Linux hears netlink, macOS a routing socket, and Windows
+  `NotifyAddrChange`/`NotifyRouteChange`. There is no timer. A burst is
+  settled when every message queued has been read, and the routing table is
+  read only then.
+- **On a move:** the beacon goes out at once and the keeper finds the router
+  again. It removes the node's mapping to the old address where the router
+  lets it, maps the new address (the declared port alone), re-announces the
+  DHT keys and asks the verdict. Where the router keeps the old mapping, the
+  declared port is asked for at the instant the router names for that
+  lease's end.
+- **The lease is 10 minutes, renewed at 7.5** (an hour before), so the wait
+  above is bounded at 10 minutes.
+- **A router that maps only for good (UPnP 725) gets no mapping**: a
+  permanent one would outlive any address the node leaves.
+- **The DHT gate opening runs the keys cycle at once.**
+- **The ARP step.** The Pi's second outage of that night was the kernel's
+  ARP defaults: the cable's link had answered for the Wi-Fi's address, so
+  after the cable was pulled the network answered the Wi-Fi's conflict probe
+  with the cable's MAC, and NetworkManager dropped the Wi-Fi's address. The
+  setup now offers `/etc/sysctl.d/90-sautium-arp.conf` where two links share
+  a network.
+
 ## Known Gotchas
 
 - **pgvector prints a negative zero as `-0`, and a JSON reader takes it for

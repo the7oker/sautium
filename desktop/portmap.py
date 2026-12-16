@@ -29,12 +29,10 @@ import time
 
 from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
 from desktop.p2p.upnp_service import (
-    HAS_UPNP, LEASE_DURATION, add_mapping, answers_as_peer_surface, discover_igd, held_elsewhere,
-    list_mappings,
+    HAS_UPNP, LEASE_DURATION, RENEW_RATIO, PermanentOnly, add_mapping, answers_as_peer_surface,
+    discover_igd, held_elsewhere, lan_address, list_mappings,
 )
 
-# Refresh at 75% of the lease — the same margin the launcher's renewal uses.
-RENEW_RATIO = 0.75
 # A permanent mapping still dies with a router reboot; --keep re-asserts it
 # on this cadence (add_mapping is idempotent) so the dead window after a
 # reboot is minutes, not "until someone notices" — the master's 8801 was
@@ -62,8 +60,9 @@ def cmd_status(args) -> None:
     u = _igd_or_exit()
     print(f"router          : UPnP available")
     print(f"external ip     : {u.externalipaddress()}")
-    print(f"this machine    : {u.lanaddr}")
-    mine = [m for m in list_mappings(u) if m["internal_host"] == u.lanaddr]
+    here = lan_address(u)
+    print(f"this machine    : {here}")
+    mine = [m for m in list_mappings(u) if m["internal_host"] == here]
     print(f"mappings (mine) : {len(mine)}")
     for m in mine:
         print(f"  {m['external']}/{m['protocol']} -> {m['internal_port']}"
@@ -124,27 +123,32 @@ def cmd_map(args) -> None:
                  f"that mapping first.")
     lease = args.lease
     permanent = lease == 0
-    if not add_mapping(u, external, port, proto, lease, args.name):
-        if permanent:
-            # Many routers reject a zero (indefinite) lease outright.
-            lease = LEASE_DURATION
-            permanent = False
-            if not add_mapping(u, external, port, proto, lease, args.name):
-                sys.exit(f"Router refused to map {external}/{proto}. Another "
-                         f"device may already hold that external port - try "
-                         f"--external with a different number.")
-        else:
-            sys.exit(f"Router refused to map {external}/{proto}.")
+    try:
+        if not add_mapping(u, external, port, proto, lease, args.name):
+            if permanent:
+                # Many routers reject a zero (indefinite) lease outright.
+                lease = LEASE_DURATION
+                permanent = False
+                if not add_mapping(u, external, port, proto, lease, args.name):
+                    sys.exit(f"Router refused to map {external}/{proto}. Another "
+                             f"device may already hold that external port - try "
+                             f"--external with a different number.")
+            else:
+                sys.exit(f"Router refused to map {external}/{proto}.")
+    except PermanentOnly:
+        sys.exit(f"Router maps {external}/{proto} only for good (UPnP error 725) - "
+                 f"run without --lease for a permanent mapping.")
 
+    here = lan_address(u)
     print(f"mapped {u.externalipaddress()}:{external}/{proto} -> "
-          f"{u.lanaddr}:{port}")
+          f"{here}:{port}")
 
     # A router mapping is only half the path: the port must also answer on
     # this machine's LAN address. A published Docker port that listens
     # IPv6-only (Docker Desktop does this) passes a loopback check and still
     # refuses every LAN and internet connection.
-    if proto == "TCP" and not _port_is_listening(port, u.lanaddr):
-        print(f"warning: {u.lanaddr}:{port} does not accept IPv4 connections, "
+    if proto == "TCP" and not _port_is_listening(port, here):
+        print(f"warning: {here}:{port} does not accept IPv4 connections, "
               f"so the mapping cannot work yet")
         if sys.platform == "win32":
             print(f"         on Windows a published Docker port is often "

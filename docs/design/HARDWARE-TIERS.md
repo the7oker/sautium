@@ -550,9 +550,11 @@ min and 7 h 2 min.
     explicit, confirmed "Remove phantom layer" job in Settings › Library
     (`prune_phantom_layer` with progress said by Library wakes).
 15. ✅ UPnP lease renewal (SHIPPED 2026-07-10): `renew_ports()` re-adds each
-    mapping at 75% of the 1h lease from a p2p_manager task; falls back to
+    mapping at 75% of the lease from a p2p_manager task; falls back to
     full re-discover on failure and pushes a changed external port into the
-    DHT announce state.
+    DHT announce state. The lease was 1 h; since 2026-12-16 (NET-ADDR-1) it
+    is 10 min, and the keeper also follows a move of the LAN address
+    (P2P_NETWORK § the mapping follows the LAN address).
 16. ✅ Dead `audio_analysis_batch_size` removed.
 17. ✅ MADLAD translator off the GPU (SHIPPED 2026-07-21): CTranslate2 int8
     CPU (~3 GB RAM, 0 VRAM — backend resident VRAM 1.44 GB measured, was

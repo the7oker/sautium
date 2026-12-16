@@ -1655,6 +1655,72 @@ def journal_lines(found: dict, medium: str, step: bool) -> bool:
     return False
 
 
+# -- two links on one network (NET-ADDR-1, B-473) --------------------------------------
+# Linux answers ARP for each of the machine's addresses on every link (the
+# kernel's defaults, arp_ignore=0 and arp_announce=0). With a cable and Wi-Fi
+# on one network, the cable's link answered for the Wi-Fi's address too, and
+# after the cable was pulled the network still answered the Wi-Fi's conflict
+# probe with the cable's MAC: NetworkManager dropped the Wi-Fi's address, and
+# the master was off its network until the cable was back. Each link
+# answering for its own addresses alone, and speaking from them, ends it.
+
+ARP_SYSCTL = "/etc/sysctl.d/90-sautium-arp.conf"
+ARP_CONF = "/proc/sys/net/ipv4/conf"
+
+
+def links_on_one_network(ip_addr: str) -> List[Tuple[str, List[str]]]:
+    """(network, its links) for each home network two links or more of
+    `ip -o -4 addr show` hold an address on — never a container runtime's
+    bridge, which is no link of the machine's own."""
+    by_network: Dict[str, List[str]] = {}
+    for line in ip_addr.splitlines():
+        match = re.search(r"^\d+:\s+(\S+)\s+inet (\d+\.\d+\.\d+\.\d+/\d+)", line)
+        if not match or machine_tier.container_bridge(match.group(1)):
+            continue
+        address = ipaddress.ip_interface(match.group(2))
+        if address.network.prefixlen < 32 and machine_tier.home_address(str(address.ip)):
+            links = by_network.setdefault(str(address.network), [])
+            if match.group(1) not in links:
+                links.append(match.group(1))
+    return [(network, links) for network, links in by_network.items() if len(links) > 1]
+
+
+def answers_for_others(links: List[str], conf: str = ARP_CONF) -> bool:
+    """Whether one of `links` answers ARP for an address of another link, or
+    speaks from one: its arp_ignore 0, or its arp_announce below 2 — each the
+    greater of the link's own and `all`'s, as the kernel reads them. A value
+    that cannot be read is the kernel's default."""
+    def value(link: str, name: str) -> int:
+        read = [read_line(f"{conf}/{where}/{name}") for where in ("all", link)]
+        return max(int(v) if v.isdigit() else 0 for v in read)
+    return any(value(link, "arp_ignore") == 0 or value(link, "arp_announce") < 2 for link in links)
+
+
+def arp_block(network: str, links: List[str]) -> None:
+    named = " and ".join(printable(link) for link in links)
+    block("Two network links on one network (recommended)",
+          f"{named} both hold an address on the network {network}. By default each answers for the\n"
+          "other's address, and once one is unplugged the network can go on taking its answer for the\n"
+          "other's: the address left is then dropped as taken, and this machine is off its network until the\n"
+          "cable is back. With this each link answers for its own address alone. It acts at once.",
+          [f"F={ARP_SYSCTL}",
+           "echo 'net.ipv4.conf.all.arp_ignore = 1' | sudo tee \"$F\"",
+           "echo 'net.ipv4.conf.all.arp_announce = 2' | sudo tee -a \"$F\"",
+           'sudo sysctl -p "$F"'],
+          [f"sudo rm -f {ARP_SYSCTL}",
+           "sudo sysctl -w net.ipv4.conf.all.arp_ignore=0",
+           "sudo sysctl -w net.ipv4.conf.all.arp_announce=0"])
+
+
+def shared_network() -> Optional[Tuple[str, List[str]]]:
+    """The first network two links of this machine share while one of them
+    answers for the other's address — None where none does."""
+    for network, links in links_on_one_network(out(run(["ip", "-o", "-4", "addr", "show"]))):
+        if answers_for_others(links):
+            return network, links
+    return None
+
+
 def last_screen(m: dict, preset: Optional[str]) -> None:
     addresses = own_addresses()
     address = addresses[0] if addresses else "127.0.0.1"
@@ -2343,6 +2409,10 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
     journal = journal_in_memory()
     if journal and journal_lines(journal, journal_disk(), step=True):
         shown.append("journal")
+    shared = shared_network()
+    if shared:
+        arp_block(*shared)
+        shown.append("arp")
     if not shown:
         return
     if not args.yes and sys.stdin.isatty():
@@ -2371,6 +2441,10 @@ def root_steps(args, state: dict, automount: bool = True, disk: Optional[dict] =
                         "not changed — Gen 3."))
     if "journal" in shown:
         say("Journal: " + ("kept on disk." if journal_in_memory() is None else "not set — kept in memory only."))
+    if "arp" in shown:
+        say("Two network links on one network: " + (
+            "each answers for its own address." if shared_network() is None else
+            "not set — each still answers for the other's address."))
 
 
 # -- Restart and Turn off from the Web UI (PI-POWER-1, B-361) -------------------------

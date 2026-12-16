@@ -343,6 +343,9 @@ class DHTService:
         # traffic. Lookups and LAN discovery are unaffected by it.
         self._verdict: tuple[str, Optional[int]] = ("unknown", None)
         self._announces_enabled = True
+        # The keys' cycle's wake (reannounce_now), made by the cycle on its
+        # loop as it starts: before, the start's own announces are to come
+        self._keys_now: Optional[asyncio.Event] = None
         # Network-size gate (desktop/p2p/network_size.py): the tail is
         # announced and searched only once the node key is too big to
         # enumerate. Off until the owner of this service has measured.
@@ -435,6 +438,17 @@ class DHTService:
                         "enabled" if enabled else "suppressed", status,
                         f" at port {port}" if port is not None else "", self._announce_port)
             self._announces_enabled = enabled
+            if enabled:
+                # Held until now: the DHT has had none of them, or old ones
+                self.reannounce_now()
+
+    def reannounce_now(self) -> None:
+        """The keys' cycle at once, not at its next turn (on the loop): the
+        node's LAN address moved, or its announces were let out again — what
+        the DHT holds of this node is told again now. Gated as every cycle
+        is; a no-op before the cycle runs, whose start announces them all."""
+        if self._keys_now is not None:
+            self._keys_now.set()
 
     def set_tail_enabled(self, enabled: bool):
         """Gate the per-artist tail — announced and searched — by the
@@ -894,10 +908,15 @@ class DHTService:
         to ~21 min — inside an entry's life (45 min) — while the node's
         announces stay at one per 3 s in all (RELAY-ADMIT-1-PROPOSAL §13)."""
         took = 0.0
+        # The start announced every key already (announce_node and the rest):
+        # the first cycle is one interval on, or at the first reannounce_now
+        self._keys_now = asyncio.Event()
         while self._running:
-            # The start announced every key already (announce_node and the
-            # rest): the first cycle is one interval on.
-            await asyncio.sleep(max(0.0, REANNOUNCE_INTERVAL - took))
+            try:
+                await asyncio.wait_for(self._keys_now.wait(), max(0.0, REANNOUNCE_INTERVAL - took))
+            except asyncio.TimeoutError:
+                pass
+            self._keys_now.clear()
             started = time.monotonic()
             if self._running and self._session and self._announces_enabled:
                 keys = self._keys()
