@@ -208,6 +208,21 @@ def test_an_artist_and_a_genre_come_shaped_and_counted_in_the_nodes_share(node, 
     assert _rows(node, "SELECT calls FROM lastfm_calls") == [(5,)]
 
 
+def test_a_persons_lookup_is_a_persons_at_the_worker_and_kept_until_its_word(node, harness):
+    """LASTFM-WORKER-2: the PERSON lane's lookups reach the desk as a
+    person's (X-Sautium-Ask), the background's as background; the node keeps
+    an answer until the Worker's expires_at, a UTC midnight 30 days from its
+    fetch day."""
+    def classes() -> list:
+        return httpx.get(harness.url + "/__harness/classes", timeout=10).json()
+
+    before = len(classes())
+    person = lastfm.LastFmService(lastfm.PERSON).get_artist_info("Slowdive", ("info",))
+    background = lastfm.LastFmService(lastfm.BACKGROUND).get_artist_info("Ride", ("info",))
+    assert classes()[before:] == ["person", "background"]
+    assert person["expires"]["info"] == background["expires"]["info"] == _day(30)
+
+
 def test_a_node_whose_certificate_the_worker_does_not_trust_is_refused(node, harness, monkeypatch):
     key, pubkey = _key()
     cert = dict(harness.certify(pubkey), sig="00" * 64)

@@ -2088,6 +2088,44 @@ linking to the artist's `/music/…` and the genre's `/tag/…` page.
   artist's tags, Discovery's bio scope, `album.getInfo` covers, assistant
   answers. No global footer credit.
 
+### Last.fm's copies are capped and age out (2026-12-16, LASTFM-WORKER-2)
+
+The owner's word of 2026-12-15 on Last.fm's terms (4.3.4: 50 MB, a copy
+refreshed, never static): the network's Worker and each node keep a copy
+of at most 50 MB that follows one clock, the Worker's `expires_at`.
+DATABASE_ARCHITECTURE § "Rate-limit external APIs" has the Worker's side,
+§ "The Last.fm layer" the node's.
+
+- **Popularity per byte, never recency.** The Worker's full cache lets go of
+  what the fewest keys asked for each byte (GDSF) and admits a newcomer only
+  if it beats what it would push out (TinyLFU). Popularity is distinct keys,
+  one vote a key a day, in a sketch with no names: one node asking an item
+  all day is one vote, and the cache's figures say how it is asked, never by
+  whom.
+- **Buckets, not a midnight.** Each lane refills continuously at what is
+  left of its 32 days over the time to its renewal; turns alternate over the
+  keys waiting, a person's lookups first, and a full bucket lends to a lane
+  at its cap, charged to the lender — the network's and every lane's number
+  still hold (a randomized test pins it).
+- **The person's claim is unsigned on purpose.** A header, bounded per key
+  (30 at once, 120 a day) and served as background past that: the worst a
+  lying node gets is its own claims' worth of priority, never more calls.
+  An old Worker ignores it and an old node sends none, so either side
+  updates alone.
+- **A year for "not found" and "no bio"** (90 days before): the network's
+  share is spent four times less on pages Last.fm said are not there.
+- **The node's cap removes what no one here uses, keeps what was derived.**
+  An unengaged artist's layer goes once no page opened him for 30 days and
+  its answer is past its day; the vectors, gender and voice derived from it
+  stay, each marked as Last.fm's, and a text that returns unchanged is not
+  embedded again (its digest). The chunks' copy of the text went (121): read
+  by nothing, it was Last.fm's text held twice. 9.3's deletion is one
+  written step a person runs (`python -m lastfm_layer forget --confirm`).
+- **No startup rewrite of the vectors.** Filling a digest into every vector
+  row costs each index a re-insert (a minute on the reference rig before
+  the node serves); a vector with none reads as made from the text stored
+  now, and the writer that replaces or removes that text pins it first.
+
 ### ListenBrainz replaces Last.fm track stats (2026-09-20)
 
 Per-track listening statistics used to be one Last.fm `track.getInfo` call
