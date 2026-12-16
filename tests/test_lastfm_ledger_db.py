@@ -534,7 +534,7 @@ def test_an_answer_lost_after_the_request_left_arms_nothing(cur, worker, monkeyp
     Last.fm — no outage, no window, and the batch still ends."""
     import httpx
 
-    def lost(path, envelope):
+    def lost(path, envelope, person):
         raise httpx.ReadTimeout("faked after the request left")
     monkeypatch.setattr(lastfm, "_send", lost)
     with pytest.raises(lastfm.SourceUnavailable) as raised:
