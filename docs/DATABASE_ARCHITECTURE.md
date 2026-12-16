@@ -1297,8 +1297,10 @@ key and answer, UTF-8 bytes): when it is full, what goes first is what the
 fewest keys asked for each byte it holds, aged (GDSF, never the least
 recently asked), and a newcomer enters only if it is asked more for its
 bytes than what it would push out (TinyLFU) — popularity counted as keys
-answered (from the cache, by the call admitted, or by another asker's call
-they joined; never a refused ask, never a key in its first week), one vote a
+answered (from the cache, or once Last.fm has answered the call they made or
+joined, before the admission reads it, so askers at once count as many;
+never an ask refused at its admission or at its turn, never a key in its
+first week), one vote a
 key an item a UTC day (a Bloom doorkeeper in memory alone: a restart lets a
 key vote once more that day), in a Count-Min sketch of fixed size (4 × 65 536
 16-bit counters, hashed, no name in them, halved every 7 days, its changed
@@ -1314,7 +1316,10 @@ canonisation is no gate). Each lane fills a bucket at the pace its 32 days
 allow — what is left of its number over the time to its count's renewal,
 continuous, no jump at midnight: at today's totals a 33rd of its number a
 day, 1 000 lookups — and holds a day of it, its tokens stored as a whole
-number projected to the end of the UTC day with that day, never an instant;
+number projected to the end of the UTC hour and held to a full bucket, with
+that hour, never an instant (a full bucket stores the same number whatever
+the minute of a take; a new instance reads back up to an hour's refill
+short, never more);
 a lane with no token takes one a full bucket would throw away, charged to
 the lending lane's number (`lane_flows`), so no lane and not the network
 ever pass their numbers. The turns go to a person's lookups first, then by
@@ -1327,17 +1332,25 @@ queue's next item are shown, not asked, and would spend the claims), sent by
 first week to 30 at once and 120 a day (a new instance starts every claim
 empty, so a restart grants none) and served as background past that, never
 refused; a node before it sends none and is served as background, and it
-reads nothing back, so it works with the Worker before and after. A second
+reads nothing back, so it works with the Worker before and after. The
+claims bound each key, not a crowd: keys past their first week can take the
+persons' reserve between them, each at its claims' pace and within its
+share, and then share the persons' turns by turns (a limit, said). A second
 asker of an item already on its way takes that answer only if Last.fm was
 asked or on a stop or a spent cap, never the first asker's share refusal or
-wait; a person's ask joining a background wait lifts it to the persons'
-turns on its own claim. A hit spends no share, no token and no claim. A key
+wait, and is answered as a hit is; a person's ask joining a background wait
+lifts it to the persons' turns on its own claim, given back if no call comes
+of it. A key that keeps asking an item it cannot be served (its share spent,
+its first week) learns when another's ask first kept it — never whose. A hit
+spends no share, no token and no claim. A key
 at its share on a lane a full bucket could lend to is refused as its share's
-(403 `share_spent`), not as the lane's. The desk's "come back later" (429)
-says whole minutes and up to 30 s more at random, at most an hour (its
-`retry_after`, a 29's backoff's too): never the second a bucket would fill,
-which would date the others' asks; the node holds only its lane that heard
-it (`lastfm._busy_until`). A
+(403 `share_spent`), not as the lane's. The desk's "come back later" (429,
+its `retry_after`) says the whole minute of the clock to come back at — one
+token's time at the lane's pace from the ask, or the end of a 29's backoff —
+and up to 30 s more at random, at most an hour: never a bucket's level,
+whose moves would date the others' asks (deep in the persons' reserve, a
+background lookup so comes back sooner than a token: an ask more, no call);
+the node holds only its lane that heard it (`lastfm._busy_until`). A
 request is the node's birth certificate and an Ed25519 signature over its
 path, its second, a nonce and its digest, good for a minute either side of
 the Worker's clock, its signature kept a minute past that (since

@@ -293,8 +293,23 @@ def test_a_persons_ask_lifts_the_background_wait_it_joins_on_its_own_claim():
     pushed A's past its patience."""
     r = _run("joinBulk", "--real-pace")
     assert r["a"] == [200, None, True] and r["b"] == [200, None, False] and r["c"] == [200, None, True]
+    # B's answer, joined to A's call, is said as a hit is: it tells no one
+    # that another key asks the item now
+    assert r["joined"] == r["hit"] and r["hit"]["cached"] is True
     assert r["upstream"] == ["Shared", "Other"]
     assert r["classes"] == ["background", "person", "person"]       # A's class; B's claim; C's
+
+
+def test_a_lifted_wait_refused_at_its_turn_gives_the_joiners_claim_back():
+    """B's person's lookup lifts A's background wait for the same item, on
+    B's claim; at its turn the lifted wait is refused, A's share spent, and
+    Last.fm asked nothing: B's claim comes back, and B, asking as itself,
+    spends one claim for its one call."""
+    r = _patched("joinRefund", {LOOKUP: "lookup: { cap: 100, min: 5, max: 60, waitMs: 10_000 },", **LONG_BUCKETS},
+                 "--real-pace")
+    assert r["a"] == [200, 403, "share_spent"] and r["b"] == [200, True]
+    assert r["calls"] == ["tag.getInfo", "tag.getInfo", "artist.getInfo"]
+    assert r["claim"] == pytest.approx(29, abs=0.01)
 
 
 def _gdsf() -> dict:
@@ -377,12 +392,17 @@ def test_an_answer_whose_votes_outran_its_priority_neither_blocks_nor_goes():
 def test_a_desk_of_before_takes_its_cache_into_the_new_order_at_its_first_start():
     """A desk of LASTFM-WORKER-1's: its cache gains its priority column, its
     answers the priority of an answer one key asked (L is 0 then), the index
-    of the least recently asked gives way to the priority's — once."""
+    of the least recently asked gives way to the priority's — once, by the
+    desk's stamp, never by reading its tables' columns back: the runtime's
+    SQL may refuse a pragma. A new desk comes to the same."""
     r = _run("upgrade")
-    for state in (r["first"], r["again"]):
+    for state in (r["first"], r["again"], r["fresh"]["first"], r["fresh"]["again"]):
         assert state["columns"] == ["k", "body", "bytes", "used", "expires", "h"]
         assert state["indexes"] == ["cache_h"]
+        assert state["schema"] == 2
+    for state in (r["first"], r["again"]):
         assert state["rows"] == [{"k": "tag.getInfo|name:Old", "h": pytest.approx(1 / 400)}]
+    assert "pragma" not in (WORKER / "lastfm.js").read_text().lower().replace("may refuse a pragma", "")
 
 
 def test_the_cap_is_fifty_megabytes():
@@ -404,8 +424,18 @@ def test_only_an_answered_ask_votes_and_a_key_of_this_week_never():
     and casts none either — neither a refusal flood nor a wave of fresh keys
     moves what the cache keeps."""
     r = _run("votes")
-    assert (r["refusedStatus"], r["youngStatus"]) == (403, 200)
-    assert (r["refused"], r["young"], r["old"]) == (0, 0, 1)
+    assert (r["refusedStatus"], r["youngStatus"], r["waitedStatus"]) == (403, 200, 429)
+    assert (r["refused"], r["young"], r["old"], r["waited"]) == (0, 0, 1, 0)
+
+
+def test_askers_at_once_count_as_many_when_the_cache_decides():
+    """Three keys ask a new item a moment apart: one call, the other two
+    joining it. Their votes are in before the cache's admission reads the
+    item's popularity — three, never the first asker's one, or a popular
+    item asked at once would be refused and asked of Last.fm again."""
+    r = _run("joinVotes", "--real-pace")
+    assert r["statuses"] == [200, 200, 200] and r["calls"] == 2       # Warm, Together
+    assert r["read"] == [3]
 
 
 def test_the_sketch_is_written_once_a_while_after_its_first_vote_never_per_ask():
@@ -428,7 +458,7 @@ def test_the_sketch_is_kept_in_blocks_and_halves_every_seven_days():
     assert r["cells"] == 4 * 65_536 and r["blockBytes"] == [2048] and 1 <= r["blocks"] <= 8
     assert r["storedBeforeSweep"] == 0
     assert r["afterRestart"] == 3 and r["beforeAWeek"] == 3 and r["afterAWeek"] == 1
-    assert r["metaKeys"] == ["halved_at", "sketch_seeds"]
+    assert r["metaKeys"] == ["halved_at", "schema", "sketch_seeds"]
 
 
 def test_the_caches_figures_are_kept_by_day_method_and_how_asked_and_name_no_one():
@@ -699,15 +729,18 @@ def test_a_turn_further_than_the_lane_waits_is_refused_with_its_wait_and_costs_n
 
 def test_a_wait_is_told_in_whole_minutes_and_a_random_half_minute_never_the_tokens_second():
     """The lookups' bucket two and a half minutes short of a background
-    token: twenty asks are each told to come back in three whole minutes and
-    up to thirty seconds more, at random — never the second the token comes,
-    which would read the bucket's level and, as it moves, another key's turn."""
+    token, then two hours: twenty asks are each told to come back at one
+    whole minute of the clock — the one where a token's time at the lane's
+    pace from the ask ends — and up to thirty seconds more, at random. Never
+    the second the bucket's token comes, nor anything of its level, which
+    as it moves would date another key's turn to a run of asks."""
     r = _run("retry")
-    whole = -(-r["waitMs"] // 60_000) * 60
-    told = [a[2] for a in r["answers"]]
-    assert all(a[:2] == [429, "busy"] for a in r["answers"])
-    assert all(whole <= t <= whole + 30 for t in told), (whole, told)
-    assert len(set(told)) > 1
+    answers = r["shallow"] + r["deep"]
+    assert all(a[:2] == [429, "busy"] for a in answers)
+    for _, _, told, at in answers:
+        minute = -(-(at + r["tokenMs"]) // 60_000) * 60_000
+        assert minute - 1_000 <= at + told * 1_000 <= minute + 31_000, (minute - at, told)
+    assert len({a[2] for a in answers}) > 1
 
 
 def test_a_lanes_bucket_fills_by_the_instant_at_the_pace_its_32_days_allow():
@@ -734,18 +767,18 @@ def test_a_lanes_bucket_fills_by_the_instant_at_the_pace_its_32_days_allow():
 
 def test_a_lanes_tokens_are_stored_without_an_instant():
     """What a take leaves is stored as a whole number of tokens — the level
-    the bucket would reach by the end of the take's UTC day — and that day:
-    never the instant of the take, which would be the lane's last call to
-    the millisecond, nor a fraction that would date it. A desk that stored
-    the instant drops those levels at its start: each lane starts full, as a
-    new desk's."""
+    the bucket would reach by the end of the take's UTC hour, held to a full
+    bucket — and that hour: never the instant of the take, which would be
+    the lane's last call to the millisecond, nor a fraction that would date
+    it. A full bucket's take stores the same number at the hour's fifth
+    minute as at its fortieth: a full bucket fills no more, so a level
+    projected without that hold would grow with the minute of the take."""
     r = _run("buckets")
-    assert set(r["stored"]) == {"lane", "tokens", "day"}
-    assert r["stored"]["tokens"] == int(r["stored"]["tokens"]) and r["stored"]["day"] == r["takeDay"]
-    upgraded = _run("upgrade")
-    for state in (upgraded["first"], upgraded["again"]):
-        assert state["bucketColumns"] == ["lane", "tokens", "day"] and state["buckets"] == []
-    assert upgraded["first"]["full"] is True
+    assert set(r["stored"]) == {"lane", "tokens", "hour"}
+    assert r["stored"]["tokens"] == int(r["stored"]["tokens"]) and r["stored"]["hour"] == r["takeHour"]
+    early, late = r["full"]
+    assert early["hour"] == late["hour"] == r["takeHour"]
+    assert early["tokens"] == late["tokens"] and abs(early["tokens"] - r["fullCapacity"]) < 1
 
 
 def test_a_new_instance_keeps_the_refill_the_idle_time_gave():
@@ -835,8 +868,9 @@ def test_a_new_instance_and_a_key_of_this_week_grant_no_persons_claim():
 
 def test_a_rate_limit_backs_the_pace_off_and_the_backoff_outlives_a_restart():
     r = _run("stops")
-    # told in whole minutes and up to half a minute more: never sooner than the backoff
-    assert r["limited"]["first"][0] == 429 and 60 <= r["limited"]["first"][1] <= 90
+    # told the whole minute of the clock the backoff ends in, and up to half
+    # a minute more: never sooner than the backoff (30 s)
+    assert r["limited"]["first"][0] == 429 and 30 <= r["limited"]["first"][1] <= 120
     assert r["limited"]["next"][0] == 429 and r["limited"]["next"][1] >= 29
     assert r["limited"]["afterRestart"] == 429 and r["limited"]["calls"] == 0
     assert r["limited"]["kept"][0]["ms"] == 30_000
@@ -889,7 +923,9 @@ def test_a_call_on_its_way_when_a_29_came_answers_within_that_backoff():
 
 def test_a_page_that_is_not_the_apis_answer_is_a_refusal_and_an_answer_ends_the_backoff():
     r = _run("stops")
-    assert r["challenge"][0] == 429 and 60 <= r["challenge"][1] <= 90
+    # the backoff doubled to 60 s: told the whole minute it ends in, and up
+    # to half a minute more
+    assert r["challenge"][0] == 429 and 60 <= r["challenge"][1] <= 150
     assert r["answered"] == 200 and r["backoffAfterAnswer"] == []
 
 

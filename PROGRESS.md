@@ -2115,10 +2115,15 @@ DATABASE_ARCHITECTURE § "Rate-limit external APIs" has the Worker's side,
   page claims; a show does not. An old Worker ignores it and an old node
   sends none, so either side updates alone.
 - **Nothing one key is told comes from another's wait.** A second asker of
-  an item in flight takes the answer only if Last.fm was asked; a "come
-  back later" is whole minutes and a random half minute, never the second a
-  bucket fills (that would date the others' asks); a bucket is stored as a
-  whole number for its day, never an instant.
+  an item in flight takes the answer only if Last.fm was asked, and is
+  answered as a hit is; a "come back later" is the whole minute of the
+  clock one token's time at the lane's pace ends in, and a random half
+  minute, never a bucket's level (its moves would date the others' asks); a
+  bucket is stored as a whole number for its hour, held to a full bucket,
+  never an instant. Two limits are said, not closed: a key that keeps asking
+  an item it cannot be served learns when another's ask first kept it (never
+  whose), and the persons' claims bound each key, not a crowd of week-old
+  keys.
 - **A year for "not found" and "no bio"** (90 days before): the network's
   share is spent four times less on pages Last.fm said are not there.
 - **The node's cap removes what no one here uses, keeps what was derived.**

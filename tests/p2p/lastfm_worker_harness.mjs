@@ -1201,7 +1201,19 @@ const scenarios = {
     // A person's: the bucket is under the persons' reserve
     const asked = (await ask(node, "/v1/artist/info", { artist: "Bucket" }, { person: true })).status;
     const stored = tables().buckets.find((r) => r.lane === "lookup") ?? null;
-    return { fresh, around, capacity: bucket.capacity, hourLater, asked, stored, takeDay: Math.floor(Date.now() / DAY) };
+    const takeHour = Math.floor(Date.now() / 3_600_000);
+    // A full bucket, a take at the hour's fifth minute and another at its
+    // fortieth, the bucket full again before each: what each stores
+    const fullTake = async (minute, name) => {
+      clock.offset = (takeHour * 60 + minute) * 60_000 - realNow();
+      const b = desk.obj.bucketOf("lookup", Date.now());
+      desk.obj.buckets.get("lookup").tokens = b.capacity;
+      await ask(node, "/v1/artist/info", { artist: name }, { person: true });
+      return tables().buckets.find((r) => r.lane === "lookup");
+    };
+    const full = [await fullTake(5, "Full 5"), await fullTake(40, "Full 40")];
+    return { fresh, around, capacity: bucket.capacity, hourLater, asked, stored, takeHour, full,
+             fullCapacity: desk.obj.bucketOf("lookup", Date.now()).capacity };
   },
 
   async idle() {
@@ -1376,33 +1388,29 @@ const scenarios = {
 
   async upgrade() {
     // A desk of LASTFM-WORKER-1's, its cache ordered by the day each answer
-    // was last asked, one answer in it — and its buckets as a first build of
-    // LASTFM-WORKER-2's kept them, with the instant of each lane's last take;
-    // the desk of now started on the same storage, then started again.
-    const db = new DatabaseSync(":memory:");
-    db.exec(`CREATE TABLE cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, bytes INTEGER NOT NULL,
-                                 used INTEGER NOT NULL, expires INTEGER NOT NULL)`);
-    db.exec("CREATE INDEX cache_used ON cache (used)");
-    db.exec(`CREATE TABLE buckets (lane TEXT PRIMARY KEY, tokens REAL NOT NULL, at INTEGER NOT NULL)
-               WITHOUT ROWID`);
+    // was last asked, one answer in it, no stamp; the desk of now started on
+    // the same storage, then started again; and a new desk, started twice.
+    const worker1 = new DatabaseSync(":memory:");
+    worker1.exec(`CREATE TABLE cache (k TEXT PRIMARY KEY, body TEXT NOT NULL, bytes INTEGER NOT NULL,
+                                      used INTEGER NOT NULL, expires INTEGER NOT NULL)`);
+    worker1.exec("CREATE INDEX cache_used ON cache (used)");
     const today = Math.floor(Date.now() / DAY) * DAY;
-    db.prepare("INSERT INTO cache VALUES (?, ?, ?, ?, ?)").run("tag.getInfo|name:Old", '{"ok":true}', 400, today,
-                                                                today + 10 * DAY);
-    db.prepare("INSERT INTO buckets VALUES ('lookup', 123.5, ?)").run(Date.now() - 60_000);
-    const read = () => ({
+    worker1.prepare("INSERT INTO cache VALUES (?, ?, ?, ?, ?)").run("tag.getInfo|name:Old", '{"ok":true}', 400,
+                                                                     today, today + 10 * DAY);
+    const read = (db) => ({
       columns: db.prepare("SELECT name FROM pragma_table_info('cache')").all().map((r) => r.name),
       indexes: db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'cache'").all()
         .map((r) => r.name).filter((n) => !n.startsWith("sqlite_")),
       rows: db.prepare("SELECT k, h FROM cache").all(),
-      bucketColumns: db.prepare("SELECT name FROM pragma_table_info('buckets')").all().map((r) => r.name),
-      buckets: db.prepare("SELECT * FROM buckets").all(),
+      schema: db.prepare("SELECT v FROM desk_meta WHERE k = 'schema'").get()?.v ?? null,
     });
-    const one = objectOf(workerModule.LastfmDesk, db, env);
-    await one.ready;
-    const lookup = one.obj.bucketOf("lookup", Date.now());
-    const first = { ...read(), full: lookup.tokens === lookup.capacity };
-    await objectOf(workerModule.LastfmDesk, db, env).ready;
-    return { first, again: read() };
+    const twice = async (db) => {
+      await objectOf(workerModule.LastfmDesk, db, env).ready;
+      const first = read(db);
+      await objectOf(workerModule.LastfmDesk, db, env).ready;
+      return { first, again: read(db) };
+    };
+    return { ...(await twice(worker1)), fresh: await twice(new DatabaseSync(":memory:")) };
   },
 
   async joinShare() {
@@ -1447,8 +1455,61 @@ const scenarios = {
     await sleep(200);
     const rc = await ask(c, "/v1/artist/info", { artist: "Other" }, { person: true });
     const [ra, rb] = await Promise.all([pa, pb]);
+    // The same item from the cache, to another key
+    const hit = await ask(await newNode(), "/v1/artist/info", { artist: "Shared" });
     const pick = (r) => [r.status, r.body.error ?? null, r.body.charged ?? null];
-    return { a: pick(ra), b: pick(rb), c: pick(rc), classes, upstream: upstream.calls.map((x) => x.params.artist) };
+    const shape = (r) => ({ keys: Object.keys(r.body).sort(), cached: r.body.cached ?? null,
+                            charged: r.body.charged });
+    return { a: pick(ra), b: pick(rb), c: pick(rc), classes, upstream: upstream.calls.map((x) => x.params.artist),
+             joined: shape(rb), hit: shape(hit) };
+  },
+
+  async joinVotes() {
+    // --real-pace. A first lookup puts the pace's next start 0.6 s off; three
+    // keys then ask one new item, a moment apart: one call, the others
+    // joining it. The item's popularity as the cache's admission reads it.
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+    const [warm, a, b, c] = [await newNode(), await newNode(), await newNode(), await newNode()];
+    await ask(warm, "/v1/tag/info", { tag: "Warm" });
+    const read = [];
+    const keep = desk.obj.keep;
+    desk.obj.keep = function (key, ...rest) {
+      read.push(this.popularity(key));
+      return keep.call(this, key, ...rest);
+    };
+    const pa = ask(a, "/v1/tag/info", { tag: "Together" });
+    await sleep(50);
+    const pb = ask(b, "/v1/tag/info", { tag: "Together" });
+    await sleep(50);
+    const pc = ask(c, "/v1/tag/info", { tag: "Together" });
+    const statuses = (await Promise.all([pa, pb, pc])).map((r) => r.status);
+    delete desk.obj.keep;
+    return { statuses, read, calls: callsOf("tag.getInfo").length };
+  },
+
+  async joinRefund() {
+    // --real-pace; lookups of 100, a key's share at most 60. A, two under its
+    // share, asks once (the pace's next start 0.6 s off), then a person's
+    // lookup and a background one at once: both wait. B's person's lookup of
+    // the background one's item joins it and lifts it — B's claim. A's
+    // person's lookup takes A's last call; the lifted one is refused at its
+    // turn (A's share spent), Last.fm asked nothing of it: B asks as itself.
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+    const [a, b] = [await newNode(), await newNode()];
+    const day0 = Math.floor(Date.now() / DAY);
+    deskDb.prepare("INSERT INTO node_spend (lane, pubkey, started, n) VALUES ('lookup', ?, ?, 58)")
+      .run(a.key.pubHex, day0 - 5);
+    deskDb.prepare("INSERT INTO nodes (pubkey, born) VALUES (?, ?)").run(a.key.pubHex, Date.parse(a.cert.issued_at));
+    await ask(a, "/v1/tag/info", { tag: "Warm" });
+    const first = ask(a, "/v1/tag/info", { tag: "First" }, { person: true });
+    await sleep(40);
+    const second = ask(a, "/v1/artist/info", { artist: "Lifted" });
+    await sleep(150);
+    const joiner = ask(b, "/v1/artist/info", { artist: "Lifted" }, { person: true });
+    const [one, two, three] = await Promise.all([first, second, joiner]);
+    return { a: [one.status, two.status, two.body.error ?? null], b: [three.status, three.body.charged],
+             claim: desk.obj.persons.get(b.key.pubHex).tokens, classes,
+             calls: upstream.calls.map((c) => c.params.method) };
   },
 
   async blocker() {
@@ -1514,7 +1575,14 @@ const scenarios = {
     await sleep(Number(option("--wait")));
     const after = writes();
     desk.sql.trace = null;
-    return { refusedStatus: refused.status, youngStatus: answered.status,
+    // Admitted, then refused at its turn: a background lookup deep in the
+    // persons' reserve, no lane to lend it a token, told to come back
+    drain("history", "scrobble", "connect", "nowplaying");
+    desk.obj.bucketOf("lookup", Date.now());
+    desk.obj.buckets.get("lookup").tokens = 0;
+    const waited = await ask(old, "/v1/artist/info", { artist: "Waited Item" });
+    return { refusedStatus: refused.status, youngStatus: answered.status, waitedStatus: waited.status,
+             waited: votes("Waited Item"),
              refused: votes("Refused Item"), young: votes("Young Item"), old: votes("Old Item"),
              writesBefore: before.length, writesAfter: after.length, blocksAfter: new Set(after).size,
              stored: tables().sketch.length };
@@ -1548,21 +1616,32 @@ const scenarios = {
   },
 
   async retry() {
-    // Every other lane empty, so none lends; the lookups' bucket two and a
-    // half minutes of refill short of a token over the persons' reserve.
-    // Twenty background lookups, one after another: each told when to come
-    // back; and the wait the bucket says, to the millisecond.
+    // Every other lane empty, so none lends; the clock where one token's
+    // time at the lookups' even pace ends mid-minute. The lookups' bucket
+    // two and a half minutes of refill short of a token over the persons'
+    // reserve, then two hours short: ten background lookups each, one after
+    // another, each told when to come back — with the instant it was asked
+    // and one token's time at the pace.
     const node = await newNode();
+    const even = desk.obj.paceOf("lookup", Date.now(), 0).even;
+    const minute = 60_000;
+    const end = Date.now() + 1 / even;
+    clock.offset += Math.ceil(end / minute) * minute + minute / 2 - end - minute;
     drain("history", "scrobble", "connect", "nowplaying");
-    const lookup = desk.obj.bucketOf("lookup", Date.now());
-    desk.obj.buckets.get("lookup").tokens = lookup.capacity / 4 + 1 - lookup.rate * 150_000;
-    const answers = [];
-    for (let i = 0; i < 20; i++) {
-      const r = await ask(node, "/v1/artist/info", { artist: `Probe ${i}` });
-      answers.push([r.status, r.body.error ?? null, r.body.retry_after ?? null]);
-    }
-    const now = desk.obj.bucketOf("lookup", Date.now());
-    return { answers, waitMs: (now.capacity / 4 + 1 - now.tokens) / now.rate };
+    const probe = async (shortMs, tag) => {
+      const lookup = desk.obj.bucketOf("lookup", Date.now());
+      desk.obj.buckets.get("lookup").tokens = lookup.capacity / 4 + 1 - lookup.rate * shortMs;
+      const out = [];
+      for (let i = 0; i < 10; i++) {
+        const at = Date.now();
+        const r = await ask(node, "/v1/artist/info", { artist: `${tag} ${i}` });
+        out.push([r.status, r.body.error ?? null, r.body.retry_after ?? null, at]);
+      }
+      return out;
+    };
+    const shallow = await probe(150_000, "Shallow");
+    const deep = await probe(2 * 3_600_000, "Deep");
+    return { shallow, deep, tokenMs: 1 / desk.obj.paceOf("lookup", Date.now(), 0).even };
   },
 
   async release() {
@@ -1572,6 +1651,9 @@ const scenarios = {
     const node = await newNode();
     const day = Math.floor(realNow() / DAY);
     clock.offset = (day + 1) * DAY - 5_000 - realNow();
+    // The bucket half full, so its stored level is held to no capacity
+    desk.obj.buckets.get("lookup") ?? desk.obj.bucketOf("lookup", Date.now());
+    desk.obj.buckets.get("lookup").tokens = desk.obj.bucketOf("lookup", Date.now()).capacity / 2;
     const grant = desk.obj.grant;
     desk.obj.grant = function (pick, now) {
       grant.call(this, pick, now);
@@ -1583,7 +1665,8 @@ const scenarios = {
     // The stored level as a new instance would read it now (bucketOf)
     const stored = tables().buckets.find((b) => b.lane === "lookup");
     const now = Date.now();
-    const readBack = stored.tokens + desk.obj.paceOf("lookup", now, 0).even * (now - (stored.day + 1) * DAY);
+    const readBack = Math.min(desk.obj.bucketOf("lookup", now).capacity,
+                              stored.tokens + desk.obj.paceOf("lookup", now, 0).even * (now - (stored.hour + 1) * 3_600_000));
     return { answer: [r.status, r.body.error ?? null, r.body.charged], classes, day,
              days: tables().cache_days.map(({ day: d, misses }) => [d, misses]),
              calls: upstreamCount(), counted: tables().lane_calls.reduce((sum, c) => sum + c.n, 0),
