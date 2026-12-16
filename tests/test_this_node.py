@@ -533,6 +533,49 @@ def test_an_update_under_way_is_a_notice_with_its_stage_and_expected_length(agen
     assert "update.running" not in notices() and "update.result" in notices()
 
 
+# -- links out to the site ----------------------------------------------------------------------------
+
+SITE_DRIVER = r"""
+'use strict';
+const SITE_URL = 'https://sautium.net';
+const location = { origin: 'http://192.0.2.7:8800' };
+%(fns)s
+console.log(JSON.stringify({
+  path: siteLink('/guides/'),
+  atlas: outLink('https://sautium.net/hqplayer/filters/sinc-l/'),
+  home: outLink('https://sautium.net'),
+  anchor: outLink('https://sautium.net/hqplayer/atlas/#engines'),
+  other: outLink('https://example.org/post'),
+  lookalike: outLink('https://sautium.net.example.org/a'),
+  chat: applyInlineMd('[sinc-L](https://sautium.net/hqplayer/filters/sinc-l/) and [a post](https://example.org/post)'),
+}));
+"""
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_an_address_on_the_site_the_app_was_given_leaves_with_the_hint():
+    """B-481: the atlas card's link and the assistant's carried no #node=, so the site said Download to the
+    owner who came from his node; every address on the site the app draws now leaves with it, any other as given."""
+    fns = "\n".join(_block(head) for head in (
+        "function siteLink(where) {", "function outLink(url) {", "function applyInlineMd(s) {"))
+    proc = subprocess.run([NODE, "-e", SITE_DRIVER % {"fns": fns}], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    hint = "#node=http%3A%2F%2F192.0.2.7%3A8800"
+    assert out["path"] == f"https://sautium.net/guides/{hint}"
+    assert out["atlas"] == f"https://sautium.net/hqplayer/filters/sinc-l/{hint}"
+    assert out["home"] == f"https://sautium.net{hint}"
+    # the site reads the hint only as the whole fragment: an anchor of the address's own stays
+    assert out["anchor"] == "https://sautium.net/hqplayer/atlas/#engines"
+    assert out["other"] == "https://example.org/post"
+    assert out["lookalike"] == "https://sautium.net.example.org/a"
+    assert f'href="https://sautium.net/hqplayer/filters/sinc-l/{hint}" target="_blank" rel="noopener noreferrer"' in out["chat"]
+    assert 'href="https://example.org/post" target="_blank"' in out["chat"]
+    # every place the app draws an address it was given goes through the one rule
+    for drawn in ("outLink(url)", "outLink(action.url)", "outLink(p.href)", "outLink(card.link.href)"):
+        assert drawn in SOURCE, drawn
+
+
 # -- the block's words --------------------------------------------------------------------------------
 
 def _block(head: str, end: str = "\n  }\n") -> str:
@@ -629,7 +672,7 @@ def test_the_blocks_rows_say_each_state_in_its_words():
     fns = "\n".join([_block("const DUMPS_ON_A_FULL_NODE = ", ";\n"), "let _hardware = null;",
                      *(_block(head) for head in (
                          "function dumpsOffered(hw = _hardware) {", "function hwProfileName(hw) {",
-                         "function hwModelsRow(hw) {", "function siteLink(path) {",
+                         "function hwModelsRow(hw) {", "function siteLink(where) {",
                          "function copyButtonHtml(attr, label) {", "function consoleCommandHtml(args) {",
                          "function demoRuntimeMissingHtml() {", "function updateWordsHtml() {", "function hwSoftwareRow(hw, host) {",
                          "function noticeState(name) {")),
