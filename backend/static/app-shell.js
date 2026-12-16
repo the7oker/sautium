@@ -25,8 +25,19 @@
     download: '/download/',
   };
 
-  function siteLink(path) {
-    return `${SITE_URL}${path}#node=${encodeURIComponent(location.origin)}`;
+  // A path on the site, or an address on it the node was given (an atlas
+  // page's). The site reads the hint only as the whole fragment, so an
+  // address with an anchor of its own keeps the anchor.
+  function siteLink(where) {
+    const url = where.startsWith(SITE_URL) ? where : `${SITE_URL}${where}`;
+    return url.includes('#') ? url : `${url}#node=${encodeURIComponent(location.origin)}`;
+  }
+
+  // Every address the app draws from what it was given (the assistant's
+  // words, a card's link, a source in the facts) passes here: one on the
+  // site leaves with the hint, as the app's own links do.
+  function outLink(url) {
+    return url === SITE_URL || url.startsWith(`${SITE_URL}/`) ? siteLink(url) : url;
   }
 
   // What a hardware tier is called in front of the user (HARDWARE-TIERS.md
@@ -435,7 +446,7 @@
       //    just need to wrap it.
       .replace(/\[([^\]]+)\]\(((?:https?:)?\/\/[^)\s]+)\)/g,
                (_, label, url) =>
-                 `<a href="${url}" target="_blank" rel="noopener" style="color:var(--color-amber);">${label}</a>`);
+                 `<a href="${outLink(url)}" target="_blank" rel="noopener noreferrer" style="color:var(--color-amber);">${label}</a>`);
   }
 
   function mdToHtml(text) {
@@ -3553,7 +3564,7 @@
             ? err.action
             : null;
           const actionHtml = action
-            ? ` <a href="${escapeHtml(action.url)}" target="_blank" rel="noopener" style="color:var(--color-amber);text-decoration:underline;">${escapeHtml(action.label)} →</a>`
+            ? ` <a href="${escapeHtml(outLink(action.url))}" target="_blank" rel="noopener noreferrer" style="color:var(--color-amber);text-decoration:underline;">${escapeHtml(action.label)} →</a>`
             : '';
           if (aiRow && proseDiv) {
             // Stream started before failure — append the error inline
@@ -11292,7 +11303,7 @@
   function hqpPhrase(parts) {
     return (parts || []).map(p => ('n' in p
       ? `<data class="num" value="${escapeHtml(p.n)}">${escapeHtml(p.n.replace(/^-/, '−'))}</data>`
-      : 'a' in p ? `<a class="hqp-phrase-link" href="${escapeHtml(p.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.a)}</a>`
+      : 'a' in p ? `<a class="hqp-phrase-link" href="${escapeHtml(outLink(p.href))}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.a)}</a>`
         : escapeHtml(p.t))).join('');
   }
 
@@ -11359,7 +11370,7 @@
               ${s.head ? `<h3 class="hqp-card-head">${escapeHtml(s.head)}</h3>` : ''}
               ${hqpCardItems(s.items, pairDoor)}
             </section>`).join('')}
-          ${card.link ? `<a class="hqp-card-link" href="${escapeHtml(card.link.href)}" rel="noreferrer">${
+          ${card.link ? `<a class="hqp-card-link" href="${escapeHtml(outLink(card.link.href))}" rel="noreferrer">${
             escapeHtml(card.link.text)}</a>` : ''}
         </div>
       </div>`;
