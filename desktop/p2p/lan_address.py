@@ -213,11 +213,11 @@ class WindowsFeed:
             # kernel writes into its OVERLAPPED until it completes, so one
             # cancelled is waited for before its memory and event go
             arms = (api.notify_addr_change, api.notify_route_change)
-            watches = [api.overlapped() for _ in arms]
-            pending = set()
+            watches, pending = [], set()
             try:
                 try:
                     for i, arm in enumerate(arms):
+                        watches.append(api.overlapped())
                         arm(watches[i])
                         pending.add(i)
                 except OSError as e:

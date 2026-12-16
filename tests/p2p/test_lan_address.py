@@ -295,6 +295,28 @@ def test_a_cancelled_request_is_seen_to_its_end_before_its_memory_goes(caplog):
     lan_address._UNFINISHED.clear()
 
 
+def test_an_event_windows_will_not_make_is_said_and_never_holds_the_loop():
+    """Review round 2: the watch's thread made the requests' events outside
+    what tells the loop it armed — a refusal there held open() for good."""
+    api = FakeIphlpapi()
+    made = api.overlapped
+
+    def second_refused():
+        if api.n >= 2:
+            raise OSError(1450, "CreateEventW failed")
+        return made()
+    api.overlapped = second_refused
+
+    async def scene():
+        feed = WindowsFeed(api=api)
+        with pytest.raises(OSError):
+            feed.open(asyncio.get_running_loop(), lambda: None)
+        return feed
+    feed = asyncio.run(asyncio.wait_for(scene(), 10))
+    assert not feed._thread.is_alive() and api.cancelled == [api.addr.hEvent]
+    assert sorted(api.closed) == ["event1", "event2"]                     # the first request's event, the stop's
+
+
 def test_an_arm_windows_refuses_is_said_and_ends_what_was_armed():
     api = FakeIphlpapi(refuse="route")
 
@@ -321,7 +343,8 @@ def test_the_routing_tables_answer_is_read_without_a_packet(monkeypatch):
     class Unrouted(socket.socket):
         def connect(self, address):
             raise OSError(101, "Network is unreachable")
-    monkeypatch.setattr(lan_address.socket, "socket", Unrouted)
+    monkeypatch.setattr(lan_address, "socket", SimpleNamespace(socket=Unrouted, AF_INET=socket.AF_INET,
+                                                                SOCK_DGRAM=socket.SOCK_DGRAM))
     assert source_toward("192.0.2.1") is None                             # no route there: none
 
 

@@ -962,12 +962,15 @@ def test_the_keeper_retries_at_the_instant_the_router_named(moving, monkeypatch)
 
     async def scene():
         heard = asyncio.Queue()
-        task = asyncio.create_task(upnp.keep_mapped(8801, heard.put_nowait, heard.put_nowait))
+
+        def followed(ext):
+            router_clock[0] = 1.0                                           # the router's lease ends meanwhile
+            heard.put_nowait(ext)
+        task = asyncio.create_task(upnp.keep_mapped(8801, heard.put_nowait, followed))
         await asyncio.sleep(0)
         upnp.address_moved()
         assert await asyncio.wait_for(heard.get(), 10) is None              # followed: the port is held
         assert upnp._until_due() <= 2                                       # the retry, not the renewal (450 s)
-        router_clock[0] = 1.0                                               # the router's lease ends
         assert await asyncio.wait_for(heard.get(), 10) == 8801              # the retry, ~2 s on
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1051,9 +1054,45 @@ def test_the_retry_is_one_and_then_the_renewals_ask(moving, monkeypatch):
     assert upnp._retry_at is None and upnp._until_due() == 450
 
 
-def test_a_move_heard_before_the_keeper_runs_is_the_runtimes_to_tell(moving, monkeypatch):
-    """Review round 1: the keeper that starts later maps at the address of
-    its start; it does not follow a move that came before it again."""
-    _routed(monkeypatch, Router(moving))
+@pytest.mark.parametrize("seen_by_the_open", [False, True])
+def test_a_move_heard_before_the_keeper_runs_is_followed_by_its_first_round_where_it_must(moving, monkeypatch,
+                                                                                          seen_by_the_open):
+    """Review rounds 1 and 2: a move heard while no keeper runs is the
+    runtime's to tell (address_moved False). The keeper's first round, at
+    once, renews: it follows — and tells — only where the mapping made
+    before it still names the address of before; where the open already saw
+    the new one it is told nothing again."""
+    router = _routed(monkeypatch, Router(moving, secure=False))
     upnp = UPnPService(ports=[8801])
-    assert upnp.address_moved() is False and upnp._follow is False
+    if seen_by_the_open:
+        moving[0] = WIFI
+    upnp.open_ports()                                    # the Docker node's, before its keeper
+    moving[0] = WIFI
+    assert upnp.address_moved() is False
+
+    rounds = []
+
+    async def scene():
+        loop, heard, done = asyncio.get_running_loop(), [], asyncio.Event()
+        real = upnp._keep_round
+
+        def counted(moved):
+            rounds.append((moved, real(moved)))
+            loop.call_soon_threadsafe(done.set)
+            return rounds[-1][1]
+        upnp._keep_round = counted
+        task = asyncio.create_task(upnp.keep_mapped(8801, lambda ext: heard.append(("external", ext)),
+                                                    lambda ext: heard.append(("followed", ext))))
+        await asyncio.wait_for(done.wait(), 10)          # its first round, at once
+        for _ in range(5):
+            await asyncio.sleep(0)                       # what the keeper tells after it
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return heard
+    heard = asyncio.run(scene())
+    assert router.table[8801][:2] == (WIFI, 8801)
+    if seen_by_the_open:
+        assert rounds == [(False, (True, False))] and heard == []        # a renewal, nothing to tell
+    else:
+        assert rounds == [(False, (True, True))] and heard == [("followed", 8801)]

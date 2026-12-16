@@ -307,9 +307,12 @@ class UPnPService:
         # keeper between rounds.
         self._renew_at: Optional[float] = None
         self._retry_at: Optional[float] = None
-        # The address moved (address_moved): the keeper follows it. Both on
-        # the keeper's loop; `_wake` exists while the keeper runs.
+        # The address moved (address_moved): the keeper follows it. `_check`:
+        # it moved while no keeper ran — the keeper's first round asks
+        # whether its mappings still name the address (a renewal). All on the
+        # keeper's loop; `_wake` exists while the keeper runs.
         self._follow = False
+        self._check = False
         self._wake: Optional[asyncio.Event] = None
         # This round followed a move, heard or found (_follow_address): read
         # by the keeper with the round's result, under the lock
@@ -732,9 +735,11 @@ class UPnPService:
         (follow_address) and tells its `on_followed` — the runtime's
         re-announce and the verdict's probe at the port named then. False
         where no keeper runs (no miniupnpc, not started yet): the runtime asks
-        those itself, and the mapping a keeper starts with is made at the
-        address of its start (open_ports reads it then)."""
+        those itself. A keeper that starts later renews at once: the mapping
+        made before it (open_ports) may name the address of before the move,
+        and is followed then — and told — only if it does."""
         if self._wake is None:
+            self._check = True
             return False
         self._follow = True
         self._wake.set()
@@ -774,6 +779,9 @@ class UPnPService:
         port, the verdict's probe) — None when the mapping is gone."""
         loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
+        if self._check:
+            self._check = False
+            self._wake.set()
         try:
             while True:
                 try:
