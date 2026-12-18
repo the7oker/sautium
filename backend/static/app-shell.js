@@ -1906,7 +1906,9 @@
                                 cover_id: data.cover_id, media_file_id: data.media_file_id,
                                 cover_url: data.cover_url, provider_cover_url: data.provider_cover_url });
         }
-      } else if (trackKey !== this.lastTrackKey) {
+      } else if (!data.preview && trackKey !== this.lastTrackKey) {
+        // (a streamed slot's tick that names no track yet — the queue not
+        // loaded — keeps the track drawn: the next tick names it)
         this.lastTrackKey = trackKey;
         this._identity = null;
         this._detailKey = null;

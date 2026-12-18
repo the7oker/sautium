@@ -152,7 +152,9 @@ def _pushed(mgr) -> list:
 
 
 def _row(mgr, slot: int):
-    return next((r for r in mgr.lane.slots() if r["index"] == slot), None)
+    """What the page is told of `slot`'s stream: the event stream's `slots`
+    message, as it stands."""
+    return next((r for r in mgr.slots_message()["slots"] if r["index"] == slot), None)
 
 
 def _plays_slot_2_to_its_end(node, fake, *, last: bool, again: bool = False):
@@ -262,8 +264,32 @@ def test_a_slot_behind_the_playhead_whose_bytes_the_budget_dropped_reads_nothing
     assert _row(mgr, 1)["state"] == "behind", _row(mgr, 1)
     with proxy._lock:
         proxy._evict(ahead)
-    assert _row(mgr, 3)["state"] == "waiting", _row(mgr, 3)
+    # read before the eviction is told: the lane's worker fetches it at once
+    assert next(r for r in mgr.lane.slots() if r["index"] == 3)["state"] == "waiting"
     proxy._said(ahead)
     assert _wait(lambda: prov.fetches.get(t[2]) == 2 and _row(mgr, 3)["state"] == "ready"), prov.fetches
     _polls(fake, 3)
     assert prov.fetches.get(t[0]) == 1 and _row(mgr, 1)["state"] == "behind", (prov.fetches, _row(mgr, 1))
+
+
+def test_a_stream_the_playhead_moves_past_unfetched_reads_nothing_to_come(node, fake):
+    """B-480, round 1: a stream past the window — never fetched, "Waiting" —
+    that a tap moves the playhead past reads nothing to come at once: the
+    rows are told against the anchor, and its move alone tells them, no
+    fetch to follow."""
+    mgr, prov, t = node["mgr"], node["prov"], node["tracks"]
+    items = [_item(f"E:/Music/NW/0{n}.flac", n) for n in range(1, 7)]
+    items += [_streamed(t[0], 7), _item("E:/Music/NW/08.flac", 8)]
+    b = node["attach"](items)
+    assert _wait(lambda: len(fake.playlist) == 6), fake.playlist       # HQPlayer's ends before the stream
+    assert b.select(1)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 1), mgr._latest_status
+    assert _wait(lambda: (_row(mgr, 7) or {}).get("state") == "waiting"), mgr.slots_message()
+    assert b.select(8)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 8, 20.0), mgr._latest_status
+    assert _wait(lambda: (_row(mgr, 7) or {}).get("state") == "behind"), mgr.slots_message()
+    _polls(fake, 3)
+    assert t[0] not in prov.fetches, prov.fetches
+

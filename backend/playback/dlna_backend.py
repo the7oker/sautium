@@ -1180,10 +1180,11 @@ class DlnaBackend(PlayerBackend):
 
     def _resume_at(self) -> dict:
         """The status's `resume`: the spot's slot and second, and its item —
-        the manager reads its slot off the queue it reads the status's
-        version from, never this one looked up a moment earlier (B-470)."""
+        the one the spot is held on (another controller's, a carried spot),
+        else the one at the slot: the manager reads its slot off the queue
+        it reads the status's version from (B-470)."""
         return {"index": self._index, "position": self._resume,
-                "item": self._queue.item_at(self._index)}
+                "item": self._held_item if self._held_item is not None else self._queue.item_at(self._index)}
 
     def _output_event(self, device_pause: bool, spot: Optional[dict]) -> Optional[dict]:
         """What another controller did to the renderer, as this status says

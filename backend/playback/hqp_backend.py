@@ -5267,10 +5267,11 @@ class HqpBackend(PlayerBackend):
             # (select): its stream still to come waits in the node, and one
             # landed with its append still to come hands HQPlayer the queue
             # from it (B-469)
+            if owed is not None and owed[0] is not None:
+                owed[0].request_end("superseded")       # the start the mutation owed, never sent
+            self._local.start = None
             to_come = self._bytes_away(target)
             if to_come is not None:
-                if owed is not None and owed[0] is not None:
-                    owed[0].request_end("superseded")   # the start the mutation owed, never sent
                 self._local.start = (None, start.item,
                                      lambda it: self._park(target, start.position, to_come, start=it),
                                      None, True, self._spot_gen)
@@ -5968,13 +5969,13 @@ class HqpBackend(PlayerBackend):
         bytes until HQPlayer reads them (PlaybackManager.
         _maintain_preview_window), and the status names it while HQPlayer
         stands on no entry (_toward)."""
-        if self._inflight is not None:
-            return None             # its index is among what HQPlayer is handed, not the queue
-        pressed = self.pressing()
+        handed, pressed = self._pressed_at()
+        if handed:
+            return None             # its slot is among what HQPlayer is handed, not the queue
         if pressed:
-            item = self._queue.item_at(pressed.get("index"))
-            return ((pressed["index"], item, float(pressed.get("position") or 0))
-                    if item is not None else None)
+            # its item, as it stands in the queue the status is read with
+            slot = self._queue.index_of(pressed[0])
+            return (slot, pressed[0], float(pressed[1] or 0)) if slot is not None else None
         att = self._attempt
         target = att.target if att is not None and att.under_way() else None
         slot = self._queue.index_of(target[0]) if target is not None and target[0] is not None else None
@@ -6561,8 +6562,9 @@ class HqpBackend(PlayerBackend):
     def _held_step(self, words: _InFlight, by: int) -> Optional[bool]:
         """Next or Previous while a queue mutation hands HQPlayer its playlist:
         a start at the slot after or before the newest start's track — the
-        base's before any — that this HQPlayer holds among what it is handed,
-        numbered as it comes; at either end the newest word stays. With no
+        base's before any — that this HQPlayer holds or will hold (beside: a
+        slot it refused passed over, one not handed yet counted), numbered as
+        it comes; at either end the newest word stays. With no
         start made, on a mutation that leaves HQPlayer at a spot (a rebuild
         that does not resume) or while it stands at one, it only moves that
         spot, as _step does there: nothing is sent. With nothing to count
@@ -6907,31 +6909,37 @@ class HqpBackend(PlayerBackend):
         return True
 
     def pressing(self) -> Optional[dict]:
+        _, at = self._pressed_at()
+        if not at:
+            return at if at is None else {}
+        return {"index": at[2], "track_id": at[0].track_id, "position": at[1]}
+
+    def _pressed_at(self) -> tuple:
+        """(whether a queue mutation's words were in flight, the start they or
+        a play press hold) in one read: that start as (its item, its second,
+        its slot), () where they hold none any more (a Pause or a Stop, a
+        newer word), None with nothing pressed."""
         with self._press_lock:
             words = self._inflight
             if words is not None:
-                # What HQPlayer is handed: the index is the slot the track
+                # What HQPlayer is handed: the slot is the one the track
                 # takes once the mutation commits
                 start = words.live(self._link)
                 if start is not None:
                     at = (start.target, start.position)
                 elif words.halted() or words.starts:
-                    return {}
+                    return True, ()
                 elif words.owes and words.base is not None:
                     at = words.base
                 else:
-                    return None
-                return {"index": words.index(at[0]), "track_id": at[0].track_id,
-                        "position": at[1]}
+                    return True, None
+                return True, (at[0], at[1], words.index(at[0]))
             press = self._live(self._pressed)
             start = press.live(self._link) if press is not None else None
         if press is None:
-            return None
+            return False, None
         at = self._resolved(start) if start is not None else None
-        if at is None:
-            return {}
-        return {"index": self._queue.index_of(at[0]), "track_id": at[0].track_id,
-                "position": at[1]}
+        return False, (() if at is None else (at[0], at[1], self._queue.index_of(at[0])))
 
     def _press_run(self, press: _Press) -> None:
         try:

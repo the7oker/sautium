@@ -1422,6 +1422,7 @@ class PlaybackManager:
             if stop is not None:
                 new_data["heard"] = {"index": stop[0] + 1, "track_id": slots[stop[0]].track_id,
                                      "position": stop[1]}
+        moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
         self._maintain_preview_window(idx, s.extra.get("start_slot"))
@@ -1430,6 +1431,10 @@ class PlaybackManager:
             if new_data["state"] == "playing":
                 self._ask_lyrics(item)
         self.lane.maintain()
+        if moved:
+            # The rows behind and ahead are told against the anchor (Lane.slots):
+            # its move alone changes what they show, no fetch need follow (B-480)
+            self._slots_changed()
         if new_data["state"] == "playing" and s.position > 0 and item is not None and idx:
             # A slot of the queue sounds. What plays at no slot of it — another
             # controller's entry (`source` external), a track of the queue

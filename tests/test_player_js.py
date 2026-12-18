@@ -895,6 +895,8 @@ const out = [];
                                           mode: 'major', bpm: 90, year: 2005, quality: 'hi-res' }) });
   await settle();
   out.push(shown());
+  np.onStatus(status('Four', { preview: true }));     // a stream's tick naming no track yet
+  out.push(shown());
   np.onStatus(status('Three', { media_file_id: 3 }));
   answer({ ok: false });                              // no detail: the status's own words
   await settle();
@@ -910,15 +912,16 @@ def test_now_playing_draws_a_new_track_whole_once_its_detail_lands():
     """B-478's low: Now Playing drew a new track's title from the status a
     beat before its key, BPM and year — the new title over the last track's
     badges. The track is drawn whole, once its detail lands, the one before
-    standing whole until then; a detail that does not come, or a status that
-    names no track to ask it of, draws the status's own words with no
-    track's badges."""
+    standing whole until then, and through a stream's tick that names no
+    track yet; a detail that does not come, or a status that names no track
+    to ask it of, draws the status's own words with no track's badges."""
     proc = subprocess.run([NODE, "-e", _ONE_RENDER, "--", str(REPO_ROOT / "backend" / "static" / "app-shell.js")],
                           capture_output=True)
     assert proc.returncode == 0, proc.stderr.decode()
     assert json.loads(proc.stdout) == [
         ["One", 'F <span class="np-key-mode">min</span>', "120", "· 1999"],
         ["One", 'F <span class="np-key-mode">min</span>', "120", "· 1999"],
+        ["Two", 'A <span class="np-key-mode">maj</span>', "90", "· 2005"],
         ["Two", 'A <span class="np-key-mode">maj</span>', "90", "· 2005"],
         ["Three", None, None, ""],
         ["Other", None, None, ""]]
