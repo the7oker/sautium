@@ -25,7 +25,7 @@ from typing import Optional
 
 import media_urls
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, not_opened
 from playback.queue import CanonicalQueue, QueueItem
 
 logger = logging.getLogger(__name__)
@@ -420,26 +420,26 @@ class BrowserBackend(PlayerBackend):
                     self._unplayable = self._unplayable_reason(first, index - first)
                     self._emit_now()
                 return False
-            url = self._media_url(item)
-            if url is None:
-                if item.opener().get("kind") == "pending":
-                    # Its stream is on its way (playback.substitute): stand
-                    # on the slot and say so; slot_ready starts it.
-                    self._unplayable = None
-                    self._index = index
-                    self._waiting_on = item
-                    self._current_ident = None
-                    self._position = position if index == first else 0.0
-                    self._length = item.duration_seconds or 0.0
-                    self._pending_play_index = index if play else None
-                    self._holds_spot = held == (self._index, self._position)
-                    self._state = "loading" if play else "stopped"
-                    logger.info("browser output: slot %d waits for its stream", index)
-                    self._emit_now()
-                    return True
-                logger.warning("browser output: skipping unreachable slot %d", index)
+            why = self.gap(item)
+            if why is not None:
+                logger.warning("browser output: skipping unreachable slot %d (%s)", index, why)
                 index += 1
                 continue
+            if self._media_url(item) is None:
+                # Its stream is on its way (playback.substitute): stand
+                # on the slot and say so; slot_ready starts it.
+                self._unplayable = None
+                self._index = index
+                self._waiting_on = item
+                self._current_ident = None
+                self._position = position if index == first else 0.0
+                self._length = item.duration_seconds or 0.0
+                self._pending_play_index = index if play else None
+                self._holds_spot = held == (self._index, self._position)
+                self._state = "loading" if play else "stopped"
+                logger.info("browser output: slot %d waits for its stream", index)
+                self._emit_now()
+                return True
             break
         if index != first:
             position = 0.0      # the second asked for was the first slot's
@@ -468,6 +468,13 @@ class BrowserBackend(PlayerBackend):
             self._state = "playing"
         self._emit_now()
         return True
+
+    def gap(self, item: QueueItem) -> Optional[str]:
+        """Why this device does not hold the slot — what its start walks past
+        (_start_at): no way in it opens (_media_url), a stream still on its
+        way aside — or None."""
+        src = item.opener()
+        return None if src["kind"] in ("file", "proxy", "pending") else not_opened(src)
 
     # -- transport ---------------------------------------------------------------------
 
@@ -531,7 +538,11 @@ class BrowserBackend(PlayerBackend):
         return self._start_at(self._index + 1, play=True)
 
     def previous(self) -> bool:
-        return self._start_at(max(1, self._index - 1), play=True)
+        # A gap before it passed over (beside): the start walks forward past
+        # one, and landed on the slot it stepped from (B-471); none before
+        # it held, the head's own Previous — the slot it stands on again
+        back = self.beside(self._queue.snapshot(), self._index, -1)
+        return self._start_at(back if back is not None else max(1, self._index), play=True)
 
     def select(self, index: int, track_id: Optional[str] = None) -> bool:
         if self._queue.item_at(index) is None:
@@ -638,7 +649,10 @@ class BrowserBackend(PlayerBackend):
         elif self._unplayable:
             extra["error"] = self._unplayable
         if self._state == "stopped" and self._holds_spot and self._index >= 1:
-            extra["resume"] = {"index": self._index, "position": self._position}
+            # its item: the manager reads its slot off the queue it reads the
+            # status's version from (B-470)
+            extra["resume"] = {"index": self._index, "position": self._position,
+                               "item": self._queue.item_at(self._index)}
         self._emit(PlaybackStatus(
             state=self._state,
             position=self._position,

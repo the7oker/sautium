@@ -481,15 +481,23 @@ class Lane:
         """The proxy worker's next job, in the queue's order from the playing
         slot through the window: a token to fetch (a stream resolved, a
         transcode to make, a landed stream whose bytes the budget dropped),
-        a CUE cut to make, or None."""
+        a CUE cut to make, or None. The slot the output plays or stands on
+        never fetches again a stream whose one full demo listen it just
+        spent (MediaProxy.spent): nobody asked to hear it again — a replay
+        asks, and streams past the demo channel — and fetched unasked it was
+        refused by the ledger, its row a failure for a track that played in
+        full (B-479). A slot still to play fetches it, as it would any
+        stream whose bytes are away."""
         proxy = self._proxy
-        for _s, it in self._window(self._queue.snapshot()):
+        window = self._window(self._queue.snapshot())
+        for s, it in window:
             play = it.play or {}
             kind = play.get("kind")
             tok = play.get("token")
             if kind == "pending" and play.get("prepare") == "transcode" and not tok:
                 tok = self._mint_transcode(it, play)
-            if kind in ("pending", "proxy") and tok and proxy.wanted(tok):
+            if (kind in ("pending", "proxy") and tok and proxy.wanted(tok)
+                    and not (s == window[0][0] and proxy.spent(tok))):
                 return tok
             if kind == "pending" and play.get("prepare") == "cut" and not play.get("cutting"):
                 marked = {**play, "cutting": True}
@@ -736,8 +744,14 @@ class Lane:
         the budget), `buffering` (its fetch runs; progress where the provider
         gives it), `ready`, `failed` (reason: the code; why: 'disk' | 'away'
         for the owner's own copy that is not here where nothing streams).
-        "Found in the catalog" is waiting, never buffering."""
+        "Found in the catalog" is waiting, never buffering. A slot the lane
+        reaches no more — behind the one the output plays or stands on — has
+        no fetch to come (B-480): its bytes away, it is `spent` where its one
+        full demo listen dropped them (that slot's own, or one before it),
+        else `behind`; a slot still to play whose bytes a spent listen
+        dropped is waiting, for the lane fetches it again."""
         proxy = self._proxy
+        anchor = self._anchor()
         out = []
         for index, it in enumerate(self._queue.snapshot(), 1):
             if not streamed(it):
@@ -754,9 +768,13 @@ class Lane:
                 tok = src.get("token")
                 st = proxy.state(tok) if (proxy is not None and tok) else None
                 if st is None:
-                    row["state"] = "waiting"
+                    row["state"] = "waiting" if index >= anchor else "behind"
                 else:
                     state, progress, code = st
+                    if state == "spent" and index > anchor:
+                        state = "waiting"
+                    elif state == "waiting" and index < anchor:
+                        state = "behind"
                     row["state"] = state
                     if progress is not None:
                         row["progress"] = round(progress, 1)

@@ -433,9 +433,11 @@ def test_a_pause_a_dlna_renderer_failed_is_said_once(monkeypatch):
     assert [t["key"] for t in toasts] == ["player.error"], toasts
 
 
-def test_a_next_the_browser_cannot_play_is_said_once(monkeypatch):
-    """The browser output, the slots after the playing one in an HQPlayer's
-    own library: it skips them and says why on its status — said once."""
+def test_a_play_the_browser_cannot_start_is_said_once(monkeypatch):
+    """The browser output, every slot from the one tapped on in an HQPlayer's
+    own library: it skips them and says why on its status — said once. (A
+    Next onto such slots was this test until B-471: they are the browser's
+    gaps, and Next before them is the queue's end, below.)"""
     import routers.player as player
     import routers.settings as settings_router
     from playback.browser_backend import BrowserBackend
@@ -452,15 +454,21 @@ def test_a_next_the_browser_cannot_play_is_said_once(monkeypatch):
                      title=f"T{i}", artist="A") for i in (2, 3)])
     b = BrowserBackend(emit=mgr._on_backend_status, queue=mgr.queue)
     mgr._active = b
+    b._channel = object()                     # a tab holds the output: the tap claims nothing
+    monkeypatch.setattr(b, "_push", lambda directive: None)
     b.resume_at(1)
     monkeypatch.setattr(player, "manager", mgr)
     before = dict(mgr.latest_status)
-    answer = player.next_track()
+    assert before.get("at_end") is True                                 # Next drawn off before the gaps
+    assert player.next_track() == {"ok": True, "end": True}
+    assert [r.get("gap") for r in mgr.playlist()["tracks"]] == [
+        None, "held in an HQPlayer's library", "held in an HQPlayer's library"]
+    answer = player.jump(player.JumpRequest(index=2))
     after = dict(mgr.latest_status)
-    assert answer == {"ok": False, "refusal": ""}
+    assert answer == {"ok": False, "refusal": "", "index": 2}
     assert "live in the HQPlayer's own library" in after["error"]
-    toasts = _ui([{"np": before}, {"np": after}, {"cmd": "next"}],
-                 {"/api/player/next": {"status": 200, "body": answer}})
+    toasts = _ui([{"np": before}, {"np": after}, {"jump": 2}],
+                 {"/api/player/jump": {"status": 200, "body": answer}})
     assert [t["key"] for t in toasts] == ["player.error"], toasts
 
 
@@ -833,3 +841,84 @@ def test_the_old_channel_of_a_tab_that_opened_a_new_one_lets_nothing_go(monkeypa
     time.sleep(0.2)
     assert b._channel is None
     loop.close()
+
+
+# Now Playing's track drawn whole, once (B-478's low): the sheet's status
+# handler and its detail ask, as app-shell.js has them, on elements that keep
+# what is written; the detail's fetch answered when the test says
+
+_ONE_RENDER = r"""
+const fs = require('node:fs'), vm = require('node:vm');
+const shell = fs.readFileSync(process.argv[process.argv.length - 1], 'utf8');
+const cut = (from, to) => {
+  const a = shell.indexOf(from), b = shell.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error('marker not found: ' + (a < 0 ? from : to));
+  return shell.slice(a, b);
+};
+const el = () => ({ hidden: false, textContent: '', innerHTML: '', className: '', style: { setProperty() {} },
+                    classList: { add() {}, toggle() {} }, setAttribute() {},
+                    closest: () => ({ classList: { toggle() {} } }) });
+let answer = null;
+const ctx = {
+  console: { warn() {} }, window: { currentStatus: null }, document: { dispatchEvent() {} },
+  CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o && o.detail; } },
+  URLSearchParams,
+  fetch: url => url.includes('/similar/') ? Promise.resolve({ ok: false })
+    : new Promise(r => { answer = r; }),
+  paintCoverImg() {}, coverPlaceholderColors: () => ({ bg1: '', bg2: '' }), qualityBadgeHTML: q => q,
+  escapeHtml: s => s, energyLevelFromDb: () => 0, energyLevelFromRaw: () => 0, transportBusy: () => false,
+  followPlaces() {},
+};
+vm.createContext(ctx);
+vm.runInContext('this.__np = { ' + cut('    onStatus(data) {', '\n    renderSimilar(tracks) {') + ' };', ctx);
+const np = Object.assign(Object.create(ctx.__np), {
+  title: el(), artist: el(), albumText: el(), year: el(), qBadge: el(), keyPill: el(), bpm: el(), bpmNum: el(),
+  energy: el(), energyDots: el(), coverImg: el(), coverFallback: el(), excerptBadge: el(), timeCurrent: el(),
+  timeTotal: el(), radioBtn: el(), next: { disabled: false }, playPauseIcon: el(), _paintProgress() {},
+  lastTrackKey: null, _identity: null, _detailKey: null, _inflightKey: null, _wordsFor: null, lastDetail: null,
+});
+const shown = () => [np.title.textContent, np.keyPill.hidden ? null : np.keyPill.innerHTML,
+                     np.bpm.hidden ? null : np.bpmNum.textContent, np.year.textContent];
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+const status = (song, more) => ({ state: 'playing', song, artist: 'Artist', album: 'Album',
+                                  position_formatted: '0:01', length_formatted: '5:00', ...more });
+const out = [];
+(async () => {
+  np.onStatus(status('One', { media_file_id: 1 }));
+  answer({ ok: true, json: async () => ({ title: 'One', primary_artist: { name: 'Artist' }, key: 'F',
+                                          mode: 'minor', bpm: 120, year: 1999, quality: 'lossless' }) });
+  await settle();
+  out.push(shown());
+  np.onStatus(status('Two', { media_file_id: 2 }));
+  out.push(shown());                                  // its detail still on its way
+  answer({ ok: true, json: async () => ({ title: 'Two', primary_artist: { name: 'Artist' }, key: 'A',
+                                          mode: 'major', bpm: 90, year: 2005, quality: 'hi-res' }) });
+  await settle();
+  out.push(shown());
+  np.onStatus(status('Three', { media_file_id: 3 }));
+  answer({ ok: false });                              // no detail: the status's own words
+  await settle();
+  out.push(shown());
+  np.onStatus(status('Other', { artist: 'Another app' }));   // names no track to ask of
+  out.push(shown());
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { process.stderr.write(String(e && e.stack)); process.exit(1); });
+"""
+
+
+def test_now_playing_draws_a_new_track_whole_once_its_detail_lands():
+    """B-478's low: Now Playing drew a new track's title from the status a
+    beat before its key, BPM and year — the new title over the last track's
+    badges. The track is drawn whole, once its detail lands, the one before
+    standing whole until then; a detail that does not come, or a status that
+    names no track to ask it of, draws the status's own words with no
+    track's badges."""
+    proc = subprocess.run([NODE, "-e", _ONE_RENDER, "--", str(REPO_ROOT / "backend" / "static" / "app-shell.js")],
+                          capture_output=True)
+    assert proc.returncode == 0, proc.stderr.decode()
+    assert json.loads(proc.stdout) == [
+        ["One", 'F <span class="np-key-mode">min</span>', "120", "· 1999"],
+        ["One", 'F <span class="np-key-mode">min</span>', "120", "· 1999"],
+        ["Two", 'A <span class="np-key-mode">maj</span>', "90", "· 2005"],
+        ["Three", None, None, ""],
+        ["Other", None, None, ""]]

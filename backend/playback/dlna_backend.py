@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from config import settings
 from hqplayer_client import format_time
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend, new_id
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, new_id, not_opened
 from playback.queue import CanonicalQueue, QueueItem
 from streaming import transcode
 from streaming.media_host import media_host, through_tunnel
@@ -1099,7 +1099,7 @@ class DlnaBackend(PlayerBackend):
             state = "stopped"
             if self._resume is not None:
                 position = self._resume
-                extra["resume"] = {"index": self._index, "position": self._resume}
+                extra["resume"] = self._resume_at()
         elif state is None and self._parked is not None:
             state = "loading"         # a play waiting on its slot's stream
         elif self._external and not (self._loading and state == "loading"):
@@ -1112,7 +1112,7 @@ class DlnaBackend(PlayerBackend):
             extra["source"] = "external"
             if self._resume is not None:
                 state, position = "stopped", self._resume
-                extra["resume"] = {"index": self._index, "position": self._resume}
+                extra["resume"] = self._resume_at()
             else:
                 position, length, index = 0.0, 0.0, 0
         elif self._unslotted is not None and not self._loading:
@@ -1164,6 +1164,26 @@ class DlnaBackend(PlayerBackend):
             volume=vol,
             extra=extra,
         ))
+
+    def gap(self, item: QueueItem) -> Optional[str]:
+        """Why this renderer does not hold the slot — what its load walks past
+        (_load_seq): no way in it can be handed (_url_for), a stream still on
+        its way aside — or None."""
+        src = item.opener()
+        if src["kind"] in ("file", "pending"):
+            return None
+        if src["kind"] == "proxy":
+            from playback.substitute import REASONS
+            from streaming import service as streaming_service
+            return None if streaming_service.get_proxy() is not None else REASONS["off"]
+        return not_opened(src)
+
+    def _resume_at(self) -> dict:
+        """The status's `resume`: the spot's slot and second, and its item —
+        the manager reads its slot off the queue it reads the status's
+        version from, never this one looked up a moment earlier (B-470)."""
+        return {"index": self._index, "position": self._resume,
+                "item": self._queue.item_at(self._index)}
 
     def _output_event(self, device_pause: bool, spot: Optional[dict]) -> Optional[dict]:
         """What another controller did to the renderer, as this status says
@@ -2367,6 +2387,11 @@ class DlnaBackend(PlayerBackend):
                     self._restore_spot()    # nothing of ours handed: the takeover's spot, as it stands
                 self._emit_now("stopped")
                 return False
+            why = None if url_override else self.gap(item)
+            if why is not None:
+                logger.warning("DLNA: skipping unreachable slot %d (%s)", index, why)
+                index, ss, url_override, start_at = index + 1, 0.0, None, 0.0
+                continue
             # url_override (a seek) carries the currently-playing stream's
             # URL, already including ?ss — keeping the format the track was
             # dispatched in even if the global quality has since changed.
@@ -2417,7 +2442,8 @@ class DlnaBackend(PlayerBackend):
                     logger.debug("SetNext disarm unsupported/failed: %s", e)
                 return True
             if url is None:
-                logger.warning("DLNA: skipping unreachable slot %d", index)
+                # a stream still on its way, loaded with no play
+                logger.warning("DLNA: skipping slot %d, its stream still to come", index)
                 index, ss, url_override, start_at = index + 1, 0.0, None, 0.0
                 continue
             if start_at > 0 and "q=opus" in url and self._opus_seeks() is not True:
@@ -2885,7 +2911,11 @@ class DlnaBackend(PlayerBackend):
     def previous(self) -> bool:
         if self._held_with_no_spot():
             return False
-        return self._call_async(self._load_and_play(max(1, self._index - 1)))
+        # A gap before it passed over (beside): the load walks forward past
+        # one, and landed on the slot it stepped from (B-471); none before
+        # it held, the head's own Previous — the slot it stands on again
+        back = self.beside(self._queue.snapshot(), self._index, -1)
+        return self._call_async(self._load_and_play(back if back is not None else max(1, self._index)))
 
     def _held_with_no_spot(self) -> bool:
         """Another controller holds the renderer and no listen of ours was cut

@@ -1354,9 +1354,18 @@ class PlaybackManager:
         # start under way — HQPlayer has yet to sound it — and a long build
         # HQPlayer went away in (said once, BENCH-GUARD-1).
         new_data.update({k: s.extra[k] for k in ("building", "not_answering", "dsp_change",
-                                                 "resume", "rebuilding", "starting", "build_lost",
+                                                 "rebuilding", "starting", "build_lost",
                                                  "hqplayer_plays")
                          if s.extra.get(k) is not None})
+        # The spot a stopped output's Play resumes: its item's slot on the
+        # queue read above, as the playing slot's is — an edit that committed
+        # since the output looked moved it, and one that took the item took
+        # the spot (B-470)
+        resume = s.extra.get("resume")
+        at = (next((n for n, it in enumerate(items, 1) if it is resume["item"]), None)
+              if resume is not None else None)
+        if at is not None:
+            new_data["resume"] = {"index": at, "position": resume["position"]}
         # A Seek of the node's that left a renderer elsewhere (playback.
         # dlna_backend): told once per id, while its load plays
         if s.extra.get("seek_missed"):

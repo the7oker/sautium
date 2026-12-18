@@ -78,6 +78,7 @@
   // words. A reason not named here reads as the output not holding it.
   const QUEUE_GAP_LINES = {
     "held in another HQPlayer's library": "Only in another HQPlayer's library",
+    "held in an HQPlayer's library": "Only in an HQPlayer's library",
     'its file left the library': 'Its file left the library',
     'this HQPlayer did not open it': 'This HQPlayer could not open it',
     'streaming is off on this node': 'Streaming is off on this node',
@@ -1511,6 +1512,7 @@
     _identity: null,
     _detailKey: null,        // identity lastDetail belongs to
     _inflightKey: null,      // identity being fetched
+    _wordsFor: null,         // identity drawn from its status's words, its detail not come
     _npMfId: null,
     _npPreviewTid: null,
     _npProvider: null,
@@ -1856,41 +1858,6 @@
 
       if (!data.song) return;
 
-      const trackKey = (data.song || '') + '|' + (data.artist || '');
-      if (trackKey !== this.lastTrackKey) {
-        // Track changed — reset ALL visible state and require fresh detail.
-        // Anything that doesn't get re-set by a subsequent renderDetail
-        // would otherwise keep showing the previous track's values.
-        this.lastTrackKey = trackKey;
-        if (this.title) this.title.textContent = data.song || '—';
-        if (this.artist) this.artist.textContent = data.artist || '';
-        if (this.albumText) this.albumText.textContent = data.album || '';
-        if (this.year) this.year.textContent = '';
-        if (this.coverImg) {
-          // Paint the big cover immediately from the SSE payload so opening the
-          // sheet during a detail fetch doesn't flash blank. cover_url covers
-          // streamed phantom tracks; provider art is the CAA-404 fallback.
-          paintCoverImg(this.coverImg, {
-            cover_id: data.cover_id,
-            media_file_id: data.media_file_id,
-            cover_url: data.cover_url,
-            provider_cover_url: data.provider_cover_url,
-          });
-        }
-        if (this.coverFallback) {
-          const c = coverPlaceholderColors(data.song || data.album || '');
-          this.coverFallback.style.setProperty('--cover-bg-1', c.bg1);
-          this.coverFallback.style.setProperty('--cover-bg-2', c.bg2);
-        }
-        // Quality / key / BPM / energy / similar are keyed by media_file_id
-        // (the block below), NOT by song. HQPlayer bumps `song` one SSE tick
-        // before media_file_id/track_index catch up on Next; clearing them
-        // here would blank them for that tick and then — since `song` stops
-        // changing while media_file_id advances — never refetch, stranding
-        // the previous track's values. Leave them in place; renderDetail /
-        // renderSimilar replace them atomically once media_file_id moves.
-      }
-
       // Detail + similar are keyed by the identity, not by song: on Next,
       // `song` leads media_file_id by one SSE tick, so keying on the song
       // would lock onto the previous track's file and never correct. A
@@ -1898,33 +1865,77 @@
       // track UUID plus the album the slot was queued from (a canonical
       // track sits on every album that lists it; without the album the
       // screen picks one and links the listener to a reissue they never
-      // played). A tick that names neither (the queue not loaded yet) keeps
-      // the previous identity; the next tick that names one corrects it.
-      if (data.preview) {
-        if (data.preview_track_id) {
+      // played).
+      //
+      // The track is drawn whole, once: its title, artist, album, cover,
+      // year, quality, key, BPM and energy together, from its detail
+      // (renderDetail) — the title drawn from the status a beat before the
+      // rest showed the new title over the last track's key and BPM (B-478).
+      // Until the detail lands the track before stands, whole. A status that
+      // names no track to ask the detail of (another app's track, a
+      // renderer's own) is drawn from its own words, with no track's badges,
+      // and so is a track whose detail does not come: those words go with
+      // the ask (paintWords).
+      const trackKey = (data.song || '') + '|' + (data.artist || '');
+      if (data.preview ? data.preview_track_id : (data.media_file_id || data.track_id)) {
+        this.lastTrackKey = trackKey;
+        if (data.preview) {
           this._npMfId = null;
           this._npPreviewTid = data.preview_track_id;
           this._npProvider = data.provider || null;
           this._npAlbumId = data.album_id || null;
           this._identity = 'tid:' + this._npPreviewTid + '|' + (this._npAlbumId || '');
+        } else if (data.media_file_id) {
+          this._npMfId = data.media_file_id;
+          this._npPreviewTid = null;
+          this._npProvider = null;
+          this._npAlbumId = data.album_id || null;
+          this._identity = 'mf:' + this._npMfId;
+        } else {
+          // A file held at the HQPlayer: no media_file here, no stream either
+          // — the detail is fetched by track uuid, the backend reading the
+          // held copy's format and the track's analysis.
+          this._npMfId = null;
+          this._npPreviewTid = data.track_id;
+          this._npProvider = null;
+          this._npAlbumId = data.album_id || null;
+          this._identity = 'tid:' + this._npPreviewTid + '|' + (this._npAlbumId || '');
         }
-      } else if (data.media_file_id) {
-        this._npMfId = data.media_file_id;
-        this._npPreviewTid = null;
-        this._npProvider = null;
-        this._npAlbumId = data.album_id || null;
-        this._identity = 'mf:' + this._npMfId;
-      } else if (data.track_id) {
-        // A file held at the HQPlayer: no media_file here, no stream either
-        // — the detail is fetched by track uuid, the backend reading the
-        // held copy's format and the track's analysis.
-        this._npMfId = null;
-        this._npPreviewTid = data.track_id;
-        this._npProvider = null;
-        this._npAlbumId = data.album_id || null;
-        this._identity = 'tid:' + this._npPreviewTid + '|' + (this._npAlbumId || '');
+        if (this._identity !== this._detailKey) {
+          this.tryFetchDetail({ song: data.song, artist: data.artist, album: data.album,
+                                cover_id: data.cover_id, media_file_id: data.media_file_id,
+                                cover_url: data.cover_url, provider_cover_url: data.provider_cover_url });
+        }
+      } else if (trackKey !== this.lastTrackKey) {
+        this.lastTrackKey = trackKey;
+        this._identity = null;
+        this._detailKey = null;
+        this.lastDetail = null;
+        this.paintWords(data);
       }
-      if (this._identity !== this._detailKey) this.tryFetchDetail();
+    },
+
+    // A track drawn from a status's own words — no detail to draw it by: its
+    // title, artist, album and cover, and no track's year or badges.
+    paintWords(data) {
+      if (this.title) this.title.textContent = data.song || '—';
+      if (this.artist) this.artist.textContent = data.artist || '';
+      if (this.albumText) this.albumText.textContent = data.album || '';
+      if (this.year) this.year.textContent = '';
+      paintCoverImg(this.coverImg, {
+        cover_id: data.cover_id,
+        media_file_id: data.media_file_id,
+        cover_url: data.cover_url,
+        provider_cover_url: data.provider_cover_url,
+      });
+      if (this.coverFallback) {
+        const c = coverPlaceholderColors(data.song || data.album || '');
+        this.coverFallback.style.setProperty('--cover-bg-1', c.bg1);
+        this.coverFallback.style.setProperty('--cover-bg-2', c.bg2);
+      }
+      for (const badge of [this.qBadge, this.keyPill, this.bpm, this.energy]) {
+        if (badge) badge.hidden = true;
+      }
     },
 
     // One similar path for owned AND preview tracks: the two-tier scorer
@@ -1961,10 +1972,13 @@
       this.tryFetchDetail();
     },
 
-    async tryFetchDetail() {
+    // `words`: what to draw the track by if its detail does not come (none
+    // for a refresh of the track drawn: it stays as drawn)
+    async tryFetchDetail(words) {
       const key = this._identity;
       if (!key || this._inflightKey === key) return;
       this._inflightKey = key;
+      let detail = null;
       try {
         const params = new URLSearchParams();
         if (this._npMfId) {
@@ -1975,22 +1989,31 @@
           if (this._npAlbumId) params.set('album_id', this._npAlbumId);
         }
         const resp = await fetch('/api/player/now-playing-detail?' + params);
-        if (!resp.ok) return;
-        const detail = await resp.json();
-        if (this._identity !== key) return;   // moved on while fetching
-        this.lastDetail = detail;
-        this._detailKey = key;
-        this.renderDetail(detail);
-        this.fetchSimilarSeed(detail.track_id || this._npPreviewTid
-          || (window.currentStatus && window.currentStatus.track_id));
-        // Share detail with other surfaces (mini-player needs cover_id
-        // which is not in the SSE status payload).
-        document.dispatchEvent(new CustomEvent('np-detail', { detail }));
+        if (resp.ok) detail = await resp.json();
       } catch (err) {
         console.warn('now-playing-detail failed:', err);
       } finally {
         if (this._inflightKey === key) this._inflightKey = null;
       }
+      if (this._identity !== key) return;   // moved on while fetching
+      if (!detail) {
+        // No detail to draw the track by: its status's own words, once — the
+        // next status asks again
+        if (words && this._wordsFor !== key) {
+          this._wordsFor = key;
+          this.paintWords(words);
+        }
+        return;
+      }
+      this._wordsFor = null;
+      this.lastDetail = detail;
+      this._detailKey = key;
+      this.renderDetail(detail);
+      this.fetchSimilarSeed(detail.track_id || this._npPreviewTid
+        || (window.currentStatus && window.currentStatus.track_id));
+      // Share detail with other surfaces (mini-player needs cover_id
+      // which is not in the SSE status payload).
+      document.dispatchEvent(new CustomEvent('np-detail', { detail }));
     },
 
     renderDetail(d) {
@@ -2013,6 +2036,7 @@
 
       // Quality badge
       if (this.qBadge) {
+        this.qBadge.hidden = false;
         this.qBadge.className = 'np-q-badge';
         const qual = d.quality || 'lossy';
         const cls = qual === 'hi-res' ? 'is-hires'

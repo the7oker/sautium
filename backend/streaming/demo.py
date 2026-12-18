@@ -16,7 +16,10 @@ up and merged, never synced) and three readers/writers of it:
 - the status observer writes the ledger the moment a demo-channel listen
   passes CONSUMED_FRACTION, and when that listen ends drops the spent buffer
   from the proxy: a replay refetches, and the gate cascades it to the
-  excerpt. What an output has already buffered for itself (a browser blob,
+  excerpt. The slot that played it is spent, never fetched again for that
+  slot (the queue's row reads nothing, as any played row; B-479); the same
+  track queued again ahead, or Previous back onto it, fetches anew past the
+  demo channel. What an output has already buffered for itself (a browser blob,
   a renderer's cache) is beyond reach — a documented limit, not a hole in
   the ledger.
 

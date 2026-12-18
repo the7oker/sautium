@@ -1552,6 +1552,13 @@ _TRANSPORT = ("SetAVTransportURI", "SetNextAVTransportURI", "Play", "Pause", "St
               "SetVolume", "SetMute")
 
 
+def _said_spot(st):
+    """The spot a status says (`resume`): its slot and second — the item it
+    carries for the manager (B-470) left out."""
+    r = st.extra.get("resume")
+    return {k: v for k, v in r.items() if k != "item"} if r is not None else None
+
+
 def _sent(r, since: int) -> list:
     return [a for a, _ in r.calls[since:] if a in _TRANSPORT]
 
@@ -1688,10 +1695,10 @@ def test_b_the_spot_another_controller_left_on_the_renderer_holds_until_play(tmp
     at = n.last.position
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
-    spot = n.last.extra.get("resume")
+    spot = _said_spot(n.last)
     mark, seen = len(r.calls), len(n.statuses)
     r.stage.reads(3)
-    held = {(s.state, s.queue_index, json.dumps(s.extra.get("resume"))) for s in n.statuses[seen:]}
+    held = {(s.state, s.queue_index, json.dumps(_said_spot(s))) for s in n.statuses[seen:]}
     _observed("B-spot", at=round(at, 1), spot=spot, held=sorted(held), node_sent=_sent(r, mark))
     assert spot is not None and spot["index"] == 1 and at - 1.5 <= spot["position"] <= at + 1.5
     assert held <= {("stopped", 1, json.dumps(spot))} and _sent(r, mark) == []
@@ -1715,8 +1722,8 @@ def test_b_another_controller_taking_a_stopped_renderer_leaves_no_spot(tmp_path,
     wait_for(lambda: n.last.state == "stopped" and r.state == "STOPPED", timeout=5, what="stopped")
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
-    _observed("B-idle", status=(n.last.state, n.last.queue_index, n.last.extra.get("resume")))
-    assert (n.last.queue_index, n.last.extra.get("resume")) == (0, None)
+    _observed("B-idle", status=(n.last.state, n.last.queue_index, _said_spot(n.last)))
+    assert (n.last.queue_index, _said_spot(n.last)) == (0, None)
     mark = len(r.calls)
     assert n.backend.play()
     plays_until(r, lambda: r.state == "PLAYING" and "raat://" not in r.uri and n.last.state == "playing"
@@ -1744,8 +1751,8 @@ def test_b_a_play_waiting_for_its_stream_ends_when_another_controller_takes_the_
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2)
     r.stage.reads(1)
-    _observed("B-park", status=(st.state, st.queue_index, st.extra.get("resume")), node_sent=_sent(r, mark))
-    assert (st.state, st.queue_index, st.extra.get("resume")) == ("stopped", 2, {"index": 2, "position": 0.0})
+    _observed("B-park", status=(st.state, st.queue_index, _said_spot(st)), node_sent=_sent(r, mark))
+    assert (st.state, st.queue_index, _said_spot(st)) == ("stopped", 2, {"index": 2, "position": 0.0})
     assert _sent(r, mark) == [] and "raat://" in r.uri
 
 
@@ -1762,14 +1769,14 @@ def test_b_a_queue_edit_while_another_controller_holds_the_renderer_moves_its_sp
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2 and n.last.position >= 3,
                 what="slot 2 playing")
     r.taken_by_another("playing")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 2, timeout=5, what="the spot")
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 2, timeout=5, what="the spot")
     mark = len(r.calls)
     q.insert_after(0, [track(tmp_path, 4, seconds=60.0)])
     n.backend.queue_changed("insert")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 3, timeout=5, what="the spot moved")
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 3, timeout=5, what="the spot moved")
     q.remove(3)
     n.backend.queue_changed("remove")
-    wait_for(lambda: n.last.extra.get("resume") is None and n.last.queue_index == 0, timeout=5,
+    wait_for(lambda: _said_spot(n.last) is None and n.last.queue_index == 0, timeout=5,
              what="the spot gone with its track")
     _observed("B-edit", node_sent=_sent(r, mark), status=(n.last.state, n.last.queue_index))
     assert _sent(r, mark) == [] and n.last.extra.get("source") == "external"
@@ -1783,11 +1790,11 @@ def test_b_a_replace_without_play_while_another_controller_holds_the_renderer_se
     head."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("resume") is not None, timeout=5, what="the spot")
+    wait_for(lambda: _said_spot(n.last) is not None, timeout=5, what="the spot")
     mark = len(r.calls)
     n.queue.replace([track(tmp_path, 5, seconds=60.0), track(tmp_path, 6, seconds=60.0)])
     n.backend.queue_changed("replace", play=False)
-    wait_for(lambda: n.last.extra.get("resume") is None and n.last.queue_index == 0, timeout=5,
+    wait_for(lambda: _said_spot(n.last) is None and n.last.queue_index == 0, timeout=5,
              what="the spot gone")
     assert _sent(r, mark) == [] and "raat://" in r.uri
     assert n.backend.play()
@@ -1804,14 +1811,14 @@ def test_b_a_seek_or_a_stop_while_another_controller_holds_the_renderer(tmp_path
     had stopped) a Seek is refused in words: nothing of ours to seek in."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("resume") is not None, timeout=5, what="the spot")
+    wait_for(lambda: _said_spot(n.last) is not None, timeout=5, what="the spot")
     mark = len(r.calls)
     assert n.backend.seek(20)
-    assert n.last.extra.get("resume") == {"index": 1, "position": 20.0} and _sent(r, mark) == []
+    assert _said_spot(n.last) == {"index": 1, "position": 20.0} and _sent(r, mark) == []
     assert n.backend.stop() and n.backend.pause()
     r.stage.reads(1)
     assert r.state == "PLAYING" and "raat://" in r.uri, "the other controller's playback goes on"
-    assert _sent(r, mark) == [] and n.last.extra.get("resume") == {"index": 1, "position": 20.0}
+    assert _sent(r, mark) == [] and _said_spot(n.last) == {"index": 1, "position": 20.0}
     # Taken from the node's own Stop: no spot, and a Seek is refused
     r2, n2 = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     assert n2.backend.stop()
@@ -1821,7 +1828,7 @@ def test_b_a_seek_or_a_stop_while_another_controller_holds_the_renderer(tmp_path
     mark2 = len(r2.calls)
     assert not n2.backend.seek(20)
     assert "another app is playing through" in n2.backend.refusal() and _sent(r2, mark2) == []
-    assert n2.last.extra.get("resume") is None
+    assert _said_spot(n2.last) is None
 
 
 @pytest.mark.parametrize("held", ["another_app", "stale", "ours_before"])
@@ -1883,7 +1890,7 @@ def test_b_a_renderer_taken_during_a_wait_without_an_event_is_read_when_the_stre
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=10, what="external at the landing")
     r.stage.reads(1)
     assert _sent(r, mark) == [] and "raat://" in r.uri
-    assert (n.last.state, n.last.queue_index, n.last.extra.get("resume")) == ("stopped", 2,
+    assert (n.last.state, n.last.queue_index, _said_spot(n.last)) == ("stopped", 2,
                                                                             {"index": 2, "position": 0.0})
 
 
@@ -1947,19 +1954,19 @@ def test_b_a_renderer_lost_or_refusing_our_load_while_another_controller_holds_i
     the next Play does, and the spot is still the takeover's."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 1, timeout=5, what="the spot")
-    spot = n.last.extra["resume"]
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 1, timeout=5, what="the spot")
+    spot = _said_spot(n.last)
     r.faults["SetAVTransportURI"] = [701]
     assert n.backend.select(2)
     wait_for(lambda: n.backend._error is not None and n.last.state != "loading", timeout=10, what="the refusal")
-    assert n.last.extra.get("source") == "external" and n.last.extra.get("resume") == spot
+    assert n.last.extra.get("source") == "external" and _said_spot(n.last) == spot
     r.stop_answering()
     mark = len(r.calls)
     assert n.backend.stop()
-    assert "Stop" not in _sent(r, mark) and n.last.extra.get("resume") == spot
+    assert "Stop" not in _sent(r, mark) and _said_spot(n.last) == spot
     n.backend.play()
     wait_for(lambda: n.backend._gone, timeout=20, what="lost at the next Play")
-    assert n.last.state == "stopped" and n.last.extra.get("resume") == spot
+    assert n.last.state == "stopped" and _said_spot(n.last) == spot
     r.answer_again()
     r2, n2 = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     assert n2.backend.stop()
@@ -1973,7 +1980,7 @@ def test_b_a_renderer_lost_or_refusing_our_load_while_another_controller_holds_i
     n2.backend.play()
     wait_for(lambda: n2.backend._gone, timeout=20, what="lost at the next Play")
     # no spot made from the other controller's state: none, or the node's own start's, at the top
-    assert n2.last.state == "stopped" and (n2.last.extra.get("resume") or {}).get("position", 0) == 0
+    assert n2.last.state == "stopped" and (_said_spot(n2.last) or {}).get("position", 0) == 0
     r2.answer_again()
 
 
@@ -2972,7 +2979,7 @@ def test_l11_on_a_renderer_next_and_previous_at_the_takeovers_spot_load_their_sl
     takeover left load their slot and play it — the renderer taken back."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("resume") is not None, timeout=5, what="the spot")
+    wait_for(lambda: _said_spot(n.last) is not None, timeout=5, what="the spot")
     assert getattr(n.backend, press)()
     plays_until(r, lambda: r.state == "PLAYING" and "raat://" not in r.uri and n.last.state == "playing"
                 and n.last.queue_index == slot, seconds=10, what=f"slot {slot} playing")
@@ -3002,7 +3009,7 @@ def test_b_a_pause_while_a_take_back_waits_for_its_stream_ends_the_wait_and_send
     second the spot — and the stream's landing loads nothing."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("resume") is not None, timeout=5, what="the spot")
+    wait_for(lambda: _said_spot(n.last) is not None, timeout=5, what="the spot")
     waiting = n.queue.item_at(2)
     waiting.play = {"kind": "pending"}
     assert n.backend.select(2)
@@ -3014,10 +3021,10 @@ def test_b_a_pause_while_a_take_back_waits_for_its_stream_ends_the_wait_and_send
     waiting.play = streamed(proxy, 2, cover_url="").source
     n.backend.slot_ready(2)
     r.stage.reads(2)
-    _observed("B-pause-waiting-take-back", status=(st.state, st.queue_index, st.extra.get("resume")),
+    _observed("B-pause-waiting-take-back", status=(st.state, st.queue_index, _said_spot(st)),
               node_sent=_sent(r, mark), renderer=r.uri[-24:])
     assert _sent(r, mark) == [] and "raat://" in r.uri
-    assert (st.state, st.queue_index, st.extra.get("source"), st.extra.get("resume")) == (
+    assert (st.state, st.queue_index, st.extra.get("source"), _said_spot(st)) == (
         "stopped", 2, "external", {"index": 2, "position": 0.0})
 
 
@@ -3068,9 +3075,9 @@ def test_b_a_stop_or_a_pause_during_the_take_back_load_ends_it_and_sends_the_ren
     the held listen as they were."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("taken") and n.last.extra.get("resume") is not None, timeout=5,
+    wait_for(lambda: n.last.extra.get("taken") and _said_spot(n.last) is not None, timeout=5,
              what="the spot")
-    spot = n.last.extra["resume"]
+    spot = _said_spot(n.last)
     gate = _gated_serve(n, monkeypatch)
     mark = len(r.calls)
     assert n.backend.play()
@@ -3081,11 +3088,11 @@ def test_b_a_stop_or_a_pause_during_the_take_back_load_ends_it_and_sends_the_ren
     gate.set()
     r.stage.reads(2)
     _observed("B-word-during-take-back", word=word, node_sent=_sent(r, mark), renderer=r.uri[-24:],
-              statuses=[(s_.state, s_.extra.get("source"), s_.extra.get("resume"), s_.extra.get("taken"))
+              statuses=[(s_.state, s_.extra.get("source"), _said_spot(s_), s_.extra.get("taken"))
                         for s_ in (loading, said, n.last)])
     assert loading.extra.get("taken") and _sent(r, mark) == [] and "raat://" in r.uri
     for st in (said, n.last):
-        assert (st.state, st.extra.get("source"), st.extra.get("resume"), st.extra.get("taken")) == (
+        assert (st.state, st.extra.get("source"), _said_spot(st), st.extra.get("taken")) == (
             "stopped", "external", spot, True)
 
 
@@ -3106,7 +3113,7 @@ def test_b_a_takeover_of_the_stopped_renderer_after_a_take_back_holds_nothing(tm
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
     r.stage.reads(1)
-    assert n.last.extra.get("resume") is None and not n.last.extra.get("taken")
+    assert _said_spot(n.last) is None and not n.last.extra.get("taken")
 
 
 def test_b_the_kanns_pause_under_raat_is_said_as_the_renderers(tmp_path, proxy, renderers, manager, heard, quality):
@@ -3165,9 +3172,9 @@ def _cut_at_slot_2(tmp_path, renderers, nodes, count=3):
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 2 and n.last.position >= 3,
                 what="slot 2 playing")
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("taken") and (n.last.extra.get("resume") or {}).get("index") == 2,
+    wait_for(lambda: n.last.extra.get("taken") and (_said_spot(n.last) or {}).get("index") == 2,
              timeout=5, what="the spot")
-    return r, n, q, tracks, dict(n.last.extra["resume"])
+    return r, n, q, tracks, dict(_said_spot(n.last))
 
 
 def test_b_a_stop_during_a_take_back_load_says_the_spot_where_its_track_stands_now(tmp_path, proxy, renderers,
@@ -3187,9 +3194,9 @@ def test_b_a_stop_during_a_take_back_load_says_the_spot_where_its_track_stands_n
     said = n.last
     gate.set()
     r.stage.reads(2)
-    assert (said.state, said.extra.get("source"), said.extra.get("resume")) == (
+    assert (said.state, said.extra.get("source"), _said_spot(said)) == (
         "stopped", "external", {"index": 1, "position": spot["position"]})
-    assert n.last.extra.get("resume") == said.extra["resume"] and "raat://" in r.uri
+    assert _said_spot(n.last) == _said_spot(said) and "raat://" in r.uri
     assert n.backend.play()
     wait_for(lambda: r.state == "PLAYING" and "raat://" not in r.uri, timeout=10, what="taken back")
     assert "Track 2" in r.meta
@@ -3221,7 +3228,7 @@ def test_b_a_new_queue_played_under_another_controller_leaves_the_old_spot_behin
     and Play starts the new queue from its head, at 0."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 1, timeout=5, what="the spot")
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 1, timeout=5, what="the spot")
     gate = _gated_serve(n, monkeypatch)
     n.queue.replace([track(tmp_path, 11, seconds=60.0), track(tmp_path, 12, seconds=60.0)])
     n.backend.queue_changed("replace", play=True)
@@ -3230,7 +3237,7 @@ def test_b_a_new_queue_played_under_another_controller_leaves_the_old_spot_behin
     said = n.last
     gate.set()
     r.stage.reads(2)
-    assert said.extra.get("source") == "external" and said.extra.get("resume") is None
+    assert said.extra.get("source") == "external" and _said_spot(said) is None
     mark = len(r.calls)
     assert n.backend.play()
     wait_for(lambda: r.state == "PLAYING" and "raat://" not in r.uri, timeout=10, what="the new queue")
@@ -3246,8 +3253,8 @@ def test_b_a_take_back_whose_walk_runs_off_the_queue_says_the_takeovers_spot(tmp
     never the failed slot; Play loads slot 1 there."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 1, timeout=5, what="the spot")
-    spot = dict(n.last.extra["resume"])
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 1, timeout=5, what="the spot")
+    spot = dict(_said_spot(n.last))
     ready = n.backend._serve_ready
 
     async def fails(item, url, *, front):
@@ -3260,7 +3267,7 @@ def test_b_a_take_back_whose_walk_runs_off_the_queue_says_the_takeovers_spot(tmp
     wait_for(lambda: any(s_.state == "loading" for s_ in n.statuses[k:]) and not n.backend._loading
              and n.last.state != "loading", timeout=10, what="the failure")
     st = n.last
-    assert (st.state, st.queue_index, st.extra.get("resume"), st.extra.get("source")) == (
+    assert (st.state, st.queue_index, _said_spot(st), st.extra.get("source")) == (
         "stopped", 1, spot, "external") and st.extra.get("error")
     assert n.backend.play()
     wait_for(lambda: r.state == "PLAYING" and "raat://" not in r.uri, timeout=10, what="taken back")
@@ -3309,16 +3316,16 @@ def test_b_a_take_back_waiting_for_its_stream_ended_by_a_pause_leaves_its_spot_w
     an insert before it: slot 3."""
     r, n = _renderer_plays_slot_1(tmp_path, renderers, nodes)
     r.taken_by_another("playing")
-    wait_for(lambda: n.last.extra.get("resume") is not None, timeout=5, what="the spot")
+    wait_for(lambda: _said_spot(n.last) is not None, timeout=5, what="the spot")
     waiting = n.queue.item_at(2)
     waiting.play = {"kind": "pending"}
     assert n.backend.select(2)
     wait_for(lambda: n.last.state == "loading" and n.last.queue_index == 2, what="the take-back waiting")
     assert n.backend.pause()
-    assert n.last.extra.get("resume") == {"index": 2, "position": 0.0}
+    assert _said_spot(n.last) == {"index": 2, "position": 0.0}
     n.queue.insert_after(1, [track(tmp_path, 9, seconds=60.0)])
     n.backend.queue_changed("insert")
-    wait_for(lambda: (n.last.extra.get("resume") or {}).get("index") == 3, timeout=5, what="the spot moved")
+    wait_for(lambda: (_said_spot(n.last) or {}).get("index") == 3, timeout=5, what="the spot moved")
     assert n.queue.item_at(3) is waiting
 
 
@@ -3515,7 +3522,7 @@ def test_b_ours_again_at_another_slot_starts_from_that_streams_start(tmp_path, p
     nxt, nxt_meta = r.next_uri, r.next_meta
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external"
-             and (n.last.extra.get("resume") or {}).get("position", 0) >= 8, timeout=5, what="the spot at slot 1")
+             and (_said_spot(n.last) or {}).get("position", 0) >= 8, timeout=5, what="the spot at slot 1")
     k = len(n.statuses)
     r.uri, r.meta, r.state = nxt, nxt_meta, "PLAYING"
     r.plays_from(0.0)
@@ -3610,8 +3617,8 @@ def test_b_a_track_queued_twice_is_ours_again_at_the_slot_the_takeover_cut(tmp_p
     ours, meta = r.uri, r.meta
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external"
-             and (n.last.extra.get("resume") or {}).get("index") == 3, timeout=5, what="the spot at slot 3")
-    at = n.last.extra["resume"]["position"]
+             and (_said_spot(n.last) or {}).get("index") == 3, timeout=5, what="the spot at slot 3")
+    at = _said_spot(n.last)["position"]
     k = len(n.statuses)
     r.uri, r.meta, r.state = ours, meta, "PLAYING"
     r.plays_from(at + 1.0)
@@ -3889,7 +3896,7 @@ def test_h6_an_earlier_attachments_uri_stays_ours_past_the_polls_tick(tmp_path, 
                 and n.last.queue_index == want, seconds=6, what=f"ours at slot {want}")
     k = len(n.statuses)
     r.stage.reads(4)                                # the position poll's ticks on it
-    after = [(s.state, s.queue_index, s.extra.get("source"), (s.extra.get("resume") or {}).get("index"))
+    after = [(s.state, s.queue_index, s.extra.get("source"), (_said_spot(s) or {}).get("index"))
              for s in n.statuses[k:]]
     mark = len(r.calls)
     paused = n.backend.pause()
@@ -3956,9 +3963,9 @@ def test_p11_a_takeover_of_ours_at_no_slot_cuts_no_listen_and_leaves_no_spot(tmp
     plays_until(r, lambda: n.last.state == "playing" and n.last.queue_index == 1 and "Track 2" in r.meta, seconds=10,
                 what="the queue's slot loaded")
     r.stage.reads(1)
-    _observed("P11-retaken", status=(st.state, st.queue_index, st.position), resume=st.extra.get("resume"),
+    _observed("P11-retaken", status=(st.state, st.queue_index, st.position), resume=_said_spot(st),
               taken=st.extra.get("taken"), sent=_sent(r, mark), seeks=[a.get("Target") for a in r.called("Seek")])
-    assert st.extra.get("resume") is None, f"a spot at {st.extra.get('resume')} — no listen of ours was cut"
+    assert _said_spot(st) is None, f"a spot at {st.extra.get('resume')} — no listen of ours was cut"
     assert "Seek" not in _sent(r, mark), "the queue's slot started at the unslotted track's second"
 
 
@@ -3994,7 +4001,7 @@ def test_p11_lost_at_no_slot_says_no_second_of_another_track(tmp_path, proxy, re
     r.stage.reads(1)
     st = n.last
     _observed("P11-lost", status=(st.state, st.queue_index, round(st.position, 1), st.length),
-              resume=st.extra.get("resume"))
+              resume=_said_spot(st))
     assert not (st.queue_index >= 1 and st.position >= 10), (
         f"lost said at slot {st.queue_index} {st.position:.0f} s — the unslotted track's second")
 
@@ -5457,7 +5464,7 @@ def test_c_an_earlier_attachments_uri_the_renderer_moves_to_while_the_node_plays
     mark = len(r.calls)
     assert n.backend.pause()
     r.stage.reads(1)
-    _observed("C", status=(st.state, st.queue_index, st.extra.get("source"), st.extra.get("resume")),
+    _observed("C", status=(st.state, st.queue_index, st.extra.get("source"), _said_spot(st)),
               external=n.backend._external, pause_sent=_sent(r, mark), renderer=(r.state, r.uri[-30:]))
     assert st.extra.get("source") != "external" and st.queue_index == 3 and "Pause" in _sent(r, mark), (
         f"slot 3's URI of ours said {st.extra.get('source')!r} at slot {st.queue_index}; "
@@ -6076,10 +6083,10 @@ def test_b_a_takeover_once_our_track_played_out_on_the_renderer_leaves_the_spot_
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
     r.stage.reads(3)
     after = n.statuses[seen:]
-    _observed("B-played-out", node_sent=_sent(r, mark), spot=n.last.extra.get("resume"),
+    _observed("B-played-out", node_sent=_sent(r, mark), spot=_said_spot(n.last),
               statuses=[(s.state, s.queue_index, round(s.position, 1), s.extra.get("taken")) for s in after][-4:])
     assert _sent(r, mark) == []
-    assert (n.last.state, n.last.queue_index, n.last.extra.get("resume")) == (
+    assert (n.last.state, n.last.queue_index, _said_spot(n.last)) == (
         "stopped", 2, {"index": 2, "position": 0.0})
     assert (n.last.position, n.last.length) == (0.0, 60.0) and not n.last.extra.get("taken")
     assert n.last.extra["output_event"]["kind"] == "took"
@@ -6099,7 +6106,7 @@ def test_b_a_takeover_once_the_queues_last_track_played_out_on_the_renderer_leav
     r, n = _renderer_near_the_end_of_slot_1(tmp_path, renderers, nodes, count=1)
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
-    assert (n.last.queue_index, n.last.extra.get("resume"), n.last.extra.get("output_event")) == (0, None, None)
+    assert (n.last.queue_index, _said_spot(n.last), n.last.extra.get("output_event")) == (0, None, None)
     assert not n.last.extra.get("taken")
     mark = len(r.calls)
     assert n.backend.play()
@@ -6136,7 +6143,7 @@ def test_what_another_controller_did_to_the_renderer_is_one_event_each(tmp_path,
     r.taken_by_another("playing")
     wait_for(lambda: n.last.extra.get("source") == "external", timeout=5, what="external")
     took = n.last.extra["output_event"]
-    assert took["kind"] == "took" and took["id"] > again["id"] and n.last.extra["resume"]["index"] == 1
+    assert took["kind"] == "took" and took["id"] > again["id"] and _said_spot(n.last)["index"] == 1
 
 
 def test_hqplayer_moving_on_again_while_its_advance_is_watched_beside_a_foreign_entry_is_no_takeover(
