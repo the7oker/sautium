@@ -15,7 +15,9 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+import artist_photo
 import mb_answers
+from database import get_db_context
 from db_pool import db_execute, db_query, db_query_one
 from discography import (ALBUM_SORT_EXPR, fetch_new_albums, phantom_sort,
                          sync_artist_discography)
@@ -470,7 +472,7 @@ def get_artist(
     split = len(namesakes) >= 2
     selected = None
     selected_mbid = None
-    is_dominant = is_external = False
+    is_dominant = is_external = wears_photo = False
     album_ids = None
     album_filter_al = album_filter_av = album_filter_at = ""
     if split:
@@ -483,7 +485,11 @@ def get_artist(
             {"id": artist_id},
         )
         lastfm_mbid = lf["m"] if lf else None
+        # Last.fm's similar artists are of the MBID Last.fm describes; the
+        # photo is of the MBID it was picked for (artist_photo)
         is_external = lastfm_mbid is not None and selected_mbid == lastfm_mbid
+        with get_db_context() as db:
+            wears_photo = artist_photo.photo_mbid(db, artist_id) == selected_mbid
 
         # An album MusicBrainz credits to him names its namesake by MBID too;
         # one naming none of the owned namesakes is the dominant's
@@ -958,7 +964,7 @@ def get_artist(
         and not _mb_source_covers(artist["name"]))
 
     # Namesake split metadata for the screen: the selected namesake's caption +
-    # flags (dominant landing? owns the external photo/similar block?), plus the
+    # flags (dominant landing? wears the artist's photo?), plus the
     # OTHER owned namesakes for the "another artist with this name" pointer.
     artist["is_namesake_split"] = split
     if split:
@@ -967,7 +973,7 @@ def get_artist(
             "about": selected["about"],
             "name": selected["mb_name"],
             "is_dominant": is_dominant,
-            "is_external": is_external,
+            "wears_photo": wears_photo,
         }
         artist["other_namesakes"] = [
             {"mbid": n["mbid"], "about": n["about"], "name": n["mb_name"],

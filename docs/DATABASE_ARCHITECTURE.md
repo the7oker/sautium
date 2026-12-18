@@ -1467,8 +1467,46 @@ a play, the stream's lyrics enricher, `GET /api/player/lyrics`), the owned
 library's ahead only under the owner's switch "Lyrics for the whole library"
 (`enrichment.lyrics_whole_library`, off by default), the background loop's
 lyrics step, which waits while HQPlayer plays as every self-initiated pass
-does. A CLI `fetch-lyrics` is a process of its own, with its own pace. Query
-translation: ASCII queries bypass MT entirely.
+does. A CLI `fetch-lyrics` is a process of its own, with its own pace.
+
+The Deezer public API's artist photos (`deezer_photos.py`, no key): one
+request at a time in the backend, a second apart, behind the photo route's
+throttle (`routers/covers._photo_sem`, `_PHOTO_MIN_INTERVAL`), a 429 or
+Deezer's in-band quota codes (4, 700) arming the persistent `deezer`
+cooldown. Since 2026-12-18 (PHOTO-ID-1, B-484) a photo is picked by
+identifier (`artist_photo.py`): the MBID his OWNED tracks' recordings credit
+wears the row's photo (then his completed listens'; the phantom layer never
+decides it), MusicBrainz's URL relationship to that MBID's Deezer artist page
+names the picture (`artist/{id}`; of two pages, a real picture, then the
+most fans, then the lower id), and the search's namesake whose catalogue
+holds his albums stands in where there is none (owned albums first, then
+listened, then the phantom layer's; a row's other MBIDs' albums are no
+evidence). The binding names its matcher (`artist_photo_bindings`: `mb_link`
+or `catalogue_overlap`, per MBID, per row where no MBID is decided; a pick
+the name alone or the followers made is worn, never bound); the pick keeps
+what decided it (`artist_photo_picks`: the row's MBIDs his owned tracks
+credit, the Deezer pages MusicBrainz linked its MBID to, for a search his
+owned albums). A scan's end, files removed, a canon run's end and a dump
+load compare them in one statement and mark a pick whose input moved
+(`artist_photo.recheck`, skipped while a load holds `MB_LOAD_LOCK_KEY`); a
+marked pick, and every photo
+pinned before 2026-12-18, is picked again at its next showing
+(`GET /api/covers/photo/{artist_id}`, `no-cache` with the bytes' hash as its
+ETag, a settled photo's showing one indexed lookup and never Deezer's; a
+row that wears a photo never waits for the throttle). A photo is replaced,
+never removed — but Deezer's silhouette, which is none, and a face not
+known to be that MBID's (another namesake's, or one pinned before on a row
+of namesakes).
+Both tables are node-local: no sync, seal, carry, share or seed. The links
+come from the dump's `mb_url` on a dump node — its url filter keeps Deezer's
+artist pages beside Bandcamp's since revision 2
+(`mb_dump_load.URL_FILTER_REV`; a dump loaded under revision 1 lists its url
+tables as missing until the next Update or night reads them again from the
+same version's archive) — and from the web service's answer on a node of
+slices (`mbws_artist_urls`, asked through the one queue for an MBID whose
+photo is shown: the artist page's at the person's priority, a tile's at the
+background's). Slices carry Bandcamp's pages alone, as v4 signed them.
+Query translation: ASCII queries bypass MT entirely.
 
 ---
 

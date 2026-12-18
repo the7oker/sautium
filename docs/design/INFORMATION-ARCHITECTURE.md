@@ -1065,7 +1065,7 @@ or is a thin query over existing data.
 
 | Block | MVP source | Evolution |
 |-------|------------|-----------|
-| Hero banner | the photo of the genre's top-ranked artist (`genre.artists[0]`, `/api/covers/by-artist`); fallback to typography-only with gradient | + pre-curated stock per genre, or AI-generated cached |
+| Hero banner | the photo of the genre's top-ranked artist (`genre.artists[0]`, `/api/covers/photo`); fallback to typography-only with gradient | + pre-curated stock per genre, or AI-generated cached |
 | Description | `genres.description` if present, otherwise Last.fm `tag.getInfo` (cached) | + curated wiki-style content |
 | Top artists | local play count aggregated per artist within genre | + Last.fm `tag.getTopArtists` for global discovery |
 | Top albums | local plays aggregated per album within genre | + `tag.getTopAlbums` (LFM) |

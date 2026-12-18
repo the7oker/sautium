@@ -232,6 +232,7 @@ The key modules, each with the document that holds its record (that doc's
 | `backend/play_stats.py` | `local_play_stats` derived from listens; "the same listen" | DATABASE_ARCHITECTURE |
 | `backend/lastfm_history.py` + `backend/canon/scrobbles.py` | the Last.fm history import and the canon that places it | DATABASE_ARCHITECTURE |
 | `backend/lastfm.py` + `backend/lastfm_scrobbles.py` + `worker/lastfm.js` | the node's one road to Last.fm, its outbox, and the network's Worker that holds the key | DATABASE_ARCHITECTURE § External services |
+| `backend/artist_photo.py` + `backend/deezer_photos.py` | an artist's photo by identifier: the MBID that wears it, its Deezer page, the re-check on the library's word | DATABASE_ARCHITECTURE § External services |
 | `backend/track_similarity.py` | the one "similar tracks" scorer | DATABASE_ARCHITECTURE; PROGRESS § Radio and track similarity |
 | `backend/artist_kin.py` | our own similar artists: the formula, the round, the readers' fragment | DATABASE_ARCHITECTURE § Our own similar artists |
 | `backend/hqp_library.py` + `backend/playback/substitute.py` | an HQPlayer's own library as variants; a queue slot's way in | DATABASE_ARCHITECTURE |

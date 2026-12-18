@@ -1053,6 +1053,14 @@ async def lifespan(app: FastAPI):
     # ... and on a canon run's end, which binds MBIDs and merges artists
     from canon import on_algo_released
     on_algo_released("artist_kin", artist_kin.kin.wake)
+    # An artist photo whose input moved — the MBID his owned tracks credit,
+    # his owned albums — is marked on the library's word (a scan's end, files
+    # removed, the listener's connect) and a canon run's end, and picked
+    # again when next shown (artist_photo); a dump load marks its own
+    import artist_photo
+    import library_counts
+    library_counts.subscribe(artist_photo.recheck, ("sautium_scan_done", "sautium_files_removed"))
+    on_algo_released("artist_photo", artist_photo.recheck)
     _start_slice_rebuilder()
     _start_slice_checker()
 

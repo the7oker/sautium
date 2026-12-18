@@ -1238,13 +1238,54 @@ INSERT INTO covers (
 )
 ON CONFLICT (id) DO NOTHING;
 
--- Artist photo cover. Lazy-resolved on first /api/covers/by-artist/{id}
--- request: scrape Last.fm artist images page → encode → cache. Failed
--- resolution lands on the sentinel cover so we don't re-scrape on every
--- request. ALTER instead of inline column because covers is defined
--- after artists in this file.
+-- Artist photo cover. Picked lazily at a /api/covers/photo/{id} request
+-- (backend/artist_photo.py): Deezer's picture of the artist the binding below
+-- names → encode → cache. No picture lands on the sentinel cover so we don't
+-- ask again on every request. ALTER instead of inline column because covers
+-- is defined after artists in this file.
 ALTER TABLE artists ADD COLUMN IF NOT EXISTS photo_cover_id UUID
     REFERENCES covers(id) ON DELETE SET NULL;
+
+-- An artist's photo by identifier (PHOTO-ID-1, 2026-12-18). Local only, as
+-- the picture is Deezer's and the pick ours: never synced, sealed, carried,
+-- shared or seeded.
+DO $$ BEGIN
+    CREATE TYPE photo_provider AS ENUM ('deezer');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- mb_link: MusicBrainz's URL relationship names the page (exact);
+-- catalogue_overlap: the search's namesake whose catalogue holds his albums
+-- (evidence), where MusicBrainz links no page or the artist has no MBID
+DO $$ BEGIN
+    CREATE TYPE photo_matcher AS ENUM ('mb_link', 'catalogue_overlap');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+-- Which provider artist an identity is: an MBID's, or an artist row's that
+-- has no MBID decided (then by the overlap alone). Exactly one key a row.
+CREATE TABLE IF NOT EXISTS artist_photo_bindings (
+    mbid               UUID UNIQUE,
+    artist_id          UUID UNIQUE REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    provider           photo_provider NOT NULL,
+    provider_artist_id BIGINT NOT NULL,
+    matcher            photo_matcher NOT NULL,
+    bound_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT artist_photo_bindings_one_key CHECK ((mbid IS NULL) <> (artist_id IS NULL)),
+    CONSTRAINT artist_photo_bindings_row_by_overlap CHECK (mbid IS NOT NULL OR matcher = 'catalogue_overlap')
+);
+
+-- The photo an artist row wears and what decided it. No row: a photo pinned
+-- before PHOTO-ID-1, or none yet — picked at its next request. `moved`: the
+-- input changed since (a scan's end, files removed, a canon run, a MusicBrainz
+-- link that came); picked again at its next request, once.
+CREATE TABLE IF NOT EXISTS artist_photo_picks (
+    artist_id          UUID PRIMARY KEY REFERENCES artists(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    mbid               UUID,            -- the MBID whose binding it wears; NULL: the row's own
+    provider_artist_id BIGINT,          -- the provider artist whose picture photo_cover_id is; NULL: none
+    owned_mbids        UUID[] NOT NULL, -- the row's MBIDs his owned tracks credit, sorted
+    owned_albums       UUID[],          -- a search's evidence: his owned albums' groups, sorted
+    linked_ids         BIGINT[],        -- the Deezer pages MusicBrainz linked the MBID to, sorted; NULL: unknown
+    moved              BOOLEAN NOT NULL DEFAULT FALSE,
+    picked_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 -- Idempotent column-adds for existing installs that pre-date phantom-album
 -- discovery (Phantom Discovery, Phase 1: new albums for local artists).

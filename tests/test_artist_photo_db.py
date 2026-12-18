@@ -1,0 +1,591 @@
+"""PHOTO-ID-1 (B-484): an artist's photo by identifier (backend/artist_photo.py).
+
+The MBID his owned tracks credit wears the row's photo; MusicBrainz's link to
+that MBID's Deezer artist page names the picture (`mb_link`), the search's
+namesake whose catalogue holds his albums where there is none
+(`catalogue_overlap`, owned before listened before the phantom layer). What
+decided a pick is kept with it; the library's word marks a pick whose input
+moved, and the next showing picks it again — through the route's one
+throttle, never on a plain showing of a settled photo.
+
+Deezer and MusicBrainz are fakes at the node's doors to them (deezer_photos
+._get, artist_photo._picture_bytes, tests/mb_fakes.FakeMusicBrainz); the
+database is real (conftest.scratch_dsn)."""
+
+import asyncio
+import io
+import random
+import re
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+for _p in (REPO, REPO / "backend"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import artist_photo  # noqa: E402
+import deezer_photos  # noqa: E402
+import mb_answers  # noqa: E402
+from tests.mb_fakes import FakeMusicBrainz, Library, Slice, drain, mbid, slice_fed  # noqa: E402
+
+FR = "c2cd5413-40cd-4840-b1ad-5b762acfb085"     # Space, the French disco group
+LV = "63134699-ca51-464b-816d-3f32efd4a093"     # Space, the Liverpool band
+FR_PAGE, FR_SILHOUETTE_PAGE, LV_PAGE = 159967712, 159967642, 7766
+SILHOUETTE = "https://e-cdns-images.dzcdn.net/images/artist/d41d8cd98f00b204e9800998ecf8427e/1000x1000.jpg"
+DUMP = "20261121-002203"
+
+
+class FakeDeezer:
+    """Deezer's public API as deezer_photos reads it: artists by id, the
+    name search, each artist's albums; every request and picture fetch
+    recorded."""
+
+    def __init__(self):
+        self.artists, self.search, self.albums = {}, {}, {}
+        self.gone: set = set()          # artists Deezer answers "no data" for, catalogue too
+        self.asked: list = []
+        self.pictures: list = []
+
+    def add(self, id_, name, fans, albums=(), picture=True):
+        pic = (f"https://e-cdns-images.dzcdn.net/images/artist/{id_:032x}/1000x1000.jpg"
+               if picture else SILHOUETTE)
+        self.artists[id_] = {"id": id_, "name": name, "nb_fan": fans, "picture_xl": pic}
+        self.search.setdefault(name, []).append(id_)
+        self.albums[id_] = [{"title": t} for t in albums]
+
+    def get(self, url, params):
+        if url == deezer_photos._SEARCH_URL:
+            self.asked.append(f"search:{params['q']}")
+            return {"data": [dict(self.artists[i]) for i in self.search.get(params["q"], [])]}
+        m = re.fullmatch(r"https://api\.deezer\.com/artist/(\d+)(/albums)?", url)
+        self.asked.append(f"artist/{m.group(1)}{m.group(2) or ''}")
+        i = int(m.group(1))
+        if i not in self.artists or i in self.gone:
+            raise deezer_photos.NoData(url)
+        return {"data": self.albums[i]} if m.group(2) else dict(self.artists[i])
+
+    def picture_bytes(self, url):
+        """An image of its own per URL — noise, so no two share a
+        perceptual hash."""
+        from PIL import Image
+        self.pictures.append(url)
+        rnd = random.Random(url)
+        img = Image.frombytes("RGB", (32, 32), bytes(rnd.getrandbits(8) for _ in range(32 * 32 * 3)))
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        return out.getvalue()
+
+    def calls(self):
+        out, self.asked, self.pictures = self.asked + self.pictures, [], []
+        return out
+
+
+@pytest.fixture
+def node(scratch_dsn, monkeypatch):
+    """A node of slices (mb_fakes.slice_fed); `dump()` makes it a dump node.
+    Deezer faked, the route's throttle unpaced and its state fresh."""
+    from routers import covers as covers_route
+    import psycopg2.extensions
+
+    class Cursor(psycopg2.extensions.cursor):
+        """A cursor the test hangs its fakes and ids on."""
+    conn, pool, engine = slice_fed(scratch_dsn, monkeypatch)
+    cur = conn.cursor(cursor_factory=Cursor)
+    cur.execute("TRUNCATE artist_photo_bindings, artist_photo_picks, mb_url, mb_l_artist_url, "
+                "mb_l_release_url, mbws_artist_urls, listening_history CASCADE")
+    cur.execute("DELETE FROM covers WHERE id <> '00000000-0000-0000-0000-000000000000'")
+    cur.execute("DELETE FROM user_settings WHERE key = 'musicbrainz.url_filter'")
+    deezer = FakeDeezer()
+    monkeypatch.setattr(deezer_photos, "_get", deezer.get)
+    monkeypatch.setattr(artist_photo, "_picture_bytes", deezer.picture_bytes)
+    monkeypatch.setattr(covers_route, "_PHOTO_MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(covers_route, "_artist_locks", {})
+    cur.deezer = deezer
+    cur.slice = Slice(cur)
+    yield cur
+    conn.close()
+    pool.closeall()
+    engine.dispose()
+
+
+def _dump(cur, rev=2):
+    cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.db_version', %s::jsonb) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (f'"{DUMP}"',))
+    if rev:
+        cur.execute("INSERT INTO user_settings (key, value) VALUES ('musicbrainz.url_filter', %s::jsonb) "
+                    "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (str(rev),))
+
+
+_url_ids = iter(range(50_000, 60_000))
+
+
+def _link(cur, artist_mb_id: int, url: str):
+    """MusicBrainz's URL relationship of an artist, as the dump keeps it."""
+    uid = next(_url_ids)
+    cur.execute("INSERT INTO mb_url (id, gid, url) VALUES (%s, %s, %s)", (uid, mbid(), url))
+    cur.execute("INSERT INTO mb_l_artist_url (id, link, entity0, entity1) VALUES (%s, 1, %s, %s)",
+                (uid, artist_mb_id, uid))
+
+
+def _owned_album(cur, lib, credit_id, title, tracks, namesake):
+    """An owned album of `lib` whose recordings MusicBrainz credits to
+    `credit_id`, the canon's namesake for it `namesake`."""
+    from uuid_utils import track_uuid
+    rg = mbid()
+    recs = [mbid() for _ in tracks]
+    group = cur.slice.release_group(rg, title, credit_id)
+    cur.slice.release(mbid(), title, group, credit_id, [(t, 1000 * s, r) for (t, s), r in zip(tracks, recs)])
+    album = lib.album(title, tracks)
+    for (t, _), r in zip(tracks, recs):
+        cur.execute("UPDATE media_files SET recording_mbid = %s WHERE track_id = %s",
+                    (r, str(track_uuid(t, lib.name))))
+    cur.execute("UPDATE album_artists SET mbid = %s WHERE album_id = %s", (namesake, album))
+    cur.execute("UPDATE albums SET musicbrainz_id = %s WHERE id = %s", (rg, album))
+    return album, rg
+
+
+def _phantom_album(cur, artist_id, title, namesake=None):
+    """A tracklist the phantom layer holds: no file of it here."""
+    album = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, %s, %s)", (album, title, mbid()))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role, mbid) VALUES (%s, %s, 'primary', %s)",
+                (album, artist_id, namesake))
+    for pos in (1, 2):
+        track = str(uuid.uuid4())
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, f"{title} {pos}"))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')",
+                    (track, artist_id))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) VALUES (%s, %s, 1, %s)",
+                    (album, track, pos))
+    return album
+
+
+def _space(cur, links=True):
+    """His Space: the French group's albums on his shelf, the Liverpool
+    band's three in the phantom layer, both MBIDs on the one name's row;
+    MusicBrainz links the French MBID to its two Deezer pages (one of them
+    the silhouette) and the Liverpool MBID to its own."""
+    s = cur.slice
+    fr, lv = s.artist(FR, "Space"), s.artist(LV, "Space")
+    cur.fr_credit, cur.lv_credit = s.credit((fr, "Space")), s.credit((lv, "Space"))
+    lib = Library(cur, "Space")
+    for m in (FR, LV):
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                    (m, lib.id))
+    cur.magic_fly = _owned_album(cur, lib, cur.fr_credit, "Magic Fly",
+                                 [("Magic Fly", 300), ("Tango in Space", 280), ("Ballad for Space Lovers", 250)],
+                                 FR)
+    for title in ("Spiders", "Tin Planet", "Suburban Rock 'n' Roll"):
+        _phantom_album(cur, lib.id, title, LV)
+    if links:
+        _link(cur, fr, f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}")
+        _link(cur, fr, f"https://www.deezer.com/fr/artist/{FR_PAGE}")
+        _link(cur, fr, "https://officialspaceband.bandcamp.com/")
+        _link(cur, lv, f"https://www.deezer.com/artist/{LV_PAGE}")
+    d = cur.deezer
+    d.add(LV_PAGE, "Space", 6188, albums=("Spiders", "Tin Planet", "Suburban Rock 'n' Roll"))
+    d.add(FR_PAGE, "Space", 2883, albums=("Magic Fly", "Deliverance", "Just Blue"))
+    d.add(FR_SILHOUETTE_PAGE, "Space", 351, albums=("Magic Fly",), picture=False)
+    cur.lib, cur.fr_mb, cur.lv_mb = lib, fr, lv
+    return lib
+
+
+def _view(artist_id, shown="tile", etag=""):
+    from routers.covers import get_artist_photo
+    return asyncio.run(get_artist_photo(artist_id, shown=shown, if_none_match=etag))
+
+
+def _one(cur, sql, *args):
+    cur.execute(sql, args)
+    return cur.fetchone()
+
+
+def _pick(cur, artist_id):
+    return _one(cur, "SELECT mbid::text, provider_artist_id, owned_mbids::text[], owned_albums::text[], moved "
+                     "FROM artist_photo_picks WHERE artist_id = %s", artist_id)
+
+
+def _bindings(cur):
+    cur.execute("SELECT COALESCE(mbid::text, 'row'), provider_artist_id, matcher::text "
+                "FROM artist_photo_bindings ORDER BY 1")
+    return cur.fetchall()
+
+
+def _photo(cur, artist_id):
+    return _one(cur, "SELECT photo_cover_id::text FROM artists WHERE id = %s", artist_id)[0]
+
+
+# ── the link ─────────────────────────────────────────────────────────────────
+
+def test_space_wears_the_french_groups_picture_by_its_musicbrainz_link(node):
+    """B-484's case end to end: the row holds both namesakes and the phantom
+    layer names the Liverpool band most; his owned tracks credit the French
+    MBID, whose MusicBrainz link names Deezer's 159967712 — no search, no
+    catalogue, the silhouette page passed over. Shown again with its ETag:
+    a 304 from one lookup, Deezer never reached."""
+    lib = _space(node)
+    _dump(node)
+    resp = _view(lib.id, shown="page")
+    assert resp.status_code == 200 and resp.headers["cache-control"] == "no-cache"
+    assert node.deezer.calls() == [f"artist/{FR_SILHOUETTE_PAGE}", f"artist/{FR_PAGE}",
+                                   node.deezer.artists[FR_PAGE]["picture_xl"]]
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    assert _pick(node, lib.id) == (FR, FR_PAGE, [FR, ], None, False)
+    assert _one(node, "SELECT source_path FROM covers WHERE id = %s", _photo(node, lib.id)) == ("artist-photo:Space",)
+
+    again = _view(lib.id, etag=resp.headers["etag"])
+    assert again.status_code == 304 and again.headers["etag"] == resp.headers["etag"]
+    assert _view(lib.id).body == resp.body
+    assert node.deezer.calls() == []
+
+
+def test_two_pages_for_one_mbid_a_real_picture_then_the_most_fans_then_the_lower_id(node, monkeypatch):
+    d = node.deezer
+    d.add(11, "X", 9000, picture=False)
+    d.add(12, "X", 10)
+    d.add(13, "X", 10)
+    d.add(14, "X", 500)
+    assert deezer_photos.pick_linked([11, 12, 13])["id"] == 12
+    assert deezer_photos.pick_linked([11, 12, 14])["id"] == 14
+    assert deezer_photos.pick_linked([11])["id"] == 11          # the silhouette's page: no picture
+    assert deezer_photos.picture(d.artists[11]) is None
+    assert deezer_photos.picture({"picture_xl": "https://e-cdns-images.dzcdn.net/images/artist//1000x1000.jpg"}) is None
+    assert deezer_photos.pick_linked([999]) is None             # Deezer has no such artist
+
+
+def test_deezer_artist_pages_are_read_with_or_without_a_locale():
+    read = deezer_photos.deezer_artist_id
+    assert read("https://www.deezer.com/artist/159967712") == 159967712
+    assert read("https://www.deezer.com/fr/artist/159967712") == 159967712
+    assert read("http://deezer.com/pt-br/artist/27/") == 27
+    assert read("https://www.deezer.com/album/302127") is None
+    assert read("https://www.deezer.com/artist/27/top_track") is None
+    assert read("https://evil.example/?u=https://www.deezer.com/artist/1") is None
+    assert read("https://www.deezer.com/artist/" + "9" * 19) is None       # past a bigint
+
+
+# ── the tiers ────────────────────────────────────────────────────────────────
+
+def test_an_mbid_with_no_deezer_link_is_picked_by_the_tiers_and_marked_when_a_link_comes(node):
+    """No link: the search, its namesakes weighed by his albums — the French
+    MBID's own (the canon gave the Liverpool band's to the other MBID, so
+    they are no evidence here). The overlap names its matcher and keeps the
+    owned albums it read; a link MusicBrainz gives later marks it."""
+    lib = _space(node, links=False)
+    _dump(node)
+    assert _view(lib.id).status_code == 200
+    calls = node.deezer.calls()
+    assert calls[0] == "search:Space" and f"artist/{FR_PAGE}/albums" in calls
+    assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
+    assert _pick(node, lib.id) == (FR, FR_PAGE, [FR], [node.magic_fly[1]], False)
+
+    assert artist_photo.recheck() == 0
+    _link(node, node.fr_mb, f"https://www.deezer.com/artist/{FR_PAGE}")
+    assert artist_photo.recheck() == 1
+    assert _pick(node, lib.id)[4] is True
+    _view(lib.id)
+    assert node.deezer.calls() == [f"artist/{FR_PAGE}"]          # the same artist: no picture fetched
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    assert _pick(node, lib.id) == (FR, FR_PAGE, [FR], None, False)
+
+
+def test_a_row_with_no_mbid_is_bound_to_its_row_by_owned_albums_before_the_phantom_layer(node):
+    """With no MBID the tiers decide alone: the Liverpool band's catalogue
+    holds three of the phantom layer's albums, the French group's the one he
+    owns — owned first, so the French group."""
+    lib = Library(node, "Space")
+    lib.album("Magic Fly", [("Magic Fly", 300)])
+    for title in ("Spiders", "Tin Planet", "Suburban Rock 'n' Roll"):
+        _phantom_album(node, lib.id, title)
+    d = node.deezer
+    d.add(LV_PAGE, "Space", 6188, albums=("Spiders", "Tin Planet", "Suburban Rock 'n' Roll"))
+    d.add(FR_PAGE, "Space", 2883, albums=("Magic Fly",))
+    assert _view(lib.id).status_code == 200
+    assert _bindings(node) == [("row", FR_PAGE, "catalogue_overlap")]
+    assert _pick(node, lib.id)[:2] == (None, FR_PAGE)
+
+
+def test_a_name_with_one_namesake_is_worn_and_never_bound(node):
+    lib = Library(node, "Unique Name")
+    lib.album("Only Album", [("Only Song", 300)])
+    node.deezer.add(5, "Unique Name", 40)
+    assert _view(lib.id).status_code == 200
+    assert _bindings(node) == []
+    assert _pick(node, lib.id)[1] == 5
+
+
+# ── the re-check ─────────────────────────────────────────────────────────────
+
+def test_a_scan_that_trades_one_namesakes_albums_for_the_others_marks_the_pick_and_the_next_view_picks_again(node):
+    lib = _space(node)
+    _dump(node)
+    first = _view(lib.id)
+    old_cover = _photo(node, lib.id)
+    node.deezer.calls()
+    # the scan: the French album's files gone, a Liverpool album's come
+    node.execute("DELETE FROM media_files WHERE album_variant_id IN "
+                 "(SELECT id FROM album_variants WHERE album_id = %s)", (node.magic_fly[0],))
+    _owned_album(node, lib, node.lv_credit, "Spiders Live", [("Neighbourhood", 230), ("Female of the Species", 200)], LV)
+    assert artist_photo.recheck() == 1
+    assert _pick(node, lib.id)[4] is True
+    assert node.deezer.calls() == []                            # marked, nothing fetched
+
+    second = _view(lib.id, etag=first.headers["etag"])
+    assert second.status_code == 200 and second.headers["etag"] != first.headers["etag"]
+    assert node.deezer.calls() == [f"artist/{LV_PAGE}", node.deezer.artists[LV_PAGE]["picture_xl"]]
+    assert _pick(node, lib.id) == (LV, LV_PAGE, [LV], None, False)
+    assert sorted(_bindings(node)) == [(LV, LV_PAGE, "mb_link"), (FR, FR_PAGE, "mb_link")]
+    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", old_cover) == (0,)   # replaced, let go
+    assert artist_photo.recheck() == 0
+
+
+def test_a_scan_that_changes_nothing_relevant_marks_nothing(node):
+    lib = _space(node)
+    _dump(node)
+    etag = _view(lib.id).headers["etag"]
+    node.deezer.calls()
+    _owned_album(node, lib, node.fr_credit, "Deliverance", [("Deliverance", 320)], FR)   # more of the same MBID
+    other = Library(node, "Someone Else")
+    other.album("Theirs", [("Their Song", 200)])
+    assert artist_photo.recheck() == 0
+    assert _view(lib.id, etag=etag).status_code == 304
+    assert node.deezer.calls() == []
+
+
+def test_a_photo_pinned_before_reads_as_unverified_and_a_pinned_silhouette_as_none(node):
+    """Every photo pinned before PHOTO-ID-1 has no pick: its next showing
+    picks it. Deezer's silhouette pinned as a photo is none — the pick that
+    finds no picture pins the sentinel over it; a real photo the provider
+    has no picture for stays (replaced, never removed)."""
+    import covers
+    from database import get_db_context
+    lib = _space(node)
+    _dump(node)
+    with get_db_context() as db:
+        silhouette = str(covers.ingest_cover(db, node.deezer.picture_bytes("old"), "external", "artist-photo:Space"))
+        real = str(covers.ingest_cover(db, node.deezer.picture_bytes("older"), "external", "artist-photo:Space"))
+    node.execute("UPDATE covers SET perceptual_hash = %s # 3 WHERE id = %s",   # 2 bits from Deezer's
+                 (artist_photo.SILHOUETTE_PHASH, silhouette))
+    node.deezer.artists[FR_PAGE]["picture_xl"] = SILHOUETTE      # Deezer lost its picture since
+    node.deezer.calls()
+
+    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (silhouette, lib.id))
+    assert _view(lib.id).status_code == 404
+    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
+    assert _pick(node, lib.id)[:2] == (FR, None)
+
+    # a photo pinned before on a row of namesakes: whose face it is no one
+    # knows, so with no picture to replace it the row wears none; the cover
+    # stays while a file wears it
+    node.execute("DELETE FROM artist_photo_picks")
+    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (real, lib.id))
+    node.execute("UPDATE media_files SET cover_id = %s WHERE id = (SELECT min(id) FROM media_files)", (real,))
+    assert _view(lib.id).status_code == 404
+    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
+    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", real) == (1,)
+    # on a row of one MBID it is his: it stays
+    node.execute("DELETE FROM artist_photo_picks")
+    node.execute("DELETE FROM artist_mbids WHERE mbid = %s", (LV,))
+    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (real, lib.id))
+    assert _view(lib.id).status_code == 200
+    assert _photo(node, lib.id) == real
+
+
+def test_a_link_deezer_lost_falls_back_to_the_search_and_is_not_marked_again(node):
+    """MusicBrainz links the French MBID to a page Deezer no longer has, and
+    the Liverpool band's catalogue answers "no data" too: the search, by the
+    French album he owns — and the re-check, which reads the same link, marks
+    nothing, event after event."""
+    lib = _space(node, links=False)
+    _dump(node)
+    _link(node, node.fr_mb, "https://www.deezer.com/artist/424242")
+    node.deezer.gone.add(LV_PAGE)
+    assert _view(lib.id).status_code == 200
+    assert node.deezer.calls()[:2] == ["artist/424242", "search:Space"]
+    assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
+    assert artist_photo.recheck() == 0 and artist_photo.recheck() == 0
+
+
+def test_a_row_that_wears_a_photo_never_waits_for_the_throttle(node, monkeypatch):
+    """A grid of photos pinned before: while one is picked, the rest are
+    served as they are, at once — no wait, no read of the pick's; the
+    artist page's own photo waits its turn."""
+    import covers
+    from database import get_db_context
+    from routers import covers as covers_route
+    from routers.covers import get_artist_photo
+    lib = _space(node)
+    _dump(node)
+    with get_db_context() as db:
+        old = str(covers.ingest_cover(db, node.deezer.picture_bytes("older"), "external", "artist-photo:Space"))
+    node.execute("UPDATE artists SET photo_cover_id = %s WHERE id = %s", (old, lib.id))
+    node.deezer.calls()
+
+    monkeypatch.setattr(covers_route, "_PHOTO_WAIT_BUDGET", 30.0)
+    monkeypatch.setattr(artist_photo, "plan", lambda *a: pytest.fail("a pick's reads while the throttle is busy"))
+
+    async def busy(shown):
+        await covers_route._photo_sem.acquire()
+        try:
+            return await asyncio.wait_for(get_artist_photo(lib.id, shown=shown, if_none_match=""), 1.0)
+        finally:
+            covers_route._photo_sem.release()
+    assert asyncio.run(busy("tile")).status_code == 200
+    assert node.deezer.calls() == [] and _pick(node, lib.id) is None
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(busy("page"))                               # the page's own waits its turn
+
+
+def test_a_silhouette_served_under_a_pictures_own_address_is_no_picture(node, monkeypatch):
+    """Deezer serves its silhouette under an address of its own too (one
+    linked page of 53 read on the master's copy): the bytes tell, and the
+    row wears the sentinel, the fetched cover let go."""
+    import covers
+    lib = _space(node)
+    _dump(node)
+    url = node.deezer.artists[FR_PAGE]["picture_xl"]
+    monkeypatch.setattr(artist_photo, "SILHOUETTE_PHASH",
+                        covers._encode_and_hash(node.deezer.picture_bytes(url))[6])
+    assert _view(lib.id).status_code == 404
+    assert _photo(node, lib.id) == str(covers.SENTINEL_COVER_ID)
+    assert _pick(node, lib.id)[:2] == (FR, None)
+    assert _one(node, "SELECT count(*) FROM covers WHERE source_path LIKE 'artist-photo:%%'") == (0,)
+
+
+def test_while_the_source_cools_down_a_pick_waits_and_the_worn_photo_is_served(node):
+    import api_cooldown
+    lib = _space(node)
+    _dump(node)
+    api_cooldown.arm("deezer", "test")
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == [] and _pick(node, lib.id) is None
+
+
+# ── a node of slices: the web service's answer ───────────────────────────────
+
+def test_a_node_of_slices_asks_musicbrainz_for_the_link_and_waits_for_it(node, monkeypatch):
+    """No dump: the MBID's answer is asked through the one queue — the page's
+    own photo first in it, a tile's at the background's priority — and
+    nothing is searched meanwhile. The answer keeps the Deezer pages beside
+    the Bandcamp one (the Buy link still reads Bandcamp's alone)."""
+    lib = _space(node, links=False)
+    mb = FakeMusicBrainz().install(monkeypatch)
+    mb.artist(FR, "Space", urls=[f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
+                                 f"https://www.deezer.com/fr/artist/{FR_PAGE}",
+                                 "https://officialspaceband.bandcamp.com/"])
+    assert _view(lib.id).status_code == 404
+    assert _one(node, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", FR) \
+        == (mb_answers.PRIORITY_DISCOVERY,)
+    assert _view(lib.id, shown="page").status_code == 404
+    assert _one(node, "SELECT priority FROM mbws_queue WHERE kind = 'artist' AND mbid = %s", FR) \
+        == (mb_answers.PRIORITY_PERSON,)
+    assert node.deezer.calls() == [] and _pick(node, lib.id) is None
+
+    drain()
+    node.execute("SELECT url FROM mbws_artist_urls ORDER BY url")
+    assert [r[0] for r in node.fetchall()] == ["https://officialspaceband.bandcamp.com/",
+                                               f"https://www.deezer.com/artist/{FR_SILHOUETTE_PAGE}",
+                                               f"https://www.deezer.com/fr/artist/{FR_PAGE}"]
+    assert mb_answers.artist(FR)["urls"] == ["https://officialspaceband.bandcamp.com/"]
+    assert _view(lib.id, shown="page").status_code == 200
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+
+
+def test_the_delta_ages_the_kept_artist_answers_once_and_runs_again_as_a_no_op(node):
+    sql = (REPO / "desktop/migrations/122_artist_photo_ids.sql").read_text(encoding="utf-8")
+    node.execute("TRUNCATE mbws_answers")
+    node.execute("INSERT INTO mbws_answers (kind, mbid, status, target) VALUES "
+                 "('artist', %s, 'found', %s), ('release_group', %s, 'found', %s)", (FR, FR, LV, LV))
+    node.execute(sql)
+    node.execute("SELECT kind::text, answered_at < now() - INTERVAL '30 days' FROM mbws_answers ORDER BY 1")
+    assert node.fetchall() == [("artist", True), ("release_group", False)]
+    node.execute("SELECT kind::text, answered_at FROM mbws_answers ORDER BY 1")
+    once = node.fetchall()
+    node.execute(sql)
+    node.execute("SELECT kind::text, answered_at FROM mbws_answers ORDER BY 1")
+    assert node.fetchall() == once
+
+
+# ── the dump: its url filter's revision ──────────────────────────────────────
+
+def test_an_older_url_filter_lists_the_url_tables_as_missing_and_the_current_one_does_not(node):
+    import mb_dump_load
+    s = node.slice
+    _link(node, s.artist(mbid(), "Anyone"), "https://anyone.bandcamp.com/")
+    node.execute("INSERT INTO mb_l_release_url (id, link, entity0, entity1) VALUES (1, 1, 1, 1)")
+    node.execute("ANALYZE mb_url; ANALYZE mb_l_artist_url; ANALYZE mb_l_release_url")
+    url_tables = set(mb_dump_load.URL_TABLES)
+    _dump(node, rev=None)                                       # a load before the revision was recorded
+    assert url_tables <= set(mb_dump_load.missing_tables())
+    _dump(node, rev=1)
+    assert url_tables <= set(mb_dump_load.missing_tables())
+    _dump(node, rev=mb_dump_load.URL_FILTER_REV)
+    assert not url_tables & set(mb_dump_load.missing_tables())
+
+
+def test_an_older_url_filter_falls_back_to_the_tiers_until_the_url_tables_are_read_again(node):
+    lib = _space(node)
+    _dump(node, rev=1)
+    _view(lib.id)
+    assert node.deezer.calls()[0] == "search:Space"
+    assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
+    assert _one(node, "SELECT linked_ids FROM artist_photo_picks") == (None,)   # unknown
+    assert artist_photo.recheck() == 0
+    _dump(node, rev=2)                                          # the re-read's end
+    assert artist_photo.recheck() == 1
+    _view(lib.id)
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    assert _one(node, "SELECT linked_ids FROM artist_photo_picks") == ([FR_SILHOUETTE_PAGE, FR_PAGE],)
+
+
+def test_a_slice_carries_the_bandcamp_pages_alone(node, monkeypatch):
+    """The dump keeps Deezer's artist pages for the node's own pick; a slice
+    it serves is cut as before, so the blob v4 signed is unchanged."""
+    from desktop.p2p import mb_slice_queries as q
+    _space(node)
+    monkeypatch.setattr(q, "dump_version_file", lambda: DUMP)
+    out = q.get_slice_one(node.connection, "Space")
+    urls = [r[q.SLICE_TABLES["mb_url"].index("url")] for r in out["tables"]["mb_url"]]
+    assert urls == ["https://officialspaceband.bandcamp.com/"]
+    assert len(out["tables"]["mb_l_artist_url"]) == 1
+
+
+# ── the artist page: Era / eRa ───────────────────────────────────────────────
+
+ERA_JP = "e10e6a79-ba96-4c45-bd8a-0655d45f9351"     # progressive rock, Japan
+ERA_FR = "881c5eec-ab10-4523-98cc-0abf43900065"     # French new age project (Last.fm's)
+
+
+def test_a_namesake_split_shows_the_photo_on_the_namesake_it_was_picked_for(node, monkeypatch):
+    """Era: his shelf holds more of the Japanese band than of eRa, whom
+    Last.fm describes. The photo is the MBID his owned tracks credit most —
+    the landing's; eRa's own page shows the initials, and keeps Last.fm's
+    similar artists, which are of its MBID."""
+    import lastfm
+    from routers import artists
+    monkeypatch.setattr(lastfm, "ask_page", lambda *a: None)
+    s = node.slice
+    jp, fr = s.artist(ERA_JP, "Era"), s.artist(ERA_FR, "Era")
+    lib = Library(node, "Era")
+    for m in (ERA_JP, ERA_FR):
+        node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                     (m, lib.id))
+    node.execute("UPDATE artists SET lastfm_mbid = %s WHERE id = %s", (ERA_FR, lib.id))
+    _owned_album(node, lib, s.credit((jp, "Era")), "Kasumi", [("Kasumi", 600), ("Tsuki", 500)], ERA_JP)
+    _owned_album(node, lib, s.credit((fr, "Era")), "Era", [("Ameno", 250)], ERA_FR)
+    with __import__("database").get_db_context() as db:
+        assert artist_photo.photo_mbid(db, lib.id) == ERA_JP                 # no pick yet: the decided
+        db.execute(__import__("sqlalchemy").text(
+            "INSERT INTO artist_photo_picks (artist_id, mbid, owned_mbids) VALUES (:a, :m, '{}')"),
+            {"a": lib.id, "m": ERA_FR})
+        assert artist_photo.photo_mbid(db, lib.id) == ERA_FR                 # settled: what it was picked for
+        db.execute(__import__("sqlalchemy").text("DELETE FROM artist_photo_picks"))
+
+    landing = artists.get_artist(lib.id, sort="release_year", mbid=None)
+    assert landing["namesake"]["mbid"] == ERA_JP and landing["namesake"]["wears_photo"] is True
+    lean = artists.get_artist(lib.id, sort="release_year", mbid=ERA_FR)
+    assert lean["namesake"]["mbid"] == ERA_FR and lean["namesake"]["wears_photo"] is False

@@ -186,8 +186,8 @@ def get_genre(genre_id: str) -> dict:
 
     # The hero banner shows the photo of the top-ranked artist —
     # picked at render time from genre["artists"][0] on the
-    # frontend. No precomputed cover_id needed; /api/covers/by-artist
-    # lazy-resolves the photo from Last.fm on first hit.
+    # frontend. No precomputed cover_id needed; /api/covers/photo
+    # picks the photo lazily (artist_photo) on its first showing.
 
     genre.update(_cohort(genre_id, ARTISTS_SHOWN, 0, with_counts=True))
 
