@@ -1,0 +1,512 @@
+"""An artist's photo by identifier, re-checked when the library changes
+(PHOTO-ID-1, B-484).
+
+Which picture an artist row wears is decided in three steps:
+
+1. **Which MBID wears it** (`decide`): a row of one MBID, that one; a row of
+   several (two namesakes folded into one name: "Space" holds the French disco
+   group and the Liverpool band), the one his OWNED tracks credit — a
+   recording's own artist credit (the dump, a slice), else the album's
+   namesake the canon kept (`album_artists.mbid`), the most owned seconds
+   first, as the artist page ranks namesakes — then the one his completed
+   listens' recordings credit. The phantom layer never decides it: a row of
+   several MBIDs he neither owns nor heard has none decided.
+2. **Which provider artist that is** (`artist_photo_bindings`, naming its
+   matcher): MusicBrainz's URL relationship to the MBID's Deezer artist page
+   (`mb_link`, exact) — the dump's `mb_url` on a node that holds it, the web
+   service's answer (`mbws_artist_urls`, asked through the one queue) on a
+   node of slices — else the search's namesake whose catalogue holds his
+   albums (`catalogue_overlap`, deezer_photos' tiers: owned, then listened,
+   then the rest). A row with no MBID decided is bound by the overlap alone,
+   keyed to its row.
+3. **The picture** (`plan`, then `pick` — the database's reads, then
+   Deezer's): that artist's, replacing the photo the row wore; where the
+   provider has none, the photo stays — a photo is replaced, never removed —
+   but for the silhouette, which is none, and another namesake's face.
+
+What decided a pick is stored with it (`artist_photo_picks`): the row's MBIDs
+his owned tracks credit, the Deezer pages MusicBrainz linked its MBID to and,
+for a search, his owned albums. The library's
+word that it changed — a scan's end, files removed, a canon run's end, a dump
+load — compares them for every settled pick and marks those whose input moved
+(`recheck`); a marked pick, and every photo pinned before this slice (no pick
+row), is picked again lazily at its next request (routers/covers, through the
+one throttle and cooldown). Nothing walks the photos.
+
+Local only: the picture is Deezer's and the pick ours — neither table is
+synced, sealed, carried, shared or seeded.
+"""
+
+import logging
+from typing import Dict, List, NamedTuple, Optional
+
+import httpx
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+import api_cooldown
+import deezer_photos
+from covers import SENTINEL_COVER_ID, ingest_cover
+from desktop import tls_trust
+from photo_fetch import RateLimitError, TransientFetchError
+
+logger = logging.getLogger(__name__)
+
+# Deezer's silhouette as photos pinned before 2026-12-18 hold it: its
+# perceptual hash (covers.perceptual_hash) and the radius of its encodes —
+# on the master's copy two, at 0 and 6 bits, the nearest real photo at 14.
+SILHOUETTE_PHASH = -2191389992265815671
+SILHOUETTE_RADIUS = 8
+
+# Cover ids as the database reads them back (psycopg2 reads a uuid as text)
+SENTINEL = str(SENTINEL_COVER_ID)
+
+# The rows a decision is made for: an array of artist ids, or (recheck) every
+# settled pick
+_FOR_IDS = "SELECT unnest(CAST(:ids AS uuid[])) AS artist_id"
+_FOR_SETTLED = "SELECT artist_id FROM artist_photo_picks WHERE NOT moved"
+
+# For each row: the MBID that wears its photo (NULL: none decided), the row's
+# MBIDs his owned tracks credit and his owned albums' groups, both sorted.
+_DECISION = """
+WITH a AS ({rows}),
+row_mbids AS (
+    SELECT am.artist_id, am.mbid, count(*) OVER (PARTITION BY am.artist_id) AS n
+      FROM artist_mbids am JOIN a USING (artist_id)
+),
+owned AS (
+    -- one row per owned track: a rip here and a copy at the HQPlayer are one
+    SELECT DISTINCT ON (ta.artist_id, f.track_id)
+           ta.artist_id, f.track_id, f.recording_mbid, av.album_id,
+           COALESCE(f.duration_seconds, 0) AS secs
+      FROM a JOIN track_artists ta ON ta.artist_id = a.artist_id
+      JOIN owned_files f ON f.track_id = ta.track_id
+      JOIN album_variants av ON av.id = f.album_variant_id
+     ORDER BY ta.artist_id, f.track_id, f.location
+),
+credited AS (
+    -- the row's MBIDs each owned track credits: a row of one, that one; of
+    -- several, its recording's own credit (a merged recording's through its
+    -- redirect), else its album's namesake as the canon kept it
+    SELECT DISTINCT o.artist_id, o.track_id, o.secs, m.mbid
+      FROM owned o
+      JOIN (SELECT artist_id, max(n) AS n, array_agg(mbid) AS mbids
+              FROM row_mbids GROUP BY artist_id) r ON r.artist_id = o.artist_id
+      LEFT JOIN LATERAL (
+          -- the recording by its id first (its gid, else its redirect's), so
+          -- one credit's names are read, never the namesakes' recordings
+          SELECT array_agg(DISTINCT ma.gid) AS mbids
+            FROM mb_recording rec
+            JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+            JOIN mb_artist ma ON ma.id = acn.artist
+           WHERE r.n > 1
+             AND rec.id = COALESCE((SELECT x.id FROM mb_recording x WHERE x.gid = o.recording_mbid),
+                                   (SELECT g.new_id FROM mb_recording_gid_redirect g
+                                     WHERE g.gid = o.recording_mbid))
+             AND ma.gid = ANY(r.mbids)) rc ON true
+      LEFT JOIN album_artists aa
+             ON r.n > 1 AND aa.album_id = o.album_id AND aa.artist_id = o.artist_id
+            AND aa.mbid = ANY(r.mbids)
+     CROSS JOIN LATERAL unnest(CASE WHEN r.n = 1 THEN r.mbids
+                                    ELSE COALESCE(rc.mbids, ARRAY[aa.mbid]) END) AS m(mbid)
+     WHERE m.mbid IS NOT NULL
+),
+by_owned AS (
+    SELECT artist_id, array_agg(mbid ORDER BY mbid) AS owned_mbids,
+           (array_agg(mbid ORDER BY secs DESC, tracks DESC, mbid))[1] AS mbid
+      FROM (SELECT artist_id, mbid, sum(secs) AS secs, count(*) AS tracks
+              FROM credited GROUP BY 1, 2) w
+     GROUP BY artist_id
+),
+by_listens AS (
+    -- a row of several MBIDs he owns none of: the one his completed listens'
+    -- recordings credit
+    SELECT artist_id, (array_agg(mbid ORDER BY plays DESC, mbid))[1] AS mbid
+      FROM (SELECT ta.artist_id, rm.mbid, count(DISTINCT lh.id) AS plays
+              FROM a JOIN track_artists ta ON ta.artist_id = a.artist_id
+              JOIN listening_history lh ON lh.track_id = ta.track_id
+                                       AND lh.completed AND NOT lh.skipped
+              JOIN track_mbids tm ON tm.track_id = lh.track_id
+              JOIN mb_recording rec ON rec.gid = tm.recording_mbid
+              JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
+              JOIN mb_artist ma ON ma.id = acn.artist
+              JOIN row_mbids rm ON rm.artist_id = ta.artist_id AND rm.mbid = ma.gid AND rm.n > 1
+             GROUP BY 1, 2) h
+     GROUP BY artist_id
+),
+owned_groups AS (
+    SELECT o.artist_id,
+           array_agg(DISTINCT COALESCE(al.musicbrainz_id, al.id)
+                     ORDER BY COALESCE(al.musicbrainz_id, al.id)) AS owned_albums
+      FROM owned o JOIN albums al ON al.id = o.album_id
+     WHERE NOT al.loose
+     GROUP BY o.artist_id
+),
+decided AS (
+    SELECT a.artist_id,
+           COALESCE((SELECT rm.mbid FROM row_mbids rm WHERE rm.artist_id = a.artist_id AND rm.n = 1),
+                    bo.mbid, bl.mbid) AS mbid,
+           COALESCE(bo.owned_mbids, '{{}}'::uuid[]) AS owned_mbids,
+           COALESCE(og.owned_albums, '{{}}'::uuid[]) AS owned_albums
+      FROM a
+      LEFT JOIN by_owned bo USING (artist_id)
+      LEFT JOIN by_listens bl USING (artist_id)
+      LEFT JOIN owned_groups og USING (artist_id)
+)
+"""
+
+# The Deezer artist ids MusicBrainz links an MBID ({m}) to, sorted — '{}' for
+# none — or NULL where this node cannot know them: the dump's url relations
+# when its url tables were read under the current filter (:dump_known), else
+# the web service's answer kept for the MBID (its target's, a merged MBID's)
+# when there is one. One expression for the pick and the re-check, so the two
+# never read the links apart.
+_LINKED_IDS = """
+CASE WHEN :dump_known THEN ARRAY(
+         SELECT DISTINCT (regexp_match(u.url, :deezer, 'i'))[1]::bigint
+           FROM mb_artist ma
+           JOIN mb_l_artist_url l ON l.entity0 = ma.id
+           JOIN mb_url u ON u.id = l.entity1
+          WHERE ma.gid = {m} AND u.url ~* :deezer ORDER BY 1)
+     WHEN EXISTS (SELECT 1 FROM mbws_answers ans WHERE ans.kind = 'artist' AND ans.mbid = {m}) THEN ARRAY(
+         SELECT DISTINCT (regexp_match(au.url, :deezer, 'i'))[1]::bigint
+           FROM mbws_answers ans
+           JOIN mbws_artist_urls au ON au.artist = COALESCE(ans.target, ans.mbid)
+          WHERE ans.kind = 'artist' AND ans.mbid = {m} AND au.url ~* :deezer ORDER BY 1)
+END"""
+
+
+def _link_params(db: Session) -> dict:
+    import mb_dump_load
+    from desktop.p2p import mb_asks
+    rev = db.execute(text(f"SELECT (SELECT value::int FROM user_settings WHERE key = :k) "
+                          f"FROM ({mb_asks.DUMP_HELD_SQL}) held"),
+                     {"k": mb_dump_load.URL_FILTER_KEY}).first()
+    return {"deezer": deezer_photos.DEEZER_ARTIST_PAGE,
+            "dump_known": rev is not None and (rev[0] or 1) >= mb_dump_load.URL_FILTER_REV}
+
+
+class Decision(NamedTuple):
+    mbid: Optional[str]
+    owned_mbids: List[str]
+    owned_albums: List[str]
+
+
+def decide(db: Session, artist_ids: List[str]) -> Dict[str, Decision]:
+    """Each row's decision (see the module docstring), by artist id."""
+    rows = db.execute(text(_DECISION.format(rows=_FOR_IDS) + """
+        SELECT artist_id::text, mbid::text, owned_mbids::text[], owned_albums::text[]
+          FROM decided"""), {"ids": list(artist_ids)}).fetchall()
+    return {r[0]: Decision(r[1], list(r[2]), list(r[3])) for r in rows}
+
+
+def photo_mbid(db: Session, artist_id: str) -> Optional[str]:
+    """The MBID whose photo the row shows — on a namesake split, the page of
+    that namesake shows it (routers/artists, `wears_photo`): its settled
+    pick's; while none is settled, the one its next showing picks for."""
+    row = db.execute(text("SELECT mbid::text, moved FROM artist_photo_picks WHERE artist_id = :id"),
+                     {"id": artist_id}).first()
+    if row is not None and not row[1]:
+        return row[0]
+    from canon import _dump_lock_held
+    with _dump_lock_held() as got:
+        if got:
+            return decide(db, [artist_id])[artist_id].mbid
+    return row[0] if row else None
+
+
+# ── the links ────────────────────────────────────────────────────────────────
+
+class _Pending(Exception):
+    """The MBID's answer is asked of MusicBrainz: nothing is picked until it
+    is kept — no evidence fetch meanwhile."""
+
+
+def _linked_ids(db: Session, mbid: str, priority: int) -> Optional[List[int]]:
+    """The Deezer artist ids MusicBrainz links the MBID to (_LINKED_IDS), or
+    None where this node cannot know them. Raises _Pending on a node of
+    slices whose answer for the MBID is not kept fresh: it is queued at
+    `priority`."""
+    import mb_answers
+    from desktop.p2p import mb_asks
+    if db.execute(text(mb_asks.DUMP_HELD_SQL)).first() is None and mb_answers.required():
+        answer = mb_answers.answer("artist", mbid)
+        if answer is None or not answer.fresh:
+            mb_answers.enqueue([("artist", mbid)], priority)
+            raise _Pending(mbid)
+    return db.execute(text("SELECT " + _LINKED_IDS.format(m="CAST(:mbid AS uuid)")),
+                      {"mbid": mbid, **_link_params(db)}).scalar()
+
+
+# ── the evidence ─────────────────────────────────────────────────────────────
+
+def _evidence(db: Session, artist_id: str, mbid: Optional[str]) -> List[List[str]]:
+    """Albums WE credit to this artist, in tiers — owned, listened, the rest —
+    as deezer_photos._pick weighs them. Collapsed to the RELEASE GROUP first
+    (`musicbrainz_id` is the RG id here): our rows are editions, and seven
+    of them are one record — "Blade Runner (Esper Edition MK2)", "(Trilogy,
+    25th Anniversary)"... Sending those spends the budget on one album under
+    names no catalogue carries; the group's shortest title is the canonical
+    one Deezer also uses. Within a tier MB-backed groups rank first, then by
+    how much of the artist's work they are. On a row of several MBIDs the
+    albums the canon gave another of them stay out: they are another
+    artist's evidence.
+
+    Sending MANY costs nothing: a candidate's catalogue is fetched once and
+    every title is checked against it — measured on Vangelis, the right
+    candidate goes 2 → 15 matches at 6 → 40 titles while both impostors stay
+    at zero. An owned album is his evidence through its copy's files, a
+    phantom through MusicBrainz's tracklist; a composer's albums are his too
+    (track_credits): Deezer files a recording of his work under him."""
+    rows = db.execute(text("""
+        SELECT (array_agg(al.title ORDER BY length(al.title), al.title))[1] AS title,
+               min(att.tier) AS tier
+        FROM albums al
+        JOIN (SELECT att.album_id,
+                     CASE WHEN EXISTS (SELECT 1 FROM listening_history lh
+                                        WHERE lh.track_id = att.track_id
+                                          AND lh.completed AND NOT lh.skipped)
+                          THEN 1 ELSE 2 END AS tier
+                FROM album_tracks att
+               WHERE att.track_id IN (SELECT track_id FROM track_artists WHERE artist_id = :id
+                                      UNION SELECT track_id FROM track_credits WHERE artist_id = :id)
+              UNION ALL
+              SELECT av.album_id, 0 FROM owned_files f
+                JOIN album_variants av ON av.id = f.album_variant_id
+               WHERE f.track_id IN (SELECT track_id FROM track_artists WHERE artist_id = :id
+                                    UNION SELECT track_id FROM track_credits WHERE artist_id = :id)
+             ) att ON att.album_id = al.id
+        WHERE NOT al.loose   -- an artist's loose tracks: no title a catalogue carries
+          AND NOT EXISTS (SELECT 1 FROM album_artists aa
+                           WHERE aa.album_id = al.id AND aa.artist_id = :id
+                             AND aa.mbid IS DISTINCT FROM CAST(:mbid AS uuid)
+                             AND aa.mbid IN (SELECT am.mbid FROM artist_mbids am
+                                              WHERE am.artist_id = :id))
+        GROUP BY COALESCE(al.musicbrainz_id::text, al.id::text)
+        ORDER BY min(att.tier), bool_or(al.musicbrainz_id IS NOT NULL) DESC, count(*) DESC
+        LIMIT 40
+    """), {"id": artist_id, "mbid": mbid}).fetchall()
+    tiers: List[List[str]] = [[], [], []]
+    for title, tier in rows:
+        tiers[tier].append(title)
+    return tiers
+
+
+# ── the picture ──────────────────────────────────────────────────────────────
+
+def _picture_bytes(url: str) -> bytes:
+    """The picture's bytes; a failure is transient — the pick is left as it
+    was and asked again at a later request, never pinned as none."""
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=True,
+                          verify=tls_trust.context()) as client:
+            resp = client.get(url)
+    except httpx.HTTPError as e:
+        raise TransientFetchError(f"picture {url}: {e}") from e
+    if resp.status_code == 429:
+        raise RateLimitError(f"picture {url}: HTTP 429")
+    if resp.status_code != 200 or not resp.content:
+        raise TransientFetchError(f"picture {url}: HTTP {resp.status_code}")
+    return resp.content
+
+
+def _none_worn(db: Session, cover_id) -> bool:
+    """The row wears no photo: none yet, the sentinel, or Deezer's silhouette
+    pinned before it was known for one."""
+    if cover_id is None or str(cover_id) == SENTINEL:
+        return True
+    return bool(db.execute(text("""
+        SELECT bit_count((perceptual_hash # CAST(:s AS bigint))::bit(64)) <= :r
+          FROM covers WHERE id = :c"""),
+        {"s": SILHOUETTE_PHASH, "r": SILHOUETTE_RADIUS, "c": cover_id}).scalar())
+
+
+def _let_go(db: Session, cover_id) -> None:
+    """A photo replaced: its cover row goes when nothing else wears it."""
+    if cover_id is None or str(cover_id) == SENTINEL:
+        return
+    db.execute(text("""
+        DELETE FROM covers c
+         WHERE c.id = :c AND c.source_path LIKE 'artist-photo:%'
+           AND NOT EXISTS (SELECT 1 FROM artists WHERE photo_cover_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM media_files WHERE cover_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM listening_sessions WHERE cover_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM user_profile WHERE avatar_cover_id = c.id)
+           AND NOT EXISTS (SELECT 1 FROM friends WHERE avatar_cover_id = c.id)"""),
+        {"c": cover_id})
+
+
+def needs_pick(photo_cover_id, picked: bool, moved: bool) -> bool:
+    """A request picks: no photo yet, one pinned before this slice (no pick),
+    or a pick whose input moved."""
+    return photo_cover_id is None or not picked or moved
+
+
+class Plan(NamedTuple):
+    """What a pick reads of the database before it asks Deezer anything."""
+    name: str
+    photo: Optional[str]            # the cover the row wears
+    worn_id: Optional[int]          # its pick's provider artist
+    picked: bool                    # a pick stands (not a photo pinned before PHOTO-ID-1)
+    prev_mbid: Optional[str]        # the MBID that pick was for
+    several: bool                   # the row holds several MBIDs: namesakes
+    decision: Decision
+    linked: Optional[List[int]]
+    tiers: List[List[str]]
+
+
+def plan(db: Session, artist_id: str, priority: int) -> Optional[Plan]:
+    """The pick's premises (the module docstring's first two steps' reads), or
+    None where nothing is picked now: the row is gone, a dump load holds
+    MusicBrainz's tables, or the MBID's answer is asked of MusicBrainz (at
+    `priority`) — the row then wears what it wears, and no evidence is
+    fetched meanwhile."""
+    from canon import _dump_lock_held
+    with _dump_lock_held() as got:
+        if not got:
+            return None
+        row = db.execute(text("""
+            SELECT a.name, a.photo_cover_id::text, p.provider_artist_id, p.artist_id IS NOT NULL,
+                   p.mbid::text, (SELECT count(*) FROM artist_mbids am WHERE am.artist_id = a.id) > 1
+              FROM artists a LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
+             WHERE a.id = :id"""), {"id": artist_id}).first()
+        if row is None:
+            return None
+        d = decide(db, [artist_id])[artist_id]
+        try:
+            linked = _linked_ids(db, d.mbid, priority) if d.mbid is not None else None
+        except _Pending:
+            logger.info("artist photo of %r waits for MusicBrainz's answer for %s", row[0], d.mbid)
+            return None
+        return Plan(row[0], row[1], row[2], row[3], row[4], row[5], d, linked,
+                    _evidence(db, artist_id, d.mbid))
+
+
+def pick(db: Session, artist_id: str, p: Plan) -> bool:
+    """Pick the row's photo by its plan (the third step), store the binding
+    and the pick. False where nothing was decided: a rate limit (which arms
+    the cooldown) or a transient failure — the row is left as it was and a
+    later showing picks. Deezer is asked here: behind routers/covers'
+    throttle, never in a loop."""
+    d = p.decision
+    matcher = None
+    try:
+        chosen = None
+        if p.linked:
+            chosen = deezer_photos.pick_linked(p.linked)
+            if chosen is not None:
+                matcher = "mb_link"
+        searched = matcher is None
+        if searched:
+            found = deezer_photos.search_pick(p.name, p.tiers)
+            chosen, by_overlap = found if found else (None, False)
+            # the name alone or his followers chose him: worn, never bound
+            matcher = "catalogue_overlap" if by_overlap else None
+        picture = deezer_photos.picture(chosen) if chosen else None
+        same = (chosen is not None and p.picked and p.worn_id == int(chosen["id"])
+                and not _none_worn(db, p.photo))
+        data = _picture_bytes(picture) if picture and not same else None
+        api_cooldown.clear("deezer")   # a clean response clears any prior cooldown
+    except RateLimitError as e:
+        logger.warning("artist photo rate-limited via Deezer for %r: %s", p.name, e)
+        api_cooldown.arm("deezer", str(e))
+        return False
+    except TransientFetchError as e:
+        logger.warning("artist photo transient via Deezer for %r: %s", p.name, e)
+        return False
+
+    cover = (ingest_cover(db, data, source_type="external", source_path=f"artist-photo:{p.name}")
+             if data is not None else None)
+    if cover is not None and _none_worn(db, cover):
+        # Deezer serves its silhouette under a picture's own address too (on
+        # the master's copy one linked page of 53 read): no picture
+        _let_go(db, cover)
+        cover = None
+    # The photo worn is this MBID's: picked for it, or pinned before on a row
+    # of one MBID — no namesake's face to mistake it for
+    its_own = p.prev_mbid == d.mbid if p.picked else not p.several
+    if same:
+        wears, worn = p.photo, p.worn_id
+    elif cover is not None:
+        wears, worn = str(cover), int(chosen["id"])
+    elif _none_worn(db, p.photo) or not its_own:
+        wears, worn = SENTINEL, None
+    else:
+        # The provider has no picture of this artist: the photo stays —
+        # replaced, never removed
+        wears, worn = p.photo, p.worn_id if p.picked else None
+
+    if matcher is None:
+        db.execute(text("DELETE FROM artist_photo_bindings WHERE artist_id = :id OR mbid = CAST(:mbid AS uuid)"),
+                   {"id": artist_id, "mbid": d.mbid})
+    else:
+        key = "mbid" if d.mbid is not None else "artist_id"
+        db.execute(text(f"""
+            INSERT INTO artist_photo_bindings ({key}, provider, provider_artist_id, matcher)
+            VALUES (:k, 'deezer', :p, CAST(:m AS photo_matcher))
+            ON CONFLICT ({key}) DO UPDATE
+               SET provider = EXCLUDED.provider, provider_artist_id = EXCLUDED.provider_artist_id,
+                   matcher = EXCLUDED.matcher, bound_at = now()"""),
+            {"k": d.mbid if d.mbid is not None else artist_id, "p": int(chosen["id"]), "m": matcher})
+        if d.mbid is not None:
+            # a row bound by its own overlap until an MBID was decided for it
+            db.execute(text("DELETE FROM artist_photo_bindings WHERE artist_id = :id"), {"id": artist_id})
+    db.execute(text("""
+        INSERT INTO artist_photo_picks (artist_id, mbid, provider_artist_id, owned_mbids, owned_albums, linked_ids)
+        VALUES (:id, CAST(:mbid AS uuid), :worn, CAST(:om AS uuid[]), CAST(:oa AS uuid[]), CAST(:li AS bigint[]))
+        ON CONFLICT (artist_id) DO UPDATE
+           SET mbid = EXCLUDED.mbid, provider_artist_id = EXCLUDED.provider_artist_id,
+               owned_mbids = EXCLUDED.owned_mbids, owned_albums = EXCLUDED.owned_albums,
+               linked_ids = EXCLUDED.linked_ids, moved = FALSE, picked_at = now()"""),
+        {"id": artist_id, "mbid": d.mbid, "worn": worn, "om": d.owned_mbids,
+         "oa": d.owned_albums if searched else None, "li": p.linked})
+    if wears != p.photo:
+        db.execute(text("UPDATE artists SET photo_cover_id = :c WHERE id = :id"),
+                   {"c": wears, "id": artist_id})
+        _let_go(db, p.photo)
+        logger.info("artist photo of %r: Deezer artist %s by %s%s", p.name,
+                    worn, matcher or "name", f" for MBID {d.mbid}" if d.mbid else "")
+    return True
+
+
+# ── the re-check ─────────────────────────────────────────────────────────────
+
+def recheck() -> int:
+    """Mark every settled pick whose input moved: the MBID decided now is
+    another, the row's MBIDs his owned tracks credit are others, the Deezer
+    pages MusicBrainz links its MBID to are others than it read (where this
+    node knows them now), or — a pick the search made — his owned albums are
+    others. One statement over the settled picks; a marked pick is picked
+    again at its next showing. Called at the library's word (a scan's end,
+    files removed — library_counts' listener), a canon run's end and a
+    MusicBrainz load's; while a load holds MusicBrainz's tables it is skipped
+    (the load's end calls it). A failure is logged here, never the
+    listener's to end on. Returns how many it marked."""
+    from canon import _dump_lock_held
+    from database import get_db_context
+    try:
+        with _dump_lock_held() as got:
+            if not got:
+                return 0
+            with get_db_context() as db:
+                marked = db.execute(text(_DECISION.format(rows=_FOR_SETTLED) + f""",
+                    links AS (
+                        SELECT p.artist_id, {_LINKED_IDS.format(m="p.mbid")} AS ids
+                          FROM artist_photo_picks p WHERE NOT p.moved AND p.mbid IS NOT NULL
+                    )
+                    UPDATE artist_photo_picks p SET moved = TRUE
+                      FROM decided d LEFT JOIN links l ON l.artist_id = d.artist_id
+                     WHERE p.artist_id = d.artist_id AND NOT p.moved
+                       AND (p.mbid IS DISTINCT FROM d.mbid
+                            OR p.owned_mbids IS DISTINCT FROM d.owned_mbids
+                            OR (p.owned_albums IS NOT NULL AND p.owned_albums IS DISTINCT FROM d.owned_albums)
+                            -- links unknown when picked count once some are known
+                            OR (l.ids IS NOT NULL AND (p.linked_ids IS NULL AND cardinality(l.ids) > 0
+                                                       OR p.linked_ids <> l.ids)))"""),
+                    _link_params(db)).rowcount
+    except Exception as e:
+        logger.error("artist photos: the re-check failed: %s", e, exc_info=True)
+        return 0
+    if marked:
+        logger.info("artist photos: %d pick(s) whose input moved, picked again when next shown", marked)
+    return marked

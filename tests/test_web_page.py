@@ -145,7 +145,7 @@ def test_every_cover_the_page_shows_comes_from_the_node():
     assert out["session"] == [caa, art(_DEEZER), art(_YOUTUBE)]
     # The avatar's fallback sits in a quoted inline handler: the quote in the
     # URL travels encoded, or it would end the handler's string.
-    assert out["shown"][-2:] == ["/api/covers/by-artist/a1", art(odd)]
+    assert out["shown"][-2:] == ["/api/covers/photo/a1", art(odd)]
     assert out["elsewhere"] == []
     # Nothing that could end an attribute, a handler's string or a CSS url().
     assert [u for u in out["shown"] if not re.fullmatch(r"/api/covers/[A-Za-z0-9_.~!*%/?=-]+", u)] == []

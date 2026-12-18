@@ -116,13 +116,13 @@ def drawn():
 
 def test_the_loose_tracks_wear_the_artist_s_photo_then_the_first_file_s_art(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["loose"][kind] == {"seen": ["/api/covers/by-artist/a-1", "/api/covers/by-media/7"],
+        assert drawn["loose"][kind] == {"seen": ["/api/covers/photo/a-1", "/api/covers/by-media/7"],
                                         "hidden": True}, kind
 
 
 def test_with_no_file_art_the_photo_alone_and_then_the_gradient(drawn):
     for kind in ("mosaic", "tile", "row"):
-        assert drawn["bare"][kind] == {"seen": ["/api/covers/by-artist/a-1"], "hidden": True}, kind
+        assert drawn["bare"][kind] == {"seen": ["/api/covers/photo/a-1"], "hidden": True}, kind
 
 
 def test_any_other_album_wears_its_own_cover_as_before(drawn):
