@@ -217,6 +217,9 @@ class PlaybackManager:
         self._slots: list = []
         self._slots_at = 0          # the queue version they were read at
         self._slots_version = 0
+        # Readings of the rows in the order they began: a later one stored,
+        # an earlier one is stale (_slots_changed)
+        self._slots_begun = self._slots_kept = 0
         self._slots_lock = threading.Lock()
         # A Play of streamed slots: whether its first ones failed with nothing
         # played — said once, then once more when all of them failed
@@ -748,6 +751,7 @@ class PlaybackManager:
             if prev_idx >= 1:
                 self._anchor_item, self._anchor_slot = self.queue.item_at(prev_idx), prev_idx
             self.lane.maintain()
+            self._slots_changed()       # the rows are told against the anchor (B-480)
             logger.info("playback backend activated: %s", backend.id)
             return told
 
@@ -828,12 +832,20 @@ class PlaybackManager:
         """What a streamed row shows may have moved (a fetch began, passed a
         tenth, ended; a slot landed or failed; the queue changed): read again,
         and told when it did — never a queue version, which repaints the
-        sheet."""
+        sheet. Its callers' threads race (the proxy's hooks, the lane's, the
+        status handler's anchor move): a reading begun before one already
+        kept read what that one read, or less — never kept over it."""
+        with self._slots_lock:
+            self._slots_begun += 1
+            begun = self._slots_begun
         version = self.queue.version
         slots = self.lane.slots()
         if self.queue.version != version:
             return              # an edit meanwhile: its own reading follows (_lane_follows)
         with self._slots_lock:
+            if begun < self._slots_kept:
+                return
+            self._slots_kept = begun
             if (version, slots) == (self._slots_at, self._slots):
                 return
             self._slots, self._slots_at = slots, version
@@ -1354,9 +1366,18 @@ class PlaybackManager:
         # start under way — HQPlayer has yet to sound it — and a long build
         # HQPlayer went away in (said once, BENCH-GUARD-1).
         new_data.update({k: s.extra[k] for k in ("building", "not_answering", "dsp_change",
-                                                 "resume", "rebuilding", "starting", "build_lost",
+                                                 "rebuilding", "starting", "build_lost",
                                                  "hqplayer_plays")
                          if s.extra.get(k) is not None})
+        # The spot a stopped output's Play resumes: its item's slot on the
+        # queue read above, as the playing slot's is — an edit that committed
+        # since the output looked moved it, and one that took the item took
+        # the spot (B-470)
+        resume = s.extra.get("resume")
+        at = (next((n for n, it in enumerate(items, 1) if it is resume["item"]), None)
+              if resume is not None else None)
+        if at is not None:
+            new_data["resume"] = {"index": at, "position": resume["position"]}
         # A Seek of the node's that left a renderer elsewhere (playback.
         # dlna_backend): told once per id, while its load plays
         if s.extra.get("seek_missed"):
@@ -1413,6 +1434,7 @@ class PlaybackManager:
             if stop is not None:
                 new_data["heard"] = {"index": stop[0] + 1, "track_id": slots[stop[0]].track_id,
                                      "position": stop[1]}
+        moved = bool(item is not None and idx and item is not self._anchor_item)
         if item is not None and idx:
             self._anchor_item, self._anchor_slot = item, idx
         self._maintain_preview_window(idx, s.extra.get("start_slot"))
@@ -1421,6 +1443,10 @@ class PlaybackManager:
             if new_data["state"] == "playing":
                 self._ask_lyrics(item)
         self.lane.maintain()
+        if moved:
+            # The rows behind and ahead are told against the anchor (Lane.slots):
+            # its move alone changes what they show, no fetch need follow (B-480)
+            self._slots_changed()
         if new_data["state"] == "playing" and s.position > 0 and item is not None and idx:
             # A slot of the queue sounds. What plays at no slot of it — another
             # controller's entry (`source` external), a track of the queue
@@ -1903,6 +1929,8 @@ class PlaybackManager:
             "album_id": first.album_id,
             "provider": first.provider if first.stream_token else None,
             "excerpt": bool(first.excerpt) if first.stream_token else False,
+            # as a playing stream's status names it: the track Now Playing draws (B-478)
+            "preview_track_id": first.track_id if first.stream_token else None,
             "output": self.output_info,
             "ui_build": ui_build(),
         }

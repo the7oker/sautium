@@ -19,7 +19,7 @@ if str(BACKEND) not in sys.path:
 pytest.importorskip("sqlalchemy")
 
 from test_hqp_backend import (FakeHqp, _attach, _holding_ticks, _item, _queue_stays_in_memory,  # noqa: F401,E402
-                              _wait, fake, listens)
+                              _routes_on, _wait, fake, listens)
 from hqplayer_client import PlaybackState  # noqa: E402
 from playback import hqp_link as hl  # noqa: E402
 from playback.manager import PlaybackManager  # noqa: E402
@@ -256,6 +256,71 @@ def test_next_right_after_hqplayers_own_advance_onto_the_last_slot_it_holds_wait
             go.set()
     finally:
         prov.land("stream-3")
+        b.shutdown()
+
+
+def test_next_during_a_new_queues_hand_over_onto_a_stream_still_to_come_waits_on_it_and_plays_it(
+        fake, lane, monkeypatch):
+    """B-469: Next while a new queue is handed to HQPlayer, the only slot
+    after its first one a stream still to come: the start is that slot's,
+    carried out at the change's end as a tap on its row — waited for in the
+    node, Now Playing "loading" it, HQPlayer stopped — and HQPlayer plays it
+    once it lands. It answered "skipped" and played the first track."""
+    prov, _proxy = lane
+    mgr, b = _playing((lane, monkeypatch), fake, monkeypatch, [_item("E:/Music/A/01.flac", 1)])
+    try:
+        fake.service["PlaylistAdd"] = 0.4
+        n = len(fake.commands)
+        loading = threading.Thread(target=lambda: mgr.replace_queue(
+            [_item("E:/Music/B/01.flac", 11), _streamed(2)], play=True), daemon=True)
+        loading.start()
+        assert _wait(lambda: b._inflight is not None, 5)
+        assert b.next() is True
+        loading.join(10)
+        assert not loading.is_alive()
+        assert _wait(lambda: mgr._latest_status.get("state") == "loading"
+                     and mgr._latest_status.get("track_index") == 2), mgr._latest_status
+        assert fake.playlist == ["file:///E:/Music/B/01.flac"] and fake.state != int(PlaybackState.PLAYING)
+        prov.land("stream-2")
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track >= 1
+                     and "/preview/" in fake.playlist[fake.track - 1]), (fake.state, fake.track, fake.playlist)
+        assert _wait(lambda: mgr._latest_status.get("track_index") == 2), mgr._latest_status
+    finally:
+        prov.land("stream-2")
+        b.shutdown()
+
+
+def test_next_during_a_new_order_onto_a_stream_that_landed_meanwhile_plays_it(fake, lane, monkeypatch):
+    """B-469, the stream landed: Next while a new order is handed to
+    HQPlayer, the only slot after the playing track a stream that landed
+    meanwhile, its append waiting behind the new order — the start is that
+    slot's, and HQPlayer plays it, where the track played on."""
+    prov, _proxy = lane
+    mgr, b = _playing((lane, monkeypatch), fake, monkeypatch,
+                      [_item("E:/Music/A/01.flac", 1), _item("E:/Music/A/02.flac", 2), _streamed(3)])
+    player_router = _routes_on(monkeypatch, mgr)
+    releases = [fake.hold(c) for c in ("PlaylistRemove", "PlaylistAdd", "PlaylistClear")]
+    stream = mgr.queue.item_at(3)
+    try:
+        assert fake.playlist == ["file:///E:/Music/A/01.flac", "file:///E:/Music/A/02.flac"]
+        reorder = threading.Thread(target=lambda: player_router.reorder(
+            player_router.ReorderRequest(order=["track-1", "stream-3", "track-2"])), daemon=True)
+        reorder.start()
+        assert _wait(lambda: b._inflight is not None, 5)
+        prov.land("stream-3")
+        assert _wait(lambda: stream.opener().get("kind") == "proxy")
+        assert b._inflight is not None and b._horizon is stream
+        assert b.next() is True
+        for release in releases:
+            release()
+        reorder.join(10)
+        assert not reorder.is_alive()
+        assert _wait(lambda: fake.state == int(PlaybackState.PLAYING) and fake.track >= 1
+                     and "/preview/" in fake.playlist[fake.track - 1]), (fake.state, fake.track, fake.playlist)
+        assert _wait(lambda: mgr._latest_status.get("track_index") == 2), mgr._latest_status
+    finally:
+        for release in releases:
+            release()
         b.shutdown()
 
 

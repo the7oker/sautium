@@ -670,6 +670,10 @@ NOW_PLAYING_ELEMENTS = [
 # `mp.title`…; other screens' local sheets are named `sheet` too, and have no such field), nor the
 # objects themselves handed to anyone or kept under another name
 NOW_PLAYING_OUTSIDE = {"selectors": {".track-add, .np-sim-add"}}
+# Every line of the detail's ask that names the words handed with it: its
+# parameter, the one check, the one hand-on to paintWords
+NOW_PLAYING_ASK_WORDS = ["async tryFetchDetail(words) {", "if (words && this._wordsFor !== key) {",
+                         "this.paintWords(words);"]
 # The two status handlers, statement by statement
 NOW_PLAYING_HANDLERS = {
     "sheet": {
@@ -681,15 +685,17 @@ NOW_PLAYING_HANDLERS = {
                    "this.timeCurrent.textContent = data.position_formatted || '0:00'",
                    "this.timeTotal.textContent = data.length_formatted || '0:00'",
                    "this.title.textContent = data.song || '—'", "this.artist.textContent = data.artist || ''",
-                   "this.albumText.textContent = data.album || ''", "this.year.textContent = ''"],
+                   "this.albumText.textContent = data.album || ''", "this.year.textContent = ''",
+                   "badge.hidden = true"],
         "calls": {"Date.now", "btn.classList.toggle", "coverPlaceholderColors", "onStatus", "paintCoverImg",
                   "this._paintProgress", "this.coverFallback.style.setProperty", "this.playPauseIcon.closest",
                   "this.playPauseIcon.setAttribute", "this.radioBtn.setAttribute", "this.tryFetchDetail",
-                  "transportBusy"},
+                  "transportBusy", "paintWords", "this.paintWords"},
+        "handed": {"onStatus", "paintWords", "this.paintWords", "transportBusy"},
         "source": "        const playing = data.state === 'playing' && data.source !== 'external';",
         "attributes": {"d", "data-state"}, "classes": {"is-loading"},
-        "assigned": {"_identity", "_npAlbumId", "_npMfId", "_npPreviewTid", "_npProvider", "_trackLength", "hidden",
-                     "lastTrackKey", "textContent", "disabled"},
+        "assigned": {"_identity", "_detailKey", "lastDetail", "_npAlbumId", "_npMfId", "_npPreviewTid", "_npProvider",
+                     "_trackLength", "hidden", "lastTrackKey", "textContent", "disabled"},
     },
     "mp": {
         "reads": {"album", "artist", "cover_id", "cover_url", "media_file_id", "provider_cover_url", "song", "source",
@@ -699,6 +705,7 @@ NOW_PLAYING_HANDLERS = {
         "calls": {"btn.classList.toggle", "coverPlaceholderColors", "document.body.classList.add",
                   "document.body.classList.remove", "gradient", "this.playPauseIcon.closest",
                   "this.playPauseIcon.setAttribute", "this.setCover", "transportBusy", "update"},
+        "handed": {"update", "transportBusy"},
         "source": "          playing && data.source !== 'external'",
         "attributes": {"d"}, "classes": {"has-miniplayer", "is-loading"},
         "assigned": {"backgroundImage", "hidden", "lastSongKey", "textContent", "disabled"},
@@ -769,8 +776,11 @@ def _method(body: str, name: str) -> str:
 
 
 def _now_playing_handlers(parts: dict) -> dict:
-    """The two status handlers: the sheet's `onStatus`, the mini-player's `update`."""
-    return {"sheet": _method(parts["sheet"], "onStatus"), "mp": _method(parts["mp"], "update")}
+    """The two status handlers: the sheet's `onStatus` with `paintWords`, which
+    draws a track from a status's own words (B-478), the mini-player's
+    `update`."""
+    return {"sheet": _method(parts["sheet"], "onStatus") + _method(parts["sheet"], "paintWords"),
+            "mp": _method(parts["mp"], "update")}
 
 
 def now_playing_says_a_notice(html: str, css: str, shell: str) -> list:
@@ -811,6 +821,14 @@ def now_playing_says_a_notice(html: str, css: str, shell: str) -> list:
         if reaches != NOW_PLAYING_REACHES[name]:
             why.append(f"`{name}` reaches for the status or the notices another number of times: {reaches}")
 
+    # The words the sheet's handler hands with the detail's ask (B-478) go to
+    # paintWords alone — the one way they reach the page, under the pin above
+    ask = _uncommented(parts["sheet"])
+    ask = ask[ask.index("\n    async tryFetchDetail("):]
+    ask = ask[:ask.index("\n    },") + 7]
+    if [line.strip() for line in ask.splitlines() if re.search(r"\bwords\b", line)] != NOW_PLAYING_ASK_WORDS:
+        why.append("the words handed with the detail's ask go elsewhere than paintWords")
+
     for name, source in _now_playing_handlers(parts).items():
         handler, pinned = _uncommented(source), NOW_PLAYING_HANDLERS[name]
         reads = set(re.findall(r"\bdata\.(\w+)", handler))
@@ -829,6 +847,11 @@ def now_playing_says_a_notice(html: str, css: str, shell: str) -> list:
         calls = set(re.findall(r"([\w.]+)\(", handler)) - {"if", "function"}
         if calls - pinned["calls"]:
             why.append(f"`{name}`'s handler calls {sorted(calls - pinned['calls'])}")
+        # The status whole goes to the few pinned (their own definitions, the
+        # transport's busy check, the words it draws), never into another call
+        handed = set(re.findall(r"([\w.]+)\(\s*(?:[^()]*?,\s*)?data\s*[,)]", handler))
+        if handed - pinned["handed"]:
+            why.append(f"`{name}`'s handler hands the status whole to {sorted(handed - pinned['handed'])}")
         attributes = set(re.findall(r"setAttribute\(\s*['\"`]([^'\"`]+)", handler))
         classes = set(re.findall(r"classList\.\w+\(\s*['\"`]([^'\"`]+)", handler))
         assigned = set(re.findall(r"\.(\w+)\s*[-+*]?=(?!=)", handler))
@@ -885,8 +908,8 @@ def test_now_playing_renders_no_notice():
         "the mini-player says a build": (html, css, swap(shell, mini_at, (
             "      if (data.building) this.artist.textContent = 'Building the filter…';\n") + mini_at)),
         "a sentence where the year stands": (html, css, swap(
-            shell, "        if (this.year) this.year.textContent = '';",
-            "        if (this.year) this.year.textContent = data.source === 'external' ? 'Another app has it' : '';")),
+            shell, "      if (this.year) this.year.textContent = '';",
+            "      if (this.year) this.year.textContent = data.source === 'external' ? 'Another app has it' : '';")),
         "a toast raised from the handler": (html, css, after(shell, sheet_at, (
             "      if (data.state === 'stopped') notices.toast({ title: 'Stopped' });\n"))),
         "a diagnosis read again": (html, css, after(shell, sheet_at, "      const diag = data.diagnosis;\n")),
@@ -942,6 +965,13 @@ def test_now_playing_renders_no_notice():
             shell, "    onStatus(data) {\n      if (!data) return;\n",
             "    onStatus(data) {\n      if (!data) return;\n      this._last = data;\n"
             "      this._note = () => this._last['rebuilding'];\n")),
+        # B-478's: the words handed with the detail's ask drawn other than by paintWords
+        "the ask's words written where the year stands": (html, css, swap(
+            shell, "          this.paintWords(words);\n",
+            "          this.paintWords(words);\n          this.year.textContent = words.song;\n")),
+        "the status itself handed with the ask": (html, css, swap(
+            shell, "          this.tryFetchDetail({ song: data.song,",
+            "          this.tryFetchDetail(data, { song: data.song,")),
     }
     for name, (mutant_html, mutant_css, mutant_shell) in mutants.items():
         assert now_playing_says_a_notice(mutant_html, mutant_css, mutant_shell), f"not caught: {name}"

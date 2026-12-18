@@ -344,6 +344,140 @@ def test_a_queue_edit_while_stopped_keeps_the_outputs_words_on_the_status(monkey
     assert "self._emit_idle_status(slots_moved=True)" in inspect.getsource(PlaybackManager.remove)
 
 
+def test_the_stopped_status_of_a_queue_that_starts_with_a_stream_names_its_track(monkeypatch):
+    """The manager's own stopped status on a queue whose first slot streams
+    names the track as a playing stream's status does (`preview_track_id`):
+    Now Playing draws a track by its id (B-478, review round 2) — one with
+    none was drawn from the status's words, the track before standing."""
+    mgr = PlaybackManager()
+    mgr._active = _Stub(mgr._on_backend_status)
+    first = QueueItem(track_id="t1", media_file_id=None, source={"kind": "track"}, title="One", artist="A",
+                      album_id="alb")
+    first.play = {"kind": "proxy", "token": "tok1", "lane": True}
+    mgr.queue.replace([first])
+    monkeypatch.setattr(mgr, "_latest_status", {"state": "stopped"})
+    mgr._emit_idle_status()
+    st = mgr.latest_status
+    assert (st["preview"], st["preview_track_id"], st["album_id"]) == (True, "t1", "alb")
+
+
+def test_the_spot_a_stopped_output_resumes_is_its_items_slot_on_the_queue_the_status_is_read_with():
+    """B-470: an output says the spot its Play resumes as it builds its
+    status; an edit that commits before the manager reads the queue moved it
+    — the slot is its item's on the queue the status's version names, and
+    `at_end` is judged there; an edit that took the item took the spot."""
+    from playback.browser_backend import BrowserBackend
+    mgr = PlaybackManager()
+    mgr.queue.replace([QueueItem(track_id=f"t{i}", media_file_id=i,
+                                 source={"kind": "file", "path": f"/m/{i}.flac", "format": "FLAC"},
+                                 title=f"T{i}", artist="A") for i in (1, 2, 3)])
+    built = []
+    b = BrowserBackend(emit=lambda _, st: built.append(st), queue=mgr.queue)
+    mgr._active = b
+    b.resume_at(2, 30.0)
+    said = built[-1]
+    assert said.extra["resume"]["item"] is mgr.queue.item_at(2)
+    mgr.queue.remove(3)                     # committed between the output's look and the manager's
+    mgr.queue.insert_after(1, [QueueItem(track_id="t9", media_file_id=9,
+                                         source={"kind": "file", "path": "/m/9.flac", "format": "FLAC"},
+                                         title="T9", artist="A")])
+    mgr._on_backend_status(b, said)
+    st = mgr.latest_status
+    assert st["resume"] == {"index": 3, "position": 30.0} and st["at_end"] is True
+    assert st["playlist_version"] == mgr.queue.view()[1]
+    mgr.queue.remove(3)                     # the spot's own track
+    mgr._on_backend_status(b, said)
+    assert "resume" not in mgr.latest_status and mgr.spot() is None
+
+
+def _ways_in() -> list:
+    """A queue of every way in a slot can have on an output that opens files
+    and streams alone: a file, a copy only in an HQPlayer's library, one no
+    provider has, a file outside the library (HQPlayer's own playlist,
+    adopted), a stream in hand, a stream still on its way."""
+    slots = [QueueItem(track_id=f"t{i}", media_file_id=i,
+                       source={"kind": "file", "path": f"/m/{i}.flac", "format": "FLAC"},
+                       title=f"T{i}", artist="A") for i in range(1, 7)]
+    slots[1].play = {"kind": "hqp", "uri": "hqplayer://library/2"}
+    slots[2].play = {"kind": "unplayable", "reason": "no provider has it", "code": "not_found", "lane": True}
+    slots[3].play = {"kind": "uri", "uri": "file:///D:/Elsewhere/4.flac"}
+    slots[4].play = {"kind": "proxy", "token": "tok5", "lane": True}
+    slots[5].play = {"kind": "pending"}
+    return slots
+
+
+GAPS = {2: "held in an HQPlayer's library", 3: "no provider has it", 4: "only an HQPlayer opens it"}
+
+
+def test_the_browser_output_names_as_a_gap_the_very_slots_its_start_walks_past(monkeypatch):
+    """B-471: a slot the browser's engine cannot open was walked past by its
+    start while its gap() named none — Next stood live before an unreachable
+    last slot and the step landed on the skip. The output's gap is what its
+    start walks past: a start at a gap lands on the next slot it holds, a
+    start at any other slot lands there; Next and `at_end` pass over the
+    gaps."""
+    import routers.settings as settings_router
+    from playback.browser_backend import BrowserBackend
+    monkeypatch.setattr(settings_router, "_read", lambda key: None)
+    queue = CanonicalQueue()
+    queue.replace(_ways_in())
+    b = BrowserBackend(emit=lambda _b, _s: None, queue=queue)
+    assert {s: b.gap(it) for s, it in enumerate(queue.snapshot(), 1) if b.gap(it) is not None} == GAPS
+    for slot in range(1, 7):
+        assert b._start_at(slot, play=False)
+        assert (b._index == slot) == (slot not in GAPS), (slot, b._index)
+    assert b._index == 6 and b._waiting_on is queue.item_at(6)
+    assert [b.beside(queue.snapshot(), s, 1) for s in (1, 4)] == [5, 5]
+    assert b._start_at(5, play=False) and b.previous() and b._index == 1     # back over the gaps
+    assert b.previous() and b._index == 1                                     # the head: itself again
+    queue.remove(6)
+    assert b.beside(queue.snapshot(), 1, 1) == 5
+    queue.remove(5)
+    assert b.beside(queue.snapshot(), 1, 1) is None        # only gaps after it: the queue ends there
+
+
+def test_a_renderer_names_as_a_gap_the_very_slots_its_load_walks_past(monkeypatch):
+    """B-471 on a DLNA renderer, whose load walked past the same slots with
+    no gap() either: a load from slot 1 tries each slot it holds in turn —
+    the bytes of each refused here, so it walks on — passes over the gaps
+    without asking, and waits on the stream still to come."""
+    monkeypatch.setattr(streaming_service, "_proxy",
+                        MediaProxy(port=0, advertised_host="127.0.0.1", file_token_key=b"test-key"))
+    monkeypatch.setattr(DlnaBackend, "_quality", staticmethod(lambda: "lossless"))
+    queue = CanonicalQueue()
+    queue.replace(_ways_in())
+    backend = DlnaBackend(emit=lambda b, s: None, queue=queue,
+                          renderer={"udn": "uuid:stub", "name": "KANN_ULTRA",
+                                    "location": "http://127.0.0.1:9/desc.xml"})
+    backend._dmr = types.SimpleNamespace(is_subscribed=True, transport_state=None,
+                                         volume_level=None, sink_protocol_info=[])
+    tried = []
+
+    async def refused(item, url, *, front):
+        tried.append(queue.index_of(item))
+        return None
+
+    async def sent(*a, **kw):
+        return None
+    monkeypatch.setattr(backend, "_serve_ready", refused)
+    monkeypatch.setattr(backend, "_avt", sent)
+    assert {s: backend.gap(it) for s, it in enumerate(queue.snapshot(), 1)
+            if backend.gap(it) is not None} == GAPS
+    assert asyncio.run(backend._load_seq(1, halts=backend._halts)) is True
+    assert tried == [s for s in range(1, 6) if s not in GAPS] == [1, 5]
+    assert backend._parked == (queue.item_at(6), 0.0)                   # waits on the stream to come
+    assert [backend.beside(queue.snapshot(), s, 1) for s in (1, 4)] == [5, 5]
+    loaded = []
+    monkeypatch.setattr(backend, "_load_and_play", lambda index, **kw: loaded.append(index))
+    monkeypatch.setattr(backend, "_call_async", lambda _coro: True)
+    for at in (5, 1):
+        backend._index = at
+        assert backend.previous()
+    assert loaded == [1, 1]                                             # back over the gaps; the head itself
+    monkeypatch.setattr(streaming_service, "_proxy", None)              # no media proxy: no stream is handed
+    assert backend.gap(queue.item_at(5)) == "streaming is off on this node"
+
+
 def test_no_playback_class_defines_a_method_twice():
     """Two slices that each add a method of one name to a class rebase onto
     each other without a conflict, and the later definition shadows the

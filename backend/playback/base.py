@@ -31,6 +31,21 @@ logger = logging.getLogger(__name__)
 _id_lock = threading.Lock()
 _last_id = 0
 
+# Why an output that opens files and streams alone (the browser, a renderer)
+# holds no slot whose way in is a copy only an HQPlayer opens: one in an
+# HQPlayer's own library, a file outside the library it was playing
+HQP_HELD = "held in an HQPlayer's library"
+HQP_ONLY = "only an HQPlayer opens it"
+
+
+def not_opened(src: dict) -> str:
+    """Why such an output does not hold a slot whose way in `src` is neither
+    a file, a stream nor a stream still on its way: the lane's verdict
+    (`unplayable`), else a copy only an HQPlayer opens (B-471)."""
+    if src["kind"] == "unplayable":
+        return src["reason"]
+    return HQP_HELD if src["kind"] == "hqp" else HQP_ONLY
+
 
 def new_id() -> int:
     """An id for what an output says of itself once — a play attempt
@@ -311,8 +326,11 @@ class PlayerBackend(ABC):
 
     def gap(self, item) -> Optional[str]:
         """Why this output does not hold the queue's slot `item` — it stays
-        in the queue, named with this — or None. Default: every slot is
-        held; HQPlayer's playlist leaves out what it cannot open."""
+        in the queue, named with this — or None: the very slots the output's
+        own start walks past, so its step, the status's `at_end` and the
+        queue's rows hold one judgement (B-471). Default: every slot is
+        held; HQPlayer's playlist leaves out what it cannot open, the browser
+        and a renderer what they cannot be handed (not_opened)."""
         return None
 
     def beside(self, items: list, slot: int, by: int) -> Optional[int]:

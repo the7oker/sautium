@@ -1,0 +1,295 @@
+"""A streamed track's one full demo play ends on HQPlayer (B-478, B-479,
+B-480 — the owner's promo recording of 2026-12-16). HQPlayer moves on by
+itself across a build, stopped on no entry for seconds: the status names the
+slot it goes to, loading — Now Playing showed the queue's FIRST slot, paused,
+for 2–3 s. The spent stream behind it is never fetched again — the lane took
+the slot it had just left, the ledger refused the refetch, and the row read
+"Doesn't stream here — couldn't be fetched". A slot behind the one the output
+plays has no fetch to come: it reads nothing (`spent`, `behind`), never
+"Waiting". On the fake
+HQPlayer of test_hqp_backend, the media proxy's lane, the demo ledger in a
+throwaway database."""
+
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parent.parent / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+psycopg2 = pytest.importorskip("psycopg2")
+pytest.importorskip("sqlalchemy")
+
+import psycopg2.pool  # noqa: E402
+
+from test_hqp_backend import (_attach, _item, _polls, _queue_stays_in_memory, _wait,  # noqa: E402,F401
+                              fake, listens)
+from hqplayer_client import PlaybackState  # noqa: E402
+from playback import hqp_link as hl  # noqa: E402
+from playback.manager import PlaybackManager  # noqa: E402
+from playback.queue import QueueItem  # noqa: E402
+from streaming import demo  # noqa: E402
+from streaming import service as streaming_service  # noqa: E402
+from streaming.base import FetchedAudio, ProviderManifest, StreamProvider, TrackQuery  # noqa: E402
+
+PLAYING, STOPPED = int(PlaybackState.PLAYING), int(PlaybackState.STOPPED)
+
+
+class _Demo(StreamProvider):
+    """The demo channel: a track in full at most once (manifest.demo_limited);
+    every fetch answers at once, counted by track."""
+    manifest = ProviderManifest(id="demo", name="Demo", kind="direct_url", lossless=False,
+                                demo_limited=True)
+
+    def __init__(self):
+        self.fetches: dict = {}
+        self._lock = threading.Lock()
+
+    def fetch(self, query):
+        with self._lock:
+            self.fetches[query.track_id] = self.fetches.get(query.track_id, 0) + 1
+        return FetchedAudio(data=b"fLaC" + b"\x00" * 4092, mime="audio/flac", lossless=False)
+
+
+class _Excerpt(StreamProvider):
+    """A 30 s excerpt, ranked after every full-length link; every fetch
+    answers at once, counted by track."""
+    manifest = ProviderManifest(id="clips", name="Clips", kind="direct_url", lossless=False,
+                                excerpt=True)
+
+    def __init__(self):
+        self.fetches: dict = {}
+        self._lock = threading.Lock()
+
+    def fetch(self, query):
+        with self._lock:
+            self.fetches[query.track_id] = self.fetches.get(query.track_id, 0) + 1
+        return FetchedAudio(data=b"fLaC" + b"\x00" * 2044, mime="audio/flac", lossless=False,
+                            excerpt=True, seconds=30.0)
+
+
+@pytest.fixture
+def node(fake, listens, scratch_dsn, monkeypatch):
+    """Three not-owned tracks in a throwaway database (the demo ledger's
+    rows name them); a manager whose lane resolves each streamed slot to the
+    demo channel alone and fetches it from the fake's media proxy, the
+    ledger's gate on that proxy, the demo observer on the status — the
+    node's own wiring (streaming.service)."""
+    import db_pool
+    import routers.player as player
+    from playback import manager as manager_mod
+    from playback import substitute
+    pool = psycopg2.pool.ThreadedConnectionPool(1, 4, dsn=scratch_dsn, options="-c timezone=UTC")
+    monkeypatch.setattr(db_pool, "_pool", pool)
+    conn = psycopg2.connect(scratch_dsn)
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("TRUNCATE tracks, albums, artists, demo_plays CASCADE")
+    tracks = [str(uuid.uuid4()) for _ in range(3)]
+    for i, t in enumerate(tracks, 1):
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (t, f"Stream {i}"))
+    prov, clips = _Demo(), _Excerpt()
+    # The chain each streamed slot resolves to: the demo channel alone; a
+    # test adds the excerpt after it before it attaches
+    chain = [(prov, None)]
+    proxy = streaming_service._proxy
+    monkeypatch.setattr(streaming_service, "is_enabled", lambda: True)
+    monkeypatch.setattr(streaming_service, "providers_preferred", lambda: [p for p, _ in chain])
+    monkeypatch.setattr(streaming_service, "providers_registered", lambda: True)
+    monkeypatch.setattr(streaming_service, "get_provider", lambda pid=None: next(
+        (p for p, _ in chain if pid in (None, p.manifest.id)), None))
+    monkeypatch.setattr(substitute, "native_plays", lambda items, output_id, endpoint_id: [
+        substitute._stream_play(it) if it.source.get("kind") == "track" else None for it in items])
+    monkeypatch.setattr(player, "_phantom_track_query", lambda tid, album_id=None: TrackQuery(
+        artist="Artist", title=tid, album="Album", duration=300.0, track_id=tid, album_id=album_id))
+    monkeypatch.setattr(player, "_resolve_waterfall", lambda queries: [list(chain) for _ in queries])
+    monkeypatch.setattr(player, "_refused_code", lambda tid: None)
+    monkeypatch.setattr(hl.BuildWatch, "after", 0.3)
+    monkeypatch.setattr(demo, "_watch", None)
+    monkeypatch.setattr(proxy, "link_admissible", demo.link_admissible)
+    mgr = PlaybackManager()
+    monkeypatch.setattr(manager_mod, "manager", mgr)
+    monkeypatch.setattr(proxy, "track_ready_hooks", [lambda e: mgr.stream_landed(e.token, e.reshaped)])
+    monkeypatch.setattr(proxy, "track_failed_hooks", [lambda e: mgr.stream_failed(e.token)])
+    monkeypatch.setattr(proxy, "state_hooks", [])
+    mgr.lane.attach(proxy)
+    mgr.subscribe_status(demo.status_observer)
+    backends: list = []
+
+    def attach(items: list):
+        mgr.queue.replace(items)
+        backends.append(_attach(mgr))
+        return backends[-1]
+
+    yield {"mgr": mgr, "prov": prov, "clips": clips, "chain": chain, "proxy": proxy, "tracks": tracks,
+           "attach": attach, "cur": cur}
+    for b in backends:
+        b.shutdown()
+    conn.close()
+    pool.closeall()
+
+
+def _streamed(tid: str, n: int) -> QueueItem:
+    return QueueItem(track_id=tid, media_file_id=None, source={"kind": "track"}, title=f"Stream {n}",
+                     artist="Artist", album="Album", album_id="alb", duration_seconds=300.0)
+
+
+def _pushed(mgr) -> list:
+    """(state, slot, song) of every status the manager pushes from here on."""
+    seen = []
+    push = mgr._push_status
+
+    def recorded(data):
+        seen.append((data.get("state"), data.get("track_index"), data.get("song")))
+        push(data)
+    mgr._push_status = recorded
+    return seen
+
+
+def _row(mgr, slot: int):
+    """What the page is told of `slot`'s stream: the event stream's `slots`
+    message, as it stands."""
+    return next((r for r in mgr.slots_message()["slots"] if r["index"] == slot), None)
+
+
+def _plays_slot_2_to_its_end(node, fake, *, last: bool, again: bool = False):
+    """HQPlayer plays slot 2 — a stream of the demo channel — from its start
+    to its end, past the ledger's line: slot 1 an owned file before it, an
+    owned file after it unless it is the `last`, and the same track queued
+    `again` behind that. Returns (manager, backend, the statuses pushed from
+    slot 2's last seconds on)."""
+    mgr, prov, t = node["mgr"], node["prov"], node["tracks"]
+    items = [_item("E:/Music/NW/01.flac", 1), _streamed(t[1], 2)]
+    if not last:
+        items.append(_item("E:/Music/NW/03.flac", 3))
+    if again:
+        items.append(_streamed(t[1], 4))
+    b = node["attach"](items)
+    assert _wait(lambda: len(fake.playlist) == len(items)), fake.playlist
+    assert b.select(2)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 2
+                 and mgr._latest_status.get("position", 0) >= 2), mgr._latest_status
+    assert _wait(lambda: b._attempt is None, 30.0)
+    assert prov.fetches == {t[1]: 1}
+    seen = _pushed(mgr)
+    with fake._lock:
+        fake.advance_polls = 4                  # its tail and the next entry's build: four reads
+        fake.position = fake.length - 6         # 98 %: past the ledger's line, its end six reads away
+    assert _wait(lambda: demo.consumed([t[1]]) == {t[1]}, 15.0)
+    return mgr, b, seen
+
+
+def test_hqplayers_own_advance_across_a_build_names_the_slot_it_moves_to(node, fake):
+    """B-478: slot 2's full demo play ends; HQPlayer stops on no entry for
+    four reads (the tail, the next one's build), then plays slot 3. Every
+    status between the two names slot 3, loading: never "stopped" at no
+    slot, which the page draws as the queue's first slot, paused (live:
+    Alyth (Nuage Remix) at 0:00, 2–3 s, at three track changes)."""
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False)
+    assert _wait(lambda: fake.state == PLAYING and fake.track == 3
+                 and mgr._latest_status.get("track_index") == 3
+                 and mgr._latest_status.get("state") == "playing", 20.0), (seen, fake.state, fake.track)
+    after = seen[next(i for i, s in enumerate(seen) if s[1] != 2):]
+    assert after[0][:2] == ("loading", 3), seen
+    assert all(slot == 3 for _state, slot, _song in after), seen
+    assert ("stopped", 0) not in [s[:2] for s in seen], seen
+    assert {state for state, _slot, _song in after} <= {"loading", "playing"}, seen
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["moves-on", "queue-ends"])
+def test_a_spent_stream_is_never_fetched_again_for_the_slot_that_played_it(node, fake, last):
+    """B-479: the listen's end drops the demo channel's bytes (a replay
+    streams past it). The lane took the slot just left as the first of its
+    window while HQPlayer stood between two entries — or at the queue's end,
+    where it rests — and fetched it again: the ledger refused, and the row
+    read "Doesn't stream here — couldn't be fetched" for a track that played
+    in full. Nothing is fetched; the row is no failure."""
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=last)
+    t, prov, proxy = node["tracks"], node["prov"], node["proxy"]
+    if last:
+        assert _wait(lambda: fake.state == STOPPED and mgr._latest_status.get("state") == "stopped", 20.0)
+    else:
+        assert _wait(lambda: mgr._latest_status.get("track_index") == 3
+                     and mgr._latest_status.get("state") == "playing", 20.0), seen
+    tok = mgr.queue.item_at(2).opener()["token"]
+    assert _wait(lambda: proxy._peek(tok).audio is None, 5.0)          # the bytes dropped
+    _polls(fake, 4)                                                     # the window looks at each
+    assert prov.fetches == {t[1]: 1}, prov.fetches
+    assert _row(mgr, 2)["state"] == "spent", _row(mgr, 2)               # no failure, no "Waiting"
+
+
+def test_the_same_track_queued_again_ahead_streams_past_the_spent_demo_listen(node, fake):
+    """B-480: the track played its one full demo listen at slot 2 and is
+    queued again at slot 4, the excerpt after the demo channel in its chain.
+    The bytes the listen's end dropped are fetched again for slot 4 — a slot
+    still to play, waiting meanwhile — past the demo channel, from the
+    excerpt, once; slot 2, behind the playhead, asks for nothing. A track
+    is one buffer: slot 2 then reads the excerpt there for slot 4, what a
+    Previous back onto it would play."""
+    node["chain"].append((node["clips"], None))
+    mgr, b, seen = _plays_slot_2_to_its_end(node, fake, last=False, again=True)
+    t, prov, clips = node["tracks"], node["prov"], node["clips"]
+    assert _wait(lambda: mgr._latest_status.get("track_index") == 3
+                 and mgr._latest_status.get("state") == "playing", 20.0), seen
+    assert _wait(lambda: clips.fetches == {t[1]: 1} and _row(mgr, 4)["state"] == "ready", 10.0), (
+        clips.fetches, _row(mgr, 4))
+    _polls(fake, 4)
+    assert prov.fetches == {t[1]: 1} and clips.fetches == {t[1]: 1}, (prov.fetches, clips.fetches)
+    assert _row(mgr, 2)["state"] == "ready" and mgr.queue.item_at(2).excerpt, _row(mgr, 2)
+    assert mgr.queue.item_at(4).excerpt
+
+
+def test_a_slot_behind_the_playhead_whose_bytes_the_budget_dropped_reads_nothing_to_come(node, fake):
+    """B-480: a stream behind the slot the output plays, its bytes dropped
+    by the budget — no fetch is to come for it, the lane's window starts at
+    the playhead: `behind`, never "Waiting"; the same bytes dropped from a
+    slot still to play are waiting, and fetched again."""
+    mgr, prov, proxy, t = node["mgr"], node["prov"], node["proxy"], node["tracks"]
+    b = node["attach"]([_streamed(t[0], 1), _item("E:/Music/NW/02.flac", 2), _streamed(t[2], 3)])
+    assert _wait(lambda: len(fake.playlist) == 3), fake.playlist
+    assert b.select(2)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 2), mgr._latest_status
+    assert _wait(lambda: _row(mgr, 1)["state"] == "ready" and _row(mgr, 3)["state"] == "ready")
+    behind, ahead = (proxy._peek(mgr.queue.item_at(s).opener()["token"]) for s in (1, 3))
+    with proxy._lock:
+        proxy._evict(behind)
+    proxy._said(behind)
+    assert _row(mgr, 1)["state"] == "behind", _row(mgr, 1)
+    with proxy._lock:
+        proxy._evict(ahead)
+    # read before the eviction is told: the lane's worker fetches it at once
+    assert next(r for r in mgr.lane.slots() if r["index"] == 3)["state"] == "waiting"
+    proxy._said(ahead)
+    assert _wait(lambda: prov.fetches.get(t[2]) == 2 and _row(mgr, 3)["state"] == "ready"), prov.fetches
+    _polls(fake, 3)
+    assert prov.fetches.get(t[0]) == 1 and _row(mgr, 1)["state"] == "behind", (prov.fetches, _row(mgr, 1))
+
+
+def test_a_stream_the_playhead_moves_past_unfetched_reads_nothing_to_come(node, fake):
+    """B-480, round 1: a stream past the window — never fetched, "Waiting" —
+    that a tap moves the playhead past reads nothing to come at once: the
+    rows are told against the anchor, and its move alone tells them, no
+    fetch to follow."""
+    mgr, prov, t = node["mgr"], node["prov"], node["tracks"]
+    items = [_item(f"E:/Music/NW/0{n}.flac", n) for n in range(1, 7)]
+    items += [_streamed(t[0], 7), _item("E:/Music/NW/08.flac", 8)]
+    b = node["attach"](items)
+    assert _wait(lambda: len(fake.playlist) == 6), fake.playlist       # HQPlayer's ends before the stream
+    assert b.select(1)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 1), mgr._latest_status
+    assert _wait(lambda: (_row(mgr, 7) or {}).get("state") == "waiting"), mgr.slots_message()
+    assert b.select(8)
+    assert _wait(lambda: mgr._latest_status.get("state") == "playing"
+                 and mgr._latest_status.get("track_index") == 8, 20.0), mgr._latest_status
+    assert _wait(lambda: (_row(mgr, 7) or {}).get("state") == "behind"), mgr.slots_message()
+    _polls(fake, 3)
+    assert t[0] not in prov.fetches, prov.fetches
+

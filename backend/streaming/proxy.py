@@ -254,6 +254,11 @@ class _Entry:
     refusals: list = field(default_factory=list)
     code: Optional[str] = None
     cancelled: bool = False
+    # Its bytes dropped as its one full demo listen ended (drop_audio): a
+    # replay streams past the demo channel, fetched only for a slot still to
+    # play or by a consumer's demand, never again for the slot that played
+    # it (playback.substitute.Lane.pick)
+    spent: bool = False
 
 
 # A fetch's progress is told in tenths: a row's line, never a repaint a second
@@ -492,6 +497,7 @@ class MediaProxy:
         e.fetch_seconds = None
         e.progress = None
         e.evicted = True
+        e.spent = False
         e._claimed = False
         # Fresh event: late waiters on the old (set) one read audio=None
         # and skip; new waits see un-ready and re-arm the fetch.
@@ -500,9 +506,10 @@ class MediaProxy:
     def drop_audio(self, track_id: str) -> int:
         """Forget the fetched audio of every entry of `track_id` that a
         demo-limited provider served — its one listen is spent (streaming/
-        demo.py). Evicted exactly like the budget does, so a replay refetches
-        and the admissibility gate routes it past the spent provider. Returns
-        the number of entries dropped."""
+        demo.py). Evicted as the budget does, so a replay refetches and the
+        admissibility gate routes it past the spent provider, and marked
+        `spent`: no slot that played it fetches it again unasked. Returns the
+        number of entries dropped."""
         if not track_id:
             return 0
         dropped = []
@@ -512,6 +519,7 @@ class MediaProxy:
                         and e.audio is not None and e.provider is not None
                         and e.provider.manifest.demo_limited):
                     self._evict(e)
+                    e.spent = True
                     dropped.append(e)
         for e in dropped:
             self._said(e)
@@ -526,6 +534,13 @@ class MediaProxy:
             e = self._entries.get(token)
             return e is not None and e.audio is None and e.error is None
 
+    def spent(self, token: str) -> bool:
+        """Whether the stream `token` names is out of RAM because its one
+        full demo listen ended (drop_audio) and nothing fetched it since."""
+        with self._lock:
+            e = self._entries.get(token)
+            return e is not None and e.spent
+
     def wanted(self, token: str) -> bool:
         """Whether the lane would fetch `token` if it took it now: known
         here, its bytes neither in hand nor on their way, its fetch not over
@@ -537,10 +552,11 @@ class MediaProxy:
     def state(self, token: str) -> Optional[tuple]:
         """What a row shows of the stream `token`: (state, progress, code) —
         `waiting` (its fetch not begun: behind another, or its bytes dropped
-        by the budget), `buffering` (its fetch runs; progress 0..1 where the
-        provider gives it), `ready` (its bytes in hand), `failed` (code: the
-        refusal's, None for a plain failure). None for a token not known
-        here."""
+        by the budget), `spent` (its bytes dropped as its one full demo
+        listen ended, not fetched since), `buffering` (its fetch runs;
+        progress 0..1 where the provider gives it), `ready` (its bytes in
+        hand), `failed` (code: the refusal's, None for a plain failure). None
+        for a token not known here."""
         with self._lock:
             e = self._entries.get(token)
             if e is None:
@@ -549,7 +565,7 @@ class MediaProxy:
                 return ("ready", None, None) if e.audio is not None else ("failed", None, e.code)
             if e._claimed:
                 return "buffering", e.progress, None
-            return "waiting", None, None
+            return ("spent" if e.spent else "waiting"), None, None
 
     def demand(self, token: str) -> None:
         """Fetch `token` before anything the queue wants next: a consumer waits
@@ -1153,6 +1169,7 @@ class MediaProxy:
             if e is None or e._claimed:
                 return
             e._claimed = True
+            e.spent = False                     # fetched again: a replay's, or a slot still to play
             e.progress = None
             ctx = e.ctx = FetchContext(on_progress=lambda f: self._progress(e, f))
         self._said(e)

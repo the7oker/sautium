@@ -1151,6 +1151,13 @@ def _wait(pred, timeout=10.0):
     return playback_clocks.wait(pred, timeout)
 
 
+def _said_spot(st):
+    """The spot a status says (`resume`) as the page reads it — its slot and
+    second; the item it carries for the manager (B-470) left out."""
+    r = st.extra.get("resume")
+    return {k: v for k, v in r.items() if k != "item"} if r is not None else None
+
+
 def _poked(backend, pred, timeout=10.0) -> bool:
     """`pred` holds — after as many reads of the poller as it takes, each
     asked for now (`backend`: the HqpBackend, or what gives the one active
@@ -3011,7 +3018,7 @@ def test_hqplayers_own_advance_into_a_refused_rate_leaves_the_spot_and_play_star
     assert _wait(lambda: att.verdict is not None, 5.0)
     assert att.verdict["code"] == "rate_refused"
     assert _wait(lambda: traced._last_tick is not None
-                 and traced._last_tick.extra.get("resume") == {"index": 2, "position": 0}, 5.0)
+                 and _said_spot(traced._last_tick) == {"index": 2, "position": 0}, 5.0)
     st = traced._last_tick
     assert (st.state, st.queue_index, st.item.track_id) == ("stopped", 2, "track-2")
     assert st.extra["diagnosis"]["code"] == "rate_refused"
@@ -3059,7 +3066,7 @@ def test_an_advance_closed_on_a_filter_hqplayer_built_and_refused_leaves_the_spo
         return
     with fake._lock:
         fake.state, fake.track, fake._starting = int(PlaybackState.STOPPED), 0, 0
-    assert _wait(lambda: traced._last_tick.extra.get("resume") == {"index": 2, "position": 0}, 10.0)
+    assert _wait(lambda: _said_spot(traced._last_tick) == {"index": 2, "position": 0}, 10.0)
     st = traced._last_tick
     assert (st.state, st.queue_index, st.item.track_id) == ("stopped", 2, "track-2")
     with fake._lock:
@@ -3138,7 +3145,7 @@ def test_an_advance_closed_on_the_build_answer_of_its_own_entry_in_the_opening_s
     assert _wait(lambda: traced._spot is not None, 5.0)             # its URI said: the start's own, at once
     assert (traced._spot[0].track_id, traced._spot[1]) == ("track-2", 0) and traced._rest_due is None
     _hqplayer_is(fake, int(PlaybackState.STOPPED), 0, 0)
-    assert _wait(lambda: traced._last_tick.extra.get("resume") == {"index": 2, "position": 0}, 10.0)
+    assert _wait(lambda: _said_spot(traced._last_tick) == {"index": 2, "position": 0}, 10.0)
 
 
 @pytest.mark.parametrize("hqplayer", ["plays its entry", "rests on it"])
@@ -3168,7 +3175,7 @@ def test_a_close_on_a_reading_with_no_verdict_and_no_uri_leaves_the_rest_to_the_
     finally:
         edit.__exit__(None, None, None)
     _hqplayer_is(fake, int(PlaybackState.STOPPED), 0, 0)
-    assert _wait(lambda: traced._last_tick.extra.get("resume") == {"index": 2, "position": 0}, 10.0)
+    assert _wait(lambda: _said_spot(traced._last_tick) == {"index": 2, "position": 0}, 10.0)
 
 
 def test_a_close_on_a_state_the_sdk_does_not_name_leaves_the_rest_to_the_next_reading(traced, fake, monkeypatch,
@@ -3269,7 +3276,7 @@ def test_a_stop_under_way_says_nothing_of_the_rest_and_the_stop_after_it_is_one(
         assert _wait(lambda: att.verdict is not None, 10.0)
         assert att.verdict["code"] == "rate_refused" and att.facts["ticks"][-1]["state"] == "stopping"
     _hqplayer_is(fake, int(PlaybackState.STOPPED), 0, 0)
-    assert _wait(lambda: traced._last_tick.extra.get("resume") == {"index": 2, "position": 0}, 5.0)
+    assert _wait(lambda: _said_spot(traced._last_tick) == {"index": 2, "position": 0}, 5.0)
 
 
 def test_the_reading_a_rest_left_to_it_sets_the_spot_on_is_said_with_the_spot(traced, fake, monkeypatch,
@@ -3282,7 +3289,7 @@ def test_the_reading_a_rest_left_to_it_sets_the_spot_on_is_said_with_the_spot(tr
 
     def saying(st):
         said.append((st.state, st.queue_index, st.item.track_id if st.item is not None else None,
-                     st.extra.get("resume")))
+                     _said_spot(st)))
         return say(st)
     monkeypatch.setattr(traced, "_say", saying)
     att, edit = _rest_left_to_a_later_reading(traced, fake, monkeypatch, tmp_path)
@@ -4695,9 +4702,10 @@ def test_hqplayers_own_advance_is_a_start_under_way_until_the_next_entry_sounds(
     att = _advancing(traced, fake, monkeypatch, tmp_path, build=5.0, polls=3, refused=None, log=False)
     assert _wait(lambda: att.moved(), 10.0)
     assert _wait(lambda: not _starting(said[-1][1]), 5.0)
-    stops = [s for at, s in list(said) if at >= att.t0 and s.state == "stopped"]
-    # its first stopped tick on: the next entry's start under way through the stop
-    assert stops and all(_starting(s) for s in stops)
+    stops = [s for at, s in list(said) if at >= att.t0 and s.state != "playing"]
+    # its first stopped tick on: the next entry's start under way through the stop, said as that
+    # entry's slot loading — never stopped on no slot, which the page drew as the queue's first (B-478)
+    assert stops and all(_starting(s) and (s.state, s.queue_index) == ("loading", 2) for s in stops)
 
 
 def test_a_play_hqplayer_refuses_leaves_no_start_under_way(traced, fake, said):
@@ -4816,9 +4824,10 @@ def test_a_start_hqplayer_builds_stopped_is_under_way_past_the_window_until_it_s
     assert traced.select(2)
     t = _now()
     assert _wait(lambda: fake._cuda is None and fake.state == int(PlaybackState.PLAYING), 15.0)
-    builds = [(at, s) for at, s in list(said) if at > t and s.state == "stopped"]
+    builds = [(at, s) for at, s in list(said) if at > t and s.state != "playing"]
     assert any(at > t + diag.OBSERVE_S + 1.0 for at, _ in builds)         # some well past the window
-    assert all(_starting(s) for _, s in builds)                         # every one a start under way
+    # every one a start under way, said as the slot it starts loading (B-478)
+    assert all(_starting(s) and (s.state, s.queue_index) == ("loading", 2) for _, s in builds)
     a = _closed(timeout=10.0)
     assert a.verdict["code"] == "played", a.verdict
     assert a.facts["serial_before"] is not None
@@ -4932,8 +4941,10 @@ def test_a_next_onto_an_entry_of_another_rate_is_under_way_through_its_tail_and_
     t = _now()
     assert traced.next()
     assert _wait(lambda: fake._advancing is None and fake.track == 2, 15.0)
-    stops = [s for at, s in list(said) if at > t and s.state == "stopped"]
-    assert stops and all(_starting(s) for s in stops), [(s.state, _starting(s)) for s in stops]
+    stops = [s for at, s in list(said) if at > t and s.state != "playing"]
+    # said as the next entry's slot loading (B-478)
+    assert stops and all(_starting(s) and (s.state, s.queue_index) == ("loading", 2) for s in stops), [
+        (s.state, s.queue_index, _starting(s)) for s in stops]
 
 
 def test_a_next_hqplayer_builds_silent_after_its_first_stop_is_under_way_through_the_silence(
@@ -4960,7 +4971,7 @@ def test_a_next_hqplayer_builds_silent_after_its_first_stop_is_under_way_through
     assert traced.next()
     att = traced._attempt
     assert att is not None and att.intent == "next"
-    assert _wait(lambda: any(s.state == "stopped" for at, s in list(said) if at > t), 5.0)
+    assert _wait(lambda: any((s.state, s.queue_index) == ("loading", 2) for at, s in list(said) if at > t), 5.0)
     _polls(fake, 1)
     fake.silence(7.0)
     assert _wait(lambda: att.snapshot()["misses"], 8.0)
@@ -7381,7 +7392,7 @@ def test_a_start_not_yet_taken_on_the_output_a_switch_went_to_ends_no_listen(fak
     with fake.world.stepping():                         # no read of the poller's own between these
         n_written, n_now = len(_listened(writes)), lastfm.count("update_now_playing")
         tracker.carry_listen(True)
-        for extra in ({"resume": {"index": 1, "position": 42}},     # holding the spot
+        for extra in ({"resume": {"index": 1, "position": 42, "item": item}},   # holding the spot
                       {"starting": True, "start_slot": 1}):         # the press's start, not yet taken
             mgr._on_backend_status(b, PlaybackStatus(state="stopped", position=0.0, length=300.0,
                                                       queue_index=1, volume=-3.0, extra=extra, item=item))
@@ -9132,7 +9143,7 @@ def test_a_reorder_while_paused_leaves_hqplayer_stopped_at_its_spot(fake, listen
     assert not [c for c, _ in fake.commands if c in ("SelectTrack", "Seek", "Play")]   # no sound
     stopped = TrackStatus(state=PlaybackState.STOPPED, track_index=0, track_id="",
                           position=0.0, length=0.0, volume=-3.0)
-    assert b._status_of(stopped, (0, None, False)).extra["resume"] == {"index": 1, "position": 150}
+    assert _said_spot(b._status_of(stopped, (0, None, False))) == {"index": 1, "position": 150}
     fake.commands.clear()
     assert b.play()
     assert [(c, a) for c, a in fake.commands if c in ("SelectTrack", "Seek", "Play")] == [

@@ -192,8 +192,13 @@ plays. An excerpt is not the recording: it is never analysed
 listen (no history, stats, scrobble or now-playing). The ledger governs
 what is FETCHED — the resolve leaves the spent channel out of the
 track's chain, the proxy refuses it at fetch time, and the spent buffer
-is dropped when its listen ends; what an output has buffered for itself
-(a browser blob, a renderer's cache) is beyond reach by design.
+is dropped when its listen ends — the slot that played it is spent: the
+fetch lane never fetches it again unasked, its row as any played row
+(since 2026-12-18, B-479); a replay or Previous onto it asks anew, as the
+same track queued again ahead does, past the demo channel — as the excerpt
+where its chain holds one, else "Doesn't stream here". What an
+output has buffered for itself (a browser blob, a renderer's cache) is
+beyond reach by design.
 
 ### D5. Acquisition: "Buy on Bandcamp", not a wishlist
 

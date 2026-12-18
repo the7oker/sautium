@@ -728,7 +728,13 @@ comes after the control port answers again — so neither can end the wait.
   reorder and a "play next" anchor on that slot, and the play press resumes
   it there. The spot names a queue item, not a slot: an insert or a removal
   before it moves its index, an append after it changes nothing, and it goes
-  with its item. Stopped there, Next and Previous only move it a slot, to
+  with its item — the status's `resume` carries the item, and the manager
+  reads its slot off the queue it reads the status's version from, so an
+  edit between the two reads never names another slot or a wrong `at_end`
+  (since 2026-12-18, B-470). A renderer names the item its spot is held
+  on, else, as the browser does, the one at the slot it stands on — which,
+  after an edit, is right once the output has found its slot again, as its
+  `queue_index` is. Stopped there, Next and Previous only move it a slot, to
   its start — no command, no sound — and, no start from it under way, a Seek
   moves its second, nothing sent (since 2026-11-01; HQPlayer's own Seek found
   no take of ours to move);
@@ -1117,7 +1123,14 @@ comes after the control port answers again — so neither can end the wait.
   as it then stands, the mutation committed or not (since 2026-10-14), as
   the same word would go then: a start at its slot's entry while the mirror
   is in step, else as a play press of its track (HQPlayer's entries are no
-  slots of a tail mirror's or a lost one's). A word names a track, never a
+  slots of a tail mirror's or a lost one's). A held Next or Previous counts
+  the slot beside as one with nothing in flight does (`beside`: a slot
+  HQPlayer refused passed over, one it holds no entry for counted), and a
+  start on a slot HQPlayer is not handed — a stream still on its way, or
+  one that landed meanwhile — goes as a tap on its row: it waits on the
+  stream, or hands HQPlayer the queue from there (since 2026-12-18, B-469;
+  the step counted HQPlayer's entries alone, and a Next onto such a slot
+  was answered as a start that never went). A word names a track, never a
   slot, translated against what HQPlayer is handed — the queue sheet still
   shows the old queue while a new one loads, so a tap carries the track it
   showed (`/jump`'s `track_id`) and plays it wherever the new queue holds
@@ -2659,7 +2672,12 @@ the output switched, HQPlayer gone (said again as soon as the attempt closes
 on a read HQPlayer did not answer, never only at the five misses that say it
 disconnected). A queue edit while HQPlayer is stopped keeps it on the
 stopped status the node says for the queue, until the next status says
-whether it still holds.
+whether it still holds. Where HQPlayer, between two entries, names none
+while the start is under way — stopped on no entry, as through its own
+advance across a build — the status says the start's own slot: `loading`
+there, its track and the second it starts at (since 2026-12-18, B-478). A
+page that read that stop drew the queue's first slot for a moment, and the
+media proxy's lane read the slot the listen had left as the one to fetch.
 
 Now Playing and the mini player spin their transport button meanwhile, as
 for a renderer's `loading`, and it takes no tap or click. Behind it the
