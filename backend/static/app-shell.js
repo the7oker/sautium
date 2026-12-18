@@ -372,7 +372,7 @@
   function albumCoverImg(item, attrs = '') {
     const own = coverUrl(item);
     const photo = item && item.loose_artist_id
-      ? '/api/covers/by-artist/' + encodeURIComponent(item.loose_artist_id) : '';
+      ? '/api/covers/photo/' + encodeURIComponent(item.loose_artist_id) : '';
     if (!photo && !own) return '';
     const hide = `this.onerror=null;this.style.display='none'`;
     const onError = photo && own ? `this.onerror=function(){${hide}};this.src='${own}'` : hide;
@@ -394,7 +394,7 @@
 
   // Artist avatar layered HTML: an initials backdrop with an <img>
   // overlay on top. The <img> covers the initials when it loads
-  // (artist photo from Last.fm); on 404/error it removes itself or
+  // (the artist's photo, covers/photo); on 404/error it removes itself or
   // falls back to an album cover, revealing the initials beneath.
   // `initialsHtml` is the already-styled fallback element string.
   // `albumFallbackUrl` is optional (e.g. coverUrl(item)).
@@ -406,7 +406,7 @@
       }
       return initialsHtml;
     }
-    const photoUrl = '/api/covers/by-artist/' + encodeURIComponent(artistId);
+    const photoUrl = '/api/covers/photo/' + encodeURIComponent(artistId);
     const onError = albumFallbackUrl
       ? `this.onerror=null;this.src='${albumFallbackUrl}'`
       : `this.remove()`;
@@ -5610,7 +5610,7 @@
       items.map(a => {
         const ph = avatarPlaceholder(a.artist || a.name || '?');
         const phantom = a.is_owned === false ? ' is-phantom' : '';
-        // Artist PHOTO first (covers/by-artist, Deezer/Last.fm resolved),
+        // Artist PHOTO first (covers/photo, Deezer's, picked by identifier),
         // album cover only as the on-error fallback, initials beneath both.
         const fallback = coverUrl({cover_id: a.cover_id, media_file_id: a.media_file_id});
         const inner = artistAvatarInner(a.artist_id,
@@ -6157,13 +6157,14 @@
 
     // Namesake split: when a display name maps to several real MB artists, the
     // endpoint scopes this payload to one of them (default = the dominant, i.e.
-    // most owned listening time). `is_external` marks the namesake Last.fm's
-    // photo/similar actually describe; a non-dominant namesake renders lean.
+    // most owned listening time). `wears_photo` marks the namesake whose MBID
+    // the artist's photo was picked for (artist_photo); a non-dominant
+    // namesake renders lean.
     const split = !!d.is_namesake_split;
     const ns = d.namesake || null;
     const others = d.other_namesakes || [];
     const isLean = split && ns && !ns.is_dominant;
-    const showPhoto = !split || (ns && ns.is_external);
+    const showPhoto = !split || (ns && ns.wears_photo);
 
     const nsChevron = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
     function namesakeRowHtml(o, single) {
@@ -6199,12 +6200,13 @@
     const heroFallback = `<div class="artist-hero-fallback"
         style="--cover-bg-1: ${ph.bg}; --cover-bg-2: var(--color-foundation);">${
           escapeHtml(ph.initials)}</div>`;
-    // The stored artist photo (covers/by-artist) is the one Last.fm/Deezer
-    // returned for the name — it belongs to the namesake Last.fm describes
-    // (is_external). On any other namesake show only the initials fallback.
+    // The artist's photo (covers/photo) is one MBID's — on a namesake split
+    // that namesake's page shows it (wears_photo), any other only the
+    // initials fallback. `shown=page`: the person opened this artist, so a
+    // MusicBrainz answer its pick waits for is asked first.
     const heroImg = (d.id && showPhoto)
-      ? `${heroFallback}<img src="/api/covers/by-artist/${
-          encodeURIComponent(d.id)}" alt="" onerror="this.remove()">`
+      ? `${heroFallback}<img src="/api/covers/photo/${
+          encodeURIComponent(d.id)}?shown=page" alt="" onerror="this.remove()">`
       : heroFallback;
 
     const tagsHtml = artistTagsHtml(d.tags);
@@ -9037,14 +9039,14 @@
         style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};"></div>`;
     // Hero shows the photo of the top-ranked artist for the genre —
     // gives the screen a recognisable face. Lazy-resolved via the
-    // existing /api/covers/by-artist endpoint, so the first visit
+    // existing /api/covers/photo endpoint, so the first visit
     // may briefly land on the gradient fallback before the photo
     // arrives. <img onerror="this.remove()"> reveals the gradient
-    // permanently for genres whose top artist has no Last.fm photo.
+    // permanently for genres whose top artist has no photo.
     const topArtist = (d.artists && d.artists[0]) || null;
     const heroImg = topArtist
       ? `${heroFallback}<img class="genre-hero-bg"
-            src="/api/covers/by-artist/${encodeURIComponent(topArtist.id)}"
+            src="/api/covers/photo/${encodeURIComponent(topArtist.id)}"
             alt="" onerror="this.remove()">`
       : heroFallback;
 

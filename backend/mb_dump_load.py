@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from typing import Callable, Dict, Optional
 
 from desktop import tls_trust
+from deezer_photos import DEEZER_ARTIST_PAGE
 from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE, VOICE_LINK_TYPES
 from dump_common import (ProgressCb, ProgressReader, collect_index_ddl,
                          NO_HOLD, Hold, download_resumable, drop_indexes, noop as _noop,
@@ -86,7 +87,8 @@ TABLES = [
     ("mb_recording_gid_redirect", "recording_gid_redirect"),
     ("mb_track", "track"),
     ("mb_release_label", "release_label"),
-    # URL relationships, Bandcamp only — filtered at COPY time (_ROW_FILTERS).
+    # URL relationships, Bandcamp's and Deezer's artist pages — filtered at
+    # COPY time (_ROW_FILTERS, URL_FILTER_REV).
     # The two link members precede url in the core archive, so they are
     # spooled until the surviving url ids are known (stream_load).
     ("mb_url", "url"),
@@ -177,8 +179,9 @@ _LOAD_WEIGHT = {
 # decided line by line on the dump's COPY text (tab-separated; a raw tab or
 # newline never occurs inside a field, both are escaped). mb_url keeps
 # Bandcamp pages — the one store the Buy affordance targets
-# (docs/design/PHANTOM-DISCOVERY.md D5) — which cuts MB's ~22M urls to
-# ~0.8M. The two link tables keep the rows whose url survived, so they need
+# (docs/design/PHANTOM-DISCOVERY.md D5) — and Deezer's artist pages, the
+# artist photo's identifier (backend/artist_photo.py, PHOTO-ID-1), which cuts
+# MB's ~22M urls to ~1M. The two link tables keep the rows whose url survived, so they need
 # the surviving ids first: _FILTER_AFTER names that dependency, and
 # stream_load spools such a member to disk when the archive delivers it
 # before its dependency (in the core archive l_artist_url and l_release_url
@@ -191,6 +194,17 @@ _LOAD_WEIGHT = {
 # label's shop. Bare bandcamp.com is the site itself, never a page to buy from.
 # One rule for every mb_url row a node keeps, a slice's included.
 _BANDCAMP_URL = re.compile(BANDCAMP_PAGE.encode(), re.IGNORECASE)
+_DEEZER_URL = re.compile(DEEZER_ARTIST_PAGE.encode(), re.IGNORECASE)
+
+# The url filter's revision: 1 kept Bandcamp's pages, 2 (PHOTO-ID-1) Deezer's
+# artist pages beside them. Each load of mb_url records the revision it was
+# filtered under (URL_FILTER_KEY); tables a completed load filtered under an
+# older one are stale, listed with the missing ones (stats), and the next
+# Update or night's window reads them again from the same version's archive
+# — once, the only cost a dump node pays for a wider filter.
+URL_FILTER_REV = 2
+URL_FILTER_KEY = "musicbrainz.url_filter"
+URL_TABLES = ("mb_url", "mb_l_artist_url", "mb_l_release_url")
 
 _VOICE_LINK_TYPES = {str(t).encode() for t in VOICE_LINK_TYPES}
 
@@ -206,7 +220,7 @@ def _row_filters(kept: Dict[str, set]) -> Dict[str, Callable[[list], bool]]:
     url_ids, link_ids = kept["mb_url"], kept["mb_link"]
 
     def keep_url(fields: list) -> bool:
-        if _BANDCAMP_URL.match(fields[2]):
+        if _BANDCAMP_URL.match(fields[2]) or _DEEZER_URL.match(fields[2]):
             url_ids.add(int(fields[0]))
             return True
         return False
@@ -557,6 +571,10 @@ def stream_load(archive: str, version: str,
                 progress_cb({"phase": "analyzing", "table": t,
                              "pct": round(i / len(tables) * 100)})
                 cur.execute(f"ANALYZE {t}")
+            if in_pass.issuperset(URL_TABLES):
+                cur.execute("INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb) "
+                            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                            (URL_FILTER_KEY, str(URL_FILTER_REV)))
     # Every table is loaded and re-indexed — the crash-file has served its
     # purpose (a future load re-snapshots the live catalogs).
     try:
@@ -651,6 +669,11 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
             hold()
             logger.info("MB dump %s: type or gender of %d artist(s) set from the voice tables",
                         version, _apply_mb_artist_facts())
+        if set(URL_TABLES) & set(missing):
+            # an MBID that now names its Deezer page: the photo its evidence
+            # picked is picked again by the page, at its next request
+            import artist_photo
+            artist_photo.recheck()
         # The node holds every wire table again → it is a dump source again:
         # the peer surfaces serve it and the DHT announces it from this event
         db_execute("NOTIFY sautium_mb_sources")
@@ -690,6 +713,10 @@ def download_and_load(progress_cb: ProgressCb = _noop, force: bool = False,
     # (credits._names_of), so a dump that arrives after the scan names its
     # credits now (CREDITS-1-DESIGN §5.3, §12.6).
     _rename_composers("under the dump's names")
+    # The dump's Deezer pages as it holds them now: a photo picked by evidence
+    # for an MBID that names one is picked again by it, at its next request
+    import artist_photo
+    artist_photo.recheck()
     progress_cb({"phase": "done", "version": version})
     return {"version": version, "loaded": True, "up_to_date": False}
 
@@ -843,7 +870,12 @@ def stats() -> Dict:
     # as missing there. The loader ANALYZEs after COPY, so reltuples is exact.
     full_load_here = db_query_one(
         "SELECT 1 AS x FROM user_settings WHERE key = 'musicbrainz.db_version'") is not None
-    missing = ([t for t, _ in TABLES if int(by.get(t, {}).get("est_rows", 0)) <= 0]
+    # ...and the url tables a load filtered under an older URL_FILTER_REV:
+    # their rows are stale, read again as the missing ones are
+    url_rev = db_query_one("SELECT value::int AS rev FROM user_settings WHERE key = %(k)s",
+                           {"k": URL_FILTER_KEY})
+    stale = URL_TABLES if (url_rev["rev"] if url_rev else 1) < URL_FILTER_REV else ()
+    missing = ([t for t, _ in TABLES if int(by.get(t, {}).get("est_rows", 0)) <= 0 or t in stale]
                if full_load_here else [])
     return {
         "loaded": full_load_here and int(by.get("mb_artist", {}).get("est_rows", 0)) > 0,

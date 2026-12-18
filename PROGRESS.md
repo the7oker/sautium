@@ -2035,7 +2035,9 @@ Bandcamp urls of ~22M.
   no store ENUM; the saving that matters is filtering `url` at all (22M
   rows → 0.8M), at COPY time (`mb_dump_load._ROW_FILTERS`; the link
   members arrive before `url`, so they are spooled and loaded once the
-  surviving ids are known).
+  surviving ids are known). Since 2026-12-18 (PHOTO-ID-1) the filter keeps
+  Deezer's artist pages beside them — the artist photo's identifier, never a
+  store — and the Buy link and the slices still read Bandcamp's alone.
 - **Tables added after a dump landed load alone** (`missing_tables`,
   `stream_load(tables=…)`), from the same version's archive.
 - **Four button states** from one query (`routers/albums.py` `_buy_link`):

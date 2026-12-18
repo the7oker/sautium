@@ -8,6 +8,11 @@ Routes:
                                             disk, fall back to the Cover
                                             Art Archive, cache result, mark
                                             sentinel on permanent failure.
+  GET /api/covers/photo/{artist_id}      — an artist's photo, picked
+                                            lazily by artist_photo behind
+                                            one throttle; revalidated at
+                                            every showing (no-cache + ETag),
+                                            so a photo picked again shows.
   GET /api/covers/caa/{rg_mbid}          — a phantom album's Cover Art
                                             Archive front image, fronted
                                             with a cache policy the browser
@@ -17,9 +22,11 @@ Routes:
                                             track's provider art), fetched
                                             only from covers.ART_SOURCES.
 
-Resolved covers carry an `immutable` Cache-Control. The sentinel 404 is
-served with a short max-age so a manual rescan / new disk file can
-unblock the next request.
+Resolved album covers carry an `immutable` Cache-Control (an artist's
+photo does not: it is picked again when the library moves). The sentinel
+404 is served with a short max-age so a manual rescan / new disk file can
+unblock the next request. Every route here is whitelisted from the request
+signature (auth_hmac.WHITELIST_PREFIX "/api/covers/"): an <img> cannot sign.
 """
 
 import asyncio
@@ -31,11 +38,13 @@ from collections import OrderedDict
 from typing import Dict
 
 import anyio
-from fastapi import APIRouter, HTTPException, Path as FPath, Query
+from fastapi import APIRouter, Header, HTTPException, Path as FPath, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from sqlalchemy import text
 
+import artist_photo
+import mb_answers
 from api_cooldown import cooling_down
 from caa import CAA_FRONT_URL
 from covers import (
@@ -43,7 +52,6 @@ from covers import (
     art_source,
     fetch_art,
     resolve_cover_for_folder,
-    resolve_artist_photo,
     _split_folder,
 )
 from database import get_db_context
@@ -59,23 +67,22 @@ router = APIRouter(prefix="/api/covers", tags=["covers"])
 _folder_locks: Dict[str, asyncio.Lock] = {}
 _folder_locks_master = asyncio.Lock()
 
-# Per-artist single-flight: a page rendering 30 artist chips otherwise
-# triggers 30 simultaneous Last.fm scrapes for the same set; the lock
-# collapses concurrent first-time requests for one artist into a
-# single fetch.
+# Per-artist single-flight: two views of one artist at once (the page's hero
+# and its tile) pick it once; the lock collapses concurrent requests for one
+# artist into a single pick.
 _artist_locks: Dict[str, asyncio.Lock] = {}
 _artist_locks_master = asyncio.Lock()
 
-# Global throttle for external artist-photo lookups (Deezer + Last.fm).
-# Per-artist locks dedupe one artist, but 30 *different* chips still fire
-# 30 concurrent external requests — enough to get the whole IP rate-
-# limited (Last.fm bans hard on bursts). So every lookup, regardless of
-# artist, passes single-file through this semaphore, paced by a minimum
-# interval. A request that can't be served within the wait budget defers
-# to a short-cached 404 instead of holding the browser connection open
-# (and starving the browser's ~6-connection pool); the lazy <img> retries
-# on the next render. This is rate-limiting, not polling — the work is
-# event-driven off the request, the interval only bounds the source's load.
+# Global throttle for external artist-photo lookups (Deezer). Per-artist
+# locks dedupe one artist, but 30 *different* chips still fire 30 concurrent
+# external requests — enough to get the whole IP rate-limited. So every pick,
+# regardless of artist, passes single-file through this semaphore, paced by a
+# minimum interval. A request that can't be served within the wait budget
+# answers with the photo the artist wears (or a short-cached 404 when it
+# wears none) instead of holding the browser connection open (and starving
+# the browser's ~6-connection pool); the next showing asks again. This is
+# rate-limiting, not polling — the work is event-driven off the request, the
+# interval only bounds the source's load.
 _photo_sem = asyncio.Semaphore(1)
 _PHOTO_MIN_INTERVAL = 1.0
 _PHOTO_WAIT_BUDGET = 2.5
@@ -375,74 +382,124 @@ async def get_cover_by_media(media_file_id: int):
     return _serve_cover_bytes(str(resolved))
 
 
-def _resolve_artist_sync(artist_id: str):
+# The artist's photo, its pick and the bytes' identity: one indexed lookup,
+# all a settled photo's showing reads
+_PHOTO_SQL = text("""
+    SELECT a.photo_cover_id, c.content_hash, p.artist_id IS NOT NULL AS picked,
+           COALESCE(p.moved, FALSE) AS moved
+      FROM artists a
+      LEFT JOIN covers c ON c.id = a.photo_cover_id
+      LEFT JOIN artist_photo_picks p ON p.artist_id = a.id
+     WHERE a.id = :id""")
+
+
+def _photo_state(artist_id: str):
     with get_db_context() as db:
-        return resolve_artist_photo(db, artist_id)
+        return db.execute(_PHOTO_SQL, {"id": artist_id}).first()
 
 
-@router.get("/by-artist/{artist_id}")
-async def get_cover_by_artist(artist_id: str = FPath(..., min_length=36, max_length=36)):
-    """Lazy resolution of an artist photo.
-
-    Fast path: artists.photo_cover_id is already set → serve bytes.
-    Slow path: NULL → resolve via Deezer/Last.fm behind the global photo
-    throttle. While a source has us in cooldown, or the throttle queue is
-    busy beyond the wait budget, defer to a short-cached 404 rather than
-    block — failures pin SENTINEL_COVER_ID so we don't re-fetch forever."""
+def _serve_photo(cover_id, content_hash, if_none_match: str) -> Response:
+    """The photo the artist wears, revalidated at every showing: `no-cache`
+    with its bytes' identity as the ETag, so a photo picked again replaces
+    the old one at the next showing and an unchanged one costs a 304. None
+    or the sentinel: a 404 (a short max-age — nothing to revalidate)."""
+    if cover_id is None or str(cover_id) == str(SENTINEL_COVER_ID) or not content_hash:
+        return Response(status_code=404, content=b"",
+                        headers={"Cache-Control": "public, max-age=300" if cover_id else "public, max-age=60"})
+    etag = f'"{bytes(content_hash).hex()}"'
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if etag in [t.strip() for t in (if_none_match or "").split(",")]:
+        return Response(status_code=304, headers=headers)
     with get_db_context() as db:
-        row = db.execute(
-            text("SELECT photo_cover_id FROM artists WHERE id = :id"),
-            {"id": artist_id},
-        ).first()
+        data = db.execute(text("SELECT data FROM covers WHERE id = :id"), {"id": cover_id}).scalar()
+    if not data:
+        return _defer_cover()
+    return Response(content=bytes(data), media_type="image/webp", headers=headers)
 
+
+def _plan_sync(artist_id: str, priority: int):
+    with get_db_context() as db:
+        return artist_photo.plan(db, artist_id, priority)
+
+
+def _pick_sync(artist_id: str, plan) -> None:
+    with get_db_context() as db:
+        artist_photo.pick(db, artist_id, plan)
+
+
+@router.get("/photo/{artist_id}")
+async def get_artist_photo(artist_id: str = FPath(..., min_length=36, max_length=36),
+                           shown: str = Query("tile", pattern="^(tile|page)$"),
+                           if_none_match: str = Header("")):
+    """An artist's photo, picked lazily (artist_photo.plan, then .pick).
+
+    A settled photo is served from one lookup (a 304 when the browser holds
+    it) and never reaches Deezer. A row with no photo yet, one pinned before
+    PHOTO-ID-1 or a pick whose input moved is picked here, once, behind the
+    global photo throttle and the source's cooldown; while either holds, the
+    photo the artist wears is served and the next showing asks again. A row
+    that wears a photo (but on the artist page itself) never waits for the
+    throttle: it is picked only when the throttle is free. A pick that waits
+    for MusicBrainz's answer asks Deezer nothing and takes no pace.
+    `shown=page`: the artist page's own photo, the person's act — a
+    MusicBrainz answer it waits for is asked first in the queue; a tile in a
+    grid or list asks at the background's priority."""
+    try:
+        artist_id = str(uuid.UUID(artist_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="artist not found")
+    inm = if_none_match
+    row = _photo_state(artist_id)
     if not row:
         raise HTTPException(status_code=404, detail="artist not found")
+    if not artist_photo.needs_pick(row.photo_cover_id, row.picked, row.moved) or cooling_down('deezer'):
+        return _serve_photo(row.photo_cover_id, row.content_hash, inm)
 
-    cover_id = row[0]
-    if cover_id is not None:
-        return _serve_cover_bytes(str(cover_id))
-
-    # A source recently rate-limited us — don't queue more work, defer.
-    if cooling_down('deezer'):
-        return _defer_cover()
-
+    priority = mb_answers.PRIORITY_PERSON if shown == "page" else mb_answers.PRIORITY_DISCOVERY
     lock = await _get_artist_lock(artist_id)
     async with lock:
-        with get_db_context() as db:
-            row = db.execute(
-                text("SELECT photo_cover_id FROM artists WHERE id = :id"),
-                {"id": artist_id},
-            ).first()
-        if row and row[0] is not None:
-            return _serve_cover_bytes(str(row[0]))
-
-        # Serialize external lookups process-wide. Bail to a deferred 404
-        # rather than hold the connection if the queue is busy.
-        try:
-            await asyncio.wait_for(_photo_sem.acquire(), timeout=_PHOTO_WAIT_BUDGET)
-        except asyncio.TimeoutError:
-            return _defer_cover()
+        row = _photo_state(artist_id)
+        if not artist_photo.needs_pick(row.photo_cover_id, row.picked, row.moved):
+            return _serve_photo(row.photo_cover_id, row.content_hash, inm)
+        # A row that wears a photo never waits for the throttle (a grid of them
+        # would hold the browser's few connections 2.5 s each): it takes the
+        # semaphore only when it is free — the check and the take with no turn
+        # of the loop between. The artist page's own photo and a row that
+        # wears nothing wait the budget, then are served as they are.
+        waits = row.photo_cover_id is None or shown == "page"
+        if waits:
+            try:
+                await asyncio.wait_for(_photo_sem.acquire(), timeout=_PHOTO_WAIT_BUDGET)
+            except asyncio.TimeoutError:
+                return _serve_photo(row.photo_cover_id, row.content_hash, inm)
+        elif _photo_sem.locked():
+            return _serve_photo(row.photo_cover_id, row.content_hash, inm)
+        else:
+            await _photo_sem.acquire()
         try:
             if cooling_down('deezer'):
                 # Cooldown was armed while we queued — don't fire.
-                return _defer_cover()
+                return _serve_photo(row.photo_cover_id, row.content_hash, inm)
+            # The database's reads first: a pick that waits for MusicBrainz's
+            # answer (or for a dump load) asks Deezer nothing and takes no pace
+            plan = await run_in_threadpool(_plan_sync, artist_id, priority)
+            if plan is None:
+                return _serve_photo(row.photo_cover_id, row.content_hash, inm)
             global _photo_last_call
             gap = time.monotonic() - _photo_last_call
             if gap < _PHOTO_MIN_INTERVAL:
                 await asyncio.sleep(_PHOTO_MIN_INTERVAL - gap)
             try:
-                resolved = await run_in_threadpool(_resolve_artist_sync, artist_id)
+                await run_in_threadpool(_pick_sync, artist_id, plan)
             finally:
                 _photo_last_call = time.monotonic()
         except Exception as e:
-            logger.error(f"artist photo resolution failed for {artist_id}: {e}")
+            logger.error(f"artist photo resolution failed for {artist_id}: {e}", exc_info=True)
             raise HTTPException(status_code=500, detail="photo resolution failed")
         finally:
             _photo_sem.release()
-
-    if resolved is None:
-        return _defer_cover()
-    return _serve_cover_bytes(str(resolved))
+        row = _photo_state(artist_id)
+    return _serve_photo(row.photo_cover_id, row.content_hash, inm)
 
 
 @router.get("/{cover_id}")

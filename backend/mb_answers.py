@@ -131,7 +131,8 @@ def _credits(owner_kind: str, owners: List[str]) -> Dict[str, List[dict]]:
 def artist(target: str) -> Optional[dict]:
     """The artist MusicBrainz answered under its own MBID: name, sort name,
     disambiguation, type, area, aliases, genres, its "member of band" links
-    and its Bandcamp pages."""
+    and its Bandcamp pages (its Deezer pages are kept beside them, read by
+    artist_photo)."""
     row = db_query_one("""SELECT mbid::text AS mbid, name, sort_name, disambiguation, type, area
                             FROM mbws_artists WHERE mbid = %(m)s::uuid""", {"m": target})
     if row is None:
@@ -145,8 +146,10 @@ def artist(target: str) -> Optional[dict]:
     row["members"] = [(r["m"], r["g"]) for r in db_query(
         """SELECT group_mbid::text AS g, member_mbid::text AS m FROM mbws_artist_members
             WHERE artist = %(m)s::uuid""", p)]
+    from desktop.p2p.mb_slice_queries import BANDCAMP_PAGE
     row["urls"] = [r["url"] for r in db_query(
-        "SELECT url FROM mbws_artist_urls WHERE artist = %(m)s::uuid ORDER BY url", p)]
+        "SELECT url FROM mbws_artist_urls WHERE artist = %(m)s::uuid AND url ~* %(shop)s ORDER BY url",
+        {"m": target, "shop": BANDCAMP_PAGE})]
     return row
 
 
@@ -341,6 +344,7 @@ def _mark(cur, kind: str, mbid: str, status: str, target: Optional[str]) -> None
 
 
 def _put_artist(cur, d: dict) -> str:
+    from deezer_photos import deezer_artist_id
     from desktop.p2p.mb_slice_queries import bandcamp_page
     mbid = d["id"]
     cur.execute("DELETE FROM mbws_artists WHERE mbid = %s::uuid", (mbid,))
@@ -368,7 +372,9 @@ def _put_artist(cur, d: dict) -> str:
             # the other in this one
             members.add((other, mbid) if rel.get("direction") == "backward" else (mbid, other))
         resource = (rel.get("url") or {}).get("resource")
-        if resource and bandcamp_page(resource):
+        # its shop's pages (the Buy button's) and its Deezer pages (its photo's,
+        # artist_photo): the url-rels the node keeps, as the dump loader keeps them
+        if resource and (bandcamp_page(resource) or deezer_artist_id(resource) is not None):
             urls.add(resource)
     if members:
         execute_values(cur, """INSERT INTO mbws_artist_members (artist, group_mbid, member_mbid)

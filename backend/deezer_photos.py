@@ -29,11 +29,24 @@ wins. Popularity only breaks a tie nothing else could — a prior, never
 the argument. (Deezer's own advanced query `artist:"X" album:"Y"` is not
 a shortcut here: it answers with other artists' COVERS of the album, so
 it would trade a wrong namesake for an outright wrong artist.)
+
+The evidence comes in tiers (B-484): the albums he OWNS decide first, those
+he completed a listen of next, and the phantom layer's tracklists only break
+a tie the first two leave or decide where nothing is his. A single count
+over all of them let the band the phantom layer names most outscore the one
+he owns: "Space" wore the Liverpool band's face over the French albums on
+his shelf.
+
+An identifier beats evidence (PHOTO-ID-1): MusicBrainz links an artist MBID
+to its Deezer artist pages ("free streaming" URL relationships), and
+`artist/{id}` answers that page's picture — `pick_linked`. The search and
+its evidence are the fallback, for an MBID MusicBrainz links to no Deezer
+page and an artist with no MBID (backend/artist_photo.py decides which).
 """
 
 import logging
 import re
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 import httpx
 
@@ -43,7 +56,16 @@ from photo_fetch import RateLimitError, TransientFetchError
 logger = logging.getLogger(__name__)
 
 _SEARCH_URL = "https://api.deezer.com/search/artist"
+_ARTIST_URL = "https://api.deezer.com/artist/{}"
 _ALBUMS_URL = "https://api.deezer.com/artist/{}/albums"
+
+# A Deezer artist page as MusicBrainz's URL relationships name it, with or
+# without a locale segment; group 1 is the artist id. The one rule for every
+# Deezer URL a node keeps: the dump loader's filter (mb_dump_load), the web
+# service's answers (mb_answers._put_artist) and the readers.
+# (an id fits a bigint: MusicBrainz's free text never overflows the cast)
+DEEZER_ARTIST_PAGE = r"^https?://(?:www\.)?deezer\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?artist/([0-9]{1,18})/?$"
+_DEEZER_ARTIST_PAGE = re.compile(DEEZER_ARTIST_PAGE, re.IGNORECASE)
 
 _CANDIDATES = 5          # exact-name namesakes to look at
 _DISAMBIGUATE_MAX = 3    # ...of which this many are worth a catalogue request
@@ -51,6 +73,14 @@ _CATALOGUE_LIMIT = 100   # albums pulled per candidate (Vangelis alone has 68)
 
 # Deezer error codes that mean "back off", not "no such artist".
 _QUOTA_CODES = {4, 700}
+# ...and the one that means exactly that: `artist/{id}` of an id it has not.
+_NO_DATA = 800
+
+# The silhouette Deezer serves for an artist with no picture: an empty id
+# segment (`/images/artist//…`), or the MD5 of the empty string — the French
+# Space's second page, 159967642, answers the latter; on the master's copy
+# 71 artists wore it as their photo (2026-12-18).
+_SILHOUETTE = re.compile(r"/images/artist/(?:d41d8cd98f00b204e9800998ecf8427e)?/")
 
 
 def _norm(s: str) -> str:
@@ -78,6 +108,16 @@ def _titles_match(ours: str, theirs: str) -> bool:
     return ba == bb and len(ba) >= 5
 
 
+def deezer_artist_id(url) -> Optional[int]:
+    """The artist id of a Deezer artist page's URL, or None for any other URL."""
+    m = _DEEZER_ARTIST_PAGE.match(url) if isinstance(url, str) else None
+    return int(m.group(1)) if m else None
+
+
+class NoData(Exception):
+    """Deezer has no such artist (`artist/{id}`'s code 800)."""
+
+
 def _get(url: str, params: dict) -> dict:
     try:
         with httpx.Client(timeout=10.0, verify=tls_trust.context()) as client:
@@ -99,70 +139,101 @@ def _get(url: str, params: dict) -> dict:
         code = err.get("code") if isinstance(err, dict) else None
         if code in _QUOTA_CODES:
             raise RateLimitError(f"deezer quota (code {code})")
+        if code == _NO_DATA:
+            raise NoData(url)
         raise TransientFetchError(f"deezer error: {err}")
     return payload
 
 
-def _picture(artist: dict) -> Optional[str]:
+def picture(artist: dict) -> Optional[str]:
+    """The artist's picture URL, or None for none or the silhouette."""
     pic = artist.get("picture_xl") or artist.get("picture_big") or ""
-    # Artists with no real image still 200, but the URL carries an empty
-    # id segment (`/images/artist//...`) — that's the generic silhouette.
-    return None if (not pic or "/artist//" in pic) else pic
+    return None if (not pic or _SILHOUETTE.search(pic)) else pic
 
 
-def _catalogue_overlap(artist_id, titles: Sequence[str]) -> int:
+def _catalogue_overlap(artist_id, tiers: Sequence[Sequence[str]]) -> tuple:
     """How many of the albums we know this artist by are in their Deezer
-    catalogue. A COUNT, not a flag: generic titles ("Greatest Hits", "Live")
-    collide across artists, so one hit is weak evidence and several is strong
-    — and the namesake that matches most is the one we mean."""
-    data = _get(_ALBUMS_URL.format(artist_id), {"limit": _CATALOGUE_LIMIT}).get("data") or []
+    catalogue, per tier of evidence (owned, listened, the rest). A COUNT, not
+    a flag: generic titles ("Greatest Hits", "Live") collide across artists,
+    so one hit is weak evidence and several is strong — and the namesake that
+    matches most is the one we mean. The catalogue is fetched once for all
+    tiers."""
+    try:
+        data = _get(_ALBUMS_URL.format(artist_id), {"limit": _CATALOGUE_LIMIT}).get("data") or []
+    except NoData:
+        data = []                   # the search's own candidate, gone from its catalogue
     theirs = [a.get("title", "") for a in data]
-    return sum(1 for ours in titles if any(_titles_match(ours, t) for t in theirs))
+    return tuple(sum(1 for ours in titles if any(_titles_match(ours, t) for t in theirs))
+                 for titles in tiers)
 
 
-def _pick(candidates: list, name: str, album_titles: Sequence[str]) -> dict:
-    """The candidate our albums point at; the most-followed one otherwise."""
+def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]]) -> Tuple[dict, bool]:
+    """The candidate our albums point at — the most owned matches, then the
+    most listened, then the rest — the most-followed one otherwise; and
+    whether the albums chose him."""
     exact = [a for a in candidates if _norm(a.get("name", "")) == _norm(name)]
     if not exact:
-        return candidates[0]        # no exact namesake — Deezer's own best guess
+        return candidates[0], False   # no exact namesake — Deezer's own best guess
     if len(exact) == 1:
-        return exact[0]
+        return exact[0], False
 
     exact.sort(key=lambda a: a.get("nb_fan") or 0, reverse=True)
-    if album_titles:
-        best, best_overlap = None, 0
+    if any(tiers):
+        best, best_overlap = None, ()
         for cand in exact[:_DISAMBIGUATE_MAX]:
-            overlap = _catalogue_overlap(cand["id"], album_titles)
-            if overlap > best_overlap:
+            overlap = _catalogue_overlap(cand["id"], tiers)
+            # Lexicographic: a tier decides only where the tiers above it tie
+            if any(overlap) and overlap > best_overlap:
                 best, best_overlap = cand, overlap
         if best is not None:
             logger.info("deezer namesakes for %r: %d exact — picked id=%s, "
-                        "%d/%d albums match its catalogue",
-                        name, len(exact), best["id"], best_overlap, len(album_titles))
-            return best
+                        "albums matching its catalogue (owned, listened, other) %s of %s",
+                        name, len(exact), best["id"], best_overlap,
+                        tuple(len(t) for t in tiers))
+            return best, True
     logger.info("deezer namesakes for %r: %d exact — no catalogue evidence, "
                 "picked id=%s on %s followers", name, len(exact),
                 exact[0]["id"], exact[0].get("nb_fan"))
-    return exact[0]
+    return exact[0], False
 
 
-def fetch_deezer_photo_url(artist_name: str,
-                           album_titles: Sequence[str] = ()) -> Optional[str]:
-    """Return the chosen artist's `picture_xl` URL, or None.
+def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = ()) -> Optional[Tuple[dict, bool]]:
+    """The Deezer artist the name and our albums point at, and whether his
+    catalogue's overlap with them chose him (not the name alone or his
+    followers) — or None when the search finds no one.
 
-    `album_titles` are albums WE credit to this artist — the evidence that
-    settles a namesake (see the module docstring). Passing none is safe; it
+    `tiers` are albums WE credit to this artist, in tiers of evidence — owned,
+    listened, the rest (see the module docstring). Passing none is safe; it
     just leaves popularity as the only tiebreak.
 
-    None = Deezer has no match or only a silhouette placeholder; the
-    caller pins SENTINEL. Raises RateLimitError on quota/429 and
-    TransientFetchError on network errors so the caller backs off
-    instead of marking the artist permanently photo-less.
+    Raises RateLimitError on quota/429 and TransientFetchError on network
+    errors so the caller backs off instead of marking the artist
+    permanently photo-less.
     """
     if not artist_name or not artist_name.strip():
         return None
     name = artist_name.strip()
-    data = _get(_SEARCH_URL, {"q": name, "limit": _CANDIDATES}).get("data") or []
+    try:
+        data = _get(_SEARCH_URL, {"q": name, "limit": _CANDIDATES}).get("data") or []
+    except NoData:
+        return None
     if not data:
         return None
-    return _picture(_pick(data, name, album_titles))
+    return _pick(data, name, [list(t) for t in tiers])
+
+
+def pick_linked(ids: Sequence[int]) -> Optional[dict]:
+    """Of the Deezer artist pages MusicBrainz links one MBID to, the one whose
+    picture it wears: a real picture first, then the most fans, then the lower
+    id — the French Space's 159967712 (a picture, 2 883 fans) over its
+    159967642 (the silhouette, 351). None when Deezer has none of them. One
+    request a page; raises as `search_pick`."""
+    found = []
+    for i in sorted(set(ids)):
+        try:
+            found.append(_get(_ARTIST_URL.format(i), {}))
+        except NoData:
+            logger.info("deezer: MusicBrainz links artist id=%s, which Deezer does not have", i)
+    if not found:
+        return None
+    return min(found, key=lambda a: (picture(a) is None, -(a.get("nb_fan") or 0), int(a["id"])))

@@ -45,7 +45,6 @@ from PIL import EpsImagePlugin, Image
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-import api_cooldown
 from caa import CAA_FRONT_URL
 from config import settings
 from desktop import tls_trust
@@ -56,9 +55,8 @@ SENTINEL_COVER_ID = uuid.UUID("00000000-0000-0000-0000-000000000000")
 
 logger = logging.getLogger(__name__)
 
-# Artist-photo rate-limit cooldown now lives in the persistent, cross-source
-# `api_cooldown` module (source 'deezer') — armed here in resolve_artist_photo,
-# honored by the endpoint in routers/covers.py, and it survives restarts.
+# The artist photos (artist_photo.py) ingest their pictures here too
+# (`ingest_cover`, source_path "artist-photo:<name>").
 
 # What a cover is decoded as — the raster formats covers come in, nothing a
 # Pillow plugin reads beyond them (EPS through Ghostscript, WMF/EMF through
@@ -431,32 +429,6 @@ def _siblings_in_folder(db: Session, file_path: str) -> list[tuple[int, str]]:
     return out
 
 
-def ingest_cover_from_url(
-    db: Session,
-    url: str,
-    source_path: str = "",
-) -> Optional[uuid.UUID]:
-    """Fetch image bytes from URL and ingest. Returns cover_id or None."""
-    try:
-        with httpx.Client(timeout=15.0, follow_redirects=True,
-                          verify=tls_trust.context()) as client:
-            resp = client.get(url)
-            resp.raise_for_status()
-            data = resp.content
-    except Exception as e:
-        logger.warning(f"cover URL fetch failed {url}: {e}")
-        return None
-    if not data:
-        return None
-    return ingest_cover(
-        db,
-        data,
-        source_type="external",
-        source_path=source_path or url,
-        source_mtime=None,
-    )
-
-
 # Outside art, fetched by the node for whichever client shows it — the Web UI
 # through /api/covers/caa and /api/covers/art (routers/covers.py), a DLNA
 # renderer through its /art/ (playback/dlna_backend.py): a phantom album's
@@ -546,124 +518,6 @@ async def fetch_art(source: str, url: str, quiet: bool = False,
         return 502, "", b""
     logger.warning("%s redirects more than %d times for %s", source, _ART_MAX_HOPS, url)
     return 404, "", b""
-
-
-def resolve_artist_photo(db: Session, artist_id: str) -> Optional[uuid.UUID]:
-    """Resolve and cache an artist photo, returning the cover_id.
-
-    Fast path is owned by the endpoint (it checks artists.photo_cover_id
-    first). This runs only when no photo has been resolved yet. Resolves
-    via Deezer's JSON API (the Last.fm HTML scrape that used to back this
-    up was retired — it was the sole cause of the 406 IP-bans, and Deezer
-    covers every artist it did); downloads the image and ingests it
-    through the covers pipeline (BLAKE2 dedup + WebP encode + max-1024
-    resize, AR preserved).
-
-    Three outcomes:
-      - photo found  → cache the cover_id.
-      - Deezer definitively reports "no photo" → pin SENTINEL_COVER_ID
-        so we don't re-fetch on every page load.
-      - the fetch errored (rate-limit, timeout, 5xx) → leave
-        photo_cover_id NULL and return None so a later request retries.
-        Rate-limit errors additionally arm the global cooldown. Without
-        this distinction one bad moment would permanently mark a real
-        artist as photo-less.
-
-    The endpoint serializes calls to this function behind a global
-    throttle — see `routers/covers.py`. Do not call it in a tight loop.
-    """
-    from photo_fetch import TransientFetchError, RateLimitError
-    from deezer_photos import fetch_deezer_photo_url
-
-    row = db.execute(
-        text("SELECT id, name, photo_cover_id FROM artists WHERE id = :id"),
-        {"id": artist_id},
-    ).first()
-    if not row:
-        return None
-
-    a_id, name, existing = row[0], row[1], row[2]
-    if existing is not None:
-        return existing
-
-    # Albums WE credit to this artist — the evidence that tells apart
-    # same-named artists on Deezer. Collapsed to the RELEASE GROUP first
-    # (`musicbrainz_id` is the RG id here): our rows are editions, and seven
-    # of them are one record — "Blade Runner (Esper Edition MK2)", "(Trilogy,
-    # 25th Anniversary)", "(Deck Art-765 Limited Edition)"... Sending those
-    # spends the whole budget on one album under names no catalogue carries;
-    # the group's shortest title is the canonical one Deezer also uses. MB-
-    # backed groups rank first, then by how much of the artist's work they
-    # are, so a compilation they appear on once never outranks their own.
-    #
-    # Sending MANY costs nothing: the candidate's catalogue is fetched once
-    # and every title is checked against it, so the request count is the same
-    # for one title or forty — while a narrow context can miss entirely when
-    # an artist's biggest records are obscure. Measured on Vangelis, whose
-    # top six are French and Italian soundtracks: the right candidate goes
-    # 2 -> 3 -> 9 -> 15 matches at 6/12/25/40 titles, and both impostors stay
-    # at zero throughout. Wider evidence, same cost, no extra noise.
-    #
-    # An owned album is his evidence through its copy's files (an album no
-    # tracklist row names), a phantom through MusicBrainz's tracklist. A
-    # composer's albums are his evidence too (track_credits): an artist who
-    # only composes here has no performing credit, and Deezer files a
-    # recording of his work under him.
-    album_titles = [r[0] for r in db.execute(text("""
-        SELECT (array_agg(al.title ORDER BY length(al.title), al.title))[1] AS title
-        FROM albums al
-        JOIN (SELECT att.album_id, att.track_id FROM album_tracks att
-                JOIN track_artists ta ON ta.track_id = att.track_id AND ta.artist_id = :id
-              UNION
-              SELECT att.album_id, att.track_id FROM album_tracks att
-                JOIN track_credits tc ON tc.track_id = att.track_id AND tc.artist_id = :id
-              UNION
-              SELECT av.album_id, f.track_id FROM track_artists ta
-                JOIN owned_files f ON f.track_id = ta.track_id
-                JOIN album_variants av ON av.id = f.album_variant_id
-               WHERE ta.artist_id = :id
-              UNION
-              SELECT av.album_id, f.track_id FROM track_credits tc
-                JOIN owned_files f ON f.track_id = tc.track_id
-                JOIN album_variants av ON av.id = f.album_variant_id
-               WHERE tc.artist_id = :id) att ON att.album_id = al.id
-        WHERE NOT al.loose   -- an artist's loose tracks: no title a catalogue carries
-        GROUP BY COALESCE(al.musicbrainz_id::text, al.id::text)
-        ORDER BY bool_or(al.musicbrainz_id IS NOT NULL) DESC, count(*) DESC
-        LIMIT 40
-    """), {"id": artist_id}).fetchall()]
-
-    photo_url: Optional[str] = None
-    any_source_errored = False
-    try:
-        photo_url = fetch_deezer_photo_url(name, album_titles)
-        api_cooldown.clear('deezer')   # a clean response clears any prior cooldown
-    except RateLimitError as e:
-        logger.warning(f"artist photo rate-limited via Deezer for {name!r}: {e}")
-        api_cooldown.arm('deezer', str(e))
-        any_source_errored = True
-    except TransientFetchError as e:
-        logger.warning(f"artist photo transient via Deezer for {name!r}: {e}")
-        any_source_errored = True
-
-    cover_id: Optional[uuid.UUID] = None
-    if photo_url:
-        cover_id = ingest_cover_from_url(db, photo_url, source_path=f"artist-photo:{name}")
-
-    if cover_id is not None:
-        final = cover_id
-    elif any_source_errored:
-        # Don't pin SENTINEL on a transient/rate-limit error — leave NULL
-        # so a later request retries once the cooldown clears.
-        return None
-    else:
-        final = SENTINEL_COVER_ID
-
-    db.execute(
-        text("UPDATE artists SET photo_cover_id = :c WHERE id = :a"),
-        {"c": final, "a": a_id},
-    )
-    return final
 
 
 def resolve_cover_for_folder(

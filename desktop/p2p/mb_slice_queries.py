@@ -150,8 +150,9 @@ SLICE_TABLES = {
         "id", "gid", "name", "artist_credit", "length", "comment",
         "edits_pending", "last_updated", "video",
     ],
-    # URL relationships, Bandcamp only (mb_dump_load._ROW_FILTERS) — the
-    # phantom album's Buy link, resolved offline on the requester. v3.
+    # URL relationships, Bandcamp only (the author's cut, of a dump that keeps
+    # Deezer's artist pages too) — the phantom album's Buy link, resolved
+    # offline on the requester. v3.
     "mb_url": ["id", "gid", "url", "edits_pending", "last_updated"],
     "mb_l_artist_url": [
         "id", "link", "entity0", "entity1", "edits_pending", "last_updated",
@@ -196,9 +197,10 @@ _DICT_TABLES = ("mb_release_group_primary_type", "mb_release_group_secondary_typ
 
 # The one store a Buy button opens (docs/design/PHANTOM-DISCOVERY.md D5): a
 # Bandcamp shop's own page. daily.bandcamp.com is editorial, bare
-# bandcamp.com is the site itself. The rule for every mb_url row this node
-# keeps — the dump loader's (backend/mb_dump_load), a slice's import, the
-# Buy resolver's (backend/routers/albums._buy_link).
+# bandcamp.com is the site itself. The rule for every shop page this node
+# keeps — the dump loader's (backend/mb_dump_load, beside Deezer's artist
+# pages), a slice's author and its import, the Buy resolver's
+# (backend/routers/albums._buy_link).
 BANDCAMP_PAGE = r"^https?://(?!daily\.)[a-z0-9-]+\.bandcamp\.com/"
 _BANDCAMP_PAGE = re.compile(BANDCAMP_PAGE, re.IGNORECASE)
 
@@ -741,13 +743,16 @@ def get_slice_one(conn, name: str, artist_ids: Optional[list] = None) -> dict:
 
         _voice_subtree(cur, tables, a_ids, truncated)
 
-        # Bandcamp pages (the dump keeps no other store): release links for
-        # the whole subtree, artist links for the matched artists — a
-        # collaborator's own page rides in that artist's slice.
+        # Bandcamp pages (the one store): release links for the whole
+        # subtree, artist links for the matched artists — a collaborator's own
+        # page rides in that artist's slice. The dump keeps Deezer's artist
+        # pages too, the node's own photo pick's (PHOTO-ID-1): they stay out of
+        # the blob, which says what v4 signed.
+        shop = "entity1 IN (SELECT u.id FROM mb_url u WHERE u.url ~* %s)"
         tables["mb_l_release_url"] = _fetch(
-            cur, "mb_l_release_url", "entity0 = ANY(%s)", (r_ids,), truncated)
+            cur, "mb_l_release_url", f"entity0 = ANY(%s) AND {shop}", (r_ids, BANDCAMP_PAGE), truncated)
         tables["mb_l_artist_url"] = _fetch(
-            cur, "mb_l_artist_url", "entity0 = ANY(%s)", (a_ids,), truncated)
+            cur, "mb_l_artist_url", f"entity0 = ANY(%s) AND {shop}", (a_ids, BANDCAMP_PAGE), truncated)
         url_ids = sorted(
             {row[SLICE_TABLES["mb_l_release_url"].index("entity1")]
              for row in tables["mb_l_release_url"]} |
