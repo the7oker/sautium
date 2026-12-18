@@ -731,9 +731,9 @@ comes after the control port answers again — so neither can end the wait.
   with its item — the status's `resume` carries the item, and the manager
   reads its slot off the queue it reads the status's version from, so an
   edit between the two reads never names another slot or a wrong `at_end`
-  (since 2026-12-18, B-470). A browser or a renderer names the item its
-  spot is held on, else the one at the slot it stands on — which, after an
-  edit, is right once the output has found its slot again, as its
+  (since 2026-12-18, B-470). A renderer names the item its spot is held
+  on, else, as the browser does, the one at the slot it stands on — which,
+  after an edit, is right once the output has found its slot again, as its
   `queue_index` is. Stopped there, Next and Previous only move it a slot, to
   its start — no command, no sound — and, no start from it under way, a Seek
   moves its second, nothing sent (since 2026-11-01; HQPlayer's own Seek found

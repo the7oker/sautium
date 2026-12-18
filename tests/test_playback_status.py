@@ -344,6 +344,23 @@ def test_a_queue_edit_while_stopped_keeps_the_outputs_words_on_the_status(monkey
     assert "self._emit_idle_status(slots_moved=True)" in inspect.getsource(PlaybackManager.remove)
 
 
+def test_the_stopped_status_of_a_queue_that_starts_with_a_stream_names_its_track(monkeypatch):
+    """The manager's own stopped status on a queue whose first slot streams
+    names the track as a playing stream's status does (`preview_track_id`):
+    Now Playing draws a track by its id (B-478, review round 2) — one with
+    none was drawn from the status's words, the track before standing."""
+    mgr = PlaybackManager()
+    mgr._active = _Stub(mgr._on_backend_status)
+    first = QueueItem(track_id="t1", media_file_id=None, source={"kind": "track"}, title="One", artist="A",
+                      album_id="alb")
+    first.play = {"kind": "proxy", "token": "tok1", "lane": True}
+    mgr.queue.replace([first])
+    monkeypatch.setattr(mgr, "_latest_status", {"state": "stopped"})
+    mgr._emit_idle_status()
+    st = mgr.latest_status
+    assert (st["preview"], st["preview_track_id"], st["album_id"]) == (True, "t1", "alb")
+
+
 def test_the_spot_a_stopped_output_resumes_is_its_items_slot_on_the_queue_the_status_is_read_with():
     """B-470: an output says the spot its Play resumes as it builds its
     status; an edit that commits before the manager reads the queue moved it

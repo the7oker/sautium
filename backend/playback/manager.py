@@ -217,6 +217,9 @@ class PlaybackManager:
         self._slots: list = []
         self._slots_at = 0          # the queue version they were read at
         self._slots_version = 0
+        # Readings of the rows in the order they began: a later one stored,
+        # an earlier one is stale (_slots_changed)
+        self._slots_begun = self._slots_kept = 0
         self._slots_lock = threading.Lock()
         # A Play of streamed slots: whether its first ones failed with nothing
         # played — said once, then once more when all of them failed
@@ -748,6 +751,7 @@ class PlaybackManager:
             if prev_idx >= 1:
                 self._anchor_item, self._anchor_slot = self.queue.item_at(prev_idx), prev_idx
             self.lane.maintain()
+            self._slots_changed()       # the rows are told against the anchor (B-480)
             logger.info("playback backend activated: %s", backend.id)
             return told
 
@@ -828,12 +832,20 @@ class PlaybackManager:
         """What a streamed row shows may have moved (a fetch began, passed a
         tenth, ended; a slot landed or failed; the queue changed): read again,
         and told when it did — never a queue version, which repaints the
-        sheet."""
+        sheet. Its callers' threads race (the proxy's hooks, the lane's, the
+        status handler's anchor move): a reading begun before one already
+        kept read what that one read, or less — never kept over it."""
+        with self._slots_lock:
+            self._slots_begun += 1
+            begun = self._slots_begun
         version = self.queue.version
         slots = self.lane.slots()
         if self.queue.version != version:
             return              # an edit meanwhile: its own reading follows (_lane_follows)
         with self._slots_lock:
+            if begun < self._slots_kept:
+                return
+            self._slots_kept = begun
             if (version, slots) == (self._slots_at, self._slots):
                 return
             self._slots, self._slots_at = slots, version
@@ -1917,6 +1929,8 @@ class PlaybackManager:
             "album_id": first.album_id,
             "provider": first.provider if first.stream_token else None,
             "excerpt": bool(first.excerpt) if first.stream_token else False,
+            # as a playing stream's status names it: the track Now Playing draws (B-478)
+            "preview_track_id": first.track_id if first.stream_token else None,
             "output": self.output_info,
             "ui_build": ui_build(),
         }
