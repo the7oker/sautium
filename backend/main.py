@@ -1545,6 +1545,11 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Background enrichment autostart failed: {e}")
 
+    # A launcher's model stack, where it is missing: installed in the
+    # background and attached at its end, without a restart (FIRST-RUN-1)
+    import ml_stack
+    ml_stack.startup()
+
     # The sealing owner: author-signs on every producer's wake, Worker-stamps
     # on its own cadence (notary.py). The startup wake is the catch-up for
     # whatever was sealed or shed while the backend was down — a canon
@@ -1598,6 +1603,9 @@ async def lifespan(app: FastAPI):
     background_enrichment = sys.modules.get("background_enrichment")
     if background_enrichment is not None:
         background_enrichment.stop()
+    ml_stack = sys.modules.get("ml_stack")
+    if ml_stack is not None:
+        ml_stack.close()
     _cancel_analysis_run()
     # Imported at the start unless that failed (said there): never again here
     streaming_service = sys.modules.get("streaming.service")
@@ -3285,6 +3293,11 @@ def _join_passes() -> None:
     background_enrichment = sys.modules.get("background_enrichment")
     if background_enrichment is not None:
         background_enrichment.join()
+    # A launcher's model stack on its way in: a step that imports torch (the
+    # attach) is waited for as a pass is (B-293)
+    ml_stack = sys.modules.get("ml_stack")
+    if ml_stack is not None:
+        ml_stack.join()
 
 
 def _notify_library_subs_safe():

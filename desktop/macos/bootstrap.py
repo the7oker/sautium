@@ -18,7 +18,9 @@ Stdlib only — the runtime this installs is where third-party code starts.
 """
 
 import hashlib
+import json
 import os
+import platform
 import queue
 import shutil
 import subprocess
@@ -120,9 +122,16 @@ def installed_build_id() -> str:
     return marker.read_text(encoding="utf-8").strip()
 
 
+def core_lock(tree: Path = APP_DIR) -> Path:
+    """The lock whose core the shared runtime takes (desktop/locks.py): the
+    backend's packages and the launcher's, resolved together at release time."""
+    arch = "arm64" if platform.machine() == "arm64" else "x86_64"
+    return tree / "backend" / "locks" / f"macos-{arch}.json"
+
+
 def requirements_hash(tree: Path = APP_DIR) -> str:
     req = tree / "desktop" / "requirements.txt"
-    return hashlib.sha256(req.read_bytes()).hexdigest()
+    return hashlib.sha256(req.read_bytes() + core_lock(tree).read_bytes()).hexdigest()
 
 
 def runtime_current() -> bool:
@@ -285,9 +294,17 @@ def install_deps(report: Callable[[str], None], tree: Path = APP_DIR) -> None:
     if DEPS_MARKER.exists() and DEPS_MARKER.read_text().strip() == requirements_hash(tree):
         return
     report("Installing launcher dependencies…")
+    # At the versions of the release's lock: the backend lays in the rest of
+    # its core at those (service_manager._ensure_backend_deps), into this
+    # same runtime, and must find nothing of the launcher's to replace while
+    # the launcher runs
+    lock = json.loads(core_lock(tree).read_text(encoding="utf-8"))
+    constraints = ROOT / ".launcher_constraints.txt"
+    constraints.write_text("".join(f"{p['name']}=={p['version']}\n" for p in lock["packages"]
+                                   if p["partition"] == "core"), encoding="utf-8")
     run_streamed(
         [str(RUNTIME_PYTHON), "-m", "pip", "install", "--disable-pip-version-check",
-         "-r", str(tree / "desktop" / "requirements.txt")],
+         "-r", str(tree / "desktop" / "requirements.txt"), "-c", str(constraints)],
         report,
     )
     DEPS_MARKER.write_text(requirements_hash(tree))

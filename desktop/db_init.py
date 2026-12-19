@@ -26,7 +26,7 @@ import psycopg2.extras
 from psycopg2 import sql
 
 from desktop.config_manager import LOOPBACK
-from desktop.downloads import fetch
+from desktop.downloads import Refused, fetch
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +235,12 @@ def get_pg_bin_dir() -> Path:
     )
 
 
+# What the node runs of EDB's zip: the server, its libraries and its share.
+# pgAdmin 4 alone is 704 MB in 17.6 k files of the zip's 900 MB in 20.5 k
+# (FIRST-RUN-1 § 1.1, measured on Windows with Defender scanning each file).
+PG_ZIP_PARTS = ("pgsql/bin/", "pgsql/lib/", "pgsql/share/")
+
+
 def download_portable_postgres(progress_cb: Optional[Callable] = None) -> bool:
     """Download/install PostgreSQL (Windows: portable zip, macOS: Homebrew)."""
     if IS_MACOS:
@@ -266,7 +272,7 @@ def download_portable_postgres(progress_cb: Optional[Callable] = None) -> bool:
 
     try:
         if progress_cb:
-            progress_cb("Downloading PostgreSQL (~200 MB)...")
+            progress_cb("Downloading PostgreSQL (~340 MB)...")
 
         def _progress(done, total):
             if total > 0 and progress_cb:
@@ -280,12 +286,9 @@ def download_portable_postgres(progress_cb: Optional[Callable] = None) -> bool:
             progress_cb("Extracting PostgreSQL...")
 
         with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(str(project_root))
+            zf.extractall(str(project_root), [m for m in zf.namelist() if m.startswith(PG_ZIP_PARTS)])
 
         logger.info(f"PostgreSQL extracted to {project_root / 'pgsql'}")
-
-        # Also download pgvector extension
-        _download_pgvector(project_root / "pgsql", progress_cb)
 
         if progress_cb:
             progress_cb("PostgreSQL installed!")
@@ -302,25 +305,22 @@ def download_portable_postgres(progress_cb: Optional[Callable] = None) -> bool:
         zip_path.unlink(missing_ok=True)
 
 
-def _download_pgvector(pgsql_dir: Path, progress_cb: Optional[Callable] = None) -> bool:
-    """Download and install pgvector extension into portable PostgreSQL."""
-    # On macOS pgvector is installed via Homebrew alongside PostgreSQL
-    if IS_MACOS:
-        return True
-
+def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[str]:
+    """pgvector in Windows' portable PostgreSQL: None once it is there,
+    otherwise the line that says why the node cannot start. Not optional:
+    the schema (migration 001) creates the extension on every node. Asked at
+    every start, so a download that failed once is tried again."""
+    from desktop.utils import get_project_root
+    pgsql_dir = get_project_root() / "pgsql"
     ext_dir = pgsql_dir / "share" / "extension"
     if (ext_dir / "vector.control").exists():
-        logger.info("pgvector already installed")
-        return True
+        return None
 
     zip_path = pgsql_dir.parent / "_pgvector_download.zip"
-
     try:
         if progress_cb:
             progress_cb("Downloading pgvector extension...")
-
         fetch("pgvector", zip_path)
-
         if progress_cb:
             progress_cb("Installing pgvector...")
 
@@ -333,28 +333,24 @@ def _download_pgvector(pgsql_dir: Path, progress_cb: Optional[Callable] = None) 
             # Copy files to correct locations
             lib_dir = pgsql_dir / "lib"
             ext_dir.mkdir(parents=True, exist_ok=True)
-
             for f in tmp_path.rglob("*.dll"):
                 shutil.copy2(f, lib_dir / f.name)
                 logger.info(f"Installed {f.name} -> {lib_dir}")
-            for f in tmp_path.rglob("*.control"):
-                shutil.copy2(f, ext_dir / f.name)
-                logger.info(f"Installed {f.name} -> {ext_dir}")
+            # The control file last: its presence is what says "installed"
             for f in tmp_path.rglob("*.sql"):
                 shutil.copy2(f, ext_dir / f.name)
                 logger.info(f"Installed {f.name} -> {ext_dir}")
-
-        logger.info("pgvector extension installed successfully")
-        return True
-
-    except Exception as e:
-        logger.warning(f"Failed to download pgvector: {e}. Embedding search will be unavailable.")
-        if progress_cb:
-            progress_cb(f"pgvector download failed (non-critical): {e}")
-        return False
-
+            for f in tmp_path.rglob("*.control"):
+                shutil.copy2(f, ext_dir / f.name)
+                logger.info(f"Installed {f.name} -> {ext_dir}")
+    except (OSError, zipfile.BadZipFile, Refused) as e:
+        logger.error(f"pgvector was not installed: {e}")
+        return (f"pgvector, the database's search extension, did not download ({e}). Sautium cannot "
+                "start without it: check the internet connection, then start Sautium again.")
     finally:
         zip_path.unlink(missing_ok=True)
+    logger.info("pgvector extension installed successfully")
+    return None
 
 
 # ================================================================
@@ -1528,6 +1524,10 @@ def full_init(
                 "Failed to install PostgreSQL. "
                 "Check your internet connection and try again."
             )
+    if IS_WINDOWS:
+        failure = ensure_pgvector_windows(progress_cb)
+        if failure is not None:
+            raise RuntimeError(failure)
 
     initialize_cluster(password, progress_cb=progress_cb)
     start_postgres(port=port)

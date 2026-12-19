@@ -20,7 +20,7 @@ from typing import Optional
 
 import customtkinter as ctk
 
-from desktop.api_client import BackendAPIClient, library_wake
+from desktop.api_client import BackendAPIClient, library_wake, models_stage_word
 from desktop.config_manager import load_config, save_config, update_config
 from desktop.node_identity import IdentitySettling
 from desktop.service_manager import ServiceManager
@@ -28,6 +28,26 @@ from desktop.utils import (get_local_ip, get_project_root, get_tailscale_ip,
                            generate_qr_ctk, watch_session_end, watch_signals)
 
 logger = logging.getLogger(__name__)
+
+
+def models_stage_line(answer: dict) -> str:
+    """The launcher's line for GET /api/settings/hardware/models/stage."""
+    stage = answer.get("stage") or {}
+    phase = stage.get("phase")
+    if phase == "downloading" and stage.get("total"):
+        return (f"Installing AI models in the background — {stage['done'] / 1024 ** 3:.1f} of "
+                f"{stage['total'] / 1024 ** 3:.1f} GB")
+    if phase in ("waiting", "unpacking", "checking"):
+        return "Installing AI models in the background…"
+    if phase == "failed":
+        return "AI models not installed: see More › This machine in the app"
+    if answer["device"] in ("cuda", "mps"):
+        return f"GPU: {answer['accel_name']}"
+    if answer["models"] == "on":
+        return "GPU: not available (CPU mode)"
+    if answer["models"] == "off":
+        return "AI models: off (see More › This machine in the app)"
+    return "GPU: torch not available"
 
 # 636 = the 606 the buttons and QR block needed, plus the folder caption
 # (11 px label + 14 px gap) under "Choose Music Folder…"; + 32 for the two
@@ -340,9 +360,12 @@ class LauncherApp(ctk.CTk):
         self._btn_update.pack(pady=3)
 
         # Progress / status message
+        # Wrapped: a start that stops says why here, and a reason longer than
+        # the window (pgvector's download, a migration's error) was cut at
+        # both ends, its way out with it
         self._progress_text = ctk.CTkLabel(
             self, text="", text_color="gray",
-            font=ctk.CTkFont(size=11),
+            font=ctk.CTkFont(size=11), wraplength=WINDOW_WIDTH - 40, justify="center",
         )
         self._progress_text.pack(pady=(5, 0))
         if self._key_words:
@@ -545,29 +568,17 @@ class LauncherApp(ctk.CTk):
         self._services_ready = True
         port = self.config.get("ports", {}).get("web", 8000)
 
-        # Check GPU status via backend Python (torch is in python312, not launcher)
-        gpu_text = ""
-        try:
-            backend_python = self.service_manager._get_backend_python()
-            gpu_check = subprocess.run(
-                [backend_python, "-c",
-                 "import torch; print(f'GPU: {torch.cuda.get_device_name(0)}') "
-                 "if torch.cuda.is_available() else print('GPU: not available (CPU mode)')"],
-                capture_output=True, text=True, timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-            gpu_text = gpu_check.stdout.strip() if gpu_check.returncode == 0 else "GPU: torch not available"
-        except Exception:
-            gpu_text = "GPU: check failed"
-
         self._set_status("running", "All services running")
         self._btn_open.configure(state="normal")
         self._btn_scan.configure(state="normal", text=self._scan_button_label())
         self._folder_caption.configure(text=self._folder_caption_text())
-        self._progress_text.configure(text=gpu_text)
+        self._progress_text.configure(text="")
 
         # Connect API client to the right port
         self.api_client.set_port(port)
+        # The GPU line, or the AI models on their way in: the backend's word,
+        # read now and at each move of the stack (_on_models_stage)
+        self._on_models_stage()
         threading.Thread(target=self._read_folders, daemon=True, name="library-folders").start()
 
         # QRs carry a pairing code so scanning the phone straight into a
@@ -646,6 +657,25 @@ class LauncherApp(ctk.CTk):
         threading.Thread(target=_consume,
                          args=("/api/events", self._on_library_event, library_wake),
                          daemon=True).start()
+        # ...and so does the model stack's word on its way in (backend/ml_stack.py)
+        threading.Thread(target=_consume,
+                         args=("/api/events", self._on_models_stage, models_stage_word),
+                         daemon=True).start()
+
+    def _on_models_stage(self):
+        """The window's line under the buttons: the AI models installing in
+        the background while they do, the accelerator the node runs on
+        otherwise. Read off the Tk thread."""
+        def read():
+            answer = self.api_client.models_stage()
+            if answer is None or self._shutting_down:
+                return
+            try:
+                self.ui_call(lambda: self._progress_text.configure(text=models_stage_line(answer)))
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=read, daemon=True, name="models-stage").start()
 
     def _on_library_event(self):
         """A scan or enrich worker reached a checkpoint. Only a scan this

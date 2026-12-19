@@ -378,6 +378,12 @@ def library_wake(message: dict) -> bool:
     return message.get("t") == "library" and message.get("d", {}).get("event") == "wake"
 
 
+def models_stage_word(message: dict) -> bool:
+    """The word that a launcher's model stack moved on its way in
+    (backend/ml_stack.py), among the messages of /api/events."""
+    return message.get("t") == "library" and message.get("d", {}).get("event") == "models_stage"
+
+
 class BackendAPIClient:
     """Client for the local backend API (plain HTTP on loopback, HMAC-signed)
     or a peer node (HTTPS pinned to the node key).
@@ -617,6 +623,9 @@ class BackendAPIClient:
         the pinned one, or the one a pinned handshake refused (another node
         answers at this address); None while none was met."""
         return peer_auth.seen_pubkey(self._ssl_ctx) if self._ssl_ctx is not None else None
+
+    def models_stage(self) -> Optional[dict]:
+        return self._get_json("/api/settings/hardware/models/stage")
 
     def get_health(self) -> Optional[dict]:
         """Fetch health status from GET /health. For a peer this is also

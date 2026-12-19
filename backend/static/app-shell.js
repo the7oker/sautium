@@ -22022,10 +22022,58 @@
   }
 
   // The profile's name as a person meets it: the tier, or "Nano" where the
-  // tier is lite and no model runs (the owner, 2026-11-18).
+  // tier is lite and no model runs (the owner, 2026-11-18) — and while a
+  // launcher installs its models, the tier they will make it (FIRST-RUN-1).
   function hwProfileName(hw) {
+    const stage = hw.models_stage;
+    if (hw.nano && stage && MODELS_ON_THE_WAY.has(stage.phase)) {
+      return `Nano — until the AI models are installed (then ${PROFILE_DISPLAY_NAMES[stage.tier] || stage.tier})`;
+    }
     return hw.nano ? 'Nano' : (PROFILE_DISPLAY_NAMES[hw.profile] || hw.profile || '?');
   }
+
+  // A launcher's model stack on its way in (backend/ml_stack.py): the
+  // phases the row says, and its sizes in the units the OS file manager
+  // shows (fmtBytes's).
+  const MODELS_ON_THE_WAY = new Set(['downloading', 'waiting', 'unpacking', 'checking']);
+  const _gib = n => (Number(n || 0) / 1024 ** 3).toFixed(1);
+
+  function hwModelsStageLine(stage) {
+    const f = stage.failure || {};
+    switch (stage.phase) {
+      case 'downloading':
+        return `Installing — ${_gib(stage.done)} of ${_gib(stage.total)} GB. The library, the player and `
+          + 'HQPlayer work now; search by sound and analysis start when the models land.';
+      case 'waiting':
+        return 'Downloaded. Installing waits while HQPlayer plays on this machine, and goes on at the next pause.';
+      case 'unpacking':
+        return `Installing — unpacking (${stage.step} of ${stage.steps})`;
+      case 'checking':
+        return 'Checking that the models run on this machine…';
+      case 'failed':
+        if (f.kind === 'disk') {
+          const need = Math.ceil(f.need / 1024 ** 3), free = Math.floor(f.free / 1024 ** 3);
+          return `Not installed: needs ${need} GB free${f.where ? ` on ${f.where}` : ' on this Mac\'s disk'}, `
+            + `${free} GB free.`;
+        }
+        if (f.kind === 'download') return 'Not installed: the download stopped. It goes on from where it stopped.';
+        if (f.kind === 'refused') return 'Not installed: a downloaded file was not the one this release names, and was removed.';
+        if (f.kind === 'error') return `Not installed: the install stopped on an error (${f.detail}).`;
+        return `Not installed: the models did not start on this machine (${f.detail || 'no word'}).`;
+      default:
+        return null;
+    }
+  }
+
+  // A launcher's models installed and attached in the background: said
+  // once, wherever the person is (the row shows the switch from then on)
+  let _modelsArrivedSaid = false;
+  libraryWake.onEvent('models_stage', said => {
+    if (!said || said.phase !== 'done' || !said.attached || _modelsArrivedSaid) return;
+    _modelsArrivedSaid = true;
+    notices.toast({ kind: 'success', key: 'models.installed', title: 'AI models are installed',
+                    text: 'Search by sound and analysis are on.' });
+  });
 
   // The "AI models" row: the owner's switch, or why there is none to move.
   // A node the setup made Nano is told what it is and that nothing is
@@ -22035,9 +22083,27 @@
   // its compose file builds the models in, so absent there is an image they
   // do not load in.
   function hwModelsRow(hw) {
-    const dumps = dumpsOffered(hw) ? ''
+    // Not where the switch is on and a start is all that is left (it would
+    // ask to turn on what is on)
+    const dumps = dumpsOffered(hw) || (hw.models_switch && hw.restart_required) ? ''
       : `<div class="row-stack-sub">${escapeProfileHtml(DUMPS_ON_A_FULL_NODE)}</div>`;
-    if (hw.models === 'absent') {
+    const stage = hw.models_stage;
+    const line = stage && hw.models !== 'on' ? hwModelsStageLine(stage) : null;
+    // The dumps' "turning the AI models on makes this one" is said only
+    // where the switch can still do it: not while they install, nor where
+    // no model exists for the machine
+    if (line) {
+      const failed = stage.phase === 'failed';
+      return `<div class="form-row stacked">
+        <div class="row-stack">
+          <div class="row-stack-pair">
+            <span class="row-stack-label">AI models</span>
+            <span class="row-stack-value">${failed ? 'Not installed' : 'Installing'}</span>
+          </div>${failed ? '<button class="profile-btn secondary" type="button" data-action="models-install">Try again</button>' : ''}
+        </div>
+        <div class="row-stack-sub">${escapeProfileHtml(line)}</div></div>`;
+    }
+    if (hw.models === 'absent' && !(stage && stage.download_bytes)) {
       const full = window.Sautium.consoleCommand('setup --preset full');
       const why = !hw.restartable ? 'Not available: no AI models exist for this machine.'
         : !full
@@ -22050,11 +22116,18 @@
             + '10 GB, and needs 25 GB of free disk and 8 GB of memory to work well).'
           : 'Off — this install was set up without the models. On the machine, run: ' + full.said;
       return `<div class="form-row stacked"><div class="row-stack"><span class="row-stack-label">AI models</span></div>
-        <div class="row-stack-sub">${escapeProfileHtml(why)}</div>${dumps}</div>`;
+        <div class="row-stack-sub">${escapeProfileHtml(why)}</div>${hw.restartable ? dumps : ''}</div>`;
     }
     const on = !!hw.models_switch;
     const pending = hw.restart_required
       ? `<div class="row-stack-sub">${on ? 'On' : 'Off'} from the next start of Sautium.</div>` : '';
+    // Why the CUDA build was refused: no CUDA at all (the driver), or a GPU
+    // that answered and could not run it (its error)
+    const cpuBuild = hw.models === 'on' && stage && stage.cuda_refused
+      ? `<div class="row-stack-sub">${escapeProfileHtml(stage.cuda_refused_detail
+        ? `Installed for the processor: PyTorch's CUDA build did not run on this graphics card (${stage.cuda_refused_detail}).`
+        : 'Installed for the processor: the graphics driver is older than PyTorch needs (NVIDIA R525 or newer).')}</div>`
+      : '';
     return `<div class="form-row stacked">
         <div class="row-stack">
           <div class="row-stack-pair">
@@ -22062,7 +22135,7 @@
             <span class="row-stack-value">${hw.models === 'on' ? 'On' : 'Off on this machine'}</span>
           </div>
           <button class="profile-btn secondary" type="button" data-action="models-switch" data-on="${on ? '0' : '1'}">${on ? 'Turn off' : 'Turn on'}</button>
-        </div>${pending}${dumps}</div>`;
+        </div>${pending}${cpuBuild}${dumps}</div>`;
   }
 
   // The "Models in memory" row: whether the models stay loaded or are given
@@ -22498,6 +22571,18 @@
     };
   }
 
+  // The profile's name on the row's right; the longer line a launcher says
+  // while its models install goes under the label, where it can wrap
+  function hwProfileRow(hw) {
+    const name = escapeProfileHtml(hwProfileName(hw)) + (hw.source === 'env' ? ' · env override' : '');
+    if (!(hw.nano && hw.models_stage && MODELS_ON_THE_WAY.has(hw.models_stage.phase))) {
+      return `<div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${name}</span></div>`;
+    }
+    return `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
+        <span class="row-stack-label">Hardware profile</span>
+        <span class="row-stack-value">${name}</span></div></div></div>`;
+  }
+
   function machineHardwareGroup(hw, sync, host, floor) {
     const d = hw.detected || {};
     const machine = hw.machine ? `<div class="form-row stacked"><div class="row-stack"><div class="row-stack-pair">
@@ -22511,7 +22596,7 @@
     return settingsGroup({ label: 'Hardware', cardAttrs: 'data-guide="this_node"', buttons: power.buttons,
                            extra: power.note, rows: `${machine}
       ${machinePowerRows(hw.power)}
-      <div class="form-row"><span class="form-label">Hardware profile</span><span class="form-value">${escapeProfileHtml(hwProfileName(hw))}${hw.source === 'env' ? ' · env override' : ''}</span></div>
+      ${hwProfileRow(hw)}
       <div class="form-row stacked"><div class="row-stack-sub">Auto-selected from this machine: ${escapeProfileHtml(_hwMachineLine(d))}. ${hw.nano
         ? 'Nothing is analysed here: sound features arrive from other Sautium nodes.'
         : 'Scales analysis, model pre-warm and background load.'}</div></div>
@@ -22739,6 +22824,14 @@
       // What the node is, and the agent's folder: the Sautium row's update
       // words and the commands it says (nothing is read again)
       libraryWake.onEvent('console', live(draw)),
+      // A launcher's models on their way in: the row and the profile line
+      // move with the word; their end is a new profile, read again
+      libraryWake.onEvent('models_stage', live(said => {
+        if (!hw || !said) return;
+        if (!MODELS_ON_THE_WAY.has(said.phase) && said.phase !== 'failed') return readHw();
+        hw = { ...hw, models_stage: said };
+        draw();
+      })),
       hqpHere.watch(live(said => { here = said; draw(); })),
     ].forEach(sub => subs.add(sub));
     // A dip of the voltage this start (power_watch raises the notice): the
@@ -22774,10 +22867,21 @@
       },
       'models-switch': async el => {
         const on = el.dataset.on === '1';
+        // A launcher takes the models without a restart (ml_stack.switch_on):
+        // installed ones at once, missing ones once they are downloaded
+        const stage = hw.models_stage;
+        const onMessage = !stage
+          ? 'Your library is then analysed here: about a day for 5 000 tracks on a small machine. '
+            + 'Models download on first use, about 4 GB. Sautium restarts.'
+          : hw.models === 'absent'
+            ? `Your library is then analysed here: about a day for ${fmtNum(5000)} tracks on a small machine. `
+              + `Sautium downloads the models in the background, about ${_gib(stage.download_bytes)} GB, `
+              + 'and turns them on once they are installed.'
+            : `Your library is then analysed here: about a day for ${fmtNum(5000)} tracks on a small machine. `
+              + 'The models turn on now.';
         const ok = await confirmDestructive(on ? {
           title: 'Turn the AI models on?',
-          message: 'Your library is then analysed here: about a day for 5 000 tracks on a small machine. '
-                 + 'Models download on first use, about 4 GB. Sautium restarts.',
+          message: onMessage,
           confirmText: 'Turn on', confirmKind: 'primary',
         } : {
           title: 'Turn the AI models off?',
@@ -22794,9 +22898,19 @@
           notices.toast({ kind: 'error', title: 'Not changed', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
           return;
         }
+        if (on && hw.models_stage) return readHw();
         if (hw.restartable) return restartNode(hw.stop_wait);
         await notifyDialog({ title: 'Restart Sautium', kind: 'info',
                              message: 'The change applies when Sautium starts again: quit it from its launcher and start it.' });
+        await readHw();
+      },
+      'models-install': async () => {
+        const r = await fetch('/api/settings/hardware/models/install', { method: 'POST' });
+        if (!r.ok) {
+          const data = await r.json().catch(() => ({}));
+          notices.toast({ kind: 'error', title: 'Not started', text: escapeHtml(data.detail || `HTTP ${r.status}`) });
+          return;
+        }
         await readHw();
       },
       'models-kept': async el => {

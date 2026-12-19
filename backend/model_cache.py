@@ -35,7 +35,7 @@ import platform
 import sys
 import threading
 import weakref
-from typing import Iterable, Union
+from typing import Callable, Iterable, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -641,14 +641,15 @@ def _give_back(model: str) -> None:
     _changed()
 
 
-def prewarm(keys: Iterable[str]) -> None:
+def prewarm(keys: Iterable[str], stop: Optional[Callable[[], bool]] = None) -> None:
     """Kept models: the profile's set loaded now, one after another,
     search-critical first (the profile's order) — so a first query does not
-    wait for its load. Stops at a change to "when needed"; a model that
-    failed is said and skipped."""
+    wait for its load. Stops at a change to "when needed", and at `stop` (a
+    launcher's attach: the node's stop, the switch turned off), between two
+    models; a model that failed is said and skipped."""
     with warming_up():
         for key in keys:
-            if not _kept:
+            if not _kept or (stop is not None and stop()):
                 return
             try:
                 get_model(key, LOADERS[key])
@@ -684,9 +685,20 @@ def store_is_own() -> bool:
     return claude_code_runner.IN_DOCKER
 
 
+def ct2_model_dir():
+    """The translator a node converted locally (translation.ensure_ct2_model
+    reads it first): beside the HF hub cache, so it rides the same
+    persistent mount (Docker: ./data/cache; launcher: ~/.cache)."""
+    import os
+    from pathlib import Path
+    hub = os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME")
+    root = Path(hub).parent if hub else Path.home() / ".cache"
+    return root / "sautium-ct2" / "madlad400-3b-mt-int8"
+
+
 def store_dirs() -> list:
     """Where this node's downloaded models lie: the Hugging Face hub cache,
-    the converted translator beside it (translation._ct2_model_dir) and
+    the converted translator beside it (ct2_model_dir) and
     torch hub's checkpoints (the instrument pair's) — each under the cache
     root of the node's user (Docker: ./data/cache); none where the cache is
     not the node's own (store_is_own). Never the node's own rows: a profile

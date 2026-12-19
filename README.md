@@ -187,8 +187,9 @@ plays.
 | GPU | none | NVIDIA ≥ 6 GB (Turing or newer) or Apple Silicon with 16 GB | NVIDIA ≥ 8 GB (Ampere or newer) or an M-Pro-class Mac |
 | What you get | Library, every output, enrichment, the peer network and chat, text and sound search (the first sound query warms the encoder for 1–3 min), similarity and radio over your own files' sound analysis (about a day per 5 000 tracks on a Raspberry Pi 5). Instrument recognition is off by default — it arrives from the network — and is yours to switch on, with this machine's estimate beside the switch. | Everything; analysing a large library is an overnight job; instrument recognition on by default, yours to switch off. | Everything, in hours to a day; serves analysis and catalogue slices to peers. |
 
-The tier is detected automatically. First run downloads ~6–8 GB of models
-(none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
+The tier is detected automatically. On Windows and macOS the app opens after
+its core (under 1 GB, a few minutes); the AI models and the stack that runs them, ~3–9 GB by
+machine, then install in the background (none on a Nano node); the optional MusicBrainz catalogue adds ~21 GB (not
 offered on Nano). Not supported: less than 8 GB RAM on Windows and macOS, a
 hard disk instead of an SSD for the full node, 32-bit systems.
 

@@ -28,7 +28,11 @@ from desktop.icon import render_icon  # noqa: E402
 BUILD = BUILD_DIR / "macos"
 ENTITLEMENTS = Path(__file__).parent / "macos" / "entitlements.plist"
 BUNDLE_ID = "net.sautium.launcher"
-MIN_MACOS = "12.0"
+# PyTorch 2.12's only Apple-silicon wheel for CPython 3.12 is macosx_14_0_arm64, and
+# macOS 12-13 get no security fixes: the owner's answer of 2026-12-19 (FIRST-RUN-1
+# D10) raised the app's floor to 14 rather than run such a Mac without its models.
+# An Intel Mac on 14 or later installs and runs without them, as before.
+MIN_MACOS = "14.0"
 
 RUNTIME_PRUNE = ("lib/python3.12/idlelib", "lib/python3.12/turtledemo",
                  "lib/python3.12/test", "share/man")

@@ -499,6 +499,12 @@ def _this_machine() -> Dict[str, Any]:
             "gpu": hw.accel_name, "ram_gb": round(hw.ram_gb, 1) if hw.ram_gb else None}
 
 
+def machine_changed() -> None:
+    """The profile was resolved again in this process (a launcher's model
+    stack attached, ml_stack.attach): the GPU it names is read anew."""
+    _this_machine.cache_clear()
+
+
 # What Desktop 6.2.3 writes for its three-state CUDA box: "1" the fully
 # checked box (filters and convolution, observed 2026-10-02), the word
 # "convolution" the grayed one (observed 2026-10-03); "0" the clear box.

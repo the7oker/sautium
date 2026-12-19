@@ -54,6 +54,58 @@ images. The launcher's own layout is `docs/RELEASING.md` and
 - **libtorrent** for DHT (NOT pure-python `kademlia` — incompatible with BT DHT)
 - **Inno Setup** for the Windows installer (`desktop/installer/sautium.iss`)
 
+### A launcher's packages: one lock, two partitions (FIRST-RUN-1)
+
+Since 2026-12-19 no launcher resolves a requirement: a release carries one
+lock per platform (`backend/locks/<variant>.json` — `win-amd64-cpu`,
+`win-amd64-cu126`, `macos-arm64`, `macos-x86_64`; `desktop/locks.py` reads
+them, `desktop/lock_split.py` makes them, RELEASING § "The package locks"),
+each wheel by its URL, SHA-256 and size, in two partitions: the **core**
+(every package the backend starts with, and every one carrying a `.pth`)
+and the **model stack** (torch and what only it needs; none on an Intel
+Mac). No package and no top-level name is in both
+(`tests/test_locks.py`).
+- **Stage 1, the launcher** (`service_manager._ensure_backend_deps`): what
+  the runtime lacks of the core is fetched (`downloads.fetch_wheels`: four
+  at a time, each checked as it arrives, a break resumed from its `.part`
+  by Range), checked again and laid in by `pip install --no-index
+  --no-deps`; only a copy in site-packages counts as installed (the
+  stack's folder takes its own with it); the record
+  (`.sautium-backend-deps` in site-packages) is the core partition's hash,
+  this release's stacks' names and where the stack runs from. A
+  Mac's launcher packages are installed under the core
+  lock's versions as constraints (`macos/bootstrap.install_deps`), so the
+  shared runtime holds one version of each.
+- **Stage 2, the backend** (`backend/ml_stack.py`): the stack into
+  `<app>/ml/<partition hash[:12]>/`, wheel by wheel (`pip --target` into
+  `ml/tmp`, merged; `ml/state.json` names the laid ones), then a check in a
+  fresh process (torch's device op). Only a passed check writes the pointer
+  `sautium-ml.pth` in the runtime's site-packages — by a file's replace —
+  and `ml/state.json`'s `ready`; the next start's stage 1 writes the
+  pointer again from `ready`, or removes it when its folder is gone. A
+  start clears the folders no pointer names, never one on the path, and
+  stage 1's wheels. The backend keeps `ml/state.json` in memory and writes
+  it alone (Windows refuses to replace a file another thread holds open).
+- **A stack runs only on the core it was resolved with** (since 2026-12-19,
+  FIRST-RUN-1 P5, main's rule): stage 1 keeps the pointer only where the
+  ready folder's name is one of this release's stacks
+  (`locks.stack_partitions`: on Windows the CUDA build's and the
+  processor's); an update whose lock moved the stack starts Nano, and stage
+  2 lays in the new folder and attaches it live. The disk is then asked for
+  the pre-warm models the Hugging Face cache lacks, not those it holds.
+- **A runtime from before the split** has the stack in its site-packages:
+  stage 1 keeps that copy only where it is, whole, one of this release's
+  stacks (each version the lock's) — stage 2 then builds the folder beside
+  it without attaching, and the next start uninstalls the old copy —;
+  otherwise it uninstalls it at once and the node starts Nano until stage 2
+  attaches this release's. pip removes package by package: a file another
+  program holds that stops it leaves part of the old copy, logged, and the
+  node starts all the same; the backend runs no stack the leftovers would
+  shadow (`ml_stack.foreign`: the stack's packages on the path make one of
+  this release's stacks whole, or none runs) — Nano, the stack built and
+  not attached, "On from the next start of Sautium" — and the next start
+  removes the rest and takes it.
+
 ---
 
 ## The Docker node's runtime layout

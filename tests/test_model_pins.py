@@ -398,7 +398,7 @@ def test_the_translators_tokenizer_comes_from_the_model_it_runs(madlad, monkeypa
     """The prebuilt snapshot holds its tokenizer whole; a local conversion has
     none, and takes the pinned source's."""
     t = madlad.translation
-    model_dir = t._ct2_model_dir() if which == "converted" else madlad.tmp / "snapshot"
+    model_dir = model_cache.ct2_model_dir() if which == "converted" else madlad.tmp / "snapshot"
     monkeypatch.setattr(t, "ensure_ct2_model", lambda: model_dir)
     loaded = []
     monkeypatch.setattr(t.AutoTokenizer, "from_pretrained",

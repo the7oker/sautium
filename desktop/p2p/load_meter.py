@@ -778,6 +778,14 @@ class LoadMeter:
         self._last_key = None
         self.updated_at = datetime.now(timezone.utc)
 
+    def retier(self, profile: str) -> None:
+        """The node's profile changed in this process: a launcher's model
+        stack attached without a restart (backend/ml_stack.py) — the ceiling
+        is the new tier's from the next sample on."""
+        with self._lock:
+            self.profile = profile
+            self.ceiling = CEILING_CPU.get(profile, CEILING_CPU["standard"])
+
     # -- lifecycle -------------------------------------------------------------
 
     def start(self) -> None:

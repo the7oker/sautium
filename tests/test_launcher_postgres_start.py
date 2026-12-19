@@ -6,7 +6,8 @@ server already running is first waited for until it takes connections, the
 wait a start of its own has: `pg_ctl status` says running for a server that
 crashed and is recovering, which answers every login "not yet" (57P03) —
 never a reason a person is shown. The server here is a stand-in on
-loopback that speaks the start of PostgreSQL's protocol."""
+loopback that speaks the start of PostgreSQL's protocol. On Windows,
+pgvector's own download comes before any of it (FIRST-RUN-1)."""
 
 import socket
 import struct
@@ -124,3 +125,65 @@ def test_a_database_that_cannot_be_set_up_stops_the_start(start, monkeypatch):
 
     assert start(StandInServer(not_yet=0), []) == (
         'The database could not be set up: extension "vector" is not available')
+
+
+def _pgvector_zip(path):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("pgvector/lib/vector.dll", b"MZ")
+        zf.writestr("pgvector/share/extension/vector--0.8.1.sql", b"-- vector")
+        zf.writestr("pgvector/share/extension/vector.control", b"default_version = '0.8.1'")
+
+
+def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_next(
+        tmp_path, monkeypatch):
+    """Windows' portable PostgreSQL has no pgvector of its own: its download
+    is asked at every start until its control file is in place, and one that
+    fails stops the start with a line a person can act on, before the cluster
+    is touched — never a node that comes up to fail at CREATE EXTENSION."""
+    import types
+    import urllib.error
+
+    from desktop import service_manager, utils
+
+    monkeypatch.setattr(service_manager, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(utils, "get_project_root", lambda: tmp_path)
+    (tmp_path / "pgsql" / "lib").mkdir(parents=True)
+    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    reached = []
+    monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: reached.append("cluster"))
+    monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "wait_until_accepting", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: reached.append("database"))
+    monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
+    monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
+    asked = []
+
+    def offline(name, dest, progress=None):
+        asked.append(name)
+        raise urllib.error.URLError("getaddrinfo failed")
+
+    monkeypatch.setattr(db_init, "fetch", offline)
+    sm = ServiceManager({"ports": {"web": 18999, "postgres": 5999}})
+
+    said = sm._start_postgres(None)
+    assert said.startswith("pgvector, the database's search extension, did not download (")
+    assert said.endswith("check the internet connection, then start Sautium again.")
+    assert asked == ["pgvector"] and reached == []
+    ext = tmp_path / "pgsql" / "share" / "extension"
+    assert not (ext / "vector.control").exists()
+
+    def online(name, dest, progress=None):
+        asked.append(name)
+        _pgvector_zip(dest)
+        return dest
+
+    monkeypatch.setattr(db_init, "fetch", online)
+    assert sm._start_postgres(None) is None
+    assert asked == ["pgvector", "pgvector"] and reached == ["cluster", "database"]
+    assert (tmp_path / "pgsql" / "lib" / "vector.dll").exists()
+    assert (ext / "vector.control").exists() and (ext / "vector--0.8.1.sql").exists()
+    assert not (tmp_path / "_pgvector_download.zip").exists()
+
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("pgvector fetched again"))
+    assert sm._start_postgres(None) is None

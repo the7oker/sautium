@@ -7,9 +7,9 @@ Manages three processes:
 3. Playback tracker (optional, if HQPlayer enabled)
 """
 
+import json
 import logging
 import os
-import platform
 import secrets
 import select
 import shutil
@@ -30,11 +30,6 @@ logger = logging.getLogger(__name__)
 
 # A backend that survived this long crashed on its own trouble, not a boot
 # loop — the restart budget resets.
-# What the backend's runtime installs, in one pip resolution: the node's
-# packages and the model stack (an image built with MODELS=0 reads the first
-# alone; here the second's own markers leave out what a platform has no wheel of)
-BACKEND_REQUIREMENTS = ("requirements.txt", "requirements-ml.txt")
-
 _STABLE_UPTIME_SECONDS = 300
 _MAX_CRASH_RESTARTS = 3
 # The backend announces itself bound (desktop/backend_serve.py). The window
@@ -134,7 +129,7 @@ class ServiceManager:
         from desktop.db_init import (
             start_postgres, is_postgres_running, run_migrations,
             get_pg_bin_dir, download_portable_postgres, initialize_cluster,
-            create_database, wait_until_accepting,
+            create_database, ensure_pgvector_windows, wait_until_accepting,
         )
 
         port = self.ports.get("postgres", 5432)
@@ -145,6 +140,10 @@ class ServiceManager:
         if sys.platform in ("win32", "darwin"):
             if not download_portable_postgres(progress_cb):
                 return "PostgreSQL could not be installed"
+            if sys.platform == "win32":
+                failure = ensure_pgvector_windows(progress_cb)
+                if failure is not None:
+                    return failure
         else:
             try:
                 get_pg_bin_dir()
@@ -249,189 +248,182 @@ class ServiceManager:
         return download_embedded_python(progress_cb)
 
     def _ensure_backend_deps(self, progress_cb: Optional[Callable] = None) -> Optional[str]:
-        """Install backend dependencies if missing or out-of-date: None when
-        they are in place, otherwise why not.
+        """The backend runtime's packages — the core partition of this
+        platform's lock (desktop/locks.py) — in place: None once they are,
+        otherwise why not. Stage 1 of a first run (FIRST-RUN-1): the model
+        stack is the backend's to install, in the background, into a folder
+        of its own (backend/ml_stack.py), so the app opens after ~0.7 GB.
 
-        Skip-fast condition: a marker inside the interpreter's own
-        site-packages (_deps_marker) holds the SHA-256 of the requirements
-        files (the node's packages and the model stack, requirements-ml.txt)
-        from the last successful install into it. If it matches the current
-        files, the environment is up to date and we return immediately.
-        Any change to either (added/removed/version-bumped package)
-        invalidates the marker and forces one `pip install -r` of both,
-        which top-ups whatever is missing.
-        """
-        # Ensure embedded Python 3.12 is available
+        No resolver runs: the wheels of the packages missing, or installed
+        at another version, are fetched (desktop/downloads.fetch_wheels: four
+        at a time, each checked against the lock as it arrives), checked
+        again right before pip sees them, and laid in by pip with no index
+        and no dependencies of its own. The record in the runtime's own
+        site-packages (_deps_marker) holds the core's hash, this release's
+        model stacks and whether the stack runs from its folder: a match is a
+        start with nothing to do (a release that moves the stack alone is
+        none: its old copy is not this release's).
+
+        A stack runs only on the core it was resolved with (FIRST-RUN-1 P5):
+        a folder of another release's stack loses its pointer
+        (python_env.ensure_ml_pth), and the copy a launcher from before the
+        split left in site-packages stays only while it is, whole, one of
+        this release's stacks — otherwise it is uninstalled now, and the node
+        starts without the models until stage 2 attaches this release's.
+        Once the folder runs, the old copy goes either way; what an uninstall
+        a held file stopped leaves, the next start removes."""
         if not self._ensure_backend_python(progress_cb):
             return "No Python for the backend"
         # Installs provisioned before the .pth existed get it here, every
         # start — cheap, and the backend's `desktop.*` imports depend on it.
-        from desktop.python_env import ensure_project_pth
+        from desktop import locks
+        from desktop.python_env import ensure_ml_pth, ensure_project_pth, ml_dir
         ensure_project_pth()
 
         python = self._get_backend_python()
         logger.info(f"Backend Python for deps: {python}")
-
-        req_files = [self._backend_dir / name for name in BACKEND_REQUIREMENTS]
-        for req_file in req_files:
-            if not req_file.exists():
-                logger.error(f"{req_file.name} not found: {req_file}")
-                return f"backend/{req_file.name} is missing"
-
-        import hashlib
-        from desktop.config_manager import get_data_dir
-        req_hash = hashlib.sha256(b"".join(f.read_bytes() for f in req_files)).hexdigest()
+        variant = locks.core_variant()
+        if variant is None:
+            return f"Sautium's launcher has no package lock for {sys.platform}: run the node's image"
+        lock = locks.load(variant)
+        core = locks.entries(lock, "core")
         marker = self._deps_marker(python)
         if marker is None:
             return f"The backend's Python does not start: {python}"
-        if marker.exists() and marker.read_text().strip() == req_hash:
+        site = marker.parent
+        stacks = locks.stack_partitions()
+        stack = ensure_ml_pth(site, stacks)
+        record = f"{locks.partition_hash(core)} {','.join(sorted(stacks))} {'folder' if stack else 'site'}"
+        if marker.exists() and marker.read_text().strip() == record:
             logger.info("Backend dependencies already up to date")
             return None
 
-        _cflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        is_macos = sys.platform == "darwin"
-
-        # Install PyTorch only if absent or built for the wrong accelerator —
-        # once a correct build is in the venv, we leave it alone (re-installing
-        # on every requirements.txt edit would cost minutes and re-download
-        # multi-GB wheels for no reason).
-        #
-        # Versions are pinned to the same trio as backend/requirements-ml.txt
-        # (torch._dynamo is sensitive to the torch×stdlib pair — see the
-        # comment there). The CUDA index must carry those exact versions:
-        # cu124 stopped at torch 2.6, which used to make a fresh install grab
-        # 2.6+cu124 and then let requirements.txt replace it with the CPU-only
-        # 2.12.0 wheel from PyPI — silently killing GPU on new nodes. cu126
-        # has the full trio and needs only driver R525+.
-        _TORCH_PINS = ["torch==2.12.0", "torchvision==0.27.0", "torchaudio==2.11.0"]
-        _CUDA_INDEX = "https://download.pytorch.org/whl/cu126"
-        _CPU_INDEX = "https://download.pytorch.org/whl/cpu"
-
-        from desktop.utils import detect_gpu
-        has_nvidia = (not is_macos) and shutil.which("nvidia-smi") is not None \
-            and detect_gpu()[0]
-
-        # PyTorch publishes no macOS x86_64 wheel past 2.2.2, so an Intel Mac
-        # cannot have the pinned trio at all. Such a machine has neither CUDA
-        # nor MPS, which makes it `lite` in hardware_profile, and without the
-        # ML stack it does no local analysis, no pre-warm, no translation —
-        # so the backend runs without it. requirements-ml.txt
-        # carries the matching environment marker; skipping here keeps the
-        # launcher from reporting a failure for a package it must not install.
-        no_ml_wheels = is_macos and platform.machine() == "x86_64"
-        if no_ml_wheels:
-            logger.info(
-                "Intel macOS — no PyTorch wheels past 2.2.2; running as a "
-                "torch-less lite node (analysis arrives via P2P)"
-            )
+        installed = self._installed(python)
+        if installed is None:
+            return f"The backend's Python does not start: {python}"
+        # A core package counts only in site-packages: the copy the stack's
+        # folder carries goes with that folder (a release that moves a
+        # package from the stack to the core finds it there once)
+        wanted = [e for e in core
+                  if installed.get(locks.canon(e.name)) != (e.version, site)]
+        if wanted:
+            failure = self._lay_in(python, wanted, ml_dir() / "core-wheels", progress_cb)
+            if failure is not None:
+                return failure
+        ml_names = {name for versions in stacks.values() for name in versions}
+        legacy = {name: version for name, (version, where) in installed.items()
+                  if name in ml_names and where == site}
+        # The old copy is this release's own resolution where it is, whole,
+        # one of its stacks
+        whole = any(legacy == versions for versions in stacks.values())
+        if legacy and (stack or not whole):
             if progress_cb:
-                progress_cb("CPU-only Mac — skipping PyTorch (lite node)")
+                progress_cb("Removing the AI models' old copy…")
+            logger.info("Uninstalling the model stack's old copy in site-packages (%d packages): %s",
+                        len(legacy), f"the stack runs from {stack}" if stack
+                        else "it is not this release's, and runs on no other core")
+            result = subprocess.run(
+                [python, "-I", "-m", "pip", "uninstall", "--yes", "--quiet", *sorted(legacy)],
+                capture_output=True, text=True, timeout=1800, env=self._pip_env(),
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+            if result.returncode != 0:
+                # pip removes package by package and puts back only the one
+                # a held file (another program's) stopped: what is left is
+                # part of the old copy. The node starts all the same — the
+                # music is not the person's to lose for it —, and the backend
+                # runs no stack that is not, whole, one of this release's
+                # (ml_stack.foreign): without the models, or with this
+                # release's at the folder's versions. The next start removes
+                # the rest (no record written).
+                last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
+                now = self._installed(python) or {}
+                left = sorted(f"{name} {version}" for name, (version, where) in now.items()
+                              if name in legacy and where == site)
+                logger.warning("The AI models' old copy was not all removed (%s): left in "
+                               "site-packages: %s; the next start removes it, and until then the "
+                               "models run only where it is at this release's versions",
+                               last[:300], ", ".join(left) or "nothing")
+                return None
 
-        # A CPU-only build on an NVIDIA machine is the wrong-build failure a
-        # plain `import torch` check can't see — torch.version.cuda is a build
-        # property (None on +cpu wheels), so it detects it deterministically.
-        torch_check = subprocess.run(
-            [python, "-c", "import torch; print(torch.version.cuda or 'cpu')"],
-            capture_output=True, text=True, timeout=30,
-            creationflags=_cflags,
-        )
-        torch_missing = torch_check.returncode != 0
-        torch_wrong_build = (
-            not torch_missing and has_nvidia
-            and torch_check.stdout.strip() == "cpu"
-        )
-        if (torch_missing or torch_wrong_build) and not no_ml_wheels:
-            if progress_cb:
-                progress_cb("Installing PyTorch (first run, may take a few minutes)...")
-            logger.info(
-                "PyTorch %s, installing...",
-                "not found" if torch_missing else "is a CPU build on a CUDA machine",
-            )
-
-            torch_cmd = [python, "-m", "pip", "install", *_TORCH_PINS, "--quiet"]
-            if not is_macos:
-                index = _CUDA_INDEX if has_nvidia else _CPU_INDEX
-                torch_cmd += ["--index-url", index]
-
-            torch_kwargs = {"capture_output": True, "text": True, "timeout": 3600, "env": os.environ.copy()}
-            if sys.platform == "win32":
-                torch_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            torch_result = subprocess.run(torch_cmd, **torch_kwargs)
-            if torch_result.returncode != 0:
-                logger.warning(f"PyTorch install failed: {torch_result.stderr[:200]}")
-                if progress_cb:
-                    progress_cb("PyTorch install failed, continuing anyway...")
-
-            if is_macos:
-                verify_code = (
-                    "import torch; mps = torch.backends.mps.is_available() if hasattr(torch.backends, 'mps') else False; "
-                    "print(f'torch {torch.__version__}, MPS: {mps}')"
-                )
-            else:
-                verify_code = (
-                    "import torch; print(f'torch {torch.__version__}, CUDA: {torch.cuda.is_available()}',"
-                    "f'GPU: {torch.cuda.get_device_name(0)}' if torch.cuda.is_available() else '')"
-                )
-            verify_kwargs = {"capture_output": True, "text": True, "timeout": 30}
-            if sys.platform == "win32":
-                verify_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            verify = subprocess.run([python, "-c", verify_code], **verify_kwargs)
-            torch_info = verify.stdout.strip() if verify.returncode == 0 else "torch not available"
-            logger.info(f"PyTorch status: {torch_info}")
-            if progress_cb:
-                progress_cb(f"PyTorch: {torch_info}")
-
-        if progress_cb:
-            progress_cb("Installing/updating backend dependencies...")
-        logger.info("Installing backend dependencies from %s", " and ".join(BACKEND_REQUIREMENTS))
-
-        cmd = [
-            python, "-m", "pip", "install",
-            *(arg for req_file in req_files for arg in ("-r", str(req_file))),
-            "--quiet",
-        ]
-        # On Windows, force binary-only to avoid build issues
-        if sys.platform == "win32":
-            cmd.insert(-1, "--only-binary=:all:")
-
-        # Add pgsql/bin to PATH so pg_config is found for psycopg2
-        # Force English locale to avoid encoding issues with pg_config
-        env = os.environ.copy()
-        sep = os.pathsep
-        pg_bin = self._project_root / "pgsql" / "bin"
-        if pg_bin.exists():
-            env["PATH"] = f"{pg_bin}{sep}{env.get('PATH', '')}"
-        # On macOS, also add Homebrew pg_config to PATH
-        if is_macos:
-            from desktop.db_init import _get_homebrew_pg_bin
-            brew_pg = _get_homebrew_pg_bin()
-            if brew_pg:
-                env["PATH"] = f"{brew_pg}{sep}{env.get('PATH', '')}"
-        env["LANG"] = "C"
-        env["LC_ALL"] = "C"
-        env["PGCLIENTENCODING"] = "UTF8"
-
-        # An hour, not ten minutes: this is a ~1.3 GB one-time download and the
-        # cap has to clear a slow home link, not a fast office one. A timeout
-        # here fails the whole install and leaves a node with no backend.
-        kwargs = {"capture_output": True, "text": True, "timeout": 3600, "env": env}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-
-        result = subprocess.run(cmd, **kwargs)
-        if result.returncode != 0:
-            logger.error(f"pip install failed: {result.stderr}")
-            # pip's last line names what failed ("No matching distribution
-            # found for …"); it rides into the window and the report.
-            last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
-            return f"The backend's packages did not install: {last[:200]}"
-
-        marker.write_text(req_hash)
+        marker.write_text(record)
         # Before the marker moved into the interpreter, it sat in the data
         # root under a key of the interpreter's path
+        from desktop.config_manager import get_data_dir
         for stale in get_data_dir().glob(".backend_deps_*"):
             stale.unlink(missing_ok=True)
-        logger.info("Backend dependencies installed")
+        logger.info("Backend dependencies in place (%s, %d laid in)", variant, len(wanted))
+        return None
+
+    @staticmethod
+    def _pip_env() -> dict:
+        """pip with none of the machine's own configuration: a user's pip.ini
+        that says --user or another index must not reach the runtime."""
+        return dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1")
+
+    @staticmethod
+    def _installed(python: str) -> Optional[dict]:
+        """What `python` has installed: {name: (version, the folder it is in)},
+        the first copy of a name on its path (the one an import finds)."""
+        from desktop import locks
+        result = subprocess.run(
+            [python, "-I", "-X", "utf8", "-c",
+             "import importlib.metadata as m, json; print(json.dumps([[d.metadata['Name'], d.version, "
+             "str(d.locate_file(''))] for d in m.distributions()]))"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        if result.returncode != 0:
+            logger.error("Listing the backend runtime's packages failed: %s", result.stderr.strip()[-300:])
+            return None
+        found = {}
+        for name, version, where in json.loads(result.stdout):
+            if name:
+                found.setdefault(locks.canon(name), (version, Path(where)))
+        return found
+
+    def _lay_in(self, python: str, wanted: list, folder: Path,
+                progress_cb: Optional[Callable]) -> Optional[str]:
+        """`wanted`'s wheels fetched into `folder` and installed into
+        `python`'s site-packages: None once done (the folder removed),
+        otherwise why not (the verified wheels kept for the next start)."""
+        from desktop import downloads
+        total_mb = sum(e.size for e in wanted) / 1e6
+        said = [-1]
+
+        def progress(done: int, total: int) -> None:
+            step = int(done / 5e6)
+            if progress_cb and step != said[0]:
+                said[0] = step
+                progress_cb(f"Downloading Sautium's packages… {done / 1e6:.0f} of {total_mb:.0f} MB")
+
+        logger.info("Laying in %d packages of the core (%.0f MB)", len(wanted), total_mb)
+        try:
+            files = downloads.fetch_wheels(wanted, folder, progress)
+        except (OSError, downloads.Refused) as e:
+            return f"Sautium's packages did not download: {e}"
+        for path, entry in zip(files, sorted(wanted, key=lambda e: -e.size)):
+            if downloads.sha256_of(path) != entry.sha256:
+                path.unlink()
+                return f"{entry.filename} changed on the disk after its download; it was removed"
+        if progress_cb:
+            progress_cb("Installing Sautium's packages…")
+        # --no-compile: the first imports compile what they use (the core's
+        # compile took 90 s of a 106 s install, FIRST-RUN-1 § 3.6)
+        result = subprocess.run(
+            [python, "-I", "-m", "pip", "install", "--no-index", "--no-deps", "--no-compile",
+             "--no-warn-script-location", "--quiet", *map(str, files)],
+            capture_output=True, text=True, timeout=1800, env=self._pip_env(),
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        if result.returncode != 0:
+            logger.error(f"pip install failed: {result.stderr}")
+            # pip's last line names what failed; it rides into the window and the report
+            last = (result.stderr.strip().splitlines() or ["pip failed"])[-1]
+            return f"The backend's packages did not install: {last[:200]}"
+        try:
+            shutil.rmtree(folder)
+        except OSError as e:
+            # A scanner still reading a wheel pip just read: the backend's
+            # start clears it (ml_stack._clean_up), never this start's failure
+            logger.warning("The core's wheels stay in %s for now: %s", folder, e)
         return None
 
     @staticmethod
@@ -471,6 +463,13 @@ class ServiceManager:
             logger.info("Backend already running")
             return None
 
+        port = self.ports.get("web", 8000)
+
+        # Kill orphan backend from a previous launcher session — before the
+        # packages are laid in: on Windows the files it holds open (torch's
+        # DLLs in an old copy, a core .pyd) cannot be replaced or removed
+        self._kill_orphan_on_port(port)
+
         # Auto-install dependencies if missing
         failure = self._ensure_backend_deps(progress_cb)
         if failure is not None:
@@ -478,11 +477,6 @@ class ServiceManager:
 
         if progress_cb:
             progress_cb("Starting backend server...")
-
-        port = self.ports.get("web", 8000)
-
-        # Kill orphan backend from a previous launcher session
-        self._kill_orphan_on_port(port)
 
         # Generated config goes to the launcher's own data dir, NOT into the
         # repo's backend/ — that directory is bind-mounted into the Docker

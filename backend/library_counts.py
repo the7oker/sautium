@@ -140,9 +140,12 @@ def subscribe(fn: Callable[[], None], channels: Iterable[str]) -> None:
     """`fn` counts when the listener hears one of `channels` (of CHANNELS)
     and at its connect's sweep, on the listener's thread, after the pages'
     wake. A failure of `fn` is its own to log: one that reached the
-    listener would end the channel for every screen (db_pool.Listener)."""
+    listener would end the channel for every screen (db_pool.Listener).
+    A function is subscribed once: the loop's start and a launcher's
+    attach of the models both say they arrived (background_enrichment)."""
     with _lock:
-        _subscribers.append((fn, frozenset(channels)))
+        if not any(f is fn for f, _ in _subscribers):
+            _subscribers.append((fn, frozenset(channels)))
 
 
 def unsubscribe(fn: Callable[[], None]) -> None:

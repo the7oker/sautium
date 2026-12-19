@@ -1193,10 +1193,11 @@ def perform_update(
        back as a new process, which starts them on its own
 
     Dependencies are not installed here: each interpreter's owner does that
-    from the requirements hash it keeps. The backend start installs
-    backend/requirements.txt into the backend's interpreter
+    from the hash it keeps. The backend start lays the core of the
+    platform's package lock into the backend's interpreter
     (service_manager._ensure_backend_deps — on Windows not the one this code
-    runs on), and a packaged install's bootstrap installs
+    runs on; a changed model stack the backend builds beside it,
+    ml_stack), and a packaged install's bootstrap installs
     desktop/requirements.txt on the relaunch a desktop/ change always
     triggers. The step that used to sit here pip-installed the backend file
     into sys.executable with a five-minute cap: the wrong interpreter on

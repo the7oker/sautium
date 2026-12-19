@@ -49,13 +49,17 @@ default too (`quiet_by_default`).
 `ml_available` is its one reading (`models == 'on'`):
 - 'absent': torch is not installed. The ML wheels do not exist for the
   platform (Intel macOS — PyTorch stopped at 2.2.2 there, see
-  backend/requirements-ml.txt), or the image was built without them
-  (Dockerfile.mac's MODELS=0);
+  backend/requirements-ml.txt), the image was built without them
+  (Dockerfile.mac's MODELS=0), or a launcher's stack is still on its way
+  (backend/ml_stack.py) — or torch is installed and did not load in this
+  process, or a launcher's stack is shadowed by what an old copy left
+  (`ml_stack.foreign`; `not_loaded` says why);
 - 'off': installed, and the owner switched "AI models on this machine" off
   (user_settings `compute.models`, PI-NODE-2B) — the choice a small board is
   born with (db_migrate's birth preset). Read once per process, here, before
   anything imports torch: an off node never loads it (181 MiB at rest on a
-  Pi 5), and a change of the switch takes a restart;
+  Pi 5), and a change of the switch takes a restart — on a launcher, turning
+  it on takes the stack at once (ml_stack.switch_on);
 - 'on': everything else.
 A node whose models are off or absent is lite by tier (no accelerator is
 looked for). Every ML-gated property folds `ml_available` in, so one check
@@ -467,9 +471,16 @@ def models_switch() -> bool:
     return row is None or row["value"] is not False
 
 
+# Why the installed torch did not load in this process (its import, or its
+# CUDA context): None where it did. Logged at the profile's resolve, and
+# said by a launcher's attach (ml_stack._take)
+not_loaded: Optional[str] = None
+
+
 def _detect_hardware() -> tuple:
     """(device, accelerator name, total accel memory GiB, total RAM GiB,
     cores, models: on | off | absent)."""
+    global not_loaded
     from desktop.machine_tier import usable_cores
     ram_gb = _total_ram_gb()
     cores = usable_cores()
@@ -478,16 +489,32 @@ def _detect_hardware() -> tuple:
         return "cpu", None, ram_gb, ram_gb, cores, "absent"
     if not models_switch():
         return "cpu", None, ram_gb, ram_gb, cores, "off"
+    import ml_stack
+    left = ml_stack.foreign() if ml_stack.applies() else {}
+    if left:
+        # A launcher's stack beside what an old copy left in site-packages:
+        # none of this release's stacks, never run (ml_stack.foreign)
+        not_loaded = ("an old copy of the AI models is still installed ("
+                      + ", ".join(f"{n} {v}" for n, v in sorted(left.items())) + ")")
+        logger.warning("The model stack is not loaded: %s; they run from the next start, once it "
+                       "is removed", not_loaded)
+        return "cpu", None, ram_gb, ram_gb, cores, "absent"
     try:
         import torch
         from device import get_device
         device = get_device()
-    except Exception:
-        # An install whose torch does not import — every ML feature is
-        # unavailable anyway.
+        if device == "cuda":
+            _free, total = torch.cuda.mem_get_info()
+    except Exception as e:
+        # An install whose torch does not import, or whose GPU gives it no
+        # context (another program's memory, a driver fault) — every ML
+        # feature is unavailable anyway: the node runs as one without them
+        not_loaded = f"{type(e).__name__}: {(str(e).splitlines() or [''])[0]}"[:300]
+        logger.warning("PyTorch is installed and did not load: no model runs in this process (%s)",
+                       not_loaded)
         return "cpu", None, ram_gb, ram_gb, cores, "absent"
+    not_loaded = None
     if device == "cuda":
-        _free, total = torch.cuda.mem_get_info()
         return device, torch.cuda.get_device_name(0), total / _GIB, ram_gb, cores, "on"
     # MPS unified memory == system RAM; CPU works out of RAM anyway.
     name = "Apple Silicon (Metal)" if device == "mps" else None

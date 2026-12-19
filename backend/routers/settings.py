@@ -181,6 +181,20 @@ def _tell_library_streams(kind: str) -> None:
             # finally block.
             continue
 
+# What the last `models_stage` word said (tell_models_stage): made by the
+# thread that moved the stage, so a page's stream reads it on the event loop
+# without touching the disk or nvidia-smi
+_models_stage_said: Optional[dict] = None
+
+
+def tell_models_stage(said: dict) -> None:
+    """A launcher's model stack moved on its way in (ml_stack): every page
+    and the launcher's window are told where it is (`models_stage`)."""
+    global _models_stage_said
+    _models_stage_said = said
+    _tell_library_streams("models_stage")
+
+
 # What the last `console` word said (tell_console): a connect reads the
 # node itself, so this is only what changed after a stream was there
 _console_said: Optional[dict] = None
@@ -2926,6 +2940,8 @@ def library_owed_words(stream: _LibraryStream) -> List[Tuple[str, Any]]:
     if "outputs" in owed:
         from routers.player import scan_said
         words.append(("outputs", scan_said()))
+    if "models_stage" in owed:
+        words.append(("models_stage", _models_stage_said))
     return words
 
 
@@ -3842,13 +3858,19 @@ def put_albums_sort(req: AlbumsSortUpdate) -> Dict[str, Any]:
 def _hardware_state() -> Dict[str, Any]:
     """The profile this process resolved at its start, and the owner's model
     switch as it is stored now: the two differ from a change of the switch
-    until the restart that applies it (`restart_required`)."""
+    until the restart that applies it (`restart_required`) — and on a
+    launcher whose stack is ready and not taken (an old copy's leftovers in
+    site-packages, ml_stack.foreign), until the start that takes it."""
     import hardware_profile
+    import ml_stack
     profile = hardware_profile.resolve()
     state = profile.describe()
     wanted = hardware_profile.models_switch()
+    stage = ml_stack.state() if ml_stack.applies() else None
     state["models_switch"] = wanted
-    state["restart_required"] = profile.models != "absent" and wanted != profile.ml_available
+    state["restart_required"] = (profile.models != "absent" and wanted != profile.ml_available) or bool(
+        wanted and stage and profile.models == "absent" and stage["phase"] == "done"
+        and stage.get("attached") is False)
     # How long the models stay, and which are in memory now
     state["models_kept"] = models_kept()
     state["models_loaded"] = model_cache.resident_names()
@@ -3858,6 +3880,9 @@ def _hardware_state() -> Dict[str, Any]:
     # arguments, backend/Dockerfile.mac): a screen that would offer one says
     # "set up without it" instead
     from streaming import service as streaming_service
+    # A launcher installs the model stack itself, in the background
+    # (ml_stack): where it is on its way, and what turning it on downloads
+    state["models_stage"] = stage
     state["image"] = {"models": profile.models != "absent",
                       "assistant_cli": shutil.which("claude") is not None,
                       "streaming": streaming_service.demo_runtime()}
@@ -3968,17 +3993,53 @@ class ModelsPrefs(BaseModel):
 
 @router.put("/hardware/models")
 def put_models_switch(req: ModelsPrefs) -> Dict[str, Any]:
-    """"AI models on this machine". Stored now, applied at the next start:
-    the profile is resolved once a process, before anything imports torch.
-    Off removes nothing stored — the node's own analysis stays, sealed and
-    served; it only stops making more. An install set up without the models
+    """"AI models on this machine". Off removes nothing stored — the node's
+    own analysis stays, sealed and served; it only stops making more — and
+    applies at the next start: the profile is resolved once a process,
+    before anything imports torch. On applies at the next start on a node
+    an image holds; a launcher takes the models now (ml_stack.switch_on):
+    attached where the stack is installed, installed in the background and
+    attached at its end where it is not. A node with no stack to install
     has no switch to move."""
     import hardware_profile
-    if hardware_profile.resolve().models == "absent":
+    import ml_stack
+    profile = hardware_profile.resolve()
+    if ml_stack.applies():
+        if req.on and profile.models == "absent" and ml_stack.state()["download_bytes"] == 0:
+            raise HTTPException(status_code=409, detail="No AI models exist for this machine")
+        _write(hardware_profile.MODELS_SETTING, bool(req.on))
+        if req.on:
+            ml_stack.switch_on()
+        else:
+            ml_stack.switch_off()
+        return _hardware_state()
+    if profile.models == "absent":
         raise HTTPException(status_code=409,
                             detail="This install was set up without the AI models")
     _write(hardware_profile.MODELS_SETTING, bool(req.on))
     return _hardware_state()
+
+
+@router.post("/hardware/models/install")
+def post_models_install() -> Dict[str, Any]:
+    """"Try again" of a launcher's model stack whose install stopped: the
+    disk asked again, the download goes on from where it stopped."""
+    import ml_stack
+    if not ml_stack.applies():
+        raise HTTPException(status_code=409, detail="This node's image carries its models")
+    ml_stack.try_again()
+    return _hardware_state()
+
+
+@router.get("/hardware/models/stage")
+def get_models_stage() -> Dict[str, Any]:
+    """The launcher's window line: the model stack on its way in, and the
+    accelerator the profile runs on."""
+    import hardware_profile
+    import ml_stack
+    profile = hardware_profile.resolve()
+    return {"stage": ml_stack.state() if ml_stack.applies() else None, "models": profile.models,
+            "device": profile.device, "accel_name": profile.accel_name}
 
 
 class ModelsKeptPrefs(BaseModel):
