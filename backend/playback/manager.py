@@ -112,7 +112,18 @@ class OutputHeld(ConnectionError):
                          "finishes, or cancel it on the HQPlayer screen")
 
 
-class Nowhere(ConnectionError):
+class OutputDown(ConnectionError):
+    """The output chosen does not answer — off, asleep, gone from the
+    network, its attach did not come up — or none is chosen: what a play
+    route's new queue commits through all the same, nothing playing, the
+    queue waiting for his Play on the output that answers next
+    (PlaybackManager.replace_queue, which marks the refusal `queued`). Not
+    the busy class — the output lent (OutputHeld), HQPlayer building or
+    silent: it is there, and the queue stays as it was."""
+    queued = False
+
+
+class Nowhere(OutputDown):
     """The chosen renderer answers at none of the addresses it is known at:
     where it is now, only a scan can tell (PlaybackManager.ensure_active)."""
 
@@ -233,11 +244,70 @@ class PlaybackManager:
     # -- backend lifecycle ---------------------------------------------------
 
     def backend(self) -> PlayerBackend:
+        """The output attached, for a command that never wakes a device
+        (pause, stop, volume, seek): with none attached, which output Play
+        would attach."""
         self._refuse_if_held()
         b = self._active
         if b is None:
-            raise ConnectionError("No playback output configured")
+            name = self._chosen()[1]
+            raise OutputDown(f"{name} is not connected. Press Play to connect it." if name else
+                             "No audio output is chosen. Pick one in Settings → Audio output.")
         return b
+
+    def _attached(self) -> Optional[PlayerBackend]:
+        """The output a queue edit follows, None while none is attached — the
+        canonical queue needs no live device. Not while the output is lent
+        (OutputHeld): its release mirrors the queue it left."""
+        self._refuse_if_held()
+        return self._active
+
+    @staticmethod
+    def _chosen() -> tuple[Optional[str], Optional[str]]:
+        """The output picked (output.type) and its name, read from what the
+        pick saved — for when no instance is attached to say it: the
+        renderer's name, the chosen HQPlayer's as its output names it
+        (hqp_library.label), the local device's, the browser's. The name is
+        None where none of that type is chosen."""
+        from routers.settings import _read
+        otype = _read("output.type")
+        if otype == "dlna":
+            renderer = _read("output.dlna_renderer")
+            return otype, (renderer.get("name") or "DLNA renderer") if renderer else None
+        if otype == "hqplayer":
+            import hqp_library
+            if hqp_library.driven() is None:
+                return otype, None
+            ep = hqp_library.driven_endpoint()
+            return otype, hqp_library.label(ep.get("name"), ep.get("product")) if ep else "HQPlayer"
+        if otype == "local":
+            from playback.local import devices
+            return otype, devices.label(_read("output.local_device"))
+        if otype == "browser":
+            from playback.browser_backend import BrowserBackend
+            return otype, BrowserBackend.label
+        return otype, None
+
+    def attach_hqplayer(self) -> None:
+        """For a job that drives HQPlayer on a connection of its own (the
+        benchmark, a comparison of filters), called with no lock held: with
+        nothing attached while HQPlayer is the output picked — a queue
+        waiting for it (B-485) — it is attached through the play gate,
+        nothing played, so the job's hold takes it as any attached one. Not
+        while it is lent: the job's own checks say that. Checked under the
+        output-change locks, so another output picked meanwhile is never
+        woken for it. Raises what the gate raises (OutputDown: it does not
+        answer)."""
+        from routers.settings import _read
+        with self._mutate_lock, self._ensure_lock:
+            if self._active is None and self._hold is None and _read("output.type") == "hqplayer":
+                self.answering()
+
+    def _waits_on(self) -> dict:
+        """The output a queue waits for (the status's `waiting`) by its pick:
+        its name and kind, both None where none is chosen."""
+        otype, name = self._chosen()
+        return {"output": name, "kind": otype if name else None}
 
     @property
     def held(self) -> Optional[dict]:
@@ -475,14 +545,26 @@ class PlaybackManager:
         never "disconnected": it is the same output, and a press waiting on
         it shows as one in flight — through `saying` (the caller's) when
         given. The instance let go sends no Stop; the attach resumes at the
-        spot and starts nothing."""
+        spot and starts nothing. An HQPlayer attached from nothing is asked
+        first, as a renderer is: one that does not answer is no output to
+        attach (an attach of HQPlayer never fails, and the tap's queue would
+        meet it in the mirror) — one attached already the gate asked
+        (answering)."""
         from routers.settings import _read
         otype = _read("output.type")
         renderer = None
         if otype == "dlna":
             renderer = _read("output.dlna_renderer")
             if not renderer:
-                raise ConnectionError("No DLNA renderer configured")
+                raise OutputDown("No DLNA renderer configured")
+        elif otype == "hqplayer" and b is None:
+            from playback import hqp_link
+            from playback.hqp_backend import HqpBackend, answers_the_gate
+            link = hqp_link.selected()
+            if link is None:
+                raise OutputDown(hqp_link.NOT_CHOSEN)
+            if not answers_the_gate(link, lambda: {"hqplayer": f"{link.host}:{link.port}"}):
+                raise OutputDown(f"'{self._chosen()[1]}' is offline — {HqpBackend.offline_hint}")
         label = (renderer.get("name") or "DLNA renderer") if renderer is not None else None
         with ExitStack() as own:
             (own if saying is None else saying).enter_context(self._connecting_to(label))
@@ -553,7 +635,7 @@ class PlaybackManager:
             hint = getattr(b, "offline_hint",
                            "turn it on, or pick another output in "
                            "Settings → Audio output")
-            raise (Nowhere if b.id == "dlna" else ConnectionError)(f"'{b.label}' is offline — {hint}")
+            raise (Nowhere if b.id == "dlna" else OutputDown)(f"'{b.label}' is offline — {hint}")
 
     @property
     def active(self) -> Optional[PlayerBackend]:
@@ -584,7 +666,7 @@ class PlaybackManager:
 
     def activate(self, output_type: Optional[str], *, stop_old: bool = True,
                  by_hold: bool = False, spot: Optional[Spot] = None,
-                 again: bool = False, **cfg) -> Optional[str]:
+                 again: bool = False, quiet: bool = False, **cfg) -> Optional[str]:
         """Switch the active output (_switch_output) — and with it who reads
         HQPlayer on this machine: its output's status while it is the
         output, else the watch of its transport (hqp_here.follow). Followed
@@ -596,7 +678,7 @@ class PlaybackManager:
         then."""
         try:
             return self._switch_output(output_type, stop_old=stop_old, by_hold=by_hold,
-                                       spot=spot, again=again, **cfg)
+                                       spot=spot, again=again, quiet=quiet, **cfg)
         finally:
             if output_type is not None and not by_hold:
                 self._follow_here()
@@ -612,7 +694,7 @@ class PlaybackManager:
 
     def _switch_output(self, output_type: Optional[str], *, stop_old: bool = True,
                        by_hold: bool = False, spot: Optional[Spot] = None,
-                       again: bool = False, **cfg) -> Optional[str]:
+                       again: bool = False, quiet: bool = False, **cfg) -> Optional[str]:
         """Switch the active output. The old backend is stopped (while it
         still believes its device reachable) and shut down; the canonical
         queue survives the switch; playback does NOT resume here — a
@@ -641,7 +723,19 @@ class PlaybackManager:
 
         `again` — the output of this type attached afresh, the instance
         before it let go (the play gate, a renderer a scan found elsewhere):
-        no "disconnected" between them, as an output that stays chosen."""
+        no "disconnected" between them, as an output that stays chosen.
+
+        `quiet` — a detach whose caller says the status that stands after it
+        (replace_queue's commit of a queue that waits): no "disconnected" in
+        between. A detach with nothing attached says nothing either: nothing
+        changed, and the queue's own deck stands (a pick made while it waits
+        detaches first).
+
+        A start that fails is let go, and the queue's deck said in its place
+        at the spot it was to resume at (_emit_idle_status) — the next Play
+        attaches the output again there — a queue waiting for an output
+        (`waiting`) still waiting, for this one now: it did not answer
+        either. It is OutputDown, the attach's own failure its cause."""
         with self._active_lock, self._changing_output():
             if not by_hold:
                 self._refuse_if_held()
@@ -676,7 +770,8 @@ class PlaybackManager:
                     tracker.stop_stands()
             if output_type is None:
                 # No output ⇒ no status source at all (§2.6).
-                self._push_status({"state": "disconnected"})
+                if old is not None and not quiet:
+                    self._push_status({"state": "disconnected"})
                 return told
             if output_type == "hqplayer":
                 from playback.hqp_backend import HqpBackend
@@ -722,7 +817,10 @@ class PlaybackManager:
                 # only past five misses, about half a minute. Inside the
                 # rollback: its label may ask the database
                 self._push_status({**self._latest_status, "output": self.output_info})
-                backend.start()
+                try:
+                    backend.start()
+                except Exception as e:
+                    raise OutputDown(str(e)) from e
             except Exception:
                 self._active = None
                 try:
@@ -732,9 +830,14 @@ class PlaybackManager:
                 # The spot it was to resume at stays the output's: the next
                 # play press attaches it again there, not at the slot's 0:00
                 # (a renderer a scan found elsewhere, its attach failed)
-                held = ({"resume": {"index": spot.slot, "position": spot.position}}
-                        if spot is not None and spot.slot >= 1 else {})
-                self._push_status({"state": "disconnected", **held})
+                if self.queue.item_at(1) is None:
+                    self._push_status({"state": "disconnected"})
+                else:
+                    waiting = self._latest_status.get("waiting")
+                    self._emit_idle_status(
+                        slots_moved=True,
+                        held=spot if spot is not None and self.queue.item_at(spot.slot) is not None else None,
+                        waiting={**waiting, **self._waits_on()} if waiting else None)
                 raise
             if spot is None:
                 spot = Spot(prev_idx, 0.0, False)
@@ -984,8 +1087,12 @@ class PlaybackManager:
             tracker.stop_stands()
             # Nothing attached (unconfigured endpoint, absent renderer, failed
             # start): publish the selection anyway so the UI can name the
-            # output it is waiting on instead of seeing no output at all.
-            self._push_status({"state": "disconnected"})
+            # output it is waiting on instead of seeing no output at all —
+            # and the restored queue as the deck whose Play attaches it
+            if self.queue.item_at(1) is None:
+                self._push_status({"state": "disconnected"})
+            else:
+                self._emit_idle_status()
 
     # -- SSE plumbing ----------------------------------------------------------
 
@@ -1019,12 +1126,12 @@ class PlaybackManager:
         `attached` carries the liveness. Every surface that asks "which output
         is this node on?" — the status payload, the Output picker, the AI
         prompt — reads it from here, or they disagree the moment a backend
-        drops."""
+        drops. With none attached, the pick's name (_chosen): a queue waits
+        for it by name."""
         backend = self._active
         if backend is None:
-            from routers.settings import _read
-            return {"type": _read("output.type"), "label": None,
-                    "attached": False}
+            otype, name = self._chosen()
+            return {"type": otype, "label": name, "attached": False}
         info = {"type": backend.id, "label": backend.label, "attached": True}
         renderer_attached = getattr(backend, "renderer_attached", None)
         if renderer_attached is not None:
@@ -1808,22 +1915,59 @@ class PlaybackManager:
         the new queue a station; None, it is a fixed list and radio goes off
         (_set_station, in the commit). Returns (added, generation);
         generation is what background fillers must guard their appends
-        with."""
+        with.
+
+        A queue to play whose output does not answer (OutputDown: off,
+        asleep, gone, none chosen) is his all the same (B-485): it commits
+        with no mirror — on an output another press attached meanwhile, else
+        on none, the instance that did not answer let go — archived as any
+        replace, the mode set, nothing playing, and stands as the deck at
+        its start (_emit_idle_status: `resume`, `waiting`); then the refusal
+        is raised, `queued`. The output that answers next plays it at his
+        Play — the one he picks, or this one at the gate — never by itself:
+        nothing is held or replayed. A queue not to play commits the same
+        way with none attached. The busy class (OutputHeld, a build, a
+        silence) refuses as before, the queue as it was."""
         head = start[0] if start is not None else (items[0] if items else None)
         ahead = items[next(i for i, it in enumerate(items) if it is head):] if items else []
-        pick = self.backend
+        pick = self._attached
+        down: Optional[OutputDown] = None
         if play:
             # The gate before the queue lock: its scan for a renderer found
             # nowhere moves the output under that lock (ensure_active). Under
             # it the output is taken as the gate left it, or passes it once
             # more, with no scan
-            gated = self.ensure_active()
-            pick = lambda: gated if self._active is gated and gated.healthy() else self._gate_once()  # noqa: E731
-            self._first_opens(gated, ahead)
+            try:
+                gated = self.ensure_active()
+            except OutputDown as e:
+                down, pick = e, self._down_pick
+            else:
+                def pick() -> Optional[PlayerBackend]:
+                    nonlocal down
+                    if self._active is gated and gated.healthy():
+                        return gated
+                    try:
+                        return self._gate_once()
+                    except OutputDown as e:
+                        # Gone between the gate and the lock: it waits all the same
+                        down = e
+                        return None
+                self._first_opens(gated, ahead)
         with self._output_mutation(pick) as backend:
-            self._read_ways_in(backend, items)
-            self._refuse_if_none_opens(backend, ahead)
-            accepted = backend.queue_replace(items, play=play, start=start)
+            if backend is None:
+                accepted = list(items)
+                if down is not None and self._active is not None:
+                    # The instance that did not answer is let go — no Stop to
+                    # a device that does not answer, no "disconnected" over
+                    # the deck this commit says — and the watch of HQPlayer
+                    # here follows, as after a hold
+                    with self._ensure_lock:
+                        self.activate(None, stop_old=False, quiet=True)
+                    self._follow_here()
+            else:
+                self._read_ways_in(backend, items)
+                self._refuse_if_none_opens(backend, ahead)
+                accepted = backend.queue_replace(items, play=play, start=start)
             added = len(accepted)
             if items and not added:
                 # Refused whole: raised under the mutation, so what the
@@ -1838,11 +1982,36 @@ class PlaybackManager:
                     self._play_started(accepted, head)
                 self._last_slot = 0   # fresh queue — no resume slot in it
                 self._set_station(station)
-                backend.queue_changed("replace", play=play, start=start)
+                if backend is not None:
+                    backend.queue_changed("replace", play=play, start=start)
+                elif down is not None:
+                    self._emit_idle_status(
+                        slots_moved=True,
+                        held=Spot(self._anchor_slot, start[1] if start is not None else 0.0, False),
+                        waiting={"since": new_id(), **self._waits_on()})
+                else:
+                    self._emit_idle_status(slots_moved=True)
                 self._schedule_persist()
             else:
                 gen = self.queue.generation
+        if down is not None and backend is None:
+            down.queued = bool(added)
+            raise down
         return added, gen
+
+    def _down_pick(self) -> Optional[PlayerBackend]:
+        """The output a queue to play takes under the queue lock when the
+        gate found its own down (replace_queue): one another press attached
+        meanwhile, through the gate once more — else none, and the queue
+        waits. Not while the output is lent (OutputHeld)."""
+        self._refuse_if_held()
+        b = self._active
+        if b is None or not b.healthy():
+            return None
+        try:
+            return self._gate_once()
+        except OutputDown:
+            return None
 
     def append(self, items: list[QueueItem], position: str = "end",
                generation: Optional[int] = None,
@@ -1919,13 +2088,22 @@ class PlaybackManager:
                 self._schedule_persist()
             return ok
 
-    def _emit_idle_status(self, *, slots_moved: bool = False) -> None:
+    def _emit_idle_status(self, *, slots_moved: bool = False, held: Optional[Spot] = None,
+                          waiting: Optional[dict] = None) -> None:
         """Nothing playing but the canonical queue exists — emit a stopped
         status anchored on the track Play would start (the last slot, or 1
         for a never-played queue) so the mini-player shows with a Play button
         (pressing it runs ensure_active → attach/probe/play). `slots_moved`:
         the edit moved the queue's slots (a removal with no output attached):
-        the spot the last status named by its index is not carried on."""
+        the spot the last status named by its index is not carried on.
+        `held`: where Play starts now — a queue that waits for its output, an
+        attach that failed: the slot, and the second as the status's
+        `resume`. `waiting`: the queue a play route made waits for an output
+        that did not answer (replace_queue) — said on every idle status after
+        it while nothing is attached; the first word of an output attached
+        carries none."""
+        if held is not None:
+            self._last_slot = held.slot
         slot = self._last_slot if self._last_slot >= 1 else 1
         first = self.queue.item_at(slot) or self.queue.item_at(1)
         if first is None:
@@ -1964,17 +2142,31 @@ class PlaybackManager:
         # HQPlayer is in, a queue it takes again: a page ends each one's
         # toast with the status that says it no more (an append under a
         # takeover's spot ended it, and a silent HQPlayer's next status
-        # raised its toast again for the person who had closed it).
+        # raised its toast again for the person who had closed it). With
+        # none attached, a queue that waits for its output waits on.
         carried = ["diagnosis"]
         if not slots_moved:
             carried.append("resume")
         if self._active is not None:
             carried += ["output_event", "building", "not_answering", "rebuilding"]
+        else:
+            carried.append("waiting")
         for key in carried:
             if self._latest_status.get(key):
                 idle[key] = self._latest_status[key]
         if self._latest_status.get("starting"):
             idle["starting"] = True
+        if held is not None:
+            idle["resume"] = {"index": held.slot, "position": held.position}
+        if waiting is not None:
+            idle["waiting"] = waiting
+        # The bar at the second Play resumes at, where it is the shown track's
+        resume = idle.get("resume")
+        if resume and resume.get("index") == idle["track_index"] and resume.get("position"):
+            at = float(resume["position"])
+            length = idle["length"]
+            idle.update(position=at, position_formatted=format_time(at),
+                        progress_percent=round(at / length * 100, 1) if length > 0 else 0.0)
         self._push_status(idle)
 
     def apply_reorder(self, plan: ReorderPlan) -> dict:
@@ -2246,15 +2438,25 @@ class PlaybackManager:
         clear: mirror-first, the queue keeps the tail the player keeps, and
         the radio follows it, history rotated. A play intent made while the
         output clears is the output's to carry out once the queue stands
-        (PlayerBackend.mutation, queue_start)."""
-        with self._output_mutation(self.backend) as backend:
-            cleared = backend.queue_clear_after_current(archive)
-            gen = (self.queue.clear_for_radio(self._latest_status.get("track_index"))
-                   if cleared else self.queue.generation)
+        (PlayerBackend.mutation, queue_start). With no output attached — a
+        queue that waits for its output — it is a queue edit, as an append
+        is: around the deck's track, its second kept, nothing playing."""
+        with self._output_mutation(self._attached) as backend:
+            if backend is not None:
+                cleared = backend.queue_clear_after_current(archive)
+                at = self._latest_status.get("track_index")
+            else:
+                archive()
+                cleared, at, spot = True, self._last_slot if self._last_slot >= 1 else 1, self.spot()
+            gen = self.queue.clear_for_radio(at) if cleared else self.queue.generation
             self._set_station(station)
             if cleared:
                 self._anchor_item, self._anchor_slot = self.queue.item_at(1), 1
-                backend.queue_changed("clear")
+                if backend is not None:
+                    backend.queue_changed("clear")
+                else:
+                    self._emit_idle_status(slots_moved=True, held=Spot(
+                        1, spot.position if spot is not None and spot.slot == at else 0.0, False))
                 self._schedule_persist()
         return gen
 
@@ -2484,12 +2686,20 @@ def stop_files_listener() -> None:
 
 
 def active_hqp_endpoint():
-    """The hqp_endpoints id of the HQPlayer that IS the active output, else
-    None (another output, or that HQPlayer's library was never imported).
-    The copy of an album held at that HQPlayer is what it plays natively —
-    sql_queries.owned_rank ranks it first; a copy at any other HQPlayer is
-    left to the streams."""
+    """The hqp_endpoints id of the HQPlayer that IS the output, else None
+    (another output, or that HQPlayer's library was never imported):
+    attached, or picked while nothing is — a queue waiting for it (B-485)
+    plays there at his Play, so what it holds is his to tap meanwhile, as
+    the assistant reads it from the pick alone
+    (assistant_queries.active_hqp_endpoint). The copy of an album held at
+    that HQPlayer is what it plays natively — sql_queries.owned_rank ranks it
+    first; a copy at any other HQPlayer is left to the streams."""
     b = manager.active
-    if b is not None and b.id == "hqplayer":
-        return b.endpoint_id
-    return None
+    if b is not None:
+        return b.endpoint_id if b.id == "hqplayer" else None
+    import hqp_library
+    from routers.settings import _read
+    if hqp_library.driven() is None or _read("output.type") != "hqplayer":
+        return None
+    ep = hqp_library.driven_endpoint()
+    return ep["id"] if ep else None

@@ -65,6 +65,7 @@ function page(cap) {
     fmtDuration: s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`,
     openHqpDiagnosis: id => opened.push(['attempt', id]),
     openHqpSettingsAt: picker => opened.push(['settings', picker]),
+    navigate: route => opened.push(['navigate', route]),
     openModal: html => { opened.push(['sheet', html.replace(/\s+/g, ' ')]);
                          return { el: { querySelector: () => ({ addEventListener() {}, focus() {} }) },
                                   close() {} }; },
@@ -436,6 +437,46 @@ def test_a_condition_the_output_is_in_is_a_toast_while_it_lasts():
         "key": "player.connecting", "kind": "info", "lasting": True, "taps": False, "buttons": [],
         "title": "Connecting to KANN &#60;ULTRA&#62;…", "text": ""}
     assert _keys(out["rebuilding"])[2] == _keys(out["connecting"])[2] == []
+
+
+def test_a_queue_waiting_for_its_output_is_a_toast_until_an_output_answers():
+    """B-485 (the owner's words of 2026-12-19): a play whose output did not
+    answer made its queue all the same; the status says it waits (`waiting`)
+    and every page says so in one lasting toast — titled the same for each
+    output, its text naming the one it waits for, its button the Audio
+    output screen — through every status that says it, past any timer, gone
+    with the first that says it no more (an output answered). Closed, or
+    left by its button, it stays gone for that tap; a new tap raises it
+    again. A Play the output still does not take is today's refusal under
+    the same key: drawn in its place, never a second toast, and gone with
+    its ten seconds."""
+    base = {"state": "stopped", "output": {**OUT, "attached": False}, "resume": {"index": 2, "position": 0.0}}
+    hqp = {**base, "waiting": {"since": "w1", "output": "HQPlayer Desktop · study-pc", "kind": "hqplayer"}}
+    dlna = {**base, "waiting": {"since": "w2", "output": "KANN <ULTRA>", "kind": "dlna"}}
+    none = {**base, "waiting": {"since": "w3", "output": None, "kind": None}}
+    again = {**hqp, "waiting": {**hqp["waiting"], "since": "w4"}}
+    refused = {"kind": "error", "key": "player.output", "title": "Audio output unavailable",
+               "text": "'HQPlayer Desktop · study-pc' is offline — start HQPlayer",
+               "action": {"label": "Audio output"}}
+    out = _run({"hqplayer": [base, hqp, {"pass": 600_000}, hqp, PLAYING],
+                "dlna": [dlna], "none": [none],
+                "action": [hqp, {"press": ["player.output", ACTION]}, {"pass": 500}, hqp, again],
+                "closed": [hqp, {"press": ["player.output", CLOSE]}, {"pass": 500}, hqp, again],
+                "refused": [hqp, {"toast": refused}, hqp, {"pass": 10_500}, hqp, again]})
+    assert _keys(out["hqplayer"]) == [[], ["player.output"], ["player.output"], ["player.output"], []]
+    assert out["hqplayer"][1]["shown"][0] == {
+        "key": "player.output", "kind": "info", "lasting": True, "taps": True, "buttons": ["Audio output", "×"],
+        "title": "Queued, not playing",
+        "text": "HQPlayer Desktop · study-pc did not answer. Start it, then press Play — or pick another output."}
+    assert out["dlna"][0]["shown"][0]["text"] == (
+        "KANN &#60;ULTRA&#62; did not answer. Turn it on, then press Play — or pick another output.")
+    assert out["none"][0]["shown"][0]["text"] == "No audio output is chosen. Pick one, then press Play."
+    assert out["action:opened"] == [["navigate", "more/output"]]
+    for page in ("action", "closed"):
+        assert _keys(out[page]) == [["player.output"], [], [], [], ["player.output"]], page
+    assert _keys(out["refused"]) == [["player.output"]] * 3 + [[], [], ["player.output"]]
+    assert [step["shown"][0]["title"] for step in out["refused"][1:3]] == ["Audio output unavailable"] * 2
+    assert out["refused"][5]["shown"][0]["title"] == "Queued, not playing"
 
 
 def test_a_build_past_this_hosts_usual_one_is_a_word_the_person_closes():

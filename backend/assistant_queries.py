@@ -743,6 +743,16 @@ def queue_outcome(r: dict, verb: str) -> str:
     return f"{verb}: " + (", ".join(parts) or "nothing") + tail
 
 
+def queued_not_playing(detail) -> str | None:
+    """A play route's refusal whose new queue was made all the same — its
+    output did not answer (503 `output_down`, `queued`: routers/player.py
+    _output_error): the assistant's whole answer, the gate's words after
+    it; None for any other refusal. Both tool surfaces say it so."""
+    if isinstance(detail, dict) and detail.get("reason") == "output_down" and detail.get("queued"):
+        return f"Queued, not playing: {detail.get('message')}"
+    return None
+
+
 def _latin(q: str) -> str:
     """Query-side half of the symmetric normalization that fills name_latin /
     title_latin. Imported lazily: the MCP surface can run in an environment

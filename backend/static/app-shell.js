@@ -7960,11 +7960,15 @@
   // being attached again where it answers now. One that may not end has a
   // close: a build HQPlayer did not finish, a silence no build of ours
   // explains.
+  // A queue a play made while its output did not answer (`waiting`, B-485)
+  // waits under the key a refused command's toast uses: a Play the output
+  // still does not take redraws it in place with that refusal's words.
   const outputConditions = {
     connecting: statusToast('player.connecting'),
     building: statusToast('hqplayer.building'),
     silent: statusToast('hqplayer.silent'),
     rebuilding: statusToast('hqplayer.rebuilding'),
+    waiting: statusToast('player.output'),
   };
   // How long a build took or waited, as the person reads it
   function hqpBuildTook(seconds) {
@@ -8027,7 +8031,18 @@
       rebuilding: data.rebuilding && {
         tag: 'rebuilding', passive: true, title: 'HQPlayer is taking the queue again',
       },
+      waiting: data.waiting && {
+        tag: data.waiting.since, title: 'Queued, not playing',
+        text: waitingText(data.waiting),
+        action: { label: 'Audio output', run: () => navigate('more/output') },
+      },
     };
+  }
+  // The output's name is a device's own (a renderer's friendlyName): escaped
+  function waitingText(w) {
+    if (!w.output) return 'No audio output is chosen. Pick one, then press Play.';
+    return `${escapeProfileHtml(w.output)} did not answer. ${
+      w.kind === 'hqplayer' ? 'Start it' : 'Turn it on'}, then press Play — or pick another output.`;
   }
   // HQPlayer went away in a long build (BENCH-GUARD-1 C4d): said once
   let saidBuildLost = null;
@@ -8229,6 +8244,9 @@
                         text: escapeProfileHtml(msg || 'Streaming is not available on this node.') });
         return false;
       }
+      // A new queue made while its output did not answer (503
+      // `output_down`): the status says it, on every page (`waiting`)
+      if (detail.reason === 'output_down') return false;
       // The owner's own music with no file here now, on a node that streams
       // nothing (409 `not_here`): the output is fine — said where the tap was
       if (detail.reason === 'not_here') {

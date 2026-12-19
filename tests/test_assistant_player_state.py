@@ -197,6 +197,46 @@ def test_both_tool_surfaces_give_the_same_answer(monkeypatch):
     assert len(json.loads(api)["queue"]["tracks"]) == 20
 
 
+def test_a_play_queued_while_its_output_does_not_answer_is_said_so_on_both_surfaces(monkeypatch):
+    """B-485: a play route's 503 `output_down`, `queued` — the album WAS
+    queued: both tool surfaces answer "Queued, not playing:" with the gate's
+    words, never "Could not play album:" or "Error playing album:"; any other
+    refusal keeps its words, a structured one its sentence, never the dict."""
+    import httpx
+    from fastapi import HTTPException
+    from routers import player
+    from tools import definitions
+    words = "'Living room' is offline — turn it on, or pick another output in Settings → Audio output"
+    queued = {"reason": "output_down", "queued": True, "message": words}
+    streaming = {"reason": "streaming", "message": "Streaming is not available on this node."}
+    album = "0b8f1a2e-1d2c-5e3f-9a4b-5c6d7e8f9a0b"
+
+    spec = importlib.util.spec_from_file_location("assistant_server_queued",
+                                                  ROOT / "mcp" / "assistant_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    monkeypatch.setattr(server, "_api_secret", lambda: b"k")
+    answers = []
+    client = httpx.Client
+    monkeypatch.setattr(server.httpx, "Client", lambda **kw: client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(503, json={"detail": answers[0]})), **kw))
+    for detail, said in ((queued, f"Queued, not playing: {words}"),
+                         (words, f"Error playing album: {words}"),
+                         (streaming, f"Error playing album: {streaming['message']}")):
+        answers[:] = [detail]
+        assert server.play_album(album) == said
+    answers[:] = [queued]
+    assert server.play_similar(album) == f"Queued, not playing: {words}"
+
+    for detail, said in ((queued, f"Queued, not playing: {words}"),
+                         (words, f"Could not play album: {words}"),
+                         (streaming, f"Could not play album: {streaming['message']}")):
+        def refused(req, detail=detail):
+            raise HTTPException(status_code=503, detail=detail)
+        monkeypatch.setattr(player, "play_album", refused)
+        assert definitions._h_play_album(album) == said
+
+
 # -- the system prompt -------------------------------------------------------------
 
 def _no_db(monkeypatch):

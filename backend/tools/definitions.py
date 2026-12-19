@@ -78,9 +78,9 @@ def _hqp_transport(command: str, route, req=None, **values) -> str:
         _hqp_gate()
     except Exception as e:
         return f"Error: {e}"
-    r, err = _player_call(lambda req: route(req) if req is not None else route(), req)
-    if err:
-        return f"Error: {err}"
+    r, said = _player_call(lambda req: route(req) if req is not None else route(), req, "Error")
+    if said:
+        return said
     return aq.hqp_transport_text(command, r, **values)
 
 
@@ -251,17 +251,24 @@ def _h_get_player_state(queue_offset: int = 0, queue_limit: int = 50) -> str:
 # the user picked, and the owned/streamed routing. Anything that talks to a
 # device directly from here plays to the wrong room and leaves the queue lying.
 
-def _player_call(fn, req):
+def _player_call(fn, req, failed: str):
+    """(the route's answer, None), or (None, what the tool says): `failed`,
+    its words for a refusal, with the route's reason — a play whose queue
+    was made while its output did not answer said as that
+    (assistant_queries.queued_not_playing)."""
     from fastapi import HTTPException
     try:
         return fn(req), None
     except HTTPException as e:
         detail = e.detail
+        queued = aq.queued_not_playing(detail)
+        if queued:
+            return None, queued
         if isinstance(detail, dict):
             detail = detail.get("message") or str(detail)
-        return None, str(detail)
+        return None, f"{failed}: {detail}"
     except Exception as e:
-        return None, str(e)
+        return None, f"{failed}: {e}"
 
 
 def _h_play_track(track_id: str) -> str:
@@ -270,10 +277,11 @@ def _h_play_track(track_id: str) -> str:
     if not tid:
         return f"'{track_id}' is not a track UUID. Search first and pass the ID it returned."
     info = aq.track_info(_db_query, tid[0]) or {}
-    r, err = _player_call(play_entities,
-                          QueueEntitiesRequest(items=[EntityRef(kind="track", id=tid[0])]))
-    if err:
-        return f"Could not play track: {err}"
+    r, said = _player_call(play_entities,
+                           QueueEntitiesRequest(items=[EntityRef(kind="track", id=tid[0])]),
+                           "Could not play track")
+    if said:
+        return said
     if r.get("not_found"):
         return "No streaming provider has that track, so it cannot be played."
     how = "streaming" if r.get("streaming") else "playing"
@@ -285,9 +293,9 @@ def _h_play_album(album: str, artist_name: str = "") -> str:
     aid = aq.valid_uuids([album])
     req = (PlayAlbumRequest(album_id=aid[0]) if aid
            else PlayAlbumRequest(album_name=album, artist_name=artist_name))
-    r, err = _player_call(play_album, req)
-    if err:
-        return f"Could not play album: {err}"
+    r, said = _player_call(play_album, req, "Could not play album")
+    if said:
+        return said
     if r.get("provider"):
         missing = len(r.get("missing") or [])
         tail = f" ({missing} track(s) no provider has)" if missing else ""
@@ -302,9 +310,10 @@ def _h_play_similar(track_id: str, limit: int = 10) -> str:
     tid = aq.valid_uuids([track_id])
     if not tid:
         return f"'{track_id}' is not a track UUID."
-    r, err = _player_call(play_similar, PlaySimilarRequest(track_id=tid[0], limit=limit))
-    if err:
-        return f"Could not start similar playback: {err}"
+    r, said = _player_call(play_similar, PlaySimilarRequest(track_id=tid[0], limit=limit),
+                           "Could not start similar playback")
+    if said:
+        return said
     tracks = r.get("tracks") or [{}]
     streamed = sum(1 for t in tracks if t.get("is_owned") is False)
     tail = f" ({streamed} of them streamed)" if streamed else ""
@@ -329,10 +338,10 @@ def _h_build_playlist(ids: list) -> str:
     items = _entity_items(ids)
     if isinstance(items, str):
         return items
-    r, err = _player_call(play_entities,
-                          QueueEntitiesRequest(items=items, autoplay=False))
-    if err:
-        return f"Could not build the playlist: {err}"
+    r, said = _player_call(play_entities, QueueEntitiesRequest(items=items, autoplay=False),
+                           "Could not build the playlist")
+    if said:
+        return said
     return aq.queue_outcome(r, "New queue ready (not started)")
 
 
@@ -341,9 +350,9 @@ def _h_play_all(ids: list) -> str:
     items = _entity_items(ids)
     if isinstance(items, str):
         return items
-    r, err = _player_call(play_entities, QueueEntitiesRequest(items=items))
-    if err:
-        return f"Could not start playback: {err}"
+    r, said = _player_call(play_entities, QueueEntitiesRequest(items=items), "Could not start playback")
+    if said:
+        return said
     return aq.queue_outcome(r, "Playing a new queue")
 
 
@@ -352,9 +361,9 @@ def _h_add_to_queue(ids: list) -> str:
     items = _entity_items(ids)
     if isinstance(items, str):
         return items
-    r, err = _player_call(queue_entities, QueueEntitiesRequest(items=items))
-    if err:
-        return f"Could not queue: {err}"
+    r, said = _player_call(queue_entities, QueueEntitiesRequest(items=items), "Could not queue")
+    if said:
+        return said
     return aq.queue_outcome(r, "Queued")
 
 
@@ -475,9 +484,10 @@ def _h_hqplayer_set_filter(filter_name: str, slot: str = "") -> str:
             return said
         # The HQPlayer screen's own path: the slot asked, else the one in use
         from routers.hqplayer import FilterRequest, set_filter
-        outcome, err = _player_call(set_filter, FilterRequest(name=match["name"], slot=aimed))
-        if err:
-            return f"Error setting filter: {err}"
+        outcome, said = _player_call(set_filter, FilterRequest(name=match["name"], slot=aimed),
+                                     "Error setting filter")
+        if said:
+            return said
         return aq.hqp_filter_text(outcome, match["name"], match.get("description", ""))
     except Exception as e:
         return f"Error setting filter: {e}"

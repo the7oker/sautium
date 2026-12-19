@@ -90,7 +90,7 @@ from playback import hqp_link as hl  # noqa: E402
 from playback import manager as manager_mod  # noqa: E402
 from playback.base import OutputRefused  # noqa: E402
 from playback.hqp_backend import HqpBackend  # noqa: E402
-from playback.manager import PlaybackManager, QueueRefused  # noqa: E402
+from playback.manager import OutputDown, PlaybackManager, QueueRefused  # noqa: E402
 from playback.queue import QueueItem  # noqa: E402
 
 _TAG = re.compile(r"\s*<(\w+)")
@@ -681,8 +681,12 @@ class World:
     def replace(self) -> None:
         """A play route's replace, its session rotation handed in — now and
         then of files HQPlayer refuses whole: nothing commits, nothing
-        rotates, and the replace answers so (QueueRefused)."""
+        rotates, and the replace answers so (QueueRefused). One whose
+        HQPlayer is off is his all the same (B-485): it commits with no
+        mirror, rotates once and waits, nothing attached (OutputDown,
+        `queued`)."""
         rotated = []
+        waited = False
         items = self.items(self.rng.randint(1, 4))
         refused = self.rng.random() < 0.2
         if refused:
@@ -695,6 +699,9 @@ class World:
         except QueueRefused as e:
             self.rec("step-refused", why=str(e))
             added, gen = 0, self.mgr.queue.generation
+        except OutputDown as e:
+            self.rec("step-refused", why=f"queued, not playing: {e}")
+            added, gen, waited = len(items) if e.queued else 0, self.mgr.queue.generation, True
         except BaseException:
             if rotated:
                 self.violate("I12: history rotated for a replace the output refused")
@@ -705,7 +712,7 @@ class World:
                     f.refuse.difference_update(it.source["path"] for it in items)
         if len(rotated) != (1 if added else 0):
             self.violate(f"I12: {len(rotated)} rotation(s) for a replace that took {added}")
-        if refused and isinstance(self.mgr.active, HqpBackend) and (
+        if refused and not waited and isinstance(self.mgr.active, HqpBackend) and (
                 added or self.mgr.queue.snapshot() != before):
             self.violate("I12: a replace HQPlayer refused whole changed the queue")
         self._taken_whole("a replace", items, added, gen)

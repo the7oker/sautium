@@ -58,6 +58,12 @@ def available() -> bool:
     return sd is not None
 
 
+def label(device_id: Optional[str]) -> str:
+    """What the UI calls the device `device_id` names (list_devices): its
+    name, or the system's default output where none is named."""
+    return (device_id or "").partition("::")[2] or "System default output"
+
+
 def list_devices() -> list[dict]:
     """Output devices across the supported host APIs. `device_id` is
     "{hostapi}::{name}" — PortAudio indices shift between restarts and

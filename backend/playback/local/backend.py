@@ -20,6 +20,7 @@ import logging
 from typing import Optional
 
 from playback.base import Capabilities, PlayerBackend
+from playback.local import devices
 from playback.local.engine import Engine
 from playback.queue import CanonicalQueue
 
@@ -33,8 +34,7 @@ class LocalBackend(PlayerBackend):
                  device_id: Optional[str], exclusive: bool):
         super().__init__(emit)
         self._queue = queue
-        self.label = ((device_id or "").partition("::")[2]
-                      or "System default output")
+        self.label = devices.label(device_id)
         self._engine = Engine(queue, self._emit, device_id, exclusive)
         self._exclusive = exclusive
 

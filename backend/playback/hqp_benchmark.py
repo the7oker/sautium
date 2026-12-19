@@ -1273,6 +1273,10 @@ def start(mode: Optional[str] = None, *, fixed_volume_ok: bool = False,
     from playback.manager import manager
     if running():
         raise BenchmarkRefused("A benchmark is already running")
+    try:
+        manager.attach_hqplayer()
+    except ConnectionError as e:
+        raise BenchmarkRefused(str(e))
     b = manager.active
     if b is None or b.id != "hqplayer":
         raise BenchmarkRefused("Pick this HQPlayer as the audio output first")

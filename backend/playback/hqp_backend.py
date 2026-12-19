@@ -754,6 +754,28 @@ def hqp_media_host() -> str:
     return media_host_for_name(settings.hqplayer_host)
 
 
+def answers_the_gate(link: HqpLink, context: Callable[[], dict]) -> bool:
+    """The play gate's question to HQPlayer (HqpLink.probe) — of the output
+    attached (HqpBackend.reachable), or, with none attached, before one is
+    (PlaybackManager._attach_again): whether it answered GetInfo naming a
+    product. Busy is raised — a build (Building), a connection taken and
+    left unanswered (NotAnswering) — and offline is False. A play intent the
+    gate stops here never reaches HQPlayer: an attempt of its own in the
+    playback trace, closed at once, `context` its facts."""
+    def stopped(why: str) -> None:
+        if diag.record_unreachable(f"GetInfo: {why}", context()):
+            _notify_notices()
+    try:
+        why = link.probe()
+    except NotAnswering as e:
+        stopped(str(e))
+        raise
+    if why is None:
+        return True
+    stopped(why)
+    return False
+
+
 def _library_uri(db_path: str) -> str:
     """The file:// URI HQPlayer opens for a stored path — the path itself:
     an HQPlayer handed file:// URIs runs on this machine."""
@@ -2257,21 +2279,7 @@ class HqpBackend(PlayerBackend):
         Stop and adds."""
         if self._inflight is not None or self._live(self._pressed) is not None:
             return True
-        try:
-            why = self._link.probe()
-        except NotAnswering as e:
-            self._unreachable(f"GetInfo: {e}")
-            raise
-        if why is None:
-            return True
-        self._unreachable(f"GetInfo: {why}")
-        return False
-
-    def _unreachable(self, message: str) -> None:
-        """A play intent the gate stops here never reaches HQPlayer: it is
-        an attempt of its own, closed at once."""
-        if diag.record_unreachable(message, self._context()):
-            _notify_notices()
+        return answers_the_gate(self._link, self._context)
 
     def _register_serving(self) -> None:
         """HQPlayer plays on through a backend restart: its playlist is

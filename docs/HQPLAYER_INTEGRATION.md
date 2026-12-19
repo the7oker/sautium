@@ -645,7 +645,16 @@ comes after the control port answers again — so neither can end the wait.
   (`HqpLink.probe`) is a question on the link: a command on its way is
   answered first, and its silence turning out a build is busy, never
   "offline"; so is a probe HQPlayer takes and leaves unanswered
-  (`NotAnswering`, 409). Work no one waits for — a stream landing at the
+  (`NotAnswering`, 409). It is asked of an HQPlayer attached from nothing
+  too, before the attach (`hqp_backend.answers_the_gate`, since 2026-12-19,
+  B-485): HQPlayer's attach never fails, so an HQPlayer that is off is no
+  output to attach. An offline one refuses nothing a play route made: the
+  tap's queue commits with no mirror and waits, nothing attached, for his
+  next Play (`PlaybackManager.replace_queue`, `OutputDown`; the busy class
+  above still refuses it, the queue as it was). HQPlayer stays the output
+  picked the while: what its library holds counts as here
+  (`active_hqp_endpoint`), and the benchmark or a comparison started then
+  attaches it through the gate, nothing played (`attach_hqplayer`). Work no one waits for — a stream landing at the
   horizon (below), HQPlayer following a re-bind of the queue's files,
   the Stop an output switch owes, the resume after a DSP change, a start
   that met someone else's build — waits for the build's end through one
@@ -1249,8 +1258,10 @@ comes after the control port answers again — so neither can end the wait.
 - **History rotates once the output took the queue.** A play route's
   session rotation runs inside the replace (`PlaybackManager.replace_queue`,
   `archive`): once HQPlayer has taken the mirror, under the queue lock,
-  before the commit — a play refused at the gate, at the mirror or by
-  HQPlayer itself leaves the listening history as it was. The rotation reads
+  before the commit — a play refused at the gate as busy, at the mirror or
+  by HQPlayer itself leaves the listening history as it was; one whose
+  HQPlayer is offline commits with no mirror and rotates it as any replace
+  (since 2026-12-19, B-485). The rotation reads
   the old queue there and hands its write to the one writer of what a tick
   ends (`sessions.rotate_session`, `tracker.hand_over`): the play never waits
   on the database for it, and a write that fails is an error line of its
