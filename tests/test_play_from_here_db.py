@@ -849,12 +849,34 @@ def test_a_play_whose_output_does_not_answer_makes_its_queue_which_waits(node, m
     st = mgr.latest_status
     assert (st["state"], st["track_index"], st["track_id"]) == ("stopped", 3, node["tracks"][2])
     assert (st["position"], st["resume"]) == (0.0, {"index": 3, "position": 0.0})
-    since = st["waiting"].pop("since")
-    assert since and st["waiting"] == {"output": "Living room", "kind": "dlna"}
+    waiting = dict(st["waiting"])
+    since = waiting.pop("since")
+    assert since and waiting == {"output": "Living room", "kind": "dlna"}
     assert st["output"] == {"type": "dlna", "label": "Living room", "attached": False}
     assert mgr.spot() == Spot(3, 0.0, False)
     _queued(lambda: _album(node, start_track_id=node["tracks"][2]))
     assert _sessions(node) == 2 and mgr.latest_status["waiting"]["since"] != since
+
+
+def test_an_output_gone_between_the_gate_and_the_queue_lock_leaves_its_queue_waiting(node, monkeypatch):
+    """The gate passed, and the renderer stopped answering before the queue
+    lock: its pass under the lock says it offline, and the queue waits all
+    the same — the instance let go, nothing started."""
+    from playback.manager import OutputDown
+    mgr, out = node["mgr"], node["out"]
+    _goes_down(node, monkeypatch)
+    monkeypatch.setattr(mgr, "ensure_active", lambda: out)
+
+    def offline():
+        raise OutputDown(_OFFLINE)
+    monkeypatch.setattr(mgr, "_gate_once", offline)
+    starts = list(out.starts)
+    _queued(lambda: _album(node, start_track_id=node["tracks"][1]))
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["tracks"]
+    assert mgr.active is None and out.starts == starts
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"], st["resume"]) == ("stopped", 2, {"index": 2, "position": 0.0})
+    assert st["waiting"]["output"] == "Living room"
 
 
 def test_a_session_resumed_while_its_output_is_off_waits_at_its_slot_and_second(node, monkeypatch):

@@ -18859,8 +18859,9 @@ def test_a_play_while_hqplayer_is_off_makes_its_queue_and_his_play_plays_it(fake
     assert mgr.active is None and b._gone
     st = mgr.latest_status
     assert (st["state"], st["track_id"], st["resume"]) == ("stopped", "track-9", {"index": 1, "position": 0.0})
-    since = st["waiting"].pop("since")
-    assert st["waiting"] == {"output": "HQPlayer · fake", "kind": "hqplayer"}
+    waiting = dict(st["waiting"])
+    since = waiting.pop("since")
+    assert since and waiting == {"output": "HQPlayer · fake", "kind": "hqplayer"}
     with pytest.raises(HTTPException) as again:
         player_router.play()
     assert again.value.status_code == 503 and "is offline" in again.value.detail, again.value.detail
@@ -18875,6 +18876,44 @@ def test_a_play_while_hqplayer_is_off_makes_its_queue_and_his_play_plays_it(fake
         assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
                      and fake.playlist == ["file:///E:/Music/B/09.flac"])
         assert _wait(lambda: "waiting" not in mgr.latest_status)
+    finally:
+        if mgr.active is not None and mgr.active is not b:
+            mgr.active.shutdown()
+
+
+def test_a_queue_waiting_for_hqplayer_keeps_it_the_output_its_jobs_attach(fake, play_route, monkeypatch):
+    """B-485: a queue waiting for HQPlayer leaves nothing attached, yet
+    HQPlayer is the output picked — what it holds counts as here
+    (active_hqp_endpoint), and the benchmark or a comparison started
+    meanwhile attaches it through the play gate: refused in the gate's words
+    while it is off; once it answers, attached, the queue handed over and
+    nothing played."""
+    from fastapi import HTTPException
+    from playback import hqp_ab, hqp_benchmark
+    from playback.manager import active_hqp_endpoint
+    mgr, b, play, rotations = play_route
+    _picker(monkeypatch, fake)
+    monkeypatch.setattr(hl, "CIRCUIT_COOLDOWN_S", 0.0)
+    fake.close()
+    with pytest.raises(HTTPException):
+        play()
+    assert mgr.active is None and active_hqp_endpoint() == 7
+    with pytest.raises(hqp_benchmark.BenchmarkRefused, match="is offline"):
+        hqp_benchmark.start()
+    with pytest.raises(hqp_ab.Refused, match="is offline"):
+        hqp_ab.open_sitting("pair")
+    assert mgr.active is None and mgr.latest_status["waiting"]
+    fake.come_back()
+    fake.world.rest()
+    try:
+        mgr.attach_hqplayer()
+        attached = mgr.active
+        assert attached is not None and attached is not b and active_hqp_endpoint() == 7
+        assert _wait(lambda: fake.playlist == ["file:///E:/Music/B/09.flac"]
+                     and "waiting" not in mgr.latest_status)
+        assert fake.state == int(PlaybackState.STOPPED)
+        mgr.attach_hqplayer()
+        assert mgr.active is attached
     finally:
         if mgr.active is not None and mgr.active is not b:
             mgr.active.shutdown()

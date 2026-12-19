@@ -651,7 +651,10 @@ comes after the control port answers again — so neither can end the wait.
   output to attach. An offline one refuses nothing a play route made: the
   tap's queue commits with no mirror and waits, nothing attached, for his
   next Play (`PlaybackManager.replace_queue`, `OutputDown`; the busy class
-  above still refuses it, the queue as it was). Work no one waits for — a stream landing at the
+  above still refuses it, the queue as it was). HQPlayer stays the output
+  picked the while: what its library holds counts as here
+  (`active_hqp_endpoint`), and the benchmark or a comparison started then
+  attaches it through the gate, nothing played (`attach_hqplayer`). Work no one waits for — a stream landing at the
   horizon (below), HQPlayer following a re-bind of the queue's files,
   the Stop an output switch owes, the resume after a DSP change, a start
   that met someone else's build — waits for the build's end through one

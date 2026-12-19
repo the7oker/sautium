@@ -537,6 +537,13 @@ def open_sitting(form: str, second: Optional[str] = None, *,
     global _sitting
     if form not in ("chain", "pair"):
         raise Refused("Choose Find my filter or Two filters, blind")
+    from playback.manager import manager
+    # Before the lock: an output switch holds the manager's while it takes it
+    # (left_by_person)
+    try:
+        manager.attach_hqplayer()
+    except ConnectionError as e:
+        raise Refused(str(e))
     with _lock:
         if running():
             raise Refused("A comparison is already going on")

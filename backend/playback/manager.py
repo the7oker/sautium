@@ -288,6 +288,18 @@ class PlaybackManager:
             return otype, BrowserBackend.label
         return otype, None
 
+    def attach_hqplayer(self) -> None:
+        """For a job that drives HQPlayer on a connection of its own (the
+        benchmark, a comparison of filters), called with no lock held: with
+        nothing attached while HQPlayer is the output picked — a queue
+        waiting for it (B-485) — it is attached through the play gate,
+        nothing played, so the job's hold takes it as any attached one. Not
+        while it is lent: the job's own checks say that. Raises what the gate
+        raises (OutputDown: it does not answer)."""
+        from routers.settings import _read
+        if self._active is None and self._hold is None and _read("output.type") == "hqplayer":
+            self.ensure_active()
+
     def _waits_on(self) -> dict:
         """The output a queue waits for (the status's `waiting`) by its pick:
         its name and kind, both None where none is chosen."""
@@ -1927,7 +1939,16 @@ class PlaybackManager:
             except OutputDown as e:
                 down, pick = e, self._down_pick
             else:
-                pick = lambda: gated if self._active is gated and gated.healthy() else self._gate_once()  # noqa: E731
+                def pick() -> Optional[PlayerBackend]:
+                    nonlocal down
+                    if self._active is gated and gated.healthy():
+                        return gated
+                    try:
+                        return self._gate_once()
+                    except OutputDown as e:
+                        # Gone between the gate and the lock: it waits all the same
+                        down = e
+                        return None
                 self._first_opens(gated, ahead)
         with self._output_mutation(pick) as backend:
             if backend is None:
@@ -2662,12 +2683,20 @@ def stop_files_listener() -> None:
 
 
 def active_hqp_endpoint():
-    """The hqp_endpoints id of the HQPlayer that IS the active output, else
-    None (another output, or that HQPlayer's library was never imported).
-    The copy of an album held at that HQPlayer is what it plays natively —
-    sql_queries.owned_rank ranks it first; a copy at any other HQPlayer is
-    left to the streams."""
+    """The hqp_endpoints id of the HQPlayer that IS the output, else None
+    (another output, or that HQPlayer's library was never imported):
+    attached, or picked while nothing is — a queue waiting for it (B-485)
+    plays there at his Play, so what it holds is his to tap meanwhile, as
+    the assistant reads it from the pick alone
+    (assistant_queries.active_hqp_endpoint). The copy of an album held at
+    that HQPlayer is what it plays natively — sql_queries.owned_rank ranks it
+    first; a copy at any other HQPlayer is left to the streams."""
     b = manager.active
-    if b is not None and b.id == "hqplayer":
-        return b.endpoint_id
-    return None
+    if b is not None:
+        return b.endpoint_id if b.id == "hqplayer" else None
+    import hqp_library
+    from routers.settings import _read
+    if hqp_library.driven() is None or _read("output.type") != "hqplayer":
+        return None
+    ep = hqp_library.driven_endpoint()
+    return ep["id"] if ep else None
