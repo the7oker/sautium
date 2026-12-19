@@ -42,7 +42,8 @@ def test_drift_is_what_made_the_database_against_what_runs_it():
     assert drift("2.36", "2.36", "1.0.0", "0.9.0-dev") == {"vector": {"catalog": "1.0.0", "library": "0.9.0-dev"}}
 
 
-def test_the_start_says_it_before_the_migrations_and_reports_it_after():
+def test_the_start_says_it_before_the_migrations_and_reports_it_after(monkeypatch):
+    monkeypatch.chdir(BACKEND)        # main mounts static/ relative to its directory
     import main
     start = inspect.getsource(main.lifespan)
     said, migrated = start.index("db_migrate.say_database_drift()"), start.index("db_migrate.apply_pending()")
