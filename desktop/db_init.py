@@ -1219,8 +1219,21 @@ def start_postgres(port: int = 5432) -> bool:
         logger.warning("pg_ctl start timed out, checking if server started anyway...")
         proc.kill()
 
-    # Poll for readiness — try connecting as postgres superuser
-    for i in range(30):
+    if wait_until_accepting(port):
+        logger.info("PostgreSQL started successfully")
+        return True
+
+    logger.error("PostgreSQL did not become ready in time")
+    _log_server_log_tail(data_dir)
+    return False
+
+
+def wait_until_accepting(port: int) -> bool:
+    """Whether the server on `port` takes connections within 30 tries, a
+    second apart. A login it refuses is a server that is up; its "not yet"
+    (57P03: starting up, in recovery after a crash) and no answer are waited
+    out. `pg_ctl status` alone says running for a server still recovering."""
+    for _ in range(30):
         try:
             conn = psycopg2.connect(
                 host=LOOPBACK, port=port,
@@ -1228,18 +1241,13 @@ def start_postgres(port: int = 5432) -> bool:
                 dbname="postgres", connect_timeout=1,
             )
             conn.close()
-            logger.info("PostgreSQL started successfully")
             return True
         except psycopg2.OperationalError as e:
             err = str(e)
             # Auth failure means server is up (just wrong password)
             if "password authentication failed" in err or "authentication failed" in err:
-                logger.info("PostgreSQL started successfully")
                 return True
             time.sleep(1)
-
-    logger.error("PostgreSQL did not become ready in time")
-    _log_server_log_tail(data_dir)
     return False
 
 

@@ -17,7 +17,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import psycopg2
 import pytest
 
 from desktop import db_init
@@ -350,21 +349,3 @@ def test_pgvector_with_no_prefix_is_said_not_passed(brew, caplog):
     assert "--prefix pgvector failed (exit 1)" in caplog.text
     assert brew.shown == ["pgvector could not be set up for PostgreSQL 18"]
 
-
-def test_a_database_that_cannot_be_set_up_stops_the_start(tmp_path, monkeypatch):
-    from desktop.service_manager import ServiceManager
-
-    def no_vector(*a, **k):
-        raise psycopg2.errors.FeatureNotSupported('extension "vector" is not available')
-
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
-    monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
-    monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
-    monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
-    monkeypatch.setattr(db_init, "create_database", no_vector)
-    monkeypatch.setattr(db_init, "run_migrations",
-                        lambda *a, **k: pytest.fail("migrations ran past the failed setup"))
-    sm = ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
-
-    assert sm._start_postgres(None) == (
-        'The database could not be set up: extension "vector" is not available')

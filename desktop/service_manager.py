@@ -134,7 +134,7 @@ class ServiceManager:
         from desktop.db_init import (
             start_postgres, is_postgres_running, run_migrations,
             get_pg_bin_dir, download_portable_postgres, initialize_cluster,
-            create_database,
+            create_database, wait_until_accepting,
         )
 
         port = self.ports.get("postgres", 5432)
@@ -159,13 +159,21 @@ class ServiceManager:
             if self._closed:
                 logger.info("PostgreSQL not started: the launcher is quitting")
                 return "The launcher is quitting"
-            if is_postgres_running():
+            running = is_postgres_running()
+            if running:
                 logger.info("PostgreSQL already running")
             else:
                 if progress_cb:
                     progress_cb("Starting PostgreSQL...")
                 if not start_postgres(port=port):
                     return "PostgreSQL did not start"
+        # Running is not yet taking connections: a server that crashed answers
+        # "not yet" (57P03) while it recovers. The wait a start has, before
+        # create_database connects; it spawns nothing, so close() need not
+        # wait for it.
+        if running and not wait_until_accepting(port):
+            logger.error("PostgreSQL is running but does not accept connections")
+            return "PostgreSQL does not accept connections"
 
         # Create database/role if needed (first run)
         if progress_cb:
