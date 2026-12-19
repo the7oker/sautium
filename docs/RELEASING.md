@@ -551,12 +551,16 @@ the named step: a `docker-compose.override.yml` beside the compose file
       postgres:
         image: pgvector/pgvector@sha256:<the digest it ran>
 
-which compose reads by itself beside `docker-compose.yml`, and beside
-another file where `.env` names both: `COMPOSE_FILE=docker-compose.pi.yml:docker-compose.override.yml`
-(the host agent and `./sautium` then take it too, and `docker compose`
-runs without `-f`). A run of `./sautium` on a node that reads its music
-under roots writes `COMPOSE_FILE` with its own two files: the override is
-named there again after it.
+and named by every `docker compose` the node is run by. A command with
+`-f` reads only the files it names: `docker compose -f docker-compose.yml
+-f docker-compose.override.yml …` on every line `docs/DOCKER.md` gives. One
+without `-f` reads what `.env` names,
+`COMPOSE_FILE=docker-compose.pi.yml:docker-compose.override.yml`, as the
+host agent and `./sautium` do. Only a bare `docker compose` beside
+`docker-compose.yml`, with no `COMPOSE_FILE`, reads the override by itself.
+A run of `./sautium` on a node that reads its music under roots writes
+`COMPOSE_FILE` with its own two files: the override is named there again
+after it.
 
 Which line a Docker node's database was made under, before its next
 update (bash or zsh):
