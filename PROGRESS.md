@@ -1219,7 +1219,8 @@ implementation details live in the code, DB and git history.
   (`_entry_in`; a tail edit lists it, one PlaylistGet more; in step none
   while the place and the URI agree, and where they disagree the playlist
   listed decides — an edit made in HQPlayer's own window and not read yet
-  leaves nothing edited by place, `_entry_read`), the place only the
+  leaves nothing edited by place and gets the canary's verdict, drift, as a
+  play next's listed playlist does: `_entry_read`), the place only the
   tie-break between two of the same; and the canary judges only a Status
   and a playlist with no queue change and no playlist edit of the node's
   between them (`HqpLink.edits`). The removal burst the scenarios gained
