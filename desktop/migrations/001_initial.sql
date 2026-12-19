@@ -48,7 +48,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- The AI canon's confidence in a pick, and what became of a name it did not
 -- decide (ai_artist_abstentions); `refused`: a pick the owner said the name
--- or album is not (AI-CANON-UNSURE-1)
+-- is not (AI-CANON-UNSURE-1)
 DO $$ BEGIN
     CREATE TYPE ai_conf AS ENUM ('high', 'med', 'low');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -1143,9 +1143,9 @@ CREATE TABLE IF NOT EXISTS album_residue_asked (
 -- refused (`guard`: none of the candidates the residue's rule lets fit), or
 -- picked at a confidence the run did not apply (`unsure`: the group in
 -- `mbid`, `conf` its level — it waits on the AI screen's "Not sure" list for
--- the owner's Apply, AI-CANON-UNSURE-1), or picked a group the owner said the
--- album is not (`refused`, ai_album_refusals). Asked again only when
--- `digest` — what the model is shown of the album (canon.ai_album._digest)
+-- the owner's Apply, AI-CANON-UNSURE-1); a group the owner said the album
+-- is not (ai_album_refusals) is never among its candidates. Asked again only
+-- when `digest` — what the model is shown of the album (canon.ai_album._digest)
 -- — changes. `approved_at` as ai_artist_abstentions'. Derived and local: no
 -- seal, no sync; a run's binding removes the row.
 CREATE TABLE IF NOT EXISTS ai_album_abstentions (

@@ -3,7 +3,7 @@
 -- "Not sure" list. The same DDL as 001_initial.sql's blocks, for nodes that
 -- ran the earlier files. Idempotent: a no-op on the schema 001 just created.
 
--- A pick the owner said a name or an album is not
+-- A pick the owner said a name is not, named again
 ALTER TYPE ai_abstention ADD VALUE IF NOT EXISTS 'refused';
 
 -- Who decided an AI canon verdict
