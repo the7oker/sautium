@@ -127,6 +127,12 @@ def unreachable_words() -> str:
                        else "launcher" if is_launcher_mode() else "setup"]
 
 
+# A removal refused because the folder its files lie in does not answer —
+# the Away rows' Remove, the yes of a removal's question, the removal itself:
+# a removal's own sentence, not a scan's (the owner, FOLDER-AWAY-1 Q5)
+REMOVAL_UNREACHABLE = "The folder is not connected, so nothing was removed. Connect it, then remove them."
+
+
 # Each folder of the library has its state, two ways (LIBRARY-FOLDERS-1: a
 # look per folder; before it, one music folder): the last answer recorded
 # (looks and observations, ordered by when they started) — what gone_prefixes
@@ -2777,43 +2783,66 @@ def plan_prune(
                         progress_cb=progress_cb, cancel_check=cancel_check)
 
 
-def away_folders() -> List[str]:
-    """The folders of the library that hold copies away."""
+def _away_by_place(folders: Optional[Sequence[str]], elsewhere: bool) -> Dict[Optional[str], Dict[str, Any]]:
+    """The copies away, by the place that holds them: each of `folders`
+    (every folder of the library by default) that holds any, and — with
+    `elsewhere` — None for those under no folder. {place: {ids (their files),
+    copies}}. A file lies in a folder by its stored path's prefix, the rule
+    the Library's counts read (routers.settings._folders_state) and a
+    folder's own files are (_files_of): a folder's count, its plan and its
+    button agree by one rule. Folders never nest (library_root)."""
     import library_root
-    folders = library_root.paths()
-    rows = db_query("""SELECT DISTINCT av.directory_path FROM album_variants av
-                        WHERE av.absent_since IS NOT NULL AND av.location = 'local'""")
-    return sorted({f for f in (library_root.folder_of(r["directory_path"], folders) for r in rows) if f})
+    every = library_root.paths()
+    asked = every if folders is None else list(folders)
+    prefix = {f.rstrip("/") + "/": f for f in asked}
+    rows = db_query("""
+        SELECT f.p AS place, array_agg(mf.id ORDER BY mf.id) AS ids, count(DISTINCT av.id) AS copies
+          FROM unnest(%(asked)s::text[]) AS f(p)
+          JOIN media_files mf ON starts_with(mf.file_path, f.p)
+          JOIN album_variants av ON av.id = mf.album_variant_id
+         WHERE av.absent_since IS NOT NULL
+         GROUP BY f.p
+        UNION ALL
+        SELECT NULL, array_agg(mf.id ORDER BY mf.id), count(DISTINCT av.id)
+          FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
+         WHERE %(elsewhere)s AND av.absent_since IS NOT NULL
+           AND NOT mf.file_path ^@ ANY(%(every)s::text[])
+        HAVING count(*) > 0""",
+                    {"asked": list(prefix), "elsewhere": elsewhere,
+                     "every": [f.rstrip("/") + "/" for f in every]})
+    return {(prefix[r["place"]] if r["place"] is not None else None):
+            {"ids": list(r["ids"]), "copies": int(r["copies"])} for r in rows}
 
 
-def plan_away_removal() -> Dict[str, Any]:
-    """The owner's removal of the copies that are away: every file of every
-    absent copy whose folder answers now, planned as a Rescan's removal is
-    (rolled back, its counts) and removed only at the yes — as the prune
-    removed them before copies could be away: the files, the tracks only
-    they held, the copy, the album and its own rows when nothing else holds
-    it. Those whose folder does not answer wait for it (`waiting`, copies):
-    the yes could not see they are still missing."""
-    import library_root
+def away_places(folders: Optional[Sequence[str]] = None, elsewhere: bool = True) -> List[Optional[str]]:
+    """The places that hold copies away, of `folders` (every folder of the
+    library by default) and — with `elsewhere` — None for the copies under
+    no folder: what a removal's refusal looks at."""
+    held = _away_by_place(folders, elsewhere)
+    return sorted((p for p in held if p is not None)) + ([None] if None in held else [])
+
+
+def plan_away_removal(folders: Optional[Sequence[str]] = None, elsewhere: bool = True) -> Dict[str, Any]:
+    """The owner's removal of the copies that are away — those under
+    `folders` (every folder of the library by default: the Away row; one,
+    a folder's row) and, with `elsewhere`, under no folder ("Elsewhere"):
+    every file of every such copy whose folder answers now, planned as a
+    Rescan's removal is (rolled back, its counts) and removed only at the
+    yes — as the prune removed them before copies could be away: the files,
+    the tracks only they held, the copy, the album and its own rows when
+    nothing else holds it. Those whose folder does not answer wait for it
+    (`waiting`, copies): the yes could not see they are still missing. A
+    copy under no folder waits for none."""
     stats = _prune_stats()
-    with get_db_context() as db:
-        rows = db.execute(text("""
-            SELECT mf.id, mf.file_path, av.id AS vid FROM media_files mf
-            JOIN album_variants av ON av.id = mf.album_variant_id
-            WHERE av.absent_since IS NOT NULL ORDER BY mf.id""")).fetchall()
-    folders = library_root.paths()
-    out: Dict[str, bool] = {}
-    file_ids, waiting = [], set()
-    for r in rows:
-        folder = library_root.folder_of(r.file_path, folders)
-        if folder is not None and folder not in out:
-            out[folder] = folder_unreachable(folder)
-        if folder is not None and out[folder]:
-            waiting.add(r.vid)
+    file_ids, waiting = [], 0
+    for place, held in _away_by_place(folders, elsewhere).items():
+        if place is not None and folder_unreachable(place):
+            waiting += held["copies"]
         else:
-            file_ids.append(r.id)
+            file_ids += held["ids"]
+    file_ids.sort()
     stats["checked"] = len(file_ids)
-    stats["waiting"] = len(waiting)
+    stats["waiting"] = waiting
     return _prune_files(file_ids, stats, dry_run=True, progress_cb=None, cancel_check=None)
 
 
@@ -2920,7 +2949,7 @@ def _still_missing(file_ids: Sequence[int], stats: Dict[str, Any]) -> List[int]:
         # the yes's route refused this already (main.scan_prune): only a
         # folder gone since then reaches here — an expected state
         logger.warning("Prune aborted at the yes: no folder of its files answers")
-        stats["refused"] = unreachable_words()
+        stats["refused"] = REMOVAL_UNREACHABLE
         return []
     listings: Dict[Tuple[str, ...], Optional[Dict[str, str]]] = {}
 

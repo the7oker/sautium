@@ -1399,7 +1399,9 @@ def _folders_state() -> Dict[str, Any]:
     albums, tracks, away_copies, forgettable (not the folder a setup node's
     .env names), pullable (on a disk mounted read-only)} — the counts in one
     statement over the files by prefix — and `elsewhere`, the local copies
-    under no folder ({albums, tracks}, or None)."""
+    under no folder ({albums, tracks, away_copies}, or None). Each place's
+    away_copies is what its row offers to remove (scanner.plan_away_removal
+    reads the same prefixes); together they are the Away row's copies."""
     import library_root
     from scanner import gone_prefixes
     folders = library_root.given()
@@ -1412,7 +1414,8 @@ def _folders_state() -> Dict[str, Any]:
           LEFT JOIN album_variants av ON av.id = mf.album_variant_id
          GROUP BY f.p""", {"p": prefixes})}
     elsewhere = db_query_one("""
-        SELECT count(DISTINCT av.album_id) AS albums, count(DISTINCT mf.track_id) AS tracks
+        SELECT count(DISTINCT av.album_id) AS albums, count(DISTINCT mf.track_id) AS tracks,
+               count(DISTINCT av.id) FILTER (WHERE av.absent_since IS NOT NULL) AS away_copies
           FROM media_files mf JOIN album_variants av ON av.id = mf.album_variant_id
          WHERE NOT mf.file_path ^@ ANY(%(p)s::text[])""", {"p": prefixes})
     gone = set(gone_prefixes())
@@ -1430,7 +1433,8 @@ def _folders_state() -> Dict[str, Any]:
                        "forgettable": f["id"] is not None and f["path"] != env,
                        "pullable": connected and library_root.pullable(f["path"])})
     return {"folders": listed,
-            "elsewhere": ({"albums": int(elsewhere["albums"]), "tracks": int(elsewhere["tracks"])}
+            "elsewhere": ({"albums": int(elsewhere["albums"]), "tracks": int(elsewhere["tracks"]),
+                           "away_copies": int(elsewhere["away_copies"])}
                           if elsewhere["albums"] else None)}
 
 
@@ -4880,16 +4884,19 @@ def phantom_prune_cancel() -> Dict[str, Any]:
 # ============================================================
 
 @router.post("/library/scan")
-async def trigger_scan(prune: bool = False) -> Dict[str, Any]:
+async def trigger_scan(prune: bool = False, folder_id: Optional[int] = None) -> Dict[str, Any]:
     """Start a library scan from the Settings screen.
 
     Delegates to the existing /scan/start endpoint logic so we don't
     duplicate the scan-worker setup. `prune=true` (Rescan) also
     looks for DB rows whose files have disappeared from the music
     folder and ends with a plan of what it would remove — the
-    removal waits for the answer below (the default is add-only)."""
-    from main import scan_start
-    return await scan_start(prune=prune)
+    removal waits for the answer below (the default is add-only).
+    `folder_id`: one folder of the library, by its row (a folder's
+    Rescan): only it is walked, and only its removals are asked."""
+    from main import _library_folder, scan_start
+    scope = (await _library_folder(folder_id))["path"] if folder_id is not None else None
+    return await scan_start(prune=prune, scope=scope)
 
 
 @router.post("/library/away/remove")
@@ -4897,6 +4904,21 @@ async def remove_away() -> Dict[str, Any]:
     """Plan the removal of the copies that are away; the Library asks it."""
     from main import scan_away
     return await scan_away()
+
+
+@router.post("/library/folders/{folder_id}/away/remove")
+async def remove_folder_away(folder_id: int) -> Dict[str, Any]:
+    """A folder's own copies away ("Remove the 3 albums away" on its row):
+    the same plan, question and answer."""
+    from main import scan_away
+    return await scan_away(folder_id=folder_id)
+
+
+@router.post("/library/elsewhere/away/remove")
+async def remove_elsewhere_away() -> Dict[str, Any]:
+    """The copies away under no folder of the library ("Elsewhere")."""
+    from main import scan_away
+    return await scan_away(elsewhere=True)
 
 
 @router.post("/library/scan/prune")

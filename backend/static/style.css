@@ -8298,6 +8298,10 @@ html { -webkit-tap-highlight-color: transparent; }
   margin-top: calc(10 * var(--px));
 }
 .folder-row .folder-actions .profile-btn { height: calc(30 * var(--px)); font-size: calc(12.5 * var(--px)); }
+/* A folder's copies away, a count beside its counts (FOLDER-AWAY-1); its
+   Rescan and its removal wait while the folder is out (paintLibraryFolders) */
+.folder-row .folder-away { font-size: calc(12.5 * var(--px)); color: var(--color-text-muted); margin-top: calc(2 * var(--px)); }
+.folder-row .folder-actions .profile-btn:disabled { opacity: 0.5; cursor: default; }
 .folder-row.is-new { background: var(--color-amber-stripe); }
 .folder-row.is-new .row-stack-label { color: var(--color-amber); }
 .manage-tokens-row .add-folder { display: inline-flex; align-items: center; gap: calc(8 * var(--px)); }

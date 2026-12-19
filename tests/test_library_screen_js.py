@@ -360,11 +360,166 @@ def test_a_folder_out_is_a_warning_with_its_albums_and_a_new_disk_offers_its_one
     assert added == {"added": ["/media/sautium/4A21-0000"]}         # the one tap: the whole disk
 
 
-def test_the_away_rows_refusal_is_a_toast_as_the_yes_is():
-    handler = _block("onAction('[data-action=\"remove-away\"]'", "\n    }));")
-    assert "notices.toast({ kind: 'error', key: 'library.prune'" in handler
+def test_every_removals_refusal_is_a_toast_as_the_yes_is():
+    """Forget, a place's removal of its albums away and the Away row's: one
+    planner, its refusal a toast."""
+    handler = _block("const planRemoval = ", "\n    });")
+    assert "notices.toast({ kind: 'error', key: 'library.prune', title," in handler
     assert "notifyDialog" not in handler
+    for act, url in (("remove-away", "'/api/settings/library/away/remove', 'Albums away'"),
+                     ("remove-elsewhere-away", "'/api/settings/library/elsewhere/away/remove', 'Albums away'"),
+                     ("forget-elsewhere", "'/api/settings/library/elsewhere/forget', 'Forget'")):
+        at = SOURCE.index(f"onAction('[data-action=\"{act}\"]',")
+        assert f"planRemoval({url})" in SOURCE[at:at + 200], act
+    assert "byFolder('[data-action=\"remove-folder-away\"]', 'away/remove', 'Albums away')" in SOURCE
     assert 'data-away-why hidden' in SOURCE
+
+
+ROWS = r"""
+'use strict';
+const fmtNum = n => n.toLocaleString('en-US');
+const escapeProfileHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const fmtPathForDisplay = s => s.replace(/^\/music\//, '~/');
+%(src)s
+const text = html => html.replace(/<[^>]+>/g, '|').split('|').map(x => x.trim()).filter(Boolean);
+const acts = html => [...html.matchAll(/data-action="([^"]+)"(?: data-folder-id="([^"]*)")?>([^<]*)</g)]
+  .map(m => [m[1], m[2] === undefined ? null : m[2], m[3]]);
+const flash = { id: 1, name: 'FLASH SG · Music', disk: true, connected: true, albums: 12, tracks: 140,
+                forgettable: true, pullable: true, away_copies: 3 };
+const wd = { id: 2, name: 'Black WD · Music', disk: true, connected: false, albums: 30, tracks: 310,
+             forgettable: true, pullable: false, away_copies: 2 };
+const home = { id: 3, name: '/music/Jazz', disk: false, connected: true, albums: 1, tracks: 9,
+               forgettable: true, pullable: false, away_copies: 0 };
+const env = Object.assign({}, home, { id: null, forgettable: false, away_copies: 1204 });
+const out = {
+  flash: acts(_folderRow(flash, true, { several: true, idle: true })),
+  flashText: text(_folderRow(flash, true, { several: true, idle: true })),
+  flashScanning: acts(_folderRow(flash, true, { several: true, idle: false })),
+  alone: acts(_folderRow(Object.assign({}, flash, { away_copies: 1 }), true, { several: false })),
+  aloneText: text(_folderRow(Object.assign({}, flash, { away_copies: 1 }), true, { several: false })),
+  home: acts(_folderRow(home, true, { several: true })),
+  homeText: text(_folderRow(home, true, { several: true })),
+  env: acts(_folderRow(env, true, { several: true })),
+  wd: acts(_folderRow(wd, false, { several: true })),
+  elsewhere: acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 1 })),
+  elsewhereText: text(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 1 })),
+  elsewhereNone: acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 0 })),
+  elsewhereScanning: acts(_elsewhereRow({ albums: 4, tracks: 40, away_copies: 1 }, false)),
+  now: [
+    _awayNow({ folders: [flash, wd], elsewhere: { away_copies: 1 } }),
+    _awayNow({ folders: [flash, wd], elsewhere: null }),
+    _awayNow({ folders: [wd], elsewhere: { away_copies: 1 } }),
+    _awayNow({ folders: [Object.assign({}, flash, { away_copies: 0 }), home], elsewhere: { away_copies: 0 } }),
+  ],
+  all: [_removeAllLabel(4), _removeAllLabel(1204), _removeAllLabel(1)],
+};
+console.log(JSON.stringify(out));
+"""
+
+
+def _rows():
+    src = "\n".join([
+        _block("  const _count = ", ";\n"),
+        _block("  const SAFE_TO_PULL = ", ";\n"),
+        _block("  const _awayLine = ", ";\n"),
+        _block("  const _removeAwayLabel = ", ";\n"),
+        _function("_folderRow(f, streams, { several = false, idle = true } = {})"),
+        _function("_elsewhereRow(e, idle = true)"),
+        _function("_awayNow(lib)"),
+        _block("  const _removeAllLabel = ", ";\n"),
+    ])
+    out = subprocess.run([NODE, "-e", ROWS % {"src": src}], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_folders_row_offers_its_rescan_and_the_removal_of_its_albums_away():
+    """FOLDER-AWAY-1, the owner's words: "3 albums away" under the counts;
+    [Rescan] [Remove the 3 albums away] [Forget …], by use."""
+    got = _rows()
+    assert got["flash"] == [["rescan-folder", "1", "Rescan"],
+                            ["remove-folder-away", "1", "Remove the 3 albums away"],
+                            ["forget-folder", "1", "Forget this disk and its albums"]]
+    assert "3 albums away" in got["flashText"]
+    assert got["flashText"].index("12 albums · 140 tracks") < got["flashText"].index("3 albums away")
+    # a scan runs: the folder's Rescan and removal wait for it, as the Away row's do
+    assert got["flashScanning"] == [["forget-folder", "1", "Forget this disk and its albums"]]
+    # the library's only folder: its Rescan is the library's; one album away is "the album"
+    assert got["alone"] == [["remove-folder-away", "1", "Remove the album away"],
+                            ["forget-folder", "1", "Forget this disk and its albums"]]
+    assert "1 album away" in got["aloneText"]
+    # none away: no line, no removal
+    assert got["home"] == [["rescan-folder", "3", "Rescan"], ["forget-folder", "3", "Forget this folder and its albums"]]
+    assert not any(line.endswith(" away") for line in got["homeText"])
+    # a setup node's .env folder has no row id to name: nothing it would send
+    assert got["env"] == []
+    # a folder out keeps its buttons, disabled in place (paintLibraryFolders)
+    assert [a[0] for a in got["wd"]] == ["rescan-folder", "remove-folder-away", "forget-folder"]
+
+
+def test_elsewhere_offers_its_albums_away_before_forget_and_never_a_rescan():
+    got = _rows()
+    assert got["elsewhere"] == [["remove-elsewhere-away", None, "Remove the album away"],
+                                ["forget-elsewhere", None, "Forget them"]]
+    assert "1 album away" in got["elsewhereText"]
+    assert got["elsewhereNone"] == got["elsewhereScanning"] == [["forget-elsewhere", None, "Forget them"]]
+
+
+def test_the_away_rows_button_counts_what_can_go_now_where_two_places_can():
+    """The owner's Q3: FLASH SG 3 + Elsewhere 1 + Black WD out 2 reads
+    "Remove all 4 albums away" — what its question will count."""
+    got = _rows()
+    assert got["now"] == [{"places": 2, "copies": 4},       # drawn: two places
+                          {"places": 1, "copies": 3},       # one: its row's button alone
+                          {"places": 1, "copies": 1},
+                          {"places": 0, "copies": 0}]
+    assert got["all"] == ["Remove all 4 albums away", "Remove all 1,204 albums away", "Remove the album away"]
+
+
+PLAN_WORDS = r"""
+'use strict';
+const fmtNum = n => String(n);
+const fmtPathForDisplay = s => s.replace(/^\/music\//, '~/');
+%(src)s
+const cases = %(cases)s;
+console.log(JSON.stringify(cases.map(p => [_prunePlanTitle(p), _prunePlanMessage(p)])));
+"""
+
+
+def test_a_plan_of_one_place_names_it_in_the_questions_body():
+    """Q4: the heading stays the library's; the body names the folder — a
+    disk by its name, a folder by its path; Elsewhere's says where its
+    albums come back."""
+    src = "\n".join([_block("  const _count = ", ";\n"), _block("  const _listed = ", ";\n"),
+                     _block("  const _planPlace = ", ";\n"),
+                     _function("_prunePlanTitle(p)"), _function("_prunePlanMessage(p)")])
+    cases = [
+        {"kind": "away", "name": "FLASH SG · Music", "disk": True, "albums": 3, "copies": 0, "tracks": 0},
+        {"kind": "away", "name": "/music/Jazz", "disk": False, "albums": 0, "copies": 1, "tracks": 2},
+        {"kind": "away", "albums": 4, "copies": 0, "tracks": 0},
+        {"kind": "away", "name": None, "elsewhere": True, "disk": False, "albums": 1, "copies": 0, "tracks": 0},
+        {"kind": "rescan", "name": "FLASH SG · Music", "disk": True, "files": 2, "copies": 0, "away": 0,
+         "tracks": 0, "albums": 0, "artists": 0},
+        {"kind": "rescan", "files": 2, "copies": 0, "away": 0, "tracks": 0, "albums": 0, "artists": 0},
+    ]
+    out = subprocess.run([NODE, "-e", PLAN_WORDS % {"src": src, "cases": json.dumps(cases)}],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert [t for t, _m in got[:4]] == ["Remove albums that are away?"] * 4
+    assert got[0][1] == ("The files of these albums were not found in FLASH SG · Music at the last Rescan. "
+                         "Removing them deletes 3 albums. Tracks you have played or analysed stay, without their "
+                         "album. If a drive or a folder is only disconnected, keep them and reconnect it first — "
+                         "they come back by themselves at the next scan.")
+    assert got[1][1].startswith("The files of these albums were not found in ~/Jazz at the last Rescan. "
+                                "Removing them deletes 1 album copy (its album stays) and 2 tracks")
+    assert got[2][1].startswith("The files of these albums were not found at the last Rescan. Removing them deletes 4 albums.")
+    assert got[3][1] == ("These albums are from a folder no longer in your library, and their files were not "
+                         "found at the last Rescan. Removing them deletes 1 album. Tracks you have played or "
+                         "analysed stay, without their album. If their folder is only disconnected, keep them "
+                         "and add it again — they come back at its first scan.")
+    assert got[4][1].startswith("Rescan did not find 2 files in FLASH SG · Music.")
+    assert got[5][1].startswith("Rescan did not find 2 files in your music folder.")
 
 
 ASK = r"""

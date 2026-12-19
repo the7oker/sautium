@@ -314,3 +314,135 @@ def test_a_release_groups_tile_is_out_only_when_no_edition_of_it_opens(cur, disk
     disks.plug("A")
     disks.plug("B")
     assert tiles() == [(2, None)]
+
+
+def _away_in_both(disks, main_module, template):
+    """A's copy of "First Light" and B's "Night Walks" away: every file of
+    each gone, then a Rescan (B's "First Light" lacks "Noon", so A's copy is
+    found nowhere else: away, not a copy to remove). A keeps an album of its
+    own: a folder with no audio left is taken for one not mounted."""
+    _flac(template, disks.a / "Music" / "Kept" / "01.flac", "Stay", "Kept", "Kept", track=1)
+    shutil.rmtree(disks.a / "Music" / "Aurora" / "First Light")
+    shutil.rmtree(disks.b / "Music" / "HO" / "Night Walks")
+    main_module.request_scan(prune=True)
+    main_module._scan_thread.join()
+    assert main_module._scan_state["prune_plan"] is None          # set aside, nothing asked
+
+
+def _plan_away(main_module, route, *args):
+    asyncio.run(route(*args))
+    assert _wait_until(lambda: not main_module._scan_state["running"])
+    return main_module._prune_plan_counts(main_module._scan_state["prune_plan"])
+
+
+def _away_by_place(lib):
+    return ({f["name"]: f["away_copies"] for f in lib["folders"]},
+            (lib["elsewhere"] or {}).get("away_copies"), lib["away"])
+
+
+def test_a_folders_removal_of_its_albums_away_leaves_the_other_folders(cur, disks, main_module, template):
+    """FOLDER-AWAY-1: each folder's row counts its own copies away, and its
+    Remove asks about those alone, naming the folder in the question."""
+    _away_in_both(disks, main_module, template)
+    lib = asyncio.run(settings_router._library_state())
+    assert _away_by_place(lib) == ({"STICK A · Music": 1, "STICK B · Music": 1}, None,
+                                   {"albums": 1, "copies": 2, "waiting": 0})
+
+    asked = _plan_away(main_module, settings_router.remove_folder_away, disks.folders["A"]["id"])
+    assert (asked["kind"], asked["name"], asked["disk"], asked["elsewhere"]) == ("away", "STICK A · Music", True, False)
+    # A's copy; "First Light" stays with B's; "Noon" only it held, unheard
+    assert (asked["copies"], asked["albums"], asked["tracks"]) == (1, 0, 1)
+    _answer(main_module, asked["id"], True)
+
+    assert [Path(p).parts[-4] for p, _a in _variants(cur, "First Light")] == ["BBBB-2222"]
+    assert [away for _p, away in _variants(cur, "Night Walks")] == [True]   # B's, still away
+    lib = asyncio.run(settings_router._library_state())
+    assert _away_by_place(lib) == ({"STICK A · Music": 0, "STICK B · Music": 1}, None,
+                                   {"albums": 1, "copies": 1, "waiting": 0})
+
+
+def test_a_folder_out_refuses_its_removal_and_the_away_rows_takes_what_can_go_now(cur, disks, main_module, template):
+    """A folder out: its own Remove is refused in a removal's words (Q5), no
+    plan made; the Away row's asks about what can go now — the number its
+    button says, the sum less what waits (Q3)."""
+    from fastapi import HTTPException
+    _away_in_both(disks, main_module, template)
+    disks.pull("B")
+    lib = asyncio.run(settings_router._library_state())
+    places, _elsewhere, away = _away_by_place(lib)
+    assert sum(places.values()) == away["copies"] == 2 and away["waiting"] == 1
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(settings_router.remove_folder_away(disks.folders["B"]["id"]))
+    assert (refused.value.status_code, refused.value.detail) == (409, scanner.REMOVAL_UNREACHABLE)
+    assert main_module._scan_state["prune_plan"] is None
+
+    asked = _plan_away(main_module, settings_router.remove_away)
+    assert asked["kind"] == "away" and "name" not in asked          # the library's: no place named
+    assert asked["copies"] + asked["albums"] == away["copies"] - away["waiting"] == 1
+    assert main_module._scan_state["prune_plan"]["folders"] == [disks.folders["A"]["path"]]
+    _answer(main_module, asked["id"], True)
+    assert [away for _p, away in _variants(cur, "Night Walks")] == [True]   # waits for B
+
+    # B's alone left, out: the Away row's Remove is refused as its row's is
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(settings_router.remove_away())
+    assert (refused.value.status_code, refused.value.detail) == (409, scanner.REMOVAL_UNREACHABLE)
+    with pytest.raises(HTTPException) as no:
+        asyncio.run(settings_router.remove_folder_away(10 ** 6))
+    assert no.value.status_code == 404
+
+
+def test_the_albums_away_elsewhere_go_with_no_folder_to_wait_for(cur, disks, main_module, template):
+    """B leaves the library's list with its files: its copy away is
+    Elsewhere's, counted on Elsewhere's row and removed from it with no
+    folder to answer; the summed row and the places agree."""
+    _away_in_both(disks, main_module, template)
+    cur.execute("DELETE FROM library_folders WHERE id = %s", (disks.folders["B"]["id"],))
+    library_root.invalidate()
+    scanner.look_all()
+    disks.pull("A")
+    lib = asyncio.run(settings_router._library_state())
+    places, elsewhere, away = _away_by_place(lib)
+    assert (places, elsewhere) == ({"STICK A · Music": 1}, 1)
+    assert sum(places.values()) + elsewhere == away["copies"] == 2 and away["waiting"] == 1
+
+    # A out: the Away row's still asks — about Elsewhere's, which waits for nothing
+    asked = _plan_away(main_module, settings_router.remove_away)
+    assert asked["copies"] + asked["albums"] == away["copies"] - away["waiting"] == 1
+    _answer(main_module, asked["id"], False)
+
+    asked = _plan_away(main_module, settings_router.remove_elsewhere_away)
+    assert (asked["kind"], asked["name"], asked["elsewhere"], asked["albums"]) == ("away", None, True, 1)
+    _answer(main_module, asked["id"], True)
+    cur.execute("SELECT count(*) FROM albums WHERE title = 'Night Walks'")
+    assert cur.fetchone()[0] == 0
+    assert [away for _p, away in _variants(cur, "First Light")] == [True, False]   # A's waits; B's elsewhere stays
+    lib = asyncio.run(settings_router._library_state())
+    assert _away_by_place(lib)[1:] == (0, {"albums": 0, "copies": 1, "waiting": 1})
+
+
+def test_a_folders_rescan_walks_it_alone_and_asks_only_its_removals(cur, disks, main_module):
+    """A folder's Rescan judges that folder alone and names it in its
+    question; the library's Rescan judges both and names neither."""
+    from fastapi import HTTPException
+    (disks.a / "Music" / "Aurora" / "First Light" / "02.flac").unlink()       # a file missing in A
+    (disks.b / "Music" / "Aurora" / "First Light" / "01.flac").unlink()       # B's copy, held by A's
+    asyncio.run(settings_router.trigger_scan(prune=True, folder_id=disks.folders["A"]["id"]))
+    main_module._scan_thread.join()
+    plan = main_module._scan_state["prune_plan"]
+    asked = main_module._prune_plan_counts(plan)
+    assert (asked["kind"], asked["name"], asked["disk"], asked["files"], asked["copies"]) == (
+        "rescan", "STICK A · Music", True, 1, 0)
+    assert plan["folders"] == [disks.folders["A"]["path"]]
+    assert not any(away for _p, away in _variants(cur, "First Light"))       # B was not judged
+    _answer(main_module, plan["id"], False)
+
+    main_module.request_scan(prune=True)
+    main_module._scan_thread.join()
+    asked = main_module._prune_plan_counts(main_module._scan_state["prune_plan"])
+    assert (asked["files"], asked["copies"]) == (1, 1) and "name" not in asked
+
+    with pytest.raises(HTTPException) as no:
+        asyncio.run(settings_router.trigger_scan(prune=True, folder_id=10 ** 6))
+    assert no.value.status_code == 404

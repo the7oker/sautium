@@ -21,7 +21,7 @@ import sys
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 import psycopg2
 from fastapi import FastAPI, HTTPException
@@ -2138,12 +2138,14 @@ _scan_lock = threading.Lock()
 
 
 def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
-                    folder: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                    folder: Optional[Dict[str, Any]] = None, elsewhere: bool = False) -> Dict[str, Any]:
     """A question about removals: `kind` "rescan" (a Rescan's missing files and
     copies found again elsewhere), "away" (the owner's removal of the copies
     that are away) or "folder" (the owner's "Forget this disk and its
-    albums": `folder` the row, None for the copies under no folder). Each
-    plan names the folders its files lie in: a yes waits while none of
+    albums"). Its place: `folder`, the row of the folder it is about (a
+    folder's Forget, removal of what is away, or Rescan), or `elsewhere`, the
+    copies under no folder; neither, the library's — the question names it.
+    Each plan names the folders its files lie in: a yes waits while none of
     them answers (a folder's removal waits for nothing — its disk out is
     the point)."""
     import library_root
@@ -2152,12 +2154,9 @@ def _new_prune_plan(file_ids: List[int], stats: Dict[str, Any], kind: str,
     rows = [r for part in id_batches(file_ids)
             for r in db_query("SELECT DISTINCT file_path FROM media_files WHERE id = ANY(%s)", (part,))]
     folders = sorted({f for f in (library_root.folder_of(r["file_path"], known) for r in rows) if f})
-    plan = {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
-            "counts": prune_counts(stats), "folders": folders}
-    if kind == "folder":
-        plan["folder"] = folder
-        plan["name"] = library_root.folder_name(folder) if folder else None
-    return plan
+    return {"id": secrets.token_hex(8), "kind": kind, "file_ids": file_ids,
+            "counts": prune_counts(stats), "folders": folders, "folder": folder, "elsewhere": elsewhere,
+            "name": library_root.folder_name(folder) if folder else None}
 
 
 def _plan_said(plan: Dict[str, Any]) -> str:
@@ -2173,19 +2172,20 @@ def _plan_said(plan: Dict[str, Any]) -> str:
 
 def _prune_plan_counts(plan: Dict[str, Any]) -> Dict[str, Any]:
     """What the Library screen asks about: the plan without its file ids —
-    for a folder's removal, the folder by its name and whether it answers
-    (the question's words differ)."""
+    for a plan of one place, the folder by its name, or Elsewhere, and for a
+    folder's Forget whether it answers (the question's words differ)."""
     from scanner import gone_prefixes
     gone = gone_prefixes()
     # a yes waits while no folder its files lie in answers (the route refuses it)
     said = {"id": plan["id"], "kind": plan["kind"], **plan["counts"],
             "waits": plan["kind"] != "folder" and bool(plan["folders"])
             and all(f.rstrip("/") + "/" in gone for f in plan["folders"])}
-    if plan["kind"] == "folder":
-        folder = plan["folder"]
-        said.update(name=plan["name"], elsewhere=folder is None,
-                    connected=folder is not None and folder["path"].rstrip("/") + "/" not in gone,
+    folder = plan["folder"]
+    if plan["kind"] == "folder" or folder is not None or plan["elsewhere"]:
+        said.update(name=plan["name"], elsewhere=plan["elsewhere"],
                     disk=folder is not None and _on_a_disk(folder["path"]))
+    if plan["kind"] == "folder":
+        said["connected"] = folder is not None and folder["path"].rstrip("/") + "/" not in gone
     return said
 
 
@@ -2479,7 +2479,7 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
                     file_ids = prune_stats.pop("file_ids")
                     result["prune"] = prune_stats
                     if file_ids and not state["cancel_requested"]:
-                        plan = _new_prune_plan(file_ids, prune_stats, "rescan")
+                        plan = _new_prune_plan(file_ids, prune_stats, "rescan", _walked_alone(scopes))
                         result["prune_plan"] = _prune_plan_counts(plan)
                     logger.info(f"Prune plan: {prune_stats}")
                 except Exception as e:
@@ -2537,6 +2537,20 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         notify_library_subscribers()
 
 
+def _walked_alone(scopes: Dict[str, bool]) -> Optional[Dict[str, Any]]:
+    """The folder of the library a round walked alone and whole — a folder's
+    Rescan, its plan named after it; None for every folder, a folder inside
+    one (the CLI's scope) or a request merged with another (request_scan
+    widens a prune of several scopes to the library)."""
+    import library_root
+    if len(scopes) != 1:
+        return None
+    (path, whole), = scopes.items()
+    if not path or not whole:
+        return None
+    return next((f for f in library_root.given() if library_root._key(f["path"]) == library_root._key(path)), None)
+
+
 def _prune_worker(plan: Dict[str, Any]) -> None:
     """The owner's yes to a Rescan's plan: its files that are still missing
     go, with what only they held — or, when that would now take more than
@@ -2549,7 +2563,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         state["progress"] = msg
         notify_library_subscribers()
 
-    folder = plan.get("folder") if plan["kind"] == "folder" else None
+    folder = plan["folder"] if plan["kind"] == "folder" else None
     try:
         import library_watch
         from scanner import drop_look, prune_missing_files, remove_folder
@@ -2579,7 +2593,7 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
             state["progress"] = ("Nothing removed: no folder of these files is connected. "
                                  "Reconnect it, then Rescan")
         elif stats.pop("grew", False):
-            again = _new_prune_plan(stats.pop("file_ids"), stats, plan["kind"], folder)
+            again = _new_prune_plan(stats.pop("file_ids"), stats, plan["kind"], plan["folder"], plan["elsewhere"])
             state["result"] = {"prune": stats, "prune_plan": _prune_plan_counts(again),
                                "plan_id": plan["id"]}
             state["progress"] = ("The library changed since the question — "
@@ -2608,16 +2622,16 @@ def _prune_worker(plan: Dict[str, Any]) -> None:
         resume_scans()
 
 
-async def _refuse_if_unreachable(folders: Optional[List[str]] = None) -> None:
+async def _refuse_if_unreachable(folders: Optional[List[str]] = None, words: Optional[str] = None) -> None:
     """A route's refusal of what would read the library's folders while none
     of them (of `folders`, every folder by default) answers — a scan, a
-    removal: 409 with the scan's own sentence."""
+    removal: 409 with the scan's own sentence, or the caller's `words`."""
     from scanner import LibraryUnreachable, refuse_if_unreachable
     try:
         # off the event loop: a scandir of a dead network mount can stall
         await asyncio.to_thread(refuse_if_unreachable, folders)
     except LibraryUnreachable as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=words or str(e))
 
 
 @app.post("/scan/start")
@@ -2645,18 +2659,28 @@ async def scan_start(
             "message": "Scan queued" if queued else "Scan started"}
 
 
-def _away_worker() -> None:
-    """The owner asked to remove the copies that are away: plan it, and ask."""
+def _away_scope(folder: Optional[Dict[str, Any]], elsewhere: bool) -> Tuple[Optional[List[str]], bool]:
+    """What a removal of the copies away covers, as scanner's (folders,
+    elsewhere): a folder's own, those under no folder, or — neither named —
+    every one (the Away row)."""
+    if folder is not None:
+        return [folder["path"]], False
+    return ([], True) if elsewhere else (None, True)
+
+
+def _away_worker(folder: Optional[Dict[str, Any]], elsewhere: bool) -> None:
+    """The owner asked to remove the copies that are away — a folder's,
+    those under no folder, or all: plan it, and ask."""
     from routers.settings import notify_library_subscribers
     state = _scan_state
     plan = None
     try:
         from scanner import plan_away_removal
-        stats = plan_away_removal()
+        stats = plan_away_removal(*_away_scope(folder, elsewhere))
         file_ids = stats.pop("file_ids")
         state["result"] = {"prune": stats}
         if file_ids:
-            plan = _new_prune_plan(file_ids, stats, "away")
+            plan = _new_prune_plan(file_ids, stats, "away", folder, elsewhere)
             state["result"]["prune_plan"] = _prune_plan_counts(plan)
             state["progress"] = "The albums away wait for your answer"
         else:
@@ -2674,17 +2698,34 @@ def _away_worker() -> None:
         resume_scans()
 
 
+async def _library_folder(folder_id: int) -> Dict[str, Any]:
+    """The folder of the library a route names by its id (a folder's row:
+    Forget, Remove the albums away, Rescan) — 404 when it is not one."""
+    import library_root
+    folder = next((f for f in await asyncio.to_thread(library_root.given) if f["id"] == folder_id), None)
+    if folder is None:
+        raise HTTPException(status_code=404, detail="No such folder in the library")
+    return folder
+
+
 @app.post("/scan/away")
-async def scan_away() -> Dict[str, Any]:
-    """Remove the copies that are away (the Library's "Away" row): the plan,
-    then the same question and answer as a Rescan's (/scan/prune)."""
+async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) -> Dict[str, Any]:
+    """Remove the copies that are away — every one (the Library's "Away"
+    row), a folder's (`folder_id`: its row) or those under no folder
+    (`elsewhere`): the plan, then the same question and answer as a
+    Rescan's (/scan/prune)."""
     from playback import hqp_benchmark
     from routers.settings import notify_library_subscribers
     if hqp_benchmark.measures_here():
         raise HTTPException(status_code=409, detail=hqp_benchmark.HERE_BUSY)
-    from scanner import away_folders
-    # refused only while every folder holding copies away is out (F23)
-    await _refuse_if_unreachable(await asyncio.to_thread(away_folders))
+    folder = await _library_folder(folder_id) if folder_id is not None else None
+    elsewhere = elsewhere and folder is None
+    from scanner import REMOVAL_UNREACHABLE, away_places
+    held = await asyncio.to_thread(away_places, *_away_scope(folder, elsewhere))
+    # refused only while every place holding copies away is a folder that is
+    # out (F23); copies under no folder wait for none
+    if None not in held:
+        await _refuse_if_unreachable(held, REMOVAL_UNREACHABLE)
     with _scan_lock:
         if _scan_state["running"]:
             raise HTTPException(status_code=409, detail="Scan already running")
@@ -2693,7 +2734,7 @@ async def scan_away() -> Dict[str, Any]:
                 "A question about removals is waiting for its answer — answer it first."))
         _scan_state.update(running=True, cancel_requested=False, stats=None, result=None,
                            prune_plan=None, progress="Looking at what is away...")
-    threading.Thread(target=_away_worker, daemon=True).start()
+    threading.Thread(target=_away_worker, args=(folder, elsewhere), daemon=True).start()
     notify_library_subscribers()
     return {"success": True}
 
@@ -2709,7 +2750,7 @@ def _forget_worker(folder: Optional[Dict[str, Any]]) -> None:
         from scanner import plan_folder_removal
         stats = plan_folder_removal(folder["path"] if folder else None)
         file_ids = stats.pop("file_ids")
-        plan = _new_prune_plan(file_ids, stats, "folder", folder)
+        plan = _new_prune_plan(file_ids, stats, "folder", folder, elsewhere=folder is None)
         state["result"] = {"prune": stats, "prune_plan": _prune_plan_counts(plan)}
         state["progress"] = (f"Forget {library_root.folder_name(folder) if folder else 'the albums elsewhere'}"
                              " waits for your answer")
@@ -2739,9 +2780,7 @@ async def scan_forget(folder_id: Optional[int]) -> Dict[str, Any]:
         raise HTTPException(status_code=409, detail=hqp_benchmark.HERE_BUSY)
     folder = None
     if folder_id is not None:
-        folder = next((f for f in await asyncio.to_thread(library_root.given) if f["id"] == folder_id), None)
-        if folder is None:
-            raise HTTPException(status_code=404, detail="No such folder in the library")
+        folder = await _library_folder(folder_id)
         if library_root.env_folder() == folder["path"]:
             raise HTTPException(status_code=409, detail=(
                 "This folder is named where this node was set up (MUSIC_LIBRARY_PATH in its .env)"))
@@ -2770,7 +2809,8 @@ async def scan_prune(plan_id: str, remove: bool) -> Dict[str, Any]:
         held = _scan_state["prune_plan"]
     if remove and held is not None and held["id"] == plan_id and held["kind"] != "folder":
         # before the plan is taken: it waits, still true once the disk is back
-        await _refuse_if_unreachable(held["folders"])
+        from scanner import REMOVAL_UNREACHABLE
+        await _refuse_if_unreachable(held["folders"], REMOVAL_UNREACHABLE)
     with _scan_lock:
         if remove and _scan_state["running"]:
             # the plan waits for the scan in flight; its yes is taken after
