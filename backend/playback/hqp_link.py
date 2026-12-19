@@ -1019,6 +1019,11 @@ class HqpLink:
         self._waiting: deque = deque()
         self._reserved: Any = None
         self._after: Optional[str] = None
+        # How many playlist edits went onto the connection, counted by the
+        # request that holds it: a read of HQPlayer's playlist and a Status
+        # read with this count the same between them saw no edit of ours
+        # land between the two (the poller's canary)
+        self.edits = 0
         # Since when HQPlayer has answered nothing past a short silence's
         # wait: people's commands are refused, questions go on, and its next
         # answer ends it
@@ -1464,6 +1469,8 @@ class HqpLink:
             if after is not None:
                 c.inherit(STOP_ANSWER_S if after in SHORT_SILENCE_COMMANDS else BUILD_LIMIT_S,
                           watched=after not in SHORT_SILENCE_COMMANDS)
+            if command in PLAYLIST_EDITS:
+                self.edits += 1
             yield
             if c.answered:
                 self._answered()

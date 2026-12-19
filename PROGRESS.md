@@ -1203,6 +1203,31 @@ implementation details live in the code, DB and git history.
   been saved as a 0 % skip). Deferred: crediting an external play to the
   library track its file is (`_items_from_hqp_tracks` resolves files that
   way) — today it is nobody's listen.
+- **An edit counts from the entry HQPlayer names, too (2026-12-19, HQP-DRIFT-1,
+  B-502).** Two months on, the edits still took the entry HQPlayer reads
+  from its Status's place: a removal's "it plays this one, let it play out",
+  a tail mirror's offsets, the reconverge's repair, a new order's check.
+  The owner's quick removals on the master — before the playing track and
+  right after it, over three connections — left a removed track in
+  HQPlayer right behind the one playing, the canary called it an external
+  edit, nothing mended it, and HQPlayer played it untracked at the track's
+  end. On FakeHqp it took a Status whose place lags the entry its URI names
+  (the answers in transit's shape, not measured after a removal: the fake's
+  `removal_lag`, drawn per seed in the link scenarios), and, with no lag
+  at all, the canary judging a Status read before two removals landed. Now
+  the entry is placed by its URI in the playlist read in the same sequence
+  (`_entry_in`; in step the queue's layout is that playlist, so no request
+  more; a tail edit lists it, one PlaylistGet more), the place only the
+  tie-break between two of the same; and the canary judges only a Status
+  and a playlist with no queue change and no playlist edit of the node's
+  between them (`HqpLink.edits`). The removal burst the scenarios gained
+  found one more of the same family: a play press whose queue held nothing
+  for HQPlayer by its turn (emptied meanwhile, or every slot a gap there)
+  sent its Stop alone and called the mirror in step over HQPlayer's old
+  playlist — now it clears it, as any press's first add does. Left (the
+  owner's to decide, not this fix's): a difference whose every entry the
+  node gave stays drift, which nothing mends — one made in HQPlayer's own
+  window would otherwise be undone silently.
 - **Why didn't it play — traces in memory, scoped as content (2026-10-02).**
   Each play intent on HQPlayer is watched and judged
   (`playback/hqp_diagnostics.py`; `docs/HQPLAYER_INTEGRATION.md` §
