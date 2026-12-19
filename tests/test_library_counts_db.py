@@ -195,3 +195,17 @@ def test_a_cli_command_that_writes_nothing_says_nothing(lib, monkeypatch):
     assert said == []
     assert runner.invoke(cli.cli, ["normalize-genres", "--dry-run"]).exit_code == 0
     assert said == [1]
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_answer_says_whether_this_node_analyses_beside_the_figures(lib, monkeypatch, local):
+    """Not a figure: the profile's, read at every answer (main.analysis_flags;
+    tests/test_nano_node.py reads it through the owner's switch). The line
+    under the analysis rows chooses its words by it (B-488)."""
+    import hardware_profile
+    profile = hardware_profile.HardwareProfile(
+        name="lite", source="auto", device="cpu", accel_name=None, accel_memory_gb=4.0, ram_gb=4.0, cores=4,
+        models="on" if local else "off")
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: profile)
+    answer = lib.library()
+    assert answer["local_analysis"] is local and answer["analysis_available"] is local

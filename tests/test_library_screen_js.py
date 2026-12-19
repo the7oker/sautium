@@ -483,6 +483,7 @@ def test_the_again_line_promises_an_analysis_here_only_on_a_node_that_makes_one(
 def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
     """The screen drawn and the line written again at a wake both name what
     the node is, from the answer they were given."""
-    assert "const localAnalysis     = !!lib.local_analysis;" in SOURCE
-    calls = sorted(call for call in re.findall(r"_analyseAgainLine\(([^)]*)\)", SOURCE) if call != "n, localAnalysis")
-    assert calls == ["lib.analyse_again, !!lib.local_analysis", "lib.analyse_again, localAnalysis"]
+    assert re.search(r"const localAnalysis\s*=\s*!!lib\.local_analysis;", SOURCE)
+    calls = sorted(re.sub(r"\s+", " ", call) for call in re.findall(r"_analyseAgainLine\(([^)]*)\)", SOURCE))
+    assert calls == ["lib.analyse_again, !!lib.local_analysis", "lib.analyse_again, localAnalysis",
+                     "n, localAnalysis"]
