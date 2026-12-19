@@ -705,12 +705,16 @@ const ctx = { escapeProfileHtml: escape, notices: { toast: t => toasts.push(t) }
               fetch: async (url, init) => { posted.push([url, JSON.parse(init.body)]);
                                             return { ok: true, json: async () => answers.shift() }; } };
 vm.runInNewContext(code + `
-  this.apply = applyCanonPicks;`, ctx);
+  this.apply = applyCanonPicks;
+  this.refuse = refuseCanonPick;`, ctx);
 const pick = { kind: 'artist', name: 'Ohashi Trio', mbid: 'g-1', to: '大橋トリオ' };
 (async () => {
   await ctx.apply([pick]);                         // a run applied it first: no Undo
   await ctx.apply([pick]);                         // his: Undo, which the load refuses
   await toasts[1].action.run();
+  await ctx.refuse(pick);                          // a row turned: Undo
+  await ctx.refuse(pick);                          // a run's verdict withdrawn, no row: no Undo
+  await ctx.refuse(pick);                          // the load holds the verdict
   process.stdout.write(JSON.stringify({
     toasts: toasts.map(t => ({ kind: t.kind, key: t.key, text: t.text, undo: t.action ? t.action.label : null })),
     posted }));
@@ -720,11 +724,14 @@ const pick = { kind: 'artist', name: 'Ohashi Trio', mbid: 'g-1', to: '大橋ト�
 
 def test_an_apply_says_its_undo_only_where_there_is_his_to_undo_and_an_undo_says_its_failure():
     """A pick a run applied first is said applied with no Undo; an Undo the
-    node refused for a row says the node's reason."""
+    node refused for a row says the node's reason. Not this one offers its
+    Undo only where it turned a row of the list, and a refusal the node did
+    not take says why."""
     code = SHELL[SHELL.index("  const _CANON_TOAST"):SHELL.index("  // Both CLI agents sign in headless")]
     busy = "the MusicBrainz catalogue is loading; try again when it has loaded"
     answers = [{"results": [{"outcome": "applied", "undo": False}]}, {"results": [{"outcome": "applied"}]},
-               {"results": [{"outcome": "error", "error": busy}]}]
+               {"results": [{"outcome": "error", "error": busy}]},
+               {"asked": True, "undo": True}, {"asked": False, "undo": False}, {"error": busy}]
     proc = subprocess.run([NODE, "-e", _TOASTS_DRIVER], capture_output=True,
                           input=json.dumps({"code": code, "answers": answers}).encode())
     assert proc.returncode == 0, proc.stderr.decode()
@@ -732,6 +739,12 @@ def test_an_apply_says_its_undo_only_where_there_is_his_to_undo_and_an_undo_says
     assert out["toasts"] == [
         {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": None},
         {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": "Undo"},
-        {"kind": "error", "key": "ai.canon.pick", "text": f"The undo did not go through: {busy}", "undo": None}]
+        {"kind": "error", "key": "ai.canon.pick", "text": f"The undo did not go through: {busy}", "undo": None},
+        {"kind": "info", "key": "ai.canon.pick",
+         "text": "Ohashi Trio stays as it is. The AI is asked again, told it is not 大橋トリオ.", "undo": "Undo"},
+        {"kind": "info", "key": "ai.canon.pick",
+         "text": "Ohashi Trio stays as it is. The next run asks the AI again, told it is not 大橋トリオ.",
+         "undo": None},
+        {"kind": "error", "key": "ai.canon.pick", "text": f"Nothing was changed: {busy}", "undo": None}]
     assert out["posted"][2] == ["/api/settings/ai/canonization/picks/undo",
                                 {"of": "apply", "picks": [{"kind": "artist", "key": "Ohashi Trio", "mbid": "g-1"}]}]

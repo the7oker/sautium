@@ -528,7 +528,7 @@ def test_not_this_one_hides_the_pick_and_the_model_asked_again_may_name_another(
     with conn.cursor() as cur:
         jon_id = _artist_id(cur, "Jon")
 
-    assert ai_canon.refuse_pick("Jon", JON) == [jon_id]
+    assert ai_canon.refuse_pick("Jon", JON) == {"artists": [jon_id], "undo": True}
     assert ai_canon.not_sure_picks() == []
     ai_canon.undo_refuse("Jon", JON)
     assert [p["mbid"] for p in ai_canon.not_sure_picks()] == [JON]
@@ -607,6 +607,44 @@ def test_what_the_owner_says_while_the_model_thinks_stands(node):
     with conn.cursor() as cur:
         assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
         assert _memo(cur) == [("Jon", "refused", "high", JON)]
+
+
+def test_not_this_one_on_a_pick_a_run_applied_first_withdraws_the_runs_verdict(node):
+    """The list was drawn before a run applied the same pick at high: his
+    Not this one withdraws the run's verdict too — the files back on the
+    library's name, the AI's link gone — and keeps the pick against the
+    name; there was no row of the list to turn: no Undo is offered (one
+    would put none back, the name only the residue's again). While a dump load holds the dump
+    lock a verdict to withdraw waits for it: nothing is changed, and the
+    route says why."""
+    import contextlib
+    import canon
+    import routers.settings as settings
+    conn, fake, ai_canon, monkeypatch = node
+    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    assert ai_canon.ai_canonize()["canonized"] == 1
+    held = canon._dump_lock_held
+    monkeypatch.setattr(canon, "_dump_lock_held", contextlib.contextmanager(lambda: (yield False)))
+    pick = settings.AiCanonPick(kind="artist", key="Jon", mbid=ANDERSON)
+    assert settings.refuse_ai_canon_pick(pick) == {
+        "error": "the MusicBrainz catalogue is loading; try again when it has loaded"}
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", ANDERSON, "model")]
+        cur.execute("SELECT count(*) FROM ai_artist_refusals")
+        assert cur.fetchone() == (0,)
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+
+    assert ai_canon.refuse_pick("Jon", ANDERSON)["undo"] is False
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        cur.execute("SELECT mbid::text, turned FROM ai_artist_refusals")
+        assert cur.fetchall() == [(ANDERSON, None)]
+    ai_canon.undo_refuse("Jon", ANDERSON)
+    with conn.cursor() as cur:
+        assert _memo(cur) == [] and _verdicts(cur) == []
+    assert [a["name"] for a in ai_canon._residue(None)] == ["Jon"]
 
 
 def test_an_apply_while_the_catalogue_loads_waits_and_its_undo_needs_no_catalogue(node):

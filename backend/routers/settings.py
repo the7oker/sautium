@@ -3350,18 +3350,25 @@ def apply_ai_canon_picks(req: AiCanonPicks) -> Dict[str, Any]:
 @router.post("/ai/canonization/picks/refuse")
 def refuse_ai_canon_pick(req: AiCanonPick) -> Dict[str, Any]:
     """The owner's Not this one: the pick kept against the name or the
-    album, never offered or applied again, and a run of it where the tier
-    runs on its own — the model, told the refusal, asked again. `asked`:
-    whether that run is the tier's own (else the next run asks)."""
+    album, never offered or applied again — what the AI applied of it
+    before the list was drawn again withdrawn —, and a run of it where the
+    tier runs on its own — the model, told the refusal, asked again.
+    `asked`: whether that run is the tier's own (else the next run asks);
+    `undo`: whether a row of the list was turned, for its Undo to put back;
+    `error`: nothing was changed (a verdict to withdraw waits for a dump
+    load's end)."""
     from canon import ai_album, ai_canon
     mbid = str(req.mbid)
-    artists = (ai_canon.refuse_pick(req.key, mbid) if req.kind == "artist"
-               else ai_album.refuse_pick(req.key, mbid))
+    try:
+        said = (ai_canon.refuse_pick(req.key, mbid) if req.kind == "artist"
+                else ai_album.refuse_pick(req.key, mbid))
+    except ai_canon.CatalogueLoading as e:
+        return {"error": str(e)}
     asked = _aicanon_should_run()
-    if artists:
-        start_aicanon_job(artists=artists)
+    if said["artists"]:
+        start_aicanon_job(artists=said["artists"])
     _pick_said()
-    return {"asked": asked}
+    return {"asked": asked, "undo": said["undo"]}
 
 
 @router.post("/ai/canonization/picks/undo")
@@ -3378,6 +3385,8 @@ def undo_ai_canon_picks(req: AiCanonUndo) -> Dict[str, Any]:
             try:
                 (mod.undo_apply if req.of == "apply" else mod.undo_refuse)(p.key, str(p.mbid))
                 out.append({"outcome": "undone"})
+            except ai_canon.CatalogueLoading as e:
+                out.append({"outcome": "error", "error": str(e)})
             except Exception as e:
                 logger.error("ai canon: the owner's Undo on %s %r failed", p.kind, p.key, exc_info=True)
                 out.append({"outcome": "error", "error": str(e)})

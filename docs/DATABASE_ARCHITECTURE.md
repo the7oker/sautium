@@ -293,8 +293,11 @@ by digest (`ai_artist_refusals`; a dump node's digest holds the MB data
 mark): that artist is no candidate of the name again and is named to the
 model as one it is not (`not:`), which asks the name again; a run that
 picks it anyway, at any level, applies nothing (memo kind `refused`); a
-verdict of the AI naming it is withdrawn with it. Its Undo puts back the
-row it took off the list (`turned`), never one a run wrote since. His
+verdict of the AI naming it is withdrawn with it (while a dump load
+holds the dump lock it waits, and nothing is changed). Its Undo puts back
+the row it took off the list (`turned`), never one a run wrote since; one
+that turned no row (it withdrew a verdict a run landed on its own) offers
+no Undo. His
 words take the run's lock, and a run lands nothing against one said
 while the model thought (a pick he applied, an artist he refused). The
 verdict, its settle and its link are one transaction; a
@@ -996,7 +999,8 @@ another level waits on the "Not sure" list with the names' (since
 2026-12-19), where the owner's Apply is the same bind, his (the memo's row
 kept, `approved_at`; Undo clears the group where it is still `'ai'`), and
 his Not this one leaves the group out of the album's candidates
-(`ai_album_refusals`), which asks the album again. A bind
+(`ai_album_refusals`), which asks the album again, and clears an AI bind
+of that group. A bind
 writes the group alone, `mb_match_confidence = 'ai'`, and **an AI album
 binding is display-only: it shapes no id, gives no recording stamp,
 carries no export and no carry anchor, and no derived data outlives it.**

@@ -438,6 +438,18 @@ def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_apply
         assert _group_of(cur, album) == (None, None) and not _approved(cur, album)
     assert _listed() == [album]
 
+    # his yes landed before the list was drawn again, and he says Not this
+    # one on the row: the bind is cleared and the row refused; its Undo
+    # puts the row back, his yes gone
+    ai_album.apply_pick(album, rg)
+    ai_album.refuse_pick(album, rg)
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and _memo(cur, album) == ("refused", "med", rg)
+    ai_album.undo_refuse(album, rg)
+    with conn.cursor() as cur:
+        assert _memo(cur, album) == ("unsure", "med", rg) and not _approved(cur, album)
+    assert _listed() == [album]
+
 
 def test_an_apply_on_a_group_a_run_bound_first_offers_no_undo_and_not_this_one_unbinds(node, monkeypatch):
     """The list was drawn before a run bound the same group: his Apply
@@ -497,7 +509,7 @@ def test_not_this_one_leaves_the_group_out_of_what_the_model_is_shown(node, monk
     prompts = _model(monkeypatch, (rg, "med"), (rg2, "med"))
     _run()
 
-    assert ai_album.refuse_pick(album, rg) == [lib.id]
+    assert ai_album.refuse_pick(album, rg) == {"artists": [lib.id], "undo": True}
     assert _listed() == []
     ai_album.undo_refuse(album, rg)
     assert _listed() == [album]

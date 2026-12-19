@@ -936,17 +936,18 @@ def apply_pick(album_id: str, gid: str) -> dict:
         return owner_land(album_id, gid, checked)
 
 
-def refuse_pick(album_id: str, gid: str) -> list:
+def refuse_pick(album_id: str, gid: str) -> dict:
     """The owner's Not this one, under the run's lock (as
     canon.ai_canon.refuse_pick): the group kept against the album
     (ai_album_refusals) — shown to the model no more, which asks it again
     —, the AI's bind of it (one landed before the list was drawn again)
     cleared, and the memo's row, where it still holds that pick, no pick of
-    the list, its asked_at kept with the refusal for the Undo. The album's
-    primary artists, for the caller's wake of a run."""
+    the list, its asked_at kept with the refusal for the Undo. `artists`,
+    the album's primary artists, for the caller's wake of a run; `undo`,
+    whether a row of the list was turned (as the artist's)."""
     from canon import ai_mutations
     with ai_mutations():
-        db_execute("""
+        undo = db_execute("""
             WITH u AS (UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL
                         WHERE id = %(a)s::uuid AND musicbrainz_id = %(g)s::uuid AND mb_match_confidence = 'ai'),
                  t AS (UPDATE ai_album_abstentions SET kind = 'refused', approved_at = NULL
@@ -955,10 +956,12 @@ def refuse_pick(album_id: str, gid: str) -> list:
             INSERT INTO ai_album_refusals (album_id, mbid, turned)
             SELECT %(a)s::uuid, %(g)s::uuid, (SELECT asked_at FROM t)
             ON CONFLICT (album_id, mbid) DO UPDATE
-               SET turned = coalesce(EXCLUDED.turned, ai_album_refusals.turned)""", {"a": album_id, "g": gid})
-    return [r["a"] for r in db_query("SELECT artist_id::text AS a FROM album_artists "
-                                     "WHERE album_id = %(a)s::uuid AND role = 'primary' ORDER BY 1",
-                                     {"a": album_id})]
+               SET turned = coalesce(EXCLUDED.turned, ai_album_refusals.turned)
+            RETURNING turned IS NOT NULL AS undo""", {"a": album_id, "g": gid})["undo"]
+    return {"artists": [r["a"] for r in db_query("SELECT artist_id::text AS a FROM album_artists "
+                                                 "WHERE album_id = %(a)s::uuid AND role = 'primary' ORDER BY 1",
+                                                 {"a": album_id})],
+            "undo": undo}
 
 
 def undo_refuse(album_id: str, gid: str) -> None:

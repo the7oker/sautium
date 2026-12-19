@@ -19151,19 +19151,22 @@
     let res;
     try {
       res = await canonPost('refuse', canonPickRef(p));
+      if (res.error) throw new Error(res.error);
     } catch (e) {
       canonSay('error', `Nothing was changed: ${e.message}`);
       return;
     }
     const next = res.asked ? 'The AI is asked again' : 'The next run asks the AI again';
-    canonSay('info', `${canonFrom(p)} stays as it is. ${next}, told it is not ${canonTo(p)}.`, async () => {
+    // a pick a run applied on its own turned no row of the list: its Undo
+    // would put back nothing of what the refusal withdrew (`undo` false)
+    canonSay('info', `${canonFrom(p)} stays as it is. ${next}, told it is not ${canonTo(p)}.`, res.undo ? async () => {
       try {
         await canonUndo('refuse', [p]);
         canonSay('info', `The pick ${canonTo(p)} is back in the list.`);
       } catch (e) {
         canonSay('error', `The undo did not go through: ${e.message}`);
       }
-    });
+    } : null);
   }
 
   // Both CLI agents sign in headless (desktop/agent_login.py): the state

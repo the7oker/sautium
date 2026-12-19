@@ -1239,6 +1239,14 @@ def land_approved(artist_ids=None) -> int:
     return landed
 
 
+class CatalogueLoading(RuntimeError):
+    """A dump load holds the dump lock: what reads MusicBrainz's rows waits
+    for its end."""
+
+    def __init__(self):
+        super().__init__("the MusicBrainz catalogue is loading; try again when it has loaded")
+
+
 def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
     """On `db`'s transaction, under the run's lock: the AI's verdict naming
     `gid` for `name` (the owner's alone where `owner`) gone, the AI's link
@@ -1246,7 +1254,8 @@ def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
     verdict names it (one the files have verified since rests on them), and
     the copies of that artist settled again (the one replay: the files go
     back to the name their tags read, their listens with them). The settle
-    reads MusicBrainz's rows: a dump load (`ok` false) stops it."""
+    reads MusicBrainz's rows: a dump load (`ok` false) stops it
+    (CatalogueLoading)."""
     from canon.occurrence import settle_copies
     v = db.execute(_sql(f"""
         SELECT mb_name FROM ai_artist_verdicts WHERE name = :n AND mbid = CAST(:g AS uuid)
@@ -1254,7 +1263,7 @@ def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
     if v is None:
         return
     if not ok:
-        raise RuntimeError("the MusicBrainz catalogue is loading; try again when it has loaded")
+        raise CatalogueLoading
     db.execute(_sql("DELETE FROM ai_artist_verdicts WHERE name = :n"), {"n": name})
     to = str(artist_uuid(v[0]))
     db.execute(_sql("""
@@ -1269,7 +1278,7 @@ def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
     settle_copies(db, variants)
 
 
-def refuse_pick(name: str, gid: str) -> list:
+def refuse_pick(name: str, gid: str) -> dict:
     """The owner's Not this one, under the run's lock (a run's landing sees
     it before or after, never between its read and its write), in one
     transaction: the pick kept against the name (ai_artist_refusals) —
@@ -1277,25 +1286,31 @@ def refuse_pick(name: str, gid: str) -> list:
     landed before the list was drawn again) withdrawn, and the name's memo
     row, where it still holds that pick, no pick of the list (`refused`; any
     approval of it gone), its asked_at kept with the refusal for the Undo.
-    The model, shown the refusal, is asked again: the artist of the name,
-    for the caller's wake of a run where the tier runs on its own."""
+    The model, shown the refusal, is asked again: `artists`, the artist of
+    the name, for the caller's wake of a run where the tier runs on its own;
+    `undo`, whether a row of the list was turned — a refusal of a verdict a
+    run landed on its own turned none, and its Undo would put back nothing
+    of what it withdrew."""
     from canon import ai_mutations
     with ai_mutations() as ok:
         db = SessionLocal()
         try:
             _withdraw(db, name, gid, ok, owner=False)
-            db.execute(_sql("""
+            undo = db.execute(_sql("""
                 WITH t AS (UPDATE ai_artist_abstentions SET kind = 'refused', approved_at = NULL
                             WHERE name = :n AND mbid = CAST(:g AS uuid) AND kind = 'unsure'
                            RETURNING asked_at)
                 INSERT INTO ai_artist_refusals (name, mbid, turned)
                 SELECT :n, CAST(:g AS uuid), (SELECT asked_at FROM t)
                 ON CONFLICT (name, mbid) DO UPDATE
-                   SET turned = coalesce(EXCLUDED.turned, ai_artist_refusals.turned)"""), {"n": name, "g": gid})
+                   SET turned = coalesce(EXCLUDED.turned, ai_artist_refusals.turned)
+                RETURNING turned IS NOT NULL"""), {"n": name, "g": gid}).scalar()
             db.commit()
         finally:
             db.close()
-    return [r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE name = %(n)s", {"n": name})]
+    return {"artists": [r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE name = %(n)s",
+                                                  {"n": name})],
+            "undo": undo}
 
 
 def undo_refuse(name: str, gid: str) -> None:
