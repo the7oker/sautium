@@ -47,12 +47,18 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- The AI canon's confidence in a pick, and what became of a name it did not
--- decide (ai_artist_abstentions)
+-- decide (ai_artist_abstentions); `refused`: a pick the owner said the name
+-- or album is not (AI-CANON-UNSURE-1)
 DO $$ BEGIN
     CREATE TYPE ai_conf AS ENUM ('high', 'med', 'low');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN
-    CREATE TYPE ai_abstention AS ENUM ('skip', 'unsure', 'guard', 'binding');
+    CREATE TYPE ai_abstention AS ENUM ('skip', 'unsure', 'guard', 'binding', 'refused');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- Who decided an AI canon verdict: a run (`model`), or the owner applying a
+-- pick of the AI screen's "Not sure" list (`owner`, AI-CANON-UNSURE-1)
+DO $$ BEGIN
+    CREATE TYPE ai_decider AS ENUM ('model', 'owner');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- Why the album residue tier left an owned album unbound (album_residue_asked)
@@ -402,34 +408,56 @@ CREATE TABLE IF NOT EXISTS artist_mbids (
 -- canon judged it names. The reading consults it there, and the settle puts
 -- the files on that artist's name; nothing else names an artist from it.
 -- Keyed by the name as read, so a change of the identity rule leaves it whole.
--- Local only: no seal, no sync.
+-- `decided_by`: a run's verdict, or the owner's Apply on a pick of the AI
+-- screen's "Not sure" list (AI-CANON-UNSURE-1, 2026-12-19); its link is the
+-- AI's ('ai') either way. Local only: no seal, no sync.
 CREATE TABLE IF NOT EXISTS ai_artist_verdicts (
     name       TEXT PRIMARY KEY,
     mbid       UUID NOT NULL,
     mb_name    TEXT NOT NULL,   -- MusicBrainz's own name of it (a slice's row may differ)
-    decided_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_by ai_decider NOT NULL DEFAULT 'model'
 );
 
 -- The AI canon's memo of the names it did not decide (AI-CANON-2,
 -- 2026-12-06): a name of its residue (keyed as ai_artist_verdicts is) the
 -- model SKIPped, picked an artist the name guard refused, or picked at a
 -- confidence the run did not apply (`unsure`: the artist in `mbid`, `conf`
--- its level — a run including names it was not sure of applies med), or
--- picked an artist other than the one the row is already linked to by
--- another source (`binding`: held for the owner's eye, never applied while
--- the two disagree). The
+-- its level — no run applies it: it waits on the AI screen's "Not sure" list
+-- for the owner's Apply, AI-CANON-UNSURE-1), or picked an artist other than
+-- the one the row is already linked to by another source (`binding`: held
+-- for the owner's eye, never applied while the two disagree), or picked an
+-- artist the owner said the name is not (`refused`, ai_artist_refusals). The
 -- name is asked again only when `digest` — what the model would be shown of
 -- it, under the mark of the MB rows — changes (canon.ai_canon._digest).
--- Derived and local: no seal, no sync; a verdict on the name removes its row.
+-- `approved_at`: the owner applied the pick — waiting, it lands at the run
+-- MusicBrainz's answers wake whatever the digest; landed, the row stays as
+-- what he applied (his Undo puts it back on the list). Derived and local: no
+-- seal, no sync; a run's verdict on the name removes its row.
 CREATE TABLE IF NOT EXISTS ai_artist_abstentions (
-    name     TEXT PRIMARY KEY,
-    digest   TEXT NOT NULL,
-    kind     ai_abstention NOT NULL,
-    conf     ai_conf NOT NULL,
-    mbid     UUID,                 -- the pick of a guarded or unsure answer
-    proposal TEXT,                 -- the name the model proposed (no candidate), as it wrote it
-    why      TEXT NOT NULL DEFAULT '',
-    asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    name        TEXT PRIMARY KEY,
+    digest      TEXT NOT NULL,
+    kind        ai_abstention NOT NULL,
+    conf        ai_conf NOT NULL,
+    mbid        UUID,                 -- the pick of a guarded or unsure answer
+    proposal    TEXT,                 -- the name the model proposed (no candidate), as it wrote it
+    why         TEXT NOT NULL DEFAULT '',
+    asked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    approved_at TIMESTAMPTZ
+);
+
+-- The picks the owner said a residue name is not ("Not this one" on the AI
+-- screen's "Not sure" list, AI-CANON-UNSURE-1, 2026-12-19): keyed by the name
+-- and the pick, never by what the model was shown (a dump node's digest
+-- holds the MB rows' mark), so a refused pick is never offered or applied
+-- again, at any level. The model is told so (canon.ai_canon._item_text): a
+-- refusal changes what it is shown of the name, and the name is asked again.
+-- Local, no seal, no sync.
+CREATE TABLE IF NOT EXISTS ai_artist_refusals (
+    name       TEXT NOT NULL,
+    mbid       UUID NOT NULL,
+    refused_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (name, mbid)
 );
 
 -- A name the AI canon proposed on a node fed by slices counts as one
@@ -1114,18 +1142,31 @@ CREATE TABLE IF NOT EXISTS album_residue_asked (
 -- album of album_residue_asked the model SKIPped, picked a group the guard
 -- refused (`guard`: none of the candidates the residue's rule lets fit), or
 -- picked at a confidence the run did not apply (`unsure`: the group in
--- `mbid`, `conf` its level — a run including the picks it was not sure of
--- applies med). Asked again only when `digest` — what the model is shown
--- of the album (canon.ai_album._digest) — changes. Derived and local: no
--- seal, no sync; a binding removes the row.
+-- `mbid`, `conf` its level — it waits on the AI screen's "Not sure" list for
+-- the owner's Apply, AI-CANON-UNSURE-1), or picked a group the owner said the
+-- album is not (`refused`, ai_album_refusals). Asked again only when
+-- `digest` — what the model is shown of the album (canon.ai_album._digest)
+-- — changes. `approved_at` as ai_artist_abstentions'. Derived and local: no
+-- seal, no sync; a run's binding removes the row.
 CREATE TABLE IF NOT EXISTS ai_album_abstentions (
-    album_id UUID PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
-    digest   TEXT NOT NULL,
-    kind     ai_abstention NOT NULL,
-    conf     ai_conf NOT NULL,
-    mbid     UUID,                 -- the group of a guarded or unsure pick
-    why      TEXT NOT NULL DEFAULT '',
-    asked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    album_id    UUID PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    digest      TEXT NOT NULL,
+    kind        ai_abstention NOT NULL,
+    conf        ai_conf NOT NULL,
+    mbid        UUID,                 -- the group of a guarded or unsure pick
+    why         TEXT NOT NULL DEFAULT '',
+    asked_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    approved_at TIMESTAMPTZ
+);
+
+-- The groups the owner said an album is not (ai_artist_refusals' kin): left
+-- out of the candidates the model is shown of the album, which asks it again.
+-- Local, no seal, no sync.
+CREATE TABLE IF NOT EXISTS ai_album_refusals (
+    album_id   UUID NOT NULL REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    mbid       UUID NOT NULL,
+    refused_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (album_id, mbid)
 );
 
 -- Phantom-album tracklists (Phantom Discovery, Stage B). Owned albums keep

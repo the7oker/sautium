@@ -273,8 +273,13 @@ def test_one_album_whose_context_fails_costs_the_others_nothing(node, monkeypatc
         assert _group_of(cur, album) == (rg, "ai")
 
 
-def test_a_pick_not_sure_of_counts_only_while_a_run_would_take_its_album(node):
-    """The owner's button counts what his run would land: an album the
+def _listed():
+    from canon import ai_canon
+    return [p["album_id"] for p in ai_canon.not_sure_picks() if p["kind"] == "album"]
+
+
+def test_a_pick_not_sure_of_is_listed_only_while_a_run_would_take_its_album(node):
+    """The "Not sure" list holds what a run would take: an album the
     residue has since left to no tier is no run's."""
     from canon import ai_album
     conn, _fake = node
@@ -284,15 +289,15 @@ def test_a_pick_not_sure_of_counts_only_while_a_run_would_take_its_album(node):
     with conn.cursor() as cur:
         cur.execute("""INSERT INTO ai_album_abstentions (album_id, digest, kind, conf, mbid)
                        VALUES (%s, 'x', 'unsure', 'med', %s)""", (album, rg))
-    assert ai_album.not_sure() == {"med": 1, "low": 0}
+    assert _listed() == [album]
     with conn.cursor() as cur:
         cur.execute("UPDATE album_residue_asked SET reason = 'no_fit' WHERE album_id = %s", (album,))
-    assert ai_album.not_sure() == {"med": 0, "low": 0}
+    assert _listed() == []
 
 
 def test_an_album_its_files_say_is_still_arriving_is_not_asked(node, monkeypatch):
     """Its files declare eight tracks and six are here: the tier waits for
-    the rest — nor does the owner's unsure run count it."""
+    the rest — nor does the "Not sure" list show it."""
     from canon import ai_album
     conn, _fake = node
     with conn.cursor() as cur:
@@ -301,11 +306,11 @@ def test_an_album_its_files_say_is_still_arriving_is_not_asked(node, monkeypatch
     with conn.cursor() as cur:
         cur.execute("""INSERT INTO ai_album_abstentions (album_id, digest, kind, conf, mbid)
                        VALUES (%s, 'x', 'unsure', 'med', %s)""", (album, rg))
-    assert [a["album_id"] for a in ai_album.todo()] == [album] and ai_album.not_sure()["med"] == 1
+    assert [a["album_id"] for a in ai_album.todo()] == [album] and _listed() == [album]
     with conn.cursor() as cur:
         cur.execute("""UPDATE media_files SET track_total = 8 WHERE album_variant_id IN
                          (SELECT id FROM album_variants WHERE album_id = %s)""", (album,))
-    assert ai_album.todo() == [] and ai_album.not_sure()["med"] == 0
+    assert ai_album.todo() == [] and _listed() == []
     _model(monkeypatch)
     assert _run()[0]["canonized"] == 0
 
@@ -339,8 +344,17 @@ def test_a_compilation_the_album_is_a_small_part_of_is_never_offered(node, monke
         assert _group_of(cur, album) == (None, None)
 
 
-def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_run(node, monkeypatch):
-    from canon import ai_album
+def _approved(cur, album):
+    cur.execute("SELECT approved_at IS NOT NULL FROM ai_album_abstentions WHERE album_id = %s", (album,))
+    return cur.fetchone()[0]
+
+
+def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_apply(node, monkeypatch):
+    """A run binds high only; a med pick waits on the "Not sure" list with
+    whose album it is, and the owner's Apply is the tier's bind, his — the
+    guard made again, no model asked, the memo's row kept as what he
+    applied. His Undo clears the AI's group and puts the row back."""
+    from canon import ai_album, ai_canon
     conn, _fake = node
     with conn.cursor() as cur:
         _lib, album, rg, _rel, _recs = _lantern(cur)
@@ -349,17 +363,79 @@ def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_run(n
     final, items = _run()
     assert (final["canonized"], final["unsure"]) == (0, 1)
     assert (items[0]["verdict"], items[0]["conf"]) == ("unsure", "med")
-    assert ai_album.not_sure() == {"med": 1, "low": 0}
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (None, None)
         assert _memo(cur, album) == ("unsure", "med", rg)
-    assert _run()[0]["canonized"] == 0                       # remembered: not asked again
-    final, items = _run(unsure=True)                         # the owner's run lands it unasked
-    assert final["canonized"] == 1
-    assert items[0]["verdict"] == "canonized"
+    assert _run()[0]["canonized"] == 0                       # remembered: not asked again, not applied
+    (p,) = ai_canon.not_sure_picks()
+    assert {k: p[k] for k in ("kind", "album_id", "name", "artist", "mbid", "to", "conf", "approved", "wait")} == {
+        "kind": "album", "album_id": album, "name": "Lantern Nine", "artist": "Steve Reich", "mbid": rg,
+        "to": "Quiet Harbour", "conf": "med", "approved": False, "wait": "catalogue"}
+
+    assert ai_album.apply_pick(album, rg) == {"outcome": "applied"}
+
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (rg, "ai")
-    assert ai_album.not_sure() == {"med": 0, "low": 0}
+        assert _memo(cur, album) == ("unsure", "med", rg) and _approved(cur, album)
+    assert ai_canon.not_sure_picks() == []
+    assert ai_album.apply_pick(album, rg) == {"outcome": "applied"}      # a second tap
+
+    ai_album.undo_apply(album, rg)
+
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and not _approved(cur, album)
+    assert _listed() == [album]
+
+
+def test_an_apply_the_files_no_longer_fit_binds_nothing_and_says_so(node, monkeypatch):
+    """The guard is made again at his Apply: a group the files no longer
+    fit is refuted — kept as a run keeps a guarded pick, off the list."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    _model(monkeypatch, (rg, "med"))
+    _run()
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE media_files mf SET duration_seconds = duration_seconds + 30 FROM album_variants av
+                        WHERE av.id = mf.album_variant_id AND av.album_id = %s""", (album,))
+
+    assert ai_album.apply_pick(album, rg) == {"outcome": "refuted"}
+
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and _memo(cur, album) == ("guard", "med", rg)
+    assert _listed() == []
+
+
+def test_not_this_one_leaves_the_group_out_of_what_the_model_is_shown(node, monkeypatch):
+    """Not this one on an album keeps the group against it: the list drops
+    it, and the model, asked again, is shown the album without it — its
+    other pick is the list's then. Undo puts the group back."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        lib, album, s, c = _reich(cur, title="Lantern Nine", files=SIX_FILES, titles=SIX)
+        rg, _rel, recs = _group(s, cur, "Quiet Harbour", c, (0, 0, 0, 0, None, None), files=SIX_FILES, titles=SIX)
+        rg2, _rel2, _ = _group(s, cur, "Quiet Harbour Revisited", c, (0, 0, 0, 0, None, None),
+                               files=SIX_FILES, titles=SIX, recs=recs)
+    assert _residue()["abstained"]
+    prompts = _model(monkeypatch, (rg, "med"), (rg2, "med"))
+    _run()
+
+    assert ai_album.refuse_pick(album, rg) == [lib.id]
+    assert _listed() == []
+    ai_album.undo_refuse(album, rg)
+    assert _listed() == [album]
+    ai_album.refuse_pick(album, rg)
+    final, _items = _run()
+
+    assert (final["unsure"], len(prompts)) == (1, 2)
+    assert f"GID={rg}" in prompts[0] and f"GID={rg}" not in prompts[1] and f"GID={rg2}" in prompts[1]
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and _memo(cur, album) == ("unsure", "med", rg2)
+    assert _listed() == [album]
 
 
 def test_a_pick_far_from_sure_is_never_applied(node, monkeypatch):
@@ -369,7 +445,7 @@ def test_a_pick_far_from_sure_is_never_applied(node, monkeypatch):
     _residue()
     _model(monkeypatch, (rg, "low"))
     assert _run()[0]["unsure"] == 1
-    assert _run(unsure=True)[0]["canonized"] == 0
+    assert _run()[0]["canonized"] == 0
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (None, None)
         assert _memo(cur, album) == ("unsure", "low", rg)
@@ -532,6 +608,38 @@ def test_on_a_slice_fed_node_an_album_waits_for_musicbrainz_and_binds_on_its_ans
         assert cur.fetchone() == (None,)
 
 
+def test_on_a_slice_fed_node_an_apply_that_waits_binds_as_his_when_the_answers_arrive(node, monkeypatch):
+    """The answers his Apply's guard needs are not here: his yes is kept,
+    the row says it waits for MusicBrainz's answers, and the landing their
+    arrival wakes binds the group, asking no model."""
+    from canon import ai_album, ai_canon
+    from db_pool import db_execute
+    conn, fake = node
+    with conn.cursor() as cur:
+        lib, album, rg, rel, recs = _lantern(cur, dump=False)
+    _residue()
+    _answered(fake, rg, rel, recs)
+    prompts = _model(monkeypatch, (rg, "med"))
+    _run()
+    drain()
+    assert _run()[0]["unsure"] == 1 and len(prompts) == 1
+    db_execute("UPDATE mbws_answers SET answered_at = answered_at - interval '10 years'")
+
+    assert ai_album.apply_pick(album, rg) == {"outcome": "waits", "wait": "answers"}
+
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and _approved(cur, album)
+    assert [(p["approved"], p["wait"]) for p in ai_canon.not_sure_picks()] == [(True, "answers")]
+    assert ai_canon.approved_artists() == [lib.id]
+    drain()
+
+    assert ai_canon.land_approved([lib.id]) == 1
+
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (rg, "ai")
+    assert ai_canon.not_sure_picks() == [] and ai_canon.approved_artists() == [] and len(prompts) == 1
+
+
 def test_a_dry_run_on_a_slice_fed_node_asks_musicbrainz_nothing_for_an_album(node, monkeypatch):
     """A dry run writes nothing: an album whose candidates' answers are not
     here is counted waiting, its candidates' release and group are not
@@ -642,20 +750,23 @@ def test_an_album_a_tier_has_bound_since_is_never_asked_again(node, monkeypatch)
                          FROM album_variants av WHERE av.id = mf.album_variant_id AND av.album_id = %s
                           AND mf.track_number = 1""", (album,))
     _residue()
-    assert ai_album.todo() == [] and ai_album.not_sure() == {"med": 0, "low": 0}
+    assert ai_album.todo() == [] and _listed() == []
     started = []
     monkeypatch.setattr(settings, "start_aicanon_job", lambda **kw: started.append(kw) or False)
     ai_album.wake([album])                                      # MusicBrainz's answers arriving late
     assert started == []
-    final, items = _run(unsure=True)
+    assert ai_album.apply_pick(album, rg) == {"outcome": "settled"}
+    final, items = _run()
     assert (final["canonized"], items, len(prompts)) == (0, [], 1)
     with conn.cursor() as cur:
         assert _group_of(cur, album) == (rg, "overlap_verified")
 
 
-def test_one_remembered_pick_that_fails_costs_the_others_nothing(node, monkeypatch):
-    """Two albums the model was fairly sure of; the owner's unsure run lands
-    them without a call, and one failing leaves the other bound."""
+def test_one_pick_of_apply_all_that_fails_costs_the_others_nothing(node, monkeypatch):
+    """Two albums the model was fairly sure of; the owner's Apply all binds
+    them without a call, and one failing leaves the other bound and says
+    its own failure."""
+    import routers.settings as settings
     from canon import ai_album
     conn, _fake = node
     with conn.cursor() as cur:
@@ -675,16 +786,18 @@ def test_one_remembered_pick_that_fails_costs_the_others_nothing(node, monkeypat
 
     monkeypatch.setattr(ai_album, "ask", ask)
     assert _run()[0]["unsure"] == 2 and len(calls) == 2
-    land = ai_album.land
+    bind = ai_album.bind
 
     def failing(it, *a, **kw):
         if it["album_id"] == first:
             raise RuntimeError("the database went away")
-        return land(it, *a, **kw)
+        return bind(it, *a, **kw)
 
-    monkeypatch.setattr(ai_album, "land", failing)
-    final, _items = _run(unsure=True)
-    assert (final["canonized"], final["errors"], len(calls)) == (1, 1, 2)
+    monkeypatch.setattr(ai_album, "bind", failing)
+    out = settings.apply_ai_canon_picks(settings.AiCanonPicks(picks=[
+        {"kind": "album", "key": first, "mbid": rg1}, {"kind": "album", "key": second, "mbid": rg2}]))
+    assert out == {"results": [{"outcome": "error", "error": "the database went away"}, {"outcome": "applied"}]}
+    assert len(calls) == 2
     with conn.cursor() as cur:
         assert _group_of(cur, first) == (None, None)
         assert _group_of(cur, second) == (rg2, "ai")

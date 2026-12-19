@@ -3131,6 +3131,13 @@ def _canon_run(full: bool, owned: list, phantom: list, residue: list) -> None:
         # tier's to weigh
         from canon import ai_album
         ai_album.wake(abstained, abstained=True)
+        # A pick the owner applied that waited on these artists' answers
+        # lands now, in a run of them that is his (canon.ai_canon.land_approved)
+        from canon.ai_canon import approved_artists
+        approved = approved_artists(owned) if owned else []
+        if approved:
+            from routers.settings import start_aicanon_job
+            start_aicanon_job(artists=approved)
         # Freshly canonized artists have discographies to reconcile, and
         # that reconcile is what mints the phantom albums the P2P sync then
         # fills — run the DB steps now, not at the interval.
