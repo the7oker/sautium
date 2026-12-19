@@ -216,6 +216,35 @@ def test_a_pushed_binding_names_the_recording_of_the_tracks_slot_or_is_not_taken
     assert [it["track_uuid"] for it in same] == [track]
 
 
+def test_a_binding_of_a_recording_another_track_binds_here_is_never_asked_for(carrier):
+    """B-487: MusicBrainz's slot "Super‐Charger Heaven", whose recording
+    this node's own file binds under the file's title "Super Charger Heaven".
+    A binding is kept by its recording (track_mbids' key, _import_track_mbids),
+    so the slot is asked for none and a push of one is not taken — until 2026-12-19
+    both were, and the same bindings were carried every walk and kept out
+    every time. Once the recording is bound nowhere here, both name it."""
+    recording = str(uuid.uuid4())
+    with carrier.cursor() as cur:
+        slot = _track(cur, "Super‐Charger Heaven", str(uuid.uuid4()))
+        cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'LP', %s) RETURNING id",
+                    (str(uuid.uuid4()), str(uuid.uuid4())))
+        cur.execute("""INSERT INTO album_tracks (album_id, track_id, position, recording_mbid)
+                       VALUES (%s, %s, 1, %s)""", (cur.fetchone()[0], slot, recording))
+        own = _track(cur, "Super Charger Heaven", str(uuid.uuid4()))
+        _owned(cur, own)
+        cur.execute("""INSERT INTO track_mbids (track_id, recording_mbid, confidence, matcher_version)
+                       VALUES (%s, %s, 'overlap_verified', 3)""", (own, recording))
+    push = [{"track_uuid": slot, "recording_mbid": recording}]
+    answer = sync_queries.wanted_tracks(carrier, [recording], budget=100)
+    assert answer["track_mbids"] == [] and set(answer["segments"]) == {slot, own}
+    assert sync_queries.wanted_for_push(carrier, "track_mbids", push, 100) == []
+
+    with carrier.cursor() as cur:
+        cur.execute("DELETE FROM track_mbids WHERE track_id = %s", (own,))
+    assert sync_queries.wanted_tracks(carrier, [recording], budget=100)["track_mbids"] == [slot]
+    assert sync_queries.wanted_for_push(carrier, "track_mbids", push, 100) == push
+
+
 def test_a_damaged_id_is_never_asked_for_and_never_taken(pusher, carrier):
     """The pusher's track bears a raw tag's id; the carrier knows the same
     recording on its MusicBrainz-minted track. The carrier answers with its

@@ -1938,7 +1938,11 @@ class SyncClient:
         an older matcher, which a newer one replaces (KEPT_RECORD's rule for
         the analysis records); this node's own is never replaced. A binding of
         a methodology this release does not compute is refused: its seal
-        would replace every imported binding of the recording for good."""
+        would replace every imported binding of the recording for good.
+        Returns the bindings written: one its recording's binding here kept
+        out is no import (until 2026-12-19 the count was what was handed, and
+        "Carrying 86 track_mbids record(s)" was logged every walk for
+        bindings that never landed, B-487)."""
         made = [i for i in items if _is_int(i.get("matcher_version"))
                 and 1 <= i["matcher_version"] <= rs.MATCHER_VERSION]
         if len(made) < len(items):
@@ -1963,7 +1967,7 @@ class SyncClient:
             ]
             if not values:
                 return 0
-            psycopg2.extras.execute_values(
+            written = psycopg2.extras.execute_values(
                 cur,
                 """INSERT INTO track_mbids
                        (recording_mbid, track_id, confidence, matcher_version, created_at,
@@ -1976,11 +1980,13 @@ class SyncClient:
                        author_pubkey = EXCLUDED.author_pubkey, signature = EXCLUDED.signature,
                        batch_root = EXCLUDED.batch_root, merkle_proof = EXCLUDED.merkle_proof
                    WHERE track_mbids.imported
-                     AND track_mbids.matcher_version < EXCLUDED.matcher_version""",
+                     AND track_mbids.matcher_version < EXCLUDED.matcher_version
+                   RETURNING 1""",
                 values,
                 template="(%s::uuid, %s::uuid, %s::mb_match_confidence, %s::smallint,"
-                         " %s::timestamptz, %s, %s, %s, %s, TRUE)")
-        return len(values)
+                         " %s::timestamptz, %s, %s, %s, %s, TRUE)",
+                fetch=True)
+        return len(written)
 
     # The categories an import takes, and their importers. Every one of them
     # verifies seals; nothing outside this map is imported.

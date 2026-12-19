@@ -1076,8 +1076,9 @@ def phantom_layer_on(conn) -> bool:
     return not (row is not None and row[0] is False)
 
 
-# What a track lacks, per carry category — the test both the offer's answer
-# and a push's admission make: no held record of it (HOLDS_*).
+# What a track lacks, per carry category: no held record of it (HOLDS_*) —
+# the carry filters' held test; the offer's answer and a push's admission
+# make it through the recording a track is reached by (_lacks_through).
 _LACKS = {
     "segments": "NOT " + HOLDS_SEGMENTS,
     "audio_features": "NOT " + HOLDS_FEATURES,
@@ -1085,9 +1086,36 @@ _LACKS = {
     # any binding is held, of whatever matcher: as for the analysis records
     # (HELD_RECORD), the planner asks for nothing the importer would drop —
     # a peer's older binding pushed again would be — and a newer one replaces
-    # an older imported one when a pull brings it (_import_track_mbids)
-    "track_mbids": "NOT EXISTS (SELECT 1 FROM track_mbids tm WHERE tm.track_id = {t})",
+    # an older imported one when a pull brings it (_import_track_mbids).
+    # A binding is keyed by its recording (track_mbids' primary key), so a
+    # track lacks one only while a recording of its places is bound to no
+    # track here; through a given recording, _BINDING_LACKED.
+    "track_mbids": """(NOT EXISTS (SELECT 1 FROM track_mbids tm WHERE tm.track_id = {t})
+                       AND EXISTS (SELECT 1 FROM album_tracks at2
+                                    WHERE at2.track_id = {t} AND at2.recording_mbid IS NOT NULL
+                                      AND NOT EXISTS (SELECT 1 FROM track_mbids tm
+                                                       WHERE tm.recording_mbid = at2.recording_mbid)))""",
 }
+
+# A binding the track {t} lacks through the recording {r} it is known by:
+# neither the track nor the recording is bound here. The answer, a push's
+# admission and the known filter read it by the pair. Until 2026-12-19 they
+# read the track alone, and a MusicBrainz slot whose recording this node's
+# own file binds under the file's title ("Super Charger Heaven" beside the
+# slot's "Super‐Charger Heaven": 975 such pairs on the master's copy) was
+# asked for a binding the importer then kept out — both sides carried the
+# same 86 and 40 bindings every walk (B-487).
+_BINDING_LACKED = """NOT EXISTS (SELECT 1 FROM track_mbids tm
+                                  WHERE tm.track_id = {t} OR tm.recording_mbid = {r})"""
+
+
+def _lacks_through(category: str, t: str, r: str) -> str:
+    """What the track `t` lacks of `category` through the recording `r` it
+    is known by (uuid expressions): a binding of that very recording
+    (_BINDING_LACKED), or a record — which names no recording (_LACKS)."""
+    if category == "track_mbids":
+        return _BINDING_LACKED.format(t=t, r=r)
+    return _LACKS[category].format(t=t)
 
 
 def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
@@ -1095,7 +1123,8 @@ def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
     answer to an offer (wanted_tracks) would have named: a track this node
     knows by a recording MBID, a tracklist slot's or its own binding's — for
     a binding, that very recording, which only a slot's can name (a track
-    with a binding of its own lacks none) —,
+    with a binding of its own lacks none), bound to no track here
+    (_BINDING_LACKED) —,
     lacking the category, owned or, with the phantom layer on, phantom: one
     carried here already (_CARRIED: another author's analysis of it, of any
     kind, is here — what follows adds nothing to carry) or holding analysis
@@ -1136,7 +1165,7 @@ def wanted_for_push(conn, category: str, items: list, budget: int) -> list:
                     OR EXISTS (SELECT 1 FROM track_mbids tm
                                 WHERE tm.track_id = p.id
                                   AND (p.rec IS NULL OR tm.recording_mbid = p.rec)))
-               AND {_LACKS[category].format(t="p.id")})
+               AND {_lacks_through(category, "p.id", "p.rec")})
         SELECT id::text AS track_uuid, rec::text AS rec FROM cand
          WHERE owned OR ((carried OR own_analysis) AND %(phantoms)s)
         UNION ALL
@@ -1237,14 +1266,17 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
     if not uuids:
         return empty
 
+    # what each lacks through a recording the offer named it by: a binding
+    # only of that recording (_lacks_through)
     out = dict(empty)
     for category in CARRY_CATEGORIES:
         out[category] = [r["track_uuid"] for r in db_query(
             conn,
-            f"""SELECT u.id::text AS track_uuid
-                  FROM unnest(%s::uuid[]) AS u(id)
-                 WHERE {_LACKS[category].format(t="u.id")}""",
-            [uuids])]
+            f"""SELECT DISTINCT m.track_id::text AS track_uuid
+                  FROM ({_recorded_tracks("{r} = ANY(%(m)s::uuid[])")}) m
+                 WHERE m.track_id = ANY(%(u)s::uuid[])
+                   AND {_lacks_through(category, "m.track_id", "m.recording")}""",
+            {"m": mbids, "u": uuids})]
     return out
 
 
@@ -1253,9 +1285,10 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
 # name — Bloom filters:
 #   * `known` — the (track, recording) pairs an offer reaches (_recorded_tracks)
 #     whose track an answer would name (_TAKEN, and _ROOMED while the carry
-#     room is not spent) and that lacks some category. Keyed by the pair
-#     (carry_pair): an offer reaches a track only through a recording the
-#     track is known by here, and a binding lands only under one;
+#     room is not spent) and that lacks some category through that recording.
+#     Keyed by the pair (carry_pair): an offer reaches a track only through a
+#     recording the track is known by here, and a binding lands only under
+#     one bound to no track here (_lacks_through);
 #   * `held` — per carry category, the tracks that do not lack it (_LACKS).
 # Built off the requests that ask, one pass at a time on its own thread and
 # connection (_carry_filters_upkeep): a request is answered from the last
@@ -1278,9 +1311,17 @@ _KNOWN_MAX_BYTES = 9 * 1024 * 1024
 # A landed push rebuilds the held part only for a carrier a pusher read within
 # this: a walk asks again every half hour (AUTO_SYNC_INTERVAL_DEFAULT_MIN).
 _ASKED_HORIZON_S = 3600
-# A carry category's held filter is drawn from the table holding its records.
+# A carry category's held filter is drawn from the table holding its records;
+# a binding's, from the bindings and the places of a bound recording (a track
+# whose every recording another track binds lacks none). A place minted since
+# is read at the next rebuild a binding or a record moves, never by a count
+# of album_tracks each pass: a stale part costs an offer place, never a push.
 _HELD_FROM = {"segments": "embeddings", "audio_features": "audio_features",
-              "instruments": "track_instruments", "track_mbids": "track_mbids"}
+              "instruments": "track_instruments",
+              "track_mbids": """(SELECT tm.track_id FROM track_mbids tm
+                                 UNION ALL
+                                 SELECT at2.track_id FROM track_mbids tm
+                                   JOIN album_tracks at2 ON at2.recording_mbid = tm.recording_mbid)"""}
 # The tables whose rows a part is drawn from (_LACKS, _standing,
 # _recorded_tracks): their row counts and writes move when it may have.
 _HELD_TABLES = ("embeddings", "embedding_segments", "analysis_sources", "media_files",
@@ -1330,19 +1371,23 @@ def _drawn_from(conn, tables: tuple) -> tuple:
 
 def _known_sql(phantoms: bool, open_room: bool) -> tuple[str, dict]:
     """The pairs of the known part: _TAKEN, or _ROOMED while the room is
-    open, over each reached track's standing — and not held whole, which no
-    answer asks for anything of."""
-    whole = " AND ".join(f"NOT ({_LACKS[c].format(t='x.track_id')})" for c in CARRY_CATEGORIES)
+    open, over each reached track's standing — and not held whole through
+    the pair (its records held, and no binding lacked through that
+    recording), which no answer asks for anything of."""
+    records = " AND ".join(f"NOT ({_LACKS[c].format(t='x.track_id')})"
+                           for c in CARRY_CATEGORIES if c != "track_mbids")
     return f"""
         WITH r AS ({_recorded_tracks("TRUE")}),
              s AS (SELECT x.track_id, {_standing("x.track_id")} FROM {_MAY_BE_TAKEN} x),
-             whole AS (SELECT DISTINCT x.track_id FROM embeddings x WHERE {whole}),
+             records AS (SELECT DISTINCT x.track_id FROM embeddings x WHERE {records}),
              c AS (SELECT r.track_id, r.recording,
                           coalesce(s.owned, false) AS owned,
                           coalesce(s.carried, false) AS carried,
                           coalesce(s.own_analysis, false) AS own_analysis
                      FROM r LEFT JOIN s ON s.track_id = r.track_id
-                    WHERE NOT EXISTS (SELECT 1 FROM whole w WHERE w.track_id = r.track_id))
+                    WHERE NOT EXISTS (SELECT 1 FROM records w WHERE w.track_id = r.track_id
+                                         AND NOT ({_lacks_through("track_mbids", "r.track_id",
+                                                                  "r.recording")})))
         SELECT {_PAIR.format(t="track_id", r="recording")} FROM c
          WHERE ({_TAKEN}) OR (({_ROOMED}) AND %(open)s)""", {"p": phantoms, "open": open_room}
 

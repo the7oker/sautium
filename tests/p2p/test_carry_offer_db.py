@@ -379,7 +379,10 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
     recording is answered with the track, and a held part holds an answered
     track iff the answer does not ask for that category — whatever the
     carrier's room and switches. A track known by a recording but held
-    whole is in neither the answer nor the known part. The pairs are read
+    whole is in neither the answer nor the known part — nor is one holding
+    every record whose recording another track binds here: a binding is
+    kept by its recording, and the track lacks none through it (B-487); one
+    lacking a record is named for that alone. The pairs are read
     as the build reads them (_known_sql), exactly; the published filter
     holds each (a Bloom filter has no false negatives) and no more of them."""
     conn = psycopg2.connect(carrier_dsn)                # one transaction, rolled back
@@ -390,7 +393,8 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'X', %s)",
                         (album, str(uuid.uuid4())))
             for i, kind in enumerate(("owned", "owned by its binding", "phantom", "carried",
-                                      "own analysis", "held whole", "unrecorded")):
+                                      "own analysis", "held whole", "unrecorded",
+                                      "carried, bound elsewhere", "held whole, bound elsewhere")):
                 track, recording = str(uuid.uuid4()), str(uuid.uuid4())
                 tracks[kind] = (track, recording)
                 cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, kind))
@@ -410,22 +414,28 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
                 if kind == "owned by its binding":
                     cur.execute("INSERT INTO track_mbids (track_id, recording_mbid, confidence, "
                                 "matcher_version) VALUES (%s, %s, 'name_exact', 3)", (track, recording))
-                if kind in ("carried", "own analysis", "held whole"):
+                if kind.startswith(("carried", "own analysis", "held whole")):
                     seal_track(cur, AUTHOR, track, MODEL, recording=recording,
                                first_hand=kind == "own analysis")
-                if kind == "held whole":
+                if kind.startswith("held whole"):
                     cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
                                                                   analysis_version, author_pubkey, signature,
                                                                   batch_root, merkle_proof)
                                    SELECT a.track_id, '{"piano": 0.9}', a.analysis_source_id, 2,
                                           a.author_pubkey, a.signature, a.batch_root, a.merkle_proof
                                      FROM audio_features a WHERE a.track_id = %s""", (track,))
+                if kind.endswith("bound elsewhere"):
+                    # the slot's recording bound to another track here
+                    cur.execute("INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), %s) "
+                                "RETURNING id::text", (kind + "'s other",))
+                    cur.execute("UPDATE track_mbids SET track_id = %s WHERE recording_mbid = %s",
+                                (cur.fetchone()[0], recording))
             if state == "phantom layer off":
                 cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', "
                             "'false') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
             budget = {"room open": BUDGET, "room spent": sync_queries.count_carried_tracks(conn),
                       "phantom layer off": BUDGET, "not carrying": 0}[state]
-            assert state != "room spent" or budget == 2
+            assert state != "room spent" or budget == 4
             cur.execute("UPDATE user_settings SET value = %s WHERE key = 'sync.carry_limit'",
                         (json.dumps(budget),))
         read = sync_queries.read_carry_filters(_published(conn), None)
@@ -436,8 +446,9 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             if budget > 0 else set()
         assert known.n == len(pairs) and all(pair in known for pair in pairs)
         expected_known = {"room open": {"owned", "owned by its binding", "phantom", "carried",
-                                        "own analysis"},
-                          "room spent": {"owned", "owned by its binding", "carried", "own analysis"},
+                                        "own analysis", "carried, bound elsewhere"},
+                          "room spent": {"owned", "owned by its binding", "carried", "own analysis",
+                                         "carried, bound elsewhere"},
                           "phantom layer off": {"owned", "owned by its binding"},
                           "not carrying": set()}[state]
         for kind, (track, recording) in tracks.items():
@@ -452,6 +463,9 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
                     assert (track in held[category]) == (track not in answer[category]), (kind, category)
         if state == "not carrying":
             assert all(f.n == 0 for f in held.values())
+        else:
+            assert all(tracks[k][0] in held["track_mbids"]
+                       for k in ("carried, bound elsewhere", "held whole, bound elsewhere"))
         # every phantom of the library is reached as the scenario's phantom is
         assert all((sync_queries.carry_pair(t, r) in pairs) == ("phantom" in expected_known)
                    for t, r in library[:50])

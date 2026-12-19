@@ -870,7 +870,11 @@ woke the owned canon).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
 never this node's own, and the sync asks for no binding of a track that
-holds one (`sync_queries._LACKS`: nothing pulled only to be dropped). A node's first start on that release deleted the imported
+holds one, nor of a recording another track binds here — a binding is
+kept by its recording (`sync_queries._LACKS`, `_BINDING_LACKED`: nothing
+pulled only to be dropped; until 2026-12-19 a slot whose recording the
+owner's file binds under the file's title was asked again every walk,
+B-487). A node's first start on that release deleted the imported
 bindings and shed its own seals (`db_migrate`'s `track_mbids_v2`, no key
 needed: `imported` tells them apart) and woke every owned artist's canon
 (`canon_classical_v1`); the canon restates its own rows of an older matcher

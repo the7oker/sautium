@@ -89,15 +89,16 @@ def test_a_newer_methodology_replaces_an_imported_older_one_never_an_own(conn, r
                     "signature) VALUES (%s, %s, 'overlap_verified', 1, TRUE, repeat('b', 128))",
                     (recording, stale))
         # the carry: a track that holds a binding, of whatever matcher, lacks none
-        cur.execute(f"SELECT {sync_queries._LACKS['track_mbids'].format(t='%s::uuid')}", (stale,))
+        cur.execute(f"SELECT {sync_queries._LACKS['track_mbids'].format(t='%(t)s::uuid')}", {"t": stale})
         assert cur.fetchone() == (False,)
     assert _pull(scratch_dsn, _Peer(pub(_key()), recorder), "track_mbids", track, payload) == 1
     assert _row(conn, recording) == (track, rs.MATCHER_VERSION, True, True)
     with conn.cursor() as cur:
         cur.execute("UPDATE track_mbids SET track_id = %s, matcher_version = 1, imported = FALSE "
                     "WHERE recording_mbid = %s", (stale, recording))
-    _pull(scratch_dsn, _Peer(pub(_key()), recorder), "track_mbids", track, payload)
-    assert _row(conn, recording)[:3] == (stale, 1, False)        # this node's own stays
+    # this node's own stays, and what it kept out is no import (B-487)
+    assert _pull(scratch_dsn, _Peer(pub(_key()), recorder), "track_mbids", track, payload) == 0
+    assert _row(conn, recording)[:3] == (stale, 1, False)
 
 
 def test_the_cutover_deletes_imported_bindings_and_sheds_own_seals(conn):

@@ -1420,18 +1420,25 @@ filters (1 %), in two parts with a version each:
 - **`known`** — the (track, recording) pairs an offer can reach (a tracklist
   slot's or the track's own binding's recording, `_recorded_tracks`, the very
   fragment `wanted_tracks` matches by) whose track an answer would name, less
-  the tracks it holds whole (nothing of them is ever asked for): every pair
+  the pairs it holds whole (its records, and a binding of the track or of
+  that recording — nothing of them is ever asked for): every pair
   while the phantom layer is on and the carry room not spent; else those of
   the owned tracks and of those already carried or holding its own analysis
   (`_TAKEN`); none at a carry limit of 0. Keyed by the pair
   (`carry_pair`: the md5 of both ids as a uuid), because an offer reaches a
   track only through a recording it is known by here, and a binding lands
-  only under one (`wanted_for_push`): a track known only under another
+  only under one no track binds here (`wanted_for_push`,
+  `_BINDING_LACKED`: the importer keeps a recording's binding where it is;
+  until 2026-12-19 the answer read the track alone, and a slot whose
+  recording the owner's file binds under the file's title was asked, pushed
+  and kept out every walk — the same 86 and 40 bindings both ways, B-487): a track known only under another
   recording, or only by a binding the carrier would refuse, never moves, and
   keyed by the track it held an offer place for good. A room with something
   left counts as open, though one answer takes only that much of it.
 - **`held`** — per carry category (segments, features, instruments, binding),
-  the tracks that do not lack it (`_LACKS`, the answer's own test).
+  the tracks that do not lack it (`_LACKS`, the answer's own test: a binding
+  is lacked while a recording of the track's places is bound to no track
+  here).
 
 The pusher (`sync_walk._push_to_carrier`) reads them only when it may have
 more recordings to offer than one offer takes (`offer_is_cut`). Going down
@@ -1494,7 +1501,9 @@ test holds the filters to the answer, state by state
   What still holds a place for good is a record the carrier names and its
   import gate refuses every time, for example an older record format after
   a bump. The carrier keeps no memory of those, and such a pusher's whole
-  offer is refused anyway.
+  offer is refused anyway. A binding whose recording another track binds
+  on the carrier was one until 2026-12-19 (B-487); a carrier of an earlier
+  release still names it.
 - **Older carriers are unchanged.** A carrier that does not speak
   `carry-filters` is offered the rarest as they stand, cut at 500
   recordings. One that does and gives no readable answer (a 503 while its
