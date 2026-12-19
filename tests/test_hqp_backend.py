@@ -176,6 +176,16 @@ class FakeHqp:
         # track index, position and length, still running on (Desktop 6 on
         # Windows, probed 2026-10-16); [track, position, length, reads left]
         self._transit = None
+        # Status reads after a PlaylistRemove of an entry before the one it
+        # reads that still give the track index from before the removal,
+        # the URI already the entry's own: the shape of the answers in
+        # transit above (an index that lags the entry its URI names) after
+        # a removal, where it is not measured live (B-502). The link
+        # scenarios draw it per seed. [the index shown, the entry it stands
+        # for, reads left]: the entry moved otherwise — taken again, its own
+        # Next, a clear — it is its own again
+        self.removal_lag = 0
+        self._lag = None
         # How it describes an entry that is a raw stream another controller
         # handed it — Roon's `http://<core>:30000/<hex>/stream.raw`, a new
         # one per track and no metadata (HQPlayer's logs under Roon quoted on
@@ -634,7 +644,7 @@ class FakeHqp:
 
     def _took(self) -> None:
         """A Play or a jump took an entry: track_serial one more. Under the lock."""
-        self._advancing = None
+        self._advancing = self._lag = None
         if self.track_serial is not None:
             self.track_serial += 1
 
@@ -750,6 +760,13 @@ class FakeHqp:
                     uri += (f' samplerate="{src[0]}" bits="{1 if src[1] else 24}" channels="2" '
                             f'sdm="{int(src[1])}"')
                 track, length = (0, 0) if opening else (self.track, 0 if raw else self.length)
+                if self._lag is not None:
+                    if (self._lag[1] == self.track and not opening
+                            and self.state in (int(PlaybackState.PLAYING), int(PlaybackState.PAUSED))):
+                        track = self._lag[0]
+                        self._lag[2] -= 1
+                    if self._lag[1] != self.track or self._lag[2] <= 0 or track != self._lag[0]:
+                        self._lag = None
                 if self._transit is not None:
                     track, shown, length = self._transit[:3]
                     self._transit[1] += 0.1
@@ -763,6 +780,9 @@ class FakeHqp:
                                 if self.six_readings or k not in _SIX_READINGS)
                 if self.track_serial is not None:
                     extra += f' track_serial="{self.track_serial}"'
+                # The entry it truly reads, whatever place it gives: no
+                # client reads it — the link scenarios' oracle does
+                extra += f' true_track="{self.track}"'
                 return (f'<Status state="{self.state}" track="{track}" '
                         f'position="{shown}" length="{length}" volume="-3"{clips} '
                         f'tracks_total="{len(self.playlist)}" process_speed="1.6" '
@@ -789,6 +809,7 @@ class FakeHqp:
                 if attrs.get("clear") == "1":
                     self.playlist = []
                     self.track = 0
+                    self._lag = None
                 self.playlist.append(attrs["uri"])
                 return '<PlaylistAdd result="OK"/>'
             if cmd == "PlaylistGet":
@@ -803,16 +824,22 @@ class FakeHqp:
                     self.playlist, self.track = [self.playlist[self.track - 1]], 1
                 else:
                     self.playlist, self.track = [], 0
+                self._lag = None
                 return '<PlaylistClear result="OK"/>'
             if cmd == "PlaylistRemove":
                 idx = int(attrs["index"])
                 if 1 <= idx <= len(self.playlist):
                     del self.playlist[idx - 1]
                     if idx < self.track:
+                        if self.removal_lag:
+                            shown = (self._lag[0] if self._lag is not None
+                                     and self._lag[1] == self.track else self.track)
+                            self._lag = [shown, self.track - 1, self.removal_lag]
                         self.track -= 1
                     elif idx == self.track:
                         # the entry it read is gone: it stops there
                         self.state = int(PlaybackState.STOPPED)
+                        self._lag = None
                         self.track = min(self.track, len(self.playlist))
                 return '<PlaylistRemove result="OK"/>'
             if cmd == "Play":
@@ -890,7 +917,7 @@ class FakeHqp:
                 self.playlist = []
             self.state = int(PlaybackState.STOPPED)
             self.track = 0
-            self._advancing = self._cuda = None
+            self._advancing = self._cuda = self._lag = None
             if self.track_serial is not None:
                 self.track_serial = 0           # counted afresh
             self._builds.clear()
@@ -12775,6 +12802,452 @@ def test_a_reorder_behind_the_entry_read_after_a_remove_reaches_a_tail_mirror(fa
         order=["track-1", "track-2", "track-4", "track-3"]))
     assert (b._mirror, fake.playlist[2:]) == ("tail", [
         "file:///E:/Music/A/02.flac", "file:///E:/Music/A/04.flac", "file:///E:/Music/A/03.flac"])
+
+
+def _unpolled(b):
+    """The poller stopped: no tick reads what HQPlayer does until _polled."""
+    b._running = False
+    b._wake.set()
+    b._thread.join(timeout=3)
+
+
+def _polled(b):
+    """The poller started again (_unpolled)."""
+    b._running = True
+    b._thread = threading.Thread(target=b._poll_loop, daemon=True, name="hqp-status-poller")
+    b._thread.start()
+
+
+def _playing_7_of_9(mgr, b, fake):
+    """In step, HQPlayer plays slot 7 of nine, the person's tap on it."""
+    assert mgr.append([_item(f"E:/Music/A/0{i}.flac", i) for i in range(4, 10)]) == 6
+    assert b.select(7, "track-7")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-7"
+                    and mgr._latest_status.get("state") == "playing")
+    with fake._lock:
+        fake.position = 250.0                       # well into it: its listen is one
+    fake.commands.clear()
+
+
+def _reads_on_quietly(mgr, b, fake, reads=5):
+    """The canary reads at every tick (DRIFT_CHECK_EVERY = 1): `reads` ticks
+    on, none of the node's edits made a drift."""
+    n = len(fake.commands)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, reads), limit=reads + 3)
+    assert b._mirror in ("step", "tail") and not b._drift_logged, b._mirror
+
+
+@pytest.mark.parametrize("lag", [0, 3])
+def test_a_removal_right_after_the_entry_read_goes_to_hqplayer_whatever_place_its_status_gives(
+        fake, output, listens, monkeypatch, lag):
+    """B-502, the owner's removals on the master: HQPlayer plays slot 7 of
+    nine, and the person removes a slot before it, then the one right after
+    it. HQPlayer's Status may give the entry's place from before the first
+    removal for a few answers (FakeHqp.removal_lag: the answers in
+    transit's shape): the entry it plays is the one its URI names, never
+    the one its place alone gives — so the second removal is no removal of
+    the entry it plays (once taken for it: nothing sent, the track left
+    right behind the one playing, the next canary's drift, and HQPlayer
+    playing it, untracked, once the track ended). It goes to HQPlayer, the
+    canary calls nothing an external edit, and once the track ends the
+    queue's next one plays — named by Now Playing and the tracker."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    writes, _ = listens
+    _playing_7_of_9(mgr, b, fake)
+    fake.removal_lag = lag
+    _unpolled(b)                                    # the lag is the second removal's to meet
+    assert mgr.remove(4, "track-4")                 # before the entry read: its place moves
+    assert mgr.remove(7, "track-8")                 # right after it
+    assert b._passing is None and b._mirror == "step"
+    assert fake.playlist == [_A.format(i) for i in (1, 2, 3, 5, 6, 7, 9)], fake.playlist
+    _polled(b)
+    _reads_on_quietly(mgr, b, fake)
+    assert b._mirror == "step"
+    fake.end_now()                                  # HQPlayer's own Next
+    assert _wait(lambda: mgr._latest_status.get("track_id") == "track-9", timeout=8), mgr._latest_status
+    assert not mgr._latest_status.get("source")
+    assert tracker._play_session is not None and tracker._play_session.track_id == "track-9"
+    assert tracker.written(10)
+    # track-1's own, cut by the tap on slot 7
+    assert [p["tid"] for sql, p in writes if "INSERT INTO listening_history" in sql] == [
+        "track-1", "track-7"]
+
+
+@pytest.mark.parametrize("lag", [0, 3])
+def test_a_removal_of_the_entry_read_plays_out_whatever_place_its_status_gives(
+        fake, output, listens, monkeypatch, lag):
+    """The other half of B-502's index: after a removal before the entry
+    HQPlayer plays, the person removes the slot it plays while its Status
+    still gives the place from before (FakeHqp.removal_lag). The entry its
+    URI names is the one removed: it plays out — never removed from under
+    HQPlayer, which would stop the music — and while it does, Now Playing
+    and the tracker name it; then the queue's next track plays."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    writes, _ = listens
+    _playing_7_of_9(mgr, b, fake)
+    fake.removal_lag = lag
+    _unpolled(b)                                    # the lag is the second removal's to meet
+    assert mgr.remove(4, "track-4")
+    assert mgr.remove(6, "track-7")                 # the slot HQPlayer plays
+    assert b._passing is not None and b._mirror == "tail"
+    assert fake.state == int(PlaybackState.PLAYING) and _A.format(7) in fake.playlist
+    _polled(b)
+    _reads_on_quietly(mgr, b, fake)
+    st = mgr._latest_status
+    assert st.get("track_id") == "track-7" and st.get("state") == "playing" and not st.get("source"), st
+    assert tracker._play_session is not None and tracker._play_session.track_id == "track-7"
+    fake.end_now()
+    assert _wait(lambda: mgr._latest_status.get("track_id") == "track-8", timeout=8), mgr._latest_status
+    assert tracker._play_session is not None and tracker._play_session.track_id == "track-8"
+    assert tracker.written(10)
+    assert [p["tid"] for sql, p in writes if "INSERT INTO listening_history" in sql] == [
+        "track-1", "track-7"]
+
+
+@pytest.mark.parametrize("edit", ["remove", "play next", "reorder"])
+def test_a_tail_edit_counts_from_the_entry_the_status_names_not_its_place(fake, output, monkeypatch,
+                                                                          edit):
+    """A tail mirror counts its edits from the entry HQPlayer reads, read in
+    the edit's own sequence — placed in its playlist by the URI its Status
+    names (one PlaylistGet more for a removal or a new order), never by the
+    place alone, which may still be one further on (FakeHqp.removal_lag's
+    shape: the place from before a removal ahead of it). A removal of the
+    slot right behind the entry read, a play next, a new order behind it:
+    each lands right behind it — never one entry further on."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _tail(mgr, b, fake)          # HQPlayer [01, X09, 02, 03, 04] reads entry 3 = queue slot 2
+    assert _named(mgr, "track-2")
+    with fake._lock:
+        fake._lag = [4, 3, 8]    # its Status gives entry 4 for its next 8 answers
+    head = ["file:///E:/Music/A/01.flac", "file:///E:/Music/X/09.flac", _A.format(2)]
+    if edit == "remove":
+        assert mgr.remove(3, "track-3")
+        assert fake.playlist == head + [_A.format(4)], fake.playlist
+    elif edit == "play next":
+        assert mgr.append([_item("E:/Music/A/07.flac", 7)], position="next") == 1
+        assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1", "track-2", "track-7",
+                                                                "track-3", "track-4"]
+        assert fake.playlist == head + [_A.format(i) for i in (7, 3, 4)], fake.playlist
+    else:
+        player_router.reorder(player_router.ReorderRequest(
+            order=["track-1", "track-2", "track-4", "track-3"]))
+        assert fake.playlist == head + [_A.format(i) for i in (4, 3)], fake.playlist
+    assert fake._lag is not None and b._mirror == "tail"
+    _reads_on_quietly(mgr, b, fake)
+
+
+def test_a_play_press_on_a_queue_hqplayer_holds_nothing_of_empties_its_playlist(fake, output,
+                                                                                monkeypatch):
+    """A play press whose queue holds nothing for HQPlayer by the time it
+    hands it over — the person removed every slot while it waited its turn
+    (the link scenarios' removal burst) — hands HQPlayer the queue as it
+    stands: a PlaylistClear of its own, no add carrying one. Once it sent a
+    Stop alone and called the mirror in step over HQPlayer's old playlist,
+    which the canary's next read took for an edit made elsewhere."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    b.lose_mirror("HQPlayer took 0 of 1 appended tracks", by="refusal")
+    with mgr._mutate_lock:                          # the press waits its turn behind the edits
+        assert b.select(2, "track-2")               # a tap: the play press
+        for tid in ("track-1", "track-2", "track-3"):
+            assert mgr.remove(1, tid)               # the queue's alone: no mirror
+    assert fake.playlist == [_A.format(i) for i in (1, 2, 3)]
+    assert _wait(lambda: b._pressed is None and b._mirror == "step", timeout=8), b._mirror
+    assert fake.playlist == [] and "PlaylistClear" in [c for c, _ in fake.commands]
+    _reads_on_quietly(mgr, b, fake)
+
+
+def test_a_play_press_whose_queue_emptied_takes_hqplayer_back_from_another_controller_empty(
+        fake, output, monkeypatch):
+    """Another controller plays HQPlayer's playlist of its own, and the person
+    taps a slot of the queue — a play press, which takes HQPlayer back
+    (ROON-COEX D3) — then removes every slot while it waits its turn. The
+    press takes HQPlayer back as any does: stopped, and its playlist the
+    queue as it stands — empty, a PlaylistClear, as a clear rides on a
+    non-empty queue's first add. Nothing starts, the status says the queue
+    is stopped, and nothing reads as an edit made elsewhere."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    with fake._lock:
+        fake.playlist = ["file:///Elsewhere/theirs-1.flac", "file:///Elsewhere/theirs-2.flac"]
+        fake.track, fake.position, fake.state = 1, 30.0, int(PlaybackState.PLAYING)
+    assert _wait(lambda: mgr._latest_status.get("source") == "external" and b._mirror == "drift",
+                 timeout=8), (mgr._latest_status, b._mirror)
+    with mgr._mutate_lock:                          # the press waits its turn behind the edits
+        assert b.select(2, "track-2")               # the tap: the play press
+        for tid in ("track-1", "track-2", "track-3"):
+            assert mgr.remove(1, tid)
+    assert _wait(lambda: b._pressed is None and b._mirror == "step", timeout=8), b._mirror
+    assert fake.playlist == [] and fake.state == int(PlaybackState.STOPPED)
+    _reads_on_quietly(mgr, b, fake)
+    assert mgr._latest_status.get("state") == "stopped" and not mgr._latest_status.get("source")
+
+
+def _left_alone(mgr, b, fake, playlist, mirror="drift"):
+    """Ticks on, the poller judging at every one: the playlist an edit
+    elsewhere left stays as it is — nothing sent to mend it."""
+    _polled(b)
+    n = len(fake.commands)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 4), limit=8)
+    assert not [c for c, _ in fake.commands[n:] if c in ("PlaylistRemove", "PlaylistAdd",
+                                                         "PlaylistClear", "Stop")]
+    assert b._mirror == mirror and fake.playlist == playlist, (b._mirror, fake.playlist)
+
+
+def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
+        fake, output, monkeypatch):
+    """In step, before a tick has read it, HQPlayer plays an entry of
+    another controller's at the very place of the slot the person removes.
+    The entry it reads is named by its URI — not the queue's — so nothing is
+    removed by the place (the entry there plays on), nor is it taken for the
+    node's own removal playing out: the removal is the queue's alone, the
+    mirror lost, as a play next has it — and on another controller's entry
+    the reconverge sends nothing."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _unpolled(b)                            # no tick between the takeover and the removal
+    with fake._lock:
+        fake.playlist.insert(1, "file:///Elsewhere/theirs.flac")
+        fake.track, fake.position = 2, 10.0
+    left = list(fake.playlist)
+    fake.commands.clear()
+    assert mgr.remove(2, "track-2")
+    assert "PlaylistRemove" not in [c for c, _ in fake.commands]
+    assert b._mirror == "lost" and b._passing is None, b._mirror
+    assert fake.track == 2 and fake.state == int(PlaybackState.PLAYING)
+    _left_alone(mgr, b, fake, left, mirror="lost")
+
+
+def test_a_removal_in_step_after_an_edit_in_hqplayers_own_window_never_removes_the_entry_playing(
+        fake, output, monkeypatch):
+    """In step, HQPlayer plays track-7. In HQPlayer's own window the person
+    removes its entry 2, so track-7 is its entry 6 — and before a tick reads
+    that, removes the queue's slot 6 (track-6) here. The place the Status
+    gives (6) and the entry it names (track-7, the queue's slot 7) disagree:
+    HQPlayer's playlist, listed in the removal's sequence, is not the
+    queue's, so nothing is removed by a place — the entry playing least of
+    all — and the edit made there is drift, as the canary would call it:
+    never undone behind the entry playing by a reconverge."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _playing_7_of_9(mgr, b, fake)
+    _unpolled(b)
+    with fake._lock:
+        del fake.playlist[1]
+        fake.track -= 1
+    left = list(fake.playlist)
+    fake.commands.clear()
+    assert mgr.remove(6, "track-6")
+    assert "PlaylistRemove" not in [c for c, _ in fake.commands]
+    assert b._mirror == "drift" and b._passing is None, b._mirror
+    assert fake.playlist[fake.track - 1] == _A.format(7) and fake.state == int(PlaybackState.PLAYING)
+    _left_alone(mgr, b, fake, left)
+
+
+def test_a_new_order_in_step_after_an_edit_in_hqplayers_own_window_never_removes_the_entry_playing(
+        fake, output, monkeypatch):
+    """In step, HQPlayer plays track-7. In HQPlayer's own window the person
+    moves its last entry to the top, so track-7 is its entry 8 — and before a
+    tick reads that, swaps the two slots after it here: a new order that
+    edits behind the entry read. Its place and the entry it names disagree,
+    HQPlayer's playlist is not the queue's: nothing is edited by a place, the
+    new order is the queue's, and the edit made there is drift."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _playing_7_of_9(mgr, b, fake)
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist.insert(0, fake.playlist.pop())
+        fake.track += 1
+    left = list(fake.playlist)
+    fake.commands.clear()
+    out = player_router.reorder(player_router.ReorderRequest(
+        order=[f"track-{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9, 8)]))
+    assert not out["interrupted"]
+    assert not [c for c, _ in fake.commands if c in ("PlaylistRemove", "PlaylistAdd", "Stop")]
+    assert b._mirror == "drift", b._mirror
+    assert fake.playlist[fake.track - 1] == _A.format(7) and fake.state == int(PlaybackState.PLAYING)
+    _left_alone(mgr, b, fake, left)
+
+
+def test_a_play_next_in_step_after_an_edit_in_hqplayers_own_window_lands_nothing_on_the_entry_playing(
+        fake, output, monkeypatch):
+    """In step, HQPlayer plays track-7. In HQPlayer's own window the person
+    moves its last entry to the top, so track-7 is its entry 8 — and before a
+    tick reads that, plays a track next here. Counted from the queue's
+    places the track would go where the entry playing is (removed, the
+    music broken, and put back behind it): the playlist the play next
+    listed is not the queue's — drift, nothing sent, the track the queue's."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    _playing_7_of_9(mgr, b, fake)
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist.insert(0, fake.playlist.pop())
+        fake.track += 1
+    left = list(fake.playlist)
+    fake.commands.clear()
+    assert mgr.append([_item("E:/Music/B/01.flac", 21)], position="next") == 1
+    assert not [c for c, _ in fake.commands if c in ("PlaylistRemove", "PlaylistAdd", "Stop")]
+    assert b._mirror == "drift", b._mirror
+    assert [it.track_id for it in mgr.queue.snapshot()][6:8] == ["track-7", "track-21"]
+    _left_alone(mgr, b, fake, left)
+
+
+def test_a_rebuild_checks_the_entry_read_in_the_playlist_hqplayer_holds_not_the_one_it_hands(
+        fake, output, monkeypatch):
+    """HQPlayer's Status names no URI (HQPlayer 5): its place says which
+    entry it reads. A new order that needs a rebuild checks, before its
+    Stop, that HQPlayer still reads the entry it was planned on — in the
+    playlist HQPlayer holds, a refused slot left out of it — never in the
+    one the rebuild is about to hand it, which tries that slot again and
+    moves every place behind it by one. The rebuild goes, and the track
+    playing plays on."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.refuse.add("A/05.flac")
+    mgr.append([_item(f"E:/Music/A/0{i}.flac", i) for i in (4, 5, 6)])
+    assert fake.playlist == [_A.format(i) for i in (1, 2, 3, 4, 6)]
+    assert b.select(6, "track-6")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-6"
+                    and mgr._latest_status.get("state") == "playing")
+    real = HQPlayerClient.get_status
+
+    def unnamed(self, **kw):
+        st = real(self, **kw)
+        if st is not None:
+            st.uri = ""
+        return st
+    monkeypatch.setattr(HQPlayerClient, "get_status", unnamed)
+    out = player_router.reorder(player_router.ReorderRequest(
+        order=[f"track-{i}" for i in (2, 1, 3, 4, 5, 6)]))
+    assert out["interrupted"]                                       # a swap before it: a rebuild
+    assert fake.playlist == [_A.format(i) for i in (2, 1, 3, 4, 6)]
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+                 and fake.playlist[fake.track - 1] == _A.format(6))
+    assert b._mirror == "step", b._mirror
+
+
+def test_the_canary_judges_no_playlist_read_amid_an_edit_sequence_of_the_nodes(fake, output, monkeypatch):
+    """The node's own edits that change no slot of the queue — a repair
+    behind the entry read, a slot handed again — are sequences of requests,
+    and the canary's playlist read may land amid one (questions go between
+    a sequence's requests): a removal sent, its add not yet. The link's
+    count of edits sent tells the tick so — no verdict on that read, never
+    the node's own half-done edit judged an external one."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-1")
+    last = fake.playlist[-1]
+    removed, listed = threading.Event(), threading.Event()
+    dispatch = fake._dispatch
+
+    def watched(cmd, attrs):
+        out = dispatch(cmd, attrs)
+        if cmd == "PlaylistGet" and removed.is_set():
+            listed.set()
+        return out
+    fake._dispatch = watched
+
+    def half_done(h):                       # remove the last entry, hand it again
+        assert hb._remove(h, hb.Entry(len(fake.playlist)))
+        removed.set()
+        listed.wait(10)
+        return hb._add_one(h, last)
+    armed = threading.Event()
+    armed.set()
+    real = HqpBackend._foreign_in_step
+
+    edit = threading.Thread(target=lambda: b._cmd(half_done), daemon=True, name="half-done-edit")
+    fake.world.parked.add("half-done-edit")           # the node's sequence, beside the reads
+
+    def between(self, status):              # the poller's tick, its Status read
+        if armed.is_set() and threading.current_thread().name == "hqp-status-poller":
+            armed.clear()
+            edit.start()
+            removed.wait(10)
+        return real(self, status)
+    monkeypatch.setattr(HqpBackend, "_foreign_in_step", between)
+    drifts, drifted = [], HqpBackend._drifted
+
+    def marked(self, why, **kw):
+        drifts.append(why)
+        return drifted(self, why, **kw)
+    monkeypatch.setattr(HqpBackend, "_drifted", marked)
+    _reads_on_quietly(mgr, b, fake)
+    edit.join(10)
+    assert listed.is_set() and b._mirror == "step" and not drifts, drifts
+    assert fake.playlist == [_A.format(i) for i in (1, 2, 3)]
+
+
+def test_a_repair_behind_the_entry_read_lists_hqplayers_playlist_again_before_it_removes(
+        fake, output, monkeypatch):
+    """The reconverge reads HQPlayer's playlist, makes the URIs it hands
+    (which take their time) and repairs behind the entry read in a sequence
+    of its own. Another controller puts an entry ahead of the entry playing
+    meanwhile: the repair lists the playlist again with its Status, finds
+    it changed and removes nothing — the entry playing least of all — and
+    HQPlayer keeps playing it."""
+    mgr, b = output
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-1")
+    real, armed = b._uri_for, threading.Event()
+
+    def slow(it):
+        if armed.is_set():
+            armed.clear()
+            with fake._lock:
+                fake.playlist.insert(0, "file:///Elsewhere/theirs.flac")
+                fake.track += 1
+        return real(it)
+    monkeypatch.setattr(b, "_uri_for", slow)
+    with mgr._mutate_lock:
+        with fake._lock:
+            del fake.playlist[1]                    # behind the entry read: track-2 missing
+        armed.set()
+        b.lose_mirror("HQPlayer did not answer an add (test)")     # through a silence
+    assert _wait(lambda: not armed.is_set(), timeout=8)
+    n = len(fake.commands)
+    assert _read_on(fake, lambda: _statuses_after(fake, n, 4), limit=8)
+    assert fake.playlist[fake.track - 1] == _A.format(1) and fake.state == int(PlaybackState.PLAYING)
+    assert _A.format(1) in fake.playlist and fake.playlist[0] == "file:///Elsewhere/theirs.flac"
+
+
+def test_the_canary_judges_no_status_read_before_the_nodes_own_edits(fake, output, monkeypatch):
+    """The canary's Status and its playlist read are one picture of
+    HQPlayer: two removals landing between them — one before the entry
+    read (its place moves), one of that entry (it plays out, a tail mirror
+    now) — leave the tick without a verdict, never the node's own edits
+    judged an external edit against a Status from before them."""
+    monkeypatch.setattr(hb, "DRIFT_CHECK_EVERY", 1)
+    mgr, b = output
+    assert mgr.append([_item(f"E:/Music/A/0{i}.flac", i) for i in (4, 5)]) == 2
+    assert b.select(3, "track-3")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-3"
+                    and mgr._latest_status.get("state") == "playing")
+    armed = threading.Event()
+    armed.set()
+    real = HqpBackend._foreign_in_step
+
+    def between(self, status):              # the poller's tick, its Status read
+        if armed.is_set() and threading.current_thread().name == "hqp-status-poller":
+            armed.clear()
+
+            def edits():
+                assert mgr.remove(1, "track-1")
+                assert mgr.remove(2, "track-3")
+            t = threading.Thread(target=edits)
+            t.start()
+            t.join(10)
+        return real(self, status)
+    monkeypatch.setattr(HqpBackend, "_foreign_in_step", between)
+    _reads_on_quietly(mgr, b, fake)
+    assert not armed.is_set() and b._mirror == "tail"
+    assert fake.playlist == [_A.format(i) for i in (2, 3, 4, 5)], fake.playlist
 
 
 def test_a_commit_between_hqplayers_answer_and_its_reconverge_leaves_no_mirror_lost(fake, output):

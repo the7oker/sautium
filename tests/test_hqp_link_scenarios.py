@@ -6,7 +6,10 @@ HQPlayer's own events and output changes are drawn from a seed — some on
 threads of their own, as in production, with small random delays between
 them — and after every step the invariants are checked on one event log:
 the links' requests, intents and builds, the fakes' wire, the waits, the
-statuses the output pushed. The node stop ends every run.
+statuses the output pushed. The node stop ends every run. How long each
+fake's Status gives the place from before a removal ahead of the entry it
+reads is drawn too (FakeHqp.removal_lag); the oracle reads the entry each
+answer truly stood for, never the code's way of placing it.
 
   1. At most one request of this node is outstanding at an HQPlayer;
      nothing goes out while it builds, only questions once a build ran out.
@@ -26,7 +29,7 @@ statuses the output pushed. The node stop ends every run.
      broken held answer — "disconnected" only after a miss that was no
      silence, "not answering" never together with a build.
  10. The resume spot names a queue item and stays with it through the queue
-     edits that keep its item.
+     edits that keep its item — checked over a step no other ran beside.
  11. Nothing a filler, a "play next" or a replace took is lost: a batch is
      taken whole — what HQPlayer refused of it a gap — or, refused whole,
      not at all; at rest it is in the queue, unless a newer queue replaced
@@ -265,6 +268,13 @@ class World:
         self.mgr: Optional[PlaybackManager] = None
         self.settings_router = None
         self.owed_checked = 0
+        # How many answers each HQPlayer's Status gives the place from before
+        # a removal ahead of the entry it reads (FakeHqp.removal_lag): both
+        # speak 6, whose Status names the entry's URI — the shape the lag is
+        # grounded on (Desktop 6's answers in transit); a 5-shaped one, its
+        # Status naming none, would be placed by that index alone
+        a.removal_lag, b.removal_lag = self.rng.choice((0, 1, 2, 3)), self.rng.choice((0, 1, 2, 3))
+        self.rec("fakes", removal_lag=(a.removal_lag, b.removal_lag))
 
     # -- the log ------------------------------------------------------------
 
@@ -502,6 +512,29 @@ class World:
         # A drift the canary marks is judged by the playlist it read then —
         # HQPlayer may have dropped it since (a vanish, a restart)
         judge, judging = HqpBackend._judge_mirror, threading.local()
+        # The entry the fake truly read as it answered a Status (its
+        # true_track, which no client reads), carried on the very status
+        # parsed from that answer: the oracle's own ground, never the code's
+        # way of placing the entry by its URI
+        execute, get_status = (hqplayer_client.HQPlayerClient._execute_command,
+                               hqplayer_client.HQPlayerClient.get_status)
+        truth = threading.local()
+
+        def executed(client, command, *a, **kw):
+            out = execute(client, command, *a, **kw)
+            if command == "Status":
+                truth.track = (int(out.get("true_track"))
+                               if out is not None and out.get("true_track") is not None else None)
+            return out
+        mp.setattr(hqplayer_client.HQPlayerClient, "_execute_command", executed)
+
+        def status_of(client, *a, **kw):
+            truth.track = None
+            status = get_status(client, *a, **kw)
+            if status is not None:
+                status.true_track = truth.track
+            return status
+        mp.setattr(hqplayer_client.HQPlayerClient, "get_status", status_of)
 
         def judged(backend, playlist, status, **kw):
             judging.playlist, judging.status = playlist, status
@@ -518,8 +551,10 @@ class World:
             if read is not None and backend._mirror == "tail":
                 # A tail mirror holds entries of anyone's before the one
                 # HQPlayer reads: only one at or behind it is an edit made
-                # elsewhere since
-                read = read[max(judging.status.track_index, 1) - 1:]
+                # elsewhere since. The entry the fake truly read as it
+                # answered — the place its Status gives may lag
+                # (FakeHqp.removal_lag)
+                read = read[max(judging.status.true_track, 1) - 1:]
             judging.foreign = (None if read is None else
                                any("/Elsewhere/" in (t.get("uri") or "") for t in read))
             try:
@@ -676,6 +711,7 @@ class World:
             (2, "back to A", lambda: self.pick(self.a)),
             (2, "to B", lambda: self.pick(self.b)),
             (2, "rebind", self.rebind),
+            (3, "removal burst", self.removal_burst),
         ]
 
     def replace(self) -> None:
@@ -743,8 +779,8 @@ class World:
             self.vanish()
         self.fill()
 
-    def fill(self) -> None:
-        items, gen = self.items(self.rng.randint(1, 3)), self.mgr.queue.generation
+    def fill(self, items: Optional[list] = None) -> None:
+        items, gen = items or self.items(self.rng.randint(1, 3)), self.mgr.queue.generation
         try:
             added = hl.through(lambda: self.mgr.append(items, generation=gen),
                                needed=lambda: None if self.mgr.queue.generation == gen
@@ -754,9 +790,74 @@ class World:
         if added:
             self.fills.append((gen, items))
 
-    def remove(self) -> None:
+    def removal_burst(self) -> None:
+        """B-502's shape, the owner's on the master: two or three threads at
+        once — a person's quick taps on the sheet over several connections —
+        removing the slot HQPlayer plays as the sheet last showed it, slots
+        before it (HQPlayer's place for the entry it reads moves) and after
+        it, appending tracks, with a pause, a play or a tap on the playing
+        row among them; then, now and then, the pause, the tap on the row
+        playing and the play the owner made right after his. Each thread's
+        draws are made before the threads start."""
+        r = self.rng
+        kinds = ["the playing row", "a row before it", "a row after it", "fill", "pause", "play",
+                 "tap the playing row"]
+        plans = [[r.choices(kinds, weights=[4, 3, 3, 2, 1, 1, 1])[0] for _ in range(r.randint(2, 5))]
+                 for _ in range(r.randint(2, 3))]
+        plans = [[(kind, self.items(r.randint(1, 3)) if kind == "fill" else r.random(),
+                   r.uniform(0.0, 0.03)) for kind in plan] for plan in plans]
+        coda = r.random() < 0.5
+
+        def playing() -> Optional[int]:
+            st = self.mgr._latest_status
+            k = st.get("track_index")
+            if isinstance(k, int) and k >= 1:
+                return k
+            out = st.get("plays_out_after")
+            return out + 1 if isinstance(out, int) else None
+
+        def tap() -> None:
+            k = playing()
+            if k is not None:
+                self.player.jump(self.player.JumpRequest(index=k))
+
+        def run(kind: str, arg) -> None:
+            k, n = playing(), len(self.mgr.queue)
+            if kind == "fill":
+                self.fill(arg)
+            elif kind == "tap the playing row":
+                tap()
+            elif kind in ("pause", "play"):
+                self.player._transport(kind == "play", kind)
+            elif k is None:
+                return                      # the sheet shows no row playing
+            elif kind == "the playing row":
+                self.remove(k)
+            elif kind == "a row before it" and k > 1:
+                self.remove(1 + int(arg * (k - 1)))
+            elif kind == "a row after it" and k < n:
+                self.remove(k + 1 + int(arg * (n - k)))
+
+        def burst(plan: list) -> None:
+            for kind, arg, pause in plan:
+                self.run_step(kind, lambda: run(kind, arg))
+                time.sleep(pause)
+        threads = [threading.Thread(target=burst, args=(plan,), daemon=True, name=f"scenario-burst-{i}")
+                   for i, plan in enumerate(plans)]
+        self.threads.extend(threads)
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if coda:
+            self.run_step("pause", lambda: self.player._transport(False, "pause"))
+            self.run_step("tap the playing row", tap)
+            self.run_step("play", lambda: self.player._transport(True, "play"))
+
+    def remove(self, k: Optional[int] = None) -> None:
         mgr = self.mgr
-        k = self.rng.randint(1, max(len(mgr.queue), 1))
+        if k is None:
+            k = self.rng.randint(1, max(len(mgr.queue), 1))
         b = mgr.active
         # The entry HQPlayer holds the slot as — none for a gap, which it is
         # never handed (_uri_for): a slot of A's library on B. One read of its
@@ -970,7 +1071,10 @@ class World:
             fn()
             self.rec("step-done", step=n)
             after = getattr(self.mgr.active, "_spot", None)
-            if (before is not None and self.mgr.active is b
+            # Alone from its start to its end: a step begun while it ran (the
+            # main thread's while a threaded one waits out a build) may move
+            # the spot itself — another controller's takeover
+            if (before is not None and self.mgr.active is b and self.last_step == n
                     and self.mgr.queue.index_of(before[0]) is not None
                     and (after is None or after[0] is not before[0])):
                 self.violate(f"I10: {name} took the spot off its item")

@@ -1015,12 +1015,27 @@ comes after the control port answers again — so neither can end the wait.
     it is over); on an HQPlayer another controller holds nothing is sent.
     An edit behind it while HQPlayer reads no slot of the queue's, or a file
     queued at more than one slot it holds, lands on no entry by a guess: it
-    is the queue's, the mirror lost. A play next whose anchor HQPlayer
+    is the queue's, the mirror lost. The entry it counts from is placed in
+    HQPlayer's playlist by the URI its Status names, the place the Status
+    gives only the tie-break between two of the same (`_entry_in`, since
+    2026-12-19, B-502): a removal or a new order lists the playlist in its
+    own sequence for it where the Status names a URI — one PlaylistGet more
+    each, asked as any request of the sequence is, behind a build the link
+    waits out — a play next already did. Until then the place alone placed it, and a Status that
+    still gave the place from before a removal ahead of the entry (the
+    answers in transit's shape) put the edit one entry further on. A play next whose anchor HQPlayer
     moved past since the status it came from goes behind what HQPlayer
     reads, on a tail mirror as in step (since 2026-10-24). The slot
     HQPlayer plays or pauses is
     never removed from it, on a tail mirror as in step (since 2026-10-23):
-    read in the removal's own sequence, it leaves the queue alone, the track
+    read in the removal's own sequence — by what its entry names, never by
+    its place alone (since 2026-12-19, B-502: a removal right after it,
+    under a Status that gave the place from before a removal ahead of it,
+    was taken for it, nothing sent, and the track stayed in HQPlayer right
+    behind the one playing — the canary's next tick called the node's own
+    edits drift, and HQPlayer played it, untracked, once the track ended;
+    the other way round, the entry played was removed from under it) — it
+    leaves the queue alone, the track
     plays out, and the node knows it for its own — by its take, the
     track_serial its Status gives there — until HQPlayer passes it. It keeps
     a place in the queue's order, behind the last of the slots that were
@@ -1044,7 +1059,24 @@ comes after the control port answers again — so neither can end the wait.
     it at no slot and as no other controller's, and its listen goes on;
     stopped on it, the play press goes on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
-    entry it may go by removes nothing, the mirror lost. A radio begun on
+    entry it may go by — or, in step, one not the queue's (since 2026-12-19:
+    the place alone had it remove the entry there, another controller's
+    playing one among them) — removes nothing, the mirror lost. In step a removal and a new order take no request more
+    while the slot the Status's place gives is the one its URI names, or it
+    names none (HQPlayer 5); where the two disagree — that lag, or an edit
+    made in HQPlayer's own window no tick has read yet — they list
+    HQPlayer's playlist in the same sequence: still the queue's, the entry
+    the URI names there is the one read; another, nothing is edited by a
+    place (it would land on another entry, the one playing among them), the
+    edit is the queue's, and the playlist listed gets the canary's verdict —
+    an edit made elsewhere drifts, never undone behind the entry read by a
+    reconverge (`_entry_read`). A play next in step judges the playlist it
+    lists the same way before it counts a place from the queue's. A rebuild
+    checks the entry it was planned on in the playlist HQPlayer holds, its
+    ways in as they were handed (`_Layout.kept`), never in the one it is
+    about to hand. The reconverge's repair lists the playlist again with its
+    Status: one that changed since its first read has nothing removed
+    from it — the entry playing least of all. A radio begun on
     it while HQPlayer reads the slot the queue keeps leaves it in step — the
     clear keeps the entry HQPlayer reads, the queue the slot it reads; begun
     once HQPlayer moved on from that slot, it loses it.
@@ -1105,7 +1137,15 @@ comes after the control port answers again — so neither can end the wait.
     wait behind its Stop and adds). A queue edit meanwhile is the queue's: an
     append follows behind what HQPlayer took (in step); anything else leaves
     the playlist drifted, the start going at HQPlayer's own entry for the
-    target — a target removed starts the next track still queued. Next and
+    target — a target removed starts the next track still queued. A queue
+    that holds nothing for HQPlayer by the time the press hands it over
+    (emptied while the press waited its turn, every slot left a gap there)
+    is handed as an empty queue is: Stop, then a PlaylistClear of its own,
+    no add carrying one — another controller's playlist cleared as any
+    press's first add clears it — and nothing starts (since 2026-12-19,
+    HQP-DRIFT-1: until then the Stop went alone and the mirror was called
+    in step over HQPlayer's old playlist, which the canary then took for an
+    edit made elsewhere); a clear it does not take loses the mirror. Next and
     Previous at a stopped spot only move it; at either end of the queue they
     send nothing — and since 2026-12-15 (B-464) neither do they while
     HQPlayer plays or pauses there: its own Next at its last entry is
@@ -2020,8 +2060,15 @@ queue mutation of the manager runs inside `CanonicalQueue.mutation()`: a
 replace plays its first track before its commit, and a removal shifts
 HQPlayer's index first. While a mutation is in flight the canary judges
 nothing either, nor a read the mirror's state changed under (a loss its
-stale "in step" would undo), and its verdict comes before the slot is read,
-since the fallback rests on it. A verdict is kept per (entry, its place, the slot the
+stale "in step" would undo), nor a Status and a playlist with a change of
+the queue or a playlist edit of the node's between them (since 2026-12-19,
+B-502: the queue's version and the link's count of edits sent are taken
+before the Status, checked after the playlist — a removal before the entry
+read and one of that entry, both landed between the two reads, had the
+node's own edits judged drift against the Status from before them; a
+playlist read amid a sequence of the node's that changes no slot, a
+removal sent and its add not yet, drifted it for a tick), and its
+verdict comes before the slot is read, since the fallback rests on it. A verdict is kept per (entry, its place, the slot the
 layout names, queue version, playing or not): a foreign entry played for an
 hour is looked for once. A stopped HQPlayer's slot is named the same way, by
 what its entry is — never by its place in a playlist that is no mirror.
