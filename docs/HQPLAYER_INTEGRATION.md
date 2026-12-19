@@ -1075,8 +1075,8 @@ comes after the control port answers again — so neither can end the wait.
     checks the entry it was planned on in the playlist HQPlayer holds, its
     ways in as they were handed (`_Layout.kept`), never in the one it is
     about to hand. The reconverge's repair lists the playlist again with its
-    Status: one that changed since its first read is judged again at
-    HQPlayer's next answer. A radio begun on
+    Status: one that changed since its first read has nothing removed
+    from it — the entry playing least of all. A radio begun on
     it while HQPlayer reads the slot the queue keeps leaves it in step — the
     clear keeps the entry HQPlayer reads, the queue the slot it reads; begun
     once HQPlayer moved on from that slot, it loses it.

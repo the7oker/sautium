@@ -3103,11 +3103,9 @@ class HqpBackend(PlayerBackend):
             # judged again at its next answer, and the entry it moved on to is
             # never removed from under it
             now = hq.get_status()
-            if now is None:
+            listed = hq.get_playlist() if now is not None else None
+            if now is None or hq.last_error is not None:
                 return "silent"             # nothing removed: due again at its next answer
-            listed = hq.get_playlist()
-            if hq.last_error is not None:
-                return "silent" if hq.timed_out and not hq.answered else "moved"
             if ([t.get("uri") for t in listed] != [t.get("uri") for t in playlist]
                     or _entry_in(now, listed) != reads):
                 return "moved"
@@ -8669,7 +8667,8 @@ class HqpBackend(PlayerBackend):
         """The entry of `layout` — HQPlayer's playlist as the node handed it,
         in step — that HQPlayer plays or pauses as `now` finds it, read
         inside an edit's own sequence: (entry, None), or (None, what settles
-        the mirror once the sequence is over) where no edit may go by it.
+        the mirror, for the caller to run — it sends nothing) where no edit
+        may go by it.
         Where its Status names no URI (HQPlayer 5, a raw stream named bare)
         its place says; where the slot that place gives is the one the URI
         names (_reads_item), `now` alone says — no request more. One it
