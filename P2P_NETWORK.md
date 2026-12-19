@@ -2302,7 +2302,10 @@ whether the identity re-normalization waits with it; since 2026-11-11),
 `listen.stopped` (a LISTEN that a bug ended, or one of its channels whose
 handler failed and was dropped — one per channel: the backend listener's
 name, the channels, the error's type; every runtime's loops, since
-2026-12-11, B-376). The master accepts any
+2026-12-11, B-376), `database.drift` (at each start, the database's
+recorded collation version other than the one its server sorts by, or a
+`vector` catalog newer than the library running it: the versions and the
+server's; since 2026-12-19, B-511). The master accepts any
 well-formed `family.name`, so
 a node one release ahead is never refused a whole report over a new kind.
 Before a database exists (wizard, a PostgreSQL that did not start) events

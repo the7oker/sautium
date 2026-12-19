@@ -492,13 +492,16 @@ and a datadir keeps its text indexes in the order of the C library it was
 made under: a node that pulled the tag again ran a library its indexes were
 not built with. `tests/test_supply_chain.py` holds every compose file's
 images to a digest (the backend's own build aside), the four database lines
-to the one pin, and every `FROM` of both Dockerfiles.
+to the one pin, every base and `COPY --from` of both Dockerfiles, and every
+image `desktop/release_images.json` names.
 
 **Who moves it.** The owner, in a commit review sees: the four compose
 files' line and its comment (the tag and the date), and the test's
 `DATABASE_IMAGE`. Every node takes the new digest at its next start of
-the release — a host agent's update, `./sautium`, or `docker compose up -d`
-on a node set up by hand: compose pulls the digest where Docker does not
+the release — a host agent's update, `./sautium`, or a node set up by hand
+as `docs/DOCKER.md` › Updating a node set up by hand says, its backend
+stopped first (PostgreSQL made again under a running backend waits out its
+stop's grace and is killed): compose pulls the digest where Docker does not
 hold it, and makes the database's container again. The pin moves within one
 line — the same Debian release and the same pgvector — for a PostgreSQL
 minor or a rebuild:
@@ -507,7 +510,7 @@ minor or a rebuild:
    both architectures:
 
        T=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:pgvector/pgvector:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
-       curl -fsS -D - -o index.json -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json" https://registry-1.docker.io/v2/pgvector/pgvector/manifests/0.8.7-pg18-bookworm
+       curl -fsS -D - -o index.json -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" https://registry-1.docker.io/v2/pgvector/pgvector/manifests/0.8.7-pg18-bookworm
 
    `docker-content-digest` is the digest; `index.json` lists `linux/amd64`
    and `linux/arm64`. Each platform's config (its manifest's
@@ -534,9 +537,10 @@ migrations, the backend compares what its database was made under with what
 runs it (`db_migrate.say_database_drift`, since 2026-12-19): a recorded
 collation version other than the one the server sorts by, or a `vector`
 catalog newer than the library running it (an older one is that library's
-update, which serves it). Either is a warning in the log and a
-`database.drift` event for support, with the versions and the server's
-version string; nothing is mended. A node whose datadir was made from the
+update, which serves it). Either is a warning in the log before anything
+writes, and a `database.drift` event for support once the migrations ran,
+with the versions and the server's version string, at every start it
+lasts; nothing is mended. A node whose datadir was made from the
 trixie tag (2026-12-08 to the pin) is moved back to bookworm by the pin — a
 known, accepted limit. It says so at its start, and PostgreSQL warns of the
 collation at every connection. Its way out is to keep its own image until

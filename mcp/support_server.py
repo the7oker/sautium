@@ -68,9 +68,10 @@ def support_reports(node: str = "", kind: str = "", since: str = "", limit: int 
     """Event reports nodes sent on their own (newest first). `node` is a
     username or pubkey prefix; `kind` one of node.started, service.start_failed,
     p2p.start_failed, backend.crashed, backend.restarted, backend.gave_up,
-    agent.signin_opened, agent.signin_failed, agent.signin_timeout, agent.state_changed, chat.error,
-    sync.failed, sync.import_failed, update.failed, mb_slice.failed, mb_slice.refused,
-    lb_slice.failed, lb_slice.refused, slice.penalized, migration.waiting; `since` ISO 8601.
+    agent.signin_opened, agent.signin_failed, agent.signin_timeout, agent.state_changed,
+    agent.version_refused, chat.error, sync.failed, sync.import_failed, update.failed, mb_slice.failed,
+    mb_slice.refused, lb_slice.failed, lb_slice.refused, slice.penalized, migration.waiting,
+    database.drift, listen.stopped; `since` ISO 8601.
     Reports carry states, counters and error strings — never logs or dialogs (those need a
     warrant). Each report's detail, the node's own JSON, comes wrapped as node text."""
     try:

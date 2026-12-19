@@ -461,8 +461,9 @@ def test_every_image_a_node_runs_or_builds_on_is_named_by_its_digest():
     the registry's to move: `pgvector/pgvector:pg18` went from Debian bookworm
     to trixie on 2026-12-08, under datadirs whose text indexes bookworm's
     glibc had ordered. Every image a compose file runs is named by its digest
-    (the database's by the one pin), the backend's own build aside; every base
-    an image is built on, and every image a release names, too."""
+    (the database's by the one pin), the backend's own build aside; every
+    image a build starts from or copies from, and every image a release names,
+    too."""
     for compose in COMPOSE_FILES:
         services = _compose_images((REPO / compose).read_text(encoding="utf-8"))
         assert services["postgres"] == (DATABASE_IMAGE, False), compose
@@ -476,15 +477,18 @@ def test_every_image_a_node_runs_or_builds_on_is_named_by_its_digest():
     for name in ("Dockerfile", "Dockerfile.mac"):
         stages = set()
         for line in _dockerfile(name).splitlines():
-            if not line.startswith("FROM "):
-                continue
-            words = [word for word in line.split()[1:] if not word.startswith("--")]
-            base = words[0]
-            if base not in stages and not re.fullmatch(r"claude-code-a\$\{ASSISTANT_CLI\}-c\$\{CLAUDE_CODE\}",
-                                                       base):
-                assert _BY_DIGEST.fullmatch(base), (name, line)
-            if len(words) == 3 and words[1].upper() == "AS":
-                stages.add(words[2])
+            words = line.split()
+            if words and words[0].upper() == "FROM":
+                words = [word for word in words[1:] if not word.startswith("--")]
+                base = words[0]
+                if base not in stages and not re.fullmatch(
+                        r"claude-code-a\$\{ASSISTANT_CLI\}-c\$\{CLAUDE_CODE\}", base):
+                    assert _BY_DIGEST.fullmatch(base), (name, line)
+                if len(words) == 3 and words[1].upper() == "AS":
+                    stages.add(words[2])
+            elif words and words[0].upper() == "COPY":
+                for source in re.findall(r"--from=(\S+)", line):
+                    assert source in stages or _BY_DIGEST.fullmatch(source), (name, line)
     named = json.loads((REPO / "desktop" / "release_images.json").read_text(encoding="utf-8"))
     for variant, entry in named["images"].items():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", entry["digest"]), variant

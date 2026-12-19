@@ -291,6 +291,7 @@ comes back.
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -1421,7 +1422,9 @@ _DRIFT_SQL = """
 
 
 def _version(text: str) -> tuple:
-    return tuple(int(part) for part in text.split("."))
+    """A version's numbers in order: a packager's suffix (`0.9.0-dev`) is no
+    number of it."""
+    return tuple(int(number) for number in re.findall(r"\d+", text))
 
 
 def database_drift(made, actual, catalog, library) -> dict:
@@ -1436,35 +1439,27 @@ def database_drift(made, actual, catalog, library) -> dict:
 
 
 def say_database_drift(dsn: str = "") -> dict:
-    """The database's drift, said in the log and to support at the node's
-    start, before anything writes: {} where there is none."""
+    """The database's drift, said in the log at the node's start, before
+    anything writes: the detail of its `database.drift` event, which the start
+    records once the migrations made the table ({} where there is none)."""
     conn = psycopg2.connect(dsn or settings.database_url)
     try:
-        conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(_DRIFT_SQL)
             made, actual, catalog, library, server = cur.fetchone()
-        drift = database_drift(made, actual, catalog, library)
-        if "collation" in drift:
-            logger.warning("the database was made under collation version %s and its server sorts by %s: its "
-                           "text indexes can miss or misorder rows until they are rebuilt (REINDEX, then ALTER "
-                           "DATABASE … REFRESH COLLATION VERSION) — a step the node never takes by itself",
-                           made, actual)
-        if "vector" in drift:
-            logger.warning("the database's vector extension is %s and %s: the extension may name functions "
-                           "the library running it does not have", catalog,
-                           f"its library {library}" if library else "no vector library is installed")
-        if drift:
-            # A report never stops the start: on a database whose node never
-            # started under this code there is no table for it yet
-            from desktop.p2p import diag_events
-            try:
-                diag_events.record(conn, "database.drift", {**drift, "server": server})
-            except psycopg2.Error as e:
-                logger.warning("diag: the database's drift was not recorded — %s", e)
-        return drift
     finally:
         conn.close()
+    drift = database_drift(made, actual, catalog, library)
+    if "collation" in drift:
+        logger.warning("the database was made under collation version %s and its server sorts by %s: its "
+                       "text indexes can miss or misorder rows until they are rebuilt (REINDEX, then ALTER "
+                       "DATABASE … REFRESH COLLATION VERSION) — a step the node never takes by itself",
+                       made, actual)
+    if "vector" in drift:
+        logger.warning("the database's vector extension is %s and %s: the extension may name functions "
+                       "the library running it does not have", catalog,
+                       f"its library {library}" if library else "no vector library is installed")
+    return {**drift, "server": server} if drift else {}
 
 
 def apply_pending() -> dict:
