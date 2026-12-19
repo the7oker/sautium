@@ -1402,6 +1402,71 @@ def _assistant_role(conn) -> None:
     conn.commit()
 
 
+# What the database was made under against what runs it. PostgreSQL records
+# per database the version of the C library (or ICU) whose order its text
+# indexes were built in; read under another — `pgvector/pgvector:pg18` moved
+# from Debian bookworm's glibc 2.36 to trixie's 2.41 on 2026-12-08 — they can
+# miss or misorder rows. A `vector` catalog newer than the library running it
+# names functions the library may not have; an older one is that library's
+# update, which serves it. Said at every start, never mended here: the mend
+# (REINDEX, then REFRESH COLLATION VERSION) is a named step with the owner's
+# yes (docs/RELEASING.md § The database's image).
+_DRIFT_SQL = """
+    SELECT d.datcollversion, pg_database_collation_actual_version(d.oid),
+           (SELECT extversion FROM pg_extension WHERE extname = 'vector'),
+           (SELECT default_version FROM pg_available_extensions WHERE name = 'vector'),
+           current_setting('server_version')
+      FROM pg_database d
+     WHERE d.datname = current_database()"""
+
+
+def _version(text: str) -> tuple:
+    return tuple(int(part) for part in text.split("."))
+
+
+def database_drift(made, actual, catalog, library) -> dict:
+    """What of the database runs on another library than the one it was made
+    under: {} where nothing does."""
+    drift = {}
+    if made and actual and made != actual:
+        drift["collation"] = {"made": made, "actual": actual}
+    if catalog and (library is None or _version(catalog) > _version(library)):
+        drift["vector"] = {"catalog": catalog, "library": library}
+    return drift
+
+
+def say_database_drift(dsn: str = "") -> dict:
+    """The database's drift, said in the log and to support at the node's
+    start, before anything writes: {} where there is none."""
+    conn = psycopg2.connect(dsn or settings.database_url)
+    try:
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(_DRIFT_SQL)
+            made, actual, catalog, library, server = cur.fetchone()
+        drift = database_drift(made, actual, catalog, library)
+        if "collation" in drift:
+            logger.warning("the database was made under collation version %s and its server sorts by %s: its "
+                           "text indexes can miss or misorder rows until they are rebuilt (REINDEX, then ALTER "
+                           "DATABASE … REFRESH COLLATION VERSION) — a step the node never takes by itself",
+                           made, actual)
+        if "vector" in drift:
+            logger.warning("the database's vector extension is %s and %s: the extension may name functions "
+                           "the library running it does not have", catalog,
+                           f"its library {library}" if library else "no vector library is installed")
+        if drift:
+            # A report never stops the start: on a database whose node never
+            # started under this code there is no table for it yet
+            from desktop.p2p import diag_events
+            try:
+                diag_events.record(conn, "database.drift", {**drift, "server": server})
+            except psycopg2.Error as e:
+                logger.warning("diag: the database's drift was not recorded — %s", e)
+        return drift
+    finally:
+        conn.close()
+
+
 def apply_pending() -> dict:
     """Schema deltas, then data migrations. Returns what happened."""
     out = {"adopted_baseline": False, "sql_applied": 0, "identity_renormalized": False}

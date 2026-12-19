@@ -57,8 +57,9 @@ own licence —, CPython 3.11 built from python.org's source (PSF-2.0), the
 Python packages of `backend/requirements*.txt` installed by pip,
 `postgresql-client-18` from the PostgreSQL project's repository (PostgreSQL
 License), and Node.js, the agent CLIs and Deno at pinned versions, as above.
-The compose files run the database from `pgvector/pgvector:pg18` (PostgreSQL
-License), pulled from Docker Hub.
+The compose files run the database from `pgvector/pgvector` (PostgreSQL
+License; the `0.8.7-pg18-bookworm` build, named by its digest), pulled from
+Docker Hub.
 
 **Built on the user's machine:** the CUDA image, and the CPU image wherever
 Docker Desktop or a box builds it. Nothing of these is distributed by

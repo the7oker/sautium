@@ -943,6 +943,7 @@ async def lifespan(app: FastAPI):
     # the Python data migrations (identity rule). One place for every
     # node — Docker or launcher-run — see backend/db_migrate.py.
     import db_migrate
+    db_migrate.say_database_drift()
     db_migrate.apply_pending()
     # A node that reads its music under roots: the folder its owner chose is
     # the library's from here on, before anything reads a path

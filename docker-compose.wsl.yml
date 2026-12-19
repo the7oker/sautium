@@ -29,8 +29,14 @@ x-logging: &bounded-log
 services:
   postgres:
     # Official pgvector image (ankane/pgvector is abandoned at 0.5.1); MUST stay
-    # on the pg18 series — the data volume is a PostgreSQL 18 datadir.
-    image: pgvector/pgvector:pg18
+    # on the pg18 series — the data volume is a PostgreSQL 18 datadir. Named by
+    # its multi-arch index digest, never a tag: pgvector/pgvector:0.8.7-pg18-bookworm
+    # as of 2026-12-19 (PostgreSQL 18.7, pgvector 0.8.7, Debian bookworm's
+    # glibc 2.36; amd64 and arm64). A datadir keeps its text indexes in the
+    # order of the C library it was made under, and `pg18` moved to Debian
+    # trixie on 2026-12-08; how the pin moves: docs/RELEASING.md § The
+    # database's image.
+    image: pgvector/pgvector@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     container_name: sautium-postgres
     # Docker's default /dev/shm is 64MB — parallel hash joins / pgvector ops
     # allocate dynamic shared memory there and die with "could not resize

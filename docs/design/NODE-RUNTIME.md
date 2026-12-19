@@ -19,7 +19,7 @@ images. The launcher's own layout is `docs/RELEASING.md` and
 ## The stack
 
 - **Python 3.11+** (best ML library support)
-- **PostgreSQL 18 + pgvector 0.8** (vector similarity + relational data; image `pgvector/pgvector:pg18` — the data volume is a PG18 datadir, keep the major)
+- **PostgreSQL 18 + pgvector 0.8** (vector similarity + relational data; image `pgvector/pgvector` named by its digest, the Debian bookworm build of 0.8.7 on PostgreSQL 18.7 since 2026-12-19 — the data volume is a PG18 datadir, keep the major; how the pin moves: `docs/RELEASING.md` § The database's image)
 - **An NVIDIA GPU (CUDA)** for GPU work (CLAP embeddings, BGE-M3 text encoding); a node without one computes on the CPU (`docs/design/HARDWARE-TIERS.md`)
 - **librosa** + CLAP zero-shot for audio feature extraction (no essentia)
 - **CLAP** (`laion/clap-htsat-unfused`) — 512-d audio embeddings

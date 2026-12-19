@@ -478,6 +478,93 @@ from the tree, and the setup and the host agent say so.
   build` — the one build that compiles Python (minutes on a desktop, about
   twenty on a Raspberry Pi 5).
 
+### The database's image
+
+Every compose file runs PostgreSQL from one image named by its multi-arch
+index digest (since 2026-12-19, PG-IMAGE-PIN-1, B-511):
+`pgvector/pgvector@sha256:38681dc6…`, what `pgvector/pgvector:0.8.7-pg18-bookworm`
+named that day — PostgreSQL 18.7, pgvector 0.8.7, Debian bookworm (glibc
+2.36), for amd64 and arm64. No release builds or signs it: the tree names the
+digest and the digest names every byte, as with the node's own image. A tag
+is the registry's to move. `pg18` went from bookworm and pgvector 0.8.7 to
+Debian trixie (glibc 2.41, a newer ICU) and pgvector 1.0.0 on 2026-12-08,
+and a datadir keeps its text indexes in the order of the C library it was
+made under: a node that pulled the tag again ran a library its indexes were
+not built with. `tests/test_supply_chain.py` holds every compose file's
+images to a digest (the backend's own build aside), the four database lines
+to the one pin, and every `FROM` of both Dockerfiles.
+
+**Who moves it.** The owner, in a commit review sees: the four compose
+files' line and its comment (the tag and the date), and the test's
+`DATABASE_IMAGE`. Every node takes the new digest at its next start of
+the release — a host agent's update, `./sautium`, or `docker compose up -d`
+on a node set up by hand: compose pulls the digest where Docker does not
+hold it, and makes the database's container again. The pin moves within one
+line — the same Debian release and the same pgvector — for a PostgreSQL
+minor or a rebuild:
+
+1. Read the index anonymously (no sign-in, the token kept nowhere) and see
+   both architectures:
+
+       T=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:pgvector/pgvector:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+       curl -fsS -D - -o index.json -H "Authorization: Bearer $T" -H "Accept: application/vnd.oci.image.index.v1+json" https://registry-1.docker.io/v2/pgvector/pgvector/manifests/0.8.7-pg18-bookworm
+
+   `docker-content-digest` is the digest; `index.json` lists `linux/amd64`
+   and `linux/arm64`. Each platform's config (its manifest's
+   `config.digest`, a blob of the same repository) says `PG_VERSION=…pgdg12…`
+   (bookworm) and, in its history, `pgvector.git#v0.8.7`.
+2. Read the PostgreSQL minor's release notes for a REINDEX they ask. The
+   node rebuilds its `character(n)` btrees under each server version by
+   itself (`docs/DATABASE_ARCHITECTURE.md` § Autovacuum per table); any
+   other rebuild is the owner's call. 18.7's GIN fixes leave a GIN REINDEX
+   to the operator's judgement ("if you suspect corruption").
+3. Run the whole suite on a database of the new image.
+
+**Leaving the line is a named step**, never a pin edit alone: another
+Debian release (trixie: another glibc and ICU) or another pgvector (1.0.0
+turns HNSW's iterative scans on by default and sets IVFFlat's probes to
+`sqrt(lists)`). It is the owner's yes, rehearsed on a copy of a node's
+database first: every index over a libc-collated text key rebuilt
+(`REINDEX`, the expression indexes over `lower()` among them), then `ALTER
+DATABASE … REFRESH COLLATION VERSION`, and `ALTER EXTENSION vector UPDATE`.
+It is designed, not built (2026-12-19).
+
+**What a node made from another image says.** At each start, before the
+migrations, the backend compares what its database was made under with what
+runs it (`db_migrate.say_database_drift`, since 2026-12-19): a recorded
+collation version other than the one the server sorts by, or a `vector`
+catalog newer than the library running it (an older one is that library's
+update, which serves it). Either is a warning in the log and a
+`database.drift` event for support, with the versions and the server's
+version string; nothing is mended. A node whose datadir was made from the
+trixie tag (2026-12-08 to the pin) is moved back to bookworm by the pin — a
+known, accepted limit. It says so at its start, and PostgreSQL warns of the
+collation at every connection. Its way out is to keep its own image until
+the named step: a `docker-compose.override.yml` beside the compose file
+(git ignores it) that names the digest it ran,
+
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:<the digest it ran>
+
+which compose reads by itself beside `docker-compose.yml`, and beside
+another file where `.env` names both: `COMPOSE_FILE=docker-compose.pi.yml:docker-compose.override.yml`
+(the host agent and `./sautium` then take it too, and `docker compose`
+runs without `-f`). A run of `./sautium` on a node that reads its music
+under roots writes `COMPOSE_FILE` with its own two files: the override is
+named there again after it.
+
+Which line a Docker node's database was made under, before its next
+update (bash or zsh):
+
+    docker exec -i sautium-postgres sh -c '. /etc/os-release && psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -v os="$VERSION_CODENAME" -f -' <<< "SELECT :'os', datcollversion, pg_database_collation_actual_version(oid), (SELECT extversion FROM pg_extension WHERE extname = 'vector') FROM pg_database WHERE datname = current_database();"
+
+It prints what the container runs, the collation version the database was
+made under, the one the server sorts by, and the `vector` catalog:
+`bookworm|2.36|2.36|0.8.7` is made and run on bookworm, which the pin fits;
+`trixie|2.36|2.41|0.8.7` was made on bookworm and runs trixie, which the
+pin puts back on what made it; `trixie|2.41|2.41|1.0.0` was made on trixie.
+
 ### The node's images in brief (CLAUDE.md's record, moved here 2026-12-05)
 
 **The node's image is its runtime, and a release names it** (since
