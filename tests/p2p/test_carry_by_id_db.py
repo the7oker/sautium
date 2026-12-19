@@ -236,7 +236,7 @@ def test_a_binding_of_a_recording_another_track_binds_here_is_never_asked_for(ca
                        VALUES (%s, %s, 'overlap_verified', 3)""", (own, recording))
     push = [{"track_uuid": slot, "recording_mbid": recording}]
     answer = sync_queries.wanted_tracks(carrier, [recording], budget=100)
-    assert answer["track_mbids"] == [] and set(answer["segments"]) == {slot, own}
+    assert answer["track_mbids"] == [] and answer["segments"] == [own, slot]   # the taken first
     assert sync_queries.wanted_for_push(carrier, "track_mbids", push, 100) == []
 
     with carrier.cursor() as cur:

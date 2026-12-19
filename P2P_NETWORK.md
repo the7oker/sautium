@@ -1436,17 +1436,22 @@ filters (1 %), in two parts with a version each:
   keyed by the track it held an offer place for good. A room with something
   left counts as open, though one answer takes only that much of it.
 - **`held`** — per carry category (segments, features, instruments, binding),
-  the tracks that do not lack it (`_LACKS`, the answer's own test: a binding
-  is lacked while a recording of the track's places is bound to no track
-  here).
+  the tracks that do not lack it (`_LACKS`, the answer's own test for a
+  record). The answer asks a binding through a recording (`_lacks_through`),
+  so the binding's part holds the tracks that lack none through any of
+  their places and, since 2026-12-19, the pairs no binding lands through —
+  a place whose recording another track binds here (`_held_sql`): a track
+  with one such place and another bound nowhere is offered a binding
+  through the latter alone. A pusher of an earlier release reads its
+  tracks as before.
 
 The pusher (`sync_walk._push_to_carrier`) reads them only when it may have
 more recordings to offer than one offer takes (`offer_is_cut`). Going down
 its candidates rarest first, it keeps of each the recordings whose pair the
 `known` part names, and the track only while it lacks something the pusher
 can give (segments always; features, instruments when it holds them sealed;
-its binding only under a recording the carrier knows it by) by the `held`
-parts (`_carrier_takes`). The offer is cut at 500 **recordings** — what the
+its binding only under a recording the carrier knows it by and holds no
+binding through) by the `held` parts (`_carrier_takes`). The offer is cut at 500 **recordings** — what the
 carrier reads (`wanted_tracks`), sent in the candidates' order (until
 2026-12-08 the cut counted tracks and the recordings went sorted, so a
 track with two recordings pushed a rarer one's past the carrier's cut). A
@@ -1503,7 +1508,9 @@ test holds the filters to the answer, state by state
   a bump. The carrier keeps no memory of those, and such a pusher's whole
   offer is refused anyway. A binding whose recording another track binds
   on the carrier was one until 2026-12-19 (B-487); a carrier of an earlier
-  release still names it.
+  release still names it, and a pusher of one, reading the binding's held
+  part by its tracks alone, still offers a track that lacks a binding only
+  through another of its places and a record it cannot give.
 - **Older carriers are unchanged.** A carrier that does not speak
   `carry-filters` is offered the rarest as they stand, cut at 500
   recordings. One that does and gives no readable answer (a 503 while its

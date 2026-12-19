@@ -853,21 +853,24 @@ def _carrier_takes(carrier: dict, row: dict) -> list[str]:
     `known` filter, keyed by the pair — what wanted_tracks would answer
     through), while it lacks at least one thing of the track this node can
     give (its `held` filters, one per carry category, as `_LACKS` reads
-    them) — a binding only under a recording it knows the track by, the one
-    wanted_for_push takes. Empty when none. A known filter published
-    unbounded (None) names every pair. A false positive in `known`
-    offers a recording that names nothing; one in `held` leaves a track out
-    while that filter stands."""
+    them) — a binding only under a recording it knows the track by and no
+    binding lands through there (the pair in the binding's held part,
+    _held_sql), the one wanted_for_push takes. Empty when none. A known
+    filter published unbounded (None) names every pair. A false positive in
+    `known` offers a recording that names nothing; one in `held` leaves a
+    track out while that filter stands."""
     track, known = row["track_uuid"], carrier["known"]
     recordings = [r for r in row["recordings"] if known is None or carry_pair(track, r) in known]
     if not recordings:
         return []
     held = carrier["held"]
-    binding = any(r in recordings for r in row["binding_recordings"])
+    binding = track not in held["track_mbids"] and any(
+        r in recordings and carry_pair(track, r) not in held["track_mbids"]
+        for r in row["binding_recordings"])
     lacks = (track not in held["segments"]
              or (row["gives_features"] and track not in held["audio_features"])
              or (row["gives_instruments"] and track not in held["instruments"])
-             or (binding and track not in held["track_mbids"]))
+             or binding)
     return recordings if lacks else []
 
 
@@ -1086,10 +1089,12 @@ _LACKS = {
     # any binding is held, of whatever matcher: as for the analysis records
     # (HELD_RECORD), the planner asks for nothing the importer would drop —
     # a peer's older binding pushed again would be — and a newer one replaces
-    # an older imported one when a pull brings it (_import_track_mbids).
-    # A binding is keyed by its recording (track_mbids' primary key), so a
-    # track lacks one only while a recording of its places is bound to no
-    # track here; through a given recording, _BINDING_LACKED.
+    # an older imported one when a share or the seed brings it
+    # (_import_track_mbids; the walk pulls no binding). A binding is keyed by
+    # its recording (track_mbids' primary key), so a track lacks one only
+    # while a recording of its places is bound to no track here; through a
+    # given recording, _BINDING_LACKED — the carry asks for no upgrade of a
+    # binding here, the track's or another's of the same recording.
     "track_mbids": """(NOT EXISTS (SELECT 1 FROM track_mbids tm WHERE tm.track_id = {t})
                        AND EXISTS (SELECT 1 FROM album_tracks at2
                                     WHERE at2.track_id = {t} AND at2.recording_mbid IS NOT NULL
@@ -1267,15 +1272,18 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
         return empty
 
     # what each lacks through a recording the offer named it by: a binding
-    # only of that recording (_lacks_through)
+    # only of that recording (_lacks_through) — in the order matched (the
+    # taken first), which the pusher's parts follow
     out = dict(empty)
     for category in CARRY_CATEGORIES:
         out[category] = [r["track_uuid"] for r in db_query(
             conn,
-            f"""SELECT DISTINCT m.track_id::text AS track_uuid
+            f"""SELECT m.track_id::text AS track_uuid
                   FROM ({_recorded_tracks("{r} = ANY(%(m)s::uuid[])")}) m
                  WHERE m.track_id = ANY(%(u)s::uuid[])
-                   AND {_lacks_through(category, "m.track_id", "m.recording")}""",
+                   AND {_lacks_through(category, "m.track_id", "m.recording")}
+                 GROUP BY m.track_id
+                 ORDER BY array_position(%(u)s::uuid[], m.track_id)""",
             {"m": mbids, "u": uuids})]
     return out
 
@@ -1289,7 +1297,8 @@ def wanted_tracks(conn, recording_mbids: list[str], budget: int) -> dict:
 #     Keyed by the pair (carry_pair): an offer reaches a track only through a
 #     recording the track is known by here, and a binding lands only under
 #     one bound to no track here (_lacks_through);
-#   * `held` — per carry category, the tracks that do not lack it (_LACKS).
+#   * `held` — per carry category, the tracks that do not lack it (_LACKS);
+#     a binding's, and the pairs no binding lands through (_held_sql).
 # Built off the requests that ask, one pass at a time on its own thread and
 # connection (_carry_filters_upkeep): a request is answered from the last
 # build and starts the next pass when the last is _HOLDINGS_RECHECK_S old; a
@@ -1313,9 +1322,8 @@ _KNOWN_MAX_BYTES = 9 * 1024 * 1024
 _ASKED_HORIZON_S = 3600
 # A carry category's held filter is drawn from the table holding its records;
 # a binding's, from the bindings and the places of a bound recording (a track
-# whose every recording another track binds lacks none). A place minted since
-# is read at the next rebuild a binding or a record moves, never by a count
-# of album_tracks each pass: a stale part costs an offer place, never a push.
+# whose every recording another track binds lacks none), and holds the pairs
+# no binding lands through as well (_held_sql).
 _HELD_FROM = {"segments": "embeddings", "audio_features": "audio_features",
               "instruments": "track_instruments",
               "track_mbids": """(SELECT tm.track_id FROM track_mbids tm
@@ -1327,6 +1335,10 @@ _HELD_FROM = {"segments": "embeddings", "audio_features": "audio_features",
 _HELD_TABLES = ("embeddings", "embedding_segments", "analysis_sources", "media_files",
                 "audio_features", "track_instruments", "track_mbids")
 _KNOWN_TABLES = _HELD_TABLES + ("album_tracks", "hqp_library_files")
+# The binding's held part reads the places too, by their writes alone: a
+# count of album_tracks (3.7 M rows on the master's copy, 0.25 s) each pass
+# would buy only the statistics' few seconds.
+_HELD_WRITTEN = ("album_tracks",)
 # Every track _standing can flag: an owned one, or one with analysis of any
 # source (_CARRIED, _OWN_ANALYSIS). Any other track is neither owned, carried
 # nor holding analysis — _TAKEN false, _ROOMED the phantom layer.
@@ -1357,15 +1369,15 @@ def carry_pair(track: str, recording: str) -> str:
     return str(UUID(hashlib.md5(f"{track}:{recording}".encode()).hexdigest()))
 
 
-def _drawn_from(conn, tables: tuple) -> tuple:
+def _drawn_from(conn, tables: tuple, written: tuple = ()) -> tuple:
     """What a part is drawn from, as it stands: its tables' row counts (exact
-    now) and the writes ever made to them (an update moves no count; the
-    statistics collector shows them some seconds late)."""
+    now) and the writes ever made to them and to `written`'s (an update moves
+    no count; the statistics collector shows them some seconds late)."""
     counts = db_query(conn, "SELECT " + ", ".join(
         f"(SELECT count(*) FROM {t}) AS {t}" for t in tables))[0]
     writes = db_query(conn, """SELECT coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) AS n
                                  FROM pg_stat_user_tables WHERE relname = ANY(%s)""",
-                      [list(tables)])[0]["n"]
+                      [list(tables + written)])[0]["n"]
     return tuple(counts[t] for t in tables) + (int(writes),)
 
 
@@ -1390,6 +1402,24 @@ def _known_sql(phantoms: bool, open_room: bool) -> tuple[str, dict]:
                                                                   "r.recording")})))
         SELECT {_PAIR.format(t="track_id", r="recording")} FROM c
          WHERE ({_TAKEN}) OR (({_ROOMED}) AND %(open)s)""", {"p": phantoms, "open": open_room}
+
+
+def _held_sql(category: str) -> str:
+    """The keys of a category's held part: the tracks that do not lack it
+    (_LACKS). A binding's holds the pairs no binding lands through as well —
+    a place whose recording another track binds here (_BINDING_LACKED) —, so
+    a track that lacks one through another of its places is offered for that
+    place alone (_carrier_takes); a reader of the tracks alone (0.3.14 and
+    before) reads what it read."""
+    held = f"""SELECT DISTINCT x.track_id::text FROM {_HELD_FROM[category]} x
+                WHERE NOT ({_LACKS[category].format(t="x.track_id")})"""
+    if category != "track_mbids":
+        return held
+    return f"""{held}
+        UNION ALL
+        SELECT DISTINCT {_PAIR.format(t="at2.track_id", r="at2.recording_mbid")}
+          FROM album_tracks at2 JOIN track_mbids tm ON tm.recording_mbid = at2.recording_mbid
+         WHERE tm.track_id <> at2.track_id"""
 
 
 def _filter_of(conn, sql: str, params=None, max_bytes: Optional[int] = None) -> Optional[BloomFilter]:
@@ -1431,12 +1461,13 @@ def build_carry_filters(conn, state: Optional[dict] = None, force_held: bool = F
     phantoms = carrying and phantom_layer_on(conn)
     open_room = phantoms and budget - count_carried_tracks(conn) > 0
     switches = (carrying, phantoms, open_room)
-    for part, tables in (("known", _KNOWN_TABLES), ("held", _HELD_TABLES)):
+    for part, tables, written in (("known", _KNOWN_TABLES, ()),
+                                  ("held", _HELD_TABLES, _HELD_WRITTEN)):
         kept = state[part]
         if (part == "known" and kept["trigger"] is not None and kept["trigger"][0] == switches
                 and time.monotonic() - kept["built_at"] < _KNOWN_REBUILD_MIN_S):
             continue
-        trigger = (switches, _drawn_from(conn, tables) if carrying else None)
+        trigger = (switches, _drawn_from(conn, tables, written) if carrying else None)
         if trigger == kept["trigger"] and not (part == "held" and force_held):
             continue
         t0 = time.monotonic()
@@ -1450,9 +1481,7 @@ def build_carry_filters(conn, state: Optional[dict] = None, force_held: bool = F
                 logger.warning("Carry filter 'known' unbounded: its pairs pass what a reply "
                                "carries — pushers read the held part alone")
         else:
-            filters = {c: _filter_of(conn, f"""
-                SELECT DISTINCT x.track_id::text FROM {_HELD_FROM[c]} x
-                 WHERE NOT ({_LACKS[c].format(t="x.track_id")})""") for c in CARRY_CATEGORIES}
+            filters = {c: _filter_of(conn, _held_sql(c)) for c in CARRY_CATEGORIES}
         version = _digest(filters)
         payload = {"version": version,
                    **{k: None if f is None else f.to_dict() for k, f in filters.items()}}
