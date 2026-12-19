@@ -765,7 +765,10 @@ implementation details live in the code, DB and git history.
   start one background fill, one at a time — per station since 2026-12-19
   (`_radio_filling` names the queue generation its fill serves, and only
   that fill releases it: a slow fill of the station before, ending late, no
-  longer lets a second fill of the new one start). Every filler captures the queue
+  longer lets a second fill of the new one start; and the observer fills
+  only the queue whose memory its entry set, `_radio_gen`, so a status read
+  between a new queue's commit and its entry asks nothing of the station
+  before). Every filler captures the queue
   generation (`PlaybackQueue.generation`); a new start or any replace bumps
   it, and a fill that finds another generation stops appending while the
   proxy drops the fetches bound to the old one.

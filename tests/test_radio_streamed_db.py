@@ -333,6 +333,7 @@ def test_a_seed_that_gives_nothing_is_not_asked_again_at_every_tick(node, monkey
     mgr.replace_queue(player.queue_mod.items_for_owned_rows(
         [{"id": node["owned"][0]["file_id"], "location": "local"}]), play=False,
         station=lambda: None)           # a station's queue, its dry seed as it was
+    monkeypatch.setattr(player, "_radio_gen", mgr.queue.generation)
     seed_item = mgr.queue.item_at(1)
     player._radio_refill_observer({"track_index": 1}, type("I", (), {"track_id": "seed"})())
     assert fills == []

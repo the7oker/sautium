@@ -533,7 +533,8 @@ def station(node, monkeypatch):
     import routers.player as player
     mgr, cur = node["mgr"], node["cur"]
     for name, value in (("_radio_played", set()), ("_radio_filling", None),
-                        ("_radio_last_artist", None), ("_radio_dry_seed", None)):
+                        ("_radio_last_artist", None), ("_radio_dry_seed", None),
+                        ("_radio_gen", None)):
         monkeypatch.setattr(player, name, value)
     mgr.subscribe_status(player._radio_refill_observer)
     cur.execute("SELECT av.id, ta.artist_id FROM album_variants av, track_artists ta "
@@ -722,6 +723,24 @@ def test_a_late_fill_of_the_station_before_leaves_the_new_ones_hold(station):
     player._radio_refill_observer({"track_index": 6}, mgr.queue.item_at(6))
     assert node["fills"] == [node["tracks"][0]]          # the late one alone; no second for the station
     player._radio_filling = None
+
+
+def test_a_status_between_a_new_queues_commit_and_its_entry_fills_nothing(station, monkeypatch):
+    """A status tick read as a station is played again over another — the
+    new queue stands, its entry not yet run, the flag still on — asks no
+    batch from the memory of the station before."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    _replay(node, node["session"])
+    real = mgr.queue.replace
+
+    def replace(items):
+        gen = real(items)
+        player._radio_refill_observer({"track_index": 6}, mgr.queue.item_at(6))
+        return gen
+    monkeypatch.setattr(mgr.queue, "replace", replace)
+    _replay(node, node["session"], start=(1, 40.0))
+    assert node["fills"] == [] and player._radio_filling is None
+    assert player._radio_gen == mgr.queue.generation
 
 
 def test_two_radios_of_no_seed_played_one_after_the_other_are_two_plays(station):

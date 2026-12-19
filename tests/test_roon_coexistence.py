@@ -571,6 +571,7 @@ def test_while_roon_holds_hqplayer_the_radio_refills_nothing_and_an_append_is_th
     try:
         monkeypatch.setattr(player_router, "manager", mgr)
         monkeypatch.setattr(player_router, "_radio_filling", None)
+        monkeypatch.setattr(player_router, "_radio_gen", mgr.queue.generation)
         monkeypatch.setattr(player_router, "_radio_fill", lambda seed, gen: fired.append(seed))
         mgr.subscribe_status(player_router._radio_refill_observer)
         mgr.radio_mode = True

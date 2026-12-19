@@ -4410,6 +4410,9 @@ _radio_filling: Optional[int] = None   # the queue generation a fill in flight s
 _radio_last_artist: Optional[str] = None   # artist of the last queued track — the
                                 # next batch avoids opening with the same artist
 _radio_dry_seed: Optional[str] = None      # the seed whose fill gave nothing
+_radio_gen: Optional[int] = None           # the queue generation the memory above is of: set
+                                # by the station's entry, so the refill observer never
+                                # fills a new queue from the memory of the one before
 
 
 def _fills(items: list) -> list:
@@ -4545,9 +4548,11 @@ def _radio_build_batch(seed_uuid: str, played: set,
     return batch, passed
 
 
-def _radio_append_batch(batch: list, gen: int) -> None:
+def _radio_append_batch(batch: list, gen: int, played: set) -> None:
     """Append a batch WHOLE, in one mutation — no tap lands inside it — unless
-    radio was turned off or another queue superseded this one (generation)."""
+    radio was turned off or another queue superseded this one (generation).
+    What it queued goes to `played`, the memory of the station it was built
+    for."""
     global _radio_last_artist
     if not manager.radio_mode or not batch:
         return
@@ -4561,8 +4566,9 @@ def _radio_append_batch(batch: list, gen: int) -> None:
     if not added:
         return
     for _item, r in batch:
-        _radio_played.add(r["track_id"])
-    _radio_last_artist = batch[-1][1]["artist"]
+        played.add(r["track_id"])
+    if _radio_gen == gen:
+        _radio_last_artist = batch[-1][1]["artist"]
 
 
 def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None) -> None:
@@ -4585,7 +4591,7 @@ def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None) -> None
                     _radio_dry_seed = seed_uuid
                     logger.info("radio: nothing more like %s — the next seed asks again",
                                 seed_uuid)
-            _radio_append_batch(batch, gen)
+            _radio_append_batch(batch, gen, played)
     except Exception:
         logger.exception("radio fill failed")
     finally:
@@ -4606,7 +4612,10 @@ def _radio_refill_observer(new_data: dict, item) -> None:
     plays, the tick names at most the spot its takeover left."""
     global _radio_filling
     gen = manager.queue.generation
-    if not manager.radio_mode or _radio_filling == gen or new_data.get("source") == "external":
+    # _radio_gen: a status read after a new queue's commit and before its
+    # entry fills nothing — not from the memory of the station before
+    if (not manager.radio_mode or _radio_gen != gen or _radio_filling == gen
+            or new_data.get("source") == "external"):
         return
     idx = new_data.get("track_index")
     qlen = len(manager.queue)
@@ -4758,15 +4767,17 @@ def _station(played: set, last_artist: Optional[str], *,
     the fill that releases it starts here, so a commit that fails after it
     still has its first batch on the way. The flag goes on last, after the
     memory and the hold the refill observer reads, and before the fill,
-    which reads the flag."""
+    which reads the flag. The memory is the new queue's (_radio_gen) once the
+    hold is in place: the observer that reads it then reads the hold too."""
     def enter() -> None:
-        global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_filling
+        global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_filling, _radio_gen
         _radio_played = played
         _radio_last_artist = last_artist
         _radio_dry_seed = None
         gen = manager.queue.generation
         if first is not None:
             _radio_filling = gen
+        _radio_gen = gen
         manager.set_radio_mode(True)
         if first is not None:
             # its append waits for the commit's lock to be let go
