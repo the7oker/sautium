@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 
 import pytest
 
@@ -386,6 +387,72 @@ def test_a_sheet_taller_than_the_screen_keeps_its_top_in_reach():
     assert _rule(css, ".confirm-overlay[open]")["display"] == "flex"
 
 
+_VOID = {"area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+def _children(markup: str, cls: str) -> list:
+    """The classes of the direct element children of the first element of class `cls`."""
+    found, depth = [], None
+
+    class Walk(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            nonlocal depth
+            if tag in _VOID:
+                if depth == 1:
+                    found.append(dict(attrs).get("class", ""))
+                return
+            if depth is None:
+                if cls in (dict(attrs).get("class") or "").split():
+                    depth = 1
+                return
+            if depth == 1:
+                found.append(dict(attrs).get("class", ""))
+            if depth > 0:
+                depth += 1
+
+        def handle_endtag(self, tag):
+            nonlocal depth
+            if depth and tag not in _VOID:
+                depth -= 1
+
+    Walk().feed(markup)
+    return found
+
+
+def test_now_playings_card_shows_the_player_whole_on_a_short_window():
+    """B-468: at 1280 × 800 the card cut Now Playing's transport row at its
+    bottom edge, Play half hidden — the cover took its full 360 whatever the
+    window's height. On the tablet the player (the cover through the
+    transport row; Similar tracks follow it, outside) is bounded by the card
+    less a bottom inset, and the cover alone gives up what its lines need,
+    down to half the card; there the player stands taller than the bound by
+    its lines' height, measured by the sheet, so Similar tracks follow the
+    transport row and never lie over it, and the card scrolls. The phone's
+    sheet is untouched: its cover never shrinks. The look is pinned by the
+    record's shots (360, 818, 1280 × 800, 1280 × 1024, 1920 × 1080, and
+    844 × 390 and 1280 × 480 scrolled to the end)."""
+    markup = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert _children(markup, "np-screen") == ["np-player", "np-similar", "np-spacer"]
+    assert _children(markup, "np-player") == ["np-cover-block", "np-below"]
+    assert _children(markup, "np-below")[-1] == "np-transport"
+
+    css = _css()
+    assert _rule(css, ".np-cover-block")["flex-shrink"] == "0"          # the phone's: the first rule
+    tablet = css[css.index("@media (min-width: 600px) {"):css.index("@media (min-width: 1024px) {")]
+    sized = tablet[tablet.index("@supports (container-type: size) {"):]
+    player = _rule(sized, ".np-player")
+    assert player["max-height"] == "calc(100% - var(--np-inset))"
+    assert player["min-height"] == "calc(var(--window-w) / 2 + var(--np-inset) + var(--np-below-h))"
+    block = _rule(sized, ".np-cover-block")
+    # its basis its own width, what a scrollbar leaves: the card's would leave that strip under the cover
+    assert (block["flex"], block["aspect-ratio"], block["min-height"], block["container-type"]) == \
+        ("0 1 auto", "1", "0", "size")
+    sheet = _shell()
+    sheet = sheet[sheet.index("  const sheet = {"):sheet.index("\n  };\n", sheet.index("  const sheet = {"))]
+    assert "const lines = this.el.querySelector('.np-below');" in sheet
+    assert "this.el.style.setProperty('--np-below-h', `${entry.borderBoxSize[0].blockSize}px`);" in sheet
+
+
 AUTH = STATIC / "auth.js"
 
 
@@ -469,6 +536,7 @@ _RUNTIME_PX_KEPT = {
                                              "height it leaves by",
     "rootMargin: '0px 200px 0px 0px'": "the shelf observer's prefetch distance, never drawn",
     "`${strip.offsetHeight}px`": "the status strip's measured height",
+    "setProperty('--np-below-h'": "Now Playing's lines under the cover, measured: the card's floor on the tablet",
 }
 _RUNTIME_PX = re.compile(r"""\+\s*['"]px['"]|\}px|\dpx['"`]""")
 

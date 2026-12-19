@@ -935,7 +935,7 @@ Chrome mapping:
 | More sections (`#more/*`) | full screens | **windows** (form sheets) that replace the More card: the phone screen in a centred window — 360px for the first-level sections, wider (~560px) for the gear screens reached from Profile; back returns to the menu, close dismisses, the content behind stays. These routes are *modal* on the tablet: the underlying screen stays mounted and Back removes the window |
 | Mini-player | bar above the nav | bar at the bottom, right of the rail |
 | AI FAB | bottom-right | bottom-right, above the bar |
-| Now Playing | full-screen sheet | the same sheet at its native 360px as a centred card over a scrim; the chevron, a scrim tap, Escape or a drag down closes it; it scrolls as a whole, cover included, exactly like the phone |
+| Now Playing | full-screen sheet | the same sheet at its native 360px as a centred card over a scrim; the chevron, a scrim tap, Escape or a drag down closes it; it scrolls as a whole, cover included, exactly like the phone; its first view holds the player whole — the cover through the transport row — and on a window too short for that the cover gives up the room: a square inset from the card's edges, its corners rounded, never under half the card (since 2026-12-19, B-468) |
 | Queue | full-screen over Now Playing | centred card in the same slot, stacked over Now Playing |
 | AI (master-detail) | full-screen, list ⇄ chat | centred card, list ⇄ chat unchanged |
 | Bottom sheets (add-gear style, HQP pickers) | bottom sheet | centred dialog; no handle on it (its head takes the handle's room), a drag down from the head still closes those with a handle on the phone (B-450) |

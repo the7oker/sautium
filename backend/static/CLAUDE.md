@@ -146,7 +146,15 @@ their inner screen becomes the card: `width: calc(360 * var(--px))`,
 `max-height: calc(100% - 48px)`, centred, `border-radius: var(--radius-lg)`,
 `box-shadow: var(--shadow-4)`, and `overflow-y: auto` moves from the
 sheet to the screen so the card scrolls as a whole, cover included,
-exactly like the phone. `--shadow-4` is the fourth elevation step
+exactly like the phone. Now Playing's first view holds the player whole
+(since 2026-12-19, B-468): `.np-player` (the cover through the transport
+row; Similar tracks outside it) is bounded by the card, and on a short
+window the cover alone gives up the room — a square inset from the card's
+edges that stops at half the card, sized by its block as a size container
+(`cqw`/`cqh`). Past that floor the player stands taller than the card by
+its lines' height, which the sheet measures (`--np-below-h`, a
+`ResizeObserver` in its init), so Similar tracks still follow the
+transport row. `--shadow-4` is the fourth elevation step
 (warm ambient drop plus a 1px light rim), added to `tokens.css` with
 the frame.
 

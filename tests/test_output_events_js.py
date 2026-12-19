@@ -650,8 +650,8 @@ NOW_PLAYING_REACHES = {"sheet": {"currentStatus": 2, "notices": 1, "np-update": 
 NOW_PLAYING_ELEMENTS = [
     "div#miniPlayer.mini-player", "div#mpCover.mp-cover", "div.mp-info", "div#mpTitle.mp-title",
     "div#mpArtist.mp-artist", "button#mpPlayPause.mp-action", "svg", "button#mpNext.mp-action", "svg",
-    "div#npSheet.np-sheet", "div.np-screen", "div.np-cover-block", "div.np-cover-overlay", "div.np-control-bar",
-    "button#npClose.np-icon-btn", "svg", "div.np-cover-wrap", "img#npCoverImg",
+    "div#npSheet.np-sheet", "div.np-screen", "div.np-player", "div.np-cover-block", "div.np-cover-overlay",
+    "div.np-control-bar", "button#npClose.np-icon-btn", "svg", "div.np-cover-wrap", "img#npCoverImg",
     "div#npCoverFallback.np-cover-fallback", "div.np-cover-scrim", "button#npLyricsBtn.np-lyrics-btn", "svg",
     "div.np-below", "h1#npTitleLine.np-title", "div#npArtistLine.np-artist", "div.np-album", "span#npAlbumText",
     "span#npYearText.np-year", "div.np-meta-row", "span#npQBadge.np-q-badge",

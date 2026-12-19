@@ -132,6 +132,7 @@ function page({ width = 360, height = 800, panNone = input.panNone } = {}) {
     openQueueConfirm() {}, closeQueueConfirm() {}, reportPlaybackResult: async () => {},
     reportOutputUnavailable: async () => {}, coverPlaceholderColors: () => ({ bg1: '', bg2: '' }),
     paintCoverImg() {},
+    ResizeObserver: class { observe() {} },     // no layout here: no size changes to report
   };
   win.playerSeek = pos => seeks.push(pos);
   vm.createContext(ctx);

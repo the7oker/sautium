@@ -1551,6 +1551,14 @@
       this.similar = document.getElementById('npSimilar');
       this.similarList = document.getElementById('npSimilarList');
       this.similarCount = document.getElementById('npSimilarCount');
+      // The player's lines under the cover, measured for the card's floor
+      // on the tablet: the cover gives up its room to them down to half the
+      // card, and below that the player stands taller by their height
+      // (style.css, B-468)
+      const lines = this.el.querySelector('.np-below');
+      new ResizeObserver(([entry]) => {
+        this.el.style.setProperty('--np-below-h', `${entry.borderBoxSize[0].blockSize}px`);
+      }).observe(lines, { box: 'border-box' });
 
       // first: the click a drag ends in goes no further (sheetDrag)
       this.drag = sheetDrag(this.el, { card: '.np-screen', zone: '.np-control-bar', close: () => this.hide() });
