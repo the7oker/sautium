@@ -12969,6 +12969,13 @@ def test_a_play_press_whose_queue_emptied_takes_hqplayer_back_from_another_contr
     assert mgr._latest_status.get("state") == "stopped" and not mgr._latest_status.get("source")
 
 
+def _unpolled(b):
+    """The poller stopped: no tick reads what HQPlayer does from here on."""
+    b._running = False
+    b._wake.set()
+    b._thread.join(timeout=3)
+
+
 def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(fake, output):
     """In step, before a tick has read it, HQPlayer plays an entry of
     another controller's at the very place of the slot the person removes.
@@ -12977,9 +12984,7 @@ def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
     node's own removal playing out: the removal is the queue's, the mirror
     lost, for HQPlayer's answer to settle."""
     mgr, b = output
-    b._running = False                      # no tick between the takeover and the removal
-    b._wake.set()
-    b._thread.join(timeout=3)
+    _unpolled(b)                            # no tick between the takeover and the removal
     with fake._lock:
         fake.playlist.insert(1, "file:///Elsewhere/theirs.flac")
         fake.track, fake.position = 2, 10.0
@@ -12988,6 +12993,81 @@ def test_a_removal_while_hqplayer_reads_an_entry_not_the_queues_removes_nothing(
     assert "PlaylistRemove" not in [c for c, _ in fake.commands]
     assert b._mirror == "lost" and b._passing is None, b._mirror
     assert fake.playlist[1] == "file:///Elsewhere/theirs.flac" and fake.track == 2
+
+
+def test_a_removal_in_step_after_an_edit_in_hqplayers_own_window_never_removes_the_entry_playing(
+        fake, output):
+    """In step, HQPlayer plays track-7. In HQPlayer's own window the person
+    removes its entry 2, so track-7 is its entry 6 — and before a tick reads
+    that, removes the queue's slot 6 (track-6) here. The place the Status
+    gives (6) and the entry it names (track-7, the queue's slot 7) disagree:
+    HQPlayer's playlist, listed in the removal's sequence, is not the
+    queue's, so nothing is removed by a place — the entry playing least of
+    all — and the mirror is lost."""
+    mgr, b = output
+    _playing_7_of_9(mgr, b, fake)
+    _unpolled(b)
+    with fake._lock:
+        del fake.playlist[1]
+        fake.track -= 1
+    fake.commands.clear()
+    assert mgr.remove(6, "track-6")
+    assert "PlaylistRemove" not in [c for c, _ in fake.commands]
+    assert b._mirror == "lost" and b._passing is None, b._mirror
+    assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/07.flac"
+    assert fake.state == int(PlaybackState.PLAYING)
+
+
+def test_a_new_order_in_step_after_an_edit_in_hqplayers_own_window_never_removes_the_entry_playing(
+        fake, output, monkeypatch):
+    """In step, HQPlayer plays track-7. In HQPlayer's own window the person
+    moves its last entry to the top, so track-7 is its entry 8 — and before a
+    tick reads that, swaps the two slots after it here: a new order that
+    edits behind the entry read. Its place and the entry it names disagree,
+    HQPlayer's playlist is not the queue's: nothing is edited by a place, the
+    new order is the queue's, and the mirror is lost."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    _playing_7_of_9(mgr, b, fake)
+    _unpolled(b)
+    with fake._lock:
+        fake.playlist.insert(0, fake.playlist.pop())
+        fake.track += 1
+    fake.commands.clear()
+    out = player_router.reorder(player_router.ReorderRequest(
+        order=[f"track-{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9, 8)]))
+    assert not out["interrupted"]
+    assert not [c for c, _ in fake.commands if c in ("PlaylistRemove", "PlaylistAdd", "Stop")]
+    assert b._mirror == "lost", b._mirror
+    assert fake.playlist[fake.track - 1] == "file:///E:/Music/A/07.flac"
+    assert fake.state == int(PlaybackState.PLAYING)
+
+
+def test_a_rebuild_checks_the_entry_read_in_the_playlist_hqplayer_holds_not_the_one_it_hands(
+        fake, output, monkeypatch):
+    """Nothing names the entry HQPlayer reads (no URI from this build): its
+    place says which. A new order that needs a rebuild checks, before its
+    Stop, that HQPlayer still reads the entry it was planned on — in the
+    playlist HQPlayer holds, a refused slot left out of it — never in the one
+    the rebuild is about to hand it, which tries that slot again and moves
+    every place behind it by one. The rebuild goes, and the track playing
+    plays on."""
+    mgr, b = output
+    player_router = _routes_on(monkeypatch, mgr)
+    fake.refuse.add("A/05.flac")
+    mgr.append([_item(f"E:/Music/A/0{i}.flac", i) for i in (4, 5, 6)])
+    assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (1, 2, 3, 4, 6)]
+    assert b.select(6, "track-6")
+    assert _read_on(fake, lambda: mgr._latest_status.get("track_id") == "track-6"
+                    and mgr._latest_status.get("state") == "playing")
+    monkeypatch.setattr(b, "_readings", lambda uri: [])            # no URI from this build
+    out = player_router.reorder(player_router.ReorderRequest(
+        order=[f"track-{i}" for i in (2, 1, 3, 4, 5, 6)]))
+    assert out["interrupted"]                                       # a swap before it: a rebuild
+    assert fake.playlist == [f"file:///E:/Music/A/0{i}.flac" for i in (2, 1, 3, 4, 6)]
+    assert _wait(lambda: fake.state == int(PlaybackState.PLAYING)
+                 and fake.playlist[fake.track - 1] == "file:///E:/Music/A/06.flac")
+    assert b._mirror == "step", b._mirror
 
 
 def test_the_canary_judges_no_status_read_before_the_nodes_own_edits(fake, output, monkeypatch):

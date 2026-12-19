@@ -1216,8 +1216,10 @@ implementation details live in the code, DB and git history.
   `removal_lag`, drawn per seed in the link scenarios), and, with no lag
   at all, the canary judging a Status read before two removals landed. Now
   the entry is placed by its URI in the playlist read in the same sequence
-  (`_entry_in`; in step the queue's layout is that playlist, so no request
-  more; a tail edit lists it, one PlaylistGet more), the place only the
+  (`_entry_in`; a tail edit lists it, one PlaylistGet more; in step none
+  while the place and the URI agree, and where they disagree the playlist
+  listed decides — an edit made in HQPlayer's own window and not read yet
+  leaves nothing edited by place, `_entry_read`), the place only the
   tie-break between two of the same; and the canary judges only a Status
   and a playlist with no queue change and no playlist edit of the node's
   between them (`HqpLink.edits`). The removal burst the scenarios gained

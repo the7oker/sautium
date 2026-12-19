@@ -1059,9 +1059,17 @@ comes after the control port answers again — so neither can end the wait.
     it at no slot and as no other controller's, and its listen goes on;
     stopped on it, the play press goes on with what followed it. A mirror
     in step is a tail mirror from then on; a removal whose Status names no
-    entry it may go by — or, in step, one not the queue's (since 2026-12-19:
-    the place alone had it remove the entry there, another controller's
-    playing one among them) — removes nothing, the mirror lost. A radio begun on
+    entry it may go by — or, in step, one not the queue's, or a playlist not
+    the queue's (since 2026-12-19: the place alone had it remove the entry
+    there, another controller's playing one among them) — removes nothing,
+    the mirror lost. In step a removal and a new order take no request more
+    while the slot the Status's place gives is the one its URI names; where
+    the two disagree — that lag, or an edit made in HQPlayer's own window no
+    tick has read yet — they list HQPlayer's playlist in the same sequence:
+    still the queue's, the entry the URI names there is the one read;
+    another, nothing is edited by a place (it would land on another entry,
+    the one playing among them), the edit is the queue's and the mirror
+    lost. A radio begun on
     it while HQPlayer reads the slot the queue keeps leaves it in step — the
     clear keeps the entry HQPlayer reads, the queue the slot it reads; begun
     once HQPlayer moved on from that slot, it loses it.
