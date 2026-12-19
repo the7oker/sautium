@@ -1321,6 +1321,14 @@ body.sautium-base {
   flex: 1;
 }
 
+/* The player: the cover through the transport row, what a card's first view
+   holds whole (the tablet layout below); Similar tracks follow it. */
+.np-player {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
 /* ---- Cover (full-bleed, edge-to-edge, 1:1) ---- */
 .np-cover-block {
   position: relative;
@@ -1671,7 +1679,7 @@ body.sautium-base {
 
 /* ---- Similar tracks block ---- */
 .np-similar {
-  margin-top: calc(24 * var(--px));
+  margin: calc(24 * var(--px)) calc(16 * var(--px)) 0;
   flex-shrink: 0;
 }
 .np-similar-head {
@@ -8536,6 +8544,32 @@ html { -webkit-tap-highlight-color: transparent; }
   .np-sheet.is-dragged { transform: none; }
   .np-sheet.is-dragged > .np-screen { transform: translateY(var(--sheet-drag)); }
   .np-sheet.is-settling > .np-screen { transition: transform var(--sheet-settle) var(--ease-standard); }
+  /* The card's first view holds the player whole, its transport row in
+     sight on a short window (B-468): the player is bounded by the card less
+     a bottom inset of the body's 16, and the cover gives up what the rest
+     needs. It stays a square: shrinking, it leaves the card's edges, its top
+     inset and its corners growing with the room beside it (the top to the
+     body's 16, the corners to the album cover's), so no size of the window
+     makes it jump. At half the card it stops, and the card scrolls. */
+  .np-player {
+    --np-inset: calc(16 * var(--px));
+    max-height: calc(100% - var(--np-inset));
+  }
+  .np-cover-block {
+    flex-shrink: 1;
+    aspect-ratio: 1;
+    min-height: calc(var(--window-w) / 2);
+    container-type: size;
+    --np-cover: min(100cqw, max(200cqh - 100cqw, 100cqh - var(--np-inset)));
+    --np-gutter: calc((100cqw - var(--np-cover)) / 2);
+    --np-top: min(var(--np-gutter), var(--np-inset));
+  }
+  .np-cover-wrap {
+    width: var(--np-cover);
+    margin: var(--np-top) auto 0;
+    border-radius: min(var(--np-gutter), var(--radius-md));
+  }
+  .np-cover-overlay { top: var(--np-top); left: var(--np-gutter); right: var(--np-gutter); }
 
   /* More: the drawer becomes a content-height centred card with the
      card header (title, close); the handle is a phone gesture. */

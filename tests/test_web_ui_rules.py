@@ -386,6 +386,35 @@ def test_a_sheet_taller_than_the_screen_keeps_its_top_in_reach():
     assert _rule(css, ".confirm-overlay[open]")["display"] == "flex"
 
 
+def test_now_playings_card_shows_the_player_whole_on_a_short_window():
+    """B-468: at 1280 × 800 the card cut Now Playing's transport row at its
+    bottom edge, Play half hidden — the cover took its full 360 whatever the
+    window's height. On the tablet the player (the cover through the
+    transport row; Similar tracks follow it, outside) is bounded by the card
+    less a bottom inset, and the cover alone gives up what the rest needs: a
+    square of the room the block keeps, never under half the card, after
+    which the card scrolls. The phone's sheet is untouched: its cover never
+    shrinks (drawn at 360, 818, 1280 × 800, 1280 × 1024, 1920 × 1080 and
+    844 × 390 in the record)."""
+    markup = (STATIC / "index.html").read_text(encoding="utf-8")
+    player = markup[markup.index('<div class="np-player">'):markup.index('<div class="np-similar"')]
+    blocks = re.findall(r'\n {8}<div class="([^"]+)"', player)
+    assert blocks == ["np-cover-block", "np-below"], blocks
+    assert player.rindex('<div class="np-transport">') > player.index('<div class="np-below">')
+    assert markup.index('<div class="np-spacer">') > markup.index('<div class="np-similar"')
+
+    css = _css()
+    tablet = css[css.index("@media (min-width: 600px) {"):css.index("@media (min-width: 1024px) {")]
+    assert _rule(css, ".np-cover-block")["flex-shrink"] == "0"          # the phone's: the first rule
+    assert _rule(tablet, ".np-player") == {"--np-inset": "calc(16 * var(--px))",
+                                           "max-height": "calc(100% - var(--np-inset))"}
+    block = _rule(tablet, ".np-cover-block")
+    assert (block["flex-shrink"], block["aspect-ratio"], block["min-height"], block["container-type"]) == \
+        ("1", "1", "calc(var(--window-w) / 2)", "size")
+    assert block["--np-cover"] == "min(100cqw, max(200cqh - 100cqw, 100cqh - var(--np-inset)))"
+    assert _rule(tablet, ".np-cover-wrap")["width"] == "var(--np-cover)"
+
+
 AUTH = STATIC / "auth.js"
 
 
