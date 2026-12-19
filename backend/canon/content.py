@@ -1158,8 +1158,8 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
     """Persist a resolve plan (materialize, increment 1): albums.musicbrainz_id (RG)
     + album_artists.mbid + media_files.recording_mbid + artist_mbids + track_mbids.
     Atomic per artist, idempotent (overwrites / ON CONFLICT DO NOTHING; an
-    MBID the artist holds at the AI canon's 'ai' is raised to the plan's
-    'overlap_verified'). Unique-PK
+    MBID the artist holds at the AI canon's 'ai' or the phantom canon's
+    'phantom' is raised to the plan's 'overlap_verified'). Unique-PK
     collisions (an MBID already held by another artist/song) are SKIPPED here —
     they are the merge worklist for the structural pass (increment 2: merge +
     rename to MB-canonical). No rename/merge in this pass. The plan's `lifts`
@@ -1290,12 +1290,14 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                     cur.execute(_PRUNE_STALE_BINDINGS, {"tracks": bound})
                     st["track_mbids_pruned"] = cur.rowcount
                 for mbid in plan["artist_mbids"]:
-                    # the plan's verification raises the AI canon's binding
-                    # of the same pair, the lowest tier: never another's
+                    # the plan's verification raises a guess of the same
+                    # pair — the AI canon's judgment, or the phantom
+                    # canon's name and genres, written while the artist had
+                    # no file (B-487): never another's
                     cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) "
                                 "VALUES (%s,%s,'overlap_verified') "
                                 "ON CONFLICT (mbid) DO UPDATE SET confidence = EXCLUDED.confidence "
-                                "WHERE artist_mbids.confidence = 'ai' "
+                                "WHERE artist_mbids.confidence IN ('ai', 'phantom') "
                                 "AND artist_mbids.artist_id = EXCLUDED.artist_id", (mbid, aid))
                     st["artist_mbids"] += cur.rowcount
             conn.commit()
@@ -1456,10 +1458,10 @@ def canonicalize_trackonly(artist_id, name: str) -> dict:
             "VALUES (:m, :a, 'overlap_verified') "
             "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id" + _HOLDER_NAMES_NO_FILE),
             {"m": st["artist_mbid"], "a": canon_id})
-        # verified: the AI canon's binding of the same pair is raised, as
-        # apply_artist raises it
+        # verified: a guess of the same pair (the AI canon's, the phantom
+        # canon's) is raised, as apply_artist raises it
         db.execute(_sql("UPDATE artist_mbids SET confidence = 'overlap_verified' "
-                        "WHERE mbid = :m AND artist_id = :a AND confidence = 'ai'"),
+                        "WHERE mbid = :m AND artist_id = :a AND confidence IN ('ai', 'phantom')"),
                    {"m": st["artist_mbid"], "a": canon_id})
         db.commit()
     finally:
@@ -3143,14 +3145,20 @@ def assign_name_exact(artist_ids: list, waiting: set = None) -> int:
     return n
 
 
-def promote_name_exact() -> dict:
-    """name_exact lifecycle (the other end of assign_name_exact): a name-derived
-    MBID is upgraded to 'overlap_verified' once the artist's OWN tracks carry a
-    recording_mbid credited to that same MBID — content has caught up with the name
-    guess (later track stamps, or matches below the resolve coverage gate). This
-    promotes a humble name-only mapping to the re-verifiable tier P2P trusts,
-    without re-running the full resolve. Idempotent; runs each canon pass, so a
-    name_exact mapping strengthens automatically as content accrues."""
+def promote_name_anchors() -> dict:
+    """The other end of the name tiers: an MBID a name gave — assign_name_exact's
+    'name_exact', or the phantom canon's 'phantom' (a name and genres, written
+    while the artist had no file: canon.phantom) — is upgraded to
+    'overlap_verified' once the artist's OWN tracks carry a recording_mbid
+    credited to that same MBID — content has caught up with the name guess
+    (later track stamps, matches below the resolve coverage gate, or a cascade
+    that verified the pair before it raised a 'phantom' one: until 2026-12-19
+    nothing raised that tier, and an artist a similar-artist stub before his
+    files came stayed out of the carry, B-487). This promotes a mapping by
+    name to the re-verifiable tier P2P trusts, without re-running the full
+    resolve. Idempotent; runs each canon pass, so a mapping by name
+    strengthens automatically as content accrues. The AI canon's 'ai' is not
+    raised here: its group may be what stamped the files."""
     with get_conn() as conn:
         conn.autocommit = True
         with conn.cursor() as cur:
@@ -3158,14 +3166,16 @@ def promote_name_exact() -> dict:
             # (uq_mb_recording_gid), never from the MBID to every recording its
             # credits name: read that way a pass walked every name_exact
             # artist's whole MusicBrainz catalogue (14 s, 1 GB on a dump node)
-            # to promote nothing.
+            # to promote nothing. Driven by the owned files, the phantom
+            # canon's ~30 k rows add nothing to read (0.18 s on the master's
+            # copy, 2026-12-19).
             cur.execute("""
                 WITH owned AS MATERIALIZED (
                     SELECT DISTINCT am.artist_id, am.mbid, mf.recording_mbid
                       FROM artist_mbids am
                       JOIN track_artists ta ON ta.artist_id = am.artist_id
                       JOIN owned_files mf ON mf.track_id = ta.track_id
-                     WHERE am.confidence = 'name_exact' AND mf.recording_mbid IS NOT NULL)
+                     WHERE am.confidence IN ('name_exact', 'phantom') AND mf.recording_mbid IS NOT NULL)
                 UPDATE artist_mbids am SET confidence = 'overlap_verified'
                   FROM (SELECT DISTINCT o.artist_id, o.mbid
                           FROM owned o
@@ -3173,7 +3183,7 @@ def promote_name_exact() -> dict:
                           JOIN mb_artist_credit_name acn ON acn.artist_credit = rec.artist_credit
                           JOIN mb_artist m ON m.id = acn.artist AND m.gid = o.mbid) p
                  WHERE am.artist_id = p.artist_id AND am.mbid = p.mbid
-                   AND am.confidence = 'name_exact'
+                   AND am.confidence IN ('name_exact', 'phantom')
             """)
             return {"promoted": cur.rowcount}
 

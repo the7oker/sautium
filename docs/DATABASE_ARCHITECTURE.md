@@ -293,7 +293,13 @@ Last.fm is never asked by it (`is_vocalist` travels); a merge on an MBID
 collision moves it at its own tier (until 2026-12-14 every moved link came
 back `overlap_verified`). The cascade's verification of the same pair
 raises it to `overlap_verified` (`apply_artist`, the track-only pass), and
-the albums minted off it travel from then on. A dry run queues no
+the albums minted off it travel from then on. So it raises the phantom
+canon's `phantom` link (a name and genres, written while the artist had no
+file), and each canon pass's `promote_name_anchors` raises a `phantom` or
+`name_exact` link that the artist's own files' recordings credit (since
+2026-12-19, PHANTOM-ANCHOR-1, B-487: nothing raised a `phantom` link before,
+and an artist a similar-artist stub before his files came stayed out of the
+carry — 53 owned artists, 508 tracks, on the master's copy). A dry run queues no
 MusicBrainz ask on any tier (since 2026-12-14, B-435).
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's
@@ -863,8 +869,13 @@ copies, whom the track layer takes since 2026-12-14 — B-451); `db_migrate`'s `
 woke the owned canon).
 The gate refuses a binding without one or above this release's; an
 imported binding of a newer matcher replaces an imported one of an older,
-never this node's own, and the sync asks for no binding of a track that
-holds one (`sync_queries._LACKS`: nothing pulled only to be dropped). A node's first start on that release deleted the imported
+never this node's own — when a share or the seed brings it: the walk
+pulls no binding, and the carry asks for none of a track that holds one,
+nor of a recording another track binds here, of whatever matcher — a
+binding is kept by its recording (`sync_queries._LACKS`,
+`_BINDING_LACKED`: nothing asked only for the importer to keep out; until 2026-12-19 a
+slot whose recording the owner's file binds under the file's title was
+asked again every walk, B-487). A node's first start on that release deleted the imported
 bindings and shed its own seals (`db_migrate`'s `track_mbids_v2`, no key
 needed: `imported` tells them apart) and woke every owned artist's canon
 (`canon_classical_v1`); the canon restates its own rows of an older matcher

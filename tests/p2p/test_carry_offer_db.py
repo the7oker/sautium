@@ -377,9 +377,15 @@ def test_the_carriers_kept_are_the_last_few_that_fit(scratch_dsn, library, carri
 def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filters, state):
     """The known part holds a (track, recording) pair iff an offer of that
     recording is answered with the track, and a held part holds an answered
-    track iff the answer does not ask for that category — whatever the
-    carrier's room and switches. A track known by a recording but held
-    whole is in neither the answer nor the known part. The pairs are read
+    track iff the answer does not ask for that category — for a binding, the
+    track or the pair (_held_sql) — whatever the carrier's room and switches.
+    A track known by a recording but held whole is in neither the answer nor
+    the known part — nor is one holding every record whose recording another
+    track binds here: a binding is kept by its recording, and the track lacks
+    none through it (B-487); one lacking a record is named for that alone,
+    and one with another place whose recording is bound nowhere is asked a
+    binding through that place alone — which the pusher reads off the held
+    part (_carrier_takes). The pairs are read
     as the build reads them (_known_sql), exactly; the published filter
     holds each (a Bloom filter has no false negatives) and no more of them."""
     conn = psycopg2.connect(carrier_dsn)                # one transaction, rolled back
@@ -390,7 +396,9 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'X', %s)",
                         (album, str(uuid.uuid4())))
             for i, kind in enumerate(("owned", "owned by its binding", "phantom", "carried",
-                                      "own analysis", "held whole", "unrecorded")):
+                                      "own analysis", "held whole", "unrecorded",
+                                      "carried, bound elsewhere", "held whole, bound elsewhere",
+                                      "carried, mixed")):
                 track, recording = str(uuid.uuid4()), str(uuid.uuid4())
                 tracks[kind] = (track, recording)
                 cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (track, kind))
@@ -410,22 +418,33 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
                 if kind == "owned by its binding":
                     cur.execute("INSERT INTO track_mbids (track_id, recording_mbid, confidence, "
                                 "matcher_version) VALUES (%s, %s, 'name_exact', 3)", (track, recording))
-                if kind in ("carried", "own analysis", "held whole"):
+                if kind.startswith(("carried", "own analysis", "held whole")):
                     seal_track(cur, AUTHOR, track, MODEL, recording=recording,
                                first_hand=kind == "own analysis")
-                if kind == "held whole":
+                if kind.startswith("held whole"):
                     cur.execute("""INSERT INTO track_instruments (track_id, instruments, analysis_source_id,
                                                                   analysis_version, author_pubkey, signature,
                                                                   batch_root, merkle_proof)
                                    SELECT a.track_id, '{"piano": 0.9}', a.analysis_source_id, 2,
                                           a.author_pubkey, a.signature, a.batch_root, a.merkle_proof
                                      FROM audio_features a WHERE a.track_id = %s""", (track,))
+                if kind.endswith(("bound elsewhere", "mixed")):
+                    # the slot's recording bound to another track here
+                    cur.execute("INSERT INTO tracks (id, title) VALUES (gen_random_uuid(), %s) "
+                                "RETURNING id::text", (kind + "'s other",))
+                    cur.execute("UPDATE track_mbids SET track_id = %s WHERE recording_mbid = %s",
+                                (cur.fetchone()[0], recording))
+                if kind.endswith("mixed"):
+                    # and another place, its recording bound nowhere
+                    unbound = str(uuid.uuid4())
+                    cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                                "VALUES (%s, %s, %s, %s)", (album, track, 100 + i, unbound))
             if state == "phantom layer off":
                 cur.execute("INSERT INTO user_settings (key, value) VALUES ('discovery.phantom_layer', "
                             "'false') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
             budget = {"room open": BUDGET, "room spent": sync_queries.count_carried_tracks(conn),
                       "phantom layer off": BUDGET, "not carrying": 0}[state]
-            assert state != "room spent" or budget == 2
+            assert state != "room spent" or budget == 5
             cur.execute("UPDATE user_settings SET value = %s WHERE key = 'sync.carry_limit'",
                         (json.dumps(budget),))
         read = sync_queries.read_carry_filters(_published(conn), None)
@@ -436,8 +455,9 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             if budget > 0 else set()
         assert known.n == len(pairs) and all(pair in known for pair in pairs)
         expected_known = {"room open": {"owned", "owned by its binding", "phantom", "carried",
-                                        "own analysis"},
-                          "room spent": {"owned", "owned by its binding", "carried", "own analysis"},
+                                        "own analysis", "carried, bound elsewhere", "carried, mixed"},
+                          "room spent": {"owned", "owned by its binding", "carried", "own analysis",
+                                         "carried, bound elsewhere", "carried, mixed"},
                           "phantom layer off": {"owned", "owned by its binding"},
                           "not carrying": set()}[state]
         for kind, (track, recording) in tracks.items():
@@ -449,9 +469,31 @@ def test_the_filters_say_what_the_answer_names(carrier_dsn, library, fresh_filte
             assert sync_queries.carry_pair(track, library[0][1]) not in pairs, kind
             if track in named:
                 for category in sync_queries.CARRY_CATEGORIES:
-                    assert (track in held[category]) == (track not in answer[category]), (kind, category)
+                    holds = track in held[category] or (category == "track_mbids"
+                                                        and pair in held[category])
+                    assert holds == (track not in answer[category]), (kind, category)
         if state == "not carrying":
             assert all(f.n == 0 for f in held.values())
+        else:
+            assert all(tracks[k][0] in held["track_mbids"]
+                       for k in ("carried, bound elsewhere", "held whole, bound elsewhere"))
+            # the mixed track: a binding is asked through its unbound place
+            # alone, and a pusher bound to the other recording offers nothing
+            # it would not take — it gives no instruments
+            mixed, bound_elsewhere = tracks["carried, mixed"]
+            through_unbound = sync_queries.wanted_tracks(conn, [unbound], budget)
+            taken = state != "phantom layer off"
+            assert through_unbound["track_mbids"] == ([mixed] if taken else [])
+            assert (sync_queries.carry_pair(mixed, unbound) in pairs) == taken
+            assert mixed not in held["track_mbids"]
+            assert sync_queries.carry_pair(mixed, unbound) not in held["track_mbids"]
+            assert sync_queries.carry_pair(mixed, bound_elsewhere) in held["track_mbids"]
+            filters = {"known": known, "held": held}
+            row = {"track_uuid": mixed, "recordings": [bound_elsewhere, unbound],
+                   "gives_features": True, "gives_instruments": False}
+            assert sync_queries._carrier_takes(filters, {**row, "binding_recordings": [bound_elsewhere]}) == []
+            assert sync_queries._carrier_takes(filters, {**row, "binding_recordings": [unbound]}) == \
+                ([bound_elsewhere, unbound] if taken else [])
         # every phantom of the library is reached as the scenario's phantom is
         assert all((sync_queries.carry_pair(t, r) in pairs) == ("phantom" in expected_known)
                    for t, r in library[:50])
@@ -594,6 +636,43 @@ def test_a_version_is_its_content_and_the_known_part_waits_its_hour(carrier, mon
             cur.execute("DELETE FROM user_settings WHERE key = 'discovery.phantom_layer'")
             cur.execute("DELETE FROM album_tracks WHERE position IN (9998, 9999)")
             cur.execute("DELETE FROM tracks WHERE title = 'new'")
+
+
+def test_a_place_minted_since_moves_the_bindings_held_part(carrier):
+    """The binding's held part reads the places, by their writes alone
+    (_HELD_WRITTEN): a track whose one place's recording another track binds
+    here holds a binding; a place minted for it whose recording is bound
+    nowhere moves the part at its next pass, though no binding or record
+    moved — once the statistics show the write (forced here; they do some
+    seconds later). The held tables alone did not move."""
+    album, track, other, recording, unbound = (str(uuid.uuid4()) for _ in range(5))
+    with carrier.cursor() as cur:
+        cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Y')", (album,))
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'slot'), (%s, 'file')", (track, other))
+        cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                    "VALUES (%s, %s, 1, %s)", (album, track, recording))
+        cur.execute("INSERT INTO track_mbids (track_id, recording_mbid, confidence, matcher_version) "
+                    "VALUES (%s, %s, 'overlap_verified', 3)", (other, recording))
+        cur.execute("SELECT pg_stat_force_next_flush()")
+    try:
+        held = sync_queries.read_carry_filters(_published(carrier), None)["held"]["filters"]
+        assert track in held["track_mbids"]
+        held_tables = sync_queries._drawn_from(carrier, sync_queries._HELD_TABLES)
+        with carrier.cursor() as cur:
+            cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
+                        "VALUES (%s, %s, 2, %s)", (album, track, unbound))
+            cur.execute("SELECT pg_stat_force_next_flush()")
+        assert sync_queries._drawn_from(carrier, sync_queries._HELD_TABLES) == held_tables
+        held = sync_queries.read_carry_filters(_published(carrier), None)["held"]["filters"]
+        assert track not in held["track_mbids"]
+        assert sync_queries.carry_pair(track, recording) in held["track_mbids"]
+        assert sync_queries.carry_pair(track, unbound) not in held["track_mbids"]
+    finally:
+        with carrier.cursor() as cur:
+            cur.execute("DELETE FROM album_tracks WHERE album_id = %s", (album,))
+            cur.execute("DELETE FROM track_mbids WHERE track_id = %s", (other,))
+            cur.execute("DELETE FROM tracks WHERE id IN (%s, %s)", (track, other))
+            cur.execute("DELETE FROM albums WHERE id = %s", (album,))
 
 
 def test_a_request_is_answered_from_the_last_build_made_off_its_thread(carrier_dsn, library,
