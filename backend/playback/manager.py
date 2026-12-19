@@ -1117,6 +1117,20 @@ class PlaybackManager:
                 or bool(status.get("starting")) or bool(status.get("building"))
                 or bool(status.get("hqplayer_plays")))
 
+    def _set_station(self, station: Optional[Callable[[], None]]) -> None:
+        """The queue's mode, set in the commit of every queue a route makes
+        (replace_queue, clear_for_radio), under the queue lock as the new
+        queue stands: a station when the route hands the radio entry, which
+        sets the station's memory and turns the flag on (routers/player.py
+        _station), else a fixed list, radio off. Nothing after the commit
+        sets it again, so a commit whose play then fails keeps the mode of
+        the queue it made, and no status of that queue reads another's
+        (B-495)."""
+        if station is not None:
+            station()
+        else:
+            self.set_radio_mode(False)
+
     def set_radio_mode(self, value: bool) -> None:
         """Flip the radio flag and re-publish the current status payload so
         the Now Playing toggle snaps immediately, without waiting a tick."""
@@ -1773,7 +1787,8 @@ class PlaybackManager:
 
     def replace_queue(self, items: list[QueueItem], *, play: bool,
                       archive: Optional[Callable[[], None]] = None,
-                      start: Optional[tuple[QueueItem, float]] = None) -> tuple[int, int]:
+                      start: Optional[tuple[QueueItem, float]] = None,
+                      station: Optional[Callable[[], None]] = None) -> tuple[int, int]:
         """Replace the queue (and start playback, once the queue lock is let
         go). `archive` — the session rotation a play route starts with — runs
         once the output has taken the queue, under the queue lock, before the
@@ -1789,8 +1804,11 @@ class PlaybackManager:
         track chosen on its page, a history session from where it stopped;
         what the start reads (the look, the none-opens refusal, the stream
         lane's anchor) is the queue from it on. None: the first slot at 0.
-        Returns (added, generation); generation is what background fillers
-        must guard their appends with."""
+        `station` — the radio entry, for a radio session played again — makes
+        the new queue a station; None, it is a fixed list and radio goes off
+        (_set_station, in the commit). Returns (added, generation);
+        generation is what background fillers must guard their appends
+        with."""
         head = start[0] if start is not None else (items[0] if items else None)
         ahead = items[next(i for i, it in enumerate(items) if it is head):] if items else []
         pick = self.backend
@@ -1819,6 +1837,7 @@ class PlaybackManager:
                 if play:
                     self._play_started(accepted, head)
                 self._last_slot = 0   # fresh queue — no resume slot in it
+                self._set_station(station)
                 backend.queue_changed("replace", play=play, start=start)
                 self._schedule_persist()
             else:
@@ -2216,12 +2235,13 @@ class PlaybackManager:
                 return None
             return step()
 
-    def clear_for_radio(self, archive: Callable[[], None]) -> int:
+    def clear_for_radio(self, archive: Callable[[], None], station: Callable[[], None]) -> int:
         """Radio start: clear everything after the playing slot (the seed
         plays on). `archive` — the session rotation radio starts with — runs
         in the output's own clear, before it (queue_clear_after_current): an
         output that cannot be asked (busy, lent, gone) refuses before either.
-        Returns the new generation
+        `station`, the radio entry, makes the queue a station in the same
+        commit (_set_station). Returns the new generation
         for the radio filler — the current one when the output did not
         clear: mirror-first, the queue keeps the tail the player keeps, and
         the radio follows it, history rotated. A play intent made while the
@@ -2229,9 +2249,10 @@ class PlaybackManager:
         (PlayerBackend.mutation, queue_start)."""
         with self._output_mutation(self.backend) as backend:
             cleared = backend.queue_clear_after_current(archive)
-            gen = self.queue.generation
+            gen = (self.queue.clear_for_radio(self._latest_status.get("track_index"))
+                   if cleared else self.queue.generation)
+            self._set_station(station)
             if cleared:
-                gen = self.queue.clear_for_radio(self._latest_status.get("track_index"))
                 self._anchor_item, self._anchor_slot = self.queue.item_at(1), 1
                 backend.queue_changed("clear")
                 self._schedule_persist()

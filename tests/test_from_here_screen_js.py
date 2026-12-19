@@ -222,3 +222,119 @@ def test_the_session_page_draws_one_dot_and_its_taps_choose_or_jump():
     assert sent == [["/api/player/jump", {"index": 4, "track_id": "d"}], ["toggle"]]
     assert back == stop
     assert let_go == [0, 0, 0]
+
+
+# -- B-495: a radio's page — Play and Resume run its station on ----------------------
+
+PAGE = REPO_ROOT / "tests" / "dom_page.js"
+
+
+def _const(name: str) -> str:
+    start = SOURCE.index(f"\n  const {name} = ") + 1
+    return SOURCE[start:SOURCE.index("\n", start)]
+
+
+SESSION_PAGE = r"""
+'use strict';
+const vm = require('node:vm');
+const { Window } = require(process.argv[process.argv.length - 1]);
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const win = new Window({ innerWidth: 360, innerHeight: 800 });
+win.currentPlaylist = [];
+win.currentStatus = { state: 'stopped' };
+const ctx = { window: win, document: win.document, console, JSON, String, Number, Math, Object,
+              escapeHtml: s => String(s ?? ''), onceInFlight: (el, fn) => fn() };
+vm.createContext(ctx);
+vm.runInContext(input.code + '\nthis.__api = { sessionActions, wireSessionDot, SVG_PLAY, SVG_RADIO };', ctx);
+const api = ctx.__api;
+const ser = html => { const d = win.document.createElement('div'); d.innerHTML = html; return d.innerHTML; };
+// The page as renderSession lays it: the actions, then the rows; Play's
+// word as the dot draws it — at the stop, then after a tap on the first row
+function page(d, singleAlbumId) {
+  const screen = win.document.createElement('div');
+  Object.defineProperty(screen, 'isConnected', { get: () => true });
+  const rows = d.tracks.map(t => `<button class="track-row" type="button" data-position="${t.position}">`
+    + '<span class="track-dur" data-dur="3:20">3:20</span></button>').join('');
+  screen.innerHTML = api.sessionActions(d, d.tracks.length, singleAlbumId)
+    + `<div class="album-tracklist">${rows}</div>`;
+  api.wireSessionDot(screen, d);
+  const look = () => {
+    const play = screen.querySelector('[data-action="play-session"]');
+    const html = play.innerHTML;
+    return {
+      icon: html.startsWith(ser(api.SVG_RADIO)) ? 'radio' : html.startsWith(ser(api.SVG_PLAY)) ? 'play' : html,
+      label: play.querySelector('[data-play-label]').textContent,
+      buttons: screen.querySelector('.album-actions').children.map(b => b.getAttribute('data-action')
+        || (b.classList.contains('album-open-btn') ? 'album' : '?')),
+      hasAlbum: screen.querySelector('.album-actions').classList.contains('has-album'),
+    };
+  };
+  const out = [look()];
+  screen.querySelectorAll('.album-tracklist .track-row')[0].click();
+  out.push(look());
+  return out;
+}
+const tracks = [0, 1, 2].map(i => ({ track_id: 't' + i, position: i }));
+const stop = { position: 1, seconds: 40 };
+console.log(JSON.stringify({
+  radio: page({ origin: 'radio', tracks, stop }, null),
+  radioOneAlbum: page({ origin: 'radio', tracks, stop }, 'ALB'),
+  mix: page({ origin: 'mix', tracks, stop }, null),
+  album: page({ origin: 'album', tracks, stop }, 'ALB'),
+}));
+"""
+
+
+@pytest.fixture(scope="module")
+def session_pages():
+    code = "\n".join([_const(n) for n in ("SVG_PLUS", "SVG_PLAY", "SVG_RADIO", "SVG_DISC")] + [
+        _function("fmtDuration(seconds)"),
+        _function("sessionDotView(slots, positions, playlist, status, stop, chosen)"),
+        _function("wireSessionDot(screen, d)"),
+        _function("sessionActions(d, count, singleAlbumId)"),
+    ])
+    out = subprocess.run([NODE, "-e", SESSION_PAGE, str(PAGE)], input=json.dumps({"code": code}),
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_radios_play_wears_the_radio_glyph_and_says_resume_and_play_as_before(session_pages):
+    at_stop, moved = session_pages["radio"]
+    assert (at_stop["icon"], at_stop["label"]) == ("radio", "Resume")
+    assert (moved["icon"], moved["label"]) == ("radio", "Play")
+
+
+def test_a_radio_has_no_album_button_even_of_one_album_and_keeps_its_queue(session_pages):
+    for page in ("radio", "radioOneAlbum"):
+        look = session_pages[page][0]
+        assert look["buttons"] == ["play-session", "queue-session"] and look["hasAlbum"] is False
+
+
+def test_every_other_session_plays_with_the_triangle_as_before(session_pages):
+    mix, album = session_pages["mix"], session_pages["album"]
+    assert [(v["icon"], v["label"]) for v in mix] == [("play", "Resume"), ("play", "Play")]
+    assert [(v["icon"], v["label"]) for v in album] == [("play", "Resume"), ("play", "Play")]
+    assert mix[0]["buttons"] == ["play-session", "queue-session"]
+    assert album[0]["buttons"] == ["play-session", "album", "queue-session"] and album[0]["hasAlbum"]
+
+
+def test_the_radio_glyph_is_now_playings_radio_toggle(session_pages):
+    """The same drawing as #npRadioBtn's — its shapes and stroke — at the
+    play triangle's size."""
+    import re
+    html = (REPO_ROOT / "backend" / "static" / "index.html").read_text(encoding="utf-8")
+    button = html[html.index('id="npRadioBtn"'):]
+    theirs = button[button.index("<svg"):button.index("</svg>")]
+    ours = re.search(r"const SVG_RADIO = '([^']*)'", SOURCE).group(1)
+
+    def shapes(svg):
+        return re.findall(r"<(?:path|rect|circle|line|polyline|polygon|ellipse)\b[^>]*/>", svg)
+
+    def drawn(svg):
+        return {k: v for k, v in re.findall(r'([\w-]+)="([^"]*)"', svg[:svg.index(">")])
+                if k not in ("width", "height")}
+    assert len(shapes(theirs)) == 5 and shapes(ours) == shapes(theirs)
+    assert drawn(ours) == drawn(theirs)
+    assert re.search(r'width="(\d+)" height="(\d+)"', ours).groups() == \
+        re.search(r'width="(\d+)" height="(\d+)"', _const("SVG_PLAY")).groups()

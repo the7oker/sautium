@@ -4485,7 +4485,7 @@ def test_a_radio_clear_hqplayer_refuses_keeps_the_queue(fake):
     try:
         fake.replies["PlaylistClear"] = '<PlaylistClear result="Error" />'
         gen = mgr.queue.generation
-        assert mgr.clear_for_radio(lambda: None) == gen
+        assert mgr.clear_for_radio(lambda: None, station=lambda: None) == gen
         assert len(mgr.queue) == 3 and len(fake.playlist) == 3
     finally:
         b.shutdown()
@@ -12036,7 +12036,7 @@ def test_a_radio_begun_while_a_removal_plays_out_keeps_it_and_its_listen(fake, o
     _removed_at_slot_2(mgr, b, fake, tail=tail)
     assert tracker._play_session is not None and tracker._play_session.track_id == "track-2"
     assert mgr._latest_status.get("track_id") == "track-2"
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert fake.playlist == [_A.format(2)] and fake.track == 1, (fake.playlist, fake.track)
     assert b._mirror == "tail" and len(mgr.queue) == 0
     assert mgr.append([_item("E:/Music/R/01.flac", 11), _item("E:/Music/R/02.flac", 12)]) == 2
@@ -12061,7 +12061,7 @@ def test_a_radio_begun_while_a_removal_plays_out_on_a_drifted_playlist_goes_behi
     _removed_at_slot_2(mgr, b, fake)
     b._drifted("HQPlayer's playlist drifted from the canonical queue (test)")
     assert b._mirror == "drift"
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert b._mirror == "tail"
     assert mgr.append([_item("E:/Music/R/01.flac", 11), _item("E:/Music/R/02.flac", 12)]) == 2
     assert fake.playlist == [_A.format(2), "file:///E:/Music/R/01.flac",
@@ -12075,7 +12075,7 @@ def test_on_hqplayer_5_a_radio_keeps_the_removal_playing_out(fake, output):
     with fake._lock:
         fake.track_serial = None
     _removed_at_slot_2(mgr, b, fake)
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert fake.playlist == [_A.format(2)] and fake.track == 1
     n = len(fake.commands)
     assert _read_on(fake, lambda: _statuses_after(fake, n, 3), limit=8)
@@ -14148,7 +14148,7 @@ def test_a_radio_begun_while_hqplayer_is_stopped_gives_it_the_seed_back(fake, ou
     the queue back at its next answer."""
     mgr, b = output
     _stopped(mgr, fake)
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert [it.track_id for it in mgr.queue.snapshot()] == ["track-1"]   # the seed
     assert _poked(lambda: b, lambda: (fake.playlist == ["file:///E:/Music/A/01.flac"]),
                  timeout=5), fake.playlist
@@ -14388,7 +14388,7 @@ def test_a_radio_on_a_tail_mirror_leaves_hqplayer_in_step(fake, output):
     mgr, b = output
     _tail(mgr, b, fake)
     assert _wait(lambda: mgr._latest_status.get("track_index") == 2)
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert b._mirror == "step"
     assert mgr.append([_item("E:/Music/R/01.flac", 51)]) == 1
     assert fake.playlist == ["file:///E:/Music/A/02.flac", "file:///E:/Music/R/01.flac"]
@@ -14416,7 +14416,7 @@ def test_a_radio_leaves_the_mirror_in_step_only_on_the_slot_the_queue_keeps(
             fake.state, fake.track = int(PlaybackState.PLAYING), 2      # HQPlayer plays slot 2
         b._last_tick = PlaybackStatus(state="playing", queue_index=last)
         mgr._latest_status["track_index"] = last
-        mgr.clear_for_radio(lambda: None)
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
         assert fake.playlist == ["file:///E:/Music/A/02.flac"]
         assert b._mirror == ("step" if last == 2 else "lost")
     finally:
@@ -14584,7 +14584,7 @@ def test_a_radios_clear_hqplayer_answers_late_starts_the_radio_and_loses_the_mir
     _link().client.waits.update(hl._command_waits())
     fake.service["PlaylistClear"] = 1.0
     try:
-        gen = mgr.clear_for_radio(lambda: None)
+        gen = mgr.clear_for_radio(lambda: None, station=lambda: None)
     finally:
         del fake.service["PlaylistClear"]
     assert gen == mgr.queue.generation
@@ -14695,7 +14695,7 @@ def test_a_pause_after_a_radio_overtook_a_pending_press_pauses(fake, output):
     b.lose_mirror("HQPlayer refused all 3 tracks of a new queue", by="refusal")
     with mgr._mutate_lock:                            # the radio start holds the queue lock
         assert b.select(3)                            # the tap: a press, waiting to begin
-        mgr.clear_for_radio(lambda: None)             # the radio: a new queue
+        mgr.clear_for_radio(lambda: None, station=lambda: None)             # the radio: a new queue
         assert b.pause()
     _settled(fake)
     assert fake.state == int(PlaybackState.PAUSED)
@@ -14942,7 +14942,7 @@ def _radio_over_a_pending_press(mgr, b, fake):
     _stopped(mgr, fake)
     b.lose_mirror("HQPlayer refused all 3 tracks of a new queue", by="refusal")
     assert b.select(3)
-    mgr.clear_for_radio(lambda: None)
+    mgr.clear_for_radio(lambda: None, station=lambda: None)
     assert mgr.append([_item("E:/Music/R/01.flac", 51)]) == 1
 
 
@@ -15046,7 +15046,7 @@ def test_hqplayer_gets_a_radios_queue_back_past_the_press_it_overtook(fake, outp
     _presses_held(monkeypatch, b, begin)
     try:
         assert b.select(3)
-        mgr.clear_for_radio(lambda: None)
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
         assert _wait(lambda: fake.playlist == ["file:///E:/Music/A/01.flac"]
                      and b._mirror == "step", timeout=10)
     finally:
@@ -15341,7 +15341,7 @@ def test_a_pause_during_the_radios_clear_pauses_the_seed(fake, output):
     mgr, b = output
     fake.service["PlaylistClear"] = 0.5
     n, came = len(fake.commands), len(fake.arrivals)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     radio.start()
     assert _wait(lambda: "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
     assert _quick(b.pause)
@@ -15437,7 +15437,7 @@ def test_a_queue_edit_refused_while_hqplayer_builds_supersedes_nothing(fake, out
     player_router = _routes_on(monkeypatch, mgr)
     fake.build("SetFilter", 2.0, answer="last", stops=True)
     assert hb.change_dsp({"filter": "f57", "filter1x": "f57"})["building"] is not None
-    asked = {"radio": lambda: mgr.clear_for_radio(lambda: None),
+    asked = {"radio": lambda: mgr.clear_for_radio(lambda: None, station=lambda: None),
              "new order": lambda: player_router.reorder(
                  player_router.ReorderRequest(order=["track-2", "track-1", "track-3"])),
              "queue put together": lambda: mgr.replace_queue(
@@ -15577,7 +15577,7 @@ def test_a_word_held_during_the_radios_clear_answers_for_itself(fake, output, mo
 
     def radio():
         try:
-            out["gen"] = mgr.clear_for_radio(lambda: None)
+            out["gen"] = mgr.clear_for_radio(lambda: None, station=lambda: None)
         except Exception as e:
             out["error"] = e
     gen = mgr.queue.generation
@@ -15695,7 +15695,7 @@ def test_pause_seek_play_during_the_radios_clear_keeps_the_seek(fake, output):
     mgr, b = output
     fake.service["PlaylistClear"] = 0.6
     n, came = len(fake.commands), len(fake.arrivals)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     radio.start()
     assert _wait(lambda: "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
     assert _quick(b.pause)
@@ -16262,7 +16262,7 @@ def test_a_pause_then_a_seek_held_by_a_mutation_that_plays_on_both_go(fake, outp
     n, came = len(fake.commands), len(fake.arrivals)
     if edit == "radio":
         fake.service["PlaylistClear"] = 0.6
-        t = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+        t = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
         t.start()
         assert _wait(lambda: "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
     else:
@@ -16365,7 +16365,7 @@ def test_a_pause_held_by_the_radios_clear_outlives_a_dsp_changes_resume(fake, ou
     mgr, b = output
     fake.service["PlaylistClear"] = 0.6
     fake.build("SetFilter", 2.0, stops=True)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     came = len(fake.arrivals)
     radio.start()
     assert _wait(lambda: b._inflight is not None
@@ -16581,7 +16581,7 @@ def test_seek_pause_play_during_the_radios_clear_keeps_the_seek(fake, output):
     mgr, b = output
     fake.service["PlaylistClear"] = 0.6
     n, came = len(fake.commands), len(fake.arrivals)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     radio.start()
     assert _wait(lambda: "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
     assert b._inflight is not None
@@ -17429,7 +17429,7 @@ def test_a_play_then_a_seek_held_by_a_clear_that_lost_the_mirror_start_at_the_se
     _stopped(mgr, fake)
     fake.service["PlaylistClear"] = 0.6
     came = len(fake.arrivals)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     radio.start()
     assert _wait(lambda: b._inflight is not None
                  and "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)
@@ -17845,7 +17845,7 @@ def test_a_held_seek_never_moves_a_start_made_after_it(fake, output, monkeypatch
             t.join(5)
         return seek_pressed(seconds, word=word)
     monkeypatch.setattr(b, "_seek_pressed", tap_lands_first)
-    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None), daemon=True)
+    radio = threading.Thread(target=lambda: mgr.clear_for_radio(lambda: None, station=lambda: None), daemon=True)
     radio.start()
     assert _wait(lambda: b._inflight is not None
                  and "PlaylistClear" in [c for _, c in fake.arrivals[came:]], timeout=5)

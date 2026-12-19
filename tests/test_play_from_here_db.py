@@ -518,6 +518,287 @@ def test_the_life_data_merge_names_the_stop(node):
     assert "stop_seconds" in insert[:insert.index("ON CONFLICT")]
 
 
+# -- B-495: a radio played again runs on as its station ------------------------------
+
+
+@pytest.fixture
+def station(node, monkeypatch):
+    """Night Walks with eight tracks of the owner's, radio's refill on the
+    manager's statuses as the process's own manager has it, and a scorer
+    that finds every one of them like any seed but those it is told to leave
+    out (track_similarity's own tests hold the real one). A station started
+    by hand from the first track while it played took five more; it stopped
+    on its second at 0:40, and another album's play archived it."""
+    from config import settings
+    import routers.player as player
+    mgr, cur = node["mgr"], node["cur"]
+    for name, value in (("_radio_played", set()), ("_radio_filling", None),
+                        ("_radio_last_artist", None), ("_radio_dry_seed", None),
+                        ("_radio_gen", None)):
+        monkeypatch.setattr(player, name, value)
+    mgr.subscribe_status(player._radio_refill_observer)
+    cur.execute("SELECT av.id, ta.artist_id FROM album_variants av, track_artists ta "
+                "WHERE av.album_id = %s LIMIT 1", (node["owned"],))
+    variant, artist = cur.fetchone()
+    tracks, files = list(node["tracks"]), list(node["files"])
+    for i in (5, 6, 7, 8):
+        t = str(uuid.uuid4())
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (t, f"Owned {i}"))
+        cur.execute("INSERT INTO track_artists (track_id, artist_id) VALUES (%s, %s)", (t, artist))
+        (Path(settings.music_library_path) / "NW" / f"0{i}.flac").write_bytes(b"fLaC")
+        cur.execute("INSERT INTO media_files (track_id, album_variant_id, file_path, file_format, "
+                    "sample_rate, bit_depth, duration_seconds, track_number) "
+                    "VALUES (%s, %s, %s, 'FLAC', 44100, 16, 200, %s) RETURNING id",
+                    (t, variant, f"{Path(settings.music_library_path).as_posix()}/NW/0{i}.flac", i))
+        files.append(cur.fetchone()[0])
+        tracks.append(t)
+    cur.execute("TRUNCATE embedding_models CASCADE")
+    model = str(uuid.uuid4())
+    cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (model,))
+    cur.execute("INSERT INTO embeddings (vector, model_id, track_id) VALUES (%s::vector, %s, %s)",
+                ("[" + ",".join(["1"] + ["0"] * 511) + "]", model, tracks[0]))
+    rows = [{"track_id": t, "artist": "Hidden Orchestra", "is_owned": True, "playable": True,
+             "file_id": f, "location": "local"} for t, f in zip(tracks, files)]
+    pool: list = rows[1:6]
+    asked: list = []
+
+    def scorer(seed, exclude=(), limit=20, served=None, **kw):
+        asked.append(set(exclude))
+        found = [dict(r, title="t", album="a", similarity=0.5, media_file_id=r["file_id"])
+                 for r in pool if r["track_id"] not in set(exclude)]
+        if served is not None:
+            found = [r for r in found if (r["is_owned"] and r["playable"]) is served]
+        return found[:limit]
+    monkeypatch.setattr(player.track_similarity, "similar_tracks", scorer)
+
+    _album(node)
+    _heard(node, 1, 10.0)
+    player.radio_start(player.RadioStartRequest(track_id=files[0]))
+    assert _wait(lambda: len(mgr.queue) == 6 and player._radio_filling is None)
+    _heard(node, 2, 40.0)
+    _another(node)
+    _written(node)
+    cur.execute("SELECT id::text FROM listening_sessions WHERE origin = 'radio' AND ended_at IS NOT NULL")
+    (session,), = cur.fetchall()
+    fills: list = []
+    real = player._radio_fill
+
+    def fill(seed, gen, built=None):
+        fills.append(seed)
+        real(seed, gen, built)
+    monkeypatch.setattr(player, "_radio_fill", fill)
+    pool[:] = rows
+    asked.clear()
+    return {**node, "tracks": tracks, "files": files, "session": session, "fills": fills,
+            "asked": asked, "snapshot": tracks[:6]}
+
+
+def _replay(node, session, start=None):
+    player = node["player"]
+    player.play_session(player.PlaySessionRequest(
+        session_id=session, start=player.SessionStart(position=start[0], seconds=start[1]) if start else None))
+
+
+def _filled(node, n):
+    player = node["player"]
+    assert _wait(lambda: len(node["mgr"].queue) == n and player._radio_filling is None)
+
+
+def _archived_last(node):
+    _written(node)
+    node["cur"].execute("SELECT origin::text, title, subtitle, seed_track_id::text FROM listening_sessions "
+                        "WHERE ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1")
+    return node["cur"].fetchone()
+
+
+@pytest.mark.parametrize("start", [None, (1, 40.0), (3, 0.0)], ids=["play", "resume", "a slot the dot chose"])
+def test_a_radio_played_again_runs_on_as_its_station(station, start):
+    """From the top, from the stop and from a slot a tap chose alike: the
+    snapshot from that slot, the station on under its seed with every track
+    of the snapshot queued already, and the listen a radio's. Far from the
+    queue's end no batch comes; three from it, one — none of the snapshot."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    snap, tracks = station["snapshot"], station["tracks"]
+    _replay(node, station["session"], start)
+    assert [it.track_id for it in mgr.queue.snapshot()] == snap
+    assert node["out"].starts[-1] == ((start[0] + 1, start[1]) if start else (1, 0.0))
+    assert mgr.radio_mode is True and player._radio_played == set(snap)
+    assert _session(node) == ("radio", None, tracks[0])
+    _heard(node, 2, 5.0)
+    assert node["fills"] == []
+    _heard(node, 4, 5.0)
+    _filled(node, 8)
+    assert node["fills"] == [tracks[3]]
+    assert node["asked"] == [set(snap)]
+    assert [it.track_id for it in mgr.queue.snapshot()[6:]] == tracks[6:]
+    assert all(it.own_fill for it in mgr.queue.snapshot()[6:])
+
+
+def test_the_station_played_again_is_archived_as_a_radio_under_its_seed(station):
+    node = station
+    _replay(node, node["session"], (1, 40.0))
+    _another(node)
+    assert _archived_last(node) == ("radio", "Owned 1", "Radio", node["tracks"][0])
+
+
+def test_a_radio_whose_seed_is_gone_runs_on_from_its_own_tracks_under_its_name(station):
+    """The seed's track left the catalog (the session's seed NULL): the
+    snapshot is the station's whole memory, its batches seeded as every
+    batch is, by the track playing — and its card keeps the name it had."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    node["cur"].execute("UPDATE listening_sessions SET seed_track_id = NULL, seed_media_file_id = NULL "
+                        "WHERE id = %s", (node["session"],))
+    _replay(node, node["session"])
+    assert mgr.radio_mode is True and player._radio_played == set(node["snapshot"])
+    assert _session(node) == ("radio", None, None)
+    _heard(node, 5, 5.0)
+    _filled(node, 8)
+    assert node["fills"] == [node["tracks"][4]]
+    _another(node)
+    assert _archived_last(node)[:2] == ("radio", "Owned 1")
+
+
+def test_the_queues_mode_is_set_in_its_commit(station, monkeypatch):
+    """The commit that makes the new queue makes it a station, its memory the
+    snapshot's: a replace that commits and then fails (the output gone
+    before the play starts) leaves a station that runs on — nothing after
+    the commit sets the mode; a fixed list played over a station turns it
+    off in its commit the same way."""
+    node, player, mgr, out = station, station["player"], station["mgr"], station["out"]
+    seen, gone = [], [True]
+    told = out.queue_changed
+
+    def changed(kind, *, play=False, start=None):
+        if not gone[0]:
+            return told(kind, play=play, start=start)
+        seen.append((kind, mgr.radio_mode, set(player._radio_played)))
+        raise ConnectionError("the output went away")
+    monkeypatch.setattr(out, "queue_changed", changed)
+    with pytest.raises(HTTPException):
+        _replay(node, node["session"])
+    assert seen == [("replace", True, set(node["snapshot"]))]
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["snapshot"]
+    assert mgr.radio_mode is True
+    gone[0] = False
+    _heard(node, 5, 5.0)
+    _filled(node, 8)
+    assert node["fills"] == [node["tracks"][4]]
+    gone[0] = True
+    with pytest.raises(HTTPException):
+        player.play_entities(player.QueueEntitiesRequest(
+            items=[player.EntityRef(kind="album", id=node["owned"])]))
+    assert seen[-1][:2] == ("replace", False) and mgr.radio_mode is False
+
+
+def test_a_radio_start_whose_commit_then_fails_still_gets_its_first_batch(station, monkeypatch):
+    """Radio's start holds the refill and starts the fill that releases it in
+    the clear's commit: the output gone after the commit, the station is on
+    and its first batch lands."""
+    node, player, mgr, out = station, station["player"], station["mgr"], station["out"]
+    _replay(node, node["session"])
+    told = out.queue_changed
+
+    def changed(kind, *, play=False, start=None):
+        if kind == "clear":
+            raise ConnectionError("the output went away")
+        return told(kind, play=play, start=start)
+    monkeypatch.setattr(out, "queue_changed", changed)
+    node["fills"].clear()
+    with pytest.raises(HTTPException):
+        player.radio_start(player.RadioStartRequest(track_id=node["files"][0]))
+    assert mgr.radio_mode is True
+    assert _wait(lambda: player._radio_filling is None and len(mgr.queue) > 1)
+    assert node["fills"] == [node["tracks"][0]]
+
+
+def test_a_late_fill_of_the_station_before_leaves_the_new_ones_hold(station):
+    """One fill at a time per station: the fill of the queue before, ending
+    after a new station held its refill, releases nothing of it."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    before = mgr.queue.generation
+    _replay(node, node["session"])
+    player._radio_filling = mgr.queue.generation          # the new station's first fill in flight
+    player._radio_fill(node["tracks"][0], before)
+    assert player._radio_filling == mgr.queue.generation
+    player._radio_refill_observer({"track_index": 6}, mgr.queue.item_at(6))
+    assert node["fills"] == [node["tracks"][0]]          # the late one alone; no second for the station
+    player._radio_filling = None
+
+
+def test_a_status_between_a_new_queues_commit_and_its_entry_fills_nothing(station, monkeypatch):
+    """A status tick read as a station is played again over another — the
+    new queue stands, its entry not yet run, the flag still on — asks no
+    batch from the memory of the station before."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    _replay(node, node["session"])
+    real = mgr.queue.replace
+
+    def replace(items):
+        gen = real(items)
+        player._radio_refill_observer({"track_index": 6}, mgr.queue.item_at(6))
+        return gen
+    monkeypatch.setattr(mgr.queue, "replace", replace)
+    _replay(node, node["session"], start=(1, 40.0))
+    assert node["fills"] == [] and player._radio_filling is None
+    assert player._radio_gen == mgr.queue.generation
+
+
+def test_two_radios_of_no_seed_played_one_after_the_other_are_two_plays(station):
+    """The quick second Play of a session is the same play; another session
+    alike in origin and seed — none — is not: its listen opens under its own
+    name."""
+    node, player, cur = station, station["player"], station["cur"]
+    cur.execute("UPDATE listening_sessions SET seed_track_id = NULL, seed_media_file_id = NULL "
+                "WHERE id = %s", (node["session"],))
+    other = str(uuid.uuid4())
+    cur.execute("INSERT INTO listening_sessions (id, origin, title, subtitle, track_count, started_at, ended_at) "
+                "SELECT %s, origin, 'Another station', subtitle, track_count, started_at, ended_at "
+                "FROM listening_sessions WHERE id = %s", (other, node["session"]))
+    cur.execute("INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id) "
+                "SELECT %s, position, track_id, media_file_id, album_id FROM session_tracks "
+                "WHERE session_id = %s", (other, node["session"]))
+    _replay(node, node["session"])
+    _replay(node, other)
+    _written(node)
+    cur.execute("SELECT title FROM listening_sessions WHERE ended_at IS NULL")
+    assert cur.fetchone() == ("Another station",)
+
+
+def test_a_mix_played_again_is_a_fixed_list_as_before(station):
+    node, player, mgr = station, station["player"], station["mgr"]
+    player.play_tracks(player.PlayTracksRequest(track_ids=node["files"][4:7]))
+    _another(node)
+    _written(node)
+    node["cur"].execute("SELECT id::text, title FROM listening_sessions WHERE origin = 'mix' "
+                        "AND ended_at IS NOT NULL")
+    (mix, title), = node["cur"].fetchall()
+    assert title == "Mix"                           # its own, never the card archived before it
+    _replay(node, node["session"])                  # a station on before it
+    _replay(node, mix)
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["tracks"][4:7]
+    assert mgr.radio_mode is False
+    assert _session(node) == ("mix", None, node["tracks"][4])
+    _heard(node, 3, 5.0)
+    assert node["fills"] == [] and len(mgr.queue) == 3
+    _another(node)
+    assert _archived_last(node)[:2] == ("mix", title)
+
+
+def test_queue_on_a_radio_session_appends_its_slots_and_leaves_radio_as_it_is(station):
+    node, player, mgr = station, station["player"], station["mgr"]
+    snap = node["snapshot"]
+    _replay(node, node["session"])
+    played = set(player._radio_played)
+    player.queue_session(player.QueueSessionRequest(session_id=node["session"]))
+    assert [it.track_id for it in mgr.queue.snapshot()] == snap + snap
+    assert mgr.radio_mode is True and player._radio_played == played
+    player.radio_stop()
+    player.queue_session(player.QueueSessionRequest(session_id=node["session"]))
+    assert len(mgr.queue) == 18 and mgr.radio_mode is False
+    _heard(node, 17, 5.0)
+    assert node["fills"] == []
+
+
 # -- B-353: the stop kept across a restart -----------------------------------------
 
 

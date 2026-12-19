@@ -653,7 +653,7 @@ class World:
             (2, "play next", self.play_next),
             (2, "remove", self.remove),
             (2, "reorder", self.reorder),
-            (2, "radio", lambda: mgr.clear_for_radio(lambda: self.rec("archive"))),
+            (2, "radio", lambda: mgr.clear_for_radio(lambda: self.rec("archive"), station=lambda: None)),
             (3, "dsp", self.dsp),
             (4, "dsp builds", lambda: (self.build(r.choice(["SetFilter", "SetShaping"])),
                                        self.dsp())),
@@ -1738,7 +1738,7 @@ def test_two_radios_on_threads_of_one_name_keep_their_own_marks(fake, fake_b, li
     answer; a second, on a thread of the same name, begins meanwhile: each
     clear follows its own rotation — no I12."""
     with _a_world(fake, fake_b, monkeypatch) as world:
-        radio = lambda: world.mgr.clear_for_radio(lambda: world.rec("archive"))  # noqa: E731
+        radio = lambda: world.mgr.clear_for_radio(lambda: world.rec("archive"), station=lambda: None)  # noqa: E731
         fake.service["Status"] = 0.3            # the radio's Status, answered slowly
         first = threading.Thread(target=world.run_step, args=("radio", radio), daemon=True,
                                  name="scenario-radio")
@@ -1827,7 +1827,7 @@ def test_the_radio_order_judges_the_radios_own_clear(fake, fake_b, listens, monk
     step's, or a reconverge's — is none of the radio's."""
     with _a_world(fake, fake_b, monkeypatch) as world:
         def late():
-            world.mgr.clear_for_radio(lambda: None)
+            world.mgr.clear_for_radio(lambda: None, station=lambda: None)
             world.rec("archive")
         world.run_step("radio", late)
         world.check()
