@@ -19,7 +19,7 @@ images. The launcher's own layout is `docs/RELEASING.md` and
 ## The stack
 
 - **Python 3.11+** (best ML library support)
-- **PostgreSQL 18 + pgvector 0.8** (vector similarity + relational data; image `pgvector/pgvector:pg18` — the data volume is a PG18 datadir, keep the major)
+- **PostgreSQL 18 + pgvector** (vector similarity + relational data; image `pgvector/pgvector:pg18` — the data volume is a PG18 datadir, keep the major; Windows' launcher a pinned pgvector 0.8 build, the Mac's Homebrew's, its build for 18 — `PROGRESS.md` § Desktop packaging (macOS))
 - **An NVIDIA GPU (CUDA)** for GPU work (CLAP embeddings, BGE-M3 text encoding); a node without one computes on the CPU (`docs/design/HARDWARE-TIERS.md`)
 - **librosa** + CLAP zero-shot for audio feature extraction (no essentia)
 - **CLAP** (`laion/clap-htsat-unfused`) — 512-d audio embeddings

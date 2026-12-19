@@ -431,8 +431,7 @@ def _install_postgres_macos(progress_cb: Optional[Callable] = None) -> bool:
     brew_pg = _get_homebrew_pg_bin()
     if brew_pg and _binary_pg_major(brew_pg) == EXPECTED_PG_MAJOR:
         logger.info("PostgreSQL %s already installed via Homebrew", EXPECTED_PG_MAJOR)
-        _ensure_pgvector_homebrew(progress_cb)
-        return True
+        return _ensure_pgvector_homebrew(progress_cb)
 
     brew = _find_brew()
     if not brew:
@@ -464,8 +463,8 @@ def _install_postgres_macos(progress_cb: Optional[Callable] = None) -> bool:
 
         logger.info("PostgreSQL installed via Homebrew")
 
-        # Install pgvector
-        _ensure_pgvector_homebrew(progress_cb)
+        if not _ensure_pgvector_homebrew(progress_cb):
+            return False
 
         if progress_cb:
             progress_cb("PostgreSQL installed!")
@@ -480,100 +479,191 @@ def _install_postgres_macos(progress_cb: Optional[Callable] = None) -> bool:
 
 
 def _ensure_pgvector_homebrew(progress_cb: Optional[Callable] = None) -> bool:
-    """Install pgvector via Homebrew if not already present, and link into PG."""
+    """Install pgvector via Homebrew if not already present, and see that our
+    PostgreSQL reaches its build. False fails the install: migration 001
+    creates the extension on every node."""
     brew = _find_brew()
     if not brew:
         return False
 
-    # Check if pgvector is already installed
-    installed = False
-    try:
-        result = subprocess.run(
-            [brew, "list", "pgvector"],
-            capture_output=True, text=True, timeout=30,
-        )
-        if result.returncode == 0:
-            logger.info("pgvector already installed via Homebrew")
-            installed = True
-    except Exception:
-        pass
-
-    if not installed:
+    def listed() -> bool:
         try:
-            if progress_cb:
-                progress_cb("Installing pgvector extension...")
+            return subprocess.run(
+                [brew, "list", "pgvector"],
+                capture_output=True, text=True, timeout=30,
+            ).returncode == 0
+        except subprocess.TimeoutExpired:
+            logger.warning("brew list pgvector timed out")
+            return False
 
-            logger.info("Installing pgvector via Homebrew...")
+    if listed():
+        logger.info("pgvector already installed via Homebrew")
+    else:
+        if progress_cb:
+            progress_cb("Installing pgvector extension...")
+        logger.info("Installing pgvector via Homebrew...")
+        try:
             result = subprocess.run(
                 [brew, "install", "pgvector"],
                 capture_output=True, text=True, timeout=300,
             )
-            if result.returncode != 0:
-                logger.warning(f"brew install pgvector failed: {result.stderr}")
-                if progress_cb:
-                    progress_cb("pgvector install failed (non-critical)")
-                return False
-
+            failure = (f"exit {result.returncode}: {result.stderr.strip()[-500:]}"
+                       if result.returncode != 0 else None)
+        except subprocess.TimeoutExpired:
+            failure = "timed out"
+        if not failure:
             logger.info("pgvector installed via Homebrew")
-            installed = True
-
-        except Exception as e:
-            logger.warning(f"Failed to install pgvector: {e}")
+        elif listed():
+            # A conflict at its link step fails the install with the keg in
+            # place; the check below links it.
+            logger.warning("brew install pgvector failed (%s), its keg installed", failure)
+        else:
+            logger.error("brew install pgvector failed (%s)", failure)
+            if progress_cb:
+                progress_cb("pgvector could not be installed — run “brew install pgvector” "
+                            "in Terminal, then reopen Sautium")
             return False
 
-    # Homebrew pgvector puts files under share/postgresql@NN/ but keg-only
-    # PostgreSQL uses share/postgresql/. Symlink if needed.
-    if installed:
-        _link_pgvector_to_pg(brew)
-
-    return installed
+    return _pgvector_reaches_pg(brew, progress_cb)
 
 
-def _link_pgvector_to_pg(brew: str) -> None:
-    """Symlink pgvector extension files into the active PostgreSQL prefix."""
-    pg_bin = _get_homebrew_pg_bin()
-    if not pg_bin:
-        return
+# A file of pgvector's keg by the PostgreSQL major its build is for:
+# share/postgresql@18/extension/…, lib/postgresql@18/vector.dylib.
+_PGVECTOR_BUILD_RE = r"(?:share|lib)/postgresql@(\d+)/"
 
-    pg_prefix = pg_bin.parent  # e.g. /opt/homebrew/opt/postgresql@17
-    pg_ext_dir = pg_prefix / "share" / "postgresql" / "extension"
-    pg_lib_dir = pg_prefix / "lib" / "postgresql"
 
-    # Already linked?
-    if (pg_ext_dir / "vector.control").exists():
-        return
+def _pgvector_reaches_pg(brew: str, progress_cb: Optional[Callable] = None) -> bool:
+    """Whether Homebrew's PostgreSQL reaches pgvector's build for its major,
+    relinking pgvector once when it does not.
 
-    # Find pgvector cellar path
-    try:
-        result = subprocess.run(
-            [brew, "--prefix", "pgvector"],
-            capture_output=True, text=True, timeout=10,
-        )
+    That PostgreSQL reads extensions from versioned folders under Homebrew's
+    prefix, never from its keg: pg_config --sharedir is share/postgresql@18
+    and --pkglibdir lib/postgresql@18, which its post-install fills with
+    links to its keg's files. pgvector keeps one build per major it is built
+    for (share/postgresql@NN and lib/postgresql@NN in its keg; 1.0.0 has 18
+    and 19) and brew's link puts each where that major reads, in real
+    folders whichever formula came first. So the build is taken by our
+    major's name, never the newest, and brew's link is the only one. A link
+    can still be missing or wrong: pgvector unlinked, its install's link step
+    stopped by a conflict, the links an earlier launcher made in the keg put
+    over pgvector's by `brew postinstall postgresql@18` (_remove_keg_links).
+    A link in the way at one of the build's names goes, never a file, and
+    brew links pgvector again (Homebrew's formulas and brew's Keg#link as
+    read on 2026-12-19, B-509)."""
+    major = EXPECTED_PG_MAJOR
+    build = f"postgresql@{major}"
+
+    def refuse(why: str, shown: str = f"pgvector could not be set up for PostgreSQL {major}") -> bool:
+        logger.error("pgvector: %s", why)
+        if progress_cb:
+            progress_cb(shown)
+        return False
+
+    def run(*cmd: str) -> Optional[str]:
+        """The command's output, or None once its failure is logged."""
+        try:
+            result = subprocess.run(list(cmd), capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            logger.error("pgvector: %s timed out", " ".join(cmd))
+            return None
         if result.returncode != 0:
-            return
-        pv_prefix = Path(result.stdout.strip())
-    except Exception:
-        return
+            logger.error("pgvector: %s failed (exit %d): %s", " ".join(cmd),
+                         result.returncode, result.stderr.strip()[-500:])
+            return None
+        return result.stdout
 
-    # Try versioned subdirs (postgresql@17, postgresql@16, etc.)
-    for subdir in sorted(pv_prefix.glob("share/postgresql@*/extension"), reverse=True):
-        if (subdir / "vector.control").exists():
-            logger.info(f"Linking pgvector from {subdir} into {pg_ext_dir}")
-            pg_ext_dir.mkdir(parents=True, exist_ok=True)
-            for f in subdir.iterdir():
-                dest = pg_ext_dir / f.name
-                if not dest.exists():
-                    dest.symlink_to(f)
-            break
+    pg_bin = _get_homebrew_pg_bin()
+    if pg_bin is None:
+        return refuse(f"Homebrew's {build} is not found")
+    pg_dirs = run(str(pg_bin / "pg_config"), "--sharedir", "--pkglibdir")
+    pv_out = run(brew, "--prefix", "pgvector")
+    if pg_dirs is None or pv_out is None:
+        return refuse(f"{build}'s folders or pgvector's prefix are not known")
+    sharedir, pkglibdir = (Path(line) for line in pg_dirs.splitlines())
+    pv_prefix = Path(pv_out.strip())
 
-    for subdir in sorted(pv_prefix.glob("lib/postgresql@*"), reverse=True):
-        dylib = subdir / "vector.dylib"
-        if dylib.exists():
-            pg_lib_dir.mkdir(parents=True, exist_ok=True)
-            dest = pg_lib_dir / "vector.dylib"
-            if not dest.exists():
-                dest.symlink_to(dylib)
-            break
+    _remove_keg_links(pg_bin.parent, pv_prefix)
+
+    pv_ext = pv_prefix / "share" / build / "extension"
+    pv_lib = pv_prefix / "lib" / build / "vector.dylib"
+    if not ((pv_ext / "vector.control").is_file() and pv_lib.is_file()):
+        majors = sorted(int(p.parent.name.split("@")[1])
+                        for p in pv_prefix.glob("lib/postgresql@*/vector.dylib"))
+        has = ", ".join(map(str, majors)) or "none"
+        shown = f"pgvector from Homebrew has no build for PostgreSQL {major} (it has {has})"
+        if majors and majors[-1] < major:
+            shown += " — run “brew upgrade pgvector” in Terminal, then reopen Sautium"
+        return refuse(f"{pv_prefix} has no build for {build} (it has: {has})", shown)
+
+    wanted = [(sharedir / "extension" / f.name, f) for f in sorted(pv_ext.iterdir())]
+    wanted.append((pkglibdir / "vector.dylib", pv_lib))
+
+    def astray() -> list[tuple[Path, Path]]:
+        return [(at, want) for at, want in wanted if at.resolve() != want.resolve()]
+
+    if not (wrong := astray()):
+        return True
+    logger.warning("pgvector: PostgreSQL %s does not reach pgvector's build for it (%s); "
+                   "relinking pgvector", major, _said_astray(wrong, pv_prefix))
+    if progress_cb:
+        progress_cb(f"Linking pgvector for PostgreSQL {major}...")
+    for at, _ in wrong:
+        if at.is_symlink():
+            at.unlink()
+    if run(brew, "unlink", "pgvector") is None or run(brew, "link", "pgvector") is None:
+        return refuse("brew could not relink pgvector")
+    if wrong := astray():
+        return refuse(f"PostgreSQL {major} still does not reach pgvector's build for it "
+                      f"after relinking ({_said_astray(wrong, pv_prefix)})")
+    logger.info("pgvector relinked: PostgreSQL %s reaches its build", major)
+    return True
+
+
+def _said_astray(astray: list[tuple[Path, Path]], pv_prefix: Path) -> str:
+    """Says which of pgvector's files (the path PostgreSQL reads, the build's
+    file) its PostgreSQL does not reach, and what it reaches instead."""
+    import re
+    keg = pv_prefix.resolve()
+    missing, elsewhere = [], []
+    for at, _ in astray:
+        if not at.exists():
+            missing.append(at.name)
+            continue
+        got = at.resolve()
+        other = got.is_relative_to(keg) and re.match(_PGVECTOR_BUILD_RE,
+                                                     got.relative_to(keg).as_posix())
+        elsewhere.append(f"{at.name} is pgvector's build for PostgreSQL {other[1]}" if other
+                         else f"{at.name} is {got}")
+    if missing:
+        names = ", ".join(missing[:3]) + (", …" if len(missing) > 3 else "")
+        elsewhere.insert(0, f"{len(missing)} missing: {names}")
+    return "; ".join(elsewhere)
+
+
+def _remove_keg_links(pg_prefix: Path, pv_prefix: Path) -> None:
+    """Remove the links an earlier launcher made in PostgreSQL's keg, to
+    pgvector's newest build. PostgreSQL never reads those folders, but
+    `brew postinstall` copies their entries over the folders it does read —
+    with pgvector 1.0.0, its build for 19 (B-509) — where they stop brew's
+    own link of pgvector. Only a link whose target lies under pgvector's
+    prefix is one of them."""
+    import re
+    for folder in (pg_prefix / "share" / "postgresql" / "extension",
+                   pg_prefix / "lib" / "postgresql"):
+        if not folder.is_dir():
+            continue
+        majors = set()
+        for entry in folder.iterdir():
+            target = Path(os.readlink(entry)) if entry.is_symlink() else None
+            if target is None or not target.is_relative_to(pv_prefix):
+                continue
+            entry.unlink()
+            build = re.match(_PGVECTOR_BUILD_RE, target.relative_to(pv_prefix).as_posix())
+            majors.add(build[1] if build else "?")
+        if majors:
+            logger.log(logging.INFO if majors == {str(EXPECTED_PG_MAJOR)} else logging.WARNING,
+                       "pgvector: removed the links an earlier launcher made in %s, to "
+                       "pgvector's build for PostgreSQL %s", folder, ", ".join(sorted(majors)))
 
 
 # ================================================================
@@ -1129,8 +1219,21 @@ def start_postgres(port: int = 5432) -> bool:
         logger.warning("pg_ctl start timed out, checking if server started anyway...")
         proc.kill()
 
-    # Poll for readiness — try connecting as postgres superuser
-    for i in range(30):
+    if wait_until_accepting(port):
+        logger.info("PostgreSQL started successfully")
+        return True
+
+    logger.error("PostgreSQL did not become ready in time")
+    _log_server_log_tail(data_dir)
+    return False
+
+
+def wait_until_accepting(port: int) -> bool:
+    """Whether the server on `port` takes connections within 30 tries, a
+    second apart. A login it refuses is a server that is up; its "not yet"
+    (57P03: starting up, in recovery after a crash) and no answer are waited
+    out. `pg_ctl status` alone says running for a server still recovering."""
+    for _ in range(30):
         try:
             conn = psycopg2.connect(
                 host=LOOPBACK, port=port,
@@ -1138,18 +1241,13 @@ def start_postgres(port: int = 5432) -> bool:
                 dbname="postgres", connect_timeout=1,
             )
             conn.close()
-            logger.info("PostgreSQL started successfully")
             return True
         except psycopg2.OperationalError as e:
             err = str(e)
             # Auth failure means server is up (just wrong password)
             if "password authentication failed" in err or "authentication failed" in err:
-                logger.info("PostgreSQL started successfully")
                 return True
             time.sleep(1)
-
-    logger.error("PostgreSQL did not become ready in time")
-    _log_server_log_tail(data_dir)
     return False
 
 
@@ -1259,17 +1357,9 @@ def create_database(
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
-            # Try to install pgvector (optional — not available in portable PG)
-            try:
-                cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
-                logger.info("pgvector extension installed")
-            except Exception as e:
-                logger.warning(
-                    f"pgvector not available: {e}. "
-                    "Embedding search will be disabled until pgvector is installed."
-                )
-                if progress_cb:
-                    progress_cb("pgvector not available (embedding search disabled)")
+            # pgvector is not a trusted extension: only a superuser creates it,
+            # and migration 001, run as sautium, needs it on every node.
+            cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
 
             revoke_large_object_creation(cur)
 
