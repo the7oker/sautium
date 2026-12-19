@@ -1379,6 +1379,21 @@ The short version of the hard-learned lessons:
   to keep patched. deno left it on 2026-10-05: Homebrew carries Intel Macs
   at Tier 3 (no bottles), deno's formula then wants a full Xcode to compile,
   so macOS takes Deno's release zip, as Windows always has.
+- **pgvector reaches PostgreSQL 18 by brew's own link, never by the
+  launcher's** (since 2026-12-19, B-509; the formulas and brew's Keg#link
+  as read that day). postgresql@18 reads extensions from
+  `<brew prefix>/share/postgresql@18` and `lib/postgresql@18` (its
+  `pg_config`), never from its keg; pgvector keeps one build per major
+  (1.0.0: 18 and 19) and brew links each where that major reads, in real
+  folders whichever of the two came first. The launcher asks `pg_config`
+  and checks that every file of pgvector's `postgresql@18` build resolves
+  there; when one does not (pgvector unlinked, its install's link stopped
+  by a conflict) it removes a LINK in the way at the build's names, never a
+  file, and runs `brew unlink` + `brew link pgvector`; it stops the start
+  when pgvector has no build for 18. The links its earlier versions made in
+  the keg (to the NEWEST build: PG19's with 1.0.0) are removed: PostgreSQL
+  never read them, but `brew postinstall postgresql@18` would have put them
+  where it does, in the way of brew's own link.
 - **The dependency install got an hour, not ten minutes**: the first
   backend start pulls ~1.3 GB of wheels, and a 600 s cap is a guess about
   the link speed.

@@ -173,7 +173,8 @@ class ServiceManager:
         try:
             create_database(password, port=port, progress_cb=progress_cb)
         except Exception as e:
-            logger.warning(f"create_database: {e}")
+            logger.error(f"create_database: {e}")
+            return f"The database could not be set up: {str(e)[:200]}"
 
         # Wait for connection
         if progress_cb:
