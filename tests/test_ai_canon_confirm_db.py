@@ -511,7 +511,9 @@ def test_not_this_one_hides_the_pick_and_the_model_asked_again_may_name_another(
     list drops it, the model is shown the name without that candidate and
     told it is not that artist, and its next pick is offered. A run whose
     model names the refused artist anyway — at high too — applies nothing.
-    Undo puts the refusal away and the pick back."""
+    Undo puts the refusal away and the pick back — not where a run has
+    asked the name again since: its answer stands, never a high pick on the
+    list."""
     conn, fake, ai_canon, monkeypatch = node
     answers = iter([("med", JON), ("med", OTHER_JON), ("high", JON)])
     prompts = []
@@ -546,6 +548,114 @@ def test_not_this_one_hides_the_pick_and_the_model_asked_again_may_name_another(
         assert _bound(cur) == [] and _on(cur) == ["Jon"]
         assert _memo(cur) == [("Jon", "refused", "high", JON)]
     assert ai_canon.not_sure_picks() == []
+
+    ai_canon.undo_refuse("Jon", JON)               # a toast's Undo, after the run asked again
+    ai_canon.refuse_pick("Jon", JON)               # and a stale row's Not this one
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "refused", "high", JON)]
+    assert ai_canon.not_sure_picks() == []
+
+
+def test_what_the_owner_says_while_the_model_thinks_stands(node):
+    """A run asks a name again (what it is shown changed) and the owner
+    answers its old pick while the model thinks — his words take the run's
+    lock, and the landing reads them: a pick he applied (waiting) keeps his
+    yes and no other is applied over it; an artist he said the name is not,
+    picked at high, is applied never."""
+    from db_pool import db_execute
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+
+    def asked_again(said, pick):
+        def ask(prompt, model, provider):
+            said()
+            return [{"n": 1, "pick": pick, "conf": "high", "why": "the album"}]
+        monkeypatch.setattr(ai_canon, "_ask", ask)
+        db_execute("UPDATE ai_artist_abstentions SET digest = 'what it was shown before'")
+
+    asked_again(lambda: ai_canon._approve("Jon", JON), OTHER_JON)
+    assert ai_canon.ai_canonize()["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _approved(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "unsure", "med", JON)]
+    ai_canon.undo_apply("Jon", JON)
+
+    asked_again(lambda: ai_canon.refuse_pick("Jon", JON), JON)
+    assert ai_canon.ai_canonize()["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "refused", "high", JON)]
+
+
+def test_an_apply_while_the_catalogue_loads_waits_and_its_undo_needs_no_catalogue(node):
+    """A load holding the dump lock: his Apply keeps his yes, the row says
+    it waits for the catalogue, and its Undo clears that yes at once. The
+    Undo of a verdict (its settle reads MusicBrainz's rows) waits for the
+    load: that row's failure is its own, the other rows of the Undo go."""
+    import contextlib
+    import canon
+    import routers.settings as settings
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+    loading = contextlib.contextmanager(lambda: (yield False))
+    held = canon._dump_lock_held
+
+    monkeypatch.setattr(canon, "_dump_lock_held", loading)
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "catalogue"}
+    assert [(p["approved"], p["wait"]) for p in ai_canon.not_sure_picks()] == [(True, "catalogue")]
+    ai_canon.undo_apply("Jon", JON)
+    with conn.cursor() as cur:
+        assert _approved(cur) == []
+
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "applied"}
+    monkeypatch.setattr(canon, "_dump_lock_held", loading)
+    out = settings.undo_ai_canon_picks(settings.AiCanonUndo(of="apply", picks=[
+        {"kind": "artist", "key": "Jon", "mbid": JON}, {"kind": "artist", "key": "Nobody", "mbid": OTHER_JON}]))
+    assert out == {"results": [
+        {"outcome": "error", "error": "the MusicBrainz catalogue is loading; try again when it has loaded"},
+        {"outcome": "undone"}]}
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", JON, "owner")]
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+    ai_canon.undo_apply("Jon", JON)
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _on(cur) == ["Jon"]
+
+
+def test_an_apply_whose_reading_lacks_an_answer_waits_and_never_settles_the_name(node):
+    """On a node fed by slices a name whose reading lacks MusicBrainz's
+    answer for a candidate is not undecided yet, nor decided: his Apply
+    waits for that answer under his yes, and lands when it is here."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+    third = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(third, "Jon")
+    fake.artist(third, "Jon", disambiguation="a third Jon")
+
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "answers"}
+
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "unsure", "med", JON)] and _approved(cur) == ["Jon"]
+    for _ in range(3):
+        drain()
+        ai_canon._residue(None)
+    assert ai_canon.land_approved() == 1
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", JON, "owner")]
+
+
+def test_an_apply_on_a_pick_a_run_applied_first_offers_no_undo(node):
+    """The list he tapped was drawn before a run applied the same pick: it
+    stands applied, and his Undo would have nothing of his to withdraw."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "high")
+    ai_canon.ai_canonize()
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "applied", "undo": False}
 
 
 def test_an_apply_on_a_pick_that_changed_or_a_name_settled_since_applies_nothing(node):

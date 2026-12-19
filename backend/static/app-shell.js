@@ -19072,6 +19072,12 @@
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   }
+  // An Undo's rows: the first row's failure, in the node's words, fails it
+  async function canonUndo(of, picks) {
+    const failed = (await canonPost('undo', { of, picks: picks.map(canonPickRef) })).results
+      .find(r => r.outcome === 'error');
+    if (failed) throw new Error(failed.error);
+  }
   function canonSay(kind, text, undo = null) {
     notices.toast({ ..._CANON_TOAST, kind, text: escapeProfileHtml(text),
                     action: undo && { label: 'Undo', run: undo } });
@@ -19101,7 +19107,7 @@
   }
   async function undoCanonApply(picks) {
     try {
-      await canonPost('undo', { of: 'apply', picks: picks.map(canonPickRef) });
+      await canonUndo('apply', picks);
       canonSay('info', picks.length === 1 ? `${canonFrom(picks[0])} is as it was, and its pick is back in the list.`
                                           : `The ${picks.length} picks are back in the list, and their names as they were.`);
     } catch (e) {
@@ -19117,7 +19123,9 @@
       canonSay('error', `Nothing was applied: ${e.message}`);
       return;
     }
-    const done = picks.filter((p, i) => ['applied', 'waits'].includes(results[i].outcome));
+    // a pick a run applied first holds nothing of his to undo (`undo` false)
+    const done = picks.filter((p, i) => ['applied', 'waits'].includes(results[i].outcome)
+                                        && results[i].undo !== false);
     const undo = done.length ? () => undoCanonApply(done) : null;
     if (picks.length === 1) {
       const res = results[0], not = canonNotApplied(picks[0], res);
@@ -19150,7 +19158,7 @@
     const next = res.asked ? 'The AI is asked again' : 'The next run asks the AI again';
     canonSay('info', `${canonFrom(p)} stays as it is. ${next}, told it is not ${canonTo(p)}.`, async () => {
       try {
-        await canonPost('undo', { of: 'refuse', picks: [canonPickRef(p)] });
+        await canonUndo('refuse', [p]);
         canonSay('info', `The pick ${canonTo(p)} is back in the list.`);
       } catch (e) {
         canonSay('error', `The undo did not go through: ${e.message}`);

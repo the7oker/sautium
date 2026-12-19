@@ -286,13 +286,15 @@ a run writes, under the run's lock and with no model, said as his
 as what he applied, which his Undo withdraws (the verdict, its link where
 still the AI's and named by no other verdict, the copies settled again).
 An Apply whose answers or catalogue are not here keeps his yes
-(`approved_at`): the run their arrival wakes is his whatever the tier's
-switch (`approved_artists`) and lands it first, with no model
-(`land_approved`). His Not this one is kept by name and pick, never by
-digest (`ai_artist_refusals`; a dump node's digest holds the MB data
+(`approved_at`): their arrival lands it with no model (`land_approved`,
+`approved_artists`) — a run's first step where the tier runs, alone
+where its switch is off. His Not this one is kept by name and pick, never
+by digest (`ai_artist_refusals`; a dump node's digest holds the MB data
 mark): that artist is no candidate of the name again and is named to the
 model as one it is not (`not:`), which asks the name again; a run that
-picks it anyway, at any level, applies nothing (memo kind `refused`). The
+picks it anyway, at any level, applies nothing (memo kind `refused`). His
+words take the run's lock, and a run lands nothing against one said
+while the model thought (a pick he applied, an artist he refused). The
 verdict, its settle and its link are one transaction; a
 settle that moves nothing (its copies wait on MusicBrainz) keeps no
 verdict. Its link (`artist_mbids.confidence = 'ai'`, the lowest tier)

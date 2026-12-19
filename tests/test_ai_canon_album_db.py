@@ -189,6 +189,58 @@ def test_a_group_named_like_the_album_that_fits_too_little_is_never_bound(node, 
         assert _group_of(cur, album) == (None, None)
 
 
+def test_a_group_the_owner_refused_is_not_shown_even_as_named_like_the_album(node, monkeypatch):
+    """A group he said the album is not is shown neither as a candidate nor
+    apart as the group named like the album."""
+    conn, _fake = node
+    titles = tuple(f"Song {i}" for i in range(1, 7))
+    files = (200.0, 210.0, 220.0, 230.0, 240.0, 250.0)
+    with conn.cursor() as cur:
+        _dump_node(cur)
+        _lib, album, s, c = _reich(cur, title="Forever and Ever", files=files, titles=titles)
+        titled, _rel, _recs = _group(s, cur, "Forever and Ever", c, (60000,) * 6, files=files, titles=titles)
+        other, _rel, _recs = _group(s, cur, "Love Is Blue", c, (0,) * 6, files=files, titles=titles)
+        cur.execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%s, %s)", (album, titled))
+    _residue()
+    prompts = _model(monkeypatch, (other, "med"))
+    _run()
+    assert f"GID={other}" in prompts[0] and "named like the album" not in prompts[0]
+
+
+def test_what_the_owner_says_of_an_album_while_the_model_thinks_stands(node, monkeypatch):
+    """The landing reads his words under the run's lock: a group he said
+    the album is not while the model thought is never bound, at high too;
+    an album whose pick he applied meanwhile keeps his yes, no other
+    answer written over it."""
+    from canon import ai_album
+    from db_pool import db_execute
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    _model(monkeypatch, (rg, "med"),
+           lambda: (ai_album._approve(album, rg), ("SKIP", "low"))[1],
+           lambda: (ai_album.refuse_pick(album, rg), (rg, "high"))[1])
+    _run()
+    db_execute("UPDATE ai_album_abstentions SET digest = 'what it was shown before'")
+
+    assert _run()[0]["skipped"] == 1
+    with conn.cursor() as cur:
+        assert _memo(cur, album) == ("unsure", "med", rg) and _approved(cur, album)
+    ai_album.undo_apply(album, rg)
+    db_execute("UPDATE ai_album_abstentions SET digest = 'what it was shown before'")
+
+    final, _items = _run()
+
+    assert (final["canonized"], final["skipped"]) == (0, 1)
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None) and _memo(cur, album) == ("refused", "high", rg)
+    ai_album.undo_refuse(album, rg)                 # asked again since: its answer stands
+    with conn.cursor() as cur:
+        assert _memo(cur, album) == ("refused", "high", rg)
+    assert _listed() == []
+
+
 def test_a_gid_never_offered_binds_nothing_and_is_remembered_as_a_skip(node, monkeypatch):
     conn, _fake = node
     with conn.cursor() as cur:
@@ -370,7 +422,7 @@ def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_apply
     (p,) = ai_canon.not_sure_picks()
     assert {k: p[k] for k in ("kind", "album_id", "name", "artist", "mbid", "to", "conf", "approved", "wait")} == {
         "kind": "album", "album_id": album, "name": "Lantern Nine", "artist": "Steve Reich", "mbid": rg,
-        "to": "Quiet Harbour", "conf": "med", "approved": False, "wait": "catalogue"}
+        "to": "Quiet Harbour", "conf": "med", "approved": False, "wait": "answers"}
 
     assert ai_album.apply_pick(album, rg) == {"outcome": "applied"}
 

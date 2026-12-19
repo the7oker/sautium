@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
 import claude_code
@@ -308,9 +308,9 @@ _aicanon_asks = _AiCanonAsks()
 # Names an owner's run left waiting for MusicBrainz's answers: their arrival
 # runs them as that run would have, whatever the tier's switch (written as
 # each name goes waiting, in memory: after a restart such a name is the
-# residue's again, for the next run). A pick the owner applied that waits is
-# owed too, read off the memo (canon.ai_canon.approved_artists), restarts
-# and all.
+# residue's again, for the next run). A pick the owner applied that waits
+# lands whatever the switch, with no model (_owner_picks_spawn), read off the
+# memo (canon.ai_canon.approved_artists), restarts and all.
 _aicanon_owed: set = set()
 
 
@@ -355,7 +355,7 @@ def _aicanon_should_run() -> bool:
     """Whether an event trigger (dump load / scan) may auto-start AI canon: a
     provider is authed AND the tier is enabled (free default On, paid Off unless
     the user opted in). The dump presence is enforced inside ai_canonize_stream."""
-    st = _ai_state()
+    st = _ai_state(picks=False)
     c = st.get("canonization") or {}
     # also defer to a dump op's data phases (mb_load_active) — AI must not read a
     # half-TRUNCATEd dump (the dump's own post-load AI trigger fires in its
@@ -369,23 +369,25 @@ def start_aicanon_job(since=None, *, force: bool = False, artists=None) -> bool:
     (main._register_mb_wakers), neither the whole residue. `force` bypasses
     the enabled/provider gate (the UI 'Run now'); event triggers pass
     force=False so a paid/disabled tier stays quiet, but the names an
-    owner's run left waiting, and the picks he applied that wait, run as he
-    asked. Single-flight: asked while a run goes or the algorithmic canon
-    holds, it is merged into what runs next (_AiCanonAsks). Returns True if
-    a run was started now."""
+    owner's run left waiting run as it would have, and the picks he applied
+    that wait on `artists` land with no model (a run lands them first where
+    the tier runs). Single-flight: asked while a run goes or the
+    algorithmic canon holds, it is merged into what runs next
+    (_AiCanonAsks). Returns True if a run was started now."""
     from canon.ai_canon import approved_artists
     with _aicanon_lock:
         owed = {a for a in (artists or ()) if a in _aicanon_owed}
         _aicanon_owed.difference_update(owed)
-    if artists:
-        owed |= set(approved_artists(artists))
     if not force and not _aicanon_should_run():
         if artists:
             # The waiters are gone either way: the count on screen changes
             _tell_library_streams("canonization")
+            land = approved_artists(artists)
+            if land:
+                _owner_picks_spawn(land)
         if not owed:
             return False
-        artists = list(owed)
+        artists = sorted(owed)
     with _aicanon_lock:
         if artists:
             for a in artists:
@@ -396,6 +398,24 @@ def start_aicanon_job(since=None, *, force: bool = False, artists=None) -> bool:
         return True
     _tell_library_streams("canonization")
     return False
+
+
+def _land_owner_picks(artists: list) -> None:
+    """The picks the owner applied that wait on `artists`, landed with no
+    model and no run (canon.ai_canon.land_approved): the tier's switch is
+    off, his word is not."""
+    from canon.ai_canon import land_approved
+    try:
+        if land_approved(artists):
+            library_counts.moved()
+    except Exception:
+        logger.exception("ai_canon: the owner's applied picks did not land")
+    finally:
+        _tell_library_streams("canonization")
+
+
+def _owner_picks_spawn(artists: list) -> None:
+    threading.Thread(target=_land_owner_picks, args=(artists,), daemon=True).start()
 
 
 def _aicanon_started() -> None:
@@ -1149,8 +1169,8 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
     # A new dump is new MB data for every imported Last.fm name still waiting.
     from canon import scrobbles
     scrobbles.wake(names=())
-    # The picks the owner applied while the catalogue loaded land first, in a
-    # run that is his whatever the tier's switch
+    # The picks the owner applied while the catalogue loaded land first —
+    # with no model where the tier's switch is off
     from canon.ai_canon import approved_artists
     approved = approved_artists()
     if approved:
@@ -1653,8 +1673,9 @@ def _hqp_target(endpoint_id: Optional[int]) -> tuple:
     return row["host"], int(row["port"])
 
 
-def _ai_state() -> Dict[str, Any]:
-    """Provider/model/auth/usage snapshot for the AI section.
+def _ai_state(picks: bool = True) -> Dict[str, Any]:
+    """Provider/model/auth/usage snapshot for the AI section; `picks`: with
+    the AI canon's "Not sure" list (the tier's gate reads none).
 
     Authentication state is one of:
       - 'oauth_signed_in' — the CLI agent picked (Claude Code, Codex) is
@@ -1773,7 +1794,7 @@ def _ai_state() -> Dict[str, Any]:
             "available": canon_capable,
             "mb_dump":   mb_dump,   # the tier resolves against the local MB dump
             "job":       canon_job,
-            "picks":     not_sure_picks(),   # the "Not sure" list: picks no run applies, for his word
+            "picks":     not_sure_picks() if picks else None,   # the "Not sure" list, for his word
         },
     }
 
@@ -3282,6 +3303,12 @@ class AiCanonPick(BaseModel):
     key: str = Field(min_length=1, max_length=500)
     mbid: uuid.UUID
 
+    @model_validator(mode="after")
+    def _album_key_is_its_id(self):
+        if self.kind == "album":
+            self.key = str(uuid.UUID(self.key))
+        return self
+
 
 class AiCanonPicks(BaseModel):
     picks: List[AiCanonPick] = Field(min_length=1, max_length=500)
@@ -3310,7 +3337,7 @@ def apply_ai_canon_picks(req: AiCanonPicks) -> Dict[str, Any]:
             mbid = str(p.mbid)
             try:
                 out.append(ai_canon.apply_pick(p.key, mbid) if p.kind == "artist"
-                           else ai_album.apply_pick(str(uuid.UUID(p.key)), mbid))
+                           else ai_album.apply_pick(p.key, mbid))
             except Exception as e:
                 # one row's failure is its own: the rest of Apply all goes on
                 logger.error("ai canon: the owner's Apply on %s %r failed", p.kind, p.key, exc_info=True)
@@ -3329,7 +3356,7 @@ def refuse_ai_canon_pick(req: AiCanonPick) -> Dict[str, Any]:
     from canon import ai_album, ai_canon
     mbid = str(req.mbid)
     artists = (ai_canon.refuse_pick(req.key, mbid) if req.kind == "artist"
-               else ai_album.refuse_pick(str(uuid.UUID(req.key)), mbid))
+               else ai_album.refuse_pick(req.key, mbid))
     asked = _aicanon_should_run()
     if artists:
         start_aicanon_job(artists=artists)
@@ -3341,18 +3368,22 @@ def refuse_ai_canon_pick(req: AiCanonPick) -> Dict[str, Any]:
 def undo_ai_canon_picks(req: AiCanonUndo) -> Dict[str, Any]:
     """Undo, from the toast of an Apply (one row, or Apply all's) or of a
     Not this one: the owner's verdict or bind withdrawn and the files as
-    their tags read them, or the refusal gone; each row back on the list."""
+    their tags read them, or the refusal gone; each row back on the list.
+    Each row's outcome its own: undone, or {"outcome": "error", "error"}."""
     from canon import ai_album, ai_canon
+    out = []
     try:
         for p in req.picks:
-            mbid = str(p.mbid)
-            if p.kind == "artist":
-                (ai_canon.undo_apply if req.of == "apply" else ai_canon.undo_refuse)(p.key, mbid)
-            else:
-                (ai_album.undo_apply if req.of == "apply" else ai_album.undo_refuse)(str(uuid.UUID(p.key)), mbid)
+            mod = ai_canon if p.kind == "artist" else ai_album
+            try:
+                (mod.undo_apply if req.of == "apply" else mod.undo_refuse)(p.key, str(p.mbid))
+                out.append({"outcome": "undone"})
+            except Exception as e:
+                logger.error("ai canon: the owner's Undo on %s %r failed", p.kind, p.key, exc_info=True)
+                out.append({"outcome": "error", "error": str(e)})
     finally:
         _pick_said()
-    return {"ok": True}
+    return {"results": out}
 
 
 # The registry's pick ids (providers/__init__.py). DEFAULT_PROVIDER may

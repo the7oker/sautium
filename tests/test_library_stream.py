@@ -665,11 +665,12 @@ def aicanon(monkeypatch):
     run's arguments in `aicanon.kw`), the runs it would start recorded in
     `aicanon.started` instead of spawned, each with whether it is the
     owner's; the picks he applied that wait are `aicanon.approved`'s
-    artists, landed first in each run (`aicanon.landed`); the algorithmic
-    canon's release starts the next run on the caller's thread."""
+    artists, landed first in each run (`aicanon.landed`) or, the tier's
+    switch off, alone (`aicanon.landing`); the algorithmic canon's release
+    starts the next run on the caller's thread."""
     import types
     import canon
-    job = types.SimpleNamespace(runs=[], started=[], script=[], kw=None, approved=set(), landed=[])
+    job = types.SimpleNamespace(runs=[], started=[], script=[], kw=None, approved=set(), landed=[], landing=[])
 
     def stream(**kw):
         job.runs.append((kw["since"], kw["artists"], kw["on_wait"] is not None))
@@ -691,6 +692,7 @@ def aicanon(monkeypatch):
     monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: True)
     monkeypatch.setattr(settings_router, "_tell_library_streams", lambda *a: None)
     monkeypatch.setattr(settings_router, "_aicanon_spawn", job.started.append)
+    monkeypatch.setattr(settings_router, "_owner_picks_spawn", job.landing.append)
     monkeypatch.setattr(canon, "_on_algo_released", {"ai_canon": settings_router._aicanon_next})
     monkeypatch.setattr(canon, "_dump_lock_held", contextlib.contextmanager(lambda: (yield True)))
     return job
@@ -808,19 +810,22 @@ def test_the_tiers_gate_closed_drops_only_the_asks_the_owner_did_not_make():
     assert asks.take(False) is None and not asks.pending()
 
 
-def test_a_pick_the_owner_applied_that_waits_lands_first_in_a_run_of_his_whatever_the_switch(aicanon,
-                                                                                            monkeypatch):
+def test_a_pick_the_owner_applied_that_waits_lands_with_no_model_when_the_tier_is_off(aicanon, monkeypatch):
     """AI-CANON-UNSURE-1: the arrival that wakes an artist whose applied pick
-    waits starts a run that is his — the tier's switch off, after a restart
-    too (read off the memo, not memory) — and every run lands his picks
-    before it asks anything; the woken artists his yes is not on stay quiet
-    with the tier off."""
-    monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: False)
+    waits lands it — read off the memo, restarts and all. With the tier's
+    switch off it lands alone, no run and no model; the woken artists his
+    yes is not on stay quiet. With the switch on a run of them lands it
+    first, then asks what it asks."""
     aicanon.approved = {"p"}
-    assert settings_router.start_aicanon_job(artists={"p", "x"})
-    assert aicanon.started == [(None, ["p"], True)]
+    monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: False)
+    assert not settings_router.start_aicanon_job(artists={"p", "x"})
+    assert aicanon.started == [] and aicanon.landing == [["p"]]
+
+    monkeypatch.setattr(settings_router, "_aicanon_should_run", lambda: True)
+    assert settings_router.start_aicanon_job(artists={"p"})
+    assert aicanon.started == [(None, ["p"], False)]
     _go(aicanon, aicanon.started[0])
-    assert aicanon.landed == [["p"]] and aicanon.runs == [(None, ["p"], True)]
+    assert aicanon.landed == [["p"]] and aicanon.runs == [(None, ["p"], False)]
 
 
 def test_a_release_callback_that_fails_is_its_own_failure(monkeypatch, caplog):
