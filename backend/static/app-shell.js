@@ -23513,11 +23513,15 @@
   // that are away, which takes their albums when nothing else holds them.
   // "folder": "Forget this disk (folder) and its albums" — what it alone
   // holds, its disk out or in (LIBRARY-FOLDERS-1 §4.4), or the copies under
-  // no folder ("Elsewhere").
+  // no folder ("Elsewhere"). A plan of one folder (a folder's Rescan, its
+  // removal of what is away) names it in its body, the heading as the
+  // library's (FOLDER-AWAY-1 Q4): "Remove … from FLASH SG" would read as
+  // files deleted from the disk.
+  // A folder that is no disk goes by its path, said as the folder list says it
+  const _planPlace = p => (p.disk ? p.name : fmtPathForDisplay(p.name));
   function _prunePlanTitle(p) {
-    // a folder that is no disk goes by its path, said as the folder list says it
     if (p.kind === 'folder') return p.elsewhere ? 'Forget the albums elsewhere?'
-      : `Forget ${p.disk ? p.name : fmtPathForDisplay(p.name)} and its albums?`;
+      : `Forget ${_planPlace(p)} and its albums?`;
     if (p.kind === 'away') return 'Remove albums that are away?';
     return p.files ? 'Remove missing files?' : 'Remove the old copies?';
   }
@@ -23543,16 +23547,22 @@
       const gone = [];
       if (p.albums) gone.push(_count(p.albums, 'album', 'albums'));
       if (p.copies) gone.push(_count(p.copies, 'album copy (its album stays)', 'album copies (their albums stay)'));
-      return `The files of these albums were not found at the last Rescan.`
+      // the copies under no folder: no scan walks them, so they come back
+      // only with their folder added again
+      return (p.elsewhere
+          ? 'These albums are from a folder no longer in your library, and their files were not found at the last Rescan.'
+          : `The files of these albums were not found${p.name ? ` in ${_planPlace(p)}` : ''} at the last Rescan.`)
         + ` Removing them deletes ${_listed(gone.concat(also.map(x => x + ' that nothing else holds')))}.`
         + (p.albums ? ' Tracks you have played or analysed stay, without their album.'
                     : ' Tracks you have played or analysed stay.')
-        + ' If a drive or a folder is only disconnected, keep them and reconnect it first —'
-        + ' they come back by themselves at the next scan.';
+        + (p.elsewhere
+          ? ' If their folder is only disconnected, keep them and add it again — they come back at its first scan.'
+          : ' If a drive or a folder is only disconnected, keep them and reconnect it first —'
+            + ' they come back by themselves at the next scan.');
     }
     if (p.albums) also.push(_count(p.albums, 'album', 'albums'));
     const lines = [];
-    if (p.files)  lines.push(`Rescan did not find ${_count(p.files, 'file', 'files')} in your music folder.`);
+    if (p.files)  lines.push(`Rescan did not find ${_count(p.files, 'file', 'files')} in ${p.name ? _planPlace(p) : 'your music folder'}.`);
     if (p.copies) lines.push(`${_count(p.copies, 'album copy was', 'album copies were')} not found where ${p.copies === 1 ? 'it was' : 'they were'}, but each album has another copy — here or in an HQPlayer's library: the old entries go, the albums stay.`);
     if (also.length) lines.push(`Removing them also deletes ${_listed(also)} that nothing else holds.`);
     if (p.away)   lines.push(`${_count(p.away, 'album copy whose files were all missing was', 'album copies whose files were all missing were')} set aside as away; they stay.`);
@@ -23645,9 +23655,19 @@
   // under a folder of the library on one (folder.pullable).
   const SAFE_TO_PULL = 'Sautium only reads this disk and writes nothing to it. '
     + 'You can unplug it at any time.';
+  // A place's copies away (a folder's `away_copies`, Elsewhere's), each an
+  // album's folder whose files the last Rescan did not find: its line, and
+  // its own removal (FOLDER-AWAY-1, the owner's words).
+  const _awayLine = n => (n ? `<div class="folder-away">${escapeProfileHtml(_count(n, 'album', 'albums'))} away</div>` : '');
+  const _removeAwayLabel = n => (n === 1 ? 'Remove the album away' : `Remove the ${fmtNum(n)} albums away`);
   // A folder's row. `streams`: what its albums do while it is out — stream
-  // where this node streams, else wait (lib.streams).
-  function _folderRow(f, streams) {
+  // where this node streams, else wait (lib.streams). Its acts, by use: its
+  // Rescan (only where the library has `several` folders — with one it is
+  // the library's own), the removal of its copies away, Forget. The first
+  // two are offered while no scan runs (`idle`, the Away row's rule), and
+  // wait while the folder is out (paintLibraryFolders); Forget asks nothing
+  // of the folder's state.
+  function _folderRow(f, streams, { several = false, idle = true } = {}) {
     const what = f.disk ? 'disk' : 'folder';
     const counts = `${_count(f.albums, 'album', 'albums')} · ${_count(f.tracks, 'track', 'tracks')}`;
     const sub = !f.connected
@@ -23655,17 +23675,24 @@
                  : `Its albums cannot play until the ${what} is back.`)
       : f.pullable ? SAFE_TO_PULL : '';
     const [head, under] = f.disk ? f.name.split(' · ') : [fmtPathForDisplay(f.name), ''];
-    const forget = f.forgettable
-      ? `<div class="folder-actions"><button class="profile-btn secondary" type="button" data-action="forget-folder" data-folder-id="${Number(f.id)}">Forget this ${what} and its albums</button></div>`
-      : '';
+    const id = f.id == null ? null : Number(f.id);
+    const acts = [
+      idle && several && id !== null
+        ? `<button class="profile-btn secondary" type="button" data-action="rescan-folder" data-folder-id="${id}">Rescan</button>` : '',
+      idle && f.away_copies && id !== null
+        ? `<button class="profile-btn secondary" type="button" data-action="remove-folder-away" data-folder-id="${id}">${_removeAwayLabel(f.away_copies)}</button>` : '',
+      f.forgettable
+        ? `<button class="profile-btn secondary" type="button" data-action="forget-folder" data-folder-id="${id}">Forget this ${what} and its albums</button>` : '',
+    ].join('');
     return `
-      <div class="form-row stacked folder-row${f.connected ? '' : ' is-out'}" data-folder-row="${Number(f.id) || ''}">
+      <div class="form-row stacked folder-row${f.connected ? '' : ' is-out'}" data-folder-row="${id || ''}">
         <div class="row-stack">
           <span class="row-stack-label"><span class="status-dot ${f.connected ? 'green' : 'dim'}"></span>${escapeProfileHtml(head)}${under ? `<span class="folder-under">${escapeProfileHtml(under)}</span>` : ''}</span>
         </div>
         <div class="row-stack-value">${f.connected ? '' : '<span class="folder-state">Not connected · </span>'}<span class="folder-counts">${escapeProfileHtml(counts)}</span></div>
+        ${_awayLine(f.away_copies)}
         ${sub ? `<div class="row-stack-sub">${escapeProfileHtml(sub)}</div>` : ''}
-        ${forget}
+        ${acts ? `<div class="folder-actions">${acts}</div>` : ''}
       </div>`;
   }
   // A disk plugged in that the library never had (backend
@@ -23686,20 +23713,27 @@
         </div>
       </div>`;
   }
-  function _elsewhereRow(e) {
+  // The copies under no folder: their copies away go with no folder to
+  // wait for; nothing of them is walked, so no Rescan.
+  function _elsewhereRow(e, idle = true) {
+    const remove = idle && e.away_copies
+      ? `<button class="profile-btn secondary" type="button" data-action="remove-elsewhere-away">${_removeAwayLabel(e.away_copies)}</button>` : '';
     return `
       <div class="form-row stacked folder-row is-out">
         <div class="row-stack"><span class="row-stack-label">Elsewhere</span></div>
         <div class="row-stack-value"><span class="folder-counts">${escapeProfileHtml(`${_count(e.albums, 'album', 'albums')} · ${_count(e.tracks, 'track', 'tracks')}`)}</span></div>
+        ${_awayLine(e.away_copies)}
         <div class="row-stack-sub">Albums from a folder no longer in your library.</div>
-        <div class="folder-actions"><button class="profile-btn secondary" type="button" data-action="forget-elsewhere">Forget them</button></div>
+        <div class="folder-actions">${remove}<button class="profile-btn secondary" type="button" data-action="forget-elsewhere">Forget them</button></div>
       </div>`;
   }
-  function _foldersBlock(lib) {
+  // `idle`: no scan runs — a folder's Rescan and removal are offered then
+  function _foldersBlock(lib, idle) {
     const folders = lib.folders || [];
+    const several = folders.length > 1;
     const rows = (lib.new_disks || []).map(_newDiskRow).join('')
-      + folders.map(f => _folderRow(f, !!lib.streams)).join('')
-      + (lib.elsewhere ? _elsewhereRow(lib.elsewhere) : '');
+      + folders.map(f => _folderRow(f, !!lib.streams, { several, idle })).join('')
+      + (lib.elsewhere ? _elsewhereRow(lib.elsewhere, idle) : '');
     const add = lib.music_folder === 'pick'
       ? `<button class="manage-tokens-row" type="button" data-action="add-folder" data-guide="music_folder"><span class="add-folder">${PROFILE_ICONS.plus}Add a folder</span><span class="chev">›</span></button>`
       : `<div class="helper-line">${escapeProfileHtml(FOLDERS_ADDED_ELSEWHERE[lib.music_folder] || '')}</div>`;
@@ -23711,19 +23745,43 @@
         ${add}
       </section>`;
   }
+  // The places whose copies away can go now — each folder that answers and
+  // holds some, and Elsewhere — and how many copies they hold: the Away
+  // row's button is theirs, drawn where two or more can go (with one, its
+  // own row's button alone) and counting what its question will (the
+  // owner's Q3: "Remove all 4 albums away" while 2 of 6 wait).
+  function _awayNow(lib) {
+    const held = (lib.folders || []).filter(f => f.connected && f.away_copies).map(f => f.away_copies)
+      .concat(lib.elsewhere && lib.elsewhere.away_copies ? [lib.elsewhere.away_copies] : []);
+    return { places: held.length, copies: held.reduce((a, b) => a + b, 0) };
+  }
+  // drawn with two places, so two copies or more; a wake while a worker runs
+  // may leave one before the screen is drawn again
+  const _removeAllLabel = n => (n === 1 ? 'Remove the album away' : `Remove all ${fmtNum(n)} albums away`);
   // Scan for new and Rescan wait while no folder of the library answers —
-  // the node refuses a scan then; the Away row's Remove while every copy
-  // away waits for a disk that is out (`away.waiting`), with the line saying
-  // how many wait.
+  // the node refuses a scan then; a folder's Rescan and its removal of what
+  // is away while that folder is out. The Away row's Remove says what can go
+  // now, with the line saying how many wait for a disk that is out
+  // (`away.waiting`); the screen is drawn again when its places change, and
+  // until then (a wake while a worker runs) a Remove left with nothing to
+  // take waits.
   function paintLibraryFolders(lib) {
     const folders = lib.folders || [];
     const none = folders.length > 0 && folders.every(f => !f.connected);
     document.querySelectorAll('[data-action="scan"], [data-action="scan-prune"]')
       .forEach(btn => { if (btn.disabled !== none) btn.disabled = none; });
+    const answers = new Set(folders.filter(f => f.connected).map(f => String(f.id)));
+    document.querySelectorAll('[data-action="rescan-folder"], [data-action="remove-folder-away"]').forEach(btn => {
+      const out = !answers.has(btn.dataset.folderId);
+      if (btn.disabled !== out) btn.disabled = out;
+    });
     const away = lib.away || {};
-    const allWait = !!away.copies && away.waiting === away.copies;
+    const now = _awayNow(lib).copies;
     const remove = document.querySelector('[data-action="remove-away"]');
-    if (remove && remove.disabled !== allWait) remove.disabled = allWait;
+    if (remove) {
+      if (now && remove.textContent !== _removeAllLabel(now)) remove.textContent = _removeAllLabel(now);
+      if (remove.disabled !== !now) remove.disabled = !now;
+    }
     const awayWhy = document.querySelector('[data-away-why]');
     if (awayWhy) {
       const line = away.waiting
@@ -23999,9 +24057,12 @@
     `;
 
     // Copies a Rescan found none of the files of stay in the library, away,
-    // until they come back or the owner removes them — here, or at the
-    // Rescan's question for a copy whose album another copy holds.
+    // until they come back or the owner removes them — on their folder's row
+    // (Elsewhere's), here all at once where two places or more can go now,
+    // or at the Rescan's question for a copy whose album another copy holds.
     const away = lib.away || {};
+    const awayNow = _awayNow(lib);
+    const summed = awayNow.places > 1;
     const awayRow = !away.copies ? '' : `<section class="settings-group">
       <div class="form-group">
         <div class="form-row stacked">
@@ -24009,12 +24070,12 @@
             <span class="row-stack-label">Away</span>
             <span class="row-stack-value" data-library-away>${escapeProfileHtml(_awayCount(away))}</span>
           </div>
-          <div class="row-stack-sub">Their files were not found at the last Rescan. They stay in your library until you remove them, and come back by themselves when a scan finds their files.</div>
+          <div class="row-stack-sub">Their files were not found at the last Rescan. They stay in your library until you remove them${summed ? '' : ' under Music folders'}, and come back by themselves when a scan finds their files.</div>
         </div>
       </div>
-      ${scanRunning ? '' : `
+      ${scanRunning || !summed ? '' : `
       <div class="btn-row single">
-        <button class="btn btn-secondary" data-action="remove-away">Remove albums that are away</button>
+        <button class="btn btn-secondary" data-action="remove-away">${_removeAllLabel(awayNow.copies)}</button>
       </div>
       <div class="helper-line" data-away-why hidden></div>`}
     </section>`;
@@ -24126,7 +24187,7 @@
     // box" case this exists for. The first import is always this button;
     // after it the output re-checks the library on every attach.
     paintBody(body, `
-        ${_foldersBlock(lib)}
+        ${_foldersBlock(lib, !scanRunning)}
 
         ${isEmpty ? '' : `<section class="settings-group">
           <div class="form-group">
@@ -24160,20 +24221,26 @@
       if (refused) notices.toast({ kind: 'error', key: 'library.folders', title: 'Not added', text: escapeProfileHtml(refused) });
       render();
     }));
-    // "Forget this disk (folder) and its albums": the node plans what it
-    // alone holds, and the plan is asked as every removal is (_askPrunePlan)
-    const forget = url => e => onceInFlight(e.currentTarget, async () => {
+    // "Forget this disk (folder) and its albums", a place's removal of its
+    // copies away and the Away row's of all: the node plans it, and the plan
+    // is asked as every removal is (_askPrunePlan); a refusal is a toast
+    const planRemoval = (url, title) => e => onceInFlight(e.currentTarget, async () => {
       const r = await fetch(url, { method: 'POST' });
       if (!r.ok) {
         const d = await r.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'library.prune', title: 'Forget',
+        notices.toast({ kind: 'error', key: 'library.prune', title,
                         text: escapeProfileHtml(d.detail || `HTTP ${r.status}`) });
       }
       render();
     });
-    root.querySelectorAll('[data-action="forget-folder"]').forEach(el => el.addEventListener('click',
-      forget(`/api/settings/library/folders/${encodeURIComponent(el.dataset.folderId)}/forget`)));
-    onAction('[data-action="forget-elsewhere"]', forget('/api/settings/library/elsewhere/forget'));
+    const byFolder = (sel, url, title) => root.querySelectorAll(sel).forEach(el => el.addEventListener('click',
+      planRemoval(`/api/settings/library/folders/${encodeURIComponent(el.dataset.folderId)}/${url}`, title)));
+    byFolder('[data-action="forget-folder"]', 'forget', 'Forget');
+    onAction('[data-action="forget-elsewhere"]', planRemoval('/api/settings/library/elsewhere/forget', 'Forget'));
+    byFolder('[data-action="remove-folder-away"]', 'away/remove', 'Albums away');
+    onAction('[data-action="remove-elsewhere-away"]',
+             planRemoval('/api/settings/library/elsewhere/away/remove', 'Albums away'));
+    onAction('[data-action="remove-away"]', planRemoval('/api/settings/library/away/remove', 'Albums away'));
     // A refused start says why: the folder unreachable, a scan already
     // running, the benchmark measuring.
     const startScan = query => e => onceInFlight(e.currentTarget, async () => {
@@ -24187,15 +24254,9 @@
     });
     onAction('[data-action="scan"]',       startScan(''));
     onAction('[data-action="scan-prune"]', startScan('?prune=true'));
-    onAction('[data-action="remove-away"]', e => onceInFlight(e.currentTarget, async () => {
-      const r = await fetch('/api/settings/library/away/remove', { method: 'POST' });
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}));
-        notices.toast({ kind: 'error', key: 'library.prune', title: 'Albums away',
-                        text: escapeProfileHtml(d.detail || `HTTP ${r.status}`) });
-      }
-      render();
-    }));
+    // A folder's Rescan: only it is walked, and only its removals asked
+    root.querySelectorAll('[data-action="rescan-folder"]').forEach(el => el.addEventListener('click',
+      startScan(`?prune=true&folder_id=${encodeURIComponent(el.dataset.folderId)}`)));
     onAction('[data-action="enrich"]',     async () => { await fetch('/api/settings/library/enrich',        { method: 'POST' }); render(); });
     // Re-analyze synced audio (a sharing setting, drawn here beside the
     // analysis it governs): the switch reads its own state and its writes
@@ -24317,7 +24378,7 @@
   // the drawn screen (data-library-drawn) so a wake can tell.
   function _libraryDrawn(lib) {
     return encodeURIComponent(JSON.stringify([
-      (lib.folders || []).map(f => [f.id, f.connected, f.albums, f.tracks, f.forgettable, f.pullable]),
+      (lib.folders || []).map(f => [f.id, f.connected, f.albums, f.tracks, f.forgettable, f.pullable, f.away_copies]),
       (lib.new_disks || []).map(d => [d.path, d.audio_files]), lib.elsewhere || null, !!lib.streams,
       ((lib.away || {}).copies || 0) > 0, !!lib.last_scan_at]));
   }

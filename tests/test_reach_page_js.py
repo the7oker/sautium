@@ -326,24 +326,31 @@ FOLDERS = "\n".join([
     "const _count = (n, one, many) => `${fmtNum(n)} ${n === 1 ? one : many}`;",
     "const escapeProfileHtml = s => String(s).replace(/</g, '&lt;');",
     "const fmtPathForDisplay = s => s;",
-    _block("function _folderRow(f, streams) {"),
+    _block("const _awayLine = ", ";\n"),
+    _block("const _removeAwayLabel = ", ";\n"),
+    _block("function _folderRow(f, streams, { several = false, idle = true } = {}) {"),
+    _block("function _awayNow(lib) {"),
+    _block("const _removeAllLabel = ", ";\n"),
     _block("function paintLibraryFolders(lib) {"),
 ])
 
 FOLDERS_DRIVER = FOLDERS + r"""
 const buttons = [{ disabled: false }, { disabled: false }];
-const remove = { disabled: false };
+const own = [{ dataset: { folderId: '1' }, disabled: false }, { dataset: { folderId: '2' }, disabled: false }];
+const remove = { disabled: false, textContent: '' };
 const why = { textContent: '', hidden: true };
 const document = { querySelectorAll: sel => {
+    if (sel === '[data-action="rescan-folder"], [data-action="remove-folder-away"]') return own;
     if (sel !== '[data-action="scan"], [data-action="scan-prune"]') throw new Error(sel);
     return buttons; },
   querySelector: sel => ({ '[data-action="remove-away"]': remove, '[data-away-why]': why })[sel] };
 const disk = (id, connected) => ({ id, name: `STICK <${id}> · Music`, disk: true, connected, albums: 9,
-                                   tracks: 94, forgettable: true, pullable: connected });
+                                   tracks: 94, forgettable: true, pullable: connected, away_copies: 1 });
 const cases = %(cases)s;
 console.log(JSON.stringify(cases.map(([folders, away, streams]) => {
   paintLibraryFolders({ folders, away });
-  return { scan: buttons.map(b => b.disabled), remove: remove.disabled, why: why.hidden ? null : why.textContent,
+  return { scan: buttons.map(b => b.disabled), own: own.map(b => b.disabled), remove: remove.disabled,
+           label: remove.textContent, why: why.hidden ? null : why.textContent,
            rows: folders.map(f => _folderRow(f, streams)) };
 })));
 """
@@ -353,8 +360,8 @@ def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_non
     """LIBRARY-FOLDERS-1: a folder not connected is a dimmed row saying what
     its albums do meanwhile — stream where this node streams, else wait —
     never a red row; "Scan for new" and "Rescan" wait only while no folder
-    answers; the Away row's Remove while every copy away waits for a disk
-    that is out, the line saying how many wait."""
+    answers; the Away row's Remove while no copy away can go now (FOLDER-
+    AWAY-1: it counts what can), the line saying how many wait."""
     out = _node(FOLDERS_DRIVER % {"cases": json.dumps([
         [[{"id": 1, "connected": True}, {"id": 2, "connected": False}], {"copies": 2, "waiting": 1}, True],
         [[{"id": 1, "connected": False}, {"id": 2, "connected": False}], {"copies": 2, "waiting": 2}, False],
@@ -365,15 +372,18 @@ def test_the_folder_list_says_each_folders_state_and_the_scans_wait_only_for_non
     one_out, all_out, none = out
     assert (one_out["scan"], one_out["remove"], one_out["why"]) == (
         [False, False], False, "1 copy waits for a disk that is not connected.")
+    # a folder's own Rescan and removal wait while it is out; the Away row's
+    # Remove counts what can go now (FOLDER-AWAY-1 Q3)
+    assert (one_out["own"], one_out["label"]) == ([False, True], "Remove the album away")
     connected, out_row = one_out["rows"]
     assert "status-dot green" in connected and "safe" in connected and "is-out" not in connected
     assert "STICK &lt;1>" in connected and "9 albums · 94 tracks" in connected
     assert "Forget this disk and its albums" in connected               # one removal, in or out (Q2)
     assert "is-out" in out_row and "status-dot dim" in out_row and "Not connected · " in out_row
     assert "Its albums stream until the disk is back" in out_row and "kind-error" not in out_row
-    assert (all_out["scan"], all_out["remove"]) == ([True, True], True)
+    assert (all_out["scan"], all_out["own"], all_out["remove"]) == ([True, True], [True, True], True)
     assert "Its albums cannot play until the disk is back." in all_out["rows"][0]
-    assert (none["scan"], none["remove"], none["why"]) == ([False, False], False, None)
+    assert (none["scan"], none["remove"], none["why"]) == ([False, False], True, None)
 
 
 REACH = "\n".join([

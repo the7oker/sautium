@@ -741,8 +741,9 @@ def _the_drive_leaves(library):
 
 def test_a_yes_with_the_folder_gone_is_refused_and_the_question_waits(
         cur, library, main_module, monkeypatch):
-    """Refused where the scan is, before the plan is taken: the question is
-    still true once the disk is back (PI-NODE-2E F23, Q6)."""
+    """Refused where the scan is, before the plan is taken, in a removal's own
+    words: the question is still true once the disk is back (PI-NODE-2E F23,
+    Q6; FOLDER-AWAY-1 Q5)."""
     from fastapi import HTTPException
     _a_file_missing_beside(cur, library)
     state = _rescan(main_module, monkeypatch)
@@ -753,7 +754,7 @@ def test_a_yes_with_the_folder_gone_is_refused_and_the_question_waits(
         asyncio.run(main_module.scan_prune(plan_id=plan_id, remove=True))
 
     assert refused.value.status_code == 409
-    assert refused.value.detail == scanner.unreachable_words()
+    assert refused.value.detail == scanner.REMOVAL_UNREACHABLE
     assert state["running"] is False
     assert state["prune_plan"]["id"] == plan_id
     assert _files(cur) == ["A/01.flac", "A/02.flac"]
@@ -780,7 +781,7 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
         _answer(main_module, plan_id, True)
 
     assert state["result"]["prune"]["pruned"] == 0
-    assert state["result"]["prune"]["refused"] == scanner.unreachable_words()
+    assert state["result"]["prune"]["refused"] == scanner.REMOVAL_UNREACHABLE
     assert state["result"]["plan_id"] == plan_id
     assert state["progress"] == ("Nothing removed: no folder of these files is connected. "
                                  "Reconnect it, then Rescan")
@@ -795,8 +796,9 @@ def test_a_drive_that_leaves_after_the_yes_removes_nothing_and_says_so(
 
 def test_removing_the_albums_away_is_refused_while_the_folder_is_gone(
         cur, library, main_module, heard):
-    """The Away row's Remove, refused as a scan is: the same 409 and the
-    same sentence, and no plan made (PI-NODE-2E F23)."""
+    """The Away row's Remove, refused where a scan is: the same 409, a
+    removal's own sentence (FOLDER-AWAY-1 Q5), and no plan made (PI-NODE-2E
+    F23)."""
     from fastapi import HTTPException
     _owned_file(cur)
     cur.execute("UPDATE album_variants SET absent_since = now()")
@@ -805,7 +807,7 @@ def test_removing_the_albums_away_is_refused_while_the_folder_is_gone(
         asyncio.run(settings_router.remove_away())
 
     assert refused.value.status_code == 409
-    assert refused.value.detail == scanner.unreachable_words()
+    assert refused.value.detail == scanner.REMOVAL_UNREACHABLE
     assert main_module._scan_state["running"] is False
     assert main_module._scan_state["prune_plan"] is None
     assert heard() == ["sautium_notices"]         # the look's news
@@ -830,7 +832,7 @@ def test_a_rescan_judges_its_folders_alone_and_a_row_under_none_is_elsewhere(
                 "WHERE t.title = 'Old copy'", (old.as_posix(),))
     state = _rescan(main_module, monkeypatch)
     assert state["prune_plan"] is None
-    assert asyncio.run(settings_router._library_state())["elsewhere"] == {"albums": 1, "tracks": 1}
+    assert asyncio.run(settings_router._library_state())["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0}
 
     asyncio.run(main_module.scan_forget(None))
     assert _wait_until(lambda: not state["running"])
