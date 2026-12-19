@@ -5998,6 +5998,8 @@
   const SVG_KEBAB = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
   const SVG_PLUS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const SVG_PLAY = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a1 1 0 001.5.87l11-6.8a1 1 0 000-1.74l-11-6.8A1 1 0 008 5.2z"/></svg>';
+  // Now Playing's radio toggle's glyph (#npRadioBtn), at the play triangle's size
+  const SVG_RADIO = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6.5L17 2.5"/><rect x="3" y="9" width="18" height="11" rx="1.5"/><circle cx="16" cy="14.5" r="2.5"/><line x1="6" y1="13" x2="11" y2="13"/><line x1="6" y1="16.5" x2="11" y2="16.5"/></svg>';
   const SVG_DISC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.4"/></svg>';
 
   // Sort spec for the Artist screen's Albums block. Each entry maps
@@ -7335,6 +7337,27 @@
         `;
   }
 
+  // A session page's actions: Play — Resume at the stop (wireSessionDot) —
+  // and Queue, an Album button between them where one album is behind every
+  // slot. A radio's Play and Resume run its station on from the slot chosen
+  // (B-495): the button wears Now Playing's radio glyph, and a station has
+  // no Album button, whatever its snapshot holds. Queue appends the slots.
+  function sessionActions(d, count, singleAlbumId) {
+    const radio = d.origin === 'radio';
+    const albumId = radio ? null : singleAlbumId;
+    return `
+      <div class="album-actions${albumId ? ' has-album' : ''}">
+        <button class="btn-primary" type="button" data-action="play-session"${count ? '' : ' disabled'}>${radio ? SVG_RADIO : SVG_PLAY} <span data-play-label>Play</span></button>
+        ${albumId ? `
+          <button class="btn-secondary album-open-btn" type="button" data-album-id="${escapeHtml(albumId)}">
+            <span class="btn-icon">${SVG_DISC}</span><span class="btn-label">Album</span>
+          </button>` : ''}
+        <button class="btn-secondary album-queue-btn" type="button" data-action="queue-session"${count ? '' : ' disabled'}>
+          <span class="btn-icon">${SVG_PLUS}</span><span class="btn-label">Queue</span>
+        </button>
+      </div>`;
+  }
+
   // Listening-history session detail. Modelled on renderAlbum's
   // .detail-screen — the same hero / title / artist / meta / actions /
   // tracklist anatomy — but the context comes from the snapshot's CONTENT,
@@ -7489,16 +7512,7 @@
                target="_blank" rel="noopener">listenbrainz</a>` : ''}
         </div>
       </div>
-      <div class="album-actions${singleAlbumId ? ' has-album' : ''}">
-        <button class="btn-primary" type="button" data-action="play-session"${count ? '' : ' disabled'}>${SVG_PLAY} <span data-play-label>Play</span></button>
-        ${singleAlbumId ? `
-          <button class="btn-secondary album-open-btn" type="button" data-album-id="${escapeHtml(singleAlbumId)}">
-            <span class="btn-icon">${SVG_DISC}</span><span class="btn-label">Album</span>
-          </button>` : ''}
-        <button class="btn-secondary album-queue-btn" type="button" data-action="queue-session"${count ? '' : ' disabled'}>
-          <span class="btn-icon">${SVG_PLUS}</span><span class="btn-label">Queue</span>
-        </button>
-      </div>
+      ${sessionActions(d, count, singleAlbumId)}
       </div>
       <div class="album-tracklist">${
         count ? trackParts.join('')

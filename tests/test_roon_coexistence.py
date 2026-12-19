@@ -937,7 +937,7 @@ def test_the_radios_clear_while_roon_holds_hqplayer_is_the_queues_alone(fake, li
     mgr, b, roon, spot = _roon_holds_the_spot(fake, monkeypatch)
     try:
         n = _mark(fake, roon)
-        mgr.clear_for_radio(lambda: None)
+        mgr.clear_for_radio(lambda: None, station=lambda: None)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 2)
         assert _node_commands(fake, n, roon) == [] and fake.state == PLAYING
@@ -2850,7 +2850,7 @@ def test_p1_the_persons_words_for_the_queue_while_hqplayer_rests_on_roons_stream
         elif word == "replace":
             mgr.replace_queue([_item("E:/Music/C/01.flac", 21), _item("E:/Music/C/02.flac", 22)], play=False)
         else:
-            mgr.clear_for_radio(lambda: None)
+            mgr.clear_for_radio(lambda: None, station=lambda: None)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 2)
         sent, held = _node_commands(fake, n, roon), list(fake.playlist)
@@ -5394,7 +5394,7 @@ def test_a_the_persons_queue_words_in_f7s_state_send_roons_playlist_nothing(fake
         elif word == "replace":
             mgr.replace_queue([_item("E:/Music/C/01.flac", 21), _item("E:/Music/C/02.flac", 22)], play=False)
         else:
-            mgr.clear_for_radio(lambda: None)
+            mgr.clear_for_radio(lambda: None, station=lambda: None)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 3, limit=15)
         sent, held = _node_commands(fake, n, roon), list(fake.playlist)

@@ -2581,7 +2581,6 @@ def play_track(req: PlayTrackRequest):
             manager.queue, 'track', seed_media_file_id=req.track_id))
         if left:
             raise HTTPException(status_code=404, detail="Nothing in that list streams here")
-        _exit_radio_mode()
         if not added:
             raise HTTPException(
                 status_code=503,
@@ -2673,7 +2672,6 @@ def _play_album_rows(best_album: dict):
             seed_media_file_id=next((r["id"] for r in rows if r["id"] is not None
                                      and r["location"] == "local"), None),
             seed_track_id=items[0].track_id if items[0].media_file_id is None else None))
-        _exit_radio_mode()
 
         if added < len(items):
             raise HTTPException(
@@ -3522,7 +3520,6 @@ def play_phantom_album(req: PlayPhantomAlbumRequest):
             archive=lambda: sessions.rotate_session(
                 manager.queue, 'album', origin_album_id=str(req.album_id),
                 seed_track_id=head.track_id))
-        _exit_radio_mode()
     except Exception as e:
         raise _output_error(e)
     return _tapped(queries, items[:added], left, album=queries[0].album, artist=queries[0].artist)
@@ -3557,7 +3554,6 @@ def play_phantom_track(req: PlayPhantomTrackRequest):
                                             archive=lambda: sessions.rotate_session(
                                                 manager.queue, 'track', seed_track_id=req.track_id,
                                                 origin_album_id=req.album_id))
-        _exit_radio_mode()
     except Exception as e:
         raise _output_error(e)
     return _tapped([q], items[:added], left, title=q.title, artist=q.artist, album=q.album)
@@ -3904,7 +3900,8 @@ def _excerpt_only(track_id: str) -> bool:
 
 
 def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = True,
-                   fill: bool = False, start: Optional[tuple] = None) -> list:
+                   fill: bool = False, start: Optional[tuple] = None,
+                   station: Optional[set] = None) -> list:
     """Replace the queue with these segments, every slot at once (and start
     it, once the queue lock is let go). `archive`, the caller's session
     rotation, runs once the output has taken the queue, before the commit
@@ -3917,7 +3914,12 @@ def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = 
     automatic fill's slots (_segment_items). `start` — (the request's
     tracks in order, the place of the start among them, its second) — is
     where the play starts (_start_item); nothing kept from there on is
-    refused (404)."""
+    refused (404).
+
+    `station`: the new queue runs on as a radio station that has queued these
+    tracks already (a radio session replayed, B-495); None, it is a fixed
+    list and radio goes off — the replace's commit sets either
+    (PlaybackManager._set_station)."""
     items, left = _segment_items(segments, fill=fill)
     if not items:
         raise HTTPException(status_code=404, detail="Nothing in that list streams here")
@@ -3932,12 +3934,13 @@ def _play_segments(segments: list, *, archive: Callable[[], None], play: bool = 
         elif second and head.source.get("kind") == "track" and _excerpt_only(head.track_id):
             second = 0.0        # it plays as the 30 s excerpt now: a second past it is none
         begin = (head, second)
-    added, _gen = manager.replace_queue(items, play=play, archive=archive, start=begin)
+    added, _gen = manager.replace_queue(
+        items, play=play, archive=archive, start=begin,
+        station=_station(station, items[-1].artist) if station is not None else None)
     if not added:
         raise HTTPException(
             status_code=503,
             detail="The playback output did not accept the track — try again.")
-    _exit_radio_mode()
     return left
 
 
@@ -4102,11 +4105,16 @@ def _session_segments(session_id: str) -> tuple[list, int, list]:
 @router.post("/play-session")
 def play_session(req: PlaySessionRequest):
     """Replace the queue with a listening-history snapshot and play it — the
-    session screen's Play. The listen keeps its archived origin (an album
-    session replays as that album, a track session as that track), except
-    radio: the snapshot is a static list now, not a station, so it is a mix."""
+    session screen's Play and Resume. The listen keeps its archived origin:
+    an album session replays as that album, a track session as that track, a
+    mix under its name, and a radio runs on as its station (B-495) — the
+    snapshot played from the slot chosen as any other, every track of it
+    counted as queued by the station already, so the refill observer adds
+    batches near the queue's end as for a station started by hand and none
+    of the snapshot comes back."""
     header = _db_query_one("""
-        SELECT origin, title, origin_album_id::text AS origin_album_id
+        SELECT origin, title, origin_album_id::text AS origin_album_id,
+               seed_track_id::text AS seed_track_id, seed_media_file_id
         FROM listening_sessions
         WHERE id = %(id)s::uuid AND ended_at IS NOT NULL
     """, {"id": req.session_id})
@@ -4127,9 +4135,25 @@ def play_session(req: PlaySessionRequest):
         _ensure_streaming_ready()
 
     head_kind, head_items = segments[0]
-    origin = "mix" if header["origin"] == "radio" else header["origin"]
+    origin = header["origin"]
+    tids = [tid for _pos, tid in slots]
+    station = None
+    if origin == "radio":
+        # Never queued again: every track of the snapshot, those before the
+        # start too, and its seed. What a batch is seeded by is radio's own
+        # rule — the track playing when the refill fires, a track of the
+        # snapshot at the first one — so a seed gone (NULL) changes nothing.
+        station = set(tids) | ({header["seed_track_id"]} if header["seed_track_id"] else set())
 
     def archive() -> None:
+        if station is not None:
+            # The station's seed and name kept: the seed titles its card, and
+            # with the seed gone the name it had stands
+            sessions.rotate_session(manager.queue, origin,
+                                    seed_track_id=header["seed_track_id"],
+                                    seed_media_file_id=header["seed_media_file_id"],
+                                    title=header["title"])
+            return
         sessions.rotate_session(
             manager.queue, origin,
             origin_album_id=header["origin_album_id"],
@@ -4138,14 +4162,12 @@ def play_session(req: PlaySessionRequest):
                                 else None),
             seed_track_id=(slots[at][1] if at is not None
                            else None if head_kind == "owned" else head_items[0].track_id),
-            # A mix keeps the name it was archived under (a radio, replaying
-            # as a static mix, keeps its seed's); album and track cards are
-            # recomputed from their origin and need nothing carried.
+            # A mix keeps the name it was archived under; album and track
+            # cards are recomputed from their origin and need nothing carried.
             title=(header["title"] if origin == "mix" else None))
 
-    tids = [tid for _pos, tid in slots]
     try:
-        left = _play_segments(segments, archive=archive,
+        left = _play_segments(segments, archive=archive, station=station,
                               start=(tids, at, req.start.seconds) if at is not None else None)
     except HTTPException:
         raise
@@ -4278,7 +4300,6 @@ def play_tracks(req: PlayTracksRequest):
         wanted = len(rows) - len(left)
         if not wanted:
             raise HTTPException(status_code=404, detail="Nothing in that list streams here")
-        _exit_radio_mode()
         if added < wanted:
             raise HTTPException(
                 status_code=503,
@@ -4635,8 +4656,6 @@ def radio_start(req: RadioStartRequest):
     fetch lane's. Owned only, the first batch is built here (no provider is
     asked): nothing of the owner's like the seed is said at once, with the
     switch that would mix others in, before the queue is touched."""
-    global _radio_played, _radio_refilling, _radio_last_artist, _radio_dry_seed
-
     if not _radio_start_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="Radio is already starting.")
     try:
@@ -4646,8 +4665,6 @@ def radio_start(req: RadioStartRequest):
 
 
 def _radio_start(req: RadioStartRequest):
-    global _radio_played, _radio_refilling, _radio_last_artist, _radio_dry_seed
-
     # Seed by track UUID (a streamed phantom row has no media_file) or by
     # media_file_id (owned). Either way radio keys on the track's CLAP embedding.
     if req.track_uuid:
@@ -4697,19 +4714,16 @@ def _radio_start(req: RadioStartRequest):
     # be asked (HQPlayer building, the output lent or gone) refuses with
     # history intact. seed_uuid is resolved for BOTH an owned (req.track_id) and a
     # phantom (req.track_uuid) seed — the logical seed, so a radio started
-    # from a streamed track gets a proper session card.
+    # from a streamed track gets a proper session card. The clear's commit
+    # makes the queue a station, the refill held there until the first batch
+    # lands: the fill below is that batch, and releases it.
     try:
         gen = manager.clear_for_radio(
             lambda: sessions.rotate_session(manager.queue, 'radio', seed_track_id=seed_uuid,
-                                            seed_media_file_id=req.track_id))
+                                            seed_media_file_id=req.track_id),
+            _station({seed_uuid}, seed_row["artist"], filling=True))
     except (BrokenPipeError, ConnectionError, OSError) as e:
         raise _output_error(e)
-
-    _radio_played = {seed_uuid}
-    _radio_last_artist = seed_row["artist"]
-    _radio_dry_seed = None
-    _radio_refilling = True                 # hold the refill until the first batch lands
-    manager.set_radio_mode(True)            # flips the UI toggle via SSE at once
 
     threading.Thread(target=_radio_fill, args=(seed_uuid, gen, first),
                      daemon=True, name="radio-fill").start()
@@ -4721,18 +4735,32 @@ def radio_stop():
     """Flip radio mode off. The queue is left alone — radio's
     'replace' behaviour only happens on start, and turning it off
     just means future track-ends won't trigger an append."""
-    _exit_radio_mode()
+    manager.set_radio_mode(False)
     return {"ok": True, "radio_mode": False}
 
 
-def _exit_radio_mode() -> None:
-    """Drop the radio flag and wake SSE so the Now Playing toggle
-    snaps off immediately. Called from every endpoint that
-    replaces the queue with explicit user-picked content (play-
-    track, play-album, play-tracks, play-similar). Append-only
-    paths like queue-tracks don't touch the flag — they extend
-    the radio rather than ending it."""
-    manager.set_radio_mode(False)
+def _station(played: set, last_artist: Optional[str], *,
+             filling: bool = False) -> Callable[[], None]:
+    """The radio entry — the one way a queue becomes a station: radio's
+    start (clear_for_radio) and a radio session played again (replace_queue,
+    B-495) hand it to the commit that makes the queue, which runs it under
+    the queue lock as that queue stands, then turns the flag on
+    (PlaybackManager._set_station). It sets the station's memory: the tracks
+    it has queued, never queued again; the artist at its tail, whom the next
+    batch does not open with; no seed found dry yet; and with `filling`, a
+    first batch on its way, the refill held until that batch lands. Every
+    other replace's commit — play-track, play-album, play-tracks,
+    play-entities, play-similar, the phantom plays, a session that is no
+    radio — turns radio off; append-only paths like queue-tracks leave the
+    flag alone, they extend the station."""
+    def enter() -> None:
+        global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_refilling
+        _radio_played = played
+        _radio_last_artist = last_artist
+        _radio_dry_seed = None
+        if filling:
+            _radio_refilling = True
+    return enter
 
 
 # -- Lyrics -------------------------------------------------------------------

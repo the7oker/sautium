@@ -301,14 +301,14 @@ def _archive_and_open_session(
                              for i, (tid, mid, aid) in enumerate(snapshot)],
                             template="(%s::uuid, %s, %s::uuid, %s::int, %s::uuid, %s::numeric)",
                         )
-                        title, subtitle, cover_id, cover_url = _compute_session_card(
+                        card_title, subtitle, cover_id, cover_url = _compute_session_card(
                             cur, active, snapshot,
                         )
                         cur.execute(
                             "UPDATE listening_sessions SET ended_at = now(), "
                             "track_count = %s, title = %s, subtitle = %s, "
                             "cover_id = %s::uuid, cover_url = %s WHERE id = %s::uuid",
-                            (len(snapshot), title, subtitle,
+                            (len(snapshot), card_title, subtitle,
                              cover_id, cover_url, active["id"]),
                         )
                         if active["origin"] == "mix" and not active["title"]:

@@ -751,7 +751,9 @@ implementation details live in the code, DB and git history.
   growing. `radio_mode` rides in every status payload, so the toggle follows
   SSE and never asks. Every endpoint that REPLACES the queue with picked
   content — play-track, play-album, play-tracks, play-similar, the phantom
-  plays, a session replay — leaves radio through `_exit_radio_mode`; the
+  plays, a session replay (a radio's aside, since 2026-12-19) — leaves radio
+  in the replace's own commit (`PlaybackManager._set_station`, since
+  2026-12-19; until then each route turned it off after the replace); the
   append paths ("+", Queue album) leave the flag alone, they extend the
   station. The flag is process state: a backend restart restores the queue
   and comes back with radio off.
@@ -879,8 +881,25 @@ implementation details live in the code, DB and git history.
   media-file id a station could not be reordered. The start is
   single-flight (2026-09-13): a second start while one runs answers 409.
   In Listening history a station is archived with origin `radio`, titled by
-  its seed and labelled "Radio", and replays as a `mix` — the snapshot is a
-  static list, and replaying it does not turn radio on. On every hardware
+  its seed and labelled "Radio". Until 2026-12-18 it replayed as a `mix`, a
+  static list; since 2026-12-19 (B-495, the owner's decision) Play and
+  Resume run the station on: the snapshot from the slot chosen, the listen
+  archived as `radio` under the same seed and name, every track of the
+  snapshot (and the seed) in `_radio_played`, the refill observer's batches
+  near the end as for a station started by hand. A batch is seeded by the
+  track playing, so a seed gone (NULL) changes nothing but the card, which
+  keeps the name it had. The mode is the commit's: `replace_queue` and
+  `clear_for_radio` set it under the queue lock right after the new queue
+  stands (`_set_station`) — a station when the route hands the one radio
+  entry (`routers/player.py: _station`, radio's start and a radio replayed),
+  else a fixed list, radio off (play-similar, every other replace). A
+  commit whose play then fails keeps the mode of the queue it made, and no
+  status of the new queue reads another. Queue on a radio session
+  stays a static append. The page's Play wears the radio toggle's glyph and
+  a radio has no Album button. The same day the archive stopped handing a
+  new session the card title of the one it archived (`_archive_and_open_session`
+  reused the variable since 2026-09-05): a mix opened after another card
+  had worn that card's name and never got its own. On every hardware
   profile radio is pure pgvector over the embeddings the node holds,
   imported ones included (`docs/design/HARDWARE-TIERS.md`).
 
