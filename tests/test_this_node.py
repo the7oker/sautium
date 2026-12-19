@@ -871,6 +871,7 @@ WORDS_DRIVER = r"""
 'use strict';
 let _aiCanonShown = [];
 const canonRowHtml = () => '';
+const canonPicksHtml = () => '';
 const escapeProfileHtml = s => String(s);
 %(fns)s
 const text = html => html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').replace(/&amp;/g, '&').trim();

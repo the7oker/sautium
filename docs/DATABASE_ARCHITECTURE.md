@@ -261,9 +261,8 @@ by slices only MusicBrainz's answers by MBID (the artist, its groups, one
 release of a group holding the copy's album), a name waiting until they
 arrive (subject `ai_canon`, whose arrival wakes its run). Its name guard
 also takes a pick MusicBrainz holds the library's name for (name, sort
-name, alias, alias sort name). A pick is applied only at `conf` high (the
-owner's run "including names it was not sure of": med too); the rest, a
-SKIP and a guarded pick are kept in `ai_artist_abstentions` with a digest
+name, alias, alias sort name). A run applies a pick only at `conf` high;
+the rest, a SKIP and a guarded pick are kept in `ai_artist_abstentions` with a digest
 of what the model was shown and asked again only when it changes (a name
 proposed on a node fed by slices that MusicBrainz's answer did not bear
 out is not kept: the answer is no part of the digest; one whose answer is
@@ -277,7 +276,31 @@ slice is here it is asked through `ai_slice_asks`, the proposing name
 waiting and woken by the slice's arrival); a remembered proposal is weighed
 against that slice again. A pick other than the row's link by another
 source is held for the owner (memo kind `binding`, the links in the
-digest). The verdict, its settle and its link are one transaction; a
+digest). Since 2026-12-19 (AI-CANON-UNSURE-1, B-486) a pick of another
+level waits on the AI screen's "Not sure" list (`ai_canon.not_sure_picks`,
+read off the memo — its length is the count), where the owner applies it
+or refuses it one by one; no run applies med. His Apply writes the verdict
+a run writes, under the run's lock and with no model, said as his
+(`ai_artist_verdicts.decided_by` `owner`, ENUM `ai_decider`; the link stays
+`ai`, so it travels as little); the memo's row stays, `approved_at` set,
+as what he applied, which his Undo withdraws (the verdict, its link where
+still the AI's and named by no other verdict, the copies settled again).
+An Apply whose answers or catalogue are not here keeps his yes
+(`approved_at`): their arrival lands it with no model (`land_approved`,
+`approved_artists`) — a run's first step where the tier runs, alone
+where its switch is off. His Not this one is kept by name and pick, never
+by digest (`ai_artist_refusals`; a dump node's digest holds the MB data
+mark): that artist is no candidate of the name again and is named to the
+model as one it is not (`not:`), which asks the name again; a run that
+picks it anyway, at any level, applies nothing (memo kind `refused`); a
+verdict of the AI naming it is withdrawn with it (while a dump load
+holds the dump lock it waits, and nothing is changed). Its Undo puts back
+the row it took off the list (`turned`), never one a run wrote since; one
+that turned no row (it withdrew a verdict a run landed on its own) offers
+no Undo. His
+words take the run's lock, and a run lands nothing against one said
+while the model thought (a pick he applied, an artist he refused). The
+verdict, its settle and its link are one transaction; a
 settle that moves nothing (its copies wait on MusicBrainz) keeps no
 verdict. Its link (`artist_mbids.confidence = 'ai'`, the lowest tier)
 never leaves the node either (since 2026-12-14, AI-CANON-LOWS-1, B-433):
@@ -971,8 +994,13 @@ candidate groups (half the album's positions within max(2 s, 2 %), another
 artist's position only by its own credit) and a compilation must hold the
 album as at least half of its own release; on a node fed by slices the
 candidate is re-made on MusicBrainz's answers (`content.residue_answered`)
-both when it is shown and at the bind. Only `high` binds; the owner's run
-"including the picks it was not sure of" binds `med`; `low` never. A bind
+both when it is shown and at the bind. A run binds only `high`; a pick of
+another level waits on the "Not sure" list with the names' (since
+2026-12-19), where the owner's Apply is the same bind, his (the memo's row
+kept, `approved_at`; Undo clears the group where it is still `'ai'`), and
+his Not this one leaves the group out of the album's candidates
+(`ai_album_refusals`), which asks the album again, and clears an AI bind
+of that group. A bind
 writes the group alone, `mb_match_confidence = 'ai'`, and **an AI album
 binding is display-only: it shapes no id, gives no recording stamp,
 carries no export and no carry anchor, and no derived data outlives it.**

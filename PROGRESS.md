@@ -140,7 +140,9 @@ implementation details live in the code, DB and git history.
     13 → 25), but Sonnet's wrong ones grew 1 → 2, both at `conf` med.
   - **The design session's word:** a run applies `conf` high only. Med is
     shown "not sure" and applied by the owner's run "including names it was
-    not sure of"; low never. Under that rule:
+    not sure of"; low never (until 2026-12-19: AI-CANON-UNSURE-1 replaced
+    that run with the AI screen's "Not sure" list, applied pick by pick).
+    Under that rule:
 
     | applied, 63 names | Sonnet base | Sonnet new | Opus base | Opus new |
     |---|---:|---:|---:|---:|

@@ -23,10 +23,15 @@ Sonnet ≈ Opus; Haiku makes confident path-confusion errors — both fully caug
      alias or alias sort name (_mb_holds_name: 'Kitaro' → 喜多郎) — NOT
      merely a path token (rejects 'London … Orchestra' → 'Kitaro',
      'Fenati At Piano' → 'Munich Machine').
-A pick is applied only at the confidence levels the run applies (_APPLIED:
-high; the owner's own run also med); the rest, a SKIP and a guarded pick
-are remembered with a digest of what the model was shown and asked again
-only when it changes (ai_artist_abstentions).
+A run applies a pick only at conf high (_APPLIED); a pick of another level,
+a SKIP and a guarded pick are remembered with a digest of what the model was
+shown and asked again only when it changes (ai_artist_abstentions). A pick
+it was not sure of waits on the AI screen's "Not sure" list
+(not_sure_picks, AI-CANON-UNSURE-1, B-486): the owner's Apply writes the
+verdict a run writes, said as his (decided_by 'owner', its link the AI's
+'ai' all the same), and his Not this one is kept against the name and the
+pick (ai_artist_refusals) — never offered or applied again, and the model,
+told so, asked again.
 
 What it is shown of a name (AI-CANON-2, 2026-12-06): the albums, folder and
 titles with lengths of the artist's own files, and per candidate — the
@@ -78,13 +83,11 @@ _ASK_TIMEOUT_SECONDS = 150
 # A PROPOSE name whose answer is not here waits for it as a candidate's
 # does (subject ai_canon), and is asked again when it comes.
 _CONFIRM_CANDIDATES = 8
-# The levels of the model's `conf` a run applies: high only; the owner's own
-# run "including names it was not sure of" applies med too; low never. Per
-# level from the measured error rates (AI-CANON-2 § 5, 2026-12-06: high 0
-# wrong of 49 picks on Sonnet and Opus, med 3 of 23). A pick it does not
-# apply is kept "not sure" in the memo.
+# The levels of the model's `conf` a run applies: high only, from the
+# measured error rates (AI-CANON-2 § 5, 2026-12-06: high 0 wrong of 49 picks
+# on Sonnet and Opus, med 3 of 23). A pick of another level is kept "not
+# sure" in the memo, for the owner's word on it (not_sure_picks).
 _APPLIED = ("high",)
-_APPLIED_UNSURE = ("high", "med")
 # A name the model abstained on, or was not sure of, is asked again only when
 # what it would be shown changes (_digest); a change of how a name is shown
 # bumps this and asks every remembered name again.
@@ -158,7 +161,7 @@ def _guard_ok(library_name: str, gid: str, mb_name: str, checked: bool) -> bool:
 
 # ─── residue + context ────────────────────────────────────────────────────
 
-def _residue(limit, since=None, artists=None, dry_run=False):
+def _residue(limit, since=None, artists=None, dry_run=False, asks=None):
     """The artist layer's residue, biggest first: an artist a file's identity
     names that the reading left undecided in one of its copies — a name with
     no fit, several candidates no channel chose among, namesakes no channel
@@ -169,7 +172,9 @@ def _residue(limit, since=None, artists=None, dry_run=False):
     artists are re-resolved, not the whole residue every scan. `artists`
     (ids) scopes to the artists MusicBrainz's answers woke (subject
     "ai_canon"); an artist still waiting on them is left out. `dry_run`
-    asks MusicBrainz nothing."""
+    asks MusicBrainz nothing; `asks` (an mb_answers.Asks) takes what the
+    reading lacked, for its caller to wait on, instead of its being asked
+    for nobody."""
     from canon import occurrence
     new_only = ("""AND EXISTS (SELECT 1 FROM track_artists tn JOIN media_files mn ON mn.track_id=tn.track_id
                                WHERE tn.artist_id=a.id AND mn.content_at > %(since)s)""" if since else "")
@@ -202,7 +207,9 @@ def _residue(limit, since=None, artists=None, dry_run=False):
         db.close()
     # a node fed by slices: a name whose candidates MusicBrainz has not
     # answered for is not undecided yet — asked now, the next run weighs it
-    if not dry_run:
+    if asks is not None:
+        asks.missing |= read.asks
+    elif not dry_run:
         occurrence._ask_musicbrainz(read.asks, {})
     # a name is its uuid (a row minted under another case or spelling of it)
     undecided = {str(artist_uuid(n)): c for n, c in read.undecided.items()}
@@ -530,7 +537,9 @@ _SYS = (
     "groups, and recordings: its recordings titled as the library's titles, with "
     "their lengths. Decide which real MusicBrainz artist the library name names; "
     "a compound name (a collaboration, a credit list) names its first credited "
-    "artist. Rules: pick a candidate by its GID, or PROPOSE the real artist's "
+    "artist. A \"not:\" line names an artist the library's owner said the name "
+    "is NOT: never pick or propose it. "
+    "Rules: pick a candidate by its GID, or PROPOSE the real artist's "
     "exact name, or SKIP. NEVER invent a GID. Strong ABSTENTION BIAS: SKIP unless "
     "a concrete signal clearly supports one answer — a wrong confident pick is "
     "far worse than a SKIP. An album of the library artist among a candidate's "
@@ -560,13 +569,17 @@ def _candidate_line(c) -> str:
 
 def _item_text(it) -> str:
     """One name as the model is shown it, without its number: what a SKIP's
-    memo digests (_digest)."""
+    memo digests (_digest). The artists the owner said it is not are named
+    last (their candidates gone from the list): a refusal is a change of
+    what the model is shown, and the name is asked again."""
     ctx, cands = it["ctx"], it["cands"]
     lines = [f'"{it["name"]}"',
              f'  albums: {ctx["albums"] or "-"} | genres: {ctx["genres"] or "-"} | folder: {ctx["path"] or "-"}',
              f'  titles: {"; ".join(ctx.get("titles") or ()) or "-"}',
              "  candidates:" + ("" if cands else " (none)")]
     lines += ["  " + _candidate_line(c) for c in cands]
+    lines += [f'  not: GID={r["mbid"]}' + (f' {r["name"]}' if r["name"] else "")
+              + " (the owner said this name is not that artist)" for r in it.get("refused") or ()]
     return "\n".join(lines)
 
 
@@ -765,9 +778,9 @@ def _log_item(it: dict, d: dict, gid: str, mb_name: str, verdict: str, checked: 
     offered candidate or proposed the name, what it was shown (the candidates
     with their discographies, the albums, genres, folder and titles), and for
     a pick the name guard refused, that guard (`guard`: "name"). `verdict`:
-    canonized, unsure (a pick of a level the run does not apply) or
-    guard-rejected. Local, like the folder in it: the list is the owner's
-    own screen."""
+    canonized, unsure (a pick of a level the run does not apply),
+    guard-rejected or refused (an artist the owner said the name is not).
+    Local, like the folder in it: the list is the owner's own screen."""
     ctx = it["ctx"]
     return {"from": it["name"], "to": mb_name, "verdict": verdict, "conf": _conf(d.get("conf")),
             "why": d.get("why"), "gid": gid, "comment": _disambiguation(gid, it["cands"], checked),
@@ -785,21 +798,28 @@ class _Unsettled(Exception):
     """The settle of a verdict moved nothing: its copies wait on MusicBrainz."""
 
 
-def _apply(artist_id, name, mb_name, gid):
-    """The verdict on `name` (its memo row gone with it), the settle of the
-    copies its files are in (the reading now writes `mb_name`, reading the
-    verdict in this transaction) and the MBID on the artist they name — one
+def _apply(artist_id, name, mb_name, gid, decided_by="model"):
+    """The verdict on `name`, said as `decided_by`'s — a run's (its memo row
+    gone with it), or the owner's (the row kept, approved: what he applied,
+    which his Undo puts back on the list) —, the settle of the copies its
+    files are in (the reading now writes `mb_name`, reading the verdict in
+    this transaction) and the MBID on the artist they name — one
     transaction: a settle that fails leaves no verdict, and the name stays
     the residue's."""
     from canon.occurrence import settle_copies
     db = SessionLocal()
     try:
         db.execute(_sql(
-            "INSERT INTO ai_artist_verdicts (name, mbid, mb_name) VALUES (:n, :m, :mn) "
+            "INSERT INTO ai_artist_verdicts (name, mbid, mb_name, decided_by) "
+            "VALUES (:n, :m, :mn, CAST(:by AS ai_decider)) "
             "ON CONFLICT (name) DO UPDATE SET mbid = EXCLUDED.mbid, mb_name = EXCLUDED.mb_name, "
-            "decided_at = now()"),
-            {"n": name, "m": gid, "mn": mb_name})
-        db.execute(_sql("DELETE FROM ai_artist_abstentions WHERE name = :n"), {"n": name})
+            "decided_by = EXCLUDED.decided_by, decided_at = now()"),
+            {"n": name, "m": gid, "mn": mb_name, "by": decided_by})
+        if decided_by == "owner":
+            db.execute(_sql("UPDATE ai_artist_abstentions SET approved_at = coalesce(approved_at, now()) "
+                            "WHERE name = :n"), {"n": name})
+        else:
+            db.execute(_sql("DELETE FROM ai_artist_abstentions WHERE name = :n"), {"n": name})
         variants = [r[0] for r in db.execute(_sql("""
             SELECT DISTINCT f.album_variant_id FROM track_artists ta
               JOIN owned_files f ON f.track_id = ta.track_id
@@ -876,8 +896,28 @@ def _disagrees(artist_id: str, gid: str, checked: bool, asks):
 def _memo(names: list) -> dict:
     return {r["name"]: r for r in db_query("""
         SELECT name, digest, kind::text AS kind, conf::text AS conf, mbid::text AS mbid,
-               proposal, why
+               proposal, why, approved_at IS NOT NULL AS approved
           FROM ai_artist_abstentions WHERE name = ANY(%(n)s::text[])""", {"n": names})}
+
+
+def _refusals(names: list) -> dict:
+    """name → the MBIDs the owner said it is not (ai_artist_refusals)."""
+    out: dict = {}
+    for r in db_query("""SELECT name, mbid::text AS mbid FROM ai_artist_refusals
+                          WHERE name = ANY(%(n)s::text[]) ORDER BY name, refused_at, mbid""", {"n": names}):
+        out.setdefault(r["name"], []).append(r["mbid"])
+    return out
+
+
+def _refused_now(items: list, checked: bool) -> None:
+    """Under the run's lock: each name's refusals as they stand now, for its
+    landing (_land) — one the owner said while the model thought among
+    them, one he took back gone."""
+    refusals = _refusals([it["name"] for it in items])
+    for it in items:
+        known = {r["mbid"]: r["name"] for r in it.get("refused") or ()}
+        it["refused"] = [{"mbid": g, "name": known[g] if g in known else _mb_name(g, checked)}
+                         for g in refusals.get(it["name"], ())]
 
 
 def _remember(it: dict, kind: str, conf: str, gid, proposal, why) -> None:
@@ -885,13 +925,14 @@ def _remember(it: dict, kind: str, conf: str, gid, proposal, why) -> None:
     changes: a SKIP (or a pick that resolved to no MusicBrainz artist), a
     pick the name guard refused, or a pick of a level the run did not apply
     (`gid`: the artist it was not sure of), or a pick held against the row's
-    link by another source (`binding`)."""
+    link by another source (`binding`), or one the owner refused
+    (`refused`). A new answer is no pick the owner applied."""
     db_execute("""
         INSERT INTO ai_artist_abstentions (name, digest, kind, conf, mbid, proposal, why)
         VALUES (%(n)s, %(d)s, %(k)s::ai_abstention, %(c)s::ai_conf, %(g)s::uuid, %(p)s, %(w)s)
         ON CONFLICT (name) DO UPDATE SET digest = EXCLUDED.digest, kind = EXCLUDED.kind,
                conf = EXCLUDED.conf, mbid = EXCLUDED.mbid, proposal = EXCLUDED.proposal,
-               why = EXCLUDED.why, asked_at = now()""",
+               why = EXCLUDED.why, asked_at = now(), approved_at = NULL""",
                {"n": it["name"], "d": it["digest"], "k": kind, "c": conf, "g": gid,
                 "p": proposal, "w": (why or "")[:200]})
 
@@ -932,20 +973,375 @@ def wake_slices() -> None:
         start_aicanon_job(artists=woken)
 
 
-def not_sure() -> dict:
-    """How many names the memo holds a pick of a level no run applied, by
-    level: med (a run including names it was not sure of applies them),
-    low (never applied)."""
-    out = {"med": 0, "low": 0}
-    for r in db_query("""
-        SELECT ab.conf::text AS conf, count(*) AS n FROM ai_artist_abstentions ab
-         WHERE ab.kind = 'unsure'
+# ─── the owner's word on a pick it was not sure of (AI-CANON-UNSURE-1) ────
+
+# A remembered pick of a level no run applies, of a name with an owned file
+# and no verdict — none a decision waiting for MusicBrainz's answers takes,
+# unless the owner applied it —, with the owned files the verdict would
+# move: per album, its title, how many of the album's owned tracks are the
+# name's and whether that is all of them. Fairly sure first, then the names
+# with more tracks.
+_PICKS_SQL = f"""
+    SELECT ab.name, ab.mbid::text AS mbid, ab.conf::text AS conf, ab.why,
+           ab.approved_at IS NOT NULL AS approved, a.id::text AS artist_id, fs.files, fs.tracks
+      FROM ai_artist_abstentions ab
+      JOIN artists a ON a.name = ab.name
+      CROSS JOIN LATERAL (
+          SELECT coalesce(json_agg(json_build_object('title', x.title, 'tracks', x.tracks,
+                                                     'whole', x.tracks >= x.held)
+                                   ORDER BY x.tracks DESC, x.title), '[]'::json) AS files,
+                 coalesce(sum(x.tracks), 0)::int AS tracks
+            FROM (SELECT al.title, count(DISTINCT f.track_id) AS tracks,
+                         (SELECT count(DISTINCT f2.track_id) FROM album_variants av2
+                            JOIN owned_files f2 ON f2.album_variant_id = av2.id
+                           WHERE av2.album_id = al.id) AS held
+                    FROM track_artists ta
+                    JOIN owned_files f ON f.track_id = ta.track_id
+                    JOIN album_variants av ON av.id = f.album_variant_id
+                    JOIN albums al ON al.id = av.album_id
+                   WHERE ta.artist_id = a.id AND ta.role = 'primary'
+                   GROUP BY al.id, al.title) x) fs
+     WHERE ab.kind = 'unsure' AND ab.mbid IS NOT NULL AND fs.tracks > 0
+       AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.name = ab.name)
+       AND (ab.approved_at IS NOT NULL OR
+            NOT {mb_answers.WAITING_SQL.format(subject='owned_artist', key='a.id::text')}
+            AND NOT {mb_answers.WAITING_SQL.format(subject='ai_canon', key='a.id::text')}
+            AND NOT EXISTS (SELECT 1 FROM ai_slice_asks s WHERE s.artist_id = a.id))
+     ORDER BY ab.conf, fs.tracks DESC, ab.name"""
+
+def _caption(comment, kind, area, begin, end) -> str:
+    """How MusicBrainz tells an artist apart: its own comment, else its type,
+    area and years ("1936–1973", "1978–") — artist_mbids.about's caption
+    (fill_artist_mbid_meta), with the end year."""
+    if (comment or "").strip():
+        return comment.strip()
+    years = f"{begin or ''}–{end or ''}" if begin or end else ""
+    return " · ".join(x for x in (kind, area, years) if x)
+
+
+def _shown(gids: list, checked: bool) -> dict:
+    """gid → (MusicBrainz's name, its caption): the dump's rows, or on a node
+    fed by slices MusicBrainz's answers (which keep no dates)."""
+    if checked:
+        out = {}
+        for g in gids:
+            data = mb_answers.artist(g)
+            if data:
+                out[g] = (data["name"], _caption(data.get("disambiguation"), data.get("type"),
+                                                 data.get("area"), None, None))
+        return out
+    from mb_local import _ARTIST_TYPE
+    return {r["gid"]: (r["name"], _caption(r["comment"], _ARTIST_TYPE.get(r["type"]), r["area"], r["b"], r["e"]))
+            for r in db_query("""
+                SELECT m.gid::text AS gid, m.name, m.comment, m.type, ar.name AS area,
+                       m.begin_date_year AS b, m.end_date_year AS e
+                  FROM mb_artist m LEFT JOIN mb_area ar ON ar.id = m.area
+                 WHERE m.gid = ANY(%(g)s::uuid[])""", {"g": gids})}
+
+
+def _joint(name: str, gid: str, mb_name: str, checked: bool):
+    """A joint credit the pick names one artist of: the library's name holds
+    a separator the canon splits a credit on (canon.content._COLLAB_SEP) and
+    the pick is not the whole of it — its name another spelling of it, or one
+    MusicBrainz holds for it. "first" where it is the credit's first artist
+    (the canon's own reading of a credit whose every part MusicBrainz knows),
+    "other" otherwise; None for no joint credit."""
+    from canon.content import _COLLAB_SEP
+    sep = re.search(_COLLAB_SEP, name or "")
+    if sep is None or _latin(name).replace(" ", "") == _latin(mb_name).replace(" ", "") \
+            or _mb_holds_name(gid, name, checked):
+        return None
+    return "first" if _name_corresponds(name[:sep.start()], mb_name) else "other"
+
+
+def not_sure_picks() -> list:
+    """The AI screen's "Not sure" list: each pick the memo holds at a level
+    no run applies, from the memo and never the last run, fairly sure first
+    — a name's (the library's name → MusicBrainz's artist with its caption,
+    the owned files the verdict would move per album, whether it is a joint
+    credit the pick names one artist of: _joint), then within a level the
+    albums' (ai_album.not_sure_picks); each with the model's level and
+    reason, whether the owner applied it and it waits (`approved`) and for
+    what (`wait`: the catalogue's load while the dump lock is the loader's
+    — on a node fed by slices, which shows the list then too —, else
+    MusicBrainz's answers). A pick MusicBrainz's rows here no longer hold is left
+    out (the next run asks again), and on a dump node so is every pick while
+    the dump loads. Its length is the count: the two cannot disagree."""
+    from canon import _dump_lock_held, ai_album, confirm
+    checked = confirm.required()
+    with _dump_lock_held() as got:
+        if not got and not checked:
+            return []
+        wait = "answers" if got else "catalogue"
+        rows = db_query(_PICKS_SQL)
+        shown = _shown([r["mbid"] for r in rows], checked) if rows else {}
+        out = []
+        for r in rows:
+            if r["mbid"] not in shown:
+                continue
+            mb_name, about = shown[r["mbid"]]
+            out.append({"kind": "artist", "name": r["name"], "artist_id": r["artist_id"], "mbid": r["mbid"],
+                        "to": mb_name, "about": about, "conf": r["conf"], "why": r["why"] or "",
+                        "files": r["files"], "tracks": r["tracks"],
+                        "joint": _joint(r["name"], r["mbid"], mb_name, checked), "approved": r["approved"],
+                        "wait": wait})
+        albums = ai_album.not_sure_picks(checked)
+    for a in albums:
+        a["wait"] = wait
+    order = {"med": 0, "low": 1}
+    return sorted(out + albums, key=lambda p: order[p["conf"]])
+
+
+
+def _approve(name: str, gid: str) -> bool:
+    """The owner's yes on the pick `gid` the memo holds for `name`, kept
+    while it waits: its arrival lands it (land_approved).
+    False when the memo no longer holds that pick."""
+    return bool(db_execute("""UPDATE ai_artist_abstentions SET approved_at = coalesce(approved_at, now())
+                               WHERE name = %(n)s AND kind = 'unsure' AND mbid = %(g)s::uuid
+                              RETURNING name""", {"n": name, "g": gid}))
+
+
+def _owner_land(name: str, gid: str, checked: bool, approved: bool = False) -> dict:
+    """Under the run's lock: the owner's Apply of the pick `gid` for `name`
+    — the verdict a run writes, said as his (decided_by 'owner'). It asks no
+    model and takes no hold: what it reads is what a run's landing reads.
+    `approved`: only while his yes on it stands (land_approved: his Undo
+    may have withdrawn it since it was read). {"outcome": applied (`undo`
+    false where a run applied the same pick first: his Undo has nothing of
+    his to withdraw) | waits (with `wait`: answers) | changed (the memo
+    holds another pick, or none) | settled (the name is no longer the
+    residue's) | gone (MusicBrainz no longer has the pick: the name is asked
+    again) | linked (another source's link disagrees: the pick is held, as a
+    run holds it)}."""
+    from canon import confirm
+    v = db_query("SELECT mbid::text AS mbid, decided_by::text AS by FROM ai_artist_verdicts WHERE name = %(n)s",
+                 {"n": name})
+    if v:
+        if v[0]["mbid"] != gid:
+            return {"outcome": "changed"}
+        return {"outcome": "applied"} if v[0]["by"] == "owner" else {"outcome": "applied", "undo": False}
+    m = _memo([name]).get(name)
+    if m is None or m["kind"] != "unsure" or m["mbid"] != gid or (approved and not m["approved"]):
+        return {"outcome": "changed"}
+    row = db_query("SELECT id::text AS id FROM artists WHERE name = %(n)s", {"n": name})
+    if not row:
+        return {"outcome": "settled"}
+    artist_id = row[0]["id"]
+    asks = mb_answers.Asks("ai_canon", artist_id, mb_answers.PRIORITY_PERSON)
+
+    def waits():
+        asks.flush()
+        _approve(name, gid)
+        return {"outcome": "waits", "wait": "answers"}
+
+    if (mb_answers.waiting("owned_artist", artist_id) or mb_answers.waiting("ai_canon", artist_id)
+            or db_query("SELECT 1 AS x FROM ai_slice_asks WHERE artist_id = %(a)s::uuid", {"a": artist_id})):
+        return waits()
+    if checked:
+        ent = confirm.artist(gid, asks)
+        if ent is confirm.WAIT:
+            return waits()
+        mb_name = (mb_answers.artist(gid) or {}).get("name") if ent.known and ent.mbid == gid else None
+    else:
+        mb_name = _mb_name(gid, checked)
+    if mb_name is None:
+        db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": name})
+        return {"outcome": "gone"}
+    if not _residue(None, artists=[artist_id], asks=asks):
+        if asks.waiting:
+            # on a node fed by slices the reading lacks an answer: the name
+            # is not undecided yet, nor decided
+            return waits()
+        # no run reads the memo of a name the residue no longer holds: its
+        # row goes, and with it the list's
+        db_execute("DELETE FROM ai_artist_abstentions WHERE name = %(n)s", {"n": name})
+        return {"outcome": "settled"}
+    # what the reading found old is asked again, as a run's reading asks it
+    from canon import occurrence
+    occurrence._ask_musicbrainz(asks.missing, {})
+    asks.missing = set()
+    held = _disagrees(artist_id, gid, checked, asks)
+    if held is _WAITS:
+        return waits()
+    if held:
+        db_execute("UPDATE ai_artist_abstentions SET kind = 'binding', approved_at = NULL WHERE name = %(n)s",
+                   {"n": name})
+        return {"outcome": "linked"}
+    try:
+        _apply(artist_id, name, mb_name, gid, decided_by="owner")
+    except _Unsettled:
+        return waits()
+    return {"outcome": "applied"}
+
+
+def apply_pick(name: str, gid: str) -> dict:
+    """The owner's Apply on a row of the "Not sure" list (_owner_land). A
+    dump load holding the dump lock keeps his yes for the run after it:
+    {"outcome": "waits", "wait": "catalogue"}."""
+    from canon import ai_mutations, confirm
+    checked = confirm.required()
+    with ai_mutations() as ok:
+        if not ok:
+            return {"outcome": "waits", "wait": "catalogue"} if _approve(name, gid) else {"outcome": "changed"}
+        return _owner_land(name, gid, checked)
+
+
+def approved_artists(artist_ids=None) -> list:
+    """The artists (of `artist_ids`, or all) a pick the owner applied waits
+    for — a name's, or an album's whose primary artist it is: their
+    arrival lands it, with no model where the tier's switch is off."""
+    only = "AND a.id = ANY(%(ids)s::uuid[])" if artist_ids is not None else ""
+    return [r["id"] for r in db_query(f"""
+        SELECT a.id::text AS id FROM ai_artist_abstentions ab JOIN artists a ON a.name = ab.name
+         WHERE ab.approved_at IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.name = ab.name) {only}
+        UNION
+        SELECT a.id::text FROM ai_album_abstentions ab
+          JOIN albums al ON al.id = ab.album_id AND al.musicbrainz_id IS NULL
+          JOIN album_artists aa ON aa.album_id = al.id AND aa.role = 'primary'
+          JOIN artists a ON a.id = aa.artist_id
+         WHERE ab.approved_at IS NOT NULL {only}
+        ORDER BY 1""", {"ids": sorted(artist_ids or ())})]
+
+
+def land_approved(artist_ids=None) -> int:
+    """The picks the owner applied that waited, landed now (a run's first
+    step, the tier's switch and the AI provider aside): a name's as his
+    Apply would (_owner_land), an album's likewise (ai_album.owner_land) —
+    of the artists `artist_ids`, or all, each under the run's lock of its
+    own (the algorithmic canon goes between them). A pick that can no
+    longer land leaves its row as his Apply would have said; a dump load
+    stops it, for the run after the load. How many landed."""
+    from canon import ai_album, ai_mutations, confirm
+    names = db_query("""
+        SELECT ab.name, ab.mbid::text AS mbid FROM ai_artist_abstentions ab JOIN artists a ON a.name = ab.name
+         WHERE ab.approved_at IS NOT NULL AND ab.kind = 'unsure'
            AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.name = ab.name)
-           AND EXISTS (SELECT 1 FROM artists a JOIN track_artists ta ON ta.artist_id = a.id AND ta.role = 'primary'
-                         JOIN owned_files f ON f.track_id = ta.track_id WHERE a.name = ab.name)
-         GROUP BY 1"""):
-        out[r["conf"]] = r["n"]
-    return out
+           AND (%(all)s OR a.id = ANY(%(ids)s::uuid[]))
+         ORDER BY ab.name""", {"all": artist_ids is None, "ids": sorted(artist_ids or ())})
+    albums = ai_album.approved(artist_ids)
+    if not names and not albums:
+        return 0
+    checked = confirm.required()
+    landed = 0
+    for r in names + albums:
+        with ai_mutations() as ok:
+            if not ok:
+                return landed
+            try:
+                out = (_owner_land(r["name"], r["mbid"], checked, approved=True) if "name" in r
+                       else ai_album.owner_land(r["album_id"], r["mbid"], checked, approved=True))
+            except Exception as e:
+                logger.error("ai_canon: the applied pick on %s did not land: %s", r.get("name") or r["album_id"], e)
+                continue
+        landed += out["outcome"] == "applied"
+    return landed
+
+
+class CatalogueLoading(RuntimeError):
+    """A dump load holds the dump lock: what reads MusicBrainz's rows waits
+    for its end."""
+
+    def __init__(self):
+        super().__init__("the MusicBrainz catalogue is loading; try again when it has loaded")
+
+
+def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
+    """On `db`'s transaction, under the run's lock: the AI's verdict naming
+    `gid` for `name` (the owner's alone where `owner`) gone, the AI's link
+    of the artist it named gone where it is still the AI's and no other
+    verdict names it (one the files have verified since rests on them), and
+    the copies of that artist settled again (the one replay: the files go
+    back to the name their tags read, their listens with them). The settle
+    reads MusicBrainz's rows: a dump load (`ok` false) stops it
+    (CatalogueLoading)."""
+    from canon.occurrence import settle_copies
+    v = db.execute(_sql(f"""
+        SELECT mb_name FROM ai_artist_verdicts WHERE name = :n AND mbid = CAST(:g AS uuid)
+           {"AND decided_by = 'owner'" if owner else ""}"""), {"n": name, "g": gid}).first()
+    if v is None:
+        return
+    if not ok:
+        raise CatalogueLoading
+    db.execute(_sql("DELETE FROM ai_artist_verdicts WHERE name = :n"), {"n": name})
+    to = str(artist_uuid(v[0]))
+    db.execute(_sql("""
+        DELETE FROM artist_mbids WHERE mbid = CAST(:g AS uuid) AND artist_id = CAST(:a AS uuid)
+           AND confidence = 'ai'
+           AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.mbid = CAST(:g AS uuid))"""),
+               {"g": gid, "a": to})
+    variants = [r[0] for r in db.execute(_sql("""
+        SELECT DISTINCT f.album_variant_id FROM track_artists ta
+          JOIN owned_files f ON f.track_id = ta.track_id
+         WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary'"""), {"a": to})]
+    settle_copies(db, variants)
+
+
+def refuse_pick(name: str, gid: str) -> dict:
+    """The owner's Not this one, under the run's lock (a run's landing sees
+    it before or after, never between its read and its write), in one
+    transaction: the pick kept against the name (ai_artist_refusals) —
+    never offered or applied again —, a verdict of the AI naming it (one
+    landed before the list was drawn again) withdrawn, and the name's memo
+    row, where it still holds that pick, no pick of the list (`refused`; any
+    approval of it gone), its asked_at kept with the refusal for the Undo.
+    The model, shown the refusal, is asked again: `artists`, the artist of
+    the name, for the caller's wake of a run where the tier runs on its own;
+    `undo`, whether a row of the list was turned — a refusal of a verdict a
+    run landed on its own turned none, and its Undo would put back nothing
+    of what it withdrew."""
+    from canon import ai_mutations
+    with ai_mutations() as ok:
+        db = SessionLocal()
+        try:
+            _withdraw(db, name, gid, ok, owner=False)
+            undo = db.execute(_sql("""
+                WITH t AS (UPDATE ai_artist_abstentions SET kind = 'refused', approved_at = NULL
+                            WHERE name = :n AND mbid = CAST(:g AS uuid) AND kind = 'unsure'
+                           RETURNING asked_at)
+                INSERT INTO ai_artist_refusals (name, mbid, turned)
+                SELECT :n, CAST(:g AS uuid), (SELECT asked_at FROM t)
+                ON CONFLICT (name, mbid) DO UPDATE
+                   SET turned = coalesce(EXCLUDED.turned, ai_artist_refusals.turned)
+                RETURNING turned IS NOT NULL"""), {"n": name, "g": gid}).scalar()
+            db.commit()
+        finally:
+            db.close()
+    return {"artists": [r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE name = %(n)s",
+                                                  {"n": name})],
+            "undo": undo}
+
+
+def undo_refuse(name: str, gid: str) -> None:
+    """Undo of Not this one: the refusal gone, and the memo's row the pick it
+    was where Not this one turned it — not a row a run wrote since (its new
+    answer stands)."""
+    from canon import ai_mutations
+    with ai_mutations():
+        db_execute("""
+            WITH r AS (DELETE FROM ai_artist_refusals WHERE name = %(n)s AND mbid = %(g)s::uuid
+                       RETURNING turned)
+            UPDATE ai_artist_abstentions ab SET kind = 'unsure' FROM r
+             WHERE ab.name = %(n)s AND ab.mbid = %(g)s::uuid AND ab.kind = 'refused'
+               AND ab.asked_at = r.turned""", {"n": name, "g": gid})
+
+
+def undo_apply(name: str, gid: str) -> None:
+    """Undo of Apply, under the run's lock, in one transaction: the owner's
+    verdict withdrawn (_withdraw) and the memo's row the pick it was. Undo
+    of an approval still waiting is that last alone — a dump load does not
+    stop it; a verdict waits for the load's end."""
+    from canon import ai_mutations
+    with ai_mutations() as ok:
+        db = SessionLocal()
+        try:
+            _withdraw(db, name, gid, ok, owner=True)
+            db.execute(_sql("UPDATE ai_artist_abstentions SET approved_at = NULL "
+                            "WHERE name = :n AND mbid = CAST(:g AS uuid)"), {"n": name, "g": gid})
+            db.commit()
+        finally:
+            db.close()
 
 
 # ─── entry point ──────────────────────────────────────────────────────────
@@ -957,6 +1353,18 @@ def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items, on_wait=Non
     row of the run's list. A name whose link's answer is not here waits for
     it, as does one whose copies' answers the settle found missing."""
     conf = _conf(d.get("conf"))
+    if any(r["mbid"] == gid for r in it.get("refused") or ()):
+        # the owner said the name is not this artist: at any level, never
+        # applied, remembered as his
+        st["skipped"] += 1
+        if not dry_run:
+            _remember(it, "refused", conf, gid, _proposed(d.get("pick")) or None, d.get("why"))
+        try:
+            items.append(_log_item(it, d, gid, mb_name, "refused", checked))
+        except Exception as e:
+            st["errors"] += 1
+            logger.error("ai_canon: the row of %r was not read: %s", it["name"], e)
+        return
     guarded = not _guard_ok(it["name"], gid, mb_name, checked)   # the path-confusion guard
     # Read under the run's lock, whatever the level: a pick against the row's
     # link by another source is the owner's to weigh, never applied while
@@ -1015,7 +1423,10 @@ def _land(it, d, gid, mb_name, checked, applied, dry_run, st, items, on_wait=Non
 def _decide(it, d, proposals, checked, applied, dry_run, st, items, on_wait=None) -> None:
     """One decision of the model on the name `it`: landed (_land), or a SKIP
     remembered."""
-    gid, mb_name = _resolve_choice(d["pick"], it["cands"], proposals)
+    # An artist the owner refused is no candidate, but a pick of it is his
+    # refusal again (_land), never a pick outside the list
+    shown = it["cands"] + [{"gid": r["mbid"], "name": r["name"]} for r in it.get("refused") or ()]
+    gid, mb_name = _resolve_choice(d["pick"], shown, proposals)
     if not gid:
         st["skipped"] += 1
         # A name proposed on a node fed by slices stood or fell by
@@ -1028,12 +1439,12 @@ def _decide(it, d, proposals, checked, applied, dry_run, st, items, on_wait=None
 
 
 def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, artists=None,
-                       unsure: bool = False, on_wait=None, said=None):
+                       on_wait=None, said=None):
     """Resolve the residue in batches, YIELDING a progress event per batch (so the
     UI can show live counts + the AI's reasoning without polling). `since` scopes
     to new-file artists (post-scan trigger), `artists` to the ids MusicBrainz's
-    answers woke. `unsure`: the owner's run "including names it was not sure
-    of" — med picks are applied too, the remembered ones without asking again.
+    answers woke. A name or an album whose pick the owner applied is his
+    (land_approved, the run's caller's first step), never asked again.
     `on_wait(artist_id)`: told of each name that goes waiting for
     MusicBrainz's answers, before its wait is queued. `said(line)`: why the
     run waits between two names or batches — the music or the quiet hours,
@@ -1061,7 +1472,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         # A node that holds the dump (perhaps since a name went waiting for a
         # proposal's slice) asks no slice: those names are the residue again
         db_execute("DELETE FROM ai_slice_asks")
-    applied = _APPLIED_UNSURE if unsure else _APPLIED
+    applied = _APPLIED
     from desktop.p2p import load_meter
 
     def _hold():
@@ -1081,10 +1492,15 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             return
         residue = _residue(limit, since=since, artists=artists, dry_run=dry_run)
         memo = _memo([a["name"] for a in residue])
+        refusals = _refusals([a["name"] for a in residue])
     st = {"processed": 0, "canonized": 0, "skipped": 0, "unsure": 0, "guard_rejected": 0, "errors": 0,
           "waiting": 0}
     enriched, remembered, kept = [], [], 0
     for a in residue:
+        if (memo.get(a["name"]) or {}).get("approved"):
+            # the owner's word on it waits for what land_approved waits for
+            kept += 1
+            continue
         # Each name's context under the dump lock of its own; between names
         # the hold, and the algorithmic canon goes first
         _hold()
@@ -1113,14 +1529,19 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 ctx, cands = _context(a["id"], a["gids"], a["name"], asks)
                 it, m = None, None
                 if cands is not confirm.WAIT:
-                    it = {"id": a["id"], "name": a["name"], "ctx": ctx, "cands": cands,
+                    # the artists the owner said the name is not: no
+                    # candidates, and named to the model as such
+                    no = refusals.get(a["name"]) or []
+                    it = {"id": a["id"], "name": a["name"], "ctx": ctx,
+                          "cands": [c for c in cands if c["gid"] not in no],
+                          "refused": [{"mbid": g, "name": _mb_name(g, checked)} for g in no],
                           "bound": _bound(a["id"])}
                     it["digest"] = _digest(it, mark)
                     m = memo.get(a["name"])
                     if m is not None and m["digest"] != it["digest"]:
                         m = None
-                lands = m is not None and m["mbid"] is not None and (
-                    m["kind"] == "unsure" and m["conf"] in applied or m["kind"] == "guard")
+                # a run lands no remembered pick but one the guard refused
+                lands = m is not None and m["mbid"] is not None and m["kind"] == "guard"
                 if lands and checked:
                     # A remembered pick lands only on MusicBrainz's answer
                     # for it as it stands — and a proposed one only as the
@@ -1149,9 +1570,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                     asks.flush()
                 if m is not None:
                     kept += 1
-                    if m["kind"] == "unsure" and lands:
-                        remembered.append((it, m))
-                    elif m["kind"] == "guard" and lands:
+                    if lands:
                         # The guard reads what MusicBrainz holds of the pick
                         # (its aliases), which the model is not shown: a pick
                         # it refused is weighed again without the model.
@@ -1171,7 +1590,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     album_todo = ai_album.todo(since=since, artists=artists)
     album_todo = album_todo[:limit] if limit else album_todo
     album_memo = ai_album.memo([a["album_id"] for a in album_todo])
-    albums, albums_remembered = [], []
+    albums = []
     for s in range(0, len(album_todo), _ALBUM_CHUNK):
         _hold()
         if ai_should_yield():
@@ -1211,18 +1630,16 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             if it is None:
                 continue
             m = album_memo.get(a["album_id"])
-            if m is not None and m["digest"] == it["digest"]:
+            # an album the owner applied a pick of is his (land_approved)
+            if m is not None and (m["approved"] or m["digest"] == it["digest"]):
                 kept += 1
-                if m["kind"] == "unsure" and m["conf"] in applied and m["mbid"]:
-                    albums_remembered.append((it, m))
                 continue
             albums.append(it)
-    total = len(enriched) + len(remembered) + len(albums) + len(albums_remembered)
+    total = len(enriched) + len(remembered) + len(albums)
     yield {"event": "start", "provider": provider.name, "model": model, "total": total}
 
-    # The picks remembered of a level this run applies (and a guarded one
-    # the guard now takes): landed as they were remembered, asked of no
-    # model again, a batch's worth at a time.
+    # The guarded picks the guard now takes: landed as they were remembered,
+    # asked of no model again, a batch's worth at a time.
     for s in range(0, len(remembered), _BATCH):
         _hold()
         if ai_should_yield():
@@ -1235,6 +1652,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 yield {**done, "yielded": True, **st}
                 return
             live = {r["id"] for r in _residue(None, artists=[it["id"] for it, _ in chunk], dry_run=dry_run)}
+            _refused_now([it for it, _ in chunk], checked)
             for it, m in chunk:
                 if it["id"] not in live:
                     st["skipped"] += 1
@@ -1291,9 +1709,14 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             # this lock): a name it decided, merged or set waiting is no
             # longer the residue's, and its pick lands nowhere
             live = {r["id"] for r in _residue(None, artists=[it["id"] for it in batch], dry_run=dry_run)}
+            # What the owner said while the model thought (his words take
+            # this lock): a pick he applied stands (land_approved lands it),
+            # and an artist he said a name is not is his refusal again
+            approved = {n for n, m in _memo([it["name"] for it in batch]).items() if m["approved"]}
+            _refused_now(batch, checked)
             decisions = [d for d in decisions if d["n"] in by_n]
             for d in decisions:
-                if by_n[d["n"]]["id"] not in live:
+                if by_n[d["n"]]["id"] not in live or by_n[d["n"]]["name"] in approved:
                     st["skipped"] += 1
                     by_n.pop(d["n"])
             decisions = [d for d in decisions if d["n"] in by_n]
@@ -1314,27 +1737,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
         st["processed"] += len(batch)
         yield {"event": "batch", **st, "items": items}
 
-    # The albums: the picks remembered of a level this run applies, then the
-    # batches asked — each decision landed under the run's lock
-    for s in range(0, len(albums_remembered), _BATCH):
-        _hold()
-        if ai_should_yield():
-            yield {**done, "yielded": True, **st}
-            return
-        chunk, items = albums_remembered[s:s + _BATCH], []
-        with ai_mutations() as _ok:
-            if not _ok:
-                yield {**done, "yielded": True, **st}
-                return
-            for it, m in chunk:
-                try:
-                    ai_album.land(it, {"pick": m["mbid"], "why": m["why"]}, m["conf"], applied, checked,
-                                  dry_run, st, items, on_wait)
-                except Exception as e:
-                    st["errors"] += 1
-                    logger.error("ai_canon: the remembered pick on the album %r failed: %s", it["title"], e)
-        st["processed"] += len(chunk)
-        yield {"event": "batch", **st, "items": items}
+    # The albums: the batches asked — each decision landed under the run's lock
     for batch in ai_album.batches(albums):
         _hold()
         if ai_should_yield():
@@ -1359,10 +1762,18 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             if not _ok:
                 yield {"event": "done", "provider": provider.name, "model": model, "yielded": True, **st}
                 return
+            # what the owner said of these albums while the model thought
+            ids = [it["album_id"] for it in batch]
+            approved = {a for a, m in ai_album.memo(ids).items() if m["approved"]}
+            refusals = ai_album.refusals(ids)
             for d in decisions:
                 it = by_n.pop(d["n"], None)
                 if it is None:
                     continue
+                if it["album_id"] in approved:
+                    st["skipped"] += 1
+                    continue
+                it["refused"] = refusals.get(it["album_id"], set())
                 try:
                     ai_album.land(it, d, _conf(d.get("conf")), applied, checked, dry_run, st, items, on_wait)
                 except Exception as e:
@@ -1375,11 +1786,10 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
     yield {**done, "remembered": kept, **st}
 
 
-def ai_canonize(limit: int = None, dry_run: bool = False, since=None, artists=None,
-                unsure: bool = False) -> dict:
+def ai_canonize(limit: int = None, dry_run: bool = False, since=None, artists=None) -> dict:
     """Non-streaming wrapper: drain the stream, return totals."""
     final = {}
-    for ev in ai_canonize_stream(limit, dry_run, since=since, artists=artists, unsure=unsure):
+    for ev in ai_canonize_stream(limit, dry_run, since=since, artists=artists):
         if ev.get("event") in ("done",):
             final = {k: v for k, v in ev.items() if k != "event"}
     return final
