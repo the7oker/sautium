@@ -3787,6 +3787,17 @@ it for 45 minutes more.
 
 ## Known Gotchas
 
+- **A database image's tag moves under the datadirs made from it.**
+  `pgvector/pgvector:pg18` went from Debian bookworm (glibc 2.36, pgvector
+  0.8.7) to trixie (glibc 2.41, pgvector 1.0.0) on 2026-12-08. A node that
+  pulled the tag again — an image pruned, a fresh `up` on another machine —
+  ran text indexes built in bookworm's order under trixie's, which PostgreSQL
+  only warns of at each connection. Since 2026-12-19 (PG-IMAGE-PIN-1, B-511)
+  every compose file names the database's image by its digest, a test holds
+  every image to one, a node says such a drift at its start
+  (`database.drift`), and leaving bookworm is a named step
+  (`docs/RELEASING.md` § The database's image).
+
 - **pgvector prints a negative zero as `-0`, and a JSON reader takes it for
   the integer 0.** A vector's text read with `json.loads` packs `-0` as
   `+0`: another byte than a seal made over `float()`'s `-0.0`. Until

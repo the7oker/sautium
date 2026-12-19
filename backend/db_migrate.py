@@ -291,6 +291,7 @@ comes back.
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -1400,6 +1401,65 @@ def _assistant_role(conn) -> None:
             db_init.ensure_assistant_role(cur, settings.postgres_password)
             db_init.revoke_large_object_creation(cur)
     conn.commit()
+
+
+# What the database was made under against what runs it. PostgreSQL records
+# per database the version of the C library (or ICU) whose order its text
+# indexes were built in; read under another — `pgvector/pgvector:pg18` moved
+# from Debian bookworm's glibc 2.36 to trixie's 2.41 on 2026-12-08 — they can
+# miss or misorder rows. A `vector` catalog newer than the library running it
+# names functions the library may not have; an older one is that library's
+# update, which serves it. Said at every start, never mended here: the mend
+# (REINDEX, then REFRESH COLLATION VERSION) is a named step with the owner's
+# yes (docs/RELEASING.md § The database's image).
+_DRIFT_SQL = """
+    SELECT d.datcollversion, pg_database_collation_actual_version(d.oid),
+           (SELECT extversion FROM pg_extension WHERE extname = 'vector'),
+           (SELECT default_version FROM pg_available_extensions WHERE name = 'vector'),
+           current_setting('server_version')
+      FROM pg_database d
+     WHERE d.datname = current_database()"""
+
+
+def _version(text: str) -> tuple:
+    """A version's numbers in order: a packager's suffix (`0.9.0-dev`) is no
+    number of it."""
+    return tuple(int(number) for number in re.findall(r"\d+", text))
+
+
+def database_drift(made, actual, catalog, library) -> dict:
+    """What of the database runs on another library than the one it was made
+    under: {} where nothing does."""
+    drift = {}
+    if made and actual and made != actual:
+        drift["collation"] = {"made": made, "actual": actual}
+    if catalog and (library is None or _version(catalog) > _version(library)):
+        drift["vector"] = {"catalog": catalog, "library": library}
+    return drift
+
+
+def say_database_drift(dsn: str = "") -> dict:
+    """The database's drift, said in the log at the node's start, before
+    anything writes: the detail of its `database.drift` event, which the start
+    records once the migrations made the table ({} where there is none)."""
+    conn = psycopg2.connect(dsn or settings.database_url)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(_DRIFT_SQL)
+            made, actual, catalog, library, server = cur.fetchone()
+    finally:
+        conn.close()
+    drift = database_drift(made, actual, catalog, library)
+    if "collation" in drift:
+        logger.warning("the database was made under collation version %s and its server sorts by %s: its "
+                       "text indexes can miss or misorder rows until they are rebuilt (REINDEX, then ALTER "
+                       "DATABASE … REFRESH COLLATION VERSION) — a step the node never takes by itself",
+                       made, actual)
+    if "vector" in drift:
+        logger.warning("the database's vector extension is %s and %s: the extension may name functions "
+                       "the library running it does not have", catalog,
+                       f"its library {library}" if library else "no vector library is installed")
+    return {**drift, "server": server} if drift else {}
 
 
 def apply_pending() -> dict:
