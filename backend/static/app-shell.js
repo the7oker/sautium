@@ -18582,12 +18582,20 @@
   /* The line under the Features row: of the tracks the Embeddings and
      Features rows count as not done, those whose analysis the sonic pass
      makes anew — a record of another copy (provenance.pending_sql; GET
-     /api/settings/library → analyse_again). Draft words (WORDS-SITTING
-     Group 4, SUITE-FLAKES-1). */
-  function _analyseAgainLine(n) {
+     /api/settings/library → analyse_again). What it promises is the node's
+     kind (local_analysis, the flag the analysis run's skip_sonic reads): a
+     node with no model — Nano, or the AI models switched off — never makes
+     it. The owner's words of 2026-12-17 (B-488). */
+  function _analyseAgainLine(n, localAnalysis) {
     if (!n) return '';
-    return n === 1 ? '1 track to analyse again: its analysis is of another copy.'
-                   : `${fmtNum(n)} tracks to analyse again: their analysis is of another copy.`;
+    if (localAnalysis) {
+      return n === 1
+        ? '1 track will be analysed again on this machine: its analysis came from a different file of the same track. It runs in the background.'
+        : `${fmtNum(n)} tracks will be analysed again on this machine: their analysis came from a different file of the same track. It runs in the background.`;
+    }
+    return n === 1
+      ? '1 track has an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.'
+      : `${fmtNum(n)} tracks have an analysis made from a different file of the same track. This node does not analyse music: an analysis of your own files can come only from other Sautium nodes.`;
   }
   /* The line under "Recognise instruments": what the instrument pass has
      left on this machine, at its pace (GET /api/settings/library →
@@ -23843,7 +23851,7 @@
       <div class="form-group">
         ${_enrichRow('embeddings', 'Embeddings', lib.embeddings_done, lib.analysable_tracks)}
         ${_enrichRow('features',   'Features',   lib.features_done,   lib.analysable_tracks)}
-        <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again))}</div></div>
+        <div class="form-row stacked" data-again-row ${lib.analyse_again ? '' : 'hidden'}><div class="row-stack-sub" data-again-line>${escapeProfileHtml(_analyseAgainLine(lib.analyse_again, localAnalysis))}</div></div>
         ${_enrichRow('instruments', 'Instruments', lib.instruments_done, lib.analysable_tracks)}
         ${_enrichRow('lastfm',     'Last.fm',    lib.lastfm_done,     lib.lastfm_total)}
         ${_enrichRow('lyrics',     'Lyrics',     lib.lyrics_done,     lib.present_tracks)}
@@ -24165,7 +24173,7 @@
       _refreshEnrichRow(root, 'features',   lib.features_done,   lib.analysable_tracks);
       const againRow = root.querySelector('[data-again-row]');
       if (againRow) {
-        const line = _analyseAgainLine(lib.analyse_again);
+        const line = _analyseAgainLine(lib.analyse_again, !!lib.local_analysis);
         const againLine = againRow.querySelector('[data-again-line]');
         if (againLine.textContent !== line) againLine.textContent = line;
         againRow.hidden = !line;

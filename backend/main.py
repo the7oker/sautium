@@ -2044,9 +2044,12 @@ def library_figures() -> Dict[str, Any]:
         -- relink, an imported record the owner's policy re-derives — is
         -- the pass's work, not done (B-281: the rows said 100 % while the
         -- sonic pass worked on 884 tracks). `again`, the line under the
-        -- rows ("… their analysis is of another copy"): a sonic record of
-        -- another copy the pass will make anew — not a legacy record linked to no source, nor a first-hand
-        -- portrait without its segments (pending, but of this copy).
+        -- rows ("… their analysis came from a different file of the same
+        -- track"): a sonic record of another copy the pass will make anew
+        -- where the node analyses (local_analysis), which only another
+        -- node can replace where it does not — not a legacy record linked
+        -- to no source, nor a first-hand portrait without its segments
+        -- (pending, but of this copy).
         -- MATERIALIZED: each kind's rule evaluated once a row — inlined,
         -- `again` would evaluate two of them a second time.
         pending AS MATERIALIZED (
