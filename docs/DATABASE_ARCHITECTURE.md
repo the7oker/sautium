@@ -814,8 +814,11 @@ What a pass still has to make is one rule per kind, `provenance.pending_sql`
 trail and the Library's Embeddings, Features and Instruments rows read it —
 analysed is not pending, so a record of another copy (a library moved whose
 files did not relink, an imported record `enrichment.reanalyze_imported`
-re-derives) counts as the pass's work, said under the rows as the tracks to
-analyse again. What a pass can analyse at all is one fragment too,
+re-derives) counts as the pass's work, said under the rows by what the node
+is (since 2026-12-19, B-488): where it analyses (`local_analysis`), the
+tracks that will be analysed again on this machine; on Nano or with the AI
+models off, the tracks whose analysis came from a different file, which only
+other nodes can replace. What a pass can analyse at all is one fragment too,
 `provenance.analysable_file_sql` (the analysis source, its copy here, its
 decode not refused, at least one grid window long): the queues, the trail and
 the rows' denominator read it, so a file whose decode was refused is neither

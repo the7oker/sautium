@@ -2,10 +2,12 @@
 the Library stream asks for the screen to be drawn again. A scan the screen
 did not start — the folder's choice, the folder watcher — must show, and an
 empty library's first scan must end in the library, not in "Run first scan"
-(PI-NODE-2B item 8, U1). app-shell.js's own function, run as written; skipped
-where Node is not."""
+(PI-NODE-2B item 8, U1). The line under the analysis rows promises an
+analysis on this machine only on a node that makes one (B-488).
+app-shell.js's own functions, run as written; skipped where Node is not."""
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -443,3 +445,45 @@ def test_the_away_count_says_the_copies_and_the_albums_no_other_copy_holds():
     assert json.loads(out.stdout) == ["27 copies away — 18 albums have no other copy",
                                       "1 copy away — 1 album has no other copy",
                                       "3 copies away — each album has another copy"]
+
+
+AGAIN = r"""
+'use strict';
+%(num)s
+%(again)s
+console.log(JSON.stringify(%(cases)s.map(([n, local]) => _analyseAgainLine(n, local))));
+"""
+
+HERE = (" will be analysed again on this machine: {its} analysis came from a different file of the same track. "
+        "It runs in the background.")
+ELSEWHERE = (" made from a different file of the same track. This node does not analyse music: an analysis of your "
+             "own files can come only from other Sautium nodes.")
+
+
+def test_the_again_line_promises_an_analysis_here_only_on_a_node_that_makes_one():
+    """B-488, the owner's words of 2026-12-17: a node that analyses
+    (local_analysis) says the tracks will be analysed again on it; Nano, or a
+    node whose AI models are off, says an analysis of its files can come only
+    from other nodes. One track and many on each; none, no line."""
+    cases = [[8, True], [1, True], [13685, True], [8, False], [1, False], [13685, False], [0, True], [0, False]]
+    script = AGAIN % {"num": _function("fmtNum(n)"), "again": _function("_analyseAgainLine(n, localAnalysis)"),
+                      "cases": json.dumps(cases)}
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [
+        "8 tracks" + HERE.format(its="their"),
+        "1 track" + HERE.format(its="its"),
+        "13\u00a0685 tracks" + HERE.format(its="their"),
+        "8 tracks have an analysis" + ELSEWHERE,
+        "1 track has an analysis" + ELSEWHERE,
+        "13\u00a0685 tracks have an analysis" + ELSEWHERE,
+        "", ""]
+
+
+def test_the_screen_and_its_wake_choose_the_again_line_by_the_nodes_kind():
+    """The screen drawn and the line written again at a wake both name what
+    the node is, from the answer they were given."""
+    assert re.search(r"const localAnalysis\s*=\s*!!lib\.local_analysis;", SOURCE)
+    calls = sorted(re.sub(r"\s+", " ", call) for call in re.findall(r"_analyseAgainLine\(([^)]*)\)", SOURCE))
+    assert calls == ["lib.analyse_again, !!lib.local_analysis", "lib.analyse_again, localAnalysis",
+                     "n, localAnalysis"]

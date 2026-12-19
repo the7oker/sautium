@@ -13,7 +13,8 @@ longer a small board's birth.
   it (B-414); the route that moves it.
 - What a node with no model says instead of failing or waiting for ever:
   Discovery's `unavailable`, the assistant's three model-backed tools, the
-  analysis routes, the radio.
+  analysis routes, the radio, the Library's answer the line under its
+  analysis rows reads (`local_analysis`).
 - Streaming follows the streaming library's switch, both ways, while the
   process runs.
 - Taking without passing on: the two sides of the sharing switch.
@@ -384,6 +385,46 @@ def test_the_analysis_routes_refuse_where_no_model_runs(monkeypatch):
         assert "arrives from other Sautium nodes" in refused.value.detail
     monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on"))
     main._require_models()
+
+
+@pytest.mark.parametrize("stack, forced, nano", [
+    ("installed", None, True),       # a small board: lite on its CPU, the owner's switch off
+    ("installed", "full", False),    # the switch off on a tier forced the machine cannot honour
+    ("absent", None, True),          # an m0 image: no model stack at all
+])
+def test_the_librarys_answer_says_a_node_with_no_model_analyses_nothing(db, monkeypatch, stack, forced, nano):
+    """The Library's line under its analysis rows promises an analysis on this
+    machine by the answer's `local_analysis` (B-488; main.analysis_flags, the
+    answer's one source of it — tests/test_library_counts_db.py holds the
+    answer to it), the flag the analysis run's skip_sonic reads: false on
+    Nano and wherever the owner switched the AI models off, read here through
+    the switch's own row and the profile's own resolution."""
+    monkeypatch.chdir(BACKEND)                 # main mounts static/ relative to its directory
+    main = pytest.importorskip("main")         # imported before find_spec answers for torch
+    db.execute("INSERT INTO user_settings (key, value) VALUES ('compute.models', 'false')")
+    find_spec = hardware_profile.importlib.util.find_spec
+    monkeypatch.setattr(hardware_profile.importlib.util, "find_spec", lambda name, *rest: (
+        (object() if stack == "installed" else None) if name == "torch" else find_spec(name, *rest)))
+    if forced:
+        monkeypatch.setenv("SAUTIUM_PROFILE", forced)
+    else:
+        monkeypatch.delenv("SAUTIUM_PROFILE", raising=False)
+    # a resolution of this test's own: the process's cached profile stays as it was
+    monkeypatch.setattr(hardware_profile, "resolve",
+                        hardware_profile.functools.lru_cache(maxsize=1)(hardware_profile.resolve.__wrapped__))
+    profile = hardware_profile.resolve()
+    assert profile.models == ("off" if stack == "installed" else "absent") and profile.nano is nano
+    assert main.analysis_flags() == {"local_analysis": False, "analysis_available": False}
+
+
+@pytest.mark.parametrize("name", ["lite", "full"])
+def test_the_librarys_answer_says_a_node_with_its_models_analyses(monkeypatch, name):
+    """A Pi's lite analyses as a card's full does: the line says the tracks
+    will be analysed again on this machine."""
+    monkeypatch.chdir(BACKEND)
+    main = pytest.importorskip("main")
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("on", name))
+    assert main.analysis_flags() == {"local_analysis": True, "analysis_available": True}
 
 
 def test_the_radio_does_not_promise_an_analysis_this_node_never_makes():
