@@ -59,7 +59,9 @@ _ARTIST_LINE_SQL = """
 class _Current(NamedTuple):
     """The session a rotation of this process opened — ahead of the database
     while its write waits on the writer (B-283). `asked`: what the play
-    passed (origin, origin_album_id, seed_track_id, seed_media_file_id);
+    passed (origin, origin_album_id, seed_track_id, seed_media_file_id,
+    title — a replay's name: two sessions alike in the rest, the same seed
+    or none, are two plays);
     `opened`: when, on the monotonic clock; `queue`, `held`: the queue and
     the items it held as the rotation archived it — while it holds those
     very items (by identity) its end has no session of its own left to
@@ -132,7 +134,7 @@ def rotate_session(
     with queue.reading():
         items = tuple(it for it in queue.snapshot() if it.track_id)
     slots, stop = _slots(items), tracker.stop_in(list(items))
-    asked = (origin, origin_album_id, seed_track_id, seed_media_file_id)
+    asked = (origin, origin_album_id, seed_track_id, seed_media_file_id, title)
     with _lock:
         known = _current
         if (isinstance(known, _Current) and known.asked == asked

@@ -762,7 +762,10 @@ implementation details live in the code, DB and git history.
   and what the station has already queued is excluded for its whole life
   (`_radio_played`). The refill is an observer of the status tick
   (`manager.subscribe_status`): three or fewer tracks ahead of the playhead
-  start one background fill, one at a time. Every filler captures the queue
+  start one background fill, one at a time — per station since 2026-12-19
+  (`_radio_filling` names the queue generation its fill serves, and only
+  that fill releases it: a slow fill of the station before, ending late, no
+  longer lets a second fill of the new one start). Every filler captures the queue
   generation (`PlaybackQueue.generation`); a new start or any replace bumps
   it, and a fill that finds another generation stops appending while the
   proxy drops the fetches bound to the old one.
@@ -892,14 +895,19 @@ implementation details live in the code, DB and git history.
   `clear_for_radio` set it under the queue lock right after the new queue
   stands (`_set_station`) — a station when the route hands the one radio
   entry (`routers/player.py: _station`, radio's start and a radio replayed),
-  else a fixed list, radio off (play-similar, every other replace). A
-  commit whose play then fails keeps the mode of the queue it made, and no
-  status of the new queue reads another. Queue on a radio session
+  else a fixed list, radio off (play-similar, every other replace). The
+  entry sets the station's memory, holds the refill and starts radio's
+  first fill in that commit, then the flag goes on. A commit whose play
+  then fails keeps the mode of the queue it made, a start's first batch
+  still on its way, and no status of the new queue reads another. Queue on a radio session
   stays a static append. The page's Play wears the radio toggle's glyph and
   a radio has no Album button. The same day the archive stopped handing a
   new session the card title of the one it archived (`_archive_and_open_session`
   reused the variable since 2026-09-05): a mix opened after another card
-  had worn that card's name and never got its own. On every hardware
+  had worn that card's name and never got its own, nor the AI's title. The
+  cards archived so are left as they are. The rotation's 30-second
+  "same play" test reads a replay's name too: two radios of the same seed,
+  or of none, played one after the other are two plays. On every hardware
   profile radio is pure pgvector over the embeddings the node holds,
   imported ones included (`docs/design/HARDWARE-TIERS.md`).
 

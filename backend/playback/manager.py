@@ -1120,14 +1120,16 @@ class PlaybackManager:
     def _set_station(self, station: Optional[Callable[[], None]]) -> None:
         """The queue's mode, set in the commit of every queue a route makes
         (replace_queue, clear_for_radio), under the queue lock as the new
-        queue stands: a station when the route hands the radio entry — its
-        memory set first, then the flag that lets the refill observer run —
-        else a fixed list, radio off. Nothing after the commit sets it again,
-        so a commit whose play then fails keeps the mode of the queue it
-        made, and no status of that queue reads another's (B-495)."""
+        queue stands: a station when the route hands the radio entry, which
+        sets the station's memory and turns the flag on (routers/player.py
+        _station), else a fixed list, radio off. Nothing after the commit
+        sets it again, so a commit whose play then fails keeps the mode of
+        the queue it made, and no status of that queue reads another's
+        (B-495)."""
         if station is not None:
             station()
-        self.set_radio_mode(station is not None)
+        else:
+            self.set_radio_mode(False)
 
     def set_radio_mode(self, value: bool) -> None:
         """Flip the radio flag and re-publish the current status payload so
@@ -1831,11 +1833,11 @@ class PlaybackManager:
                 archive()
             if added:
                 gen = self.queue.replace(accepted)
-                self._set_station(station)
                 self._anchor_item, self._anchor_slot = head, self.queue.index_of(head)
                 if play:
                     self._play_started(accepted, head)
                 self._last_slot = 0   # fresh queue — no resume slot in it
+                self._set_station(station)
                 backend.queue_changed("replace", play=play, start=start)
                 self._schedule_persist()
             else:

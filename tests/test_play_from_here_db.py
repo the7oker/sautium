@@ -532,7 +532,7 @@ def station(node, monkeypatch):
     from config import settings
     import routers.player as player
     mgr, cur = node["mgr"], node["cur"]
-    for name, value in (("_radio_played", set()), ("_radio_refilling", False),
+    for name, value in (("_radio_played", set()), ("_radio_filling", None),
                         ("_radio_last_artist", None), ("_radio_dry_seed", None)):
         monkeypatch.setattr(player, name, value)
     mgr.subscribe_status(player._radio_refill_observer)
@@ -573,7 +573,7 @@ def station(node, monkeypatch):
     _album(node)
     _heard(node, 1, 10.0)
     player.radio_start(player.RadioStartRequest(track_id=files[0]))
-    assert _wait(lambda: len(mgr.queue) == 6 and not player._radio_refilling)
+    assert _wait(lambda: len(mgr.queue) == 6 and player._radio_filling is None)
     _heard(node, 2, 40.0)
     _another(node)
     _written(node)
@@ -600,7 +600,7 @@ def _replay(node, session, start=None):
 
 def _filled(node, n):
     player = node["player"]
-    assert _wait(lambda: len(node["mgr"].queue) == n and not player._radio_refilling)
+    assert _wait(lambda: len(node["mgr"].queue) == n and player._radio_filling is None)
 
 
 def _archived_last(node):
@@ -687,6 +687,62 @@ def test_the_queues_mode_is_set_in_its_commit(station, monkeypatch):
         player.play_entities(player.QueueEntitiesRequest(
             items=[player.EntityRef(kind="album", id=node["owned"])]))
     assert seen[-1][:2] == ("replace", False) and mgr.radio_mode is False
+
+
+def test_a_radio_start_whose_commit_then_fails_still_gets_its_first_batch(station, monkeypatch):
+    """Radio's start holds the refill and starts the fill that releases it in
+    the clear's commit: the output gone after the commit, the station is on
+    and its first batch lands."""
+    node, player, mgr, out = station, station["player"], station["mgr"], station["out"]
+    _replay(node, node["session"])
+    told = out.queue_changed
+
+    def changed(kind, *, play=False, start=None):
+        if kind == "clear":
+            raise ConnectionError("the output went away")
+        return told(kind, play=play, start=start)
+    monkeypatch.setattr(out, "queue_changed", changed)
+    node["fills"].clear()
+    with pytest.raises(HTTPException):
+        player.radio_start(player.RadioStartRequest(track_id=node["files"][0]))
+    assert mgr.radio_mode is True
+    assert _wait(lambda: player._radio_filling is None and len(mgr.queue) > 1)
+    assert node["fills"] == [node["tracks"][0]]
+
+
+def test_a_late_fill_of_the_station_before_leaves_the_new_ones_hold(station):
+    """One fill at a time per station: the fill of the queue before, ending
+    after a new station held its refill, releases nothing of it."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    before = mgr.queue.generation
+    _replay(node, node["session"])
+    player._radio_filling = mgr.queue.generation          # the new station's first fill in flight
+    player._radio_fill(node["tracks"][0], before)
+    assert player._radio_filling == mgr.queue.generation
+    player._radio_refill_observer({"track_index": 6}, mgr.queue.item_at(6))
+    assert node["fills"] == [node["tracks"][0]]          # the late one alone; no second for the station
+    player._radio_filling = None
+
+
+def test_two_radios_of_no_seed_played_one_after_the_other_are_two_plays(station):
+    """The quick second Play of a session is the same play; another session
+    alike in origin and seed — none — is not: its listen opens under its own
+    name."""
+    node, player, cur = station, station["player"], station["cur"]
+    cur.execute("UPDATE listening_sessions SET seed_track_id = NULL, seed_media_file_id = NULL "
+                "WHERE id = %s", (node["session"],))
+    other = str(uuid.uuid4())
+    cur.execute("INSERT INTO listening_sessions (id, origin, title, subtitle, track_count, started_at, ended_at) "
+                "SELECT %s, origin, 'Another station', subtitle, track_count, started_at, ended_at "
+                "FROM listening_sessions WHERE id = %s", (other, node["session"]))
+    cur.execute("INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id) "
+                "SELECT %s, position, track_id, media_file_id, album_id FROM session_tracks "
+                "WHERE session_id = %s", (other, node["session"]))
+    _replay(node, node["session"])
+    _replay(node, other)
+    _written(node)
+    cur.execute("SELECT title FROM listening_sessions WHERE ended_at IS NULL")
+    assert cur.fetchone() == ("Another station",)
 
 
 def test_a_mix_played_again_is_a_fixed_list_as_before(station):

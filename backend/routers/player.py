@@ -4405,7 +4405,8 @@ _RADIO_JITTER = 0.2             # ORDER BY score * (1 + JITTER*random()): reshuf
                                 # station twice, while distant pool members still
                                 # rank behind close ones in sparse library corners
 _radio_played: set = set()      # track UUIDs added this session — never repeat
-_radio_refilling = False        # one fill thread at a time
+_radio_filling: Optional[int] = None   # the queue generation a fill in flight serves: one at a
+                                       # time per station, released only by its own fill
 _radio_last_artist: Optional[str] = None   # artist of the last queued track — the
                                 # next batch avoids opening with the same artist
 _radio_dry_seed: Optional[str] = None      # the seed whose fill gave nothing
@@ -4570,15 +4571,16 @@ def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None) -> None
     is slow); clears the one-at-a-time guard on exit. A seed that gives
     nothing is not asked again (_radio_dry_seed): the next track playing is
     the next seed — never a fill at every status tick."""
-    global _radio_refilling, _radio_dry_seed
+    global _radio_filling, _radio_dry_seed
+    played = _radio_played          # this station's: an entry meanwhile makes a set of its own
     try:
         if manager.radio_mode and manager.queue.generation == gen:
             batch, passed = built if built is not None else _radio_build_batch(
-                seed_uuid, _radio_played, _radio_last_artist)
+                seed_uuid, played, _radio_last_artist)
             # what this station learned, only while it is still the station
             # (a restart meanwhile has its own played set and no dry seed)
             if manager.queue.generation == gen:
-                _radio_played.update(passed)
+                played.update(passed)
                 if not batch:
                     _radio_dry_seed = seed_uuid
                     logger.info("radio: nothing more like %s — the next seed asks again",
@@ -4587,7 +4589,10 @@ def _radio_fill(seed_uuid: str, gen: int, built: Optional[tuple] = None) -> None
     except Exception:
         logger.exception("radio fill failed")
     finally:
-        _radio_refilling = False
+        # a station's fill releases its own hold alone: one of the station
+        # before, ending late, leaves the next one's first fill held
+        if _radio_filling == gen:
+            _radio_filling = None
 
 
 def _radio_refill_observer(new_data: dict, item) -> None:
@@ -4599,18 +4604,18 @@ def _radio_refill_observer(new_data: dict, item) -> None:
     the phantom resolve+buffer is slow; one fill at a time. Not while
     another app holds the output (`source` external): nothing of the queue
     plays, the tick names at most the spot its takeover left."""
-    global _radio_refilling
-    if not manager.radio_mode or _radio_refilling or new_data.get("source") == "external":
+    global _radio_filling
+    gen = manager.queue.generation
+    if not manager.radio_mode or _radio_filling == gen or new_data.get("source") == "external":
         return
     idx = new_data.get("track_index")
     qlen = len(manager.queue)
     if isinstance(idx, int) and qlen > 0 and idx >= qlen - _RADIO_REFILL_AT:
         seed = item.track_id if item else None
         if seed and seed != _radio_dry_seed:
-            _radio_refilling = True
-            threading.Thread(
-                target=_radio_fill, args=(seed, manager.queue.generation),
-                daemon=True, name="radio-refill").start()
+            _radio_filling = gen
+            threading.Thread(target=_radio_fill, args=(seed, gen),
+                             daemon=True, name="radio-refill").start()
 
 
 manager.subscribe_status(_radio_refill_observer)
@@ -4715,18 +4720,14 @@ def _radio_start(req: RadioStartRequest):
     # history intact. seed_uuid is resolved for BOTH an owned (req.track_id) and a
     # phantom (req.track_uuid) seed — the logical seed, so a radio started
     # from a streamed track gets a proper session card. The clear's commit
-    # makes the queue a station, the refill held there until the first batch
-    # lands: the fill below is that batch, and releases it.
+    # makes the queue a station and starts its first fill (_station).
     try:
-        gen = manager.clear_for_radio(
+        manager.clear_for_radio(
             lambda: sessions.rotate_session(manager.queue, 'radio', seed_track_id=seed_uuid,
                                             seed_media_file_id=req.track_id),
-            _station({seed_uuid}, seed_row["artist"], filling=True))
+            _station({seed_uuid}, seed_row["artist"], first=(seed_uuid, first)))
     except (BrokenPipeError, ConnectionError, OSError) as e:
         raise _output_error(e)
-
-    threading.Thread(target=_radio_fill, args=(seed_uuid, gen, first),
-                     daemon=True, name="radio-fill").start()
     return {"ok": True, "seed_id": req.track_id}
 
 
@@ -4740,26 +4741,37 @@ def radio_stop():
 
 
 def _station(played: set, last_artist: Optional[str], *,
-             filling: bool = False) -> Callable[[], None]:
+             first: Optional[tuple] = None) -> Callable[[], None]:
     """The radio entry — the one way a queue becomes a station: radio's
     start (clear_for_radio) and a radio session played again (replace_queue,
     B-495) hand it to the commit that makes the queue, which runs it under
-    the queue lock as that queue stands, then turns the flag on
-    (PlaybackManager._set_station). It sets the station's memory: the tracks
-    it has queued, never queued again; the artist at its tail, whom the next
-    batch does not open with; no seed found dry yet; and with `filling`, a
-    first batch on its way, the refill held until that batch lands. Every
-    other replace's commit — play-track, play-album, play-tracks,
+    the queue lock as that queue stands (PlaybackManager._set_station).
+    Every other replace's commit — play-track, play-album, play-tracks,
     play-entities, play-similar, the phantom plays, a session that is no
     radio — turns radio off; append-only paths like queue-tracks leave the
-    flag alone, they extend the station."""
+    flag alone, they extend the station.
+
+    It sets the station's memory: the tracks it has queued, never queued
+    again; the artist at its tail, whom the next batch does not open with;
+    no seed found dry yet. With `first` — radio's start: its seed and the
+    batch built already, if any — the refill is held for the new queue and
+    the fill that releases it starts here, so a commit that fails after it
+    still has its first batch on the way. The flag goes on last, after the
+    memory and the hold the refill observer reads, and before the fill,
+    which reads the flag."""
     def enter() -> None:
-        global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_refilling
+        global _radio_played, _radio_last_artist, _radio_dry_seed, _radio_filling
         _radio_played = played
         _radio_last_artist = last_artist
         _radio_dry_seed = None
-        if filling:
-            _radio_refilling = True
+        gen = manager.queue.generation
+        if first is not None:
+            _radio_filling = gen
+        manager.set_radio_mode(True)
+        if first is not None:
+            # its append waits for the commit's lock to be let go
+            threading.Thread(target=_radio_fill, args=(first[0], gen, first[1]),
+                             daemon=True, name="radio-fill").start()
     return enter
 
 

@@ -329,7 +329,7 @@ def test_a_seed_that_gives_nothing_is_not_asked_again_at_every_tick(node, monkey
     assert player._radio_dry_seed == "seed"
     fills = []
     monkeypatch.setattr(player, "_radio_fill", lambda *a: fills.append(a))
-    monkeypatch.setattr(player, "_radio_refilling", False)
+    monkeypatch.setattr(player, "_radio_filling", None)
     mgr.replace_queue(player.queue_mod.items_for_owned_rows(
         [{"id": node["owned"][0]["file_id"], "location": "local"}]), play=False,
         station=lambda: None)           # a station's queue, its dry seed as it was
