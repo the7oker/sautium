@@ -439,6 +439,27 @@ def test_only_a_sure_pick_binds_and_a_fairly_sure_one_waits_for_the_owners_apply
     assert _listed() == [album]
 
 
+def test_an_apply_on_a_group_a_run_bound_first_offers_no_undo_and_not_this_one_unbinds(node, monkeypatch):
+    """The list was drawn before a run bound the same group: his Apply
+    stands applied with nothing of his to undo. His Not this one on the
+    row clears the AI's bind of it and keeps the group against the album."""
+    from canon import ai_album
+    conn, _fake = node
+    with conn.cursor() as cur:
+        _lib, album, rg, _rel, _recs = _lantern(cur)
+    _residue()
+    _model(monkeypatch, (rg, "high"))
+    _run()
+
+    assert ai_album.apply_pick(album, rg) == {"outcome": "applied", "undo": False}
+    ai_album.refuse_pick(album, rg)
+
+    with conn.cursor() as cur:
+        assert _group_of(cur, album) == (None, None)
+        cur.execute("SELECT mbid::text, turned FROM ai_album_refusals WHERE album_id = %s", (album,))
+        assert cur.fetchall() == [(rg, None)]
+
+
 def test_an_apply_the_files_no_longer_fit_binds_nothing_and_says_so(node, monkeypatch):
     """The guard is made again at his Apply: a group the files no longer
     fit is refuted — kept as a run keeps a guarded pick, off the list."""

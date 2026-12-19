@@ -550,10 +550,31 @@ def test_not_this_one_hides_the_pick_and_the_model_asked_again_may_name_another(
     assert ai_canon.not_sure_picks() == []
 
     ai_canon.undo_refuse("Jon", JON)               # a toast's Undo, after the run asked again
-    ai_canon.refuse_pick("Jon", JON)               # and a stale row's Not this one
+    ai_canon.refuse_pick("Jon", JON)               # a stale row's Not this one
+    ai_canon.undo_refuse("Jon", JON)               # and its Undo: it turned no row
     with conn.cursor() as cur:
         assert _memo(cur) == [("Jon", "refused", "high", JON)]
     assert ai_canon.not_sure_picks() == []
+
+
+def test_not_this_one_on_a_pick_that_landed_before_the_list_redrew_withdraws_it(node):
+    """His yes landed (the answers arrived) before the list was drawn
+    again, and he says Not this one on the row: the verdict is withdrawn —
+    the name stays as it was — and the pick refused; its Undo puts the pick
+    back on the list, his yes gone."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    ai_canon.ai_canonize()
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "applied"}
+
+    ai_canon.refuse_pick("Jon", ANDERSON)
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "refused", "med", ANDERSON)] and _approved(cur) == []
+    ai_canon.undo_refuse("Jon", ANDERSON)
+    assert [(p["to"], p["approved"]) for p in ai_canon.not_sure_picks()] == [("Jon Anderson", False)]
 
 
 def test_what_the_owner_says_while_the_model_thinks_stands(node):
@@ -628,8 +649,12 @@ def test_an_apply_while_the_catalogue_loads_waits_and_its_undo_needs_no_catalogu
 def test_an_apply_whose_reading_lacks_an_answer_waits_and_never_settles_the_name(node):
     """On a node fed by slices a name whose reading lacks MusicBrainz's
     answer for a candidate is not undecided yet, nor decided: his Apply
-    waits for that answer under his yes, and lands when it is here."""
+    waits for that answer under his yes — its arrival wakes the name
+    (subject ai_canon) — and lands when it is here."""
+    import mb_answers
     conn, fake, ai_canon, monkeypatch = node
+    woken = []
+    monkeypatch.setitem(mb_answers._wakers, "ai_canon", woken.extend)
     _answers(monkeypatch, ai_canon, "med")
     ai_canon.ai_canonize()
     third = mbid()
@@ -641,9 +666,11 @@ def test_an_apply_whose_reading_lacks_an_answer_waits_and_never_settles_the_name
 
     with conn.cursor() as cur:
         assert _memo(cur) == [("Jon", "unsure", "med", JON)] and _approved(cur) == ["Jon"]
+        jon = _artist_id(cur, "Jon")
     for _ in range(3):
         drain()
         ai_canon._residue(None)
+    assert jon in woken
     assert ai_canon.land_approved() == 1
     with conn.cursor() as cur:
         assert _verdicts(cur) == [("Jon", JON, "owner")]

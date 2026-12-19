@@ -889,16 +889,22 @@ def owner_land(album_id: str, gid: str, checked: bool, approved: bool = False) -
     """Under the run's lock: the owner's Apply of the group `gid` the memo
     holds for the album — the run's bind, his, its guard made again;
     `approved`: only while his yes on it stands (land_approved).
-    {"outcome": applied | waits (`wait`: answers) | changed | settled (a
-    tier gave it a group, or it is no run's now) | refuted (the guard
-    refuses the group on the album as it is now: kept as a run keeps it)}."""
+    {"outcome": applied (`undo` false where a run bound the same group
+    first: his Undo has nothing of his to withdraw) | waits (`wait`:
+    answers) | changed | settled (a tier gave it a group, or it is no run's
+    now) | refuted (the guard refuses the group on the album as it is now:
+    kept as a run keeps it)}."""
     a = db_query("SELECT musicbrainz_id::text AS g, mb_match_confidence::text AS c FROM albums "
                  "WHERE id = %(a)s::uuid", {"a": album_id})
     if not a:
         return {"outcome": "settled"}
-    if a[0]["g"] is not None:
-        return {"outcome": "applied" if a[0]["g"] == gid and a[0]["c"] == "ai" else "settled"}
     m = memo([album_id]).get(album_id)
+    if a[0]["g"] is not None:
+        if a[0]["g"] != gid or a[0]["c"] != "ai":
+            return {"outcome": "settled"}
+        # his bind keeps the memo's row, approved; a run's takes it away
+        mine = m is not None and m["approved"] and m["mbid"] == gid
+        return {"outcome": "applied"} if mine else {"outcome": "applied", "undo": False}
     if m is None or m["kind"] != "unsure" or m["mbid"] != gid or (approved and not m["approved"]):
         return {"outcome": "changed"}
     if mb_answers.waiting("album_residue", album_id) or mb_answers.waiting("ai_album", album_id):
@@ -931,18 +937,25 @@ def apply_pick(album_id: str, gid: str) -> dict:
 
 
 def refuse_pick(album_id: str, gid: str) -> list:
-    """The owner's Not this one: the group kept against the album
-    (ai_album_refusals) — shown to the model no more, which asks it again —
-    and the memo's row, where it still holds that pick, no pick of the list.
-    Under the run's lock, as canon.ai_canon.refuse_pick. The album's primary
-    artists, for the caller's wake of a run."""
+    """The owner's Not this one, under the run's lock (as
+    canon.ai_canon.refuse_pick): the group kept against the album
+    (ai_album_refusals) — shown to the model no more, which asks it again
+    —, the AI's bind of it (one landed before the list was drawn again)
+    cleared, and the memo's row, where it still holds that pick, no pick of
+    the list, its asked_at kept with the refusal for the Undo. The album's
+    primary artists, for the caller's wake of a run."""
     from canon import ai_mutations
     with ai_mutations():
-        db_execute("INSERT INTO ai_album_refusals (album_id, mbid) VALUES (%(a)s::uuid, %(g)s::uuid) "
-                   "ON CONFLICT DO NOTHING", {"a": album_id, "g": gid})
-        db_execute("UPDATE ai_album_abstentions SET kind = 'refused', approved_at = NULL "
-                   "WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid AND kind = 'unsure'",
-                   {"a": album_id, "g": gid})
+        db_execute("""
+            WITH u AS (UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL
+                        WHERE id = %(a)s::uuid AND musicbrainz_id = %(g)s::uuid AND mb_match_confidence = 'ai'),
+                 t AS (UPDATE ai_album_abstentions SET kind = 'refused', approved_at = NULL
+                        WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid AND kind = 'unsure'
+                       RETURNING asked_at)
+            INSERT INTO ai_album_refusals (album_id, mbid, turned)
+            SELECT %(a)s::uuid, %(g)s::uuid, (SELECT asked_at FROM t)
+            ON CONFLICT (album_id, mbid) DO UPDATE
+               SET turned = coalesce(EXCLUDED.turned, ai_album_refusals.turned)""", {"a": album_id, "g": gid})
     return [r["a"] for r in db_query("SELECT artist_id::text AS a FROM album_artists "
                                      "WHERE album_id = %(a)s::uuid AND role = 'primary' ORDER BY 1",
                                      {"a": album_id})]
@@ -950,16 +963,15 @@ def refuse_pick(album_id: str, gid: str) -> list:
 
 def undo_refuse(album_id: str, gid: str) -> None:
     """Undo of Not this one: the refusal gone, and the memo's row the pick it
-    was where Not this one turned it — not where a run has asked the album
-    again since."""
+    was where Not this one turned it — not a row a run wrote since."""
     from canon import ai_mutations
     with ai_mutations():
         db_execute("""
             WITH r AS (DELETE FROM ai_album_refusals WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid
-                       RETURNING refused_at)
+                       RETURNING turned)
             UPDATE ai_album_abstentions ab SET kind = 'unsure' FROM r
              WHERE ab.album_id = %(a)s::uuid AND ab.mbid = %(g)s::uuid AND ab.kind = 'refused'
-               AND ab.asked_at < r.refused_at""", {"a": album_id, "g": gid})
+               AND ab.asked_at = r.turned""", {"a": album_id, "g": gid})
 
 
 def undo_apply(album_id: str, gid: str) -> None:

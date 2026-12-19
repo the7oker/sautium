@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS ai_artist_refusals (
     name       TEXT NOT NULL,
     mbid       UUID NOT NULL,
     refused_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- the asked_at of the memo row it took off the list: its Undo puts back
+    -- that row alone, never one a run wrote since
+    turned     TIMESTAMPTZ,
     PRIMARY KEY (name, mbid)
 );
 
@@ -31,5 +34,6 @@ CREATE TABLE IF NOT EXISTS ai_album_refusals (
     album_id   UUID NOT NULL REFERENCES albums(id) ON DELETE CASCADE ON UPDATE CASCADE,
     mbid       UUID NOT NULL,
     refused_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    turned     TIMESTAMPTZ,   -- as ai_artist_refusals.turned
     PRIMARY KEY (album_id, mbid)
 );

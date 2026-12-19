@@ -693,3 +693,45 @@ def test_each_answer_on_a_pick_is_said_in_the_owners_words():
         "Nothing was applied: the library now links Ohashi Trio to another MusicBrainz artist.",
         "Nothing was applied: “Stygian (Deluxe)” no longer holds enough of the album's tracks.",
         "Nothing was applied: HTTP 500"]
+
+
+_TOASTS_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { code, answers } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const toasts = [], posted = [];
+const escape = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const ctx = { escapeProfileHtml: escape, notices: { toast: t => toasts.push(t) },
+              fetch: async (url, init) => { posted.push([url, JSON.parse(init.body)]);
+                                            return { ok: true, json: async () => answers.shift() }; } };
+vm.runInNewContext(code + `
+  this.apply = applyCanonPicks;`, ctx);
+const pick = { kind: 'artist', name: 'Ohashi Trio', mbid: 'g-1', to: '大橋トリオ' };
+(async () => {
+  await ctx.apply([pick]);                         // a run applied it first: no Undo
+  await ctx.apply([pick]);                         // his: Undo, which the load refuses
+  await toasts[1].action.run();
+  process.stdout.write(JSON.stringify({
+    toasts: toasts.map(t => ({ kind: t.kind, key: t.key, text: t.text, undo: t.action ? t.action.label : null })),
+    posted }));
+})();
+"""
+
+
+def test_an_apply_says_its_undo_only_where_there_is_his_to_undo_and_an_undo_says_its_failure():
+    """A pick a run applied first is said applied with no Undo; an Undo the
+    node refused for a row says the node's reason."""
+    code = SHELL[SHELL.index("  const _CANON_TOAST"):SHELL.index("  // Both CLI agents sign in headless")]
+    busy = "the MusicBrainz catalogue is loading; try again when it has loaded"
+    answers = [{"results": [{"outcome": "applied", "undo": False}]}, {"results": [{"outcome": "applied"}]},
+               {"results": [{"outcome": "error", "error": busy}]}]
+    proc = subprocess.run([NODE, "-e", _TOASTS_DRIVER], capture_output=True,
+                          input=json.dumps({"code": code, "answers": answers}).encode())
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    assert out["toasts"] == [
+        {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": None},
+        {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": "Undo"},
+        {"kind": "error", "key": "ai.canon.pick", "text": f"The undo did not go through: {busy}", "undo": None}]
+    assert out["posted"][2] == ["/api/settings/ai/canonization/picks/undo",
+                                {"of": "apply", "picks": [{"kind": "artist", "key": "Ohashi Trio", "mbid": "g-1"}]}]

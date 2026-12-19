@@ -909,6 +909,17 @@ def _refusals(names: list) -> dict:
     return out
 
 
+def _refused_now(items: list, checked: bool) -> None:
+    """Under the run's lock: each name's refusals as they stand now, for its
+    landing (_land) — one the owner said while the model thought among
+    them, one he took back gone."""
+    refusals = _refusals([it["name"] for it in items])
+    for it in items:
+        known = {r["mbid"]: r["name"] for r in it.get("refused") or ()}
+        it["refused"] = [{"mbid": g, "name": known[g] if g in known else _mb_name(g, checked)}
+                         for g in refusals.get(it["name"], ())]
+
+
 def _remember(it: dict, kind: str, conf: str, gid, proposal, why) -> None:
     """The model's answer on a name it is not asked again for until _digest
     changes: a SKIP (or a pick that resolved to no MusicBrainz artist), a
@@ -1228,71 +1239,89 @@ def land_approved(artist_ids=None) -> int:
     return landed
 
 
+def _withdraw(db, name: str, gid: str, ok: bool, owner: bool) -> None:
+    """On `db`'s transaction, under the run's lock: the AI's verdict naming
+    `gid` for `name` (the owner's alone where `owner`) gone, the AI's link
+    of the artist it named gone where it is still the AI's and no other
+    verdict names it (one the files have verified since rests on them), and
+    the copies of that artist settled again (the one replay: the files go
+    back to the name their tags read, their listens with them). The settle
+    reads MusicBrainz's rows: a dump load (`ok` false) stops it."""
+    from canon.occurrence import settle_copies
+    v = db.execute(_sql(f"""
+        SELECT mb_name FROM ai_artist_verdicts WHERE name = :n AND mbid = CAST(:g AS uuid)
+           {"AND decided_by = 'owner'" if owner else ""}"""), {"n": name, "g": gid}).first()
+    if v is None:
+        return
+    if not ok:
+        raise RuntimeError("the MusicBrainz catalogue is loading; try again when it has loaded")
+    db.execute(_sql("DELETE FROM ai_artist_verdicts WHERE name = :n"), {"n": name})
+    to = str(artist_uuid(v[0]))
+    db.execute(_sql("""
+        DELETE FROM artist_mbids WHERE mbid = CAST(:g AS uuid) AND artist_id = CAST(:a AS uuid)
+           AND confidence = 'ai'
+           AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.mbid = CAST(:g AS uuid))"""),
+               {"g": gid, "a": to})
+    variants = [r[0] for r in db.execute(_sql("""
+        SELECT DISTINCT f.album_variant_id FROM track_artists ta
+          JOIN owned_files f ON f.track_id = ta.track_id
+         WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary'"""), {"a": to})]
+    settle_copies(db, variants)
+
+
 def refuse_pick(name: str, gid: str) -> list:
-    """The owner's Not this one: the pick kept against the name
-    (ai_artist_refusals) — never offered or applied again — and the name's
-    memo row, where it still holds that pick, no pick of the list
-    (`refused`; any approval of it gone). Under the run's lock (it reads no
-    MusicBrainz row: a dump load does not stop it), so a run's landing sees
-    it before or after, never between its read and its write. The model,
-    shown the refusal, is asked again: the artist of the name, for the
-    caller's wake of a run where the tier runs on its own."""
+    """The owner's Not this one, under the run's lock (a run's landing sees
+    it before or after, never between its read and its write), in one
+    transaction: the pick kept against the name (ai_artist_refusals) —
+    never offered or applied again —, a verdict of the AI naming it (one
+    landed before the list was drawn again) withdrawn, and the name's memo
+    row, where it still holds that pick, no pick of the list (`refused`; any
+    approval of it gone), its asked_at kept with the refusal for the Undo.
+    The model, shown the refusal, is asked again: the artist of the name,
+    for the caller's wake of a run where the tier runs on its own."""
     from canon import ai_mutations
-    with ai_mutations():
-        db_execute("INSERT INTO ai_artist_refusals (name, mbid) VALUES (%(n)s, %(g)s::uuid) "
-                   "ON CONFLICT DO NOTHING", {"n": name, "g": gid})
-        db_execute("UPDATE ai_artist_abstentions SET kind = 'refused', approved_at = NULL "
-                   "WHERE name = %(n)s AND mbid = %(g)s::uuid AND kind = 'unsure'", {"n": name, "g": gid})
+    with ai_mutations() as ok:
+        db = SessionLocal()
+        try:
+            _withdraw(db, name, gid, ok, owner=False)
+            db.execute(_sql("""
+                WITH t AS (UPDATE ai_artist_abstentions SET kind = 'refused', approved_at = NULL
+                            WHERE name = :n AND mbid = CAST(:g AS uuid) AND kind = 'unsure'
+                           RETURNING asked_at)
+                INSERT INTO ai_artist_refusals (name, mbid, turned)
+                SELECT :n, CAST(:g AS uuid), (SELECT asked_at FROM t)
+                ON CONFLICT (name, mbid) DO UPDATE
+                   SET turned = coalesce(EXCLUDED.turned, ai_artist_refusals.turned)"""), {"n": name, "g": gid})
+            db.commit()
+        finally:
+            db.close()
     return [r["id"] for r in db_query("SELECT id::text AS id FROM artists WHERE name = %(n)s", {"n": name})]
 
 
 def undo_refuse(name: str, gid: str) -> None:
     """Undo of Not this one: the refusal gone, and the memo's row the pick it
-    was where Not this one turned it — not where a run has asked the name
-    again since (asked after the refusal: its new answer stands)."""
+    was where Not this one turned it — not a row a run wrote since (its new
+    answer stands)."""
     from canon import ai_mutations
     with ai_mutations():
         db_execute("""
             WITH r AS (DELETE FROM ai_artist_refusals WHERE name = %(n)s AND mbid = %(g)s::uuid
-                       RETURNING refused_at)
+                       RETURNING turned)
             UPDATE ai_artist_abstentions ab SET kind = 'unsure' FROM r
              WHERE ab.name = %(n)s AND ab.mbid = %(g)s::uuid AND ab.kind = 'refused'
-               AND ab.asked_at < r.refused_at""", {"n": name, "g": gid})
+               AND ab.asked_at = r.turned""", {"n": name, "g": gid})
 
 
 def undo_apply(name: str, gid: str) -> None:
     """Undo of Apply, under the run's lock, in one transaction: the owner's
-    verdict gone, the AI's link of the artist it named gone where it is
-    still the AI's (one the files have verified since rests on them), the
-    copies of that artist settled again (the one replay: the files go back
-    to the name their tags read, their listens with them), and the memo's
-    row the pick it was. Undo of an approval still waiting is that last
-    alone — a dump load does not stop it; a verdict waits for the load's
-    end (the settle reads MusicBrainz's rows)."""
+    verdict withdrawn (_withdraw) and the memo's row the pick it was. Undo
+    of an approval still waiting is that last alone — a dump load does not
+    stop it; a verdict waits for the load's end."""
     from canon import ai_mutations
-    from canon.occurrence import settle_copies
     with ai_mutations() as ok:
         db = SessionLocal()
         try:
-            v = db.execute(_sql("""
-                SELECT mb_name FROM ai_artist_verdicts WHERE name = :n AND mbid = CAST(:g AS uuid)
-                   AND decided_by = 'owner'"""), {"n": name, "g": gid}).first()
-            if v is not None:
-                if not ok:
-                    raise RuntimeError("the MusicBrainz catalogue is loading; try again when it has loaded")
-                db.execute(_sql("DELETE FROM ai_artist_verdicts WHERE name = :n"), {"n": name})
-                to = str(artist_uuid(v[0]))
-                # the link another verdict names the same artist by stays
-                db.execute(_sql("""
-                    DELETE FROM artist_mbids WHERE mbid = CAST(:g AS uuid) AND artist_id = CAST(:a AS uuid)
-                       AND confidence = 'ai'
-                       AND NOT EXISTS (SELECT 1 FROM ai_artist_verdicts v WHERE v.mbid = CAST(:g AS uuid))"""),
-                           {"g": gid, "a": to})
-                variants = [r[0] for r in db.execute(_sql("""
-                    SELECT DISTINCT f.album_variant_id FROM track_artists ta
-                      JOIN owned_files f ON f.track_id = ta.track_id
-                     WHERE ta.artist_id = CAST(:a AS uuid) AND ta.role = 'primary'"""), {"a": to})]
-                settle_copies(db, variants)
+            _withdraw(db, name, gid, ok, owner=True)
             db.execute(_sql("UPDATE ai_artist_abstentions SET approved_at = NULL "
                             "WHERE name = :n AND mbid = CAST(:g AS uuid)"), {"n": name, "g": gid})
             db.commit()
@@ -1608,6 +1637,7 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
                 yield {**done, "yielded": True, **st}
                 return
             live = {r["id"] for r in _residue(None, artists=[it["id"] for it, _ in chunk], dry_run=dry_run)}
+            _refused_now([it for it, _ in chunk], checked)
             for it, m in chunk:
                 if it["id"] not in live:
                     st["skipped"] += 1
@@ -1667,19 +1697,13 @@ def ai_canonize_stream(limit: int = None, dry_run: bool = False, since=None, art
             # What the owner said while the model thought (his words take
             # this lock): a pick he applied stands (land_approved lands it),
             # and an artist he said a name is not is his refusal again
-            names = [it["name"] for it in batch]
-            approved = {n for n, m in _memo(names).items() if m["approved"]}
-            refusals = _refusals(names)
+            approved = {n for n, m in _memo([it["name"] for it in batch]).items() if m["approved"]}
+            _refused_now(batch, checked)
             decisions = [d for d in decisions if d["n"] in by_n]
             for d in decisions:
-                it = by_n[d["n"]]
-                if it["id"] not in live or it["name"] in approved:
+                if by_n[d["n"]]["id"] not in live or by_n[d["n"]]["name"] in approved:
                     st["skipped"] += 1
                     by_n.pop(d["n"])
-                    continue
-                known = {r["mbid"] for r in it["refused"]}
-                it["refused"] = it["refused"] + [{"mbid": g, "name": _mb_name(g, checked)}
-                                                 for g in refusals.get(it["name"], ()) if g not in known]
             decisions = [d for d in decisions if d["n"] in by_n]
             proposals, waits = (_confirmed_proposals(decisions, by_n, on_wait, dry_run) if checked
                                 else (None, set()))

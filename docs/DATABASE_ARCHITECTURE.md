@@ -292,7 +292,9 @@ where its switch is off. His Not this one is kept by name and pick, never
 by digest (`ai_artist_refusals`; a dump node's digest holds the MB data
 mark): that artist is no candidate of the name again and is named to the
 model as one it is not (`not:`), which asks the name again; a run that
-picks it anyway, at any level, applies nothing (memo kind `refused`). His
+picks it anyway, at any level, applies nothing (memo kind `refused`); a
+verdict of the AI naming it is withdrawn with it. Its Undo puts back the
+row it took off the list (`turned`), never one a run wrote since. His
 words take the run's lock, and a run lands nothing against one said
 while the model thought (a pick he applied, an artist he refused). The
 verdict, its settle and its link are one transaction; a
