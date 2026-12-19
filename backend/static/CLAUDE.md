@@ -151,7 +151,10 @@ exactly like the phone. Now Playing's first view holds the player whole
 row; Similar tracks outside it) is bounded by the card, and on a short
 window the cover alone gives up the room — a square inset from the card's
 edges that stops at half the card, sized by its block as a size container
-(`cqw`/`cqh`). `--shadow-4` is the fourth elevation step
+(`cqw`/`cqh`). Past that floor the player stands taller than the card by
+its lines' height, which the sheet measures (`--np-below-h`, a
+`ResizeObserver` in its init), so Similar tracks still follow the
+transport row. `--shadow-4` is the fourth elevation step
 (warm ambient drop plus a 1px light rim), added to `tokens.css` with
 the frame.
 
