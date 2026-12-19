@@ -294,11 +294,14 @@ class PlaybackManager:
         nothing attached while HQPlayer is the output picked — a queue
         waiting for it (B-485) — it is attached through the play gate,
         nothing played, so the job's hold takes it as any attached one. Not
-        while it is lent: the job's own checks say that. Raises what the gate
-        raises (OutputDown: it does not answer)."""
+        while it is lent: the job's own checks say that. Checked under the
+        output-change locks, so another output picked meanwhile is never
+        woken for it. Raises what the gate raises (OutputDown: it does not
+        answer)."""
         from routers.settings import _read
-        if self._active is None and self._hold is None and _read("output.type") == "hqplayer":
-            self.ensure_active()
+        with self._mutate_lock, self._ensure_lock:
+            if self._active is None and self._hold is None and _read("output.type") == "hqplayer":
+                self.answering()
 
     def _waits_on(self) -> dict:
         """The output a queue waits for (the status's `waiting`) by its pick:

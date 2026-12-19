@@ -854,6 +854,11 @@ def test_a_play_whose_output_does_not_answer_makes_its_queue_which_waits(node, m
     assert since and waiting == {"output": "Living room", "kind": "dlna"}
     assert st["output"] == {"type": "dlna", "label": "Living room", "attached": False}
     assert mgr.spot() == Spot(3, 0.0, False)
+    # An HQPlayer's address saved from before is no output it waits for
+    from config import settings
+    from playback.manager import active_hqp_endpoint
+    monkeypatch.setattr(settings, "hqplayer_host", "127.0.0.1")
+    assert active_hqp_endpoint() is None
     _queued(lambda: _album(node, start_track_id=node["tracks"][2]))
     assert _sessions(node) == 2 and mgr.latest_status["waiting"]["since"] != since
 
