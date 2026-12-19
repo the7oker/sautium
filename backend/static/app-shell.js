@@ -18794,8 +18794,9 @@
      disambiguation, which tells the namesake picked — the decision this tier
      exists for, so such rows are told one by one, never folded into a
      count; a pick the name guard refused, with the guard's reason; a pick
-     the AI was not sure of, which a run does not apply); and the model's own
-     reason, smaller. A row opens its details (openCanonDetails). An album's
+     the AI was not sure of, which a run does not apply and the "Not sure"
+     list offers him; a pick he said it is not, named again); and the model's
+     own reason, smaller. A row opens its details (openCanonDetails). An album's
      row (AI-CANON-ALBUM: `kind` 'album') names the library's album and the
      MusicBrainz release group, and says it is an album and whose. */
   let _aiCanonShown = [];
@@ -18805,9 +18806,7 @@
       return `${whose}. Not applied: that release group does not hold enough of the album's tracks at their lengths.`;
     }
     if (it.verdict === 'unsure') {
-      return it.conf === 'med'
-        ? `${whose}. Not applied: the AI was not sure. A run including albums it was not sure of applies it.`
-        : `${whose}. Not applied: the AI was far from sure. It stays a suggestion.`;
+      return `${whose}. Not applied: the AI was ${it.conf === 'med' ? 'not sure' : 'far from sure'}. It waits for you under Not sure.`;
     }
     return `${whose}: linked to its MusicBrainz release group.`;
   }
@@ -18816,20 +18815,19 @@
     if (it.verdict === 'guard-rejected') {
       return 'Not applied: the name guard found no spelling, transliteration or word the two names share.';
     }
+    if (it.verdict === 'refused') return 'Not applied: you said it is not this artist.';
     if (it.held) {
       return 'Not applied: the library already links this name to another MusicBrainz artist; the two disagree.';
     }
     if (it.verdict === 'unsure') {
-      return it.conf === 'med'
-        ? 'Not applied: the AI was not sure. A run including names it was not sure of applies it.'
-        : 'Not applied: the AI was far from sure. It stays a suggestion.';
+      return `Not applied: the AI was ${it.conf === 'med' ? 'not sure' : 'far from sure'}. It waits for you under Not sure.`;
     }
     const same = it.from === it.to;
     const which = it.comment ? `${same ? ' · ' : 'MusicBrainz: '}${it.comment}` : '';
     return same ? `Linked to its MusicBrainz artist${which}` : which;
   }
   function canonRowHtml(it, i) {
-    const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
+    const rej = it.verdict === 'guard-rejected' || it.verdict === 'refused', unsure = it.verdict === 'unsure';
     const same = !rej && !unsure && it.from === it.to;
     const what = canonWhat(it);
     return `<button class="canon-log-row${rej ? ' rejected' : unsure ? ' unsure' : ''}" type="button" data-canon="${i}">
@@ -18868,10 +18866,7 @@
     const by = it.artist ? ` by ${escapeProfileHtml(it.artist)}` : '';
     const happened = rej
       ? `The AI named the release group ${to} for the library's album ${from}${by}. Nothing was changed: a pick is applied only when one of the group's releases holds at least half of the album's tracks at their lengths — within 2 seconds, or 2 % of a long track — and a compilation only when the album is at least half of it.`
-      : unsure ? `The AI suggested the release group ${to} for the library's album ${from}${by}, but was not sure, so nothing was changed. ${
-          it.conf === 'med' ? 'A run including albums it was not sure of applies it.'
-                            : 'A pick this unsure is never applied; it stays a suggestion.'
-        } The album is asked again when what the AI is shown of it changes.`
+      : unsure ? `The AI suggested the release group ${to} for the library's album ${from}${by}, but was not sure, so nothing was changed. It waits under Not sure, where you can apply it or say it is not this one. The album is asked again when what the AI is shown of it changes.`
       : `The library's album ${from}${by} is now linked to MusicBrainz's release group ${to}.`;
     const ev = it.evidence || {};
     const shown = [['Folder', ev.folder], ['Tracks', ev.positions ? String(ev.positions) : '']].filter(([, v]) => v);
@@ -18901,16 +18896,16 @@
   }
   function openCanonDetails(it) {
     if (it.kind === 'album') return openCanonAlbumDetails(it);
-    const rej = it.verdict === 'guard-rejected', unsure = it.verdict === 'unsure';
+    const refused = it.verdict === 'refused';
+    const rej = it.verdict === 'guard-rejected' || refused, unsure = it.verdict === 'unsure';
     const same = it.from === it.to;
     const from = `“${escapeProfileHtml(it.from || '')}”`, to = `“${escapeProfileHtml(it.to || '')}”`;
-    const happened = rej
+    const happened = refused
+      ? `The AI named ${to} for the library's ${from} again, but you said it is not that artist, so nothing was changed.`
+      : rej
       ? `The AI named ${to} for the library's ${from}. Nothing was changed: the name guard applies a pick only when the two names share a spelling, a transliteration or a word, or MusicBrainz lists the library's name for that artist — a pick that follows a folder's or an album's name instead is refused.`
       : it.held ? `The AI named ${to} for the library's ${from}, but the library already links ${from} to another MusicBrainz artist. Nothing was changed while they disagree. The name is asked again when what links it changes.`
-      : unsure ? `The AI suggested ${to} for the library's ${from}, but was not sure, so nothing was changed. ${
-          it.conf === 'med' ? 'A run including names it was not sure of applies it.'
-                            : 'A pick this unsure is never applied; it stays a suggestion.'
-        } The name is asked again when what the AI is shown of it changes.`
+      : unsure ? `The AI suggested ${to} for the library's ${from}, but was not sure, so nothing was changed. It waits under Not sure, where you can apply it or say it is not this one. The name is asked again when what the AI is shown of it changes.`
       : same ? `${from} is now linked to its MusicBrainz artist; the name did not change.`
       : `The library's ${from} is now MusicBrainz's ${to}.`;
     const ev = it.evidence || {};
@@ -18941,6 +18936,73 @@
     el.querySelector('[data-close]').focus();
   }
 
+  /* The "Not sure" list (AI-CANON-UNSURE-1, B-486): the picks the AI made
+     at a level no run applies, from its memo — a name's or an album's —
+     each for the owner's Apply or Not this one. A name's row: the library's
+     name → MusicBrainz's (the one name where the spelling is the same),
+     that artist's page a tap away; how MusicBrainz tells it apart; the
+     files the verdict would move; for a joint credit the pick names one
+     artist of, what becomes of the credit; the AI's level and reason. An
+     album's row: the library's album → the release group, whose album it is
+     and what MusicBrainz says the group is. A pick he applied that waits
+     says for what, in Apply's place. */
+  let _aiCanonPicks = [];
+  function canonPickFiles(files) {
+    const shown = files.slice(0, 3), more = files.length - shown.length;
+    const wholes = shown.filter(f => f.whole), parts = shown.filter(f => !f.whole);
+    const bits = [
+      ...wholes.map((f, i) => `${i ? '' : wholes.length === 1 ? 'the album ' : 'the albums '}“${f.title}”`),
+      ...parts.map(f => `${f.tracks === 1 ? '1 track' : `${f.tracks} tracks`} on “${f.title}”`)];
+    const said = more ? `${bits.join(', ')} and ${more} more`
+      : bits.length > 1 ? `${bits.slice(0, -1).join(', ')} and ${bits[bits.length - 1]}` : bits[0];
+    return `Your files: ${said}`;
+  }
+  function canonJointNote(p) {
+    const which = p.joint === 'first' ? 'only its first artist' : 'only one of its artists, not the first';
+    const listed = p.tracks === 1
+      ? `The track is listed under ${p.to} alone; the other names stay in its tags.`
+      : `The ${p.tracks} tracks are listed under ${p.to} alone; the other names stay in their tags.`;
+    return `A joint credit: the pick names ${which}. ${listed}`;
+  }
+  function canonPickHtml(p, i) {
+    const album = p.kind === 'album';
+    const mb = `https://musicbrainz.org/${album ? 'release-group' : 'artist'}/${encodeURIComponent(p.mbid)}`;
+    const to = `<a class="to" href="${mb}" target="_blank" rel="noopener">${escapeProfileHtml(p.to)}</a>`;
+    const names = !album && p.name === p.to ? to
+      : `<span class="from">${escapeProfileHtml(p.name)}</span><span class="arrow">→</span>${to}`;
+    const lines = album
+      ? [`Album by ${p.artist || 'an unknown artist'}.${p.about ? ` MusicBrainz: ${p.about}` : ''}`]
+      : [p.about ? `MusicBrainz: ${p.about}` : '', canonPickFiles(p.files), p.joint ? canonJointNote(p) : ''];
+    const level = p.conf === 'med' ? 'Fairly sure' : 'Far from sure';
+    const waits = p.wait === 'catalogue' ? 'Applies when the MusicBrainz catalogue has loaded.'
+                                         : "Applies when MusicBrainz's answers arrive.";
+    return `<div class="canon-pick" data-pick="${i}">
+        <span class="canon-names">${names}</span>
+        ${lines.filter(Boolean).map(l => `<span class="canon-what">${escapeProfileHtml(l)}</span>`).join('')}
+        <span class="canon-why">${escapeProfileHtml(p.why ? `${level}: ${p.why}` : `${level}.`)}</span>
+        <div class="canon-pick-actions">
+          <button class="btn btn-secondary" type="button" data-action="canon-pick-refuse">Not this one</button>
+          ${p.approved ? `<span class="canon-pick-wait">${escapeProfileHtml(waits)}</span>`
+                       : '<button class="btn btn-primary" type="button" data-action="canon-pick-apply">Apply</button>'}
+        </div>
+      </div>`;
+  }
+  function canonPicksHtml(picks) {
+    _aiCanonPicks = picks || [];
+    if (!_aiCanonPicks.length) return '';
+    const open = _aiCanonPicks.filter(p => !p.approved).length;
+    return `<div class="form-group canon-picks">
+        <div class="form-row stacked">
+          <div class="row-stack"><span class="row-stack-label">Not sure</span></div>
+          <div class="row-stack-sub">The AI named a match for each of these but was not sure, so nothing was changed. Apply the right ones; Not this one asks the AI again without that pick.</div>
+        </div>
+        ${_aiCanonPicks.map(canonPickHtml).join('')}
+        ${open >= 2 ? `<div class="canon-picks-all">
+          <button class="btn btn-primary" type="button" data-action="canon-apply-all">Apply all ${open}</button>
+        </div>` : ''}
+      </div>`;
+  }
+
   // AI canonization tier — toggle + "Run now" + live progress/reasoning log;
   // under the strip, why a run waits (the music or the quiet hours, B-296).
   // `offered`: the node offers the offline databases (dumpsOffered) — the
@@ -18954,11 +19016,7 @@
     const pct = job.total ? Math.round((job.processed / job.total) * 100) : 0;
     const noDump = c.mb_dump === false;
     const tally = `canonized ${job.canonized||0} · not sure ${job.unsure||0} · skipped ${job.skipped||0} · guard ${job.guard_rejected||0}${job.errors ? ' · errors '+job.errors : ''}`;
-    const unsureNames = (c.not_sure || {}).med || 0, unsureAlbums = (c.albums_not_sure || {}).med || 0;
-    const unsureMed = unsureNames + unsureAlbums;
-    const unsureWhat = [unsureNames && (unsureNames === 1 ? 'the name' : `the ${unsureNames} names`),
-                        unsureAlbums && (unsureAlbums === 1 ? 'the album' : `the ${unsureAlbums} albums`)]
-      .filter(Boolean).join(' and ').replace(' and the ', ' and ');
+    const picks = canonPicksHtml(c.picks);
     const albumsWaiting = job.albums_waiting || 0;
     _aiCanonShown = (job.items || []).slice(0, 30);
     const log = _aiCanonShown.map(canonRowHtml).join('');
@@ -18987,21 +19045,128 @@
           </div>
           <div class="bar"><div class="fill" style="width:${pct}%;"></div></div>
         </div>
-        ${job.held ? `<div class="action-progress" data-canon-held>${escapeProfileHtml(job.held)}</div>` : ''}` : `
+        ${job.held ? `<div class="action-progress" data-canon-held>${escapeProfileHtml(job.held)}</div>` : ''}
+        ${picks}` : `
         <div class="btn-row single">
           <button class="btn ${noDump ? 'btn-secondary' : 'btn-primary'}" data-action="run-canon" ${noDump ? 'disabled' : ''}>Run now</button>
         </div>
-        ${unsureMed && !noDump ? `
-        <div class="btn-row single">
-          <button class="btn btn-secondary" data-action="run-canon-unsure">Run, including ${unsureWhat} it was not sure of</button>
-        </div>
-        <div class="action-progress">A run applies only the AI's surest picks. This one also applies the picks it was fairly sure of; the ones it was far from sure of stay suggestions.</div>` : ''}
+        ${picks}
         ${seen ? `<div class="action-progress">${tally}</div>` : ''}
         ${job.waiting ? `<div class="action-progress">${job.waiting === 1 ? '1 name waits' : `${job.waiting} names wait`} for MusicBrainz's answers; ${c.enabled ? `${job.waiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${albumsWaiting ? `<div class="action-progress">${albumsWaiting === 1 ? '1 album waits' : `${albumsWaiting} albums wait`} for MusicBrainz's answers; ${c.enabled ? `${albumsWaiting === 1 ? 'it runs' : 'they run'} when the answers arrive` : 'a run takes them once the answers arrive'}.</div>` : ''}
         ${job.stopped ? `<div class="action-progress failed">${escapeProfileHtml('Stopped: ' + job.stopped)}</div>` : ''}`}
       ${log ? `<div class="form-group canon-log">${log}</div>` : ''}
     </section>`;
+  }
+
+  /* What the owner says of a pick goes to the node, and the node's word
+     `canonization` draws the list again; each answer is said in a toast
+     under one key, with its Undo where there is something to undo. */
+  const _CANON_TOAST = { key: 'ai.canon.pick', title: 'AI canonization' };
+  const canonPickRef = p => ({ kind: p.kind, key: p.kind === 'album' ? p.album_id : p.name, mbid: p.mbid });
+  const canonFrom = p => p.kind === 'album' ? `“${p.name}”` : p.name;
+  const canonTo = p => p.kind === 'album' ? `“${p.to}”` : p.to;
+  async function canonPost(path, body) {
+    const r = await fetch(`/api/settings/ai/canonization/picks/${path}`, {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+  // An Undo's rows: the first row's failure, in the node's words, fails it
+  async function canonUndo(of, picks) {
+    const failed = (await canonPost('undo', { of, picks: picks.map(canonPickRef) })).results
+      .find(r => r.outcome === 'error');
+    if (failed) throw new Error(failed.error);
+  }
+  function canonSay(kind, text, undo = null) {
+    notices.toast({ ..._CANON_TOAST, kind, text: escapeProfileHtml(text),
+                    action: undo && { label: 'Undo', run: undo } });
+  }
+  const canonWhen = w => w === 'catalogue' ? 'when the MusicBrainz catalogue has loaded'
+                                           : "when MusicBrainz's answers arrive";
+  // An answer that applied nothing, in its words; null for one that did
+  function canonNotApplied(p, res) {
+    const from = canonFrom(p), to = canonTo(p);
+    return {
+      changed: `Nothing was applied: the AI's pick for ${from} changed meanwhile. The list shows the new one.`,
+      settled: `Nothing was applied: ${from} was settled meanwhile without the AI.`,
+      gone: `Nothing was applied: MusicBrainz no longer has ${to}. The next run asks the AI about ${from} again.`,
+      linked: `Nothing was applied: the library now links ${from} to another MusicBrainz artist.`,
+      refuted: `Nothing was applied: ${to} no longer holds enough of the album's tracks.`,
+      error: `Nothing was applied: ${res.error}`,
+    }[res.outcome] || null;
+  }
+  function canonApplied(p, res) {
+    const from = canonFrom(p), to = canonTo(p);
+    const linked = p.kind === 'album' ? `linked to MusicBrainz's ${to}`
+      : p.name === p.to ? 'linked to its MusicBrainz artist' : null;
+    if (res.outcome === 'waits') {
+      return linked ? `${from} is ${linked} ${canonWhen(res.wait)}.` : `${from} becomes ${to} ${canonWhen(res.wait)}.`;
+    }
+    return linked ? `${from} is now ${linked}.` : `${from} is now ${to}.`;
+  }
+  async function undoCanonApply(picks) {
+    try {
+      await canonUndo('apply', picks);
+      canonSay('info', picks.length === 1 ? `${canonFrom(picks[0])} is as it was, and its pick is back in the list.`
+                                          : `The ${picks.length} picks are back in the list, and their names as they were.`);
+    } catch (e) {
+      canonSay('error', `The undo did not go through: ${e.message}`);
+    }
+  }
+  async function applyCanonPicks(picks) {
+    if (!picks.length) return;
+    let results;
+    try {
+      results = (await canonPost('apply', { picks: picks.map(canonPickRef) })).results;
+    } catch (e) {
+      canonSay('error', `Nothing was applied: ${e.message}`);
+      return;
+    }
+    // a pick a run applied first holds nothing of his to undo (`undo` false)
+    const done = picks.filter((p, i) => ['applied', 'waits'].includes(results[i].outcome)
+                                        && results[i].undo !== false);
+    const undo = done.length ? () => undoCanonApply(done) : null;
+    if (picks.length === 1) {
+      const res = results[0], not = canonNotApplied(picks[0], res);
+      canonSay(res.outcome === 'error' ? 'error' : not ? 'warning' : res.outcome === 'waits' ? 'info' : 'success',
+               not || canonApplied(picks[0], res), undo);
+      return;
+    }
+    const applied = results.filter(r => r.outcome === 'applied').length;
+    const waits = results.filter(r => r.outcome === 'waits');
+    const changed = results.filter(r => r.outcome === 'changed').length;
+    let text = `${applied} ${applied === 1 ? 'pick' : 'picks'} applied`;
+    if (waits.length) text += `; ${waits.length} ${waits.length === 1 ? 'applies' : 'apply'} ${canonWhen(waits[0].wait)}`;
+    if (changed) text += `; ${changed} had changed meanwhile and ${changed === 1 ? 'stays' : 'stay'} in the list`;
+    canonSay(done.length ? 'success' : 'warning', `${text}.`, undo);
+    // what else applied nothing is said row by row, after it
+    picks.forEach((p, i) => {
+      const not = results[i].outcome === 'changed' ? null : canonNotApplied(p, results[i]);
+      if (not) notices.toast({ kind: results[i].outcome === 'error' ? 'error' : 'warning',
+                               key: `ai.canon.pick.${i}`, title: _CANON_TOAST.title, text: escapeProfileHtml(not) });
+    });
+  }
+  async function refuseCanonPick(p) {
+    let res;
+    try {
+      res = await canonPost('refuse', canonPickRef(p));
+      if (res.error) throw new Error(res.error);
+    } catch (e) {
+      canonSay('error', `Nothing was changed: ${e.message}`);
+      return;
+    }
+    const next = res.asked ? 'The AI is asked again' : 'The next run asks the AI again';
+    // a pick a run applied on its own turned no row of the list: its Undo
+    // would put back nothing of what the refusal withdrew (`undo` false)
+    canonSay('info', `${canonFrom(p)} stays as it is. ${next}, told it is not ${canonTo(p)}.`, res.undo ? async () => {
+      try {
+        await canonUndo('refuse', [p]);
+        canonSay('info', `The pick ${canonTo(p)} is back in the list.`);
+      } catch (e) {
+        canonSay('error', `The undo did not go through: ${e.message}`);
+      }
+    } : null);
   }
 
   // Both CLI agents sign in headless (desktop/agent_login.py): the state
@@ -24537,11 +24702,9 @@
         renderAI(root, { look: false });
       });
     });
-    const runCanon = async (unsure) => {
+    const runCanon = async () => {
       try {
-        const r = await fetch('/api/settings/ai/canonization/run', {
-          method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify({ unsure }) });
+        const r = await fetch('/api/settings/ai/canonization/run', { method: 'POST' });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         if ((await r.json()).queued) {
           notices.toast({ kind: 'info', key: 'ai.canon.run', title: 'AI canonization',
@@ -24553,8 +24716,24 @@
       }
       renderAI(root, { look: false });   // picks up running state + stream
     };
-    onAction('[data-action="run-canon"]', (e) => onceInFlight(e.currentTarget, () => runCanon(false)));
-    onAction('[data-action="run-canon-unsure"]', (e) => onceInFlight(e.currentTarget, () => runCanon(true)));
+    onAction('[data-action="run-canon"]', (e) => onceInFlight(e.currentTarget, runCanon));
+    // The "Not sure" list: one latch over the whole list — the node's word
+    // draws it again under the finger, so the latch is the section's body,
+    // which outlives the list's markup
+    const pickOf = e => _aiCanonPicks[Number(e.currentTarget.closest('[data-pick]').dataset.pick)];
+    const picksLatch = e => e.currentTarget.closest('.section-body');
+    onAction('[data-action="canon-pick-apply"]', (e) => {
+      const p = pickOf(e);
+      onceInFlight(picksLatch(e), () => applyCanonPicks([p]));
+    });
+    onAction('[data-action="canon-pick-refuse"]', (e) => {
+      const p = pickOf(e);
+      onceInFlight(picksLatch(e), () => refuseCanonPick(p));
+    });
+    onAction('[data-action="canon-apply-all"]', (e) => {
+      const open = _aiCanonPicks.filter(p => !p.approved);
+      onceInFlight(picksLatch(e), () => applyCanonPicks(open));
+    });
     onAction('[data-canon]', (e) => {
       if (e.detail > 1) return;          // the second click of a double-click
       const it = _aiCanonShown[Number(e.currentTarget.dataset.canon)];

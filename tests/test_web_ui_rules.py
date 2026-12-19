@@ -135,7 +135,8 @@ def test_the_canonization_list_cuts_no_name():
     assert _rule(css, ".canon-names")["flex-wrap"] == "wrap"
     canon = css[css.index(".form-group.canon-log"):css.index(".toast-inline {")]
     assert "nowrap" not in canon and "ellipsis" not in canon and "overflow: hidden" not in canon
-    assert _rule(css, ".canon-log-row .from,\n.canon-log-row .to")["overflow-wrap"] == "anywhere"
+    assert _rule(css, ".canon-log-row .from,\n.canon-log-row .to,\n.canon-pick .from,\n.canon-pick .to"
+                 )["overflow-wrap"] == "anywhere"
 
 
 _CANON = r"""
@@ -202,11 +203,11 @@ def test_a_canonization_row_says_what_happened_and_opens_its_details():
 @pytest.mark.skipif(NODE is None, reason="node not installed")
 def test_a_pick_the_ai_was_not_sure_of_says_it_was_not_applied_and_what_musicbrainz_holds():
     """AI-CANON-2: a run applies only the AI's surest picks. A pick it was
-    fairly sure of says a run including such names applies it; one it was far
-    from sure of stays a suggestion. Its details name what MusicBrainz holds of
-    each candidate as the AI was shown it — how it holds the name, its
-    releases, the library's album among them, its recordings — and the
-    library's own titles."""
+    fairly or far from sure of says it waits for the owner under Not sure
+    (AI-CANON-UNSURE-1); one he said it is not, named again, says so. Its
+    details name what MusicBrainz holds of each candidate as the AI was shown
+    it — how it holds the name, its releases, the library's album among them,
+    its recordings — and the library's own titles."""
     cands = [{**CANDS[0], "via": "sort name", "groups": 12, "album": ["Harbour Lights"],
               "recordings": ["Tidewater 5:01"]},
              {**CANDS[1], "via": "reading", "groups": 1, "album": [], "recordings": []}]
@@ -214,17 +215,22 @@ def test_a_pick_the_ai_was_not_sure_of_says_it_was_not_applied_and_what_musicbra
            "why": "album among its releases", "comment": "Finnish ambient duo", "proposed": False, "guard": None,
            "candidates": cands, "evidence": {**EVIDENCE, "titles": "Tidewater 5:02"}}
     low = {**med, "conf": "low", "gid": "g-2", "comment": "Canadian folk singer", "why": "the name alone"}
+    refused = {**med, "verdict": "refused", "conf": "high"}
     proc = subprocess.run([NODE, "-e", _CANON, "--", str(STATIC / "app-shell.js")],
-                          input=json.dumps([med, low]).encode(), capture_output=True)
+                          input=json.dumps([med, low, refused]).encode(), capture_output=True)
     assert proc.returncode == 0, proc.stderr.decode()
     out = json.loads(proc.stdout)
     row, sheet = out["rows"], out["opened"]
     assert 'class="canon-log-row unsure"' in row[0] and 'class="canon-log-row unsure"' in row[1]
-    assert "Not applied: the AI was not sure. A run including names it was not sure of applies it." in row[0]
-    assert "Not applied: the AI was far from sure. It stays a suggestion." in row[1]
+    assert "Not applied: the AI was not sure. It waits for you under Not sure." in row[0]
+    assert "Not applied: the AI was far from sure. It waits for you under Not sure." in row[1]
     assert "Linked to its MusicBrainz artist" not in row[0] + row[1]
-    assert "but was not sure, so nothing was changed. A run including names it was not sure of applies it." in sheet[0]
-    assert "A pick this unsure is never applied; it stays a suggestion." in sheet[1]
+    waits = ("but was not sure, so nothing was changed. It waits under Not sure, where you can apply it or say "
+             "it is not this one. The name is asked again when what the AI is shown of it changes.")
+    assert waits in sheet[0] and waits in sheet[1]
+    assert 'class="canon-log-row rejected"' in row[2] and "Not applied: you said it is not this artist." in row[2]
+    assert ("The AI named “Northlight” for the library's “Northlight” again, but you said it is not that "
+            "artist, so nothing was changed.") in sheet[2].replace("&#39;", "'")
     assert ('<span class="canon-holds">MusicBrainz sorts it under this name · 12 releases · '
             'has your album Harbour Lights · records Tidewater 5:01</span>') in sheet[0]
     assert '<span class="canon-holds">1 release</span>' in sheet[0]
@@ -257,8 +263,7 @@ def test_an_albums_row_names_the_album_and_the_release_group_and_says_whose_it_i
     row, sheet = out["rows"], out["opened"]
     assert '<span class="from">Harbour Lights (Remaster)</span>' in row[0]
     assert "Album by Northlight: linked to its MusicBrainz release group." in row[0]
-    assert ("Album by Northlight. Not applied: the AI was not sure. A run including albums it was not sure "
-            "of applies it.") in row[1]
+    assert "Album by Northlight. Not applied: the AI was not sure. It waits for you under Not sure." in row[1]
     assert 'class="canon-log-row rejected"' in row[2] and "Harbour Lights &#60;Live&#62;" in row[2]
     assert "does not hold enough of the album&#39;s tracks at their lengths" in row[2]
     assert "is now linked to MusicBrainz's release group “Harbour Lights”" in sheet[0]
@@ -268,7 +273,8 @@ def test_an_albums_row_names_the_album_and_the_release_group_and_says_whose_it_i
     assert "named like the album; cannot be picked" in sheet[0]
     assert "<dt>Folder</dt><dd>Ambient/Northlight/Harbour Lights</dd><dt>Tracks</dt><dd>10</dd>" in sheet[0]
     assert 'href="https://musicbrainz.org/release-group/rg-1" target="_blank" rel="noopener"' in sheet[0]
-    assert "A run including albums it was not sure of applies it." in sheet[1]
+    assert ("but was not sure, so nothing was changed. It waits under Not sure, where you can apply it or say "
+            "it is not this one. The album is asked again") in sheet[1]
     assert "Nothing was changed: a pick is applied only when one of the group's releases holds" in sheet[2]
 
 

@@ -368,47 +368,377 @@ def test_the_guard_takes_a_name_musicbrainz_holds_for_the_artist_and_never_a_pat
     assert ai_canon._guard_ok("Kitaro", sliced, "坂本龍一", False)
 
 
-def test_only_a_sure_pick_is_applied_and_a_fairly_sure_one_waits_for_the_owners_run(node):
+def _verdicts(cur):
+    cur.execute("SELECT name, mbid::text, decided_by::text FROM ai_artist_verdicts ORDER BY name")
+    return cur.fetchall()
+
+
+def _approved(cur):
+    cur.execute("SELECT name FROM ai_artist_abstentions WHERE approved_at IS NOT NULL ORDER BY name")
+    return [r[0] for r in cur.fetchall()]
+
+
+def _artist_id(cur, name):
+    cur.execute("SELECT id::text FROM artists WHERE name = %s", (name,))
+    return cur.fetchone()[0]
+
+
+def test_only_a_sure_pick_is_applied_and_a_fairly_sure_one_waits_on_the_not_sure_list(node):
     """AI-CANON-2 (the design session's Q1 (a)): a run applies a pick of
     conf high only. A med pick is shown "not sure" and remembered; the next
     run does not ask the name again while what it would be shown is the same,
-    and the owner's run including the names it was not sure of applies it as
-    remembered, without asking."""
+    and no run applies it: it waits on the AI screen's "Not sure" list, read
+    off the memo (AI-CANON-UNSURE-1), with what it would move."""
     conn, fake, ai_canon, monkeypatch = node
     prompts = _answers(monkeypatch, ai_canon, "medium")
 
     stats = ai_canon.ai_canonize()
 
     assert (stats["canonized"], stats["unsure"], len(prompts)) == (0, 1, 1)
-    assert ai_canon.not_sure() == {"med": 1, "low": 0}
     with conn.cursor() as cur:
         assert _bound(cur) == [] and _on(cur) == ["Jon"]
         assert _memo(cur) == [("Jon", "unsure", "med", JON)]
+    picks = ai_canon.not_sure_picks()
+    assert [{k: p[k] for k in ("kind", "name", "mbid", "to", "about", "conf", "why", "files", "tracks", "joint",
+                               "approved", "wait")} for p in picks] == [
+        {"kind": "artist", "name": "Jon", "mbid": JON, "to": "Jon", "about": "Yes singer", "conf": "med",
+         "why": "the album", "files": [{"title": "The Friends of Mr. Cairo", "tracks": 1, "whole": True}],
+         "tracks": 1, "joint": None, "approved": False, "wait": "answers"}]
 
-    stats = ai_canon.ai_canonize()
-    assert (stats["canonized"], stats["remembered"], len(prompts)) == (0, 1, 1)
-
-    stats = ai_canon.ai_canonize(unsure=True)
-
-    assert (stats["canonized"], len(prompts)) == (1, 1)
-    assert ai_canon.not_sure() == {"med": 0, "low": 0}
-    with conn.cursor() as cur:
-        assert _bound(cur) == [("Jon", JON, "ai")]
-        assert _memo(cur) == []
-    assert ai_canon._residue(None) == []
+    for _ in range(2):
+        stats = ai_canon.ai_canonize()
+        assert (stats["canonized"], stats["remembered"], len(prompts)) == (0, 1, 1)
+    assert len(ai_canon.not_sure_picks()) == 1
 
 
-def test_a_pick_far_from_sure_is_never_applied(node):
+def test_a_pick_far_from_sure_is_never_applied_and_waits_on_the_list_too(node):
     conn, fake, ai_canon, monkeypatch = node
     prompts = _answers(monkeypatch, ai_canon, "low")
 
     assert ai_canon.ai_canonize()["unsure"] == 1
-    stats = ai_canon.ai_canonize(unsure=True)
+    stats = ai_canon.ai_canonize()
 
     assert (stats["canonized"], stats["remembered"], len(prompts)) == (0, 1, 1)
-    assert ai_canon.not_sure() == {"med": 0, "low": 1}
+    assert [(p["name"], p["conf"]) for p in ai_canon.not_sure_picks()] == [("Jon", "low")]
     with conn.cursor() as cur:
         assert _bound(cur) == [] and _memo(cur) == [("Jon", "unsure", "low", JON)]
+
+
+def test_the_owners_apply_writes_the_verdict_as_his_and_its_link_never_leaves(node, scratch_dsn):
+    """The owner's Apply on the list writes the verdict a run writes, with no
+    model and no hold, said as his (decided_by 'owner'); the files move onto
+    MusicBrainz's artist; its link is the AI's ('ai'), which the share, the
+    seed and the carry leave out as they leave a run's. The memo's row
+    stays, approved, as what he applied; the list is empty; a second tap
+    answers the same. His Undo puts the files, the link and the row back as
+    they were."""
+    import psycopg2
+    import seed_export
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    ai_canon.ai_canonize()
+    from desktop.p2p import load_meter
+    monkeypatch.setattr(load_meter.listening, "hold",
+                        lambda **kw: pytest.fail("an owner's Apply waits for no music"))
+    monkeypatch.setattr(ai_canon, "_ask", lambda *a: pytest.fail("an owner's Apply asks no model"))
+    monkeypatch.setattr(ai_canon, "_provider", lambda: None)
+
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "applied"}
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", ANDERSON, "owner")]
+        assert _on(cur) == ["Jon Anderson"] and _bound(cur) == [("Jon Anderson", ANDERSON, "ai")]
+        assert _approved(cur) == ["Jon"]
+    assert ai_canon.not_sure_picks() == [] and ai_canon._residue(None) == []
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "applied"}
+    # what never leaves the node: the share export and the seed write no
+    # MBID of the owner's verdict, as none of a run's
+    with conn.cursor() as cur:
+        anderson = _artist_id(cur, "Jon Anderson")
+    out = psycopg2.connect(scratch_dsn)
+    try:
+        sections = dict(seed_export.structural_sections(out, [], [], [anderson]))
+    finally:
+        out.close()
+    assert sections["artist_mbids"] == []
+
+    ai_canon.undo_apply("Jon", ANDERSON)
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _approved(cur) == [] and _memo(cur) == [("Jon", "unsure", "med", ANDERSON)]
+    assert [p["to"] for p in ai_canon.not_sure_picks()] == ["Jon Anderson"]
+    assert [a["name"] for a in ai_canon._residue(None)] == ["Jon"]
+
+
+def test_an_apply_that_waits_keeps_the_owners_yes_and_lands_as_his_at_the_arrival(node):
+    """MusicBrainz's answer for the pick is not here when he applies it: his
+    yes is kept (approved_at), the row says it waits, a run of the tier
+    never asks the name again, and the landing the answer's arrival wakes
+    (land_approved, the run's first step) writes his verdict, asking no
+    model. His Undo of a yes still waiting clears it alone."""
+    from db_pool import db_execute
+    conn, fake, ai_canon, monkeypatch = node
+    prompts = _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+    db_execute("UPDATE mbws_answers SET answered_at = answered_at - interval '10 years' WHERE mbid = %s::uuid",
+               (JON,))
+
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "answers"}
+    ai_canon.undo_apply("Jon", JON)
+    with conn.cursor() as cur:
+        assert _approved(cur) == [] and _verdicts(cur) == []
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "answers"}
+
+    with conn.cursor() as cur:
+        assert _approved(cur) == ["Jon"] and _verdicts(cur) == [] and _on(cur) == ["Jon"]
+    assert [(p["approved"], p["wait"]) for p in ai_canon.not_sure_picks()] == [(True, "answers")]
+    with conn.cursor() as cur:
+        assert ai_canon.approved_artists() == [_artist_id(cur, "Jon")]
+    assert ai_canon.ai_canonize()["canonized"] == 0 and len(prompts) == 1
+    drain()
+
+    assert ai_canon.land_approved() == 1
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", JON, "owner")] and _bound(cur) == [("Jon", JON, "ai")]
+    assert ai_canon.not_sure_picks() == [] and ai_canon.approved_artists() == [] and len(prompts) == 1
+
+
+def test_not_this_one_hides_the_pick_and_the_model_asked_again_may_name_another(node):
+    """Not this one keeps the pick against the name (never by digest): the
+    list drops it, the model is shown the name without that candidate and
+    told it is not that artist, and its next pick is offered. A run whose
+    model names the refused artist anyway — at high too — applies nothing.
+    Undo puts the refusal away and the pick back — not where a run has
+    asked the name again since: its answer stands, never a high pick on the
+    list."""
+    conn, fake, ai_canon, monkeypatch = node
+    answers = iter([("med", JON), ("med", OTHER_JON), ("high", JON)])
+    prompts = []
+
+    def ask(prompt, model, provider):
+        prompts.append(prompt)
+        conf, pick = next(answers)
+        return [{"n": 1, "pick": pick, "conf": conf, "why": "the album"}]
+
+    monkeypatch.setattr(ai_canon, "_ask", ask)
+    ai_canon.ai_canonize()
+    with conn.cursor() as cur:
+        jon_id = _artist_id(cur, "Jon")
+
+    assert ai_canon.refuse_pick("Jon", JON) == {"artists": [jon_id], "undo": True}
+    assert ai_canon.not_sure_picks() == []
+    ai_canon.undo_refuse("Jon", JON)
+    assert [p["mbid"] for p in ai_canon.not_sure_picks()] == [JON]
+    ai_canon.refuse_pick("Jon", JON)
+
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["unsure"], len(prompts)) == (1, 2)
+    assert f"GID={JON}" not in prompts[1].split("not:")[0]
+    assert f"  not: GID={JON} Jon (the owner said this name is not that artist)" in prompts[1]
+    assert [p["mbid"] for p in ai_canon.not_sure_picks()] == [OTHER_JON]
+
+    ai_canon.refuse_pick("Jon", OTHER_JON)
+    stats = ai_canon.ai_canonize()
+    assert (stats["canonized"], len(prompts)) == (0, 3)
+    with conn.cursor() as cur:
+        assert _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "refused", "high", JON)]
+    assert ai_canon.not_sure_picks() == []
+
+    ai_canon.undo_refuse("Jon", JON)               # a toast's Undo, after the run asked again
+    ai_canon.refuse_pick("Jon", JON)               # a stale row's Not this one
+    ai_canon.undo_refuse("Jon", JON)               # and its Undo: it turned no row
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "refused", "high", JON)]
+    assert ai_canon.not_sure_picks() == []
+
+
+def test_not_this_one_on_a_pick_that_landed_before_the_list_redrew_withdraws_it(node):
+    """His yes landed (the answers arrived) before the list was drawn
+    again, and he says Not this one on the row: the verdict is withdrawn —
+    the name stays as it was — and the pick refused; its Undo puts the pick
+    back on the list, his yes gone."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    ai_canon.ai_canonize()
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "applied"}
+
+    ai_canon.refuse_pick("Jon", ANDERSON)
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "refused", "med", ANDERSON)] and _approved(cur) == []
+    ai_canon.undo_refuse("Jon", ANDERSON)
+    assert [(p["to"], p["approved"]) for p in ai_canon.not_sure_picks()] == [("Jon Anderson", False)]
+
+
+def test_what_the_owner_says_while_the_model_thinks_stands(node):
+    """A run asks a name again (what it is shown changed) and the owner
+    answers its old pick while the model thinks — his words take the run's
+    lock, and the landing reads them: a pick he applied (waiting) keeps his
+    yes and no other is applied over it; an artist he said the name is not,
+    picked at high, is applied never."""
+    from db_pool import db_execute
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+
+    def asked_again(said, pick):
+        def ask(prompt, model, provider):
+            said()
+            return [{"n": 1, "pick": pick, "conf": "high", "why": "the album"}]
+        monkeypatch.setattr(ai_canon, "_ask", ask)
+        db_execute("UPDATE ai_artist_abstentions SET digest = 'what it was shown before'")
+
+    asked_again(lambda: ai_canon._approve("Jon", JON), OTHER_JON)
+    assert ai_canon.ai_canonize()["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _approved(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "unsure", "med", JON)]
+    ai_canon.undo_apply("Jon", JON)
+
+    asked_again(lambda: ai_canon.refuse_pick("Jon", JON), JON)
+    assert ai_canon.ai_canonize()["canonized"] == 0
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        assert _memo(cur) == [("Jon", "refused", "high", JON)]
+
+
+def test_not_this_one_on_a_pick_a_run_applied_first_withdraws_the_runs_verdict(node):
+    """The list was drawn before a run applied the same pick at high: his
+    Not this one withdraws the run's verdict too — the files back on the
+    library's name, the AI's link gone — and keeps the pick against the
+    name; there was no row of the list to turn: no Undo is offered (one
+    would put none back, the name only the residue's again). While a dump load holds the dump
+    lock a verdict to withdraw waits for it: nothing is changed, and the
+    route says why."""
+    import contextlib
+    import canon
+    import routers.settings as settings
+    conn, fake, ai_canon, monkeypatch = node
+    _model(monkeypatch, ai_canon, "PROPOSE: Jon Anderson")
+    _answered(ANDERSON)
+    assert ai_canon.ai_canonize()["canonized"] == 1
+    held = canon._dump_lock_held
+    monkeypatch.setattr(canon, "_dump_lock_held", contextlib.contextmanager(lambda: (yield False)))
+    pick = settings.AiCanonPick(kind="artist", key="Jon", mbid=ANDERSON)
+    assert settings.refuse_ai_canon_pick(pick) == {
+        "error": "the MusicBrainz catalogue is loading; try again when it has loaded"}
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", ANDERSON, "model")]
+        cur.execute("SELECT count(*) FROM ai_artist_refusals")
+        assert cur.fetchone() == (0,)
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+
+    assert ai_canon.refuse_pick("Jon", ANDERSON)["undo"] is False
+
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _bound(cur) == [] and _on(cur) == ["Jon"]
+        cur.execute("SELECT mbid::text, turned FROM ai_artist_refusals")
+        assert cur.fetchall() == [(ANDERSON, None)]
+    ai_canon.undo_refuse("Jon", ANDERSON)
+    with conn.cursor() as cur:
+        assert _memo(cur) == [] and _verdicts(cur) == []
+    assert [a["name"] for a in ai_canon._residue(None)] == ["Jon"]
+
+
+def test_an_apply_while_the_catalogue_loads_waits_and_its_undo_needs_no_catalogue(node):
+    """A load holding the dump lock: his Apply keeps his yes, the row says
+    it waits for the catalogue, and its Undo clears that yes at once. The
+    Undo of a verdict (its settle reads MusicBrainz's rows) waits for the
+    load: that row's failure is its own, the other rows of the Undo go."""
+    import contextlib
+    import canon
+    import routers.settings as settings
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+    loading = contextlib.contextmanager(lambda: (yield False))
+    held = canon._dump_lock_held
+
+    monkeypatch.setattr(canon, "_dump_lock_held", loading)
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "catalogue"}
+    assert [(p["approved"], p["wait"]) for p in ai_canon.not_sure_picks()] == [(True, "catalogue")]
+    ai_canon.undo_apply("Jon", JON)
+    with conn.cursor() as cur:
+        assert _approved(cur) == []
+
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "applied"}
+    monkeypatch.setattr(canon, "_dump_lock_held", loading)
+    out = settings.undo_ai_canon_picks(settings.AiCanonUndo(of="apply", picks=[
+        {"kind": "artist", "key": "Jon", "mbid": JON}, {"kind": "artist", "key": "Nobody", "mbid": OTHER_JON}]))
+    assert out == {"results": [
+        {"outcome": "error", "error": "the MusicBrainz catalogue is loading; try again when it has loaded"},
+        {"outcome": "undone"}]}
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", JON, "owner")]
+    monkeypatch.setattr(canon, "_dump_lock_held", held)
+    ai_canon.undo_apply("Jon", JON)
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [] and _on(cur) == ["Jon"]
+
+
+def test_an_apply_whose_reading_lacks_an_answer_waits_and_never_settles_the_name(node):
+    """On a node fed by slices a name whose reading lacks MusicBrainz's
+    answer for a candidate is not undecided yet, nor decided: his Apply
+    waits for that answer under his yes — its arrival wakes the name
+    (subject ai_canon) — and lands when it is here."""
+    import mb_answers
+    conn, fake, ai_canon, monkeypatch = node
+    woken = []
+    monkeypatch.setitem(mb_answers._wakers, "ai_canon", woken.extend)
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+    third = mbid()
+    with conn.cursor() as cur:
+        Slice(cur).artist(third, "Jon")
+    fake.artist(third, "Jon", disambiguation="a third Jon")
+
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "waits", "wait": "answers"}
+
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "unsure", "med", JON)] and _approved(cur) == ["Jon"]
+        jon = _artist_id(cur, "Jon")
+    for _ in range(3):
+        drain()
+        ai_canon._residue(None)
+    assert jon in woken
+    assert ai_canon.land_approved() == 1
+    with conn.cursor() as cur:
+        assert _verdicts(cur) == [("Jon", JON, "owner")]
+
+
+def test_an_apply_on_a_pick_a_run_applied_first_offers_no_undo(node):
+    """The list he tapped was drawn before a run applied the same pick: it
+    stands applied, and his Undo would have nothing of his to withdraw."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "high")
+    ai_canon.ai_canonize()
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "applied", "undo": False}
+
+
+def test_an_apply_on_a_pick_that_changed_or_a_name_settled_since_applies_nothing(node):
+    """The row he tapped is no longer the memo's pick, or the name was settled
+    without the AI, or another source now links the row to another artist:
+    nothing is applied, and each says which."""
+    conn, fake, ai_canon, monkeypatch = node
+    _answers(monkeypatch, ai_canon, "med")
+    ai_canon.ai_canonize()
+
+    assert ai_canon.apply_pick("Jon", OTHER_JON) == {"outcome": "changed"}
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO artist_mbids (mbid, artist_id, confidence)
+                       SELECT %s, id, 'overlap_verified' FROM artists WHERE name = 'Jon'""", (OTHER_JON,))
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "linked"}
+    with conn.cursor() as cur:
+        assert _memo(cur) == [("Jon", "binding", "med", JON)] and _verdicts(cur) == []
+    assert ai_canon.not_sure_picks() == []
 
 
 def test_a_skip_is_asked_again_only_when_what_the_model_is_shown_changes(node):
@@ -490,10 +820,11 @@ def test_a_name_waits_for_musicbrainz_answers_and_is_shown_only_what_musicbrainz
 
 
 def test_a_remembered_pick_musicbrainz_no_longer_answers_for_is_asked_again(node):
-    """The owner's run applies a remembered med pick by MusicBrainz's name for
-    it now; a proposed artist (none of the candidates shown, so no part of the
-    digest) MusicBrainz no longer answers for leaves the memo, and the next run
-    asks the name again."""
+    """The owner's Apply weighs a remembered med pick by MusicBrainz's answer
+    for it now: a proposed artist (none of the candidates shown, so no part
+    of the digest) MusicBrainz no longer answers for leaves the memo — his
+    yes kept while the answer was asked again lands nothing — and the next
+    run asks the name again."""
     conn, fake, ai_canon, monkeypatch = node
     _answered(ANDERSON)
     prompts = _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
@@ -505,14 +836,14 @@ def test_a_remembered_pick_musicbrainz_no_longer_answers_for_is_asked_again(node
     db_execute("UPDATE mbws_answers SET answered_at = answered_at - interval '10 years' WHERE mbid = %s::uuid",
                (ANDERSON,))
 
-    stats = ai_canon.ai_canonize(unsure=True)
-    assert (stats["canonized"], stats["waiting"], len(prompts)) == (0, 1, 1)
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "waits", "wait": "answers"}
     drain()
-    stats = ai_canon.ai_canonize(unsure=True)
-
-    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 2)
+    assert ai_canon.land_approved() == 0
     with conn.cursor() as cur:
         assert _memo(cur) == [] and _bound(cur) == []
+    stats = ai_canon.ai_canonize()
+
+    assert (stats["canonized"], len(prompts)) == (0, 2)
 
 
 def test_a_pick_the_guard_refused_is_weighed_again_when_musicbrainz_comes_to_hold_the_name(node):
@@ -678,9 +1009,8 @@ def test_a_settle_that_fails_leaves_no_verdict_and_the_name_in_the_residue(node)
 def test_a_pick_against_another_sources_link_is_held_for_the_owner(node):
     """The row is linked by the content tier to one artist and the AI picks
     another: the two disagree, so nothing is applied — the pick is held "not
-    sure" (memo kind binding, outside the count a run including names it was
-    not sure of applies), the row keeps its one link, and the name is asked
-    again when what links it changes."""
+    sure" (memo kind binding, no row of the "Not sure" list), the row keeps
+    its one link, and the name is asked again when what links it changes."""
     conn, fake, ai_canon, monkeypatch = node
     prompts = _model(monkeypatch, ai_canon, JON)
     with conn.cursor() as cur:
@@ -693,8 +1023,9 @@ def test_a_pick_against_another_sources_link_is_held_for_the_owner(node):
     with conn.cursor() as cur:
         assert _bound(cur) == [("Jon", OTHER_JON, "overlap_verified")]
         assert _memo(cur) == [("Jon", "binding", "high", JON)]
-    assert ai_canon.not_sure() == {"med": 0, "low": 0}
-    assert ai_canon.ai_canonize(unsure=True)["canonized"] == 0 and len(prompts) == 1
+    assert ai_canon.not_sure_picks() == []
+    assert ai_canon.apply_pick("Jon", JON) == {"outcome": "changed"}
+    assert ai_canon.ai_canonize()["canonized"] == 0 and len(prompts) == 1
 
     with conn.cursor() as cur:
         cur.execute("DELETE FROM artist_mbids")
@@ -703,11 +1034,11 @@ def test_a_pick_against_another_sources_link_is_held_for_the_owner(node):
         assert _bound(cur) == [("Jon", JON, "ai")]
 
 
-def test_a_remembered_proposal_lands_only_as_the_one_artist_of_its_names_slice_as_it_stands(node):
-    """A proposal remembered "not sure" is weighed again against its name's
-    own slice when the owner's run would apply it: the slice fetched again
-    now holds a second artist of the name, so the memo is forgotten and the
-    model asked again — ambiguous now, and not applied."""
+def test_the_owners_apply_of_a_proposal_lands_the_artist_he_was_shown(node):
+    """A proposal remembered "not sure" is the MusicBrainz artist the list
+    shows him, by its MBID and caption: his Apply lands that artist, though
+    the name's slice fetched again now holds a second artist of the name —
+    the closed world a model's proposed NAME needs, not his pick of one."""
     conn, fake, ai_canon, monkeypatch = node
     _answered(ANDERSON)
     prompts = _answers(monkeypatch, ai_canon, "med", pick="PROPOSE: Jon Anderson")
@@ -717,12 +1048,13 @@ def test_a_remembered_proposal_lands_only_as_the_one_artist_of_its_names_slice_a
         Slice(cur).artist(other, "Jon Anderson")
         cur.execute("DELETE FROM slice_index WHERE key = 'jon anderson'")
         _fetched(cur, "jon anderson", ANDERSON, other)
+    assert [(p["to"], p["about"]) for p in ai_canon.not_sure_picks()] == [("Jon Anderson", "Yes singer, solo")]
 
-    stats = ai_canon.ai_canonize(unsure=True)
+    assert ai_canon.apply_pick("Jon", ANDERSON) == {"outcome": "applied"}
 
-    assert (stats["canonized"], stats["skipped"], len(prompts)) == (0, 1, 2)
     with conn.cursor() as cur:
-        assert _bound(cur) == [] and _memo(cur) == []
+        assert _bound(cur) == [("Jon Anderson", ANDERSON, "ai")] and _verdicts(cur) == [("Jon", ANDERSON, "owner")]
+    assert len(prompts) == 1
 
 
 def test_a_verdict_whose_copies_wait_waits_with_them(node):
@@ -932,3 +1264,73 @@ def test_a_dry_run_on_a_slice_fed_node_asks_musicbrainz_nothing_for_an_artist(no
 
     assert ai_canon.ai_canonize()["waiting"] == 1 and prompts == []
     assert mb_answers.waiting("ai_canon", jon) and asked()[0]
+
+
+# ── the "Not sure" list, as the master's five would show it ───────────────
+
+def _guest(cur, name, album_id, title, n):
+    """`name`'s one track on another artist's album (a guest, a compilation)."""
+    from uuid_utils import track_uuid
+    lib = mb_fakes.Library(cur, name)
+    tid = str(track_uuid(title, name))
+    cur.execute("INSERT INTO tracks (id, title) VALUES (%s, %s)", (tid, title))
+    cur.execute("INSERT INTO track_artists (track_id, artist_id, role) VALUES (%s, %s, 'primary')", (tid, lib.id))
+    cur.execute("""INSERT INTO media_files (track_id, album_variant_id, file_path, sample_rate, bit_depth,
+                                            duration_seconds, track_number, disc_number)
+                   SELECT %s, id, directory_path || '/' || %s || '.flac', 44100, 16, 200, %s, 1
+                     FROM album_variants WHERE album_id = %s""", (tid, n, n, album_id))
+
+
+def test_the_list_shows_the_masters_five_and_the_joint_note_on_its_two_joint_credits(node):
+    """The master's five picks of 2026-12-17 (AI-CANON-UNSURE-1 § 4.4), each
+    one track among other artists': MusicBrainz's caption (its comment, else
+    type · area — no dates from its answers), the files the verdict would
+    move, fairly sure first, and the joint-credit note on exactly the two
+    credits whose pick is their first artist."""
+    import mb_answers
+    conn, fake, ai_canon, monkeypatch = node
+    five = [("E-Mantra & XOA", "E‐Mantra", "Stapanii Timpului", "med", {"disambiguation":
+             "Romanian goa trance, downtempo and ambient project"}),
+            ("Ohashi Trio", "大橋トリオ", "ALL TIME SUPER GUEST", "med", {"type_": "Person", "area": "Japan"}),
+            ("R. Goodwin", "Ron Goodwin", "5", "med", {"disambiguation": "English composer"}),
+            ("Soil & ''Pimp'' Sessions with Tomoyasu Hotei", "SOIL&“PIMP”SESSIONS", "ALL TIME SUPER GUEST",
+             "med", {"type_": "Group", "area": "Japan"}),
+            ("B.Darin", "Bobby Darin", "5", "low", {"type_": "Person", "area": "United States"})]
+    gids = {}
+    with conn.cursor() as cur:
+        hosts = {title: mb_fakes.Library(cur, f"Host of {title}").album(title, [("Opening", 200)])
+                 for title in {f[2] for f in five}}
+        for n, (name, mb_name, title, conf, about) in enumerate(five, start=2):
+            gids[name] = fake.artist(mbid(), mb_name, **about)
+            _guest(cur, name, hosts[title], f"Track {n}", n)
+            cur.execute("""INSERT INTO ai_artist_abstentions (name, digest, kind, conf, mbid, why)
+                           VALUES (%s, 'x', 'unsure', %s, %s, 'as stored')""", (name, conf, gids[name]))
+    mb_answers.enqueue([("artist", g) for g in gids.values()], mb_answers.PRIORITY_OWNED)
+    drain()
+
+    picks = ai_canon.not_sure_picks()
+
+    assert [(p["name"], p["to"], p["about"], p["files"], p["joint"], p["conf"]) for p in picks] == [
+        ("E-Mantra & XOA", "E‐Mantra", "Romanian goa trance, downtempo and ambient project",
+         [{"title": "Stapanii Timpului", "tracks": 1, "whole": False}], "first", "med"),
+        ("Ohashi Trio", "大橋トリオ", "Person · Japan",
+         [{"title": "ALL TIME SUPER GUEST", "tracks": 1, "whole": False}], None, "med"),
+        ("R. Goodwin", "Ron Goodwin", "English composer",
+         [{"title": "5", "tracks": 1, "whole": False}], None, "med"),
+        ("Soil & ''Pimp'' Sessions with Tomoyasu Hotei", "SOIL&“PIMP”SESSIONS", "Group · Japan",
+         [{"title": "ALL TIME SUPER GUEST", "tracks": 1, "whole": False}], "first", "med"),
+        ("B.Darin", "Bobby Darin", "Person · United States",
+         [{"title": "5", "tracks": 1, "whole": False}], None, "low")]
+    # a credit whose pick is not its first artist; one MusicBrainz holds whole
+    assert ai_canon._joint("XOA & E-Mantra", gids["E-Mantra & XOA"], "E‐Mantra", True) == "other"
+    assert ai_canon._joint("E‐Mantra", gids["E-Mantra & XOA"], "E‐Mantra", True) is None
+
+
+def test_on_a_dump_node_the_caption_carries_the_years():
+    """The dump's rows: type · area · the years, "1936–1973" or "1978–"
+    while it has no end; its comment where it has one."""
+    from canon import ai_canon
+    assert ai_canon._caption("", "Person", "United States", 1936, 1973) == "Person · United States · 1936–1973"
+    assert ai_canon._caption(None, "Person", "Japan", 1978, None) == "Person · Japan · 1978–"
+    assert ai_canon._caption("English composer", "Person", "United Kingdom", 1925, 2003) == "English composer"
+    assert ai_canon._caption("", None, None, None, None) == ""

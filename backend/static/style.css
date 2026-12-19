@@ -7996,16 +7996,21 @@ html { -webkit-tap-highlight-color: transparent; }
   max-width: 100%;
 }
 .canon-log-row .from,
-.canon-log-row .to {
+.canon-log-row .to,
+.canon-pick .from,
+.canon-pick .to {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.canon-log-row .from {
+.canon-log-row .from,
+.canon-pick .from {
   font-size: calc(12.5 * var(--px));
   color: var(--color-text-muted);
 }
-.canon-log-row .arrow { color: var(--color-blue); }
-.canon-log-row .to { font-size: calc(13 * var(--px)); }
+.canon-log-row .arrow,
+.canon-pick .arrow { color: var(--color-blue); }
+.canon-log-row .to,
+.canon-pick .to { font-size: calc(13 * var(--px)); }
 .canon-what,
 .canon-why {
   font-size: calc(11.5 * var(--px));
@@ -8025,6 +8030,45 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .canon-log-row.rejected .canon-what { color: var(--color-negative); }
 .canon-log-row.unsure .to { color: var(--color-text-muted); }
+/* The "Not sure" list (AI-CANON-UNSURE-1): a card above the log, a row a
+   pick the AI was not sure of — the log's lines (names, what, why), the
+   MusicBrainz name a link to its page, and the owner's two answers on the
+   row's right, Apply where the thumb rests; a pick he applied that waits
+   says for what in Apply's place. */
+.form-group.canon-picks { margin-top: calc(10 * var(--px)); }
+.canon-pick {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(3 * var(--px));
+  padding: calc(10 * var(--px)) calc(14 * var(--px));
+  border-top: 1px solid var(--color-divider);
+}
+.canon-pick a.to {
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--color-divider);
+  text-underline-offset: calc(3 * var(--px));
+}
+.canon-pick-actions {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: calc(8 * var(--px));
+  margin-top: calc(6 * var(--px));
+}
+.canon-pick-wait {
+  font-size: calc(11.5 * var(--px));
+  color: var(--color-text-muted);
+}
+.canon-picks-all {
+  display: flex;
+  justify-content: flex-end;
+  padding: calc(10 * var(--px)) calc(14 * var(--px));
+  border-top: 1px solid var(--color-divider);
+}
 .canon-details .is-picked { color: var(--color-text); }
 .canon-details .canon-holds {
   display: block;

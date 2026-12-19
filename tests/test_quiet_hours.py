@@ -910,6 +910,7 @@ _WAITS_DRIVER = r"""
 'use strict';
 let _aiCanonShown = [];
 const canonRowHtml = () => '';
+const canonPicksHtml = () => '';
 const escapeProfileHtml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const notices = { get: () => null };
 const CATEGORY_SIGNATURE_SPEC = {}, humanizeSpecValue = v => v;

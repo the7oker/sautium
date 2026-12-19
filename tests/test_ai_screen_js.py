@@ -541,3 +541,210 @@ def test_a_program_that_cannot_run_here_says_the_system_s_words_and_what_helps()
     assert "data-action" not in out["image"]
     for block in out.values():
         assert "signin" not in block and "Signed in" not in block
+
+
+# -- the "Not sure" list (AI-CANON-UNSURE-1, B-486) ---------------------------
+
+_PICKS_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { code, cases, said } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const escape = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const ctx = { escapeProfileHtml: escape };
+vm.runInNewContext(code + `
+  this.block = canonPicksHtml; this.applied = canonApplied; this.not = canonNotApplied;`, ctx);
+process.stdout.write(JSON.stringify({
+  blocks: cases.map(picks => ctx.block(picks).replace(/\s+/g, ' ')),
+  said: said.map(([p, res]) => ctx.not(p, res) || ctx.applied(p, res)) }));
+"""
+
+
+def _picks_code() -> str:
+    block = SHELL[SHELL.index("  let _aiCanonPicks = [];"):SHELL.index("  // AI canonization tier — toggle")]
+    words = SHELL[SHELL.index("  const _CANON_TOAST"):SHELL.index("  async function undoCanonApply")]
+    return block + words
+
+
+def _picks(cases, said=()):
+    import html
+    proc = subprocess.run([NODE, "-e", _PICKS_DRIVER], capture_output=True,
+                          input=json.dumps({"code": _picks_code(), "cases": cases, "said": list(said)}).encode())
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    lines = [[ln.strip() for ln in html.unescape(re.sub(r"<[^>]+>", "|", b)).split("|") if ln.strip()]
+             for b in out["blocks"]]
+    return out["blocks"], out["said"], lines
+
+
+def _pick(name, to, files, conf="med", **kw):
+    return {"kind": "artist", "name": name, "artist_id": "a", "mbid": f"gid-{name}", "to": to, "about": "",
+            "conf": conf, "why": "as stored", "files": files, "tracks": sum(f["tracks"] for f in files),
+            "joint": None, "approved": False, "wait": "answers", **kw}
+
+
+def _one(title, tracks=1, whole=False):
+    return {"title": title, "tracks": tracks, "whole": whole}
+
+
+FIVE = [_pick("E-Mantra & XOA", "E‐Mantra", [_one("Stapanii Timpului")], joint="first",
+              about="Romanian goa trance, downtempo and ambient project"),
+        _pick("Ohashi Trio", "大橋トリオ", [_one("ALL TIME SUPER GUEST")], about="Person · Japan · 1978–"),
+        _pick("R. Goodwin", "Ron Goodwin", [_one("5")], about="English composer"),
+        _pick("Soil & ''Pimp'' Sessions with Tomoyasu Hotei", "SOIL&“PIMP”SESSIONS", [_one("ALL TIME SUPER GUEST")],
+              joint="first", about="Group · Japan · 2001–"),
+        _pick("B.Darin", "Bobby Darin", [_one("5")], conf="low", about="Person · United States · 1936–1973")]
+
+
+def test_the_not_sure_list_shows_the_masters_five_as_the_owner_approved_them():
+    """§ 4.4 of the proposal: the heading and its line; per row the names
+    (MusicBrainz's a link to its page), MusicBrainz's caption, the files, the
+    joint-credit note on the two joint credits, the level and reason, Not
+    this one and Apply; Apply all under the list. Every name is escaped."""
+    raw, _said, (lines,) = _picks([FIVE])
+    (block,) = raw
+    assert block.startswith('<div class="form-group canon-picks">')
+    assert lines[:2] == ["Not sure", "The AI named a match for each of these but was not sure, so nothing was "
+                                     "changed. Apply the right ones; Not this one asks the AI again without that pick."]
+    assert block.count('data-action="canon-pick-apply"') == 5 and block.count('data-action="canon-pick-refuse"') == 5
+    assert all(f'data-pick="{i}"' in block for i in range(5))
+    assert '<span class="from">E-Mantra &#38; XOA</span><span class="arrow">→</span>' in block
+    assert ('<a class="to" href="https://musicbrainz.org/artist/gid-Ohashi%20Trio" target="_blank" '
+            'rel="noopener">大橋トリオ</a>') in block
+    assert "Soil &#38; &#39;&#39;Pimp&#39;&#39; Sessions with Tomoyasu Hotei" in block
+    assert lines[lines.index("E-Mantra & XOA"):lines.index("Ohashi Trio")] == [
+        "E-Mantra & XOA", "→", "E‐Mantra", "MusicBrainz: Romanian goa trance, downtempo and ambient project",
+        "Your files: 1 track on “Stapanii Timpului”",
+        "A joint credit: the pick names only its first artist. The track is listed under E‐Mantra alone; "
+        "the other names stay in its tags.",
+        "Fairly sure: as stored", "Not this one", "Apply"]
+    assert lines[lines.index("Ohashi Trio"):lines.index("R. Goodwin")] == [
+        "Ohashi Trio", "→", "大橋トリオ", "MusicBrainz: Person · Japan · 1978–",
+        "Your files: 1 track on “ALL TIME SUPER GUEST”", "Fairly sure: as stored", "Not this one", "Apply"]
+    assert ("A joint credit: the pick names only its first artist. The track is listed under SOIL&“PIMP”SESSIONS "
+            "alone; the other names stay in its tags.") in lines
+    assert lines[lines.index("B.Darin"):] == [
+        "B.Darin", "→", "Bobby Darin", "MusicBrainz: Person · United States · 1936–1973",
+        "Your files: 1 track on “5”", "Far from sure: as stored", "Not this one", "Apply", "Apply all 5"]
+    assert sum(ln.startswith("A joint credit") for ln in lines) == 2
+
+
+def test_a_rows_files_its_joint_note_and_a_waiting_pick_say_what_they_are():
+    """The files: an album held whole by its title, in part by its tracks,
+    up to three named and the rest counted; a joint credit of several
+    tracks, or whose pick is not its first artist; a pick of the same
+    spelling shows the one name; a pick he applied that waits says for what
+    in Apply's place, and Apply all counts only the rows that can be applied
+    — from two; an album's row says whose it is and what MusicBrainz says the
+    group is; nothing to say is no block."""
+    whole = [_one("Stygian", 9, True)]
+    two = [_one("Stygian", 9, True), _one("Oblivion", 8, True)]
+    mixed = [_one("Stygian", 9, True), _one("Clusters", 2)]
+    seven = [_one(t, 9, True) for t in ("Stygian", "Oblivion", "Drifting", "A", "B", "C", "D")]
+    cases = [[_pick("Kaji", "Kaji", whole, why="")],
+             [_pick("X", "Y", two, approved=True), _pick("Z", "W", mixed)],
+             [_pick("X & Q", "Y", seven, joint="other", conf="low", why="", approved=True, wait="catalogue"),
+              {"kind": "album", "album_id": "al-1", "name": "Lantern <9>", "artist": "Steve Reich", "mbid": "rg-1",
+               "to": "Quiet Harbour", "about": "Album · Live · 2009", "conf": "med", "why": "the folder",
+               "approved": False, "wait": "answers"}],
+             [_pick("P", "Q", [_one("Clusters", 3)]), _pick("R", "S", [_one("Clusters", 3)])],
+             []]
+    raw, _said, text = _picks(cases)
+    assert '<span class="from">' not in raw[0] and '>Kaji</a>' in raw[0]
+    assert "Your files: the album “Stygian”" in text[0] and "Fairly sure." in text[0]
+    assert "Apply all" not in raw[0]
+    assert "Your files: the albums “Stygian” and “Oblivion”" in text[1]
+    assert "Your files: the album “Stygian” and 2 tracks on “Clusters”" in text[1]
+    assert "Applies when MusicBrainz's answers arrive." in text[1] and raw[1].count("canon-pick-apply") == 1
+    assert "Apply all" not in raw[1]
+    assert "Your files: the albums “Stygian”, “Oblivion”, “Drifting” and 4 more" in text[2]
+    assert ("A joint credit: the pick names only one of its artists, not the first. The 63 tracks are listed "
+            "under Y alone; the other names stay in their tags.") in text[2]
+    assert "Far from sure." in text[2] and "Applies when the MusicBrainz catalogue has loaded." in text[2]
+    assert "Lantern &#60;9&#62;" in raw[2]
+    assert 'href="https://musicbrainz.org/release-group/rg-1"' in raw[2]
+    assert "Album by Steve Reich. MusicBrainz: Album · Live · 2009" in text[2]
+    assert "Fairly sure: the folder" in text[2] and "Apply all" not in raw[2]
+    assert "Your files: 3 tracks on “Clusters”" in text[3] and "Apply all 2" in text[3]
+    assert raw[4] == ""
+
+
+def test_each_answer_on_a_pick_is_said_in_the_owners_words():
+    """The toasts' words (§ 4.2): Apply as it went — a new name, the same
+    name, an album, kept waiting for answers or the catalogue — and each
+    reason nothing was applied."""
+    rename, same = FIVE[1], {**FIVE[4], "to": "B.Darin"}
+    album = {"kind": "album", "album_id": "al-1", "name": "Stygian", "artist": "Steve Reich", "mbid": "rg-1",
+             "to": "Stygian (Deluxe)", "about": "", "conf": "med", "why": "", "approved": False}
+    said = [(rename, {"outcome": "applied"}), (same, {"outcome": "applied"}), (album, {"outcome": "applied"}),
+            (rename, {"outcome": "waits", "wait": "answers"}), (rename, {"outcome": "waits", "wait": "catalogue"}),
+            (rename, {"outcome": "changed"}), (rename, {"outcome": "settled"}), (rename, {"outcome": "gone"}),
+            (rename, {"outcome": "linked"}), (album, {"outcome": "refuted"}),
+            (rename, {"outcome": "error", "error": "HTTP 500"})]
+    _raw, words, _text = _picks([], said)
+    assert words == [
+        "Ohashi Trio is now 大橋トリオ.",
+        "B.Darin is now linked to its MusicBrainz artist.",
+        "“Stygian” is now linked to MusicBrainz's “Stygian (Deluxe)”.",
+        "Ohashi Trio becomes 大橋トリオ when MusicBrainz's answers arrive.",
+        "Ohashi Trio becomes 大橋トリオ when the MusicBrainz catalogue has loaded.",
+        "Nothing was applied: the AI's pick for Ohashi Trio changed meanwhile. The list shows the new one.",
+        "Nothing was applied: Ohashi Trio was settled meanwhile without the AI.",
+        "Nothing was applied: MusicBrainz no longer has 大橋トリオ. The next run asks the AI about Ohashi Trio again.",
+        "Nothing was applied: the library now links Ohashi Trio to another MusicBrainz artist.",
+        "Nothing was applied: “Stygian (Deluxe)” no longer holds enough of the album's tracks.",
+        "Nothing was applied: HTTP 500"]
+
+
+_TOASTS_DRIVER = r"""
+'use strict';
+const vm = require('node:vm');
+const { code, answers } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const toasts = [], posted = [];
+const escape = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const ctx = { escapeProfileHtml: escape, notices: { toast: t => toasts.push(t) },
+              fetch: async (url, init) => { posted.push([url, JSON.parse(init.body)]);
+                                            return { ok: true, json: async () => answers.shift() }; } };
+vm.runInNewContext(code + `
+  this.apply = applyCanonPicks;
+  this.refuse = refuseCanonPick;`, ctx);
+const pick = { kind: 'artist', name: 'Ohashi Trio', mbid: 'g-1', to: '大橋トリオ' };
+(async () => {
+  await ctx.apply([pick]);                         // a run applied it first: no Undo
+  await ctx.apply([pick]);                         // his: Undo, which the load refuses
+  await toasts[1].action.run();
+  await ctx.refuse(pick);                          // a row turned: Undo
+  await ctx.refuse(pick);                          // a run's verdict withdrawn, no row: no Undo
+  await ctx.refuse(pick);                          // the load holds the verdict
+  process.stdout.write(JSON.stringify({
+    toasts: toasts.map(t => ({ kind: t.kind, key: t.key, text: t.text, undo: t.action ? t.action.label : null })),
+    posted }));
+})();
+"""
+
+
+def test_an_apply_says_its_undo_only_where_there_is_his_to_undo_and_an_undo_says_its_failure():
+    """A pick a run applied first is said applied with no Undo; an Undo the
+    node refused for a row says the node's reason. Not this one offers its
+    Undo only where it turned a row of the list, and a refusal the node did
+    not take says why."""
+    code = SHELL[SHELL.index("  const _CANON_TOAST"):SHELL.index("  // Both CLI agents sign in headless")]
+    busy = "the MusicBrainz catalogue is loading; try again when it has loaded"
+    answers = [{"results": [{"outcome": "applied", "undo": False}]}, {"results": [{"outcome": "applied"}]},
+               {"results": [{"outcome": "error", "error": busy}]},
+               {"asked": True, "undo": True}, {"asked": False, "undo": False}, {"error": busy}]
+    proc = subprocess.run([NODE, "-e", _TOASTS_DRIVER], capture_output=True,
+                          input=json.dumps({"code": code, "answers": answers}).encode())
+    assert proc.returncode == 0, proc.stderr.decode()
+    out = json.loads(proc.stdout)
+    assert out["toasts"] == [
+        {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": None},
+        {"kind": "success", "key": "ai.canon.pick", "text": "Ohashi Trio is now 大橋トリオ.", "undo": "Undo"},
+        {"kind": "error", "key": "ai.canon.pick", "text": f"The undo did not go through: {busy}", "undo": None},
+        {"kind": "info", "key": "ai.canon.pick",
+         "text": "Ohashi Trio stays as it is. The AI is asked again, told it is not 大橋トリオ.", "undo": "Undo"},
+        {"kind": "info", "key": "ai.canon.pick",
+         "text": "Ohashi Trio stays as it is. The next run asks the AI again, told it is not 大橋トリオ.",
+         "undo": None},
+        {"kind": "error", "key": "ai.canon.pick", "text": f"Nothing was changed: {busy}", "undo": None}]
+    assert out["posted"][2] == ["/api/settings/ai/canonization/picks/undo",
+                                {"of": "apply", "picks": [{"kind": "artist", "key": "Ohashi Trio", "mbid": "g-1"}]}]

@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import text
 
 import claude_code
@@ -255,68 +255,63 @@ class _AiCanonAsks:
     """What was asked of the AI canon and not run yet, merged — a request is
     never lost to a run in progress or to the algorithmic canon: a run over
     the whole residue, the earliest `since` of the new-file runs, the artists
-    MusicBrainz's answers woke; each with whether its run applies the picks
-    the AI was not sure of (`unsure`) and whether the owner asked for it
+    MusicBrainz's answers woke; each with whether the owner asked for it
     (`forced`: it runs whatever the tier's switch). A run the algorithmic
     canon preempted puts its own ask back."""
 
     def __init__(self) -> None:
-        self.full: Optional[Tuple[bool, bool]] = None
+        self.full: Optional[bool] = None
         self.since: Optional[Tuple[Any, bool]] = None
-        self.artists: Dict[str, Tuple[bool, bool]] = {}
+        self.artists: Dict[str, bool] = {}
 
-    @staticmethod
-    def _or(a, b):
-        return (a[0] or b[0], a[1] or b[1]) if a else b
-
-    def add(self, since=None, artists=None, unsure=False, forced=False) -> None:
-        flags = (unsure, forced)
+    def add(self, since=None, artists=None, forced=False) -> None:
         if artists:
             for a in artists:
-                self.artists[a] = self._or(self.artists.get(a), flags)
+                self.artists[a] = self.artists.get(a, False) or forced
         elif since is not None:
             if self.since is not None:
                 since, forced = min(self.since[0], since), forced or self.since[1]
             self.since = (since, forced)
         else:
-            self.full = self._or(self.full, flags)
+            self.full = bool(self.full) or forced
 
     def pending(self) -> bool:
         return self.full is not None or self.since is not None or bool(self.artists)
 
     def take(self, gate_open: bool):
-        """(since, artists, unsure, forced) of the next run, or None. With the
-        tier's gate closed the asks the owner did not make are dropped (their
-        names stay in the residue). A run over the whole residue takes the
-        artists and new files whose run would be no surer and no more the
-        owner's than it."""
+        """(since, artists, forced) of the next run, or None. With the tier's
+        gate closed the asks the owner did not make are dropped (their names
+        stay in the residue). A run over the whole residue takes the artists
+        and new files whose run would be no more the owner's than it."""
         if not gate_open:
-            self.full = self.full if self.full and self.full[1] else None
+            self.full = self.full or None
             self.since = self.since if self.since and self.since[1] else None
-            self.artists = {a: f for a, f in self.artists.items() if f[1]}
+            self.artists = {a: f for a, f in self.artists.items() if f}
         if self.full is not None:
-            (unsure, forced), self.full = self.full, None
+            forced, self.full = self.full, None
             if self.since is not None and self.since[1] <= forced:
                 self.since = None
-            self.artists = {a: f for a, f in self.artists.items() if f[0] > unsure or f[1] > forced}
-            return None, None, unsure, forced
+            self.artists = {a: f for a, f in self.artists.items() if f > forced}
+            return None, None, forced
         if self.since is not None:
             (since, forced), self.since = self.since, None
-            return since, None, False, forced
-        for flags in sorted(set(self.artists.values()), reverse=True):
-            ids = sorted(a for a, f in self.artists.items() if f == flags)
+            return since, None, forced
+        for forced in sorted(set(self.artists.values()), reverse=True):
+            ids = sorted(a for a, f in self.artists.items() if f == forced)
             for a in ids:
                 del self.artists[a]
-            return None, ids, flags[0], flags[1]
+            return None, ids, forced
         return None
 
 
 _aicanon_asks = _AiCanonAsks()
-# Names an owner's run left waiting for MusicBrainz's answers, with its
-# `unsure`: their arrival runs them as that run would have, whatever the
-# tier's switch (written as each name goes waiting, in memory: after a
-# restart such a name is the residue's again, for the next run).
-_aicanon_owed: Dict[str, bool] = {}
+# Names an owner's run left waiting for MusicBrainz's answers: their arrival
+# runs them as that run would have, whatever the tier's switch (written as
+# each name goes waiting, in memory: after a restart such a name is the
+# residue's again, for the next run). A pick the owner applied that waits
+# lands whatever the switch, with no model (_owner_picks_spawn), read off the
+# memo (canon.ai_canon.approved_artists), restarts and all.
+_aicanon_owed: set = set()
 
 
 def resume_deferred_aicanon() -> None:
@@ -360,7 +355,7 @@ def _aicanon_should_run() -> bool:
     """Whether an event trigger (dump load / scan) may auto-start AI canon: a
     provider is authed AND the tier is enabled (free default On, paid Off unless
     the user opted in). The dump presence is enforced inside ai_canonize_stream."""
-    st = _ai_state()
+    st = _ai_state(picks=False)
     c = st.get("canonization") or {}
     # also defer to a dump op's data phases (mb_load_active) — AI must not read a
     # half-TRUNCATEd dump (the dump's own post-load AI trigger fires in its
@@ -368,35 +363,59 @@ def _aicanon_should_run() -> bool:
     return bool(c.get("available")) and bool(c.get("enabled")) and not mb_load_active()
 
 
-def start_aicanon_job(since=None, *, force: bool = False, artists=None, unsure: bool = False) -> bool:
+def start_aicanon_job(since=None, *, force: bool = False, artists=None) -> bool:
     """Ask for an AI-canon run: `since` scopes to new-file artists
     (post-scan), `artists` to the ids MusicBrainz's answers woke
-    (main._register_mb_wakers), neither the whole residue. `unsure`: the
-    owner's run "including names it was not sure of". `force` bypasses the
-    enabled/provider gate (the UI 'Run now'); event triggers pass
+    (main._register_mb_wakers), neither the whole residue. `force` bypasses
+    the enabled/provider gate (the UI 'Run now'); event triggers pass
     force=False so a paid/disabled tier stays quiet, but the names an
-    owner's run left waiting run as it would have. Single-flight: asked
-    while a run goes or the algorithmic canon holds, it is merged into what
-    runs next (_AiCanonAsks). Returns True if a run was started now."""
+    owner's run left waiting run as it would have, and the picks he applied
+    that wait on `artists` land with no model (a run lands them first where
+    the tier runs). Single-flight: asked while a run goes or the
+    algorithmic canon holds, it is merged into what runs next
+    (_AiCanonAsks). Returns True if a run was started now."""
+    from canon.ai_canon import approved_artists
     with _aicanon_lock:
-        owed = {a: _aicanon_owed.pop(a) for a in (artists or ()) if a in _aicanon_owed}
+        owed = {a for a in (artists or ()) if a in _aicanon_owed}
+        _aicanon_owed.difference_update(owed)
     if not force and not _aicanon_should_run():
         if artists:
             # The waiters are gone either way: the count on screen changes
             _tell_library_streams("canonization")
+            land = approved_artists(artists)
+            if land:
+                _owner_picks_spawn(land)
         if not owed:
             return False
-        artists = list(owed)
+        artists = sorted(owed)
     with _aicanon_lock:
         if artists:
             for a in artists:
-                _aicanon_asks.add(artists=[a], unsure=owed.get(a, unsure), forced=force or a in owed)
+                _aicanon_asks.add(artists=[a], forced=force or a in owed)
         else:
-            _aicanon_asks.add(since=since, unsure=unsure, forced=force)
+            _aicanon_asks.add(since=since, forced=force)
     if _aicanon_next():
         return True
     _tell_library_streams("canonization")
     return False
+
+
+def _land_owner_picks(artists: list) -> None:
+    """The picks the owner applied that wait on `artists`, landed with no
+    model and no run (canon.ai_canon.land_approved): the tier's switch is
+    off, his word is not."""
+    from canon.ai_canon import land_approved
+    try:
+        if land_approved(artists):
+            library_counts.moved()
+    except Exception:
+        logger.exception("ai_canon: the owner's applied picks did not land")
+    finally:
+        _tell_library_streams("canonization")
+
+
+def _owner_picks_spawn(artists: list) -> None:
+    threading.Thread(target=_land_owner_picks, args=(artists,), daemon=True).start()
 
 
 def _aicanon_started() -> None:
@@ -411,14 +430,14 @@ def _aicanon_spawn(run) -> None:
     _tell_library_streams("canonization")
 
 
-def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool = False) -> None:
+def _aicanon_worker(since=None, artists=None, forced: bool = False) -> None:
     from canon import ai_should_yield
-    from canon.ai_canon import ai_canonize_stream
+    from canon.ai_canon import ai_canonize_stream, land_approved
     log = logging.getLogger(__name__)
 
     def owe(artist_id: str) -> None:
         with _aicanon_lock:
-            _aicanon_owed[artist_id] = unsure
+            _aicanon_owed.add(artist_id)
 
     def held(line: Optional[str]) -> None:
         # The run's hold began, changed its reason or ended: the strip says it
@@ -430,7 +449,11 @@ def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool
     try:
         while True:
             try:
-                for ev in ai_canonize_stream(dry_run=False, since=since, artists=artists, unsure=unsure,
+                # The owner's applied picks first: his word needs no model
+                if land_approved(artists):
+                    library_counts.moved()
+                    _tell_library_streams("canonization")
+                for ev in ai_canonize_stream(dry_run=False, since=since, artists=artists,
                                              on_wait=owe if forced else None, said=held):
                     with _aicanon_lock:
                         if ev["event"] == "start":
@@ -446,7 +469,7 @@ def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool
                             _aicanon["stopped"] = ev.get("stopped") or ev.get("skipped")
                             if ev.get("yielded"):
                                 # Asked again when the algorithmic canon lets go
-                                _aicanon_asks.add(since=since, artists=artists, unsure=unsure, forced=forced)
+                                _aicanon_asks.add(since=since, artists=artists, forced=forced)
                                 _aicanon["stopped"] = ("the algorithmic canon came first; "
                                                        "the run goes on when it ends")
                     _tell_library_streams("canonization")
@@ -466,7 +489,7 @@ def _aicanon_worker(since=None, artists=None, unsure: bool = False, forced: bool
                     break
                 _aicanon_started()
             _tell_library_streams("canonization")
-            since, artists, unsure, forced = nxt
+            since, artists, forced = nxt
     finally:
         if not ended:
             with _aicanon_lock:
@@ -1146,6 +1169,12 @@ def _mb_post_load(job: DumpJob, result: Dict) -> None:
     # A new dump is new MB data for every imported Last.fm name still waiting.
     from canon import scrobbles
     scrobbles.wake(names=())
+    # The picks the owner applied while the catalogue loaded land first —
+    # with no model where the tier's switch is off
+    from canon.ai_canon import approved_artists
+    approved = approved_artists()
+    if approved:
+        start_aicanon_job(artists=approved)
     # A fresh dump is the moment to run the AI judgment tier once over the
     # whole residue (async, in the background — it's LLM-slow). Gated: no-op
     # unless the tier is enabled + a provider is authed.
@@ -1644,8 +1673,9 @@ def _hqp_target(endpoint_id: Optional[int]) -> tuple:
     return row["host"], int(row["port"])
 
 
-def _ai_state() -> Dict[str, Any]:
-    """Provider/model/auth/usage snapshot for the AI section.
+def _ai_state(picks: bool = True) -> Dict[str, Any]:
+    """Provider/model/auth/usage snapshot for the AI section; `picks`: with
+    the AI canon's "Not sure" list (the tier's gate reads none).
 
     Authentication state is one of:
       - 'oauth_signed_in' — the CLI agent picked (Claude Code, Codex) is
@@ -1744,7 +1774,7 @@ def _ai_state() -> Dict[str, Any]:
     with _aicanon_lock:
         canon_job = dict(_aicanon)
     from canon import ai_album
-    from canon.ai_canon import not_sure, waiting_names
+    from canon.ai_canon import not_sure_picks, waiting_names
     canon_job["waiting"] = waiting_names()
     canon_job["albums_waiting"] = ai_album.waiting()
 
@@ -1764,8 +1794,7 @@ def _ai_state() -> Dict[str, Any]:
             "available": canon_capable,
             "mb_dump":   mb_dump,   # the tier resolves against the local MB dump
             "job":       canon_job,
-            "not_sure":  not_sure(),   # remembered picks no run applied, by level
-            "albums_not_sure": ai_album.not_sure(),
+            "picks":     not_sure_picks() if picks else None,   # the "Not sure" list, for his word
         },
     }
 
@@ -3258,17 +3287,112 @@ def put_ai_canonization(req: AiCanonUpdate) -> Dict[str, Any]:
     return _ai_state()
 
 
-class AiCanonRun(BaseModel):
-    unsure: bool = False      # "including names it was not sure of": med picks applied too
-
-
 @router.post("/ai/canonization/run")
-def run_ai_canonization(req: Optional[AiCanonRun] = None) -> Dict[str, Any]:
+def run_ai_canonization() -> Dict[str, Any]:
     """Manual single-flight AI canonization run over the full residue. Returns
     immediately; progress is the Library's word `canonization` + GET /ai. force=
     True so the manual button works even if the auto-trigger gate is off."""
-    started = start_aicanon_job(force=True, unsure=bool(req and req.unsure))
+    started = start_aicanon_job(force=True)
     return {"started": started, "queued": not started}
+
+
+class AiCanonPick(BaseModel):
+    """A row of the "Not sure" list: a name's (`key` the library's name) or
+    an album's (`key` its id), and the pick the owner saw."""
+    kind: Literal["artist", "album"]
+    key: str = Field(min_length=1, max_length=500)
+    mbid: uuid.UUID
+
+    @model_validator(mode="after")
+    def _album_key_is_its_id(self):
+        if self.kind == "album":
+            self.key = str(uuid.UUID(self.key))
+        return self
+
+
+class AiCanonPicks(BaseModel):
+    picks: List[AiCanonPick] = Field(min_length=1, max_length=500)
+
+
+class AiCanonUndo(AiCanonPicks):
+    of: Literal["apply", "refuse"]
+
+
+def _pick_said() -> None:
+    library_counts.moved()
+    _tell_library_streams("canonization")
+
+
+@router.post("/ai/canonization/picks/apply")
+def apply_ai_canon_picks(req: AiCanonPicks) -> Dict[str, Any]:
+    """The owner's Apply on rows of the "Not sure" list — one, or the rows
+    the screen showed (Apply all): each the verdict or the bind a run
+    writes, said as his, in the order given. Each row's outcome
+    (canon.ai_canon.apply_pick, canon.ai_album.apply_pick); a pick that
+    waits is kept for the run MusicBrainz wakes."""
+    from canon import ai_album, ai_canon
+    out = []
+    try:
+        for p in req.picks:
+            mbid = str(p.mbid)
+            try:
+                out.append(ai_canon.apply_pick(p.key, mbid) if p.kind == "artist"
+                           else ai_album.apply_pick(p.key, mbid))
+            except Exception as e:
+                # one row's failure is its own: the rest of Apply all goes on
+                logger.error("ai canon: the owner's Apply on %s %r failed", p.kind, p.key, exc_info=True)
+                out.append({"outcome": "error", "error": str(e)})
+    finally:
+        _pick_said()
+    return {"results": out}
+
+
+@router.post("/ai/canonization/picks/refuse")
+def refuse_ai_canon_pick(req: AiCanonPick) -> Dict[str, Any]:
+    """The owner's Not this one: the pick kept against the name or the
+    album, never offered or applied again — what the AI applied of it
+    before the list was drawn again withdrawn —, and a run of it where the
+    tier runs on its own — the model, told the refusal, asked again.
+    `asked`: whether that run is the tier's own (else the next run asks);
+    `undo`: whether a row of the list was turned, for its Undo to put back;
+    `error`: nothing was changed (a verdict to withdraw waits for a dump
+    load's end)."""
+    from canon import ai_album, ai_canon
+    mbid = str(req.mbid)
+    try:
+        said = (ai_canon.refuse_pick(req.key, mbid) if req.kind == "artist"
+                else ai_album.refuse_pick(req.key, mbid))
+    except ai_canon.CatalogueLoading as e:
+        return {"error": str(e)}
+    asked = _aicanon_should_run()
+    if said["artists"]:
+        start_aicanon_job(artists=said["artists"])
+    _pick_said()
+    return {"asked": asked, "undo": said["undo"]}
+
+
+@router.post("/ai/canonization/picks/undo")
+def undo_ai_canon_picks(req: AiCanonUndo) -> Dict[str, Any]:
+    """Undo, from the toast of an Apply (one row, or Apply all's) or of a
+    Not this one: the owner's verdict or bind withdrawn and the files as
+    their tags read them, or the refusal gone; each row back on the list.
+    Each row's outcome its own: undone, or {"outcome": "error", "error"}."""
+    from canon import ai_album, ai_canon
+    out = []
+    try:
+        for p in req.picks:
+            mod = ai_canon if p.kind == "artist" else ai_album
+            try:
+                (mod.undo_apply if req.of == "apply" else mod.undo_refuse)(p.key, str(p.mbid))
+                out.append({"outcome": "undone"})
+            except ai_canon.CatalogueLoading as e:
+                out.append({"outcome": "error", "error": str(e)})
+            except Exception as e:
+                logger.error("ai canon: the owner's Undo on %s %r failed", p.kind, p.key, exc_info=True)
+                out.append({"outcome": "error", "error": str(e)})
+    finally:
+        _pick_said()
+    return {"results": out}
 
 
 # The registry's pick ids (providers/__init__.py). DEFAULT_PROVIDER may

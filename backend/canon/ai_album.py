@@ -21,8 +21,11 @@ the album, and on a node without the dump on MusicBrainz's answers
 (content.residue_answered). An album no group fits (no_fit, no_candidate) is
 never asked: nothing the model could name would pass.
 
-Only `high` applies; the owner's run "including the picks it was not sure
-of" applies med; low never (the artist tier's levels, canon.ai_canon). A bind
+A run applies only `high` (the artist tier's level, canon.ai_canon); a
+pick of another level waits on the AI screen's "Not sure" list
+(not_sure_picks) for the owner's Apply — the same bind, his — or his Not
+this one, which leaves the group out of what the model is shown of the
+album (ai_album_refusals) and so asks it again. A bind
 writes the group alone, as mb_match_confidence 'ai', and the binding is
 display-only: it shapes no id (the print never reads it, occurrence.
 _FILES_SQL), gives no recording stamp (content._TRACK_STAMP_SQL), carries no
@@ -337,10 +340,14 @@ def gather(albums: list, checked: bool, dry_run: bool = False) -> tuple:
     out, waits = {}, set()
     cache: dict = {}
     shown: dict = {}
+    refused = refusals(ids)
     for al in albums:
         album = al["album_id"]
-        cands = _ranked(groups.get(album, []), al["best"], al["rival"])
-        seen = {g["rg"] for g in cands}
+        # a group the owner said the album is not is shown neither as a
+        # candidate nor as a group named like the album
+        no = refused.get(album, set())
+        cands = [g for g in _ranked(groups.get(album, []), al["best"], al["rival"]) if g["rg"] not in no]
+        seen = {g["rg"] for g in cands} | no
         ctx = sorted({n["rg"]: n for n in named.get(album, []) if n["rg"] not in seen}.values(),
                      key=lambda n: (-n["namesim"], -n["carried"], n["rg"]))[:_NAMED]
         shown[album] = (cands, ctx)
@@ -634,47 +641,117 @@ def batches(items: list) -> list:
 def memo(album_ids: list) -> dict:
     return {r["album_id"]: r for r in db_query("""
         SELECT album_id::text AS album_id, digest, kind::text AS kind, conf::text AS conf,
-               mbid::text AS mbid, why
+               mbid::text AS mbid, why, approved_at IS NOT NULL AS approved
           FROM ai_album_abstentions WHERE album_id = ANY(%(a)s::uuid[])""", {"a": album_ids})}
+
+
+def refusals(album_ids: list) -> dict:
+    """album → the groups the owner said it is not (ai_album_refusals)."""
+    out: dict = {}
+    for r in db_query("SELECT album_id::text AS album_id, mbid::text AS mbid FROM ai_album_refusals "
+                      "WHERE album_id = ANY(%(a)s::uuid[])", {"a": album_ids}):
+        out.setdefault(r["album_id"], set()).add(r["mbid"])
+    return out
 
 
 def remember(it: dict, kind: str, conf: str, gid, why) -> None:
     """The model's answer on an album it is not asked again for until what
     it is shown changes: a SKIP (or a GID it was not offered), a pick the
-    guard refused, a pick of a level the run did not apply."""
+    guard refused, a pick of a level the run did not apply, a pick of a
+    group the owner said the album is not. A new answer is no pick the
+    owner applied."""
     db_execute("""
         INSERT INTO ai_album_abstentions (album_id, digest, kind, conf, mbid, why)
         SELECT %(a)s, %(d)s, %(k)s::ai_abstention, %(c)s::ai_conf, %(g)s::uuid, %(w)s
          WHERE EXISTS (SELECT 1 FROM albums WHERE id = %(a)s::uuid AND musicbrainz_id IS NULL)
         ON CONFLICT (album_id) DO UPDATE SET digest = EXCLUDED.digest, kind = EXCLUDED.kind,
-               conf = EXCLUDED.conf, mbid = EXCLUDED.mbid, why = EXCLUDED.why, asked_at = now()""",
+               conf = EXCLUDED.conf, mbid = EXCLUDED.mbid, why = EXCLUDED.why, asked_at = now(),
+               approved_at = NULL""",
                {"a": it["album_id"], "d": it["digest"], "k": kind, "c": conf, "g": gid,
                 "w": (why or "")[:200]})
 
 
-def not_sure() -> dict:
-    """How many albums the memo holds a pick of a level no run applied, by
-    level, of those a run would take (todo's albums): one the residue has
-    since left to no tier, whose copies went or that is still arriving is
-    no run's."""
-    rows = db_query(f"""
-        SELECT ab.album_id::text AS album_id, ab.conf::text AS conf FROM ai_album_abstentions ab
-          JOIN albums a ON a.id = ab.album_id AND a.musicbrainz_id IS NULL
-         WHERE ab.kind = 'unsure'
-           AND EXISTS (SELECT 1 FROM album_residue_asked w WHERE w.album_id = a.id
-                          AND w.reason = ANY(%(reasons)s::album_residue_reason[]))
-           AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
-                        WHERE av.album_id = a.id)
-           AND NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
-           AND NOT {mb_answers.WAITING_SQL.format(subject='ai_album', key='a.id::text')}""",
-                    {"reasons": list(ASKED)})
+# An album a run would take (todo's) whose memo holds a pick of a level no
+# run applies, with its pick and the owner's approval; one still arriving is
+# left out by the caller (content.arriving_albums).
+_PICKS_SQL = f"""
+    SELECT ab.album_id::text AS album_id, ab.mbid::text AS mbid, ab.conf::text AS conf, ab.why,
+           ab.approved_at IS NOT NULL AS approved, a.title,
+           (SELECT string_agg(ar.name, ' & ' ORDER BY ar.name) FROM album_artists aa
+              JOIN artists ar ON ar.id = aa.artist_id
+             WHERE aa.album_id = a.id AND aa.role = 'primary') AS artist
+      FROM ai_album_abstentions ab
+      JOIN albums a ON a.id = ab.album_id AND a.musicbrainz_id IS NULL
+     WHERE ab.kind = 'unsure' AND ab.mbid IS NOT NULL
+       AND EXISTS (SELECT 1 FROM album_residue_asked w WHERE w.album_id = a.id
+                      AND w.reason = ANY(%(reasons)s::album_residue_reason[]))
+       AND EXISTS (SELECT 1 FROM album_variants av JOIN owned_files f ON f.album_variant_id = av.id
+                    WHERE av.album_id = a.id)
+       AND (ab.approved_at IS NOT NULL OR
+            NOT {mb_answers.WAITING_SQL.format(subject='album_residue', key='a.id::text')}
+            AND NOT {mb_answers.WAITING_SQL.format(subject='ai_album', key='a.id::text')})
+     ORDER BY ab.conf, a.title, a.id"""
+
+
+def not_sure_picks(checked: bool) -> list:
+    """The AI screen's "Not sure" list, of albums: each pick the memo holds
+    at a level no run applies, of an album a run would take — the library's
+    album and whose it is → MusicBrainz's release group with its type,
+    secondary types and first year, the model's level and reason, and
+    whether the owner applied it and it waits (`approved`). Read under the
+    caller's dump lock; a group MusicBrainz's rows here no longer hold is
+    left out (the next run asks the album again)."""
+    rows = db_query(_PICKS_SQL, {"reasons": list(ASKED)})
     arriving = content.arriving_albums(r["album_id"] for r in rows)
-    out = {"med": 0, "low": 0}
+    rows = [r for r in rows if r["album_id"] not in arriving]
+    if not rows:
+        return []
+    if checked:
+        groups = {}
+        for r in rows:
+            g = mb_answers.release_group(r["mbid"])
+            if g:
+                date = g.get("first_release_date") or ""
+                groups[r["mbid"]] = {"name": g.get("title") or "", "ptype": g.get("primary_type"),
+                                     "stypes": sorted(g.get("secondary_types") or ()),
+                                     "year": int(date[:4]) if date[:4].isdigit() else None}
+    else:
+        groups = {g["gid"]: g for g in db_query("""
+            SELECT g.gid::text AS gid, g.name, pt.name AS ptype,
+                   ARRAY(SELECT st.name FROM mb_release_group_secondary_type_join j
+                           JOIN mb_release_group_secondary_type st ON st.id = j.secondary_type
+                          WHERE j.release_group = g.id ORDER BY st.name) AS stypes,
+                   (SELECT min(y.y) FROM (SELECT c.date_year AS y FROM mb_release r2
+                                            JOIN mb_release_country c ON c.release = r2.id
+                                           WHERE r2.release_group = g.id
+                                          UNION ALL
+                                          SELECT u.date_year FROM mb_release r2
+                                            JOIN mb_release_unknown_country u ON u.release = r2.id
+                                           WHERE r2.release_group = g.id) y) AS year
+              FROM mb_release_group g LEFT JOIN mb_release_group_primary_type pt ON pt.id = g.type
+             WHERE g.gid = ANY(%(g)s::uuid[])""", {"g": sorted({r["mbid"] for r in rows})})}
+    out = []
     for r in rows:
-        if r["album_id"] not in arriving:
-            out[r["conf"]] += 1
+        g = groups.get(r["mbid"])
+        if g is None:
+            continue
+        out.append({"kind": "album", "album_id": r["album_id"], "name": r["title"], "artist": r["artist"] or "",
+                    "mbid": r["mbid"], "to": g["name"],
+                    "about": " · ".join(str(x) for x in [g["ptype"], *g["stypes"], g["year"]] if x),
+                    "conf": r["conf"], "why": r["why"] or "", "approved": r["approved"]})
     return out
 
+
+def approved(artist_ids=None) -> list:
+    """The albums (whose primary artist is one of `artist_ids`, or all) the
+    owner applied a pick of that waits: [{album_id, mbid}]."""
+    return db_query("""
+        SELECT ab.album_id::text AS album_id, ab.mbid::text AS mbid FROM ai_album_abstentions ab
+          JOIN albums a ON a.id = ab.album_id AND a.musicbrainz_id IS NULL
+         WHERE ab.approved_at IS NOT NULL AND ab.kind = 'unsure'
+           AND (%(all)s OR EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = a.id
+                                      AND aa.role = 'primary' AND aa.artist_id = ANY(%(ids)s::uuid[])))
+         ORDER BY 1""", {"all": artist_ids is None, "ids": sorted(artist_ids or ())})
 
 def waiting() -> int:
     """How many albums still without a group wait for MusicBrainz's answers
@@ -733,12 +810,13 @@ class Waits(Exception):
     """The pick's answers from MusicBrainz are not here: the album waits."""
 
 
-def bind(it: dict, gid: str, checked: bool, dry_run: bool = False) -> bool:
+def bind(it: dict, gid: str, checked: bool, dry_run: bool = False, owner: bool = False) -> bool:
     """The album bound to the group `gid` the model picked, in one
     transaction: the guard (the rule's candidates made again from the files
     and the MusicBrainz rows now — on a node fed by slices on MusicBrainz's
     answers — the pick among them, a compilation covering half its release),
-    then the group ('ai') and the memo's row gone. Nothing else: no copy's
+    then the group ('ai') and the memo's row gone — the owner's Apply
+    (`owner`) keeps it, approved: what he applied. Nothing else: no copy's
     release (the one a node fed by slices keeps is the evidence its artist's
     binding is re-checked on, confirm.owned_content), no album artist's MBID,
     no copy settled (the print never reads the group) — the binding is
@@ -772,7 +850,8 @@ def bind(it: dict, gid: str, checked: bool, dry_run: bool = False) -> bool:
             raise Refused
         g, artist, others = found
         if checked:
-            asks = mb_answers.Asks("ai_album", album, mb_answers.PRIORITY_DISCOVERY)
+            asks = mb_answers.Asks("ai_album", album,
+                                   mb_answers.PRIORITY_PERSON if owner else mb_answers.PRIORITY_DISCOVERY)
             ans = content.residue_answered(dict(row), artist["id"], artist["name"], artist["mbids"], g,
                                            others, asks, {})
             if ans is confirm.WAIT:
@@ -785,12 +864,131 @@ def bind(it: dict, gid: str, checked: bool, dry_run: bool = False) -> bool:
             return True
         db.execute(_sql("UPDATE albums SET musicbrainz_id = :g, mb_match_confidence = 'ai' "
                         "WHERE id = :a AND musicbrainz_id IS NULL"), {"g": gid, "a": album})
-        db.execute(_sql("DELETE FROM ai_album_abstentions WHERE album_id = :a"), {"a": album})
+        if owner:
+            db.execute(_sql("UPDATE ai_album_abstentions SET approved_at = coalesce(approved_at, now()) "
+                            "WHERE album_id = :a"), {"a": album})
+        else:
+            db.execute(_sql("DELETE FROM ai_album_abstentions WHERE album_id = :a"), {"a": album})
         db.commit()
         return True
     finally:
         db.rollback()
         db.close()
+
+
+def _approve(album_id: str, gid: str) -> bool:
+    """The owner's yes on the pick `gid` the memo holds for the album, kept
+    while it waits (canon.ai_canon.land_approved lands it). False when the
+    memo no longer holds that pick."""
+    return bool(db_execute("""UPDATE ai_album_abstentions SET approved_at = coalesce(approved_at, now())
+                               WHERE album_id = %(a)s::uuid AND kind = 'unsure' AND mbid = %(g)s::uuid
+                              RETURNING album_id""", {"a": album_id, "g": gid}))
+
+
+def owner_land(album_id: str, gid: str, checked: bool, approved: bool = False) -> dict:
+    """Under the run's lock: the owner's Apply of the group `gid` the memo
+    holds for the album — the run's bind, his, its guard made again;
+    `approved`: only while his yes on it stands (land_approved).
+    {"outcome": applied (`undo` false where a run bound the same group
+    first: his Undo has nothing of his to withdraw) | waits (`wait`:
+    answers) | changed | settled (a tier gave it a group, or it is no run's
+    now) | refuted (the guard refuses the group on the album as it is now:
+    kept as a run keeps it)}."""
+    a = db_query("SELECT musicbrainz_id::text AS g, mb_match_confidence::text AS c FROM albums "
+                 "WHERE id = %(a)s::uuid", {"a": album_id})
+    if not a:
+        return {"outcome": "settled"}
+    m = memo([album_id]).get(album_id)
+    if a[0]["g"] is not None:
+        if a[0]["g"] != gid or a[0]["c"] != "ai":
+            return {"outcome": "settled"}
+        # his bind keeps the memo's row, approved; a run's takes it away
+        mine = m is not None and m["approved"] and m["mbid"] == gid
+        return {"outcome": "applied"} if mine else {"outcome": "applied", "undo": False}
+    if m is None or m["kind"] != "unsure" or m["mbid"] != gid or (approved and not m["approved"]):
+        return {"outcome": "changed"}
+    if mb_answers.waiting("album_residue", album_id) or mb_answers.waiting("ai_album", album_id):
+        _approve(album_id, gid)
+        return {"outcome": "waits", "wait": "answers"}
+    if not todo(albums=[album_id]):
+        return {"outcome": "settled"}
+    try:
+        bound = bind({"album_id": album_id}, gid, checked, owner=True)
+    except Refused:
+        db_execute("UPDATE ai_album_abstentions SET kind = 'guard', approved_at = NULL "
+                   "WHERE album_id = %(a)s::uuid", {"a": album_id})
+        return {"outcome": "refuted"}
+    except Waits:
+        _approve(album_id, gid)
+        return {"outcome": "waits", "wait": "answers"}
+    return {"outcome": "applied" if bound else "settled"}
+
+
+def apply_pick(album_id: str, gid: str) -> dict:
+    """The owner's Apply on an album's row of the "Not sure" list
+    (owner_land); a dump load holding the dump lock keeps his yes for the
+    run after it."""
+    from canon import ai_mutations
+    checked = confirm.required()
+    with ai_mutations() as ok:
+        if not ok:
+            return {"outcome": "waits", "wait": "catalogue"} if _approve(album_id, gid) else {"outcome": "changed"}
+        return owner_land(album_id, gid, checked)
+
+
+def refuse_pick(album_id: str, gid: str) -> dict:
+    """The owner's Not this one, under the run's lock (as
+    canon.ai_canon.refuse_pick): the group kept against the album
+    (ai_album_refusals) — shown to the model no more, which asks it again
+    —, the AI's bind of it (one landed before the list was drawn again)
+    cleared, and the memo's row, where it still holds that pick, no pick of
+    the list, its asked_at kept with the refusal for the Undo. `artists`,
+    the album's primary artists, for the caller's wake of a run; `undo`,
+    whether a row of the list was turned (as the artist's)."""
+    from canon import ai_mutations
+    with ai_mutations():
+        undo = db_execute("""
+            WITH u AS (UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL
+                        WHERE id = %(a)s::uuid AND musicbrainz_id = %(g)s::uuid AND mb_match_confidence = 'ai'),
+                 t AS (UPDATE ai_album_abstentions SET kind = 'refused', approved_at = NULL
+                        WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid AND kind = 'unsure'
+                       RETURNING asked_at)
+            INSERT INTO ai_album_refusals (album_id, mbid, turned)
+            SELECT %(a)s::uuid, %(g)s::uuid, (SELECT asked_at FROM t)
+            ON CONFLICT (album_id, mbid) DO UPDATE
+               SET turned = coalesce(EXCLUDED.turned, ai_album_refusals.turned)
+            RETURNING turned IS NOT NULL AS undo""", {"a": album_id, "g": gid})["undo"]
+    return {"artists": [r["a"] for r in db_query("SELECT artist_id::text AS a FROM album_artists "
+                                                 "WHERE album_id = %(a)s::uuid AND role = 'primary' ORDER BY 1",
+                                                 {"a": album_id})],
+            "undo": undo}
+
+
+def undo_refuse(album_id: str, gid: str) -> None:
+    """Undo of Not this one: the refusal gone, and the memo's row the pick it
+    was where Not this one turned it — not a row a run wrote since."""
+    from canon import ai_mutations
+    with ai_mutations():
+        db_execute("""
+            WITH r AS (DELETE FROM ai_album_refusals WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid
+                       RETURNING turned)
+            UPDATE ai_album_abstentions ab SET kind = 'unsure' FROM r
+             WHERE ab.album_id = %(a)s::uuid AND ab.mbid = %(g)s::uuid AND ab.kind = 'refused'
+               AND ab.asked_at = r.turned""", {"a": album_id, "g": gid})
+
+
+def undo_apply(album_id: str, gid: str) -> None:
+    """Undo of Apply, under the run's lock (it reads no MusicBrainz row: a
+    dump load does not stop it): the group gone where it is still the AI's
+    (a deterministic tier's verdict since stands) and the memo's row the
+    pick it was. The binding is display-only: nothing else to put back."""
+    from canon import ai_mutations
+    with ai_mutations():
+        db_execute("UPDATE albums SET musicbrainz_id = NULL, mb_match_confidence = NULL "
+                   "WHERE id = %(a)s::uuid AND musicbrainz_id = %(g)s::uuid AND mb_match_confidence = 'ai'",
+                   {"a": album_id, "g": gid})
+        db_execute("UPDATE ai_album_abstentions SET approved_at = NULL "
+                   "WHERE album_id = %(a)s::uuid AND mbid = %(g)s::uuid", {"a": album_id, "g": gid})
 
 
 def log_item(it: dict, v, conf: str, why, verdict: str) -> dict:
@@ -827,12 +1025,14 @@ def ask(text: str, model, provider) -> list:
 
 def land(it: dict, d: dict, conf: str, applied: tuple, checked: bool, dry_run: bool, st: dict,
          items: list, on_wait=None) -> None:
-    """One decision of the model on the album `it` (or a remembered pick,
-    d["remembered"]): a SKIP or a GID it was not offered remembered; a group
+    """One decision of the model on the album `it`: a SKIP or a GID it was
+    not offered remembered; a group
     named like the album that fits too little of it, or a pick the guard
     refuses on the album as it is now, remembered as guarded; a pick of a
-    level the run does not apply kept "not sure"; else bound (bind). Each
-    but a SKIP said as a row of the run's list."""
+    level the run does not apply kept "not sure"; a group the owner said
+    the album is not (`it["refused"]`, read at the landing) never bound;
+    else bound (bind). Each but a SKIP and a refused group said as a row of
+    the run's list."""
     why = d.get("why")
     v = resolve(d["pick"], it)
     if v is None:
@@ -846,6 +1046,13 @@ def land(it: dict, d: dict, conf: str, applied: tuple, checked: bool, dry_run: b
         if not dry_run:
             remember(it, "guard", conf, nv["rg"], why)
         items.append(log_item(it, nv, conf, why, "guard-rejected"))
+        return
+    if v["rg"] in it.get("refused", ()):
+        # the owner said the album is not this group while the model
+        # thought: never bound; asked again, the model is not shown it
+        st["skipped"] += 1
+        if not dry_run:
+            remember(it, "refused", conf, v["rg"], why)
         return
     if conf not in applied:
         st["unsure"] += 1
