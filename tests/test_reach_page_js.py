@@ -292,6 +292,34 @@ def test_a_refused_tap_says_the_albums_words_as_a_toast():
     ]
 
 
+UNAVAILABLE = WORDS + "\n" + _block("async function reportPlaybackResult(resp, body, word) {") + r"""
+const toasts = [], unavailable = [];
+const notices = { toast: t => toasts.push(t) };
+const reportOutputUnavailable = async d => { unavailable.push(d); };
+const escapeProfileHtml = s => String(s);
+const answerSays = () => true;
+const TRANSPORT_WORDS = {};
+const window = {};
+const down = detail => ({ ok: false, status: 503, headers: { get: () => null },
+                          json: () => Promise.resolve({ detail }) });
+(async () => {
+  const said = [];
+  for (const detail of %(details)s) said.push(await reportPlaybackResult(down(detail), { detail }, 'play'));
+  console.log(JSON.stringify({ said, toasts, unavailable }));
+})();
+"""
+
+
+def test_a_queue_made_while_its_output_did_not_answer_is_said_by_the_status_alone():
+    """B-485: a play's 503 `output_down` made its queue all the same — the
+    status's lasting toast says it on every page; the tap's own answer adds
+    nothing. A 503 that made nothing is the output-unavailable toast still."""
+    words = "'Living room' is offline — turn it on, or pick another output in Settings → Audio output"
+    details = [{"reason": "output_down", "queued": True, "message": words}, words]
+    out = _node(UNAVAILABLE % {"details": json.dumps(details)})
+    assert out == {"said": [False, False], "toasts": [], "unavailable": [words]}
+
+
 FOLDERS = "\n".join([
     "const SAFE_TO_PULL = 'safe';",
     "const fmtNum = n => String(n);",

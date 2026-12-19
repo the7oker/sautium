@@ -1632,6 +1632,58 @@ def test_play_where_the_scan_finds_the_renderer_nowhere_says_it_is_offline(
     assert len(sweeps) == 1 and manager.active is None
 
 
+def _tapped_while_off(tmp_path, renderers, manager, picker, monkeypatch, start: int):
+    """The phone chosen, off — answering nowhere, not even to the scan —
+    with a queue of one track; an album of three tapped from slot `start`:
+    the album is his queue, waiting. Returns the phone and the album."""
+    from playback.manager import OutputDown
+    phone = renderers(name="Phone")
+    phone.stop_answering()
+    manager.store.update({"output.type": "dlna", "output.dlna_renderer": phone.record})
+    manager.queue.replace([track(tmp_path, 1, seconds=20.0)])
+    picker.found[:] = []
+    sweeps = _sweeps(picker, monkeypatch)
+    album = [track(tmp_path, n, seconds=20.0) for n in (2, 3, 4)]
+    with pytest.raises(OutputDown, match="'Phone' is offline") as refused:
+        manager.replace_queue(album, play=True, start=(album[start - 1], 0.0))
+    assert refused.value.queued and len(sweeps) == 1
+    assert manager.queue.snapshot() == album and manager.active is None
+    st = manager.latest_status
+    assert (st["state"], st["track_index"], st["resume"]) == ("stopped", start, {"index": start, "position": 0.0})
+    assert (st["waiting"]["output"], st["waiting"]["kind"]) == ("Phone", "dlna")
+    assert st["output"] == {"type": "dlna", "label": "Phone", "attached": False}
+    return phone, album
+
+
+def test_a_queue_tapped_while_the_renderer_is_off_waits_for_his_play_on_it(
+        tmp_path, proxy, renderers, manager, picker, quality, monkeypatch):
+    """B-485: the queue a tap made while the renderer was off waits; the
+    renderer back on the network starts nothing by itself, and his Play
+    finds it, attaches it and plays the track the tap chose."""
+    phone, album = _tapped_while_off(tmp_path, renderers, manager, picker, monkeypatch, start=2)
+    phone.answer_again()
+    phone.stage.rest()
+    assert manager.active is None and not phone.called("SetAVTransportURI")
+    assert picker.play() == {"ok": True}
+    wait_for(lambda: phone.state == "PLAYING" and manager.latest_status.get("state") == "playing",
+             what="the phone playing")
+    st = manager.latest_status
+    assert (st["track_index"], st["track_id"]) == (2, album[1].track_id) and "waiting" not in st
+
+
+def test_a_queue_waiting_for_its_renderer_goes_to_the_output_he_picks_at_his_play(
+        tmp_path, renderers, manager, picker, switch, monkeypatch):
+    """B-485: another output picked while the queue waits takes it at the
+    tap's start, playing nothing — his Play plays it there."""
+    _phone, _album = _tapped_while_off(tmp_path, renderers, manager, picker, monkeypatch, start=3)
+    switch(type="browser")
+    browser = manager.active
+    assert browser.id == "browser" and browser._pending_play_index is None
+    assert "waiting" not in manager.latest_status and manager.latest_status["track_index"] == 3
+    assert picker.play()["ok"]
+    assert browser._pending_play_index == 3
+
+
 def test_the_spot_is_read_from_the_outputs_latest_word(manager):
     """N-14: where an output stands — the slot, the second, whether it plays
     — is its latest status: a track it plays, starts or holds paused, or a
@@ -2871,9 +2923,11 @@ def test_a_move_whose_attach_fails_keeps_the_spot_for_the_next_play(
         tmp_path, proxy, renderers, manager, picker, quality, monkeypatch, swallowing):
     """N-20: a scan reaches the lost phone through the tunnel, but the attach
     there fails (a description it cannot read, an update timing out): the
-    output is said disconnected with its spot kept, and the next Play
-    attaches it there and starts the track at the second it was left at —
-    it used to start at 0:00, the spot gone with the failed attach."""
+    deck stays at its spot — the track stopped at its second, where Play
+    resumes (B-485: it was said disconnected, Now Playing emptied) — and
+    the next Play attaches it there and starts the track at the second it
+    was left at — it used to start at 0:00, the spot gone with the failed
+    attach."""
     lan, tunnel = renderers(name="Phone"), renderers(name="Phone")
     tunnel.udn = lan.udn
     _on_renderer(manager, lan, [track(tmp_path, 1, seconds=90.0)])
@@ -2889,7 +2943,9 @@ def test_a_move_whose_attach_fails_keeps_the_spot_for_the_next_play(
     monkeypatch.setattr(DlnaBackend, "_create_device", once_failing)
     picker.found[:] = [tunnel.location]
     asyncio.run(picker._scan_run())
-    assert manager.active is None and manager.latest_status["state"] == "disconnected"
+    st = manager.latest_status
+    assert manager.active is None and (st["state"], st["track_index"]) == ("stopped", 1)
+    assert st["resume"] == {"index": 1, "position": left_at} and "waiting" not in st
     failing["on"] = False
     assert picker.play() == {"ok": True}
     wait_for(lambda: tunnel.state == "PLAYING" and tunnel.called("Seek"), what="the phone playing at its second")
@@ -3089,13 +3145,15 @@ def test_an_attach_that_finds_another_device_where_the_renderer_was_says_so(rend
     """Every address the renderer is known at answers as another device (a
     phone set up again, a new UDN): the attach says so, and the address is
     no longer the renderer's — it used to say the renderer did not answer at
-    all."""
+    all. The output's attach did not come up: it does not answer (B-485)."""
+    from playback.manager import OutputDown
     phone, other = renderers(name="Phone"), renderers(name="Another phone")
     phone.stop_answering()
     record = {**phone.record, "location": other.location, "locations": [other.location]}
     manager.store.update({"output.type": "dlna", "output.dlna_renderer": record})
-    with pytest.raises(dlna_backend.DlnaAttachError, match="another device answers"):
+    with pytest.raises(OutputDown, match="another device answers") as refused:
         manager.activate("dlna", renderer=record)
+    assert isinstance(refused.value.__cause__, dlna_backend.DlnaAttachError)
     assert other.location not in (manager.store["output.dlna_renderer"].get("locations") or [])
 
 

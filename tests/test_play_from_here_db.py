@@ -29,7 +29,7 @@ import psycopg2.errors  # noqa: E402
 import psycopg2.pool  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
-from playback.base import Capabilities, PlaybackStatus, PlayerBackend  # noqa: E402
+from playback.base import Capabilities, PlaybackStatus, PlayerBackend, Spot  # noqa: E402
 from streaming.base import FetchedAudio, ProviderManifest, ResolvedSource, StreamProvider  # noqa: E402
 from streaming.proxy import MediaProxy  # noqa: E402
 
@@ -797,6 +797,145 @@ def test_queue_on_a_radio_session_appends_its_slots_and_leaves_radio_as_it_is(st
     assert len(mgr.queue) == 18 and mgr.radio_mode is False
     _heard(node, 17, 5.0)
     assert node["fills"] == []
+
+
+# -- B-485: a play whose output does not answer makes its queue, which waits -------
+
+
+_OFFLINE = "'Living room' is offline — turn it on, or pick another output in Settings → Audio output"
+
+
+def _goes_down(node, monkeypatch):
+    """The renderer chosen, "Living room", stops answering: the play gate
+    says it offline at every press (as its probe and the scan would), the
+    instance attached believed gone."""
+    import routers.settings as settings_router
+    from playback.manager import OutputDown
+    settings_router._write("output.type", "dlna")
+    settings_router._write("output.dlna_renderer", {"udn": "uuid:living-room", "name": "Living room",
+                                                    "location": "http://192.0.2.1/description.xml"})
+
+    def offline():
+        raise OutputDown(_OFFLINE)
+    monkeypatch.setattr(node["mgr"], "ensure_active", offline)
+    monkeypatch.setattr(node["out"], "healthy", lambda: False)
+
+
+def _queued(call):
+    """The play refused, its queue made: the route's structured 503."""
+    with pytest.raises(HTTPException) as refused:
+        call()
+    assert refused.value.status_code == 503
+    assert refused.value.detail == {"reason": "output_down", "queued": True, "message": _OFFLINE}
+
+
+def test_a_play_whose_output_does_not_answer_makes_its_queue_which_waits(node, monkeypatch):
+    """B-485: an album tapped "from here" while the renderer is off is his
+    all the same — the album queued, the queue before it archived with its
+    stop and the album's session open — nothing sent to an output and none
+    attached: the deck at the chosen track, stopped, waiting for the
+    renderer by name. A second tap of it is the same session (the rotation's
+    dedup) and the queue waits anew."""
+    player, mgr, out = node["player"], node["mgr"], node["out"]
+    _another(node)
+    _heard(node, 2, 30.0)
+    starts = list(out.starts)
+    _goes_down(node, monkeypatch)
+    _queued(lambda: _album(node, start_track_id=node["tracks"][2]))
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["tracks"]
+    assert mgr.active is None and out.starts == starts
+    assert _stops(node) == [(1, 30.0)]
+    assert _session(node)[:2] == ("album", node["owned"]) and _sessions(node) == 2
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"], st["track_id"]) == ("stopped", 3, node["tracks"][2])
+    assert (st["position"], st["resume"]) == (0.0, {"index": 3, "position": 0.0})
+    since = st["waiting"].pop("since")
+    assert since and st["waiting"] == {"output": "Living room", "kind": "dlna"}
+    assert st["output"] == {"type": "dlna", "label": "Living room", "attached": False}
+    assert mgr.spot() == Spot(3, 0.0, False)
+    _queued(lambda: _album(node, start_track_id=node["tracks"][2]))
+    assert _sessions(node) == 2 and mgr.latest_status["waiting"]["since"] != since
+
+
+def test_a_session_resumed_while_its_output_is_off_waits_at_its_slot_and_second(node, monkeypatch):
+    """History's Resume while the renderer is off: the deck at the stop's
+    slot, the bar at its second — where his Play starts it."""
+    player, mgr = node["player"], node["mgr"]
+    session = _archived(node)
+    _goes_down(node, monkeypatch)
+    _queued(lambda: player.play_session(player.PlaySessionRequest(
+        session_id=session, start=player.SessionStart(position=2, seconds=75.0))))
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"], st["position"], st["progress_percent"]) == ("stopped", 3, 75.0, 37.5)
+    assert st["resume"] == {"index": 3, "position": 75.0} and st["waiting"]
+    assert mgr.spot() == Spot(3, 75.0, False)
+
+
+def test_a_queue_edit_while_it_waits_keeps_it_waiting(node, monkeypatch):
+    """Tracks added while the queue waits: the deck stays where it waits and
+    says so still — nothing attached is told, nothing plays."""
+    player, mgr = node["player"], node["mgr"]
+    _goes_down(node, monkeypatch)
+    _queued(lambda: _album(node, start_track_id=node["tracks"][1]))
+    waiting = mgr.latest_status["waiting"]
+    player.queue_tracks(player.QueueTracksRequest(track_ids=node["files"][:1]))
+    st = mgr.latest_status
+    assert len(mgr.queue) == 5 and mgr.active is None
+    assert (st["state"], st["track_index"], st["resume"], st["waiting"]) == (
+        "stopped", 2, {"index": 2, "position": 0.0}, waiting)
+
+
+def test_a_station_played_again_while_its_output_is_off_is_one_from_its_commit(station, monkeypatch):
+    """B-485 with B-495: a radio session played from History while the
+    renderer is off waits as a station — the mode on in its commit, its
+    memory the snapshot's, no batch asked before an output's tick; Play
+    similar over it is a static station: the mode off in its own commit."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    _goes_down(node, monkeypatch)
+    _queued(lambda: _replay(node, node["session"]))
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["snapshot"]
+    assert mgr.radio_mode is True and player._radio_played == set(node["snapshot"])
+    assert mgr.latest_status["radio_mode"] is True and mgr.latest_status["waiting"]
+    assert node["fills"] == [] and player._radio_filling is None
+    _queued(lambda: player.play_similar(player.PlaySimilarRequest(track_id=node["tracks"][0], limit=3)))
+    assert mgr.radio_mode is False and mgr.latest_status["radio_mode"] is False
+    assert _session(node)[0] == "radio" and len(mgr.queue) == 3
+
+
+def test_radio_on_a_waiting_deck_is_a_queue_edit(station, monkeypatch):
+    """Now Playing's radio toggle while the queue waits: the queue before it
+    archived, cleared around the deck's track, the station's first batch
+    appended behind it — nothing played, the deck where it was, waiting
+    still."""
+    node, player, mgr = station, station["player"], station["mgr"]
+    _goes_down(node, monkeypatch)
+    _queued(lambda: _album(node))
+    waiting = mgr.latest_status["waiting"]
+    node["fills"].clear()
+    player.radio_start(player.RadioStartRequest(track_id=node["files"][0]))
+    assert _wait(lambda: player._radio_filling is None and len(mgr.queue) > 1)
+    assert node["fills"] == [node["tracks"][0]] and mgr.radio_mode is True
+    assert mgr.queue.item_at(1).track_id == node["tracks"][0] and mgr.active is None
+    st = mgr.latest_status
+    assert (st["state"], st["track_index"], st["track_id"]) == ("stopped", 1, node["tracks"][0])
+    assert st["waiting"] == waiting and st["resume"] == {"index": 1, "position": 0.0}
+    assert _session(node)[0] == "radio"
+
+
+def test_a_playlist_put_together_with_no_output_attached_is_made(node):
+    """build_playlist's route with nothing attached (it used to answer "No
+    playback output configured"): the queue made, the one before archived,
+    its deck said — nothing waits: nothing was to play."""
+    player, mgr = node["player"], node["mgr"]
+    _album(node)
+    mgr.activate(None, stop_old=False)
+    player.play_entities(player.QueueEntitiesRequest(
+        items=[player.EntityRef(kind="album", id=node["streamed"])], autoplay=False))
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["phantoms"]
+    assert _sessions(node) == 2
+    st = mgr.latest_status
+    assert (st["state"], st["track_id"]) == ("stopped", node["phantoms"][0])
+    assert "waiting" not in st and "resume" not in st
 
 
 # -- B-353: the stop kept across a restart -----------------------------------------

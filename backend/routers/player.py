@@ -37,8 +37,8 @@ from playback import hqp_link
 from playback.hqp_link import Building, Dropped, NotAnswering
 from playback.hqp_meter import meter as hqp_meter
 from playback import substitute
-from playback.manager import (NotHere, OutputHeld, QueueChanged, active_hqp_endpoint, manager,
-                              reach_key, said_with)
+from playback.manager import (NotHere, OutputDown, OutputHeld, QueueChanged, active_hqp_endpoint,
+                              manager, reach_key, said_with)
 from playback.queue import resolved_artwork as _resolved_artwork
 from playback.queue import resolved_durations as _resolved_durations
 from playback.sessions import _SESSION_ORIGINS
@@ -3407,9 +3407,16 @@ def _output_error(e: Exception, refusal: Optional[tuple[int, str]] = None) -> HT
     """The refusal (_output_refusal, or the one the caller already read) as
     the route's answer, with what the person's words made meanwhile could
     not do (said_with: a track tapped while a new queue that did not commit
-    loaded) — for the person, never for the log."""
+    loaded) — for the person, never for the log. A play whose new queue
+    committed with its output down (PlaybackManager.replace_queue, B-485)
+    is still a refusal, 503 — structured (`output_down`, `queued`): the
+    status says the queue that waits, so the page says nothing more, and
+    the assistant says it was queued."""
     if isinstance(e, NotHere):
         return _not_here(e.why, e.album or None)
+    if isinstance(e, OutputDown) and e.queued:
+        return HTTPException(status_code=503,
+                             detail={"reason": "output_down", "queued": True, "message": str(e)})
     status, why = refusal or _output_refusal(e)
     said = said_with(e)
     return HTTPException(status_code=status, detail=f"{why} — {said}" if said else why)
@@ -4318,7 +4325,7 @@ def play_tracks(req: PlayTracksRequest):
         }
     except HTTPException:
         raise
-    except NotHere as e:
+    except (NotHere, OutputDown) as e:
         raise _output_error(e)          # an expected refusal, said in words: no error of the node's
     except Exception as e:
         logger.error(f"play-tracks failed: {e}")

@@ -830,7 +830,14 @@ status carries it lives in the backends (`docs/HQPLAYER_INTEGRATION.md`
 § "Output events"). The same block ("The output's words") says a failed
 play's diagnosis and the output's passing conditions — HQPlayer's build, a
 silence, a queue it takes again, a renderer being attached again — as
-lasting toasts while the status says them.
+lasting toasts while the status says them. So is a queue that waits for its
+output (`waiting`, since 2026-12-19, B-485): a play whose output did not
+answer made its queue all the same, nothing playing, and "Queued, not
+playing" stands under `player.output` — a refused command's key, so a Play
+the output still does not take redraws it with that refusal's words — until
+an output's first status, its close or its Audio output button. Now Playing
+shows the deck at its start, stopped, and no line: the route's structured
+503 (`output_down`) is silent in `reportPlaybackResult`.
 
 `title` and `text` are HTML — escape anything user-controlled, exactly
 as for the dialogs. A transport command (next, previous, volume) that went

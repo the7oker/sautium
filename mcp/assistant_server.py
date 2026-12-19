@@ -102,6 +102,11 @@ def _signed(method: str, path_q: str, payload: bytes) -> dict:
             "x-sautium-sig": sig}
 
 
+class QueuedNotPlaying(Exception):
+    """A play route's new queue was made, its output not answering
+    (assistant_queries.queued_not_playing): the play tool's whole answer."""
+
+
 def _backend_post(path: str, body: dict, timeout: float = 30.0) -> dict:
     """Signed POST to the FastAPI backend (JSON body covered by the signature)."""
     payload = json.dumps(body).encode("utf-8")
@@ -117,6 +122,11 @@ def _backend_post(path: str, body: dict, timeout: float = 30.0) -> dict:
                 detail = resp.json().get("detail")
             except Exception:
                 detail = None
+            queued = aq.queued_not_playing(detail)
+            if queued:
+                raise QueuedNotPlaying(queued)
+            if isinstance(detail, dict):            # a structured refusal: its sentence
+                detail = detail.get("message") or str(detail)
             raise RuntimeError(detail or f"backend returned {resp.status_code}")
         return resp.json()
 
@@ -1046,6 +1056,8 @@ def play_track(track_id: str) -> str:
         how = "streaming" if r.get("streaming") else "playing"
         return (f"Now {how}: {info.get('artist')} - {info.get('title')}\n"
                 f"Album: {info.get('album')}")
+    except QueuedNotPlaying as e:
+        return str(e)
     except Exception as e:
         return f"Error playing track: {e}"
 
@@ -1074,6 +1086,8 @@ def play_album(album: str, artist_name: str = "") -> str:
                     f"{r.get('track_count', '?')} tracks{tail}")
         return (f"Now playing album: {r.get('artist')} - {r.get('album')}"
                 f" ({r.get('track_count', '?')} tracks)")
+    except QueuedNotPlaying as e:
+        return str(e)
     except Exception as e:
         return f"Error playing album: {e}"
 
@@ -1103,6 +1117,8 @@ def play_similar(track_id: str, limit: int = 10) -> str:
         tail = f" ({streamed} of them streamed)" if streamed else ""
         return (f"Now playing: {tracks[0].get('artist')} - {tracks[0].get('title')}\n"
                 f"Queued {r.get('count', '?')} tracks by acoustic similarity{tail}.")
+    except QueuedNotPlaying as e:
+        return str(e)
     except Exception as e:
         return f"Error playing similar tracks: {e}"
 
@@ -1161,6 +1177,8 @@ def play_all(ids: list[str]) -> str:
             return items
         r = _backend_post("/api/player/play-entities", {"items": items}, timeout=120.0)
         return aq.queue_outcome(r, "Playing a new queue")
+    except QueuedNotPlaying as e:
+        return str(e)
     except Exception as e:
         return f"Error starting playback: {e}"
 
