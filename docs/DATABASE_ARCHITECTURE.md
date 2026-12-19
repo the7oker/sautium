@@ -873,7 +873,7 @@ never this node's own — when a share or the seed brings it: the walk
 pulls no binding, and the carry asks for none of a track that holds one,
 nor of a recording another track binds here, of whatever matcher — a
 binding is kept by its recording (`sync_queries._LACKS`,
-`_BINDING_LACKED`: nothing pushed only to be dropped; until 2026-12-19 a
+`_BINDING_LACKED`: nothing asked only for the importer to keep out; until 2026-12-19 a
 slot whose recording the owner's file binds under the file's title was
 asked again every walk, B-487). A node's first start on that release deleted the imported
 bindings and shed its own seals (`db_migrate`'s `track_mbids_v2`, no key

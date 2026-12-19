@@ -644,7 +644,7 @@ def test_a_place_minted_since_moves_the_bindings_held_part(carrier):
     here holds a binding; a place minted for it whose recording is bound
     nowhere moves the part at its next pass, though no binding or record
     moved — once the statistics show the write (forced here; they do some
-    seconds later)."""
+    seconds later). The held tables alone did not move."""
     album, track, other, recording, unbound = (str(uuid.uuid4()) for _ in range(5))
     with carrier.cursor() as cur:
         cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Y')", (album,))
@@ -653,13 +653,16 @@ def test_a_place_minted_since_moves_the_bindings_held_part(carrier):
                     "VALUES (%s, %s, 1, %s)", (album, track, recording))
         cur.execute("INSERT INTO track_mbids (track_id, recording_mbid, confidence, matcher_version) "
                     "VALUES (%s, %s, 'overlap_verified', 3)", (other, recording))
+        cur.execute("SELECT pg_stat_force_next_flush()")
     try:
         held = sync_queries.read_carry_filters(_published(carrier), None)["held"]["filters"]
         assert track in held["track_mbids"]
+        held_tables = sync_queries._drawn_from(carrier, sync_queries._HELD_TABLES)
         with carrier.cursor() as cur:
             cur.execute("INSERT INTO album_tracks (album_id, track_id, position, recording_mbid) "
                         "VALUES (%s, %s, 2, %s)", (album, track, unbound))
             cur.execute("SELECT pg_stat_force_next_flush()")
+        assert sync_queries._drawn_from(carrier, sync_queries._HELD_TABLES) == held_tables
         held = sync_queries.read_carry_filters(_published(carrier), None)["held"]["filters"]
         assert track not in held["track_mbids"]
         assert sync_queries.carry_pair(track, recording) in held["track_mbids"]

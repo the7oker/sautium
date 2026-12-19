@@ -853,8 +853,8 @@ def _carrier_takes(carrier: dict, row: dict) -> list[str]:
     `known` filter, keyed by the pair — what wanted_tracks would answer
     through), while it lacks at least one thing of the track this node can
     give (its `held` filters, one per carry category, as `_LACKS` reads
-    them) — a binding only under a recording it knows the track by and no
-    binding lands through there (the pair in the binding's held part,
+    them) — a binding only under a recording it knows the track by whose
+    pair the binding's held part does not name (a binding lands through it,
     _held_sql), the one wanted_for_push takes. Empty when none. A known
     filter published unbounded (None) names every pair. A false positive in
     `known` offers a recording that names nothing; one in `held` leaves a
