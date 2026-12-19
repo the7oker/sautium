@@ -444,7 +444,9 @@ def test_now_playings_card_shows_the_player_whole_on_a_short_window():
     assert player["max-height"] == "calc(100% - var(--np-inset))"
     assert player["min-height"] == "calc(var(--window-w) / 2 + var(--np-inset) + var(--np-below-h))"
     block = _rule(sized, ".np-cover-block")
-    assert (block["flex"], block["min-height"], block["container-type"]) == ("0 1 var(--window-w)", "0", "size")
+    # its basis its own width, what a scrollbar leaves: the card's would leave that strip under the cover
+    assert (block["flex"], block["aspect-ratio"], block["min-height"], block["container-type"]) == \
+        ("0 1 auto", "1", "0", "size")
     sheet = _shell()
     sheet = sheet[sheet.index("  const sheet = {"):sheet.index("\n  };\n", sheet.index("  const sheet = {"))]
     assert "const lines = this.el.querySelector('.np-below');" in sheet

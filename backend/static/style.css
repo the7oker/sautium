@@ -8561,7 +8561,8 @@ html { -webkit-tap-highlight-color: transparent; }
       min-height: calc(var(--window-w) / 2 + var(--np-inset) + var(--np-below-h));
     }
     .np-cover-block {
-      flex: 0 1 var(--window-w);
+      flex: 0 1 auto;
+      aspect-ratio: 1;
       min-height: 0;
       container-type: size;
       --np-cover: min(100cqw, max(200cqh - 100cqw, 100cqh - var(--np-inset)));
