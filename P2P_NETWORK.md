@@ -1332,7 +1332,11 @@ sealed segments **AND** a first-hand source (`analysis_sources NOT imported`)
 `recording_mbid` (a phantom minted from the MB tracklist: its slot IS the
 binding, the matcher never saw it) **AND** a trustworthy identity — a canon
 primary artist (an MB anchor neither `phantom` nor the AI canon's `ai`, a
-judgment: since 2026-12-14, B-433) OR an MB-native recording (the slot's
+judgment: since 2026-12-14, B-433; the canon raises either to
+`overlap_verified` when content verifies the same pair, and a `phantom` one
+its own files' recordings credit — since 2026-12-19, B-487: an owned artist
+anchored only by the phantom canon, before his files came, was never
+offered) OR an MB-native recording (the slot's
 recording under an RG-anchored album whose group no AI gave, nor minted off
 the AI's link of its artist: MB's own recording needs no artist guess
 to vouch for it, and the stream enricher already refused audio whose length

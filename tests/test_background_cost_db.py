@@ -7,7 +7,8 @@ not answer, and read MusicBrainz's recordings by MBID.
 - `uq_mb_recording_gid` is the schema's, and the dump loader keeps it (B-179);
 - the background canonize leaves an album still arriving to its files, an
   explicit scan or the start (E7);
-- `promote_name_exact` promotes from the artists' own files (E8);
+- `promote_name_anchors` promotes from the artists' own files (E8; its
+  phantom tier: test_phantom_anchor_db);
 - the Latin backfills read a row with no Latin form once (E1–E3).
 
 On the module's scratch database; MusicBrainz is tests/mb_fakes.py's fake."""
@@ -237,7 +238,7 @@ def test_the_background_canonize_leaves_an_album_still_arriving_and_an_explicit_
 # ------------------------------------------------------------------ E8
 
 def test_a_name_exact_artist_is_promoted_from_its_own_files(node):
-    from canon.content import promote_name_exact
+    from canon.content import promote_name_anchors
     conn, _fake = node
     gid, rec, other = mbid(), mbid(), mbid()
     with conn.cursor() as cur:
@@ -255,11 +256,11 @@ def test_a_name_exact_artist_is_promoted_from_its_own_files(node):
         cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
                     (other, stranger.id))
 
-    assert promote_name_exact() == {"promoted": 1}
+    assert promote_name_anchors() == {"promoted": 1}
     with conn.cursor() as cur:
         cur.execute("SELECT artist_id::text, confidence::text FROM artist_mbids ORDER BY 2")
         assert cur.fetchall() == [(stranger.id, "name_exact"), (lib.id, "overlap_verified")]
-    assert promote_name_exact() == {"promoted": 0}
+    assert promote_name_anchors() == {"promoted": 0}
 
 
 # ------------------------------------------------------------------ E1–E3

@@ -293,7 +293,13 @@ Last.fm is never asked by it (`is_vocalist` travels); a merge on an MBID
 collision moves it at its own tier (until 2026-12-14 every moved link came
 back `overlap_verified`). The cascade's verification of the same pair
 raises it to `overlap_verified` (`apply_artist`, the track-only pass), and
-the albums minted off it travel from then on. A dry run queues no
+the albums minted off it travel from then on. So it raises the phantom
+canon's `phantom` link (a name and genres, written while the artist had no
+file), and each canon pass's `promote_name_anchors` raises a `phantom` or
+`name_exact` link that the artist's own files' recordings credit (since
+2026-12-19, PHANTOM-ANCHOR-1, B-487: nothing raised a `phantom` link before,
+and an artist a similar-artist stub before his files came stayed out of the
+carry — 53 owned artists, 508 tracks, on the master's copy). A dry run queues no
 MusicBrainz ask on any tier (since 2026-12-14, B-435).
 On a node fed by slices (`confirm.required()`) the slice nominates and
 MusicBrainz decides here too: a candidate counts only as MusicBrainz's

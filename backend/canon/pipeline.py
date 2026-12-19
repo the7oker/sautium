@@ -48,8 +48,9 @@ def distill_uncanonized(limit: int = None, dry_run: bool = False) -> dict:
     # anchor the mint withholds until then (fan-out is bounded by listening).
     from canon.phantom import canonize_engaged_credit_heads
     out["credit_heads"] = canonize_engaged_credit_heads(limit=limit)
-    # name_exact lifecycle: upgrade name-derived MBIDs whose content has since
-    # caught up to the re-verifiable tier (cheap, idempotent).
-    from canon.content import promote_name_exact
-    out["promoted"] = promote_name_exact()
+    # the name tiers' lifecycle: upgrade MBIDs a name gave (name_exact, the
+    # phantom canon's) whose content has since caught up to the re-verifiable
+    # tier (cheap, idempotent).
+    from canon.content import promote_name_anchors
+    out["promoted"] = promote_name_anchors()
     return out

@@ -241,10 +241,12 @@ def test_the_track_layer_never_reads_a_group_the_ai_gave(node):
         assert cur.fetchall() == [(in_group,)]
 
 
-def test_the_track_only_verification_raises_the_ai_canons_link_of_the_same_pair(node):
+@pytest.mark.parametrize("guess", ("ai", "phantom"))
+def test_the_track_only_verification_raises_a_guess_of_the_same_pair(node, guess):
     """B-433: the AI canon's MBID is the lowest tier: the track-only pass,
     verifying the same pair by the artist's own files, makes it its own
-    ('overlap_verified'), as apply_artist does."""
+    ('overlap_verified'), as apply_artist does — and so the phantom canon's,
+    a name and genres written while the artist had no file (B-487)."""
     from canon import content
     with node.cursor() as cur:
         guest = Library(cur, "A Guest")
@@ -253,8 +255,8 @@ def test_the_track_only_verification_raises_the_ai_canons_link_of_the_same_pair(
         c_guest = s.credit((s.artist(GUEST, "A Guest"), "A Guest"))
         s.release(str(uuid.uuid4()), "Song", s.release_group(str(uuid.uuid4()), "Song", c_guest, "Single"),
                   c_guest, [("Song", 200500, str(uuid.uuid4()))])
-        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'ai')",
-                    (GUEST, guest.id))
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, %s)",
+                    (GUEST, guest.id, guess))
     assert content.canonicalize_trackonly(guest.id, "A Guest")["artist_mbid"] == GUEST
     with node.cursor() as cur:
         cur.execute("SELECT artist_id::text, confidence::text FROM artist_mbids WHERE mbid = %s", (GUEST,))
