@@ -19,11 +19,10 @@ for p in (REPO, REPO / "backend"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries  # noqa: E402
+from desktop.p2p import record_sig as rs, sync_queries  # noqa: E402
 from tests.p2p.sealed_records import seal_track  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()
 
 
@@ -48,7 +47,8 @@ def _fresh(dsn):
     with c.cursor() as cur:
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches, track_mbids CASCADE")
         cur.execute("DELETE FROM user_settings WHERE key = 'discovery.phantom_layer'")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
     return c
 
 

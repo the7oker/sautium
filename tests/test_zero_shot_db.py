@@ -460,6 +460,8 @@ def test_the_import_gate_refuses_a_bundle_off_the_unit_sphere_or_under_a_model_i
 
     for mirror in (birth_cert, witness, sync_client):
         monkeypatch.setattr(mirror, "TRUSTED_AUTHORITIES", [ISSUER])
+    # a holder before SYNC-SEAL-2, which served a grid of every model
+    monkeypatch.setattr(sync_queries, "served_model", lambda *a, **k: "true")
     assert sync_client.model_uuid(DOC["model"]) == MODEL
     misnamed = str(uuid.uuid4())                            # a model row whose id is not its name's
     cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",

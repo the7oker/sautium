@@ -22,11 +22,10 @@ for p in (REPO, REPO / "backend"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from desktop import sync_client  # noqa: E402
-from desktop.p2p import sync_queries, sync_walk, wire  # noqa: E402
+from desktop.p2p import record_sig as rs, sync_queries, sync_walk, wire  # noqa: E402
 from tests.p2p.sealed_records import seal_track  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()
 CAP = sync_queries.CARRY_MAX_TRACKS
 TRACKS = 2 * CAP + 37
@@ -64,8 +63,8 @@ def library(scratch_dsn, carrier_dsn):
     pusher, carrier = _connect(scratch_dsn), _connect(carrier_dsn)
     for conn in (pusher, carrier):
         with conn.cursor() as cur:
-            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
-                        (MODEL,))
+            cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                        (MODEL, rs.SEGMENT_MODEL_NAME))
             album = str(uuid.uuid4())
             cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'LP', %s)",
                         (album, str(uuid.uuid4())))

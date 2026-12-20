@@ -20,7 +20,10 @@
 > link via `analysis_source_id`, segments re-keyed onto `embeddings(id)`
 > so segments/mean/provenance can never diverge; seal-guard DB triggers
 > (payload change without new signature strips the seal — no writer can
-> silently break a sealed record); record payload **v2** adds
+> silently break a sealed record; a vector counts as its stored bytes since
+> 2026-12-21, SYNC-SEAL-2, B-466: pgvector's equality holds -0 = +0, so the
+> guards compared floats kept a seal over a zero whose sign changed);
+> record payload **v2** adds
 > duration_seconds to the material declaration (cheap no-decode import
 > gate; tamper-evident); tier-3 stream signing live for every first-hand
 > stream (any provider tier and YouTube since 2026-09-02 — lossless-only
@@ -271,7 +274,20 @@ newer methodology no newer than the release computes (2026-11-10).
   (B-301), not the gate's; no album or tracklist row ever entered the gate
   (the carry's album condition, until 2026-12-08, was the pusher's filter).
 - **`model_uuid`** pins the model version so recompute-verification
-  compares like with like.
+  compares like with like. A segment is of one model, the release's CLAP
+  (`record_sig.SEGMENT_MODEL_NAME`, `SEGMENT_MODEL_UUID`; since 2026-12-21,
+  SYNC-SEAL-2, B-467): a holder serves that model's grid of a track alone —
+  the pull, the inventory's row, the carry's offer — and the import gate
+  refuses a bundle of any other, remembering it by its seals (the model is
+  in every one), as the lyric gate holds its one model. Until then a holder
+  of two models' grids of a track (a peer's bundle of another model taken
+  beside its own) served every sealed segment as one bundle under the
+  first's model and provenance, which every asker's gate dropped, at every
+  sync. A holder of a release before 2026-12-21 still serves such a merged
+  bundle until it updates; an asker drops it as before and never remembers
+  it (none of its seals checks out as served). A release that moves the
+  CLAP model moves `SEGMENT_MODEL_UUID` and `sync_client.GATE_REV` with it,
+  or the refusals of the new model's bundles would stand for good.
 - **Per-record signatures, not batches.** Ed25519 signs at ~15–20k/s and
   verifies at ~7–10k/s per core (batch-verify ~2× faster): the whole
   ~35k-track library signs in seconds, once. Records stay atomic — any

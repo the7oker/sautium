@@ -31,12 +31,12 @@ import psycopg2.pool  # noqa: E402
 
 import seed_import  # noqa: E402
 from desktop import sync_client  # noqa: E402
-from desktop.p2p import birth_cert, witness  # noqa: E402
+from desktop.p2p import birth_cert, record_sig as rs, witness  # noqa: E402
 from tests import conftest  # noqa: E402
 from tests.p2p.sealed_records import seal_track  # noqa: E402
 from tests.p2p.test_witness import ISSUER  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR = Ed25519PrivateKey.generate()
 SCORES = {"piano": 0.5, "violin": 0.25}
 TRACKS = 7
@@ -58,8 +58,8 @@ def bundle_path(scratch_dsn, tmp_path_factory) -> Path:
     conn = psycopg2.connect(scratch_dsn)
     conn.autocommit = True
     with conn.cursor() as cur:
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512) "
-                    "ON CONFLICT DO NOTHING", (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512) "
+                    "ON CONFLICT DO NOTHING", (MODEL, rs.SEGMENT_MODEL_NAME))
         album = str(uuid.uuid4())
         cur.execute("INSERT INTO albums (id, title) VALUES (%s, 'Seeded')", (album,))
         for n in range(1, TRACKS + 1):

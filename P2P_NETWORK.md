@@ -846,7 +846,11 @@ The response's `batches` map carries each root's Worker timestamp, so the
 whole chain travels with the records and survives a relay. The provenance
 is the material declaration the signature commits to — no format, sample
 rate, bit depth or provider. The importer derives the track-level mean
-itself. Beside the seals and the grid, since 2026-11-10 the import gate
+itself. A bundle is of the release's one CLAP model
+(`record_sig.SEGMENT_MODEL_UUID`): a holder serves that grid of a track
+alone, one bundle a track, and since 2026-12-21 the gate refuses a bundle of
+any other (SYNC-SEAL-2, B-467; P2P-SYNC-INTEGRITY.md § Signed record
+format). Beside the seals and the grid, since 2026-11-10 the import gate
 refuses a bundle holding a segment that is not a unit vector (norm outside
 0.99..1.01 — the band of the scores a node derives from its segments) and a
 bundle whose `model_uuid` is not the uuid of its `model_name`
@@ -996,7 +1000,8 @@ An embeddings row of the inventory ends with the digest of its bundle's seals
 (since 2026-12-01: md5 over each segment's signature and batch root, in
 segment order — `sync_queries.seals_digest`), and a bundle this node's import
 gate refused on what its seals cover alone (off the grid, a segment's
-dimensions, the unit band), every seal of it checking out, is remembered by
+dimensions, the unit band, since 2026-12-21 a model other than the pinned
+one), every seal of it checking out, is remembered by
 it (`sync_refusals`: the track, the digest, the gate's revision
 `sync_client.GATE_REV`, the reason): no walk asks any peer for it again until
 its seals or the gate change. Such a bundle is its author's own, which any

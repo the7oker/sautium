@@ -48,7 +48,7 @@ from tests import conftest  # noqa: E402
 from tests.p2p.sealed_records import binding_v2, pub, seal_track  # noqa: E402
 from tests.p2p.test_witness import AUTHORITY, ISSUER  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
 AUTHOR, NEWER, OWN = (Ed25519PrivateKey.generate() for _ in range(3))
 SCORES = {"piano": 0.62, "drum kit": 0.45, "violin, fiddle": 0.011}
 FP = "AQAAsealed"
@@ -66,8 +66,8 @@ def conn(scratch_dsn):
     c.autocommit = True
     with c.cursor() as cur:
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches CASCADE")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
-                    (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512)",
+                    (MODEL, rs.SEGMENT_MODEL_NAME))
     yield c
     c.close()
 

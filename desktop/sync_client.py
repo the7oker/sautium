@@ -85,8 +85,11 @@ INVENTORY_CHUNK = 10_000
 # revision: a refusal is the verdict of the rules that made it, so it stands
 # only under the same revision. Moved with any change to those rules — the
 # grid (GRID_VERSION, GRID_WINDOW_S, MAX_GRID_WINDOWS, _on_the_grid's window
-# over), a segment's dimensions or its unit band, and since 2026-12-15 a
-# lyric set's text rule (LYRICS_TEXT_RULE) and its vectors' dimensions;
+# over), a segment's dimensions or its unit band, since 2026-12-15 a lyric
+# set's text rule (LYRICS_TEXT_RULE) and its vectors' dimensions, and since
+# 2026-12-21 the one model a segment is of (record_sig.SEGMENT_MODEL_UUID: a
+# release pinning another CLAP moves it, or the bundles of the new model
+# refused before would stay refused);
 # tests/p2p/test_sync_refusals_db.py pins them beside it —, and the records
 # refused before are then asked for again.
 GATE_REV = 1
@@ -1501,7 +1504,11 @@ class SyncClient:
         segments seal-intact, derive the track mean locally. A bundle with ANY
         invalid OR MISSING seal is dropped whole — a broken seal on
         TLS-protected wire is evidence of tampering, and an unsigned one is a
-        claim this node would go on to redistribute unattributably. Returns
+        claim this node would go on to redistribute unattributably. A bundle of
+        any model but the one a segment is of (record_sig.SEGMENT_MODEL_UUID)
+        is refused, its seals remembered (since 2026-12-21, SYNC-SEAL-2,
+        B-467): a grid in another space is none this node ranks with, and a
+        node holding one beside its own served both as one bundle. Returns
         the count of imported tracks; `authors` gains the author of every
         bundle whose seals all verified under one key."""
         batch_ok = self._batch_verifier(batches)
@@ -1528,6 +1535,9 @@ class SyncClient:
                 continue
             if not _names_its_model(item):
                 refuse(item, "its model id is not its model name's")
+                continue
+            if item["model_uuid"].lower() != rs.SEGMENT_MODEL_UUID:
+                refuse(item, "a model this release does not compute", of_its_seals=True)
                 continue
             segs, bad, of_its_seals = [], None, False
             for s in item.get("segments", []):

@@ -20,11 +20,13 @@ database's own inventory and pulls of records sealed by an author, which are
 then forgotten here (as tests/test_records_v4_wire_db.py serves them)."""
 
 import base64
+import contextlib
 import copy
 import logging
 import sys
 import uuid
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -42,7 +44,8 @@ from tests.p2p.sealed_records import (STAMPED_AT, TERMS_TEXT, hold_lyric_set,  #
                                       lyric_set, pub, seal_track)
 from tests.p2p.test_witness import ISSUER  # noqa: E402
 
-MODEL = sync_client.model_uuid("clap")
+MODEL = rs.SEGMENT_MODEL_UUID
+OTHER_MODEL = sync_client.model_uuid("clap-2")
 AUTHOR, OTHER_AUTHOR = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
 CATEGORIES = {"segments": "segments", "audio-features": "audio_features",
               "instruments": "instruments"}
@@ -60,8 +63,8 @@ def conn(scratch_dsn):
     c.autocommit = True
     with c.cursor() as cur:
         cur.execute("TRUNCATE tracks, albums, artists, embedding_models, signing_batches CASCADE")
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap', 512)",
-                    (MODEL,))
+        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, %s, 512), "
+                    "(%s, 'clap-2', 512)", (MODEL, rs.SEGMENT_MODEL_NAME, OTHER_MODEL))
     yield c
     c.close()
 
@@ -73,27 +76,36 @@ def _forget(cur, track) -> None:
 
 
 class _Peer:
-    """A peer serving what `author` sealed of `track` (its inventory, its
-    pulls), the pulls it was asked for counted; `digests=False` a peer older
-    than the inventory's digest."""
+    """A peer serving what `author` sealed of `track` under `model` (its
+    inventory, its pulls), the pulls it was asked for counted; `digests=False`
+    a peer older than the inventory's digest. `beside`: (author, model,
+    segments) of a second grid it holds of the track; `any_model`: a peer of a
+    release before SYNC-SEAL-2, which served every model's sealed segments of
+    a track as one bundle."""
     base_url = "https://peer:1"
 
-    def __init__(self, conn, track, author, **seal):
+    def __init__(self, conn, track, author, model=MODEL, beside=None, any_model=False, **seal):
         self.peer_pubkey = uuid.uuid4().hex * 2
         with conn.cursor() as cur:
             _forget(cur, track)
-            seal_track(cur, author, track, MODEL, recording=str(uuid.uuid4()),
+            seal_track(cur, author, track, model, recording=str(uuid.uuid4()),
                        instruments={"piano": 0.5}, **seal)
-            self.inventory = sync_queries.get_inventory(conn, [track])
-            # a peer of a release before CANON-SYNC-1, whose pull served an
-            # off-the-grid bundle (sync_queries.off_grid_sql) as any other
-            grid = sync_queries.off_grid_sql
-            sync_queries.off_grid_sql = lambda *a, **k: "false"
-            try:
+            if beside:
+                other_author, other_model, segments = beside
+                cur.execute("DELETE FROM audio_features WHERE track_id = %s", (track,))  # one a track
+                seal_track(cur, other_author, track, other_model, recording=str(uuid.uuid4()),
+                           segments=segments, chromaprint="AQAAother")
+            with contextlib.ExitStack() as older:
+                # a peer of a release before CANON-SYNC-1, whose pull served an
+                # off-the-grid bundle (sync_queries.off_grid_sql) as any other
+                older.enter_context(mock.patch.object(sync_queries, "off_grid_sql",
+                                                      lambda *a, **k: "false"))
+                if any_model:
+                    older.enter_context(mock.patch.object(sync_queries, "served_model",
+                                                          lambda *a, **k: "true"))
+                self.inventory = sync_queries.get_inventory(conn, [track])
                 self.payloads = {c: sync_queries.PULL_HANDLERS[k](conn, [track])
                                  for c, k in CATEGORIES.items()}
-            finally:
-                sync_queries.off_grid_sql = grid
             _forget(cur, track)
         self.pulls = []
 
@@ -216,35 +228,105 @@ def test_a_record_altered_on_the_way_is_not_remembered_and_comes_whole_from_anot
         assert cur.fetchone()[0] != 99.0
 
 
+# The rules each gate revision refuses by — the grid, a segment's dimensions,
+# its unit band, a lyric set's text rule and its vectors' dimensions, and the
+# one model a segment is of (since 2026-12-21, SYNC-SEAL-2: a stricter gate,
+# under which every refusal of revision 1 stands). A row is history: never
+# edited, only added to.
+GATE_REVISIONS = {1: (1, 10, 8640, 512, (0.99, 1.01), 1, 1024,
+                      "389b93e6-7387-5c65-bef6-4efc6088472d")}
+
+
 def test_the_gate_revision_moves_with_the_formats_this_release_makes():
     """A refusal stands under GATE_REV: a release whose gate refuses
-    otherwise — the grid, a segment's dimensions, its unit band, a lyric
-    set's text rule and its vectors' dimensions — moves GATE_REV with it, or
-    the records refused before are never asked for again. Moving one of
-    these moves GATE_REV and this pin (and so does a change of
-    _on_the_grid's rule, which no constant names)."""
-    assert (sync_client.GATE_REV, rs.GRID_VERSION, sync_client.GRID_WINDOW_S,
-            sync_client.MAX_GRID_WINDOWS, sync_client.VECTOR_DIM, sync_client.UNIT_NORM,
-            rs.LYRICS_TEXT_RULE, rs.LYRICS_DIM) == (
-        1, 1, 10, 8640, 512, (0.99, 1.01), 1, 1024)
+    otherwise — any of the rules GATE_REVISIONS names — moves GATE_REV with
+    it, or the records refused before are never asked for again (a bundle of
+    a model no longer pinned, refused for good). Moving one of these moves
+    GATE_REV and adds its row here (and so does a change of _on_the_grid's
+    rule, which no constant names)."""
+    rules = (rs.GRID_VERSION, sync_client.GRID_WINDOW_S, sync_client.MAX_GRID_WINDOWS,
+             sync_client.VECTOR_DIM, sync_client.UNIT_NORM, rs.LYRICS_TEXT_RULE, rs.LYRICS_DIM,
+             rs.SEGMENT_MODEL_UUID)
+    assert sync_client.GATE_REV == max(GATE_REVISIONS)
+    assert GATE_REVISIONS[sync_client.GATE_REV] == rules
 
 
 def test_the_inventorys_digest_is_the_one_the_importer_computes(conn):
     """The two spellings of one rule — the inventory's SQL and the importer's
-    Python — agree on a bundle of segments from two embeddings."""
-    track, second_model = str(uuid.uuid4()), sync_client.model_uuid("clap-2")
+    Python — agree on a holder's bundle of a track it holds two models'
+    grids of: the pinned model's alone, as the pull serves it (B-467)."""
+    track = str(uuid.uuid4())
     with conn.cursor() as cur:
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 't')", (track,))
-        cur.execute("INSERT INTO embedding_models (id, name, dimension) VALUES (%s, 'clap-2', 512)",
-                    (second_model,))
         seal_track(cur, AUTHOR, track, MODEL, recording=str(uuid.uuid4()), segments=4)
         cur.execute("DELETE FROM audio_features WHERE track_id = %s", (track,))   # one a track
-        seal_track(cur, OTHER_AUTHOR, track, second_model, recording=str(uuid.uuid4()),
+        seal_track(cur, OTHER_AUTHOR, track, OTHER_MODEL, recording=str(uuid.uuid4()),
                    segments=2, chromaprint="AQAAother")
     inventory = sync_queries.get_inventory(conn, [track])
-    bundle = sync_queries.PULL_HANDLERS["segments"](conn, [track])["items"][0]
-    assert len(bundle["segments"]) == 6
+    [bundle] = sync_queries.PULL_HANDLERS["segments"](conn, [track])["items"]
+    assert (bundle["model_uuid"], len(bundle["segments"])) == (MODEL, 4)
+    assert [row[:3] for row in inventory["embeddings"]] == [[track, 2, 4]]
     assert inventory["embeddings"][0][3] == sync_client._seals_digest(bundle["segments"])
+
+
+def test_a_holder_of_two_models_grids_of_a_track_serves_one_bundle_the_asker_takes(conn,
+                                                                                  scratch_dsn):
+    """B-467: a holder of two models' grids of a track (a peer's bundle of
+    another model beside its own) served every sealed segment as one bundle
+    under the first's model and provenance; every asker's gate dropped it —
+    duplicate windows, seals that do not verify under those fields — and,
+    no seal of it checking out as served, asked for it again at every sync.
+    The holder serves the pinned model's grid alone: taken at the first
+    walk, held at the next."""
+    track = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'two models')", (track,))
+    holder = _Peer(conn, track, AUTHOR, segments=4, beside=(OTHER_AUTHOR, OTHER_MODEL, 2))
+    _walk(holder, scratch_dsn, track)
+    assert holder.pulls == ["segments", "audio-features", "instruments"]
+    with conn.cursor() as cur:
+        cur.execute("""SELECT e.model_id::text, count(*) FROM embedding_segments es
+                         JOIN embeddings e ON e.id = es.embedding_id
+                        WHERE e.track_id = %s GROUP BY 1""", (track,))
+        assert cur.fetchall() == [(MODEL, 4)]
+    holder.pulls.clear()
+    _walk(holder, scratch_dsn, track)
+    assert holder.pulls == [] and _refusals(conn) == []
+
+
+def test_a_bundle_of_another_model_is_refused_once(conn, scratch_dsn):
+    """A grid in another model's space is none this node ranks with: the
+    gate refuses an author's bundle of any model but the pinned one, as an
+    older holder serves it, and remembers it by its seals (the model is in
+    every one): no peer is asked for it again. A holder older than
+    SYNC-SEAL-2 holding both models' grids serves them as one bundle, which
+    the gate drops as before and never remembers — none of its seals checks
+    out as served."""
+    track = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'another model')", (track,))
+    older = _Peer(conn, track, AUTHOR, model=OTHER_MODEL, any_model=True)
+    _walk(older, scratch_dsn, track)
+    assert older.pulls == ["segments", "audio-features", "instruments"]
+    assert _segments(conn, track) == 0
+    assert _refusals(conn) == [(track, older.inventory["embeddings"][0][3], sync_client.GATE_REV,
+                                "a model this release does not compute")]
+    older.pulls.clear()
+    _walk(older, scratch_dsn, track)
+    assert older.pulls == []
+
+    merged = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'two models, one bundle')", (merged,))
+    both = _Peer(conn, merged, AUTHOR, segments=4, beside=(OTHER_AUTHOR, OTHER_MODEL, 2),
+                 any_model=True)
+    assert len(both.payloads["segments"]["items"][0]["segments"]) == 6
+    _walk(both, scratch_dsn, merged)
+    assert both.pulls == ["segments", "audio-features", "instruments"]
+    assert _segments(conn, merged) == 0 and len(_refusals(conn)) == 1
+    both.pulls.clear()
+    _walk(both, scratch_dsn, merged)
+    assert both.pulls == ["segments"]
 
 
 # -- lyric vector sets (LYRIC-SEALS-1, B-463) ---------------------------------

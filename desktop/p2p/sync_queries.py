@@ -110,6 +110,19 @@ EMPTY_INVENTORY = {"tracks": [], "embeddings": [], "audio_features": [], "instru
 # be a promise the inventory then breaks.
 _SIGNED = "signature IS NOT NULL AND batch_root IS NOT NULL"
 
+
+def served_model(embedding: str = "e") -> str:
+    """The predicate that an embedding row `embedding` (its alias) is of the
+    one model a segment is of (record_sig.SEGMENT_MODEL_UUID): the grid this
+    node serves of a track, one at most (embeddings is UNIQUE(track_id,
+    model_id)) — the pull, the inventory's row and the carry's offer read
+    it. A grid of another model (a peer's, taken before the gate refused
+    them) is held here and served nowhere: until 2026-12-21 a track's sealed
+    segments of every model went out as one bundle under the first one's
+    fields, which every asker's gate dropped, at every sync (SYNC-SEAL-2,
+    B-467)."""
+    return f"{embedding}.model_id = '{record_sig.SEGMENT_MODEL_UUID}'::uuid"
+
 # What this node HOLDS of a track's analysis: its own (a first-hand source),
 # or what an author sealed. The sync's planner asks for no held record, its
 # importers replace none, the carry admits none and the gap sets count none
@@ -231,7 +244,8 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
 
     Returns category -> list, every list drawn from sealed records: the
     versioned categories as [uuid, analysis_version, sealed segment count]
-    triples (embeddings, only those with a sealed segment) and [uuid,
+    triples (embeddings, only those with a sealed segment, of the grid the
+    pull serves — served_model) and [uuid,
     analysis_version] pairs (audio_features, instruments), so peers can
     re-pull rows produced by an older analysis methodology — existence alone
     never delivers upgrades; `tracks` is the asked uuids any of them names.
@@ -268,7 +282,7 @@ def get_inventory(conn, track_uuids: list[str]) -> dict:
              FROM embeddings e
              JOIN embedding_segments es ON es.embedding_id = e.id
                    AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
-             WHERE e.track_id = ANY(%s::uuid[])
+             WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")}
                AND {not_withheld("segments", "e.track_id")}
              GROUP BY e.track_id""")
     ]
@@ -557,7 +571,8 @@ def off_grid_sql(embedding: str = "e", source: str = "s") -> str:
 
 def pull_segments(conn, uuids: list[str], own=None) -> dict:
     """Per-track CLAP segment bundles with their seals — the signed, synced
-    unit (the importer derives the mean locally; see record_sig.py). Vectors
+    unit (the importer derives the mean locally; see record_sig.py): one a
+    track, its grid of the pinned model (served_model). Vectors
     travel as base64 of the canonical float32-LE bytes so vector_hash verifies
     over the received bytes with no float re-derivation. The response-level
     `batches` map carries each seal's Worker timestamp so the full chain
@@ -581,7 +596,7 @@ def pull_segments(conn, uuids: list[str], own=None) -> dict:
             INNER JOIN embedding_models em ON em.id = e.model_id
             INNER JOIN embedding_segments es ON es.embedding_id = e.id
             LEFT JOIN analysis_sources s ON s.id = e.analysis_source_id
-            WHERE e.track_id = ANY(%s::uuid[])
+            WHERE e.track_id = ANY(%s::uuid[]) AND {served_model("e")}
               AND es.signature IS NOT NULL AND es.batch_root IS NOT NULL
               AND NOT {off_grid_sql()}
               AND {not_withheld("segments", "e.track_id")}
@@ -819,14 +834,15 @@ def get_enriched_artist_uuids(conn) -> list[str]:
 # ---------------------------------------------------------------------------
 
 # The tracks whose first-hand analysis this node holds sealed — a segment
-# signed and stamped, counted in its bundle's embedding_seals row: what the
-# offer draws from (get_pushable_tracks), and what offer_is_cut counts.
-_FIRST_HAND_SEALED = """
+# signed and stamped, counted in its bundle's embedding_seals row, of the grid
+# the pull serves (served_model): what the offer draws from
+# (get_pushable_tracks), and what offer_is_cut counts.
+_FIRST_HAND_SEALED = f"""
     SELECT DISTINCT e.track_id
       FROM embeddings e
       JOIN analysis_sources s ON s.id = e.analysis_source_id
       JOIN embedding_seals z ON z.embedding_id = e.id
-     WHERE NOT s.imported AND z.stamped > 0"""
+     WHERE NOT s.imported AND z.stamped > 0 AND {served_model("e")}"""
 
 
 def offer_is_cut(conn) -> bool:
