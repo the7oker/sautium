@@ -188,7 +188,8 @@ def test_the_fallback_decodes_only_the_window_fpcalc_reads(fake_fpcalc, tmp_path
     """fpcalc reads its first FPCALC_SECONDS alone, so the WAV it is handed
     stops a margin past them: a whole file fpcalc cannot open (a .dff), the
     last track of a CUE image (no end) and a long one, while a short slice
-    stays whole. Measured: the same print as the whole WAV's (MAC-TOOLS-1)."""
+    stays whole — one channel at 11 025 Hz, 2.8 MB at most. Measured: the
+    same print as the whole WAV's (MAC-TOOLS-1)."""
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
     calls = tmp_path / "calls"
     ffmpeg = tmp_path / "bin" / "ffmpeg"
@@ -201,6 +202,8 @@ def test_the_fallback_decodes_only_the_window_fpcalc_reads(fake_fpcalc, tmp_path
         assert provenance.chromaprint_file(*args) == "AQAA_the_window"
     ran = [line.split() for line in calls.read_text().splitlines()]
     window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
+    # Each in the form fpcalc makes of its input itself: one channel at 11 025 Hz
+    assert all(c[c.index("-t") + 2:-1] == list(provenance._CHROMAPRINT_INPUT) for c in ran)
     assert [(c[c.index("-ss") + 1] if "-ss" in c else None, c[c.index("-t") + 1]) for c in ran] == [
         (None, window), ("1500.000000", window), ("600.000000", window), ("0.000000", "90.500000")]
 

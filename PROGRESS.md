@@ -1416,38 +1416,42 @@ The short version of the hard-learned lessons:
   closer than 0.347 — no match is missed and none is wrong; a file
   registered again makes at most one more declaration row in the same
   material group, and no row is rewritten (a seal binds it).
-- **The fingerprint's fallback decode stops 5 s past fpcalc's window**
-  (2026-12-20, MAC-TOOLS-1): fpcalc reads its first 120 s alone, so the WAV
-  `provenance.chromaprint_file` hands it — a CUE slice, or a file fpcalc
-  cannot open — is cut at 125 s (a shorter slice stays whole). Chromaprint's
-  own builds, on both OSes, open no `.dff`: each went through a WAV of the
-  whole file (a 20-minute 5.1 DSD64 track writes some 5 GB for 120 s of
-  print). Measured on the release image and on a Mac (both arches): every
-  print the same with the cut as without, over three DSDIFF files (library
-  DSF rewrapped, the same DSD bits), long FLAC, wv and dsf files, three
-  slices of a 16-bit APE image and three of a 24-bit FLAC image. Durations
-  never came from the WAV (`-plain`; the scan's). Every ffmpeg the
-  fallback runs — the image's 4.4.2, Windows' pinned 9.0.2, the macOS tools'
-  9.1 — has DSDIFF's `iff` demuxer and the `dst` decoder, so a
-  DST-compressed `.dff` decodes; one that does not gives no address (a
-  warning, the analysis not saved), never another print.
+- **Every WAV the node's ffmpeg hands fpcalc is fpcalc's own input, cut
+  5 s past its window** (2026-12-20, MAC-TOOLS-1): one form for a CUE
+  slice, a file fpcalc cannot open and a launcher's stream
+  (`provenance._decoded_print`) — one channel at Chromaprint's 11 025 Hz
+  through its own resampler settings (`_CHROMAPRINT_INPUT`), up to 125 s
+  (a shorter slice stays whole): 2.8 MB at any rate and channel count. fpcalc
+  reads its first 120 s alone, and Chromaprint's own builds, on both OSes,
+  open no `.dff`: each went through a WAV of the whole file at the source
+  rate (176 MB for 4:55 of DSD64 stereo, some 5 GB for 20 minutes of 5.1).
+  Measured on the release image and on a Mac (both arches): the cut prints
+  as the whole in every case (13 of 13: three DSDIFF files rewrapped from
+  library DSF, long FLAC, wv and dsf files, three slices each of a 16-bit
+  APE image and a 24-bit FLAC image); a `.dff` now prints exactly as the
+  image's fpcalc prints the file, on all three hosts; the form moves a print
+  from the one stored before it (s16 at the source rate) by at most 0.0002
+  (5 of 13 equal in the image), so a slice printed again joins its stored
+  row's material group, with at most one more declaration row. Durations
+  never came from the WAV (`-plain`; the scan's). Every ffmpeg that makes it
+  — the image's 4.4.2, Windows' pinned 9.0.2, the macOS tools' 9.1 — has
+  DSDIFF's `iff` demuxer and the `dst` decoder, so a DST-compressed `.dff`
+  decodes; one that does not gives no address (a warning, the analysis not
+  saved), never another print.
 - **A launcher's fpcalc never reads a provider's bytes** (2026-12-20,
   MAC-TOOLS-1): the decoders inside it are Chromaprint's static FFmpeg 4.4.1,
-  which nobody keeps current, so `provenance.chromaprint_stream` has the
-  node's own ffmpeg decode a spooled stream's window to what fpcalc would
-  make of it itself — one channel at 11 025 Hz through Chromaprint's own
-  resampler settings — in a 2.8 MB WAV whatever the rate. Measured over 8
-  library tracks (16-bit, 24/96 to 24/352.8, one 5.1), each taken as a
-  lossless stream: the print equals fpcalc's on the file in all 8 in the
-  release image and in 7 on a Mac, both arches (the eighth 0.00003 off);
-  kept stereo at the source rate it was up to 176 MB and 0.0002 off. A
-  demo stream (Opus 128k, then FLAC, as the demo channel lands it) is
-  0.004–0.011 from its owned file either way and joins it in all 8. The
-  scope is the binary: where fpcalc is the one on PATH (the image's, whose
-  FFmpeg its ffmpeg shares, so a WAV passes the bytes through the same
-  decoders) it reads the spool's file where it lies (B-236 O2). The image's
-  FFmpeg is Ubuntu 22.04's 4.4.2-0ubuntu0.22.04.1 (May 2022): a universe
-  package, with no update since.
+  which nobody keeps current, so `provenance.chromaprint_stream` hands it a
+  spooled stream only as that WAV. Measured over 8 library tracks (16-bit,
+  24/96 to 24/352.8, one 5.1), each taken as a lossless stream: the print
+  equals fpcalc's on the file in all 8 in the release image and in 7 on a
+  Mac, both arches (the eighth 0.00003 off). A demo stream (Opus 128k, then
+  FLAC, as the demo channel lands it) is 0.004–0.011 from its owned file
+  either way and joins it in all 8. The scope is the binary: where fpcalc is
+  the one on PATH (the image's, whose FFmpeg its ffmpeg shares, so a WAV
+  passes the bytes through the same decoders) it reads the spool's file
+  where it lies (B-236 O2). The image's FFmpeg is Ubuntu 22.04's
+  4.4.2-0ubuntu0.22.04.1 (May 2022): a universe package, with no update
+  since.
 - **The backend finds Node by the launcher's own lookup** (2026-12-20,
   MAC-TOOLS-1): `desktop.utils.get_node_executable`, the bundled
   `<root>/node` first, for the AI screens' state and installs

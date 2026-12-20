@@ -509,10 +509,20 @@ def _fpcalc(fpcalc: str, path: str) -> Optional[str]:
 
 # fpcalc reads the first FPCALC_SECONDS of its input alone, so the WAV it is
 # handed stops a little after them: a longer one prints the same, and the
-# whole of a long DSD or multichannel file (a 20-minute 5.1 DSD64 track:
-# about 5 GB of WAV) is never written for 120 s of it. The margin feeds the
-# resampler's look-ahead past the window's end as the whole file would.
+# whole of a long DSD or multichannel file is never decoded for 120 s of it.
+# The margin feeds the resampler's look-ahead past the window's end as the
+# whole file would.
 DECODE_MARGIN_SECONDS = 5
+
+# What fpcalc makes of its input before it prints — one channel at
+# Chromaprint's 11 025 Hz, through the resampler settings of its own
+# (SetCompatibleMode) — made by the node's ffmpeg instead, in every WAV it
+# hands fpcalc: 2.8 MB for the window at any rate and channel count (a DSD64
+# stereo file's was 176 MB), and the print fpcalc makes of the file itself
+# (MAC-TOOLS-1: 8 of 8 tracks equal in the image, 7 of 8 on a Mac and the
+# eighth 0.00003 off).
+_CHROMAPRINT_INPUT = ("-af", "aresample=11025:filter_size=16:phase_shift=8:linear_interp=1:cutoff=0.8",
+                      "-ac", "1")
 
 
 def chromaprint_file(local_path: str, cue_start=None,
@@ -538,16 +548,6 @@ def chromaprint_file(local_path: str, cue_start=None,
     return _decoded_print(verdict.path, local_path, cue_start, cue_end)
 
 
-# What fpcalc makes of its input before it prints — one channel at
-# Chromaprint's 11 025 Hz, through the resampler settings of its own
-# (SetCompatibleMode) — made by the node's ffmpeg instead: the WAV of a
-# stream's window is 2.8 MB at any rate, and prints as fpcalc on the file
-# itself does (MAC-TOOLS-1: 8 of 8 tracks equal in the image, 7 of 8 on a
-# Mac and the eighth 0.00003 off).
-_CHROMAPRINT_INPUT = ("-af", "aresample=11025:filter_size=16:phase_shift=8:linear_interp=1:cutoff=0.8",
-                      "-ac", "1")
-
-
 def chromaprint_stream(path: str) -> Optional[str]:
     """AcoustID fingerprint of streamed audio, the spool's file as fetched.
     A launcher's fpcalc (the one it names: Chromaprint's own build, over a
@@ -563,11 +563,10 @@ def chromaprint_stream(path: str) -> Optional[str]:
     if not verdict.ok:
         logger.debug("no fingerprint for %s: fpcalc %s (%s)", path, verdict.state, verdict.detail)
         return None
-    return _decoded_print(verdict.path, path, None, None, _CHROMAPRINT_INPUT)
+    return _decoded_print(verdict.path, path, None, None)
 
 
-def _decoded_print(fpcalc: str, local_path: str, cue_start, cue_end,
-                   output: tuple = ()) -> Optional[str]:
+def _decoded_print(fpcalc: str, local_path: str, cue_start, cue_end) -> Optional[str]:
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     try:
@@ -578,7 +577,7 @@ def _decoded_print(fpcalc: str, local_path: str, cue_start, cue_end,
         seconds = material.FPCALC_SECONDS + DECODE_MARGIN_SECONDS
         if cue_end is not None:
             seconds = min(seconds, cue_end - (cue_start or 0.0))
-        cmd += ["-t", f"{seconds:.6f}", *output, tmp.name]
+        cmd += ["-t", f"{seconds:.6f}", *_CHROMAPRINT_INPUT, tmp.name]
         try:
             subprocess.run(cmd, capture_output=True, timeout=300, check=True)
         except (subprocess.SubprocessError, OSError) as e:
