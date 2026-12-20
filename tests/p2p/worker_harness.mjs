@@ -597,8 +597,12 @@ async function contract() {
 async function mail() {
   const out = {};
   // A certified key with a verified mailbox, a certified one without, and a
-  // key with no certificate at all.
-  const alice = await newKey();
+  // key with no certificate at all. Alice's code holds a letter: one of
+  // twelve digits alone (1 key in ~280) has no lowercase spelling to refuse.
+  let alice;
+  do {
+    alice = await newKey();
+  } while (!/#.*[A-F]/.test(await inviteOf(alice, "alice")));
   await issue(alice);
   await verifyEmail(alice, "alice", "alice@example.org", { ip: "198.51.100.1" });
   const plain = await newKey();
