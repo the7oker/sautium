@@ -622,7 +622,8 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         # confidence as one row's pair; none of a target another author gave
         # (AUTHORED_ELSEWHERE); an external cover only where no file of the
         # merged album carries art (the page prefers the url, and the
-        # discography's reconcile clears it there) — then delete old.
+        # discography's reconcile clears it there); the owner's rating where
+        # the target has none — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -680,7 +681,8 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                                      SELECT 1 FROM album_variants av
                                        JOIN media_files mf ON mf.album_variant_id = av.id
                                       WHERE av.album_id = n.id AND mf.cover_id IS NOT NULL)
-                                 THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END
+                                 THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END,
+                user_rating = COALESCE(n.user_rating, o.user_rating)
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
 

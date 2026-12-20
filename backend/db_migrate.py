@@ -290,7 +290,9 @@ _fold_group_rows): the pairs the canon's binds left — an owned album beside
 its group's phantom minted under another key — and those the phantom
 layer's restore of 2026-09-01 left, two phantoms of one group. From then on
 the canon folds a group's rows wherever it meets an owned album. Two cards
-of one album become one, so it is a named step, run on the owner's yes.
+of one album become one: a named step, on the owner's yes of 2026-12-20
+("once at start"), in one transaction, reading only the groups two rows or
+more hold.
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated

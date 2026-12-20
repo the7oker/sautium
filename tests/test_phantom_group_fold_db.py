@@ -38,7 +38,7 @@ psycopg2 = pytest.importorskip("psycopg2")
 pytest.importorskip("sqlalchemy")
 
 from tests.test_copy_removal_db import cur, library  # noqa: E402,F401
-from uuid_utils import track_uuid  # noqa: E402
+from uuid_utils import NAMESPACE, normalize_key, track_uuid  # noqa: E402
 
 TITLES = ["Hikari", "Kaze", "Umi"]
 
@@ -707,8 +707,8 @@ def test_the_start_folds_the_groups_rows_standing_once(cur, library):
     ("New Age of Earth": the copy's album keyed by Ashra, the phantom by Ash
     Ra Tempel, its slots on the copy's tracks, a listen on them), and two
     phantoms of one group the restore of 2026-09-01 left, their tracks
-    shared. One row a group, every listen where it was; a second start
-    folds nothing."""
+    shared, one keyed under the identity rule of before ("Soul Love"). One
+    row a group, every listen where it was; a second start folds nothing."""
     import db_migrate
     owned_group, restored = str(uuid.uuid4()), str(uuid.uuid4())
     owned, owned_tracks = _mint(cur, owned_group, artist_name="Ashra")
@@ -721,7 +721,8 @@ def test_the_start_folds_the_groups_rows_standing_once(cur, library):
     _copy(cur, owned, "/music/ashra/New Age of Earth")
     _listen(cur, owned_tracks[0])
     first, shared = _mint(cur, restored, artist_name="Aaron Neville")
-    second = str(uuid.uuid4())
+    # the restored row keyed under the identity rule of before (v1)
+    second = str(uuid.uuid5(NAMESPACE, f"album:{normalize_key('Percy Sledge')}:{normalize_key('Soul Love')}"))
     cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Soul Love', %s)", (second, restored))
     cur.execute("INSERT INTO album_artists (album_id, artist_id, role) "
                 "SELECT %s, artist_id, role FROM album_artists WHERE album_id = %s", (second, first))
@@ -739,3 +740,22 @@ def test_the_start_folds_the_groups_rows_standing_once(cur, library):
     assert [(n, t) for n, t, _ in _slots(cur, min(first, second))] == list(enumerate(shared, 1))
     assert _life(cur) == {**before, "albums": before["albums"] - 2}
     assert db_migrate._fold_group_rows()["pairs"] == 0
+
+
+def test_an_owned_album_holding_its_tracklist_drops_the_phantoms_slots(cur, library):
+    """B-267 (a)'s slot rule in a fold into an owned album: where the keeper
+    holds a tracklist (MusicBrainz's, on its copy's tracks), the phantom's
+    slots — maybe another release of the group — are dropped, never moved
+    into places the keeper's release lacks; its tracks nothing refers to go,
+    the one the owner heard stays."""
+    group = str(uuid.uuid4())
+    owned, owned_tracks = _mint(cur, group, artist_name="Ashra")
+    _copy(cur, owned, "/music/ashra/New Age of Earth")
+    phantom, phantom_tracks = _mint(cur, group, artist_name="Ash Ra Tempel",
+                                    titles=["Sunrain", "Ocean of Tenderness", "Deep Distance", "Nightdust"])
+    _listen(cur, phantom_tracks[3])
+    st = _fold()
+    assert (st["pairs"], st["slots_dropped"], st["tracks_removed"]) == (1, 4, 3)
+    assert [(n, t) for n, t, _ in _slots(cur, owned)] == list(enumerate(owned_tracks, 1))
+    assert [_exists(cur, t) for t in phantom_tracks] == [False, False, False, True]
+    assert [r["id"] for r in _group_rows(cur, group)] == [owned]

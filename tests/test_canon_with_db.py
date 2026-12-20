@@ -161,21 +161,24 @@ def _artists(cur) -> None:
                     (gid, aid))
 
 
-def _phantom() -> str:
+def _phantom(by: str = "Brian Auger") -> str:
     """The phantom as the master minted it on 12-04: from Brian Auger's
-    discography (its id keyed by him), Jeff Golub's shelf linking it."""
+    discography (its id keyed by him), Jeff Golub's shelf linking it — or
+    from `by`'s, the other's shelf linking it."""
     import discography
     from uuid_utils import artist_uuid
     rg = {"rg_mbid": GROUP, "title": "Train Keeps a Rolling", "first_year": 2013}
-    brian = str(artist_uuid("Brian Auger"))
-    album, _ = discography._upsert_phantom_album(brian, "Brian Auger", rg, BRIAN, [GROUP])
+    mbids = {"Jeff Golub": JEFF, "Brian Auger": BRIAN}
+    other = "Jeff Golub" if by == "Brian Auger" else "Brian Auger"
+    minter = str(artist_uuid(by))
+    album, _ = discography._upsert_phantom_album(minter, by, rg, mbids[by], [GROUP])
     for _ in range(4):
-        written = discography._persist_phantom_tracklist(album, brian, "Brian Auger", GROUP)
+        written = discography._persist_phantom_tracklist(album, minter, by, GROUP)
         if written is not None:
             break
         drain()             # a node fed by slices: MusicBrainz's answer for the release
     assert written
-    discography._upsert_phantom_album(str(artist_uuid("Jeff Golub")), "Jeff Golub", rg, JEFF, [GROUP])
+    discography._upsert_phantom_album(str(artist_uuid(other)), other, rg, mbids[other], [GROUP])
     return album
 
 
@@ -283,14 +286,40 @@ def test_a_rip_tagged_with_its_credit_in_any_case_is_one_with_the_phantom(node, 
 
 # -- one release group, one row (B-519) ----------------------------------------
 
-def _session(cur, album: str, track: str) -> str:
-    """A listening session started from `album`, its one slot queued from it."""
+def _session(cur, album: str, tracks: list) -> str:
+    """A listening session started from `album`, `tracks` queued from it."""
     cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count) "
-                "VALUES ('album', %s, 1) RETURNING id::text AS id", (album,))
+                "VALUES ('album', %s, %s) RETURNING id::text AS id", (album, len(tracks)))
     sid = cur.fetchone()["id"]
-    cur.execute("INSERT INTO session_tracks (session_id, position, track_id, album_id) VALUES (%s, 1, %s, %s)",
-                (sid, track, album))
+    for n, t in enumerate(tracks, 1):
+        cur.execute("INSERT INTO session_tracks (session_id, position, track_id, album_id) "
+                    "VALUES (%s, %s, %s, %s)", (sid, n, t, album))
     return sid
+
+
+def _card_counts(cur) -> dict:
+    """What the owner made or was given about the albums, counted: listens,
+    ratings, genres, descriptions, sessions' origins and slots, covers. A
+    fold changes none of them: what the folded row held is the keeper's."""
+    cur.execute("""SELECT (SELECT count(*) FROM listening_history) AS listens,
+                          (SELECT count(*) FROM albums WHERE user_rating IS NOT NULL) AS ratings,
+                          (SELECT count(DISTINCT genre_id) FROM album_genres) AS genres,
+                          (SELECT count(*) FROM album_descriptions) AS descriptions,
+                          (SELECT count(*) FROM listening_sessions
+                            WHERE origin_album_id IS NOT NULL) AS session_origins,
+                          (SELECT count(*) FROM session_tracks WHERE album_id IS NOT NULL) AS session_slots,
+                          (SELECT count(*) FROM albums WHERE cover_url IS NOT NULL) AS covers""")
+    return dict(cur.fetchone())
+
+
+def _given(cur, album: str) -> None:
+    """What a phantom card gathers: a genre, a description, the owner's rating."""
+    cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'jazz fusion') ON CONFLICT DO NOTHING", (mbid(),))
+    cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) "
+                "SELECT %s, id, 'mb', 2 FROM genres WHERE name = 'jazz fusion'", (album,))
+    cur.execute("INSERT INTO album_descriptions (album_id, source, summary) "
+                "VALUES (%s, 'wikipedia', 'Jeff Golub''s 2013 album with Brian Auger.')", (album,))
+    cur.execute("UPDATE albums SET user_rating = 4.5 WHERE id = %s", (album,))
 
 
 def _album_state(cur, album: str) -> dict:
@@ -329,12 +358,8 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
         _scan(range(1, 12))
         rip = _rip_album(cur)["id"]
         assert rip != phantom
-        cur.execute("INSERT INTO genres (id, name) VALUES (%s, 'jazz fusion') ON CONFLICT DO NOTHING", (mbid(),))
-        cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) "
-                    "SELECT %s, id, 'mb', 2 FROM genres WHERE name = 'jazz fusion'", (phantom,))
-        cur.execute("INSERT INTO album_descriptions (album_id, source, summary) "
-                    "VALUES (%s, 'wikipedia', 'Jeff Golub''s 2013 album with Brian Auger.')", (phantom,))
-        streamed, played = _session(cur, phantom, slots[0][1]), _session(cur, rip, slots[1][1])
+        _given(cur, phantom)
+        streamed, played = _session(cur, phantom, [slots[0][1]]), _session(cur, rip, [slots[1][1]])
         for _n, t in slots:
             cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
                         "VALUES (%s, '2026-12-19 20:00+00', true, 'sautium')", (t,))
@@ -342,6 +367,7 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
         listens = {r["t"]: r["n"] for r in cur.fetchall()}
         cur.execute("SELECT cover_url FROM albums WHERE id = %s", (phantom,))
         cover = cur.fetchone()["cover_url"]
+        before = _card_counts(cur)
 
         _canon(take_arriving=True)
 
@@ -356,6 +382,9 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
         assert {r["id"]: r["a"] for r in cur.fetchall()} == {streamed: one, played: one}
         cur.execute("SELECT track_id::text AS t, count(*) AS n FROM listening_history GROUP BY 1")
         assert {r["t"]: r["n"] for r in cur.fetchall()} == listens
+        cur.execute("SELECT user_rating FROM albums WHERE id = %s", (one,))
+        assert float(cur.fetchone()["user_rating"]) == 4.5
+        assert _card_counts(cur) == before
         for name in ("Jeff Golub", "Brian Auger"):
             assert discography.fetch_new_albums(str(artist_uuid(name))) == []
 
@@ -402,6 +431,73 @@ def test_a_split_rows_album_takes_its_groups_title_and_phantom_on_either_node(no
         assert [r["id"] for r in cur.fetchall()] == [got["id"]]
         cur.execute("SELECT 1 FROM albums WHERE id = %s", (phantom,))
         assert cur.fetchone() is None
+
+
+OUTSIDE = "The Golub Auger Band"
+
+
+@pytest.mark.parametrize("shape", ("a member's mint", "a stale credit key", "an artist outside the credit"))
+def test_an_owned_album_bound_to_its_group_takes_its_phantom_of_another_key(node, shape):
+    """The master's owned albums beside their group's phantom (B-519), each
+    met by the editions step's pass over the owned album, whose title is
+    already the group's (so it re-keys nothing):
+    - a member's mint: the phantom keyed by the member whose discography
+      minted it, the album by its artist (Golub; "A Beautiful Dreamer");
+    - a stale credit key: the album keyed by a credit it no longer holds,
+      the phantom by the credit's head ("Symphonic Space Dream");
+    - an artist outside the credit: the album's artist is none of the
+      credit's, the phantom keyed by its head ("New Age of Earth": Ashra,
+      Ash Ra Tempel).
+    The phantom folds into the album, which keeps its id: its slots, a
+    listen, a session started from it, its genre, description, the owner's
+    rating and its cover go to the album; nothing counted is lost, both
+    artists' New albums shelves are empty of it, and a second pass folds
+    nothing. Red before: the two rows stayed."""
+    import discography
+    from canon import content
+    from uuid_utils import album_uuid, artist_uuid
+    title = "Train Keeps a Rolling"
+    with _cur(node) as cur:
+        _catalogue(Slice(cur.connection.cursor()))
+        _artists(cur)
+        _scan(range(1, 12), "Jeff Golub")
+        rip, owner, key = _rip_album(cur)["id"], str(artist_uuid("Jeff Golub")), "Jeff Golub"
+        if shape == "a stale credit key":
+            key = TAG
+        elif shape == "an artist outside the credit":
+            owner, key = str(artist_uuid(OUTSIDE)), OUTSIDE
+            cur.execute("INSERT INTO artists (id, name) VALUES (%s, %s)", (owner, OUTSIDE))
+            cur.execute("UPDATE album_artists SET artist_id = %s WHERE album_id = %s AND role = 'primary'",
+                        (owner, rip))
+        owned = str(album_uuid(title, key))
+        cur.execute("UPDATE albums SET id = %s, title = %s WHERE id = %s", (owned, title, rip))
+        # minted before the album was bound: no row of the group held it then
+        phantom = _phantom("Brian Auger" if shape == "a member's mint" else "Jeff Golub")
+        assert phantom != owned
+        slots = dict(_slots(cur, phantom))
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                    "WHERE id = %s", (GROUP, owned))
+        _given(cur, phantom)
+        _session(cur, phantom, [slots[1]])
+        cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
+                    "VALUES (%s, '2026-12-19 20:00+00', true, 'sautium')", (slots[1],))
+        before = _card_counts(cur)
+
+        st = content.apply_editions(dry_run=False, artist_ids=[owner])
+
+        assert (st["folded"], st["albums"]) == (1, 0)                  # no re-key, no rename
+        cur.execute("SELECT id::text AS id FROM albums WHERE musicbrainz_id = %s", (GROUP,))
+        assert [r["id"] for r in cur.fetchall()] == [owned]
+        files = {n: t for n, t, _r in _rip(cur)}
+        got = dict(_slots(cur, owned))
+        assert sorted(got) == sorted(slots)
+        assert all(t in (slots[n], files[n]) for n, t in got.items())
+        assert _card_counts(cur) == before
+        cur.execute("SELECT origin_album_id::text AS a FROM listening_sessions")
+        assert [r["a"] for r in cur.fetchall()] == [owned]
+        for name in ("Jeff Golub", "Brian Auger"):
+            assert discography.fetch_new_albums(str(artist_uuid(name))) == []
+        assert content.apply_editions(dry_run=False, artist_ids=[owner])["folded"] == 0
 
 
 def test_a_name_musicbrainz_registers_whole_stays_whole_in_any_case(node):
@@ -714,8 +810,13 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         before = _counts(cur)
         assert before["listens"] == 60 and before["bindings"] == 1
         assert _rip_album(cur)["id"] == str(album_uuid(ALBUM, TAG))
-        # a session started from the rip's album, and one from the phantom's
-        sessions = [_session(cur, _rip_album(cur)["id"], slots[2]), _session(cur, album, slots[3])]
+        # the stream's session, started from the phantom, and the rip's,
+        # started from its album: every one of the 60 listens is of a track
+        # one of them queued from its card
+        sessions = [_session(cur, album, [slots[n] for n in sorted(slots)]),
+                    _session(cur, _rip_album(cur)["id"], [t for _n, t, _r in rip])]
+        _given(cur, album)
+        cards = _card_counts(cur)
 
         st = _start(node)
         assert (st["names"], st["asked"], st["moved"]) == (1, 1, len(TRACKS))
@@ -759,6 +860,13 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         cur.execute("SELECT origin_album_id::text AS a FROM listening_sessions WHERE id = ANY(%s::uuid[])",
                     (sessions,))
         assert [r["a"] for r in cur.fetchall()] == [one, one]
-        cur.execute("SELECT album_id::text AS a FROM session_tracks")
-        assert [r["a"] for r in cur.fetchall()] == [one, one]
+        cur.execute("SELECT DISTINCT album_id::text AS a FROM session_tracks")
+        assert [r["a"] for r in cur.fetchall()] == [one]
+        cur.execute("""SELECT count(*) AS n FROM listening_history h
+                        WHERE EXISTS (SELECT 1 FROM session_tracks st
+                                        JOIN listening_sessions s ON s.id = st.session_id
+                                       WHERE st.track_id = h.track_id AND st.album_id = %(a)s
+                                         AND s.origin_album_id = %(a)s)""", {"a": one})
+        assert cur.fetchone()["n"] == 60
+        assert _card_counts(cur) == cards
         assert _start(node)["moved"] == 0
