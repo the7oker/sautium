@@ -192,10 +192,16 @@ def test_a_message_kept_while_support_is_away_is_delivered_when_its_drain_pings_
     w.client._push_master_outbox = no_push
 
     async def scene():
+        # The stream's connect notes the master's address alive, and so does
+        # its catch-up pull after it: the dead address below goes in once
+        # the catch-up is done, or the pull puts the live one back first and
+        # the push delivers directly (the drain found 0: ll1, al1-trial, cw1)
+        caught_up = asyncio.Event()
+        w.client._on_master_reachable = lambda addr: caught_up.set()
         host, port = await asyncio.to_thread(w.master_up)
         sub = asyncio.create_task(w.client._relay_subscription_loop(
             MASTER.pub, lambda: _resolved(w, host, port), is_master=True))
-        await _until(lambda: w.client._friend_peer_cache.get(w.support))      # the stream is up
+        await asyncio.wait_for(caught_up.wait(), 15)
         # The direct path fails now (a dead address), the mailbox takes it.
         w.client._friend_peer_cache[w.support] = [("127.0.0.1", 9)]
         w.where["master"] = None
