@@ -4120,12 +4120,15 @@ def play_session(req: PlaySessionRequest):
     other, every track of it counted as queued by the station already, so the
     refill observer adds batches near the queue's end as for a station
     started by hand, none of the snapshot comes back, and the batches join
-    the session at its archive. A card generated from an imported history is
+    the session at its archive — the station live now, played again from
+    its page, plays its last archive's slots, the batches since counted as
+    queued too. A card generated from an imported history is
     a projection of those listens, rebuilt with them: its listen here is a
     session of the node's own, opened under its origin as any play."""
     header = _db_query_one("""
         SELECT origin, title, origin_album_id::text AS origin_album_id,
-               seed_track_id::text AS seed_track_id, seed_media_file_id, source::text AS source
+               seed_track_id::text AS seed_track_id, seed_media_file_id, source::text AS source,
+               ended_at IS NULL AS live
         FROM listening_sessions
         WHERE id = %(id)s::uuid
     """, {"id": req.session_id})
@@ -4157,6 +4160,13 @@ def play_session(req: PlaySessionRequest):
         station = set(tids) | ({header["seed_track_id"]} if header["seed_track_id"] else set())
 
     def archive() -> None:
+        if station is not None and header["live"]:
+            # The station live now, played again from its page: the batches
+            # its queue took since its last archive are no slots of the page
+            # yet, but queued already — never again (B-495). Read here, under
+            # the queue lock, as the queue the archive below takes
+            with manager.queue.reading():
+                station.update(it.track_id for it in manager.queue.snapshot() if it.track_id)
         if header["source"] == "sautium":
             # The same session goes on, under its own origin, seed and name
             sessions.rotate_session(manager.queue, origin,

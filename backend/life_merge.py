@@ -556,12 +556,13 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         # history went on with on either (B-503): the union — this node's
         # slots as they are, then what the backup's holds besides, in its
         # order (sessions.grown_snapshot); the spans of both, the first start,
-        # the last end (none while it is the live queue here); the stop of the
-        # later listen — the backup's, none if it was heard out, where it ended
-        # later, else this node's; a mix's name where this node's is the
-        # placeholder. A
-        # session this node holds whole — its spans and every slot — is left
-        # as it is, so a second merge changes nothing.
+        # the last end; the stop of the later listen — the backup's, none if
+        # it was heard out, where it ended later, else this node's; a mix's
+        # name where this node's is the placeholder. A session this node holds
+        # whole — its spans and every slot — is left as it is, so a second
+        # merge changes nothing. One that is the live queue here waits for a
+        # merge after its archive: its row is the one writer's
+        # (playback.sessions), never held by a merge's transaction.
         theirs_more = f"""(NOT ({live_spans('l')} @> {live_spans('s')})
                           OR EXISTS (SELECT 1 FROM _S_.session_tracks st WHERE st.session_id = s.id
                                       GROUP BY st.track_id
@@ -571,9 +572,10 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         unknown = """EXISTS (SELECT 1 FROM _S_.session_tracks st
                               WHERE st.session_id = s.id
                                 AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = st.track_id))"""
-        run(f"""SELECT s.id::text, (l.ended_at IS NOT NULL AND s.ended_at > l.ended_at)
+        run(f"""SELECT s.id::text, s.ended_at > l.ended_at
                   FROM _S_.listening_sessions s JOIN listening_sessions l ON l.id = s.id
-                 WHERE s.ended_at IS NOT NULL AND s.source = 'sautium' AND l.source = 'sautium'
+                 WHERE s.ended_at IS NOT NULL AND l.ended_at IS NOT NULL
+                   AND s.source = 'sautium' AND l.source = 'sautium'
                    AND NOT {unknown} AND {theirs_more}
                  ORDER BY s.id
                    FOR UPDATE OF l""")
@@ -583,7 +585,7 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
             run(f"""UPDATE listening_sessions l
                        SET live_spans = {live_spans('l')} + {live_spans('s')},
                            started_at = LEAST(l.started_at, s.started_at),
-                           ended_at = CASE WHEN l.ended_at IS NOT NULL THEN GREATEST(l.ended_at, s.ended_at) END,
+                           ended_at = GREATEST(l.ended_at, s.ended_at),
                            title = CASE WHEN l.origin = 'mix' AND l.title = 'Mix' THEN s.title ELSE l.title END
                       FROM _S_.listening_sessions s
                      WHERE s.id = l.id AND l.id = ANY(CAST(%(ids)s AS uuid[]))""",

@@ -3830,7 +3830,12 @@ merged between devices.
   first start, last end, this node's slots and then the other's besides, the
   later listen's stop. Each machine keeps its own slot order. Spans, ends,
   stop and the set of slots come out the same in either order, and a second
-  merge changes nothing.
+  merge changes nothing. A session that is the live queue here waits for a
+  merge after its archive: the merge's transaction never holds the row the
+  one writer archives next.
+- **The kin reads a span with no range built per listen**: a session never
+  gone on with is still read by `BETWEEN started_at AND ended_at`, once
+  archived, and only one gone on with by `<@ live_spans`.
 - **What it costs:** a card's ×N no longer counts History replays (they are
   one session now), and the kin's `sessions` mark moves once on every node
   (it now digests the spans).

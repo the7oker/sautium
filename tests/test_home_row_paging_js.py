@@ -136,3 +136,32 @@ def test_the_history_row_pages_by_its_own_cursor_and_draws_its_own_cards():
     assert ("attachInfiniteScroll(histSec.row, '/api/home/listening-history', "
             "data.next_cursor, renderSessionTile);") in home
     assert "data.sessions" in _block("function createPager(endpoint, initialCursor, opts = {}) {")
+
+
+def test_a_card_gone_on_with_says_when_its_list_was_first_started():
+    """B-503: a session card whose list went on after a pause (`continued`)
+    says, small, the day it was first started — today and yesterday by name;
+    any other card says nothing of it."""
+    tile = "\n".join([_block("function escapeHtml(s) {"), _block("function fmtSessionDate(iso) {"),
+                      _block("function renderSessionTile(item) {")]) + r"""
+const document = { createElement: () => ({ classList: { add() {} }, dataset: {}, addEventListener() {} }) };
+const coverPlaceholderColors = () => ({ bg1: '#000', bg2: '#111' });
+const coverUrl = () => null;
+const notHereWords = () => ({ mark: '' });
+const navigateToEntity = () => {};
+const day = n => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString(); };
+const line = item => (renderSessionTile({ id: 'x', title: 'Night Walks', subtitle: 'A', ...item })
+                      .innerHTML.match(/<div class="album-started">([^<]*)<\/div>/) || [null, null])[1];
+console.log(JSON.stringify([
+  line({ continued: true, started_at: day(0) }),
+  line({ continued: true, started_at: day(1) }),
+  line({ continued: true, started_at: `${new Date().getFullYear() - 1}-06-15T12:00:00Z` }),
+  line({ continued: false, started_at: day(3) }),
+  line({ started_at: day(3) }),
+  new Date().getFullYear() - 1,
+]));
+"""
+    out = subprocess.run([NODE, "-e", "'use strict';\n" + tile], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    *lines, last_year = json.loads(out.stdout)
+    assert lines == ["Started today", "Started yesterday", f"Started 15 Jun {last_year}", None, None]

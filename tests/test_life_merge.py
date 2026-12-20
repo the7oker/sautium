@@ -695,3 +695,20 @@ def test_a_session_gone_on_with_on_both_machines_merges_to_the_union_in_either_o
         again = _merge(file, target)
         assert again["merged"]["sessions_grown"] == 0 and again["merged"]["sessions"] == 0
     assert (held(a), held(b)) == ((row_a, slots_a), (row_b, slots_b))
+
+    # One that is the live queue here waits for a merge after its archive:
+    # the merge's transaction never holds the row the one writer archives next
+    _exec(a, [("UPDATE listening_sessions SET ended_at = NULL, "
+               "live_spans = live_spans + tstzmultirange(tstzrange(%s, NULL)) WHERE id = %s", (h(14), sid))])
+    _exec(b, [("UPDATE listening_sessions SET ended_at = %s, "
+               "live_spans = live_spans + tstzmultirange(tstzrange(%s, %s, '[]')) WHERE id = %s",
+               (h(13), h(12), h(13), sid))])
+    file_b3 = _backup(b, tmp_path / "b3")
+    assert _merge(file_b3, a)["merged"]["sessions_grown"] == 0
+    assert _rows(a, "SELECT ended_at FROM listening_sessions WHERE id = %s", (sid,)) == [(None,)]
+    _exec(a, [("UPDATE listening_sessions SET ended_at = %s, "
+               "live_spans = live_spans * tstzmultirange(tstzrange(NULL, %s, '[]')) WHERE id = %s",
+               (h(15), h(15), sid))])
+    assert _merge(file_b3, a)["merged"]["sessions_grown"] == 1
+    assert _rows(a, "SELECT ended_at, (SELECT count(*) FROM unnest(live_spans)) FROM listening_sessions "
+                    "WHERE id = %s", (sid,)) == [(h(15), 5)]

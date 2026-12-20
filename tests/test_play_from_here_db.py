@@ -651,6 +651,23 @@ def test_a_radio_gone_on_with_takes_its_batches(station):
     assert cur.fetchone() == (1, 8)
 
 
+def test_the_station_live_now_played_again_from_its_page_queues_none_of_its_batches_again(station, monkeypatch):
+    """Its page holds the slots of its last archive; the batches its queue
+    took since are queued already: the station's memory has them, and they
+    join the session at the archive the Play makes (B-495, B-503)."""
+    from playback import sessions
+    node, player, mgr = station, station["player"], station["mgr"]
+    _replay(node, node["session"])
+    _heard(node, 4, 5.0)
+    _filled(node, 8)
+    monkeypatch.setattr(sessions, "_SESSION_DEDUP_WINDOW_SEC", 0)
+    _replay(node, node["session"])
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["snapshot"]
+    assert player._radio_played == set(node["tracks"])
+    assert _slots_of(node, node["session"]) == [(t, 5.0 if t == node["tracks"][3] else None)
+                                                for t in node["tracks"]]
+
+
 @pytest.mark.parametrize("kept, live, heard, grown", [
     # the queue holds the session whole: nothing grows, the stop moves
     (["a", "b", "c"], ["a", "b", "c"], (True, (2, 5.0)), (["a", "b", "c"], (2, 5.0))),
