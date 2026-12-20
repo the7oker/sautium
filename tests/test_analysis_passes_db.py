@@ -2003,6 +2003,18 @@ def test_a_pass_stopped_with_a_batch_decoding_ahead_ends(cur, prints, models, mo
         prints[f"/music/{n}.flac"] = encode(noise(950, ord(n) + 7 * i))
     models.decode_seconds = 0.5
     models.clap_full.add(1)
+    # The stop comes once the batch ahead is under way: its decode starts on
+    # the I/O pool's thread beside the first forward, and a loaded lab's
+    # forward could stop the pass before that thread began b
+    began = threading.Event()
+    load = embeddings.AudioEmbeddingGenerator._load_audio
+
+    def loading(self, *args):
+        if any(isinstance(a, str) and a.endswith("/b.flac") for a in args):
+            began.set()
+        return load(self, *args)
+    monkeypatch.setattr(embeddings.AudioEmbeddingGenerator, "_load_audio", loading)
+    models.on_clap = lambda: began.wait(30)
     ended = []
     worker = threading.Thread(target=lambda: ended.append(models.sonic()), daemon=True)
     worker.start()
