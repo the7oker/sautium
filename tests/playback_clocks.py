@@ -373,7 +373,7 @@ class JumpClock:
         return getattr(_time, name)
 
     # Read through the module at each call: a test that patches time.time
-    # itself still decides it
+    # itself still decides it (a steady wall reads the monotonic clock alone)
     def time(self) -> float:
         if self._wall_base is not None:
             return self._wall_base + _time.monotonic() + self._wall_ahead

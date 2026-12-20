@@ -231,7 +231,11 @@ def test_the_kernel_is_asked_to_say_when_the_wall_clock_is_set():
     """The watcher's timer: CLOCK_REALTIME, armed absolute with
     TFD_TIMER_CANCEL_ON_SET (settime flags 3), whose read fails with
     ECANCELED at a set of the clock — setting it is the root's alone."""
-    assert load_meter.QuietHours(read=lambda: None)._clock_steps is load_meter.on_clock_step     # the node's hours
+    hours = load_meter.QuietHours(read=lambda: None, switch=load_meter.Listening())      # the node's hours: the kernel's
+    hours.start()
+    assert hours.changed in load_meter._clock_subs
+    hours.stop()
+    assert hours.changed not in load_meter._clock_subs
     off = load_meter.on_clock_step(lambda: None)
     try:
         def armed():
