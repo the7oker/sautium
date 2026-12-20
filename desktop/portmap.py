@@ -173,7 +173,9 @@ async def _keep(u, port: int, external: int, proto: str, name: str) -> None:
                          gate=(lambda: answers_as_peer_surface(port)) if proto == "TCP" else None)
 
     async def moved(old, new):
-        if new is not None:
+        if new is None:
+            keeper.route_lost()
+        else:
             keeper.address_moved()
     keeper.will_keep()
     watch = asyncio.create_task(AddressWatch(moved).run())
@@ -207,18 +209,20 @@ def main(argv=None) -> None:
                    ).set_defaults(func=cmd_list)
 
     m = sub.add_parser("map", help="open a port")
-    m.add_argument("--pcp", action="store_true",
-                   help="use PCP (RFC 6887) instead of UPnP — works where "
-                        "SSDP is filtered, and is the protocol that will "
-                        "open IPv6 pinholes once a v6 gateway exists")
+    # --keep holds a UPnP mapping (the node's keeper); PCP's is asked once
+    how = m.add_mutually_exclusive_group()
+    how.add_argument("--pcp", action="store_true",
+                     help="use PCP (RFC 6887) instead of UPnP — works where "
+                          "SSDP is filtered, and is the protocol that will "
+                          "open IPv6 pinholes once a v6 gateway exists")
     m.add_argument("port", type=int, help="local port to expose")
     m.add_argument("--external", type=int,
                    help="external port (default: same as local)")
     m.add_argument("--udp", action="store_true", help="map UDP instead of TCP")
     m.add_argument("--name", default="", help="description shown on the router")
-    m.add_argument("--keep", action="store_true",
-                   help="stay running: renew the lease and follow this "
-                        "machine's address as it moves")
+    how.add_argument("--keep", action="store_true",
+                     help="stay running: renew the lease and follow this "
+                          "machine's address as it moves")
     m.set_defaults(func=cmd_map)
 
     un = sub.add_parser("unmap", help="remove a mapping")

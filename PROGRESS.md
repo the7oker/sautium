@@ -3962,18 +3962,21 @@ NET-ADDR-2 (B-474, B-475, B-476), the follow-up to NET-ADDR-1.
   good** (`--lease` is gone). `--keep` runs the node's own keeper, which
   follows the host's address as it moves. A permanent mapping outlives the
   command, and after a move it leads to whichever device gets the address
-  next. That reverses 2026-08-20's "--keep holds permanent mappings too". A
-  bridge-networked node's mapping now lives only while `--keep` runs.
+  next. Before, the command asked for a permanent mapping by default and
+  `--keep` re-asserted it at the address of its start. A bridge-networked
+  node's mapping now lives only while `--keep` runs.
 - **One move, one telling.** The keeper tells a round only where the node
   stands somewhere new (the default route's source, the address its
-  mappings name, the router). A runtime says its keeper before the first
-  open, so a move during the start is never told by both.
+  mappings name, the router, each as the round read it). A runtime says its
+  keeper as it opens, so a move during the open is never told by both. A
+  route back after none is told once, even at the same address.
 - **A control URL's host name is resolved** (AF_INET, once per discovery,
   as miniupnpc does for every request). That revises NET-ADDR-1's "never
   resolved": with no name resolved, an unheard move was renewed at the
   address of before on a router that maps any client.
-- **A renewal reads the router's external address again.** A stale one beside
-  the DHT-observed one made the verdict's local tell say "cgnat".
+- **A renewal reads the router's external address again,** and the DHT's
+  peers seeing another address asks the verdict too. A stale one beside the
+  DHT-observed one made the verdict's local tell say "cgnat" for 6 hours.
 
 ### A Play from Listening history goes on with that session (2026-12-20)
 

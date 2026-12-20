@@ -703,6 +703,7 @@ class Router:
         self.table = {}                 # external -> (host, port, description, until)
         self.asked = []                 # (external, host, lease)
         self.removed = []
+        self.protocols = []             # each call's: a mapping's protocol is asked for in every one
 
     def _expire(self):
         for ext, held in list(self.table.items()):
@@ -714,6 +715,7 @@ class Router:
 
     def getspecificportmapping(self, external, protocol):
         self._expire()
+        self.protocols.append(protocol)
         held = self.table.get(external)
         if held is None:
             return None
@@ -723,6 +725,7 @@ class Router:
     def addportmapping(self, external, protocol, host, port, description, _remote, lease):
         self._expire()
         self.asked.append((external, host, lease))
+        self.protocols.append(protocol)
         if self.permanent_only and lease:
             raise Exception("OnlyPermanentLeasesSupported")
         if self.secure and host != self.here[0]:
@@ -734,6 +737,7 @@ class Router:
         return True
 
     def deleteportmapping(self, external, protocol):
+        self.protocols.append(protocol)
         held = self.table.get(external)
         if held is None:
             raise Exception("NoSuchEntryInArray")
@@ -746,9 +750,11 @@ class Router:
 
 @pytest.fixture
 def moving(monkeypatch):
-    """The routing table's answer toward the router, which the test moves."""
+    """The routing table's answer toward the router, which the test moves —
+    the default route's source with it, as on a home network."""
     here = [WIRED]
     monkeypatch.setattr(upnp_service, "source_toward", lambda host: here[0] if host == GATEWAY else None)
+    monkeypatch.setattr(upnp_service, "default_source", lambda: here[0])
     monkeypatch.setattr(upnp_service, "HAS_UPNP", True)
     return here
 
@@ -1108,9 +1114,10 @@ def test_a_move_heard_before_the_keeper_runs_is_followed_by_its_first_round_wher
     whose runtime said it will (will_keep), is the keeper's alone to tell —
     the runtime tells nothing (address_moved True), where it used to tell it
     too, while the router still led to the address of before. The keeper's
-    first round, at once, renews: it follows — and tells — only where the
-    mapping made before it still names the address of before; where the
-    open already saw the new one it is told nothing again."""
+    first round, at once, renews: it follows only where the mapping made
+    before it still names the address of before, and tells the move either
+    way, once — the runtime's open told the mapping it made, never the move
+    (the DHT's keys again; review round 1 of NET-ADDR-2)."""
     router = _routed(monkeypatch, Router(moving, secure=False))
     upnp = UPnPService(ports=[8801])
     upnp.will_keep()                                     # the runtime keeps what it opens
@@ -1145,10 +1152,8 @@ def test_a_move_heard_before_the_keeper_runs_is_followed_by_its_first_round_wher
         return heard
     heard = asyncio.run(scene())
     assert router.table[8801][:2] == (WIFI, 8801)
-    if seen_by_the_open:
-        assert rounds == [(False, (True, False))] and heard == []        # a renewal, nothing to tell
-    else:
-        assert rounds == [(False, (True, True))] and heard == [("followed", 8801)]
+    assert rounds == [(False, (True, not seen_by_the_open, True))]     # a renewal; it follows where it must
+    assert heard == [("followed", 8801)]
 
 
 # -- one move, told once (B-474) ---------------------------------------------------------
@@ -1238,30 +1243,123 @@ def test_a_runtime_that_keeps_nothing_tells_a_move_itself(moving, monkeypatch):
     upnp = UPnPService(ports=[8801])
     upnp.open_ports()
     assert upnp.address_moved() is False and upnp._check is False
+    upnp.will_keep()
+    upnp.route_lost()
+    assert _kept(upnp, lambda loop: None, rounds_back=0) == []        # a keeper that ran, and ended
+    assert upnp.address_moved() is False and upnp._check is False and upnp._owed is False
 
 
-def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, monkeypatch):
+def test_a_move_during_a_renewals_calls_is_the_words_round_to_tell(moving, monkeypatch):
+    """The cable pulled while a renewal asks the router, after it read the
+    address: the renewal renews at the address it read and tells nothing —
+    where this node stands is what the round read, never a read after its
+    calls, which told a move the router did not know yet (a probe while it
+    still led to the cable's address). The word's round follows it and
+    tells it, once."""
+    router = _routed(monkeypatch, Router(moving, secure=False))
+    upnp = UPnPService(ports=[8801])
+    upnp.open_ports()
+    upnp._renew_at = 0.0                                 # the renewal is due
+
+    def scene(loop):
+        real_add = router.addportmapping
+
+        def add_meets_the_move(*args):
+            done = real_add(*args)
+            if moving[0] == WIRED:
+                moving[0] = WIFI                         # the cable out as the router answers
+                loop.call_soon_threadsafe(upnp.address_moved)
+            return done
+        router.addportmapping = add_meets_the_move
+    assert _kept(upnp, scene, rounds_back=2) == [("followed", 8801)]
+    assert router.table[8801][:2] == (WIFI, 8801)
+
+
+@pytest.mark.parametrize("renewed_in_between", [False, True])
+def test_a_route_back_at_the_address_of_before_is_told_once(moving, monkeypatch, renewed_in_between):
+    """No route for a while, then the same address again (a router's
+    reboot, a lid closed): nothing this node stands on moved, but the keys
+    the DHT held may have lapsed meanwhile — the watch tells the route back
+    as a move, and the keeper tells it, once, whether a renewal or the word
+    meets it first."""
+    router = _routed(monkeypatch, Router(moving, secure=False))
+    upnp = UPnPService(ports=[8801])
+    upnp.will_keep()
+    upnp.open_ports()
+
+    def scene(loop):
+        real_due, real_round, said = upnp._until_due, upnp._keep_round, []
+
+        def back_after_the_outage():
+            upnp.route_lost()
+            if renewed_in_between:
+                upnp._renew_at = 0.0                     # a renewal meets the route back first
+                upnp._wake.set()
+            else:
+                upnp.address_moved()
+
+        def due():
+            if not said:
+                said.append(1)
+                loop.call_soon(back_after_the_outage)
+            return real_due()
+
+        def the_word_once_more(moved):
+            held = real_round(moved)
+            if len(said) == 1:
+                said.append(2)                           # the word after the renewal, or heard again
+                loop.call_soon_threadsafe(upnp.address_moved)
+            return held
+        upnp._until_due, upnp._keep_round = due, the_word_once_more
+    assert _kept(upnp, scene, rounds_back=2) == [("followed", 8801)]
+    assert router.table[8801][:2] == (WIRED, 8801)
+
+
+@pytest.mark.parametrize("router_first", [True, False])
+def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, monkeypatch, router_first):
     """B-476: the ISP hands the router another external address, and no LAN
     address moves. A discovery alone read it before: the old one stayed
     named to the directory, and beside the one the DHT's peers now see, the
     verdict's local tell said "cgnat" wherever the probe had no answer (the
-    master away) — announces held, relays taken. The renewal asks again; the
-    change is told as a move."""
+    master away) — announces held, relays taken, for the 6 h to the next
+    check. Now the renewal reads it (a change told as a move: the verdict
+    asked), and the DHT's peers seeing another address asks the verdict too
+    — the two reads come minutes apart, in either order, and the second
+    one's ask finds them agreeing (review round 1 of NET-ADDR-2)."""
+    from desktop.p2p import dht_service
     from desktop.p2p.chat_client import public_addresses, upnp_heuristic
+    Ext = type("Ext", (), {})
+    monkeypatch.setattr(dht_service, "lt", SimpleNamespace(external_ip_alert=Ext), raising=False)
+
+    def seen(address):
+        alert = Ext()
+        alert.external_address = address
+        return alert
     router = _routed(monkeypatch, Router(moving))
     wan = ["145.40.1.2"]
     router.externalipaddress = lambda: wan[0]
     upnp = UPnPService(ports=[8801], declared=lambda: 8801)
     upnp.open_ports()
-    dht = SimpleNamespace(observed_external_ip="145.40.1.2")
-    assert upnp_heuristic(upnp, dht) is None
+    dht, asked = dht_service.DHTService(sharing_enabled=lambda: True), []
+    dht.set_seen_elsewhere_listener(lambda: asked.append(upnp_heuristic(upnp, dht)))
+    dht._handle_alert(seen("145.40.1.2"))
+    assert asked == [] and upnp_heuristic(upnp, dht) is None       # a first sighting asks nothing
     upnp._renew_at = 0.0                                 # the renewal is due
 
     def scene(loop):
-        wan[0] = dht.observed_external_ip = "93.184.216.34"             # the ISP's new address, seen by the DHT
-    assert _kept(upnp, scene, rounds_back=1) == [("followed", 8801)]
+        wan[0] = "93.184.216.34"                         # the ISP's new address
+        if not router_first:
+            dht._handle_alert(seen("93.184.216.34"))     # the DHT's peers see it before the renewal reads it
+    told = _kept(upnp, scene, rounds_back=1)
+    assert told == [("followed", 8801)]                  # the verdict asked: the router's read of it
+    if router_first:
+        assert asked == []
+        dht._handle_alert(seen("93.184.216.34"))         # minutes later, the DHT's voters agree
+        assert asked == [None]                           # and the verdict asked again finds no tell
+    else:                                                # the DHT's ask met the router's old read: a
+        assert [status for status, _ in asked] == ["cgnat"]     # moment's "cgnat", which the renewal's ask ends
     assert upnp.external_ip == "93.184.216.34"
-    assert upnp_heuristic(upnp, dht) is None                            # no "cgnat" with the probe unanswered
+    assert upnp_heuristic(upnp, dht) is None             # the second ask's: no "cgnat", the probe unanswered
     assert public_addresses(upnp, dht) == frozenset({"93.184.216.34"})
 
 
@@ -1289,46 +1387,51 @@ class _Fed:
         pass
 
 
-async def _until(condition, seconds=10):
-    async def met():
-        while not condition():
-            await asyncio.sleep(0.01)
-    await asyncio.wait_for(met(), seconds)
-
-
 @pytest.mark.parametrize("proto", ["TCP", "UDP"])
 def test_portmap_keep_follows_this_machines_address_with_the_nodes_lease(moving, monkeypatch, proto):
     """`map --keep`, the way a bridge-networked Docker node's peer port is
     mapped from its host: the node's own keeper holds the mapping — the
-    lease, never one for good, renewed — and follows this machine's address
-    when the system says it moved: the mapping to the address it left
-    removed where the router lets it, the same external port asked for at
-    the new one. Before, it re-asserted the address of its start and, after
-    a move, exited "lost the mapping"."""
+    lease, never one for good, a TCP one only while the port answers as the
+    peer surface, asked before each map — and follows this machine's
+    address when the system says it moved: the mapping to the address it
+    left removed where the router lets it, the same external port asked for
+    at the new one, in the protocol asked. Before, it re-asserted the
+    address of its start and, after a move, exited "lost the mapping"."""
     from desktop.p2p.lan_address import AddressWatch
     router = _routed(monkeypatch, Router(moving, secure=False))
-    protocols = []
-    real_add = router.addportmapping
+    events, real_add = [], router.addportmapping
 
-    def add(external, protocol, *rest):
-        protocols.append(protocol)
-        return real_add(external, protocol, *rest)
+    def add(external, protocol, host, *rest):
+        events.append(("add", host))
+        return real_add(external, protocol, host, *rest)
     router.addportmapping = add
-    monkeypatch.setattr(portmap, "answers_as_peer_surface", lambda port: True)
+    monkeypatch.setattr(portmap, "answers_as_peer_surface", lambda port: events.append("gate") or True)
     feed, source = _Fed(), [WIRED]
     monkeypatch.setattr(portmap, "AddressWatch", lambda moved: AddressWatch(moved, feed=feed, source=lambda: source[0]))
     assert portmap.add_mapping(router, 8801, 8801, proto, portmap.LEASE_DURATION, "")    # the map before --keep
+    events.clear()
 
     async def scene():
+        back = asyncio.Event()
+
+        class Watched(UPnPService):
+            def _until_due(self):
+                back.set()                               # the keeper at its wait: its round done
+                return super()._until_due()
+        monkeypatch.setattr(portmap, "UPnPService", Watched)
         task = asyncio.create_task(portmap._keep(router, 8801, 8801, proto, ""))
-        await _until(lambda: feed.news is not None and len(router.asked) == 2)          # heard, and held
+        await asyncio.wait_for(back.wait(), 10)          # opened, and the watch listening
+        back.clear()
         moving[0] = source[0] = WIFI                     # the cable out, Wi-Fi on the same network
         feed.news()
-        await _until(lambda: router.table.get(8801, ("",))[0] == WIFI)
+        await asyncio.wait_for(back.wait(), 10)          # the move followed
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
     asyncio.run(scene())
+    gate = ["gate"] if proto == "TCP" else []
+    assert events == [*gate, ("add", WIRED), *gate, ("add", WIFI)]
     assert router.removed == [8801]                      # its mapping to the address left
+    assert router.table[8801][:2] == (WIFI, 8801)
     assert {ext for ext, _, _ in router.asked} == {8801} and {lease for _, _, lease in router.asked} == {600}
-    assert set(protocols) == {proto}
+    assert set(router.protocols) == {proto}

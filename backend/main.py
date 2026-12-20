@@ -488,12 +488,12 @@ async def _map_peer_port() -> None:
     if not _upnp.is_available:
         logger.info("UPnP: miniupnpc not installed — the peer port is not mapped")
         return
-    # Before the first await: the LAN address's watch, started after this
-    # task, tells every move to the keeper from its first word on
-    # (_lan_moved) — one heard while the surface is not ready yet or the
-    # open runs is the keeper's first round's to follow and tell
-    _upnp.will_keep()
     await _peer_ready.wait()
+    # A move heard from here on is the keeper's to follow and tell — one
+    # while the open runs, its first round's (_lan_moved). Said only once
+    # the surface listens: a surface that never does runs no keeper, and
+    # its runtime tells each move itself as before
+    _upnp.will_keep()
     if await asyncio.to_thread(_upnp.open_ports):
         _peer_port_mapped(_announce_port())
     await _upnp.keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)
@@ -519,15 +519,28 @@ def _peer_port_followed(ext: Optional[int]) -> None:
         _dht_service.reannounce_now()
 
 
+def _seen_elsewhere() -> None:
+    """The DHT's peers see this host at another internet address (the
+    ISP's change): the verdict is asked again, its local tell comparing it
+    with the router's (DHTService.set_seen_elsewhere_listener)."""
+    from p2p_chat import chat_client
+    client = chat_client()
+    if client is not None:
+        client.recheck_reachability()
+
+
 async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
     """The address this host's default route leaves from moved
     (desktop/p2p/lan_address.AddressWatch): what was set up at the old one
     is set up at the new. The LAN beacon goes out from it now; the router's
     mapping follows in its keeper — running, or to run (_map_peer_port) —
     which then re-announces and asks the verdict (_peer_port_followed);
-    with no keeper (no miniupnpc), both are asked here. No default route is
-    nowhere to set anything up: the next route is a move again."""
+    with no keeper (no miniupnpc, or the peer surface not listening yet),
+    both are asked here. No default route is nowhere to set anything up:
+    the next route is a move again, for the keeper too (route_lost)."""
     if new is None:
+        if _upnp is not None:
+            _upnp.route_lost()
         return
     if _lan_discovery is not None:
         _lan_discovery.beacon_now()
@@ -1408,6 +1421,7 @@ async def lifespan(app: FastAPI):
                 _dht_service.set_client_announcers_listener(admissions.announced)
             except Exception as e:
                 logger.warning(f"relay announce callbacks failed: {e}")
+            _dht_service.set_seen_elsewhere_listener(_seen_elsewhere)
 
             async def _dht_online() -> None:
                 """Everything that needs a bootstrapped routing table — the

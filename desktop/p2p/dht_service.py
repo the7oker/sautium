@@ -357,6 +357,7 @@ class DHTService:
         # External IP as DHT peers see us (external_ip_alert) — the
         # router-WAN vs world-view mismatch is a CGNAT tell.
         self.observed_external_ip: Optional[str] = None
+        self._seen_elsewhere_cb: Optional[Callable[[], None]] = None
         self._session: Optional[object] = None  # lt.session
         self._announced: set[str] = set()  # artist UUIDs currently announced
         self._user_invite_code: Optional[str] = None  # user's invite code
@@ -655,6 +656,17 @@ class DHTService:
         node's announce of a relay client's key — at its first announce and
         at every re-announce. On the loop the alerts are read on."""
         self._client_announcers_cb = cb
+
+    def set_seen_elsewhere_listener(self, cb: Callable[[], None]) -> None:
+        """`cb()` when the DHT's peers come to see this node at another
+        internet address than they did — never at the first sighting, which
+        the verdict's first check, after the start settles, reads. The
+        verdict's local tell compares that address with the router's, and
+        the router's is read again at each renewal (UPnPService): after the
+        ISP's change the two meet only once both are read, whichever comes
+        second, so each asks the verdict again — the DHT's here. On the loop
+        the alerts are read on."""
+        self._seen_elsewhere_cb = cb
 
     async def announce_client(self, invite_code: str, pubkey: str):
         """Announce a relay CLIENT from this node (Phase D): its invite, which
@@ -988,7 +1000,12 @@ class DHTService:
     def _handle_alert(self, alert):
         """Handle a libtorrent alert."""
         if isinstance(alert, lt.external_ip_alert):
-            self.observed_external_ip = str(alert.external_address)
+            seen, before = str(alert.external_address), self.observed_external_ip
+            self.observed_external_ip = seen
+            if before is not None and seen != before:
+                logger.info("DHT: peers see this node at %s now (it was %s)", seen, before)
+                if self._seen_elsewhere_cb is not None:
+                    self._seen_elsewhere_cb()
             return
         if isinstance(alert, lt.dht_get_peers_reply_alert):
             ih_hex = alert.info_hash.to_string().hex()

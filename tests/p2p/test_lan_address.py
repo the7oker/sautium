@@ -572,9 +572,13 @@ def test_the_launcher_follows_a_move(keeper):
         assert calls.said == ["beacon_now", "address_moved", "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     asyncio.run(manager._lan_moved(WIFI, None))
-    assert calls.said == []                             # no route: nothing to set up
+    assert calls.said == ["route_lost"]                 # no route: nothing to set up, the next route told
+    calls.said.clear()
     manager._mapping_followed(8801)
     assert calls.said == ["set_announce_port", "recheck_reachability", "reannounce_now"]
+    calls.said.clear()
+    manager._seen_elsewhere()                           # the DHT's peers see another internet address
+    assert calls.said == ["recheck_reachability"]
 
 
 def test_the_launcher_starts_the_watch_beside_the_keeper_and_stops_it():
@@ -587,6 +591,7 @@ def test_the_launcher_starts_the_watch_beside_the_keeper_and_stops_it():
     # while the first mapping is made is the keeper's alone to tell
     assert source.index("self._upnp.will_keep()") < source.index("AddressWatch(self._lan_moved).run()") \
         < source.index("self._upnp.open_ports")
+    assert "set_seen_elsewhere_listener(self._seen_elsewhere)" in source
 
 
 def _main(monkeypatch):
@@ -615,33 +620,50 @@ def test_a_host_networked_node_follows_a_move(monkeypatch, keeper):
         assert calls.said == ["beacon_now", "address_moved", "recheck_reachability", "reannounce_now"]
     calls.said.clear()
     asyncio.run(main._lan_moved(WIFI, None))
-    assert calls.said == []
+    assert calls.said == ["route_lost"]
+    calls.said.clear()
     main._peer_port_followed(8801)
     assert calls.said == ["set_announce_port", "recheck_reachability", "reannounce_now"]
+    calls.said.clear()
+    main._seen_elsewhere()
+    assert calls.said == ["recheck_reachability"]
     source = inspect.getsource(main)
     assert "AddressWatch(_lan_moved).run()" in source and \
-        "keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)" in source
+        "keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)" in source and \
+        "set_seen_elsewhere_listener(_seen_elsewhere)" in source
 
 
-def test_a_host_networked_node_says_its_keeper_before_it_waits_for_the_surface(monkeypatch):
-    """B-474's second window: the Docker node's watch hears a move while
-    its peer surface is not ready yet, or while the first mapping is made —
-    the keeper is said before the first await, so that move is the keeper's
-    first round's to tell, never the runtime's as well."""
+def test_a_host_networked_node_says_its_keeper_once_its_surface_listens(monkeypatch):
+    """B-474's second window: a move heard while the first mapping is made
+    is the keeper's first round's to tell, never the runtime's as well — so
+    the keeper is said before the open. Not before the peer surface
+    listens: one that never does runs no keeper, and a move meanwhile is
+    the runtime's own to tell (review round 1 of NET-ADDR-2)."""
     main = _main(monkeypatch)
-    calls = Calls(True)
+
+    class Kept(Calls):
+        async def keep_mapped(self, *_a):
+            self.said.append("keep_mapped")
+            self.running.set()
+            await asyncio.Event().wait()
+    calls = Kept(True)
     monkeypatch.setattr(main, "_upnp", calls)
     monkeypatch.setattr(main, "_peer_ready", asyncio.Event())
 
     async def scene():
+        calls.running = asyncio.Event()
         task = asyncio.create_task(main._map_peer_port())
         await _settle()
-        said = list(calls.said)
+        waiting = list(calls.said)
+        main._peer_ready.set()
+        await asyncio.wait_for(calls.running.wait(), 10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        return said
-    assert asyncio.run(scene()) == ["will_keep"]                       # and then it waits for the surface
+        return waiting, calls.said
+    waiting, said = asyncio.run(scene())
+    assert waiting == []                                 # the surface not listening: no keeper said
+    assert said == ["will_keep", "open_ports", "keep_mapped"]
 
 
 def _dht(monkeypatch):

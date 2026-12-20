@@ -714,19 +714,27 @@ read: a burst is one reading, and news that comes later asks again. Then:
 
 One move is told once (since 2026-12-21, NET-ADDR-2, B-474). The keeper
 tells a round, with its re-announce and its probe, only where the node stands
-somewhere other than its runtime was last told. That is the default route's
-source, the address its mappings name, and the router (its external address
-and control URL); the runtime was last told after its open, after a recheck
-that changed a mapping, or by the keeper's last telling
-(`UPnPService._position`). So a move a renewal found and the system's word
-for it a moment later are told once. A VPN made the default route moves no
-mapping and is still told: the DHT and the master's probe see the tunnel's
-address from then on. A runtime that keeps the mapping says so before its
-first open (`UPnPService.will_keep`). A move heard before its keeper runs
-(while the peer surface is not ready yet, or while the first mapping is made)
-is then that keeper's first round's to follow and tell, never the runtime's
-as well. Before, the runtime told it too, while the router still led to the
-address of before, and that probe could turn the verdict unreachable.
+somewhere other than its runtime was last told (`UPnPService._position`):
+the default route's source, the address its mappings name, and the router
+(its external address and control URL).
+- The runtime was last told after its open, after a recheck that changed a
+  mapping, or by the keeper's last telling.
+- Each part is as the round read it. The source is read with the address the
+  round maps, never after its calls to the router: a move during them is the
+  next round's. So a move a renewal found and the system's word for it a
+  moment later are told once.
+- A VPN made the default route moves no mapping and is still told: the DHT and
+  the master's probe see the tunnel's address from then on.
+- A runtime that keeps the mapping says so as it opens it
+  (`UPnPService.will_keep`), and the Docker node only once its peer surface
+  listens. A move heard before its keeper runs (while the first mapping is
+  made) is then that keeper's first round's to follow and tell, never the
+  runtime's as well. The open tells the mapping it made, and the first round
+  tells the move. Before, the runtime told it too, while the router still led
+  to the address of before, and that probe could turn the verdict
+  unreachable.
+- A route back after none is told once (`UPnPService.route_lost`), even at the
+  address of before: the DHT's keys may have lapsed meanwhile.
 
 A renewal also reads the router's external address again (since 2026-12-21,
 NET-ADDR-2, B-476). An ISP that hands the router another address moves no
@@ -734,8 +742,23 @@ LAN address, and only a discovery read it before. The old address then
 stayed named to the directory (`chat_client.public_addresses`). Beside the
 address the DHT's peers saw, it made the verdict's local tell say "cgnat"
 (`upnp_heuristic`) wherever the probe had no answer (the master away), so
-announces were held and relays taken. A change is told as a move. A router
-that does not say, or says no address (its WAN down), changes nothing.
+announces were held and relays taken until the next check, 6 hours on.
+- A change is told as a move. A router that does not say, or says no address
+  (its WAN down), changes nothing.
+- The DHT's peers seeing this node at another address asks the verdict too
+  (`DHTService.set_seen_elsewhere_listener`, never at the first sighting).
+  The two reads come minutes apart in either order, and the second one's ask
+  finds them agreeing.
+
+What the follow does not see:
+- a VPN carrying the default route (only the address toward the router can
+  be mapped, and inbound through the router does not reach a full tunnel);
+- a sleep past the lease with the route kept (the monotonic clock stops in
+  suspend, so the first renewal after it is late by the sleep);
+- the media and GENA addresses a queue or a renderer's subscription was
+  given before a move;
+- `portmap map --pcp`'s mapping, asked once for PCP's 2 hours and never
+  renewed or followed (`--keep` holds a UPnP mapping only).
 
 A renewal that finds the router spoken to from another address than its
 mappings name follows in the same way: this covers a move the system did
@@ -748,9 +771,9 @@ at most; it was an hour until 2026-12-16. Past a lease of the move, a
 mapping the router still holds at the address left is never removed or
 waited for. A router that ignores the lease asked (some IGDv1) may keep it
 until the router lets it go, so since 2026-12-21 the declared port's error
-names that address as the one this node left, not as a stranger's. A router that maps only for good (UPnP error
-725) gets no mapping, said once at `warning`. A permanent mapping would
-outlive the node, and after a move would lead to whoever next holds the
+names that address as the one this node left, not as a stranger's. A
+router that maps only for good (UPnP error 725) gets no mapping, said once
+at `warning`. A permanent mapping would outlive the node, and after a move would lead to whoever next holds the
 address it left. With no mapping the node announces its own port, and the
 probe's verdict at that port stands. The DHT's announces let out again
 by a verdict (the gate opening) go at once, not at the keys cycle's next
