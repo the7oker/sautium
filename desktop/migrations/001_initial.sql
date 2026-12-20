@@ -3728,8 +3728,10 @@ CREATE TABLE IF NOT EXISTS pending_key_rotations (
 -- An invite this node mailed: the address, and the invite's id (the hash of
 -- the single-use token its mail carried, which the Worker keeps the invite
 -- under); `taken_at` once a pickup has added whoever accepted it. A row
--- without an id predates the token and never matches an acceptance (049,
--- 2026-11-07).
+-- without an id never matches an acceptance: one that predates the token
+-- (049, 2026-11-07), or since 2026-12-21 (B-457) an invite reserved under
+-- the token that asked for it and still being sent, or one whose process
+-- stopped between the Worker's send and the id's write.
 CREATE TABLE IF NOT EXISTS sent_invites (
     id SERIAL PRIMARY KEY,
     to_email VARCHAR(255) NOT NULL,

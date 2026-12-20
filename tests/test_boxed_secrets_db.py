@@ -26,16 +26,21 @@ serve mode):
   that outlasts a sign-out asks it once more at its write, so one queued
   behind the node's busy threads past both checks is refused there too
   (AUTH-LOWS-2);
+- what a token started ends with it: an agent's sign-in, the Last.fm flow
+  (AUTH-LOWS-3), a chat turn, its CLI's whole process tree included (B-456);
+  an invite is reserved under its token before the Worker mails it (B-457);
 - no secret appears in a log line at any level."""
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -162,6 +167,7 @@ def node(request, scratch_dsn, tmp_path, monkeypatch, caplog):
                                                                        anonymous=anonymous),
                                            "pubkey": pubkey})
     monkeypatch.setattr(device_auth, "_expected_pubkey", lambda: pubkey)
+    monkeypatch.setattr(device_auth, "_account_id_cache", None)     # this node's account, read at its first ask
     monkeypatch.setattr(device_auth, "_doors", {name: {"failures": 0, "shut_until": 0.0, "in_flight": 0}
                                               for name in ("login", "signed")})
     monkeypatch.setattr(device_auth, "_derive_in_flight", 0)
@@ -1433,6 +1439,130 @@ def _reports(dsn):
         return cur.fetchall()
 
 
+# -- an invite is decided under its token before it is sent (B-457) -----------
+
+def _invites(dsn):
+    with psycopg2.connect(dsn) as c, c.cursor() as cur:
+        cur.execute("SELECT to_email, invite_id::text FROM sent_invites ORDER BY id")
+        return cur.fetchall()
+
+
+def _open_invite(dsn, invite_id) -> bool:
+    from desktop.p2p import email_verify
+    with psycopg2.connect(dsn) as c:
+        return email_verify.is_open_invite(c, invite_id)
+
+
+def _invite_client(node, monkeypatch, *ahead):
+    """The P2P routes behind the signing middleware, `ahead` of the routes
+    (between the door and the act), and a send of an invite to the
+    stranger's address signed with the device token of now."""
+    import auth_hmac
+    _an_invite_to_send(node, monkeypatch)
+    app = FastAPI()
+    app.include_router(p2p.router)
+    for middleware in ahead:
+        app.add_middleware(middleware)
+    app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+    client = TestClient(app)
+    path, body = "/api/p2p/invite-by-email", json.dumps({"to_email": "stranger@example.net"}).encode()
+
+    def send():
+        key = device_auth.current_token(auth_router._secret()).encode()
+        return client.post(path, content=body, headers=_headers("POST", path, body, key))
+    return send
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_an_invite_whose_token_ended_before_its_reservation_sends_no_mail_and_its_resend_one(node, link_node,
+                                                                                             monkeypatch):
+    """The sign-out lands between the door and the invite's reservation: the
+    reservation is refused with the door's 401, and nothing has left the
+    node. The owner's page resends under its new token: one mail, and the
+    invite it names is the node's. Before, the Worker's send came first: the
+    refused invite had mailed already, and the resend mailed again."""
+    send = _invite_client(link_node, monkeypatch, _EndsPastTheDoor)
+    r = send()
+    assert (r.status_code, r.headers["x-sautium-auth-error"]) == (401, "bad-sig")
+    assert link_node.sent == [] and _invites(node.dsn) == []
+    again = send()
+    assert again.status_code == 200, again.text
+    assert link_node.sent == ["/send-invite"]
+    [(to, invite_id)] = _invites(node.dsn)
+    assert to == "stranger@example.net" and _open_invite(node.dsn, invite_id)
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_an_invite_whose_token_ends_during_the_send_stands(node, link_node, monkeypatch):
+    """The sign-out lands while the Worker sends: the invite was decided
+    under a token of now, and stands as an act committed before a sign-out
+    does — one mail, its id kept, no refusal for the page to resend."""
+    send = _invite_client(link_node, monkeypatch)
+    sends = p2p._worker_post
+
+    async def signed_out_meanwhile(path, payload):
+        await asyncio.to_thread(device_auth.bump_epoch)
+        return await sends(path, payload)
+    monkeypatch.setattr(p2p, "_worker_post", signed_out_meanwhile)
+    r = send()
+    assert r.status_code == 200, r.text
+    assert link_node.sent == ["/send-invite"]
+    [(_to, invite_id)] = _invites(node.dsn)
+    assert _open_invite(node.dsn, invite_id)
+
+
+class _Stopped(BaseException):
+    """The process stopping: nothing after it runs, no handler of the
+    route's catches it."""
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_an_invite_whose_process_stops_between_the_send_and_its_id_leaves_an_inert_row(node, monkeypatch):
+    """The mail went out, and the process stopped before the Worker's id was
+    written: the reservation stays with no id. It matches no acceptance —
+    the first mail's link adds nobody here — and holds nothing back: the
+    page said the node did not answer, and the owner's resend sends a mail
+    whose invite is the node's."""
+    _an_invite_to_send(node, monkeypatch)
+    sends, mailed = p2p._worker_post, []
+
+    async def mails_then_stops(path, payload):
+        mailed.append((await sends(path, payload))["invite_id"])
+        raise _Stopped()
+    monkeypatch.setattr(p2p, "_worker_post", mails_then_stops)
+    request = p2p.InviteByEmailRequest(to_email="stranger@example.net")
+    host = SimpleNamespace(state=SimpleNamespace(signer="host"))
+    with pytest.raises(_Stopped):
+        asyncio.run(p2p.invite_by_email(host, request))
+    assert node.sent == ["/send-invite"]
+    assert _invites(node.dsn) == [("stranger@example.net", None)]
+    assert not _open_invite(node.dsn, mailed[0])
+    monkeypatch.setattr(p2p, "_worker_post", sends)
+    assert asyncio.run(p2p.invite_by_email(host, request))["status"] == "sent"
+    assert node.sent == ["/send-invite", "/send-invite"]
+    (_first, (_to, invite_id)) = _invites(node.dsn)
+    assert _invites(node.dsn)[0] == ("stranger@example.net", None)
+    assert _open_invite(node.dsn, invite_id)
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("worker_says", ["busy", "refused", "nothing"])
+def test_an_invite_the_worker_refused_or_left_unanswered_takes_its_reservation_back(node, monkeypatch, worker_says):
+    _an_invite_to_send(node, monkeypatch)
+    from fastapi import HTTPException
+
+    async def unsent(path, payload):
+        if worker_says == "busy":
+            raise HTTPException(status_code=429, detail="busy")
+        return {"error": "Too many invites today"} if worker_says == "refused" else None
+    monkeypatch.setattr(p2p, "_worker_post", unsent)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(p2p.invite_by_email(SimpleNamespace(state=SimpleNamespace(signer="host")),
+                                        p2p.InviteByEmailRequest(to_email="stranger@example.net")))
+    assert refused.value.status_code == {"busy": 429, "refused": 400, "nothing": 502}[worker_says]
+    assert _invites(node.dsn) == []
+
+
 # -- what a token started ends with it (AUTH-LOWS-3) ------------------------------
 
 @pytest.mark.parametrize("node", ["password"], indirect=True)
@@ -1639,6 +1769,315 @@ def test_a_lastfm_link_the_hosts_key_started_outlasts_a_sign_out_and_no_reader_i
     page = lastfm_flow.back(nonce)
     assert page.status_code == 200 and "<b>listener</b>" in page.text
     assert [k for k, _v in _lastfm_rows(node.dsn)] == ["lastfm.session_key", "lastfm.ticket", "lastfm.username"]
+
+
+# -- a chat turn ends with the token that started it (B-456) ----------------------
+
+TURN_ENDED = "Sign out › All other devices ended this reply. Ask again."
+ASKED = "Find me something"
+# Longer than what the blocks filter holds back for its marker, so some of it
+# streams before the turn's end
+SAID = "Looking through the library for you"
+
+# A stand-in for both agent CLIs' chat turn: it starts a server of its own (as
+# the CLI starts the assistant's MCP server), names both processes, says its
+# first words (SAID) — with FAKE_DONE, its turn's completion too — and stays
+FAKE_TURN = r"""
+import json, os, subprocess, sys, time
+
+args = sys.argv[1:]
+if "--help" in args:
+    sys.exit(0)
+if args[:2] == ["login", "status"]:
+    print("Logged in using ChatGPT", file=sys.stderr)
+    sys.exit(0)
+server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+with open(os.environ["FAKE_TURN_PIDS"], "w", encoding="utf-8") as f:
+    f.write(f"{os.getpid()} {server.pid}")
+if args[:1] == ["exec"]:
+    said = [{"type": "thread.started", "thread_id": "t-1"},
+            {"type": "item.updated", "item": {"id": "i-1", "type": "agent_message", "text": os.environ["FAKE_SAID"]}}]
+else:
+    said = [{"type": "system", "subtype": "init", "session_id": "s-1", "mcp_servers": [], "tools": []},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                "delta": {"type": "text_delta", "text": os.environ["FAKE_SAID"]}}}]
+if os.environ.get("FAKE_DONE"):
+    said.append({"type": "turn.completed", "usage": {}} if args[:1] == ["exec"] else
+                {"type": "result", "subtype": "success", "is_error": False, "session_id": "s-1",
+                 "result": os.environ["FAKE_SAID"]})
+for event in said:
+    print(json.dumps(event), flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def chat_turn(link_node, monkeypatch):
+    """The chat's routes behind the signing middleware, a chat session of
+    their own, and what a turn leaves recorded: every event its run
+    published (`spoke` once it said a word), the support events, the title
+    calls, and `over` once its run left the record. `sender(*ahead)` (`ahead`
+    between the door and the routes) gives `send(provider, key)`: the
+    question asked in the session, signed with `key` — the device token of
+    now unless given — its stream read to its end. `offer(name, provider)`:
+    the one provider registered."""
+    import auth_hmac
+    import providers
+    from desktop.p2p import diag_events
+    from routers import chat
+    with psycopg2.connect(link_node.dsn) as c, c.cursor() as cur:
+        cur.execute("INSERT INTO chat_sessions (title) VALUES (NULL) RETURNING id")
+        session_id = cur.fetchone()[0]
+    published, recorded, titled = [], [], []
+    spoke, over = threading.Event(), threading.Event()
+    publish, left = chat._LiveRun.publish, chat._turn_ended
+
+    def kept(run, sse):
+        published.append(sse)
+        if sse.startswith("event: delta"):
+            spoke.set()
+        publish(run, sse)
+
+    def leaves(sid):
+        left(sid)
+        over.set()
+    monkeypatch.setattr(chat._LiveRun, "publish", kept)
+    monkeypatch.setattr(chat, "_turn_ended", leaves)
+    monkeypatch.setattr(diag_events, "record", lambda conn, kind, data: recorded.append(kind))
+    monkeypatch.setattr(chat, "_generate_session_title", lambda *a: titled.append(a[0]) and None)
+
+    def offer(name, provider):
+        monkeypatch.setattr(providers, "available_providers", lambda: [{"id": name, "name": name, "models": []}])
+        monkeypatch.setattr(providers, "get_provider", lambda asked: provider if asked == name else None)
+
+    def sender(*ahead):
+        app = FastAPI()
+        app.include_router(chat.router)
+        for middleware in ahead:
+            app.add_middleware(middleware)
+        app.add_middleware(auth_hmac.HMACAuthMiddleware, secret_path=auth_hmac.secret_path())
+        client = TestClient(app)
+        path = f"/api/chat/sessions/{session_id}/messages"
+
+        def send(provider, key=None):
+            over.clear()
+            body = json.dumps({"message": ASKED, "provider": provider}).encode()
+            key = key or device_auth.current_token(auth_router._secret()).encode()
+            return client.post(path, content=body, headers=_headers("POST", path, body, key))
+        return send
+
+    def messages():
+        with psycopg2.connect(link_node.dsn) as c, c.cursor() as cur:
+            cur.execute("SELECT role, content FROM chat_messages WHERE session_id = %s ORDER BY id", (session_id,))
+            return cur.fetchall()
+
+    def done():
+        [data] = [json.loads(sse.split("data: ", 1)[1]) for sse in published if sse.startswith("event: done")]
+        return data
+    def agent_session(agent):
+        with psycopg2.connect(link_node.dsn) as c, c.cursor() as cur:
+            cur.execute("SELECT claude_session_id, codex_thread_id FROM chat_sessions WHERE id = %s", (session_id,))
+            claude_sid, thread_id = cur.fetchone()
+            return claude_sid if agent == "claude_code" else thread_id
+    return SimpleNamespace(sender=sender, offer=offer, messages=messages, done=done, agent_session=agent_session,
+                           spoke=spoke, over=over, recorded=recorded, titled=titled)
+
+
+class _TurnProcesses:
+    """The stand-in CLI's processes (FAKE_TURN), each held by a pidfd from
+    the moment its pid is read: a wait on its end and the kill at the
+    test's end reach that process, never a pid used again."""
+
+    def __init__(self, path):
+        self.path, self.fds = path, []
+
+    def read(self) -> list:
+        self.fds = [os.pidfd_open(int(pid)) for pid in self.path.read_text().split()]
+        return self.fds
+
+    def ended(self, fd: int, within: float) -> bool:
+        """Whether the process ended (one not yet reaped counts), waiting
+        up to `within` seconds for its end."""
+        import select
+        return bool(select.select([fd], [], [], within)[0])
+
+
+@pytest.fixture
+def turn_processes(tmp_path, monkeypatch):
+    """The stand-in CLI's processes; any still running at the test's end is
+    killed there, so no turn of a failed test speaks into the next one."""
+    held = _TurnProcesses(tmp_path / "pids")
+    monkeypatch.setenv("FAKE_TURN_PIDS", str(held.path))
+    monkeypatch.setenv("FAKE_SAID", SAID)
+    yield held
+    if not held.fds and held.path.exists():
+        for pid in held.path.read_text().split():
+            with contextlib.suppress(ProcessLookupError):
+                held.fds.append(os.pidfd_open(int(pid)))
+    for fd in held.fds:
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        os.close(fd)
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+@pytest.mark.parametrize("signer", ["device", "host"])
+def test_an_api_turn_whose_token_is_signed_out_stops_before_its_next_tool_and_model_call(
+        node, link_node, chat_turn, monkeypatch, provider, signer):
+    """B-456: Sign out › "All other devices" lands while the turn a device
+    started runs its first tool: that tool completes (a request already
+    sent), and the turn asks for nothing more — not the second tool the
+    model asked for in the same answer, not the model again. Its reply keeps
+    what it said, its last paragraph the end's words, which its `done`
+    carries as the stream says a provider's failure; no failure is kept for
+    support and no title is asked for. Every paired browser holds the one
+    token, so it is the owner's own turn as well. One the host's key started
+    is ended by no change and runs to its end. Before, a turn a signed-out
+    device started ran to its end, its tools included: what it asked the
+    assistant to do still happened."""
+    import tools.executor
+    from providers.anthropic_provider import AnthropicProvider
+    from providers.openai_provider import OpenAIProvider
+    from tests.fake_model_api import FakeModelApi
+    ran, signed_out = [], []
+
+    def tool(name, args):
+        ran.append(args["note"])
+        if len(ran) == 1:
+            r, _ = _signed(link_node, "/api/auth/logout-all", {})
+            signed_out.append(r.status_code)
+        return "{}"
+    monkeypatch.setattr(tools.executor, "execute_tool", tool)
+    script = [{"text": "Looking.", "tools": [{"tool": "search_tracks", "input": {"note": "first"}},
+                                             {"tool": "search_tracks", "input": {"note": "second"}}]},
+              {"text": " Found it."}]
+    with FakeModelApi(script) as api:
+        if provider == "anthropic":
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", api.url)
+            chat_turn.offer(provider, AnthropicProvider(api_key="test-key"))
+        else:
+            chat_turn.offer(provider, OpenAIProvider(api_key="test-key", base_url=f"{api.url}/v1"))
+        r = chat_turn.sender()(provider, None if signer == "device" else auth_router._secret())
+        assert r.status_code == 200, r.text
+        assert chat_turn.over.wait(30)
+        asked = len(api.requests)
+    assert signed_out == [200]
+    if signer == "device":
+        assert (ran, asked) == (["first"], 1)
+        assert chat_turn.messages() == [("user", ASKED), ("assistant", f"Looking.\n\n— {TURN_ENDED}")]
+        assert chat_turn.done()["provider_error"] == TURN_ENDED
+        assert chat_turn.titled == []
+    else:
+        assert (ran, asked) == (["first", "second"], 2)
+        assert chat_turn.messages() == [("user", ASKED), ("assistant", "Looking. Found it.")]
+        assert "provider_error" not in chat_turn.done()
+        assert chat_turn.titled == [ASKED]
+    assert "chat.error" not in chat_turn.recorded
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="a session's process group, the POSIX half of the kill; pidfds are Linux's")
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+@pytest.mark.parametrize("agent", ["claude_code", "codex"])
+@pytest.mark.parametrize("completed", [False, True])
+def test_a_cli_turn_whose_token_is_signed_out_ends_with_every_process_it_started(
+        node, link_node, chat_turn, codex, turn_processes, tmp_path, monkeypatch, agent, completed):
+    """B-456: the CLI's turn under way at Sign out › "All other devices" is
+    killed with the whole of what it started — the assistant's MCP server
+    among it, whose tools reach the backend under the host's key, which no
+    sign-out ends — and its reply keeps the words it had said, then the
+    end's words. Before, the CLI ran on, and its server with it. A turn that
+    had completed (its result said, the CLI not yet gone) is killed as well,
+    and is a reply as any other: its session kept, its title asked for."""
+    import claude_code_runner as runner
+    import codex_runner
+    from providers.claude_code import ClaudeCodeProvider
+    from providers.codex import CodexProvider
+    from test_agent_signin import _script
+    exe = _script(tmp_path / "agent-turn", FAKE_TURN)
+    if completed:
+        monkeypatch.setenv("FAKE_DONE", "1")
+    monkeypatch.setattr(runner, "_resolve_claude_executable", lambda: str(exe))
+    monkeypatch.setattr(runner, "spawn_kwargs", lambda env: {"env": env})
+    monkeypatch.setattr(runner, "agent_workdir", lambda name: tmp_path)
+    monkeypatch.setattr(claude_code, "auth", claude_code.AgentAuth("Claude Code", claude_code._cli_status))
+    monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: exe)
+    for module in (runner, codex_runner):
+        monkeypatch.setattr(module, "library_turn", contextlib.nullcontext)
+    chat_turn.offer(agent, ClaudeCodeProvider() if agent == "claude_code" else CodexProvider())
+    send, answered = chat_turn.sender(), []
+    reply = threading.Thread(target=lambda: answered.append(send(agent)))
+    reply.start()
+    assert chat_turn.spoke.wait(30)
+    processes = turn_processes.read()
+    assert not any(turn_processes.ended(fd, 0) for fd in processes)
+    r, _ = _signed(link_node, "/api/auth/logout-all", {})
+    assert r.status_code == 200
+    assert chat_turn.over.wait(30)
+    reply.join(30)
+    assert answered[0].status_code == 200
+    assert all(turn_processes.ended(fd, 10) for fd in processes)
+    assert "chat.error" not in chat_turn.recorded
+    if completed:
+        assert chat_turn.messages() == [("user", ASKED), ("assistant", SAID)]
+        assert "provider_error" not in chat_turn.done() and chat_turn.titled == [ASKED]
+        assert chat_turn.agent_session(agent) == ("s-1" if agent == "claude_code" else "t-1")
+    else:
+        assert chat_turn.messages() == [("user", ASKED), ("assistant", f"{SAID}\n\n— {TURN_ENDED}")]
+        assert chat_turn.done()["provider_error"] == TURN_ENDED and chat_turn.titled == []
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_provider_that_cannot_stop_midway_answers_its_one_step_whole(node, link_node, chat_turn, monkeypatch):
+    """The base chat_stream (one chat() call, the whole answer at once) has
+    no step at which to stop: a sign-out during its call ends nothing of
+    it, and its answer is the reply as any other, not said ended."""
+    from providers.base import BaseProvider, ProviderResult
+
+    class OneStep(BaseProvider):
+        name, display_name = "one-step", "One step"
+
+        def chat(self, message, history=None, system_prompt="", model=None):
+            r, _ = _signed(link_node, "/api/auth/logout-all", {})
+            assert r.status_code == 200
+            return ProviderResult(answer=SAID, model="m", provider=self.name)
+
+        def models(self):
+            return ["m"]
+
+        def complete(self, prompt, system_prompt, model=None, timeout=60):
+            raise AssertionError("no one-shot call in a turn")
+    chat_turn.offer("one-step", OneStep())
+    r = chat_turn.sender()("one-step")
+    assert r.status_code == 200, r.text
+    assert chat_turn.over.wait(30)
+    assert chat_turn.messages() == [("user", ASKED), ("assistant", SAID)]
+    assert "provider_error" not in chat_turn.done()
+
+
+@pytest.mark.parametrize("node", ["password"], indirect=True)
+def test_a_turn_whose_token_ended_on_its_way_in_is_refused_and_writes_nothing(node, link_node, chat_turn,
+                                                                              monkeypatch):
+    """The sign-out lands between the door and the turn's place in the
+    record of turns under way, where no sign-out would find it: the turn is
+    asked its token once it is there, and refused with the door's 401 —
+    nothing written, the model never asked, no turn left in the record. The
+    owner's page sends it again under its new token, and that one runs."""
+    from providers.anthropic_provider import AnthropicProvider
+    from routers import chat
+    from tests.fake_model_api import FakeModelApi
+    with FakeModelApi([{"text": "Here."}]) as api:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", api.url)
+        chat_turn.offer("anthropic", AnthropicProvider(api_key="test-key"))
+        send = chat_turn.sender(_EndsPastTheDoor)
+        r = send("anthropic")
+        assert (r.status_code, r.headers["x-sautium-auth-error"]) == (401, "bad-sig")
+        assert chat_turn.messages() == [] and api.requests == [] and chat._active_runs == {}
+        again = send("anthropic")
+        assert again.status_code == 200, again.text
+        assert chat_turn.over.wait(30)
+    assert chat_turn.messages() == [("user", ASKED), ("assistant", "Here.")]
 
 
 # -- the links' own record of what they minted (B-427 F3) -------------------------

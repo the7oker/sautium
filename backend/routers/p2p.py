@@ -1085,10 +1085,22 @@ async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[s
     without hears why here, before any request leaves the node. The mail
     carries a single-use token; this node keeps the invite's id beside the
     address, and its pickup adds whoever accepts. That lets a stranger in
-    after every sign-out, so the id is kept only under the token that
-    signed the request (act_as_signer, B-446), after the Worker's send
-    (network, never under the grant's lock): an invite whose token ended on
-    its way is sent and never kept, and its acceptance adds nobody here."""
+    after every sign-out, so the invite is decided under the token that
+    signed the request (act_as_signer, B-446) before anything leaves the
+    node: its row reserved, with no id yet (a row with none matches no
+    acceptance), then the Worker's send (network, never under the grant's
+    lock), then the id the Worker answered written to that row. An invite
+    whose token ended on its way sends nothing, and the owner's page sends
+    it again under its new token: one mail. One whose token ended during
+    the send stands, as an act committed before a sign-out does. Before,
+    the row came after the send: that refusal left a mail whose acceptance
+    added nobody, and the page's resend mailed again (B-457). A send the
+    Worker refused, or whose answer never came or could not be read, takes
+    its reservation back: a mail it sent all the same adds nobody here. A
+    process that died between the send and the id leaves the row with
+    none, inert until the pickup's sweep, and the mail it sent adds nobody:
+    the page says the node did not answer, and its resend sends one that
+    works."""
     from desktop.p2p import chat_wire
     identity = _get_identity()
     if not identity:
@@ -1109,25 +1121,31 @@ async def invite_by_email(request: Request, req: InviteByEmailRequest) -> Dict[s
     if not signature:
         raise HTTPException(status_code=500, detail="Cannot sign request")
 
-    result = await _worker_post("/send-invite", {
-        "to": to_email,
-        "invite_code": invite_code,
-        "public_key_hex": public_key_hex,
-        "ts": ts,
-        "signature": signature,
-        "message": req.message,
-    })
-    if not result:
-        raise HTTPException(status_code=502, detail="Worker request failed")
-    if result.get("error"):
-        raise HTTPException(status_code=400, detail=result["error"])
+    reserved = (await asyncio.to_thread(act_as_signer, request, _db_execute,
+                                        "INSERT INTO sent_invites (to_email) VALUES (%s) RETURNING id",
+                                        (to_email,)))["id"]
     try:
-        inviteid = str(uuid.UUID(str(result.get("invite_id"))))
-    except ValueError:
-        raise HTTPException(status_code=502, detail="Worker request failed")
-    await asyncio.to_thread(act_as_signer, request, _db_execute,
-                            "INSERT INTO sent_invites (to_email, invite_id) VALUES (%s, %s)",
-                            (to_email, inviteid))
+        result = await _worker_post("/send-invite", {
+            "to": to_email,
+            "invite_code": invite_code,
+            "public_key_hex": public_key_hex,
+            "ts": ts,
+            "signature": signature,
+            "message": req.message,
+        })
+        if result and result.get("error"):
+            raise HTTPException(status_code=400, detail=result["error"])
+        try:
+            inviteid = str(uuid.UUID(str((result or {}).get("invite_id"))))
+        except ValueError:
+            raise HTTPException(status_code=502, detail="Worker request failed") from None
+    except HTTPException:
+        # Busy, refused, or no answer to read: no id to keep, and the
+        # reservation goes (a mail sent all the same adds nobody here)
+        await asyncio.to_thread(_db_execute, "DELETE FROM sent_invites WHERE id = %s", (reserved,))
+        raise
+    await asyncio.to_thread(_db_execute, "UPDATE sent_invites SET invite_id = %s WHERE id = %s",
+                            (inviteid, reserved))
 
     return {
         "status": "sent",

@@ -92,9 +92,9 @@ if sys.platform not in ("win32", "darwin"):
 
 import claude_code_runner
 import codex_cli
-from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart
+from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
 from claude_code_runner import (AGENT_USER, library_mcp_config, library_turn, spawn_failure,
-                                spawn_kwargs)
+                                spawn_kwargs, spawn_turn)
 
 logger = logging.getLogger(__name__)
 
@@ -495,14 +495,14 @@ def _mcp_env() -> dict:
             for k, v in (server.get("env") or {}).items() if k in _FORWARDED_ENV}
 
 
-def _spawn_codex(cmd: List[str]):
+def _spawn_codex(cmd: List[str], turn: TurnEnd):
     """A chat turn's subprocess, its MCP servers' forwarded variables in its
-    environment."""
+    environment, ended by `turn` (claude_code_runner.spawn_turn)."""
     env = os.environ.copy()
     env.update(_mcp_env())
     kwargs = _spawn_kwargs(env)
     kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return subprocess.Popen(cmd, **kwargs)
+    return spawn_turn(cmd, kwargs, turn, "Codex")
 
 
 def call_codex_stream(
@@ -510,6 +510,7 @@ def call_codex_stream(
     thread_id: Optional[str] = None,
     resume: bool = False,
     model: Optional[str] = None,
+    turn: Optional[TurnEnd] = None,
 ) -> Iterator[StreamEvent]:
     """`_codex_stream` as one library turn (claude_code_runner.library_turn).
     A thread the CLI does not hold — its folder is the node's own since
@@ -518,14 +519,15 @@ def call_codex_stream(
     said (measured on 0.149 and on 0.166: "no rollout found for thread id
     …"): the turn goes on as a new thread, whose id the chat then keeps.
     The model starts without that thread's context; the chat's own history
-    is untouched."""
+    is untouched. Ended from outside by `turn` (the chat's)."""
+    turn = turn or TurnEnd()
     with library_turn():
         said = False
-        for event in _codex_stream(message, thread_id, resume, model):
+        for event in _codex_stream(message, thread_id, resume, model, turn):
             if (isinstance(event, StreamDone) and resume and thread_id and not said
                     and event.error and _UNKNOWN_THREAD.search(event.error)):
                 logger.info(f"Codex holds no thread {thread_id}: the turn goes on as a new thread")
-                yield from _codex_stream(message, None, False, model)
+                yield from _codex_stream(message, None, False, model, turn)
                 return
             said = said or not isinstance(event, StreamDone)
             yield event
@@ -542,6 +544,7 @@ def _codex_stream(
     thread_id: Optional[str],
     resume: bool,
     model: Optional[str],
+    turn: TurnEnd,
 ) -> Iterator[StreamEvent]:
     """Spawn `codex exec --json` (or `codex exec resume <id>`) and turn
     its JSONL events into provider stream events.
@@ -559,7 +562,11 @@ def _codex_stream(
       error                     → transient (reconnects) — candidate
                                   error only if the turn never completes
       turn.completed            → success marker
+
+    A turn ended before its spawn (`turn`) spawns nothing.
     """
+    if turn.ended:
+        return
     use_model = model if model in ALLOWED_MODELS else DEFAULT_MODEL
 
     codex_exe = _resolve_codex_executable()
@@ -605,7 +612,7 @@ def _codex_stream(
     )
 
     try:
-        proc = _spawn_codex(cmd)
+        proc = _spawn_codex(cmd, turn=turn)
     except OSError as e:
         failure = spawn_failure("Codex", e)
         logger.error(failure)
@@ -730,6 +737,11 @@ def _codex_stream(
                 transient_error = evt.get("message") or transient_error
 
         rc = proc.wait(timeout=TIMEOUT_SECONDS)
+        if turn.ran() and not turn_completed:
+            # Ended from outside before its turn completed: its exit is not
+            # the turn's word, and the chat says the end (TurnEnd)
+            logger.info(f"Codex turn ended: {turn.reason}")
+            return
         if timed_out.is_set():
             # The watchdog's kill is the story; stderr at this point is
             # codex's own log chatter, not a cause.
@@ -769,6 +781,7 @@ def _codex_stream(
                 proc.kill()
             except Exception:
                 pass
+        turn.ran()
 
     yield StreamDone(
         model=use_model, provider="codex",

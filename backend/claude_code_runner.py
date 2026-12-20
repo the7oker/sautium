@@ -41,7 +41,7 @@ if sys.platform not in ("win32", "darwin"):
     import pwd
 
 import claude_code
-from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart
+from providers.base import StreamDone, StreamEvent, TextDelta, ToolStart, TurnEnd
 
 logger = logging.getLogger(__name__)
 
@@ -669,13 +669,38 @@ def spawn_failure(cli: str, e: OSError) -> str:
     return f"{cli} could not start: {e}"
 
 
-def _spawn_claude(cmd: list[str], stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
+def spawn_turn(cmd: list[str], kwargs: dict, turn: TurnEnd, cli: str) -> subprocess.Popen:
+    """A chat turn's process, Claude's or Codex's, spawned with all it starts
+    — the CLI and its MCP servers, whose tools reach the backend under the
+    host's key — in one whole (agent_login.spawn_whole: a session of its own
+    on POSIX, a Job object on Windows), which `turn` ends at once when the
+    token that started it is signed out (B-456)."""
+    from desktop.agent_login import close_job, end_whole, spawn_whole
+    proc, job = spawn_whole(cmd, kwargs, in_job=sys.platform == "win32")
+
+    def kill() -> bool:
+        if proc.returncode is not None:
+            return False                 # waited for: its end was its own
+        try:
+            end_whole(proc, job)
+        except ProcessLookupError:
+            logger.debug(f"{cli}'s turn: nothing left to end")
+            return False
+        except OSError as e:
+            logger.warning(f"{cli}'s turn could not be ended: {e}")
+            return False
+        return True
+    turn.runs(kill, lambda: close_job(job))
+    return proc
+
+
+def _spawn_claude(cmd: list[str], stdin, turn: TurnEnd, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
     """A chat turn's subprocess, its message the open file `stdin`
-    (_turn_input). Returns the Popen handle."""
+    (_turn_input), ended by `turn` (spawn_turn). Returns the Popen handle."""
     kwargs = _agent_kwargs()
     kwargs.update(stdin=stdin, stdout=stdout, stderr=stderr, text=True,
                   encoding="utf-8", errors="replace")
-    return subprocess.Popen(cmd, **kwargs)
+    return spawn_turn(cmd, kwargs, turn, "Claude Code")
 
 
 def call_claude_code_stream(
@@ -684,12 +709,15 @@ def call_claude_code_stream(
     session_id: Optional[str] = None,
     resume: bool = False,
     model: Optional[str] = None,
+    turn: Optional[TurnEnd] = None,
 ) -> Iterator[StreamEvent]:
     """`_claude_code_stream` as one library turn (library_turn), its system
-    prompt and its message in files for as long as the turn runs."""
+    prompt and its message in files for as long as the turn runs; ended from
+    outside by `turn` (the chat's)."""
     with library_turn(), _system_prompt_file(system_prompt) as prompt_file, \
             _turn_input(message) as stdin:
-        yield from _claude_code_stream(message, prompt_file, stdin, session_id, resume, model)
+        yield from _claude_code_stream(message, prompt_file, stdin, session_id, resume, model,
+                                       turn or TurnEnd())
 
 
 def _claude_code_stream(
@@ -699,6 +727,7 @@ def _claude_code_stream(
     session_id: Optional[str],
     resume: bool,
     model: Optional[str],
+    turn: TurnEnd,
 ) -> Iterator[StreamEvent]:
     """Stream variant of `call_claude_code`. Spawns `claude
     --output-format stream-json --include-partial-messages` and turns
@@ -710,8 +739,11 @@ def _claude_code_stream(
     invocations show up as either `content_block_start` (tool_use)
     inside `stream_event`, or as fully-formed `assistant` messages
     when the SDK couldn't stream the tool partial — both paths emit
-    a single `ToolStart` per call.
+    a single `ToolStart` per call. A turn ended before its spawn
+    (`turn`) spawns nothing.
     """
+    if turn.ended:
+        return
     use_model = model if model in ALLOWED_MODELS else DEFAULT_MODEL
 
     claude_exe = _resolve_claude_executable()
@@ -740,7 +772,7 @@ def _claude_code_stream(
     )
 
     try:
-        proc = _spawn_claude(cmd, stdin)
+        proc = _spawn_claude(cmd, stdin, turn=turn)
     except OSError as e:
         failure = spawn_failure("Claude Code", e)
         logger.error(failure)
@@ -755,6 +787,7 @@ def _claude_code_stream(
     tool_calls_count = 0
     seen_tool_ids: set[str] = set()
     error_msg: Optional[str] = None
+    result_seen = False
 
     # Watchdog: kill the subprocess after TIMEOUT_SECONDS regardless of
     # whether it's currently producing output. `proc.wait(timeout=...)`
@@ -890,6 +923,7 @@ def _claude_code_stream(
                         yield from _yield_block_event(block)
 
             elif t == "result":
+                result_seen = True
                 if evt.get("session_id"):
                     claude_sid = evt["session_id"]
                 refusal = _version_refusal(evt)
@@ -911,7 +945,13 @@ def _claude_code_stream(
             # 'user' (tool_result) events are internal — ignore.
 
         rc = proc.wait(timeout=TIMEOUT_SECONDS)
-        if rc != 0 and not error_msg:
+        killed = turn.ran()
+        if killed and not result_seen:
+            # Ended from outside before its result: its exit is not the
+            # turn's word, and the chat says the end (TurnEnd)
+            logger.info(f"Claude Code turn ended: {turn.reason}")
+            return
+        if rc != 0 and not error_msg and not killed:
             stderr_thread.join(timeout=2)
             stderr = "".join(stderr_chunks).strip()
             refusal = _version_refusal(None, stderr)
@@ -951,6 +991,7 @@ def _claude_code_stream(
                 proc.kill()
             except Exception:
                 pass
+        turn.ran()
 
     yield StreamDone(
         model=use_model, provider="claude_code",

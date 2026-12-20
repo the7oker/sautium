@@ -13,6 +13,7 @@ from providers.base import (
     StreamEvent,
     TextDelta,
     ToolStart,
+    TurnEnd,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,11 +261,13 @@ class OpenAIProvider(BaseProvider):
         history: Optional[list[ProviderMessage]] = None,
         system_prompt: str = "",
         model: Optional[str] = None,
+        turn: Optional[TurnEnd] = None,
     ) -> Iterator[StreamEvent]:
         """Streaming variant of `chat`. OpenAI's streaming API delivers
         text and tool-call fragments interleaved across iterations of
         the tool-use loop. We forward text fragments live and assemble
-        tool calls per iteration before executing them.
+        tool calls per iteration before executing them. Once `turn` has
+        ended it stops before its next model call and before each tool.
         """
         from tools.converters import to_openai_tools
         from tools.executor import execute_tool
@@ -285,7 +288,11 @@ class OpenAIProvider(BaseProvider):
         tool_calls_count = 0
         start_time = time.time()
 
+        turn = turn or TurnEnd()
+
         for iteration in range(MAX_ITERATIONS):
+            if turn.ended:
+                return
             if time.time() - start_time > TIMEOUT_SECONDS:
                 logger.warning("OpenAI provider timeout reached")
                 yield StreamDone(
@@ -396,6 +403,8 @@ class OpenAIProvider(BaseProvider):
             messages.append(assistant_msg)
 
             for tc in ordered_calls:
+                if turn.ended:
+                    return
                 fn_name = tc["name"]
                 try:
                     fn_args = json.loads(tc["arguments"]) if tc["arguments"] else {}
