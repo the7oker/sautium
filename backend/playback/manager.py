@@ -1469,6 +1469,10 @@ class PlaybackManager:
         # its filter slots runs it (the HQPlayer screen's slot in use)
         if s.extra.get("src_rate"):
             new_data["src_rate"] = s.extra["src_rate"]
+        # The rate HQPlayer's output runs at, while it says one (0 stopped):
+        # the HQPlayer screen names it beside the Rate row's Auto
+        if s.extra.get("active_rate"):
+            new_data["active_rate"] = s.extra["active_rate"]
         # What the published atlas says of the modulator and rate playing near
         # full scale, for that mark (hqp_atlas.near_full_scale)
         if s.extra.get("sdm_room"):

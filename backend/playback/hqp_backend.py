@@ -4819,7 +4819,7 @@ class HqpBackend(PlayerBackend):
         idx, item, foreign = playing
         extra = {"genre": status.genre, "process_speed": status.process_speed,
                  "limited": status.limited, "active_mode": status.active_mode,
-                 "src_rate": status.src_rate,
+                 "src_rate": status.src_rate, "active_rate": status.active_rate,
                  **{k: getattr(status, k) for k in STATUS_READINGS}}
         if foreign:
             extra["source"] = "external"
