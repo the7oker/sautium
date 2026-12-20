@@ -13,6 +13,7 @@ import socket
 import struct
 import sys
 import threading
+import types
 
 import psycopg2
 import pytest
@@ -156,6 +157,24 @@ def test_the_move_off_homebrew_is_said_once_even_when_the_start_stops_after_it(s
     assert sm.take_start_notes() == ["The database now runs on Sautium's own PostgreSQL. Homebrew's "
                                      "postgresql@18 and pgvector are no longer used by Sautium."]
     assert sm.take_start_notes() == []
+
+
+def test_the_rebuild_sweeps_a_backend_an_earlier_launcher_left_never_its_own(start, monkeypatch):
+    swept = []
+    monkeypatch.setattr(ServiceManager, "_kill_orphan_on_port", staticmethod(swept.append))
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+
+    def rebuild(*a, before_rebuild, **k):
+        before_rebuild()
+
+    monkeypatch.setattr(db_init, "settle_engine", rebuild)
+    assert start(StandInServer(not_yet=0), []) is None
+    assert swept == [18999]
+
+    sm = start.managers[0]
+    sm.backend_proc = types.SimpleNamespace(poll=lambda: None)
+    assert sm._start_postgres(None) is None
+    assert swept == [18999]
 
 
 def _pgvector_zip(path):

@@ -106,7 +106,7 @@ htmlcov/
 /backend/.cache
 /tmp/
 /pgsql/
-# A PostgreSQL install cut short (desktop/db_init.ensure_postgres); the next start removes them
+# A PostgreSQL install cut short (desktop/db_init.ensure_postgres): the next start finishes it
 /pgsql.new/
 /pgsql.old/
 /_postgresql_download.*

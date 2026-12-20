@@ -81,8 +81,9 @@ def test_another_collation_version_rebuilds_the_text_indexes_once_then_records_t
     cur.execute("UPDATE pg_database SET datcollversion = '0.1' WHERE datname = current_database()")
     before = _files(cur)
 
-    said = []
-    assert db_init.fit_database(cur, said.append) is None
+    said, swept = [], []
+    assert db_init.fit_database(cur, said.append, lambda: swept.append(said[:])) is None
+    assert swept == [[]]                     # the sweep before the first rebuild
     after = _files(cur)
     assert {name for name in before if after[name] != before[name]} == text_indexes
     assert said == [f"Rebuilding text indexes for the new database engine — once ({n} of {len(text_indexes)})…"
@@ -90,8 +91,19 @@ def test_another_collation_version_rebuilds_the_text_indexes_once_then_records_t
     assert _made(cur) == actual
 
     said.clear()
-    assert db_init.fit_database(cur, said.append) is None
+    assert db_init.fit_database(cur, said.append, lambda: pytest.fail("swept with nothing to rebuild")) is None
     assert said == [] and _files(cur) == after
+
+
+def test_the_rebuild_leaves_an_index_a_cut_concurrent_build_left_invalid(cur):
+    """A REINDEX would make it valid and keep it for good."""
+    cur.execute("CREATE INDEX zz_artists_name ON artists (name)")
+    try:
+        assert "zz_artists_name" in _collation_indexes(cur)
+        cur.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'zz_artists_name'::regclass")
+        assert "zz_artists_name" not in _collation_indexes(cur)
+    finally:
+        cur.execute("DROP INDEX zz_artists_name")
 
 
 def test_a_vector_catalog_newer_than_the_library_stops_the_start_before_anything_changes(cur):

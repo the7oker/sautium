@@ -198,8 +198,16 @@ class ServiceManager:
             return f"The database could not be set up: {str(e)[:200]}"
         # Before the migrations and the backend: the index rebuild a new
         # collation library asks, pgvector's catalog
+        # A backend an earlier launcher left running writes through the
+        # indexes a rebuild remakes, and its pool reconnects to a session
+        # ended under it: the rebuild sweeps it first (start_backend's own
+        # sweep is later). Never this launcher's own backend.
+        def before_rebuild():
+            if not (self.backend_proc and self.backend_proc.poll() is None):
+                self._kill_orphan_on_port(self.ports.get("web", 8000))
+
         try:
-            failure = settle_engine(password, port=port, progress_cb=progress_cb)
+            failure = settle_engine(password, port=port, progress_cb=progress_cb, before_rebuild=before_rebuild)
         except psycopg2.Error as e:
             logger.error(f"settle_engine: {e}")
             return f"The database could not be set up: {str(e).strip()[:200]}"

@@ -373,9 +373,30 @@ def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional
     did not swap it in, otherwise fetched (downloads.fetch: checked against
     the pin) and unpacked, on Windows with pgvector in it: None once it is
     there, otherwise why not."""
-    if _tree_record(staging / "pgsql").get(name) == artifact.sha256:
+    record = _tree_record(staging / "pgsql")
+    if record.get(name) == artifact.sha256:
         logger.info("PostgreSQL's new tree is staged already in %s", staging)
-        return None
+    else:
+        failure = _fetch_tree(name, artifact, root, staging, progress_cb)
+        if failure is not None:
+            return failure
+        record = {name: artifact.sha256}
+    if IS_WINDOWS and record.get("pgvector") != ARTIFACTS["pgvector"].sha256:
+        # Windows' zip has no pgvector: in the new tree before it runs, so a
+        # swap never leaves a node without it
+        failure = _install_pgvector_windows(staging / "pgsql", progress_cb)
+        if failure is not None:
+            return failure
+        try:
+            _write_tree_record(staging / "pgsql", {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
+        except OSError as e:
+            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+    return None
+
+
+def _fetch_tree(name: str, artifact, root: Path, staging: Path, progress_cb: Optional[Callable]) -> Optional[str]:
+    """The pin's archive unpacked into staging/pgsql, its record written
+    last: None once it is, otherwise why not."""
     if staging.exists():
         try:
             shutil.rmtree(staging)
@@ -413,22 +434,23 @@ def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional
                 with tarfile.open(archive, "r:xz") as tf:
                     tf.extractall(staging, [m for m in tf.getmembers() if m.name.split("/")[0] == "pgsql"],
                                   filter="data")
+            _write_tree_record(staging / "pgsql", {name: artifact.sha256})
         except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
             logger.error("PostgreSQL was not unpacked: %s", e)
             return (f"PostgreSQL could not be unpacked ({e}). Sautium cannot start without it: check the free "
                     "disk space, then start Sautium again.")
     finally:
-        archive.unlink(missing_ok=True)
-    record = {name: artifact.sha256}
-    if IS_WINDOWS:
-        # Windows' zip has no pgvector: in the new tree before it runs, so a
-        # swap never leaves a node without it
-        failure = _install_pgvector_windows(staging / "pgsql", progress_cb)
-        if failure is not None:
-            return failure
-        record["pgvector"] = ARTIFACTS["pgvector"].sha256
-    _write_tree_record(staging / "pgsql", record)
+        _remove_file(archive)
     return None
+
+
+def _remove_file(path: Path) -> None:
+    """A download no start reads again: removed, or left to the next start's
+    download, which writes over it, while a scanner still holds it."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("%s stays: %s", path, e)
 
 
 def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
@@ -455,29 +477,36 @@ def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
                 logger.error("The previous PostgreSQL stays in %s until the next start puts it back: %s",
                              retired, back)
         return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
-    staging.rmdir()
+    _remove_leftover(staging)
     _remove_leftover(retired)
     return None
 
 
 def _running_postmaster(data_dir: Path):
     """The PostgreSQL server postmaster.pid names while it runs, as a
-    psutil.Process: None for no file, a pid that is gone, or a pid another
-    program now has (a pid file a crash left, its number reused — never
-    signalled)."""
+    psutil.Process: None for no file, or a pid file a crash left whose
+    number is gone or another process's now — another program's, another
+    server's or one of its backends (all named postgres), told by the start
+    time the file records (its third line, the postmaster's own, in epoch
+    seconds). pg_ctl stop signals whatever the file names, so it is asked
+    only for the server this is. The slack is wide (a process's start as the
+    OS dates it and the time the server read moments later, a clock stepped
+    since): a number taken again was taken after its first holder ended,
+    long after that holder's start."""
     import psutil
     try:
-        pid = int((data_dir / "postmaster.pid").read_text().split("\n", 1)[0])
-    except (FileNotFoundError, ValueError):
+        lines = (data_dir / "postmaster.pid").read_text().split("\n")
+        pid, started = int(lines[0]), int(lines[2])
+    except (FileNotFoundError, ValueError, IndexError):
         return None
     try:
         process = psutil.Process(pid)
-        name = process.name()
+        created = process.create_time()
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
-    if not name.lower().startswith("postgres"):
-        logger.warning("postmaster.pid in %s names PID %d, which is %s: no PostgreSQL server runs there",
-                       data_dir, pid, name)
+    if abs(created - started) > 60:
+        logger.warning("postmaster.pid in %s names PID %d, a process started at %.0f, not the server's %d: "
+                       "no PostgreSQL server runs there", data_dir, pid, created, started)
         return None
     return process
 
@@ -549,7 +578,7 @@ def _install_pgvector_windows(pgsql_dir: Path, progress_cb: Optional[Callable]) 
         return (f"pgvector, the database's search extension, did not download ({e}). Sautium cannot "
                 "start without it: check the internet connection, then start Sautium again.")
     finally:
-        zip_path.unlink(missing_ok=True)
+        _remove_file(zip_path)
     logger.info("pgvector extension installed successfully")
     return None
 
@@ -571,7 +600,10 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
         return None
     failure = _install_pgvector_windows(pgsql_dir, progress_cb)
     if failure is None:
-        _write_tree_record(pgsql_dir, {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
+        try:
+            _write_tree_record(pgsql_dir, {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
+        except OSError as e:
+            logger.warning("pgvector is installed; its record waits for the next start: %s", e)
         return None
     if installed:
         logger.warning("The pinned pgvector was not installed (%s): this start runs the one in %s",
@@ -931,13 +963,14 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
     in `notes`, the lines the launcher shows once the services are up."""
     pg_bin = get_pg_bin_dir()
     data_dir = get_pg_data_dir()
+    staging = data_dir.with_name(data_dir.name + ".initdb")
     refusal = data_folder_refusal()
     if refusal is not None:
         return refusal
     if (data_dir / "global" / "pg_control").exists():
+        _remove_leftover(staging)
         logger.info(f"PostgreSQL cluster already exists at {data_dir}")
         return None
-    aside = None
     if data_dir.exists() and any(data_dir.iterdir()):
         aside = data_dir.with_name(f"{data_dir.name}.incomplete-{time.strftime('%Y%m%d-%H%M%S')}")
         try:
@@ -946,13 +979,23 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
             logger.error("The data folder %s holds no cluster and could not be moved aside: %s", data_dir, e)
             return (f"The database folder was incomplete and could not be moved aside ({e}). Close what uses "
                     "it, then start Sautium again.")
+        # Said now: a start that stops before the new cluster is made finds
+        # no folder to move, and this line is where the old one went
+        line = f"The database folder was incomplete: it was moved aside to {aside}, and a new database was made."
         logger.warning("The data folder %s held no cluster (no global/pg_control): moved aside to %s",
                        data_dir, aside)
+        if progress_cb:
+            progress_cb(line)
+        if notes is not None:
+            notes.append(line)
 
-    staging = data_dir.with_name(data_dir.name + ".initdb")
-    if staging.exists():
-        shutil.rmtree(staging)
-    data_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if staging.exists():
+            shutil.rmtree(staging)
+        data_dir.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        logger.error("initdb's folder %s could not be made ready: %s", staging, e)
+        return f"The database could not be created: {e}. Close what uses it, then start Sautium again."
 
     if progress_cb:
         progress_cb("Initializing PostgreSQL database cluster...")
@@ -991,19 +1034,18 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
         # Configure for local connections
         _configure_pg_hba(staging)
         _configure_postgresql_conf(staging)
-        if data_dir.exists():
-            data_dir.rmdir()                # empty: a folder with anything in it went aside above
-        os.replace(staging, data_dir)
+        try:
+            if data_dir.exists():
+                data_dir.rmdir()            # empty: a folder with anything in it went aside above
+            os.replace(staging, data_dir)
+        except OSError as e:
+            # A file initdb wrote still held (a scanner, Windows): the next
+            # start makes the cluster again
+            logger.error("The new cluster in %s was not renamed to %s: %s", staging, data_dir, e)
+            return f"The database could not be created: {e}. Close what uses it, then start Sautium again."
         logger.info("PostgreSQL cluster initialized successfully")
     finally:
         pw_file.unlink(missing_ok=True)
-
-    if aside is not None:
-        line = f"The database folder was incomplete: it was moved aside to {aside}, and a new database was made."
-        if progress_cb:
-            progress_cb(line)
-        if notes is not None:
-            notes.append(line)
     return None
 
 
@@ -1393,8 +1435,8 @@ _COLLATION_INDEXES = """
      ORDER BY 1, 2"""
 
 
-def settle_engine(password: str, port: int = 5432,
-                  progress_cb: Optional[Callable] = None) -> Optional[str]:
+def settle_engine(password: str, port: int = 5432, progress_cb: Optional[Callable] = None,
+                  before_rebuild: Optional[Callable] = None) -> Optional[str]:
     """The node's database fitted to the PostgreSQL that runs it (fit_database),
     on the cluster administrator's connection, before the migrations and the
     backend: None once it fits, otherwise why the start stops."""
@@ -1403,7 +1445,7 @@ def settle_engine(password: str, port: int = 5432,
     conn.autocommit = True
     try:
         with conn.cursor() as cur:
-            return fit_database(cur, progress_cb)
+            return fit_database(cur, progress_cb, before_rebuild)
     finally:
         conn.close()
 
@@ -1414,7 +1456,8 @@ def _pg_said(e: psycopg2.Error) -> str:
     return f"{primary}: {e.diag.message_detail.rstrip('.')}" if e.diag.message_detail else primary
 
 
-def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
+def fit_database(cur, progress_cb: Optional[Callable] = None,
+                 before_rebuild: Optional[Callable] = None) -> Optional[str]:
     """Fit the cursor's database (autocommit, a superuser's) to the server:
     None once it fits, otherwise why the start stops. Asked at every start;
     when nothing has to change it costs one query.
@@ -1432,7 +1475,10 @@ def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
       An index that cannot be rebuilt stops the start with its name and the
       server's words, the version unrecorded: a unique index holding a key
       twice, which the misordered index let in while the node ran under the
-      other library, is the owner's to settle, never this step's.
+      other library, is the owner's to settle, never this step's. What
+      could write while it runs goes first: `before_rebuild` (the launcher's
+      sweep of a backend an earlier launcher left running), then every other
+      session on the database.
     - An older catalog is updated to the library (ALTER EXTENSION vector
       UPDATE: the catalog's functions, no rewrite)."""
     cur.execute(DRIFT_SQL)
@@ -1444,6 +1490,8 @@ def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
         return (f"The database didn't start: it was created with pgvector {catalog}, newer than "
                 f"this release's {library}. Nothing was changed — update Sautium.")
     if "collation" in drift:
+        if before_rebuild is not None:
+            before_rebuild()
         failure = _rebuild_collation_indexes(cur, made, actual, progress_cb)
         if failure is not None:
             return failure
@@ -1464,9 +1512,10 @@ def _rebuild_collation_indexes(cur, made: str, actual: str, progress_cb: Optiona
     indexes = cur.fetchall()
     logger.info("The database's text indexes were built in collation version %s and this PostgreSQL "
                 "sorts by %s: rebuilding %d of them", made, actual, len(indexes))
-    # This step runs before the launcher's backend: a session on the database
-    # now is one an earlier launcher's backend left running, which could hold
-    # a lock a REINDEX waits on, or write through an index not yet rebuilt
+    # This step runs before the launcher's backend, and after the sweep of one
+    # an earlier launcher left (before_rebuild): a session on the database now
+    # is a process of that backend's the sweep did not reach, whose lock a
+    # REINDEX would wait on
     cur.execute("""SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                     WHERE datname = current_database() AND pid <> pg_backend_pid()
                       AND backend_type = 'client backend'""")
