@@ -249,10 +249,11 @@ bound was there for bytes held in RAM.
 1. **CPU install path is dead from version drift:** `requirements-torch-cpu.txt`
    pins torch 2.1.2 / transformers 4.37.2 while the backend needs torch 2.12 /
    transformers 4.57.6 / sentence-transformers 5.5.1 / hear21passt≥0.0.26.
-2. **Media tools bootstrap has no retry:** ffmpeg/fpcalc/flac install only inside
-   the first-run wizard (`wizard.py`); normal startup only PATH-adds
-   them (`service_manager.py`). Failure → silent "0/N enriched". Linux
-   never auto-installs them at all (`db_init.py`).
+2. **Media tools bootstrap had no retry:** ffmpeg/fpcalc installed only inside
+   the first-run wizard (`wizard.py`). As of 2026-12-20 every launcher
+   start installs a missing one (`service_manager.py` →
+   `db_init.ensure_media_tools`); Linux never auto-installs them
+   (`db_init.py`).
 3. **WSL/Mac compose regressions:** no `shm_size`, abandoned pgvector image (§2.3).
 4. **4 GB Ampere GPUs OOM on prewarm** due to the BGE-M3 fp32 hole (§1).
 5. UPnP maps once with a 1 h lease and no renewal loop (`upnp_service.py`,

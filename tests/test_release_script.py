@@ -1277,3 +1277,35 @@ def test_a_dsc_names_its_files_and_their_digests(tmp_path):
                    " " + "b" * 64 + " 61312 sed_4.8-1ubuntu2.1.debian.tar.xz\nFiles:\n x 1 y\n")
     assert sources._dsc_checksums(dsc) == {"sed_4.8.orig.tar.xz": "a" * 64,
                                            "sed_4.8-1ubuntu2.1.debian.tar.xz": "b" * 64}
+
+
+# -- the files a tree pins on this repository's own releases (a Mac's tools) ----------------------
+
+def test_a_release_is_signed_only_when_its_own_downloads_are_served_as_pinned(registry):
+    """Every launcher refuses a file that is not the pinned one, and a Mac
+    whose tools nothing serves runs without ffmpeg and git; upstream's pins
+    are upstream's to serve, never fetched here."""
+    release = _script()
+    served_at = f"http://{registry.split('/')[0]}/the7oker/sautium/releases/download/"
+    _Served.blobs["sautium-macos-tools-1-arm64.tar.xz"] = b"our tools"
+    ours = (served_at + "macos-tools-1/sautium-macos-tools-1-arm64.tar.xz", hashlib.sha256(b"our tools").hexdigest())
+    upstream = ("https://nodejs.org/dist/v0/node.tar.xz", "0" * 64)
+    release.own_downloads_check({"macos-tools-arm64": ours, "node": upstream}, served_at)
+    assert [path for path, _ in _Served.seen] == ["/the7oker/sautium/releases/download/macos-tools-1/"
+                                                   "sautium-macos-tools-1-arm64.tar.xz"]
+    with pytest.raises(release.Refused, match="not the file the tree pins"):
+        release.own_downloads_check({"macos-tools-arm64": (ours[0], "0" * 64)}, served_at)
+    with pytest.raises(release.Refused, match="publish it first"):
+        release.own_downloads_check({"macos-tools-x86_64": (served_at + "macos-tools-1/gone.tar.xz", "0" * 64)},
+                                    served_at)
+
+
+def test_the_pins_are_read_from_the_commit_tagged(stand, monkeypatch):
+    release = _script()
+    monkeypatch.setattr(release, "REPO", stand.repo)
+    assert release.pinned_at("HEAD") == {}                       # a tree without the file pins nothing
+    shutil.copy2(SCRIPT.parent.parent / "desktop" / "downloads.py", stand.repo / "desktop" / "downloads.py")
+    stand.commit("0.2.0")
+    pinned = release.pinned_at("HEAD")
+    assert pinned["macos-tools-arm64"][0].startswith(release.OWN_DOWNLOADS)
+    assert not pinned["node"][0].startswith(release.OWN_DOWNLOADS)

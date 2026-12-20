@@ -823,14 +823,17 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
     """Upstream's archive — `artifact` in desktop/downloads.ARTIFACTS, a zip
     or a .tar.gz, checked before it is opened — unpacked into
     <project root>/<binary>/bin: beside the tree, gitignored, one of
-    media_tool_dirs()."""
+    media_tool_dirs(). The folder holds the digest it came from (`.pinned`),
+    so a release that moves the pin brings the new build."""
     import tarfile
     import tempfile
     from desktop.downloads import ARTIFACTS
     from desktop.utils import get_project_root
     bin_dir = get_project_root() / binary / "bin"
+    stamp = bin_dir.parent / ".pinned"
     exe = binary + ".exe" if IS_WINDOWS else binary
-    if (bin_dir / exe).exists():
+    pin = ARTIFACTS[artifact].sha256
+    if (bin_dir / exe).exists() and stamp.is_file() and stamp.read_text(encoding="ascii") == pin:
         return True
     tarball = ARTIFACTS[artifact].url.endswith(".tar.gz")
     archive = get_project_root() / f"_{binary}_download.{'tar.gz' if tarball else 'zip'}"
@@ -854,8 +857,8 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
                 return False
             # ffmpeg's Windows zip ships ffprobe alongside.
             sources = list(hits[0].parent.glob("*.exe")) if IS_WINDOWS else hits[:1]
-            # The tool itself last: the next start asks only whether IT
-            # exists, so it must not be there before its siblings are.
+            # The tool itself last, then its stamp: the next start asks
+            # whether they are there, so not before the siblings are.
             sources.sort(key=lambda src: src.name == exe)
             for src in sources:
                 # Renamed into place: a binary that exists is a whole one, and
@@ -864,6 +867,7 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
                 shutil.copy2(src, part)
                 part.chmod(0o755)
                 os.replace(part, bin_dir / src.name)
+        stamp.write_text(pin, encoding="ascii")
         logger.info("%s installed to %s", binary, bin_dir)
         return (bin_dir / exe).exists()
     except Exception as e:

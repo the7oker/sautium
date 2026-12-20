@@ -420,3 +420,20 @@ def test_every_git_a_mac_runs_is_ours(macos, monkeypatch):
     macos.tools_first_on_path()
     import os
     assert os.environ["PATH"].split(os.pathsep) == ours + ["/usr/bin", "/bin"]
+
+
+def test_a_macs_updater_runs_sautiums_git_and_never_paths(tmp_path, monkeypatch):
+    """A Mac without Apple's command line tools has only /usr/bin/git, a stub
+    that opens their installer: with Sautium's own git missing, the updater
+    says so instead of running PATH's."""
+    from desktop import config_manager, updater
+    monkeypatch.setattr(updater.sys, "platform", "darwin")
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path)
+    with pytest.raises(updater.UpdateError, match="not installed yet"):
+        updater._git_cmd(["--version"], cwd=str(tmp_path))
+    ours = tmp_path / "tools" / "git" / "bin" / "git"
+    ours.parent.mkdir(parents=True)
+    ours.write_text("#!/bin/sh\necho ours \"$@\"\n")
+    ours.chmod(0o755)
+    assert updater._git_cmd(["--version"], cwd=str(tmp_path)).stdout == "ours --version\n"
+    assert updater._git_bytes(["--version"], cwd=str(tmp_path)).stdout == b"ours --version\n"

@@ -162,6 +162,20 @@ def survey_button(survey: Survey) -> Optional[str]:
 NOTHING_SIGNED_YET = "No signed release has been published yet."
 
 
+def _git() -> str:
+    """The git the updater runs. A Mac's is Sautium's own (desktop/macos_tools),
+    never PATH's: a Mac without Apple's command line tools has only
+    /usr/bin/git, a stub that opens their installer."""
+    if sys.platform != "darwin":
+        return "git"
+    from desktop import macos_tools
+    from desktop.config_manager import get_data_dir
+    git = macos_tools.git(get_data_dir())
+    if not git.is_file():
+        raise UpdateError("Sautium's git is not installed yet: the next start downloads it")
+    return str(git)
+
+
 def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30) -> subprocess.CompletedProcess:
     """Run a git command in `cwd`, by default our own tree."""
     if cwd is None:
@@ -180,7 +194,7 @@ def _git_cmd(args: list, cwd: Optional[str] = None, timeout: int = 30) -> subpro
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        return subprocess.run(["git"] + args, **kwargs)
+        return subprocess.run([_git()] + args, **kwargs)
     except subprocess.TimeoutExpired as exc:
         raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
 
@@ -196,7 +210,7 @@ def _git_bytes(args: list, cwd: Optional[str] = None, stdin: bytes = b"",
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
-        return subprocess.run(["git"] + args, **kwargs)
+        return subprocess.run([_git()] + args, **kwargs)
     except subprocess.TimeoutExpired as exc:
         raise UpdateError(f"git {args[0]} gave no answer in {timeout} s") from exc
 

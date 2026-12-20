@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Publish Sautium's macOS tools (scripts/macos-tools/build.sh, packed by
 # pack.py): create the GitHub release `macos-tools-<N>` when it does not
-# exist, upload the two archives and the sources asset (a same-named asset is
-# replaced), then fetch each back over its public URL and check it against
-# the sha256 the tree pins (desktop/downloads.ARTIFACTS) — the pins are
-# committed first, so nothing here writes the tree.
+# exist, upload the two archives and the sources asset, then fetch each back
+# over its public URL and check it against the sha256 the tree pins
+# (desktop/downloads.ARTIFACTS) — the pins are committed first, so nothing
+# here writes the tree.
+#
+# An asset is never replaced: every released tree pins the bytes behind its
+# URL, and a launcher refuses any other. One that is there already is checked
+# and left; one that differs is refused — a new build is a new
+# `macos-tools-<N>`.
 #
 #   MACOS_TOOLS_DIR=<folder with the three files> scripts/macos-tools-publish.sh
 #
@@ -26,8 +31,12 @@ from desktop.downloads import ARTIFACTS
 for name in ("macos-tools-arm64", "macos-tools-x86_64", "macos-tools-sources"):
     a = ARTIFACTS[name]
     print(a.url.rsplit("/", 1)[1], a.url, a.sha256)')
-tag=$(basename "$(dirname "$(cut -d" " -f2 <<<"${assets[0]}")")")
-case $tag in macos-tools-[0-9]*) ;; *) echo "the pins name no macos-tools-<N> release" >&2; exit 1 ;; esac
+tags=$(for line in "${assets[@]}"; do basename "$(dirname "$(cut -d" " -f2 <<<"$line")")"; done | sort -u)
+case $tags in
+    macos-tools-[0-9]*) [ "$(wc -l <<<"$tags")" -eq 1 ] || { echo "the pins name more than one release: $tags" >&2; exit 1; } ;;
+    *) echo "the pins name no macos-tools-<N> release" >&2; exit 1 ;;
+esac
+tag=$tags
 
 for line in "${assets[@]}"; do
     read -r name url sha <<<"$line"
@@ -70,13 +79,13 @@ trap 'rm -f "$check"' EXIT
 for line in "${assets[@]}"; do
     read -r name url sha <<<"$line"
     aid=$(field 'next((a["id"] for a in d.get("assets", []) if a["name"] == sys.argv[2]), "")' "$name" <<<"$release")
-    if [ -n "$aid" ]; then
-        api -X DELETE "https://api.github.com/repos/$repo/releases/assets/$aid"
-        echo "replaced the previous $name"
+    if [ -z "$aid" ]; then
+        api -X POST -H "Content-Type: application/octet-stream" --data-binary @"$dir/$name" \
+            "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=$name" >/dev/null
     fi
-    api -X POST -H "Content-Type: application/octet-stream" --data-binary @"$dir/$name" \
-        "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=$name" >/dev/null
     curl -sSfL -o "$check" "$url"
-    echo "$sha  $check" | sha256sum -c --quiet
-    echo "published $url (sha256 $sha)"
+    echo "$sha  $check" | sha256sum -c --quiet || {
+        echo "$url is not the file the tree pins: a new build is a new macos-tools-<N> (sources.txt's" \
+             "names and downloads.py's URLs), never a replaced asset" >&2; exit 1; }
+    echo "${aid:+already }published $url (sha256 $sha)"
 done

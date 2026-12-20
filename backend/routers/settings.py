@@ -2240,9 +2240,7 @@ def _email_unverified() -> bool:
 # until they are not — process memory, which is enough: after a restart the
 # condition is either gone or freshly observed.
 _derived_since: Dict[str, str] = {}
-# The binaries THIS process shells out to (analysis + provenance). `flac`
-# is launcher-side only — the Docker image never ships it, and a check
-# there would light every Docker node for nothing.
+# The binaries THIS process shells out to (analysis + provenance)
 _MEDIA_TOOLS = ("ffmpeg", "fpcalc")
 
 

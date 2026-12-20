@@ -71,7 +71,9 @@ quiet() {  # name command…: its output into its log, the log's end shown if it
 source_field() {  # name column(2 url, 3 sha256)
     awk -v n="$1" -v c="$2" '$1 == n { print $c }' "$here/sources.txt"
 }
-fetch() {  # name -> unpacked dir on stdout
+# Unpacks a source into $build/<name>, checked first. Run in this shell, never
+# in a $(…): bash clears -e there, and a digest that does not match would go on
+fetch() {
     local name=$1 u file
     u=$(source_field "$name" 2)
     file=$build/src/$(basename "$u")
@@ -83,7 +85,6 @@ fetch() {  # name -> unpacked dir on stdout
     echo "$(source_field "$name" 3)  $file" | shasum -a 256 -c --quiet >&2
     mkdir -p "$build/$name"
     tar -xf "$file" -C "$build/$name" --strip-components 1
-    echo "$build/$name"
 }
 
 info=$out/BUILD-INFO.txt
@@ -98,7 +99,8 @@ info=$out/BUILD-INFO.txt
 } > "$info"
 
 # ---- libopus (BSD), static, for FFmpeg's libopus encoder ----
-opus_src=$(fetch opus)
+fetch opus
+opus_src=$build/opus
 opus=$build/opus-prefix
 (cd "$opus_src" \
     && quiet opus-configure ./configure --host=$host --prefix="$opus" --disable-shared --enable-static \
@@ -106,7 +108,8 @@ opus=$build/opus-prefix
     && quiet opus-make make -j"$jobs" && quiet opus-install make install)
 
 # ---- FFmpeg (LGPL): ffmpeg + ffprobe ----
-ff_src=$(fetch ffmpeg)
+fetch ffmpeg
+ff_src=$build/ffmpeg
 ff_conf=(
     --prefix=/ --arch=$ffarch --target-os=darwin ${cross[@]+"${cross[@]}"}
     --cc="$cc" --cxx="clang++ -arch $arch" --host-cc=clang
@@ -155,7 +158,8 @@ if grep "did not match anything" "$build/logs/ffmpeg-configure.log" >&2; then ex
 } >> "$info"
 
 # ---- git (GPL-2.0), relocatable ----
-git_src=$(fetch git)
+fetch git
+git_src=$build/git
 git_make=(
     prefix=/ RUNTIME_PREFIX=YesPlease uname_M=$arch
     CC="$cc" CFLAGS="$cflags" LDFLAGS="$ldflags"
@@ -191,7 +195,7 @@ rm -f "$out/git/bin/git-shell" "$out/git/libexec/git-core/"{git-shell,git-daemon
 
 # Every Mach-O: this arch only, macOS 14, nothing outside the system, signed
 # (ld64 signs an arm64 link ad hoc itself; an x86_64 one is signed here alike)
-for f in $(find "$out" -type f -perm -u+x); do
+while IFS= read -r -d '' f; do
     file -b "$f" | grep -q '^Mach-O' || continue
     lipo -archs "$f" | grep -qx "$arch" || { echo "$f: $(lipo -archs "$f")" >&2; exit 1; }
     vtool -show-build "$f" | grep -q "minos $min" || { echo "$f: not minos $min" >&2; exit 1; }
@@ -200,5 +204,5 @@ for f in $(find "$out" -type f -perm -u+x); do
     fi
     codesign --verify --strict "$f" 2>/dev/null || codesign --sign - "$f"
     codesign --verify --strict "$f"
-done
+done < <(find "$out" -type f -perm -u+x -print0)
 echo "built $arch into $out"

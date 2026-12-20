@@ -2,8 +2,9 @@
 name order, one time, owner root, modes 755 or 644 by the execute bit,
 symlinks as they are. `.tar.xz` is compressed (xz -9e), `.tar` is not (the
 sources asset: its tarballs are compressed already). The same folder packs
-to the same sha256 on any machine — what lets anyone check an asset against
-its build (scripts/macos-tools/build.sh).
+to the same tar on any machine, and to the same .tar.xz with the same
+liblzma — what lets anyone check an asset against its build
+(scripts/macos-tools/build.sh).
 
     python3 pack.py <folder> <archive.tar.xz | archive.tar>
 """

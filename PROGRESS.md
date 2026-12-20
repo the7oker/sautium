@@ -1374,9 +1374,10 @@ The short version of the hard-learned lessons:
   the main thread, which Tk owns, so the close button hides the window and
   the Dock tile brings it back; Cmd+Q routes into `_quit` so PostgreSQL and
   the backend are stopped rather than orphaned.
-- **Homebrew was the macOS dependency** for PostgreSQL 18 + pgvector,
-  ffmpeg, flac and fpcalc, instead of relocated dylibs the bundle would have
-  to keep patched. deno left it on 2026-10-05: Homebrew carries Intel Macs
+- **Homebrew was taken as the macOS dependency** for PostgreSQL 18 +
+  pgvector, ffmpeg, flac and fpcalc, instead of relocated dylibs the bundle
+  would have to keep patched; as of 2026-12-20 it holds PostgreSQL and
+  pgvector alone. deno left it on 2026-10-05: Homebrew carries Intel Macs
   at Tier 3 (no bottles), deno's formula then wants a full Xcode to compile,
   so macOS takes Deno's release zip, as Windows always has.
 - **No Mac needs Homebrew for the tools** (since 2026-12-20, MAC-TOOLS-1,

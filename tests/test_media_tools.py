@@ -2,8 +2,8 @@
 Mac's own ffmpeg and git (desktop/macos_tools) and Node (install_node).
 
 Every backend start installs a missing tool, and the next start only asks
-whether the file exists — so an installed binary must be a whole one, and
-executable: zipfile drops the archive's mode bits. The archive is a local
+whether the file and the stamp of its pin are there — so an installed binary
+must be a whole one, and executable: zipfile drops the archive's mode bits. The archive is a local
 file:// URL, pinned with its digest as desktop/downloads pins upstream's;
 the download path is the same urlopen."""
 
@@ -44,7 +44,24 @@ def test_a_downloaded_tool_lands_whole_and_executable(tmp_path, monkeypatch):
     assert not list(bin_dir.glob("*.part"))
     assert not (root / "_deno_download.zip").exists()
     monkeypatch.setattr(db_init, "IS_MACOS", True)
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: tmp_path / "data")
     assert str(bin_dir) in db_init.media_tool_dirs()
+
+
+def test_a_moved_pin_brings_the_new_build_of_a_downloaded_tool(tmp_path, monkeypatch):
+    """fpcalc is the content address: a release that moves its pin must
+    reach every node, not only a fresh one."""
+    root = tmp_path / "app"
+    root.mkdir()
+    monkeypatch.setattr(utils, "get_project_root", lambda: root)
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    for build in ("1", "2"):
+        _pin(monkeypatch, "fpcalc-test", _tar(tmp_path / f"fp{build}.tar.gz",
+                                              {"fpcalc": f"#!/bin/sh\necho {build}\n"}, mode="w:gz"))
+        assert db_init._download_tool("fpcalc", "fpcalc-test")
+        assert (root / "fpcalc" / "bin" / "fpcalc").read_text() == f"#!/bin/sh\necho {build}\n"
+    (tmp_path / "fp2.tar.gz").unlink()        # at its pin: never fetched again
+    assert db_init._download_tool("fpcalc", "fpcalc-test")
 
 
 def test_an_archive_that_is_not_the_pinned_file_is_never_opened(tmp_path, monkeypatch):
@@ -132,9 +149,36 @@ def test_an_archive_that_is_not_the_pinned_file_leaves_the_tools_there(mac, monk
     said = []
     _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t2.tar.xz", {"bin/ffmpeg": "evil"}),
          digest="0" * 64)
-    assert not macos_tools.ensure(mac.data, said.append)
+    # The tools there stay and run: ffmpeg is there, at the earlier pin
+    assert macos_tools.ensure(mac.data, said.append)
+    assert not macos_tools.current(mac.data)
     assert (mac.data / "tools" / "bin" / "ffmpeg").read_text() == TOOLS["bin/ffmpeg"]
     assert said[-1].startswith("ffmpeg and git download failed")
+    assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
+
+
+def test_a_failed_swap_puts_the_old_folder_back_and_the_next_sweeps_what_a_kill_left(mac, monkeypatch):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", TOOLS))
+    assert macos_tools.ensure(mac.data)
+    _pin(monkeypatch, macos_tools.artifact(),
+         _tar(mac.tmp / "t2.tar.xz", {**TOOLS, "bin/ffmpeg": "#!/bin/sh\necho ffmpeg 2\n"}))
+    replace = os.replace
+
+    def refused_into_place(src, dst):
+        if Path(dst) == mac.data / "tools" and ".tools-new-" in str(src):
+            raise PermissionError("in use")
+        replace(src, dst)
+    monkeypatch.setattr(macos_tools.os, "replace", refused_into_place)
+    with pytest.raises(PermissionError):
+        macos_tools.install(mac.data)
+    assert (mac.data / "tools" / "bin" / "ffmpeg").read_text() == TOOLS["bin/ffmpeg"]
+    assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
+
+    monkeypatch.setattr(macos_tools.os, "replace", replace)
+    (mac.data / ".tools-new-killed" / "bin").mkdir(parents=True)
+    (mac.data / ".tools-old-killed" / "tools").mkdir(parents=True)
+    assert macos_tools.ensure(mac.data)
+    assert (mac.data / "tools" / "bin" / "ffmpeg").read_text() == "#!/bin/sh\necho ffmpeg 2\n"
     assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
 
 

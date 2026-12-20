@@ -67,9 +67,13 @@ def install(root: Path, progress: Optional[Callable[[int, int], None]] = None) -
     failure, leaving the folder that was there."""
     root = Path(root)
     name = artifact()
+    # What an install killed half-way left: an unpacked archive, or the
+    # folder it was replacing (the stamp names what a folder in place is)
+    for left in root.glob(".tools-*"):
+        shutil.rmtree(left, ignore_errors=True)
     archive = root / f"_{name}.tar.xz"
     unpacked = Path(tempfile.mkdtemp(prefix=".tools-new-", dir=root))
-    aside = None
+    old = Path(tempfile.mkdtemp(prefix=".tools-old-", dir=root))
     try:
         fetch(name, archive, progress)
         with tarfile.open(archive) as tar:
@@ -78,31 +82,35 @@ def install(root: Path, progress: Optional[Callable[[int, int], None]] = None) -
         (unpacked / STAMP).write_text(ARTIFACTS[name].sha256, encoding="ascii")
         target = folder(root)
         if target.exists():
-            aside = Path(tempfile.mkdtemp(prefix=".tools-old-", dir=root)) / FOLDER
-            os.replace(target, aside)
-        os.replace(unpacked, target)
+            os.replace(target, old / FOLDER)
+        try:
+            os.replace(unpacked, target)
+        except OSError:
+            if (old / FOLDER).exists():
+                os.replace(old / FOLDER, target)
+            raise
         logger.info("Sautium's macOS tools installed (%s)", ARTIFACTS[name].url)
     finally:
         archive.unlink(missing_ok=True)
         shutil.rmtree(unpacked, ignore_errors=True)
-        if aside is not None:
-            shutil.rmtree(aside.parent, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
 
 
 def ensure(root: Path, progress_cb: Optional[Callable[[str], None]] = None) -> bool:
-    """Whether the pinned tools are in place, installing them if not.
-    A failure is said and logged; the next start tries again."""
+    """Whether ffmpeg is there: the pinned tools, installed if they are not.
+    A failure is said and logged, the tools already there (an earlier pin's)
+    stay and run, and the next start tries again."""
     if current(root):
         return True
     if progress_cb:
-        progress_cb("Downloading ffmpeg and git...")
+        progress_cb("Downloading ffmpeg and git…")
     try:
         install(root)
     except Exception as e:
         logger.error("Sautium's macOS tools could not be installed: %s", e)
         if progress_cb:
             progress_cb(f"ffmpeg and git download failed: {e}")
-        return False
+        return (folder(root) / "bin" / "ffmpeg").is_file()
     return True
 
 

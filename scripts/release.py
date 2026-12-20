@@ -122,6 +122,9 @@ REPO = ROOT
 from desktop import release_images, release_verify, updater  # noqa: E402
 
 FLOOR_CONFIG = "sautium.releaseFloor"
+# Where the files a tree pins on this repository's own releases are served
+# (desktop/downloads.ARTIFACTS: a Mac's tools, scripts/macos-tools-publish.sh)
+OWN_DOWNLOADS = "https://github.com/the7oker/sautium/releases/download/"
 # The namespace the installers' SHA256SUMS.txt is signed under: a key the
 # list allows for it signs files; only a key allowed for `git` signs releases.
 FILE_NAMESPACE = "sautium-file"
@@ -918,6 +921,41 @@ def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False
     online_check(listed, plain_http)
 
 
+def pinned_at(commit: str) -> Dict[str, Tuple[str, str]]:
+    """desktop/downloads.ARTIFACTS as the tree at `commit` states it,
+    {name: (url, sha256)}; none in a tree without the file."""
+    source = git("show", f"{commit}:desktop/downloads.py", check=False)
+    if not source:
+        return {}
+    module: dict = {"__name__": "downloads_at_commit"}
+    exec(compile(source, f"{commit[:12]}:desktop/downloads.py", "exec"), module)
+    return {name: (a.url, a.sha256) for name, a in module["ARTIFACTS"].items()}
+
+
+def own_downloads_check(pinned: Dict[str, Tuple[str, str]], served_at: str = OWN_DOWNLOADS) -> None:
+    """Every file the tree pins on this repository's own releases is there,
+    as an anonymous request finds it, and is the pinned file: every launcher
+    refuses any other, and a Mac whose tools nothing serves runs without
+    ffmpeg and git. Upstream's pins are upstream's to serve."""
+    own = sorted((name, url, sha256) for name, (url, sha256) in pinned.items() if url.startswith(served_at))
+    if not own:
+        return
+    print("\nThe files it pins on this repository's own releases, as an anonymous request finds them:")
+    for name, url, sha256 in own:
+        digest, size = hashlib.sha256(), 0
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                for chunk in iter(lambda: response.read(1 << 20), b""):
+                    digest.update(chunk)
+                    size += len(chunk)
+        except urllib.error.URLError as exc:
+            raise Refused(f"{url} is not served ({exc}): publish it first (scripts/macos-tools-publish.sh)")
+        if digest.hexdigest() != sha256:
+            raise Refused(f"{url} is not the file the tree pins (sha256 {digest.hexdigest()}, the pin {sha256}): "
+                          "every launcher would refuse it")
+        print(f"    {name}  {sha256[:12]}…  {size / 1e6:.1f} MB")
+
+
 def tag(version: str, rev: Optional[str], list_change: bool, new_root: bool = False,
         no_images: bool = False, plain_http: bool = False) -> None:
     name, parsed = release_name(version)
@@ -1006,6 +1044,7 @@ def tag(version: str, rev: Optional[str], list_change: bool, new_root: bool = Fa
     print(f"\nThe keys that may sign {name}:")
     print("\n".join(describe(held)))
     tag_images(commit, name, no_images, plain_http)
+    own_downloads_check(pinned_at(commit))
 
     if git("config", "--get", "gpg.format", check=False) != "ssh":
         raise Refused("gpg.format is not ssh in this checkout — see docs/RELEASING.md, one-time setup")

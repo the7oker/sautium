@@ -82,7 +82,7 @@ ARTIFACTS = {
     # (scripts/macos-tools-publish.sh)
     "macos-tools-sources": Artifact(
         _MACOS_TOOLS + "sautium-macos-tools-1-sources.tar",
-        "dfb1311e7368ca9f5662121b06b9caa237d6592148ac3c1ace9ff2bc30cdb062"),
+        "1eea45fb1dab3b57717c21b2634dfa4d8d7b4c984092f6a9c4ef22fb0696e865"),
     "deno-windows": Artifact(
         _DENO + "deno-x86_64-pc-windows-msvc.zip",
         "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"),

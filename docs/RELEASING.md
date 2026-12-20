@@ -901,7 +901,7 @@ re-downloads every asset over the public URL and verifies it.
    installs the launcher's packages
    into the bundled Python and starts the launcher, which then downloads
    PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, a Python for the
-   backend and its core packages from the release's lock, ffmpeg, flac,
+   backend and its core packages from the release's lock, ffmpeg,
    fpcalc and deno beside the tree — ~0.7 GB; the app opens then, and the AI
    models install in the background (HARDWARE-TIERS § 7, "A launcher is Nano
    until its model stack lands"). Windows asks for administrator permission once per
@@ -923,10 +923,11 @@ re-downloads every asset over the public URL and verifies it.
 3. The first launch unpacks the app and builds its Python environment, then
    downloads Sautium's own git, ffmpeg and ffprobe (§ Sautium's macOS tools)
    and clones the newest signed release with that git — no Apple command
-   line tools are needed. The setup wizard's first step downloads
-   Chromaprint's own fpcalc and deno's release; PostgreSQL 18 and pgvector
-   come through Homebrew until MAC-PG-1. Node.js is downloaded from
-   nodejs.org when an AI agent is picked.
+   line tools are needed. The setup wizard's last step, and every backend
+   start until they are there, downloads Chromaprint's own fpcalc and deno's
+   release; PostgreSQL 18 and pgvector come through Homebrew (as of
+   2026-12-20). Node.js is downloaded from nodejs.org when an AI agent is
+   picked.
 4. The setup wizard creates the account and the database. Its MusicBrainz
    catalogue step is pre-ticked when the disk has room (~21 GB in the
    background) — untick it for a quick trial. Finishing the wizard starts the
@@ -945,7 +946,10 @@ re-downloads every asset over the public URL and verifies it.
 Since 2026-12-20 (MAC-TOOLS-1, B-510) a Mac's ffmpeg, ffprobe and git are
 Sautium's own build: `scripts/macos-tools/build.sh <arm64|x86_64> <out>` on
 an Apple Silicon Mac with Xcode's command line tools and pkg-config (a
-build tool only), the x86_64 one cross-built there, both for macOS 14. It
+build tool only), the x86_64 one cross-built there, both for macOS 14. The
+x86_64 FFmpeg has none of its hand-written x86 assembly
+(`--disable-x86asm`: nasm is no system tool): an Intel Mac, which runs
+Nano, decodes and resamples a little slower for it. It
 fetches the upstream tarballs `scripts/macos-tools/sources.txt` pins
 (FFmpeg, libopus, git — each checked against its publisher's signature or
 sums when pinned) and builds them unmodified: FFmpeg under the LGPL (no
@@ -955,14 +959,17 @@ filters the node runs; git relocatable (RUNTIME_PREFIX) on macOS's own
 libcurl, zlib and libiconv. The build folder is a fixed path, so the same
 sources give the same bytes: two builds packed by
 `scripts/macos-tools/pack.py` (sorted names, one time, root's owner) gave
-the same sha256. Each archive carries `BUILD-INFO.txt` (compiler, SDK,
+the same sha256 (the tar's bytes are the files' alone; the `.tar.xz`'s
+are as well for the same xz, Python's liblzma). Each archive carries `BUILD-INFO.txt` (compiler, SDK,
 sources and the configure line) and the licences.
 
 The GitHub release `macos-tools-<N>` holds the two archives and
 `sautium-macos-tools-<N>-sources.tar` (the upstream tarballs and the
 scripts, packed by `pack.py`: what the LGPL and GPL ask to travel beside a
 binary). Their sha256 are pinned in `desktop/downloads.ARTIFACTS`, so a new
-build is a commit of new pins, then the owner's publish from WSL:
+build is a new `<N>` (`sources.txt`'s names and the pins' URLs) — never a
+replaced asset, whose old bytes every released tree pins — committed, then
+the owner's publish from WSL:
 
 ```bash
 MACOS_TOOLS_DIR=<the folder with the three files> scripts/macos-tools-publish.sh
@@ -970,7 +977,10 @@ MACOS_TOOLS_DIR=<the folder with the three files> scripts/macos-tools-publish.sh
 
 It creates the release (never marked latest), uploads the three files after
 checking each against the tree's pin, and fetches each back over its public
-URL and checks it again. The bootstrap installs the archive of its payload's
+URL and checks it again; a file already there is checked and left, and one
+that differs is refused. `release.py tag` signs no release whose tree pins
+a file of this repository's own releases that is not served as pinned
+(`own_downloads_check`): publish before the release that carries the pins. The bootstrap installs the archive of its payload's
 pin into `~/.local/share/Sautium/tools` before its first clone
 (`desktop/macos_tools.py`, outside the tree a reinstall replaces); the
 launcher's media step keeps it at its own tree's pin from then on.
@@ -982,7 +992,8 @@ release image does on x86_64, and on arm64 every file but one mp3 — which
 Ubuntu's own arm64 packages, the arm64 node image's, print as the Mac does.
 Chromaprint 1.6 (Homebrew's, the official 1.6.2, or over FFmpeg 9.1) printed
 a quarter of them otherwise, every one still the same material
-(MAC-TOOLS-1-PROPOSAL.md in the private docs).
+(MAC-TOOLS-1-PROPOSAL.md in the private docs). A launcher keeps the
+pinned build: one that moves the pin reaches every node at its next start.
 
 ### Testing installs
 
