@@ -82,10 +82,6 @@ def write_plist(app: Path, build_id: str) -> None:
         "NSLocalNetworkUsageDescription":
             "Sautium serves its web player to your other devices and syncs "
             "with peers on your network.",
-        # The Homebrew step offers to open Terminal for the user.
-        "NSAppleEventsUsageDescription":
-            "Sautium opens Terminal so you can paste the Homebrew install "
-            "command.",
         # A FLAC library usually sits on an external drive or a NAS share, and
         # macOS asks before either is read.
         "NSRemovableVolumesUsageDescription":
@@ -181,10 +177,9 @@ FIRST_LAUNCH_NOTE = """Sautium — first launch on macOS
 1. Drag Sautium onto the Applications folder in this window.
 
 2. Open it.{gatekeeper}
-3. The first launch sets itself up (a few minutes). If Homebrew is missing
-   it will ask for it: the command is copied for you — paste it into
-   Terminal, let it finish, and press "Check again". ffmpeg and the other
-   audio tools arrive through it; the database comes with Sautium.
+3. The first launch sets itself up (a few minutes on a good connection):
+   it fetches the current version from GitHub and downloads the components
+   it runs on.
 
 4. The setup wizard creates your account and the database. Its music
    catalogue step downloads ~21 GB in the background — untick it if you

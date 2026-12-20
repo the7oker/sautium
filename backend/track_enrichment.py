@@ -87,7 +87,8 @@ def run_parallel_enrichment(
     if (not skip_sonic or not skip_instruments) and not shutil.which("ffmpeg"):
         logger.error(
             "ffmpeg not found on PATH — audio embeddings and analysis disabled "
-            "for this run. Install ffmpeg (macOS: brew install ffmpeg) and re-run."
+            "for this run. A launcher fetches it at its next start; elsewhere "
+            "install ffmpeg and re-run."
         )
         skip_sonic = True
         skip_instruments = True

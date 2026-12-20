@@ -35,8 +35,6 @@ from typing import Callable, Optional, Tuple
 from claude_code import (
     STATUS_TIMEOUT_SECONDS,
     AgentAuth,
-    detect_node_version,
-    get_npm_executable,
     is_launcher_mode,
     would_not_start,
 )
@@ -217,7 +215,9 @@ def get_state(fresh: bool = False) -> str:
     claude_code.get_state() — a present CLI whose version OpenAI refused is
     'version_refused', one whose program would not start at the look
     'cannot_run', one that is signed out is 'not_authed' on every
-    runtime, 'host_unsupported' is a container without the CLI."""
+    runtime, 'host_unsupported' is a container without the CLI,
+    'node_missing' a launcher that fetches no Node (Linux) and finds none
+    of 18+."""
     codex = get_codex_executable()
     if codex is not None and auth.version_refused() is not None:
         return "version_refused"
@@ -229,8 +229,8 @@ def get_state(fresh: bool = False) -> str:
             return "ready"
     if not is_launcher_mode():
         return "not_authed" if codex is not None else "host_unsupported"
-    node_ver = detect_node_version()
-    if node_ver is None or node_ver[0] < 18:
+    from desktop.db_init import fetches_node, node_serves
+    if not fetches_node() and not node_serves():
         return "node_missing"
     if codex is None:
         return "codex_missing"
@@ -245,6 +245,7 @@ def install_codex_runtime() -> Tuple[bool, str]:
     Claude Code. Long-running and network-bound — caller must run from a
     worker thread."""
     from desktop.agent_login import install_pinned
+    from desktop.utils import get_npm_executable
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."

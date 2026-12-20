@@ -2359,7 +2359,8 @@ def main():
     # on an error (the start sequence, P2P, a flow) leaves them in the log.
     threading.excepthook = _log_thread_exception
 
-    # Before anything looks for a tool: a GUI launch has no Homebrew on PATH.
+    # Before anything looks for a tool: a GUI launch has neither Sautium's own
+    # tools nor Homebrew on PATH.
     from desktop.utils import claim_windows_app_identity, repair_gui_path
     repair_gui_path()
     # Before the first window: the taskbar identity the installer's shortcut

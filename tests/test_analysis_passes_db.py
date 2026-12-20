@@ -102,6 +102,7 @@ def prints(monkeypatch):
                         lambda: provenance.Fingerprinter("ok", "/usr/bin/fpcalc"))
     monkeypatch.setattr(provenance, "chromaprint_file", lambda path, *a: printed.get(
         "/music/" + path.rsplit("/", 1)[-1], printed.get("stream")))
+    monkeypatch.setattr(provenance, "chromaprint_stream", lambda path: printed.get("stream"))
     monkeypatch.setattr(provenance, "_probe_audio", lambda path: (44100, 16, printed["stream_dur"]))
     return printed
 
@@ -1011,20 +1012,23 @@ def test_a_spooled_streams_address_is_printed_from_its_spooled_file_where_it_lie
         cur, prints, models, stream, playing, monkeypatch):
     """B-236 O2: the chromaprint and the probe read the spool's own file —
     the bytes as fetched, so the same address — never a copy of them written
-    again (25-60 MB of I/O a stream)."""
+    again (25-60 MB of I/O a stream). The image's fpcalc reads that file
+    itself; a launcher's pinned one reads only the node's own decode of it,
+    fpcalc's window in one channel at 11 025 Hz, 2.8 MB
+    (provenance.chromaprint_stream, MAC-TOOLS-1)."""
     track = _track(cur)
     data = bytes(range(256)) * 400
     _spooled(stream, track, data)
     read = []
 
-    def printed(path, *a):
+    def printed(path):
         read.append(("print", path, Path(path).read_bytes() == data))
         return FP
 
     def probed(path):
         read.append(("probe", path, Path(path).read_bytes() == data))
         return 44100, 16, 60
-    monkeypatch.setattr(provenance, "chromaprint_file", printed)
+    monkeypatch.setattr(provenance, "chromaprint_stream", printed)
     monkeypatch.setattr(provenance, "_probe_audio", probed)
     playing.set(False)
     assert _until(lambda: not any(stream.spool.iterdir()))

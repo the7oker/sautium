@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -613,68 +614,50 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
 
 
 # ================================================================
-# macOS (Homebrew) support
-# ================================================================
-
-def _find_brew() -> Optional[str]:
-    """Find the brew executable."""
-    brew = shutil.which("brew")
-    if brew:
-        return brew
-    for path in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]:
-        if os.path.isfile(path):
-            return path
-    return None
-
-
-# ================================================================
 # Media CLI tools (audio decode / fingerprint / transcode)
 # ================================================================
 # The audio pipeline shells out to external binaries: ffmpeg (+ ffprobe) for
-# the shared 48kHz decode path (embeddings + analysis), fpcalc (Chromaprint)
-# for the content-address fingerprint, flac for stream->FLAC transcode, and
-# deno, the sandboxed JavaScript runtime yt-dlp solves YouTube's player
-# challenges in. A fresh node missing any fails those steps silently (ffmpeg:
-# 0 embeddings; fpcalc: no fingerprint provenance; deno: yt-dlp limps along on
-# a deprecated runtime-less path that breaks whenever YouTube moves). The
-# launcher installs them all at first run so the app is self-contained.
+# the shared 48kHz decode path (embeddings + analysis) and every transcode
+# (FLAC and Opus are ffmpeg's own encoders), fpcalc (Chromaprint) for the
+# content-address fingerprint, and deno, the sandboxed JavaScript runtime
+# yt-dlp solves YouTube's player challenges in. A fresh node missing any fails
+# those steps silently (ffmpeg: 0 embeddings; fpcalc: no fingerprint
+# provenance; deno: yt-dlp limps along on a deprecated runtime-less path that
+# breaks whenever YouTube moves). The launcher installs them all at first run
+# so the app is self-contained.
 #
 # yt-dlp itself is NOT here: the backend installs yt-dlp's own stable build
 # into the node's cache, checked against its release key, and keeps it
 # current itself (streaming/ytdlp_release.py).
 
-# (binary, macOS brew formula, macOS zip artifact, Windows zip artifact) — the
-# artifacts by their name in desktop/downloads.ARTIFACTS, which pins each one's
-# version and digest. A tool with a macOS zip comes from upstream's own build
-# there: deno, because
-# Homebrew carries Intel Macs at Tier 3 — no bottles — and deno's formula then
-# demands a full Xcode to compile, so a fresh Intel install never got it and
-# paid ~40 s for the attempt on every launch (2026-10-05). {arch} is the
-# interpreter's, as the runtime under Rosetta is x86_64. The ffmpeg zip also
-# carries ffprobe; the Windows extractor copies every .exe beside it.
-_MEDIA_TOOLS = [
-    ("ffmpeg", "ffmpeg", None, "ffmpeg"),
-    ("fpcalc", "chromaprint", None, "fpcalc"),
-    ("flac", "flac", None, "flac"),
-    ("deno", None, "deno-macos-{arch}", "deno-windows"),
-]
+# What a launcher downloads beside the tree, each the artifact of that name in
+# desktop/downloads.ARTIFACTS (which pins its version and digest), unpacked
+# into <project root>/<binary>/bin (ensure_media_tools names them per OS).
+# The Windows ffmpeg zip also carries ffprobe; the extractor copies every
+# .exe beside it. A Mac's ffmpeg and ffprobe are Sautium's own build, with
+# its git (desktop/macos_tools).
+_MEDIA_TOOLS = ("ffmpeg", "fpcalc", "deno")
 
-# brew installs into these on macOS; a GUI-launched .app has a minimal PATH
-# omitting them, so the backend must add them explicitly (service_manager).
-_MACOS_BREW_BIN_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+def _macos_arch() -> str:
+    return "aarch64" if platform.machine() == "arm64" else "x86_64"
 
 
 def media_tool_dirs() -> list:
     """Dirs to prepend to a child-process PATH so the media binaries resolve,
-    independent of how the launcher itself was started."""
+    independent of how the launcher itself was started. A Mac's are named
+    whether their tools are there yet or not (macos_tools.path_dirs): the
+    launcher puts them on its own PATH at its start (utils.repair_gui_path),
+    before its first run has fetched them."""
     from desktop.utils import get_project_root
     root = get_project_root()
-    downloaded = [str(root / b / "bin") for b, *_ in _MEDIA_TOOLS
-                  if (root / b / "bin").exists()]
     if IS_MACOS:
-        return downloaded + [d for d in _MACOS_BREW_BIN_DIRS if os.path.isdir(d)]
+        from desktop import macos_tools
+        from desktop.config_manager import get_data_dir
+        return (macos_tools.path_dirs(get_data_dir())
+                + [str(root / b / "bin") for b in ("fpcalc", "deno", "node")])
     if IS_WINDOWS:
-        return downloaded
+        return [str(root / b / "bin") for b in _MEDIA_TOOLS if (root / b / "bin").exists()]
     return []
 
 
@@ -691,163 +674,173 @@ def _which_tool(binary: str) -> Optional[str]:
     return None
 
 
+def pinned_fpcalc() -> Optional[Path]:
+    """The fpcalc a launcher runs, there yet or not: the release's pinned
+    build, beside the tree. Its path is named to the backend (backend.env's
+    FPCALC), whose fingerprinter runs it alone, never another found on PATH:
+    the fingerprint is the content address, and Homebrew's fpcalc 1.6
+    printed most 16-bit files otherwise (MAC-TOOLS-1). None where no build
+    is pinned (a launcher on Linux runs the package manager's)."""
+    if not (IS_MACOS or IS_WINDOWS):
+        return None
+    from desktop.utils import get_project_root
+    return get_project_root() / "fpcalc" / "bin" / ("fpcalc.exe" if IS_WINDOWS else "fpcalc")
+
+
 def ensure_media_tools(progress_cb: Optional[Callable] = None) -> dict:
-    """Ensure every media CLI binary (ffmpeg, fpcalc, flac, deno) is present.
+    """Ensure every media CLI binary (ffmpeg, fpcalc, deno) is present.
     Idempotent per tool. Non-fatal — a failure leaves that one step degraded,
-    never blocks setup. Returns {binary: present?}."""
-    result = {}
-    for binary, formula, mac_zip, win_zip in _MEDIA_TOOLS:
-        if _which_tool(binary):
-            result[binary] = True
-            continue
-        if IS_MACOS and mac_zip:
-            arch = "aarch64" if platform.machine() == "arm64" else "x86_64"
-            result[binary] = _download_tool(binary, mac_zip.format(arch=arch), progress_cb)
-        elif IS_MACOS:
-            result[binary] = _brew_install(binary, formula, progress_cb)
-        elif IS_WINDOWS:
-            result[binary] = _download_tool(binary, win_zip, progress_cb)
-        else:
-            logger.warning("%s not found on PATH — install it via your package manager", binary)
-            result[binary] = False
+    never blocks setup. Returns {binary: present?}.
+
+    fpcalc is the pinned build (pinned_fpcalc) whatever PATH holds, and a
+    release that moves its pin brings the new one (_download_tool's stamp);
+    a Mac's ffmpeg is Sautium's own (macos_tools). Of ffmpeg and deno, one
+    the person installed serves as well."""
+    if IS_MACOS:
+        from desktop import macos_tools
+        from desktop.config_manager import get_data_dir
+        return {
+            "ffmpeg": macos_tools.ensure(get_data_dir(), progress_cb),
+            "fpcalc": _download_tool("fpcalc", "fpcalc-macos", progress_cb),
+            "deno": bool(_which_tool("deno"))
+                    or _download_tool("deno", f"deno-macos-{_macos_arch()}", progress_cb),
+        }
+    if IS_WINDOWS:
+        return {
+            "ffmpeg": bool(_which_tool("ffmpeg")) or _download_tool("ffmpeg", "ffmpeg", progress_cb),
+            "fpcalc": _download_tool("fpcalc", "fpcalc", progress_cb),
+            "deno": bool(_which_tool("deno")) or _download_tool("deno", "deno-windows", progress_cb),
+        }
+    result = {binary: bool(_which_tool(binary)) for binary in _MEDIA_TOOLS}
+    for binary in (b for b, there in result.items() if not there):
+        logger.warning("%s not found on PATH — install it via your package manager", binary)
     return result
 
 
-# Node for the AI agents — Claude Code and Codex both ship as npm packages.
-# On Windows the official zip (desktop/downloads.ARTIFACTS["node"], the
-# current LTS at the time of the bump), unpacked beside the other tools as
-# <project_root>/node (utils.get_bundled_node_dir looks there first).
+# Node for the AI agents — Claude Code and Codex both ship as npm packages:
+# nodejs.org's own build (desktop/downloads.ARTIFACTS, "node" on Windows,
+# "node-macos-<arch>" on a Mac, the current LTS at the time of the bump),
+# unpacked beside the other tools as <project_root>/node
+# (utils.get_bundled_node_dir looks there first).
 NODE_MIN_MAJOR = 18
+# The AI screen's two installs may start together, and each would write the
+# same archive and folder: one fetch, and the other finds its Node
+_node_lock = threading.Lock()
+
+
+def fetches_node() -> bool:
+    """Sautium downloads Node itself here (install_node); a Linux launcher
+    runs on the host's."""
+    return IS_WINDOWS or IS_MACOS
+
+
+def node_download_mb() -> int:
+    """nodejs.org's archive for this OS, as said before it is fetched."""
+    return 35 if IS_WINDOWS else 27
+
+
+def node_serves() -> bool:
+    """A Node the agents' installs can run, the bundled one first (utils)."""
+    from desktop.utils import detect_node_version
+    version = detect_node_version()
+    return version is not None and version[0] >= NODE_MIN_MAJOR
 
 
 def install_node(progress_cb: Optional[Callable] = None) -> bool:
     """Deliberately NOT in _MEDIA_TOOLS: Node is only needed when the user
     picks an agent, and a node install is a minute the rest of setup should
-    not spend on everyone. Homebrew on macOS, the official zip on Windows."""
-    from desktop.utils import detect_node_version
-    version = detect_node_version()
-    if version and version[0] >= NODE_MIN_MAJOR:
+    not spend on everyone. The wizard's Node panel and the AI screen's
+    install (routers/settings) both run it. True once a Node 18+ is there,
+    False where Sautium fetches none (Linux); a failed download raises with
+    its reason."""
+    with _node_lock:
+        if node_serves():
+            return True
+        if not fetches_node():
+            return False
+        _download_node(progress_cb)
         return True
-    if IS_MACOS:
-        return _brew_install("node", "node", progress_cb)
-    if IS_WINDOWS:
-        return _download_win_node(progress_cb)
-    return False
 
 
-def _download_win_node(progress_cb: Optional[Callable] = None) -> bool:
+def _download_node(progress_cb: Optional[Callable] = None) -> None:
+    import tarfile
     import tempfile
     from desktop.utils import get_project_root
     root = get_project_root()
     target = root / "node"
-    zip_path = root / "_node_download.zip"
+    if IS_WINDOWS:
+        artifact, archive, program = "node", root / "_node_download.zip", "node.exe"
+    else:
+        arch = "arm64" if platform.machine() == "arm64" else "x86_64"
+        artifact, archive, program = f"node-macos-{arch}", root / "_node_download.tar.xz", "bin/node"
     try:
         if progress_cb:
-            progress_cb("Downloading Node.js (~35 MB)...")
-        fetch("node", zip_path)
+            progress_cb(f"Downloading Node.js (~{node_download_mb()} MB)...")
+        fetch(artifact, archive)
         # Unpacked beside its destination so the final move is a rename.
         with tempfile.TemporaryDirectory(dir=root) as tmp:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(tmp)
-            unpacked = next(Path(tmp).glob("node-v*-win-x64"), None)
+            if IS_WINDOWS:
+                with zipfile.ZipFile(archive, "r") as zf:
+                    zf.extractall(tmp)
+            else:
+                # npm and npx are links into lib/node_modules: kept, inside the folder
+                with tarfile.open(archive) as tar:
+                    tar.extractall(tmp, filter="data")
+            unpacked = next(Path(tmp).glob("node-v*"), None)
             if unpacked is None:
-                raise RuntimeError("node-v*-win-x64 not found in the archive")
+                raise RuntimeError("node-v* not found in the archive")
             shutil.rmtree(target, ignore_errors=True)
             shutil.move(str(unpacked), str(target))
+        if not (target / program).exists():
+            raise RuntimeError(f"{program} not found in the archive")
         logger.info("Node.js installed to %s", target)
-        return (target / "node.exe").exists()
     except Exception as e:
         logger.error("Failed to download Node.js: %s", e)
-        if progress_cb:
-            progress_cb(f"Node.js download failed: {e}")
-        return False
+        raise RuntimeError(f"Node.js download failed: {e}") from e
     finally:
-        zip_path.unlink(missing_ok=True)
-
-
-def _brew_install(binary: str, formula: str, progress_cb: Optional[Callable] = None) -> bool:
-    brew = _find_brew()
-    if not brew:
-        logger.error("Homebrew not found — cannot auto-install %s", formula)
-        if progress_cb:
-            progress_cb("Homebrew not found — install it from https://brew.sh, then reopen Sautium")
-        return False
-    if progress_cb:
-        progress_cb(f"Installing {binary}...")
-    logger.info("Installing %s via Homebrew...", formula)
-    env = os.environ.copy()
-    env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
-
-    def _run() -> Optional[subprocess.CompletedProcess]:
-        try:
-            return subprocess.run(
-                [brew, "install", formula],
-                capture_output=True, text=True, timeout=1800, env=env,
-            )
-        except subprocess.TimeoutExpired:
-            logger.error("brew install %s timed out", formula)
-            return None
-
-    result = _run()
-    # HOMEBREW_NO_AUTO_UPDATE keeps a routine launch fast, but it also means
-    # a stale Homebrew never repairs itself: a vendored-ruby or formula-index
-    # mismatch then fails every install with a Ruby `require` traceback that
-    # says nothing about the formula. `brew update` is the repair, so spend it
-    # once on failure rather than on every launch. (Observed 2026-08-02: the
-    # media step failed for all three tools while the PostgreSQL step — which
-    # does not suppress auto-update — succeeded minutes later on the same box.)
-    if result is not None and result.returncode != 0:
-        logger.warning(
-            "brew install %s failed, retrying after `brew update`: %s",
-            formula, result.stderr[-300:],
-        )
-        if progress_cb:
-            progress_cb("Updating Homebrew...")
-        try:
-            subprocess.run([brew, "update"], capture_output=True, text=True,
-                           timeout=900)
-        except subprocess.TimeoutExpired:
-            logger.error("brew update timed out")
-        result = _run()
-
-    if result is None:
-        return False
-    if result.returncode != 0:
-        logger.error("brew install %s failed: %s", formula, result.stderr[-500:])
-        return False
-    logger.info("%s installed via Homebrew", formula)
-    return True
+        archive.unlink(missing_ok=True)
 
 
 def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] = None) -> bool:
-    """Upstream's zip — `artifact` in desktop/downloads.ARTIFACTS, checked
-    before it is opened — unpacked into <project root>/<binary>/bin: beside
-    the tree, gitignored, one of media_tool_dirs()."""
+    """Upstream's archive — `artifact` in desktop/downloads.ARTIFACTS, a zip
+    or a .tar.gz, checked before it is opened — unpacked into
+    <project root>/<binary>/bin: beside the tree, gitignored, one of
+    media_tool_dirs(). The folder holds the digest it came from (`.pinned`),
+    so a release that moves the pin brings the new build."""
+    import tarfile
     import tempfile
+    from desktop.downloads import ARTIFACTS
     from desktop.utils import get_project_root
     bin_dir = get_project_root() / binary / "bin"
+    stamp = bin_dir.parent / ".pinned"
     exe = binary + ".exe" if IS_WINDOWS else binary
-    if (bin_dir / exe).exists():
+    pin = ARTIFACTS[artifact].sha256
+    if (bin_dir / exe).exists() and stamp.is_file() and stamp.read_text(encoding="ascii") == pin:
         return True
-    zip_path = get_project_root() / f"_{binary}_download.zip"
+    tarball = ARTIFACTS[artifact].url.endswith(".tar.gz")
+    archive = get_project_root() / f"_{binary}_download.{'tar.gz' if tarball else 'zip'}"
     try:
         if progress_cb:
             progress_cb(f"Downloading {binary}...")
         # Every backend start runs this until the tool is there: a stalled
         # connection fails after a minute of silence (fetch's timeout)
-        fetch(artifact, zip_path)
+        fetch(artifact, archive)
         bin_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(tmp)
+            if tarball:
+                with tarfile.open(archive) as tar:
+                    tar.extractall(tmp, filter="data")
+            else:
+                with zipfile.ZipFile(archive, "r") as zf:
+                    zf.extractall(tmp)
             hits = list(Path(tmp).rglob(exe))
             if not hits:
                 logger.error("%s not found in downloaded archive", exe)
                 return False
             # ffmpeg's Windows zip ships ffprobe alongside.
             sources = list(hits[0].parent.glob("*.exe")) if IS_WINDOWS else hits[:1]
-            # The tool itself last: the next start asks only whether IT
-            # exists, so it must not be there before its siblings are.
+            # The tool itself last, then its stamp: the next start asks
+            # whether they are there, so not before the siblings are.
             sources.sort(key=lambda src: src.name == exe)
             for src in sources:
                 # Renamed into place: a binary that exists is a whole one, and
@@ -856,15 +849,16 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
                 shutil.copy2(src, part)
                 part.chmod(0o755)
                 os.replace(part, bin_dir / src.name)
+        stamp.write_text(pin, encoding="ascii")
         logger.info("%s installed to %s", binary, bin_dir)
         return (bin_dir / exe).exists()
     except Exception as e:
         logger.error("Failed to download %s: %s", binary, e)
         if progress_cb:
             progress_cb(f"{binary} download failed: {e}")
-        return False
+        return (bin_dir / exe).exists()     # an earlier pin's build stays and runs
     finally:
-        zip_path.unlink(missing_ok=True)
+        archive.unlink(missing_ok=True)
 
 
 def get_pg_data_dir() -> Path:

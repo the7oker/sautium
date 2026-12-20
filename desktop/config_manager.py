@@ -262,7 +262,9 @@ def generate_env_file(config: dict, env_path: Path) -> None:
     - POSTGRES_HOST = 127.0.0.1 (not 'postgres'; LOOPBACK, never a name)
     - MUSIC_LIBRARY_PATH = native Windows path (not '/music')
     - HQPLAYER_HOST = 127.0.0.1 (not 'host.docker.internal'; LOOPBACK, never a name)
+    - FPCALC = the release's pinned fpcalc (the image's own is on its PATH)
     """
+    from desktop.db_init import pinned_fpcalc
     hqp = config.get("hqplayer", {})
     ports = config.get("ports", {})
     api_keys = config.get("api_keys", {})
@@ -319,6 +321,10 @@ def generate_env_file(config: dict, env_path: Path) -> None:
         f"EXPORT_DIR={get_data_dir() / 'export'}",
         f"SEED_DIR={get_data_dir() / 'seed'}",
         f"PG_BIN={_pg_bin_dir()}",
+        "",
+        "# The fingerprinter: the release's pinned fpcalc, run alone (none on a",
+        "# platform with no pinned build: the one on PATH)",
+        f"FPCALC={pinned_fpcalc() or ''}",
         "",
         "# The node's own copy of the HQPlayer atlas, read while none is shipped",
         f"HQP_ATLAS_OVERLAY={get_data_dir() / 'hqp_atlas.json'}",

@@ -30,6 +30,7 @@ def fake_fpcalc(tmp_path, monkeypatch):
     """A PATH with only a fake fpcalc on it, whose body the test writes;
     no verdict kept from another test."""
     monkeypatch.setattr(provenance, "_verdicts", {})
+    monkeypatch.delenv("FPCALC", raising=False)
     tools = tmp_path / "bin"
     tools.mkdir()
     monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
@@ -89,8 +90,30 @@ def test_the_reference_passes_and_the_verdict_is_kept_per_fpcalc_found(fake_fpca
 
 
 @shell
+def test_a_launchers_named_fpcalc_runs_alone_and_one_on_path_never_stands_in(fake_fpcalc, tmp_path,
+                                                                           monkeypatch):
+    """A launcher names the release's pinned fpcalc (backend.env's FPCALC):
+    another on PATH — Homebrew's 1.6 printed most 16-bit files otherwise —
+    never runs in its place, even one that passes the probe, and while the
+    named one is not there the analysis refuses."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    fake_fpcalc(f"echo {reference}")
+    pinned = tmp_path / "tree" / "fpcalc" / "bin" / "fpcalc"
+    monkeypatch.setenv("FPCALC", str(pinned))
+    assert provenance.fingerprinter() == provenance.Fingerprinter(
+        "missing", None, f"the launcher's fpcalc ({pinned}) is not there yet: its next start downloads it")
+    with pytest.raises(RuntimeError, match="fingerprint self-test: missing"):
+        provenance.require_fingerprinter()
+    pinned.parent.mkdir(parents=True)
+    pinned.write_text(f"#!/bin/sh\necho {reference}\n")
+    pinned.chmod(0o755)
+    assert provenance.fingerprinter() == provenance.Fingerprinter("ok", str(pinned))
+
+
+@shell
 def test_no_fpcalc_is_missing_and_refused(monkeypatch, tmp_path):
     monkeypatch.setattr(provenance, "_verdicts", {})
+    monkeypatch.delenv("FPCALC", raising=False)
     monkeypatch.setenv("PATH", str(tmp_path))
     assert provenance.fingerprinter() == provenance.Fingerprinter(
         "missing", None, "fpcalc (Chromaprint) is not on PATH")
@@ -158,6 +181,62 @@ def test_a_file_is_refused_before_any_decode_while_the_fpcalc_fails(fake_fpcalc,
     fake_fpcalc("exit 3")
     assert provenance.chromaprint_file("/music/a.flac") is None
     assert not decodes.exists()             # refused before any decode, not after one
+
+
+@shell
+def test_the_fallback_decodes_only_the_window_fpcalc_reads(fake_fpcalc, tmp_path):
+    """fpcalc reads its first FPCALC_SECONDS alone, so the WAV it is handed
+    stops a margin past them: a whole file fpcalc cannot open (a .dff), the
+    last track of a CUE image (no end) and a long one, while a short slice
+    stays whole — one channel at 11 025 Hz, 2.8 MB at most. Measured: the
+    same print as the whole WAV's (MAC-TOOLS-1)."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    calls = tmp_path / "calls"
+    ffmpeg = tmp_path / "bin" / "ffmpeg"
+    ffmpeg.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    ffmpeg.chmod(0o755)
+    fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                'case "$4" in *.wav) echo AQAA_the_window ;; *) exit 2 ;; esac')
+    for args in (("/music/a.dff",), ("/music/image.flac", 1500.0, None),
+                 ("/music/image.flac", 600.0, 1000.0), ("/music/image.flac", 0.0, 90.5)):
+        assert provenance.chromaprint_file(*args) == "AQAA_the_window"
+    ran = [line.split() for line in calls.read_text().splitlines()]
+    window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
+    # Each in the form fpcalc makes of its input itself: one channel at 11 025 Hz
+    assert all(c[c.index("-t") + 2:-1] == list(provenance._CHROMAPRINT_INPUT) for c in ran)
+    assert [(c[c.index("-ss") + 1] if "-ss" in c else None, c[c.index("-t") + 1]) for c in ran] == [
+        (None, window), ("1500.000000", window), ("600.000000", window), ("0.000000", "90.500000")]
+
+
+@shell
+def test_a_launchers_fpcalc_reads_a_stream_only_as_the_nodes_own_decode(fake_fpcalc, tmp_path,
+                                                                     monkeypatch):
+    """A provider's bytes never reach the decoders inside a launcher's
+    fpcalc (a static FFmpeg 4.4.1): the node's ffmpeg decodes fpcalc's
+    window to one channel at 11 025 Hz, as fpcalc would. The image's fpcalc,
+    on PATH, reads the spool's file where it lies (B-236 O2)."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    calls, read = tmp_path / "calls", tmp_path / "read"
+    ffmpeg = tmp_path / "bin" / "ffmpeg"
+    ffmpeg.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    ffmpeg.chmod(0o755)
+    fpcalc = fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                         f'echo "$4" >> {read}\necho AQAA_whatever_it_reads')
+    spooled = tmp_path / "spool" / "track.audio"
+
+    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
+    assert read.read_text().splitlines() == [str(spooled)] and not calls.exists()
+
+    read.unlink()
+    monkeypatch.setenv("FPCALC", str(fpcalc))
+    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
+    (args,) = [line.split() for line in calls.read_text().splitlines()]
+    window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
+    assert args[args.index("-i") + 1] == str(spooled) and "-ss" not in args
+    assert args[args.index("-t"):] == ["-t", window, *provenance._CHROMAPRINT_INPUT, args[-1]]
+    (printed,) = read.read_text().splitlines()
+    assert printed == args[-1] and printed.endswith(".wav")      # never the spooled file
+    assert not Path(printed).exists()
 
 
 def test_the_probe_is_twelve_seconds_of_cd_audio_and_one_reference_line():

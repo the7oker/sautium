@@ -185,6 +185,43 @@ def test_the_provider_step_in_each_agent_state_keeps_its_buttons(wizard, provide
     _nav_in_window(w, f"{provider} {state} with its error")
 
 
+def _buttons(widget) -> list:
+    out = []
+    for child in widget.winfo_children():
+        if isinstance(child, ctk.CTkButton) and child.winfo_manager():
+            out.append(child.cget("text"))
+        out += _buttons(child)
+    return out
+
+
+@pytest.mark.parametrize("fetches", [True, False])
+@pytest.mark.parametrize("provider,name", [("claude_code", "Claude Code"), ("codex", "Codex")])
+def test_the_node_panel_offers_the_download_only_where_sautium_fetches_node(
+        wizard, monkeypatch, provider, name, fetches):
+    """Windows and a Mac: the panel offers nodejs.org's build. A Linux
+    launcher, where Sautium fetches none (db_init.fetches_node), says to
+    install it with the package manager, with no download to press."""
+    from desktop import db_init
+    monkeypatch.setattr(db_init, "IS_MACOS", fetches)
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    w = wizard
+    w._test_state = "node_missing"
+    _goto(w, "_step_provider")
+    w._provider_var.set(provider)
+    w._update_provider_fields()
+    _settle(w)
+    texts, buttons = _texts(w._provider_fields_frame), _buttons(w._provider_fields_frame)
+    linux = (f"{name} needs Node.js 18 or later, which the computer Sautium runs on does not have. "
+             "Install it there with your package manager, then tap Refresh.")
+    if fetches:
+        assert "Sautium downloads it from nodejs.org — about 27 MB." in texts and linux not in texts
+        assert buttons == ["Install Node.js", "Refresh"]
+    else:
+        assert linux in texts and not any("nodejs.org" in t for t in texts)
+        assert buttons == ["Refresh"]
+    _nav_in_window(w, f"{provider} node_missing, fetches={fetches}")
+
+
 def test_a_failed_installation_keeps_its_report_in_sight(wizard):
     w = wizard
     _summary(w)

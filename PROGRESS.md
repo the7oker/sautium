@@ -1374,15 +1374,109 @@ The short version of the hard-learned lessons:
   the main thread, which Tk owns, so the close button hides the window and
   the Dock tile brings it back; Cmd+Q routes into `_quit` so PostgreSQL and
   the backend are stopped rather than orphaned.
-- **Homebrew is the macOS dependency for the media tools** (ffmpeg, flac,
-  fpcalc), instead of builds the bundle would have to keep patched. deno
-  left it on 2026-10-05: Homebrew carries Intel Macs at Tier 3 (no bottles),
-  deno's formula then wants a full Xcode to compile, so macOS takes Deno's
-  release zip, as Windows always has. PostgreSQL left it on 2026-12-20
-  (MAC-PG-1, B-510): `postgresql@18` has no Intel bottle, moves its minor and
-  its ICU at the person's `brew upgrade` (18.4 linked ICU 78 where EDB's
-  18.7 has 77), and pgvector reached it only through brew's own link
-  (B-509).
+- **Homebrew was the macOS dependency** (PostgreSQL 18 + pgvector, ffmpeg,
+  flac, fpcalc), instead of builds the bundle would have to keep patched.
+  deno left it on 2026-10-05: Homebrew carries Intel Macs at Tier 3 (no
+  bottles), deno's formula then wants a full Xcode to compile, so macOS
+  takes Deno's release zip, as Windows always has. PostgreSQL left it on
+  2026-12-20 (MAC-PG-1, B-510): `postgresql@18` has no Intel bottle, moves
+  its minor and its ICU at the person's `brew upgrade` (18.4 linked ICU 78
+  where EDB's 18.7 has 77), and pgvector reached it only through brew's own
+  link (B-509). The audio tools left it the same day (MAC-TOOLS-1, below):
+  since then a Mac needs nothing from Homebrew.
+- **No Mac needs Homebrew for the tools** (since 2026-12-20, MAC-TOOLS-1,
+  B-510): ffmpeg, ffprobe and git are Sautium's own static, relocatable
+  build (`scripts/macos-tools/build.sh`, the GitHub release
+  `macos-tools-<N>`, pinned in `desktop/downloads.py`), fetched by the
+  bootstrap before its first clone — git with them, so neither Homebrew
+  nor Apple's command line tools (whose `/usr/bin/git` stub opens their
+  installer) are asked for; Node is nodejs.org's tarball, as on Windows.
+  Not Apple's tools behind their dialog (a gigabyte, Homebrew's burden by
+  another name), not dulwich (the updater's every git call rewritten while
+  Windows keeps MinGit, for no gain: the release signature is checked in
+  Python whatever git fetched the tag).
+- **The fingerprinter a launcher fetches is Chromaprint's own 1.5.1 build**
+  (2026-12-20, MAC-TOOLS-1): the release image's version, compared on one
+  Mac over 338 files of the owner's library — x86_64 printed all of them as
+  the amd64 image does, arm64 all but one mp3, which Ubuntu 22.04's arm64
+  packages print as the Mac does (eight files checked there; the per-arch
+  float of FFmpeg's mp3 decoder, also the Pi's). Chromaprint 1.6
+  (Homebrew's 1.6.0, the official 1.6.2) printed 75 of them otherwise: 49
+  of the 78 16-bit FLACs, none of the 150 24-bit ones, 26 of the 110
+  others. A launcher on either OS fetches the pinned fpcalc whatever PATH
+  holds and names it to the backend (`FPCALC` in backend.env), whose
+  fingerprinter runs it alone: while it is not there the analysis refuses,
+  as with no fpcalc at all, and a release that moves the pin reaches a node
+  through the folder's `.pinned` stamp (before this a Mac ran Homebrew's
+  1.6.0 where it had one, and Windows any fpcalc it found on PATH). The
+  prints a Mac stored with 1.6.0 stay: the content address
+  compares by `material.same_material` (BER at most 0.05, durations within
+  2 s; equal digests are only the fast path), 1.6.0's worst non-exact print
+  in the sample was 0.0083 off and two different recordings are never
+  closer than 0.347 — no match is missed and none is wrong; a file
+  registered again makes at most one more declaration row in the same
+  material group, and no row is rewritten (a seal binds it).
+- **Every WAV the node's ffmpeg hands fpcalc is fpcalc's own input, cut
+  5 s past its window** (2026-12-20, MAC-TOOLS-1): one form for a CUE
+  slice, a file fpcalc cannot open and a launcher's stream
+  (`provenance._decoded_print`) — one channel at Chromaprint's 11 025 Hz
+  through its own resampler settings (`_CHROMAPRINT_INPUT`), up to 125 s
+  (a shorter slice stays whole): 2.8 MB at any rate and channel count. fpcalc
+  reads its first 120 s alone, and Chromaprint's own builds, on both OSes,
+  open no `.dff`: each went through a WAV of the whole file at the source
+  rate (176 MB for 4:55 of DSD64 stereo, some 5 GB for 20 minutes of 5.1).
+  Measured on the release image and on a Mac (both arches): the cut prints
+  as the whole in every case (13 of 13: three DSDIFF files rewrapped from
+  library DSF, long FLAC, wv and dsf files, three slices each of a 16-bit
+  APE image and a 24-bit FLAC image); a `.dff` now prints exactly as the
+  image's fpcalc prints the file, on all three hosts; the form moves a print
+  from the one stored before it (s16 at the source rate) by at most 0.0002
+  (5 of 13 equal in the image), so a slice printed again joins its stored
+  row's material group, with at most one more declaration row. Durations
+  never came from the WAV (`-plain`; the scan's). Every ffmpeg that makes it
+  — the image's 4.4.2, Windows' pinned 9.0.2, the macOS tools' 9.1 — has
+  DSDIFF's `iff` demuxer and the `dst` decoder, so a DST-compressed `.dff`
+  decodes; one that does not gives no address (a warning, the analysis not
+  saved), never another print.
+- **A launcher's fpcalc never reads a provider's bytes** (2026-12-20,
+  MAC-TOOLS-1): the decoders inside it are Chromaprint's static FFmpeg 4.4.1,
+  which nobody keeps current, so `provenance.chromaprint_stream` hands it a
+  spooled stream only as that WAV. Measured over 8 library tracks (16-bit,
+  24/96 to 24/352.8, one 5.1), each taken as a lossless stream: the print
+  equals fpcalc's on the file in all 8 in the release image and in 7 on a
+  Mac, both arches (the eighth 0.00003 off). A demo stream (Opus 128k, then
+  FLAC, as the demo channel lands it) is 0.004–0.011 from its owned file
+  either way and joins it in all 8. The scope is the binary: where fpcalc is
+  the one on PATH (the image's, whose FFmpeg its ffmpeg shares, so a WAV
+  passes the bytes through the same decoders) it reads the spool's file
+  where it lies (B-236 O2). The image's FFmpeg is Ubuntu 22.04's
+  4.4.2-0ubuntu0.22.04.1 (May 2022): a universe package, with no update
+  since.
+- **The backend finds Node by the launcher's own lookup** (2026-12-20,
+  MAC-TOOLS-1): `desktop.utils.get_node_executable`, the bundled
+  `<root>/node` first, for the AI screens' state and installs
+  (`claude_code`, `codex_cli`, the settings routes). The backend's own
+  `which("node")` found none on a Windows launcher whose owner had no Node
+  of his own — nodejs.org's zip puts `node.exe` at the folder's top, on no
+  PATH the backend has — so the Claude Code and Codex screens said
+  `node_missing` and refused to install after the wizard had installed
+  Node. A Docker node has no bundled Node and keeps its image's, on PATH.
+- **An agent's install on the AI screen fetches Node first** (2026-12-20,
+  MAC-TOOLS-1, the owner's choice): on a Windows or Mac launcher with no
+  Node 18+, Install for Claude Code or Codex downloads nodejs.org's pinned
+  build into `<root>/node` (`db_init.install_node`, the wizard's own, one
+  fetch at a time) and then runs `npm ci` with it, found by its path with no
+  restart (`routers/settings._install_agent`); the state says the download
+  first (`node_fetch_mb`). Node had come from the wizard alone, at first
+  setup, so a person who picked no agent there, or whose download failed,
+  had to install Node and restart Sautium. A failed download ends the
+  install with its reason, and no CLI install is tried. `node_missing` is a
+  launcher that fetches no Node (Linux) and finds none of 18+: there the AI
+  screen and the wizard's Node panel say to install it with the package
+  manager, and the wizard offers no download.
+- **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
+  ffmpeg's own encoder and decoder everywhere, and nothing ran either
+  program (`tests/test_media_tools.py` holds it).
 - **The launcher's PostgreSQL is the release's pin on both OSes** (since
   2026-12-20, MAC-PG-1 phase 2; B-510, B-513, B-514). Windows: EDB's 18.7-1
   zip and the pinned pgvector build; macOS: the release asset

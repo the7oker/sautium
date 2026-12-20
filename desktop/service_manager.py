@@ -539,10 +539,10 @@ class ServiceManager:
         generate_env_file(self.config, env_path)
         generate_mcp_config(self.config, self._backend_dir / "mcp-windows.json")
 
-        # Ensure the media binaries (ffmpeg/fpcalc/flac/deno) resolve for the
-        # backend even when the launcher was started as a GUI .app (minimal
-        # PATH without Homebrew/bundled bins). The audio pipeline shells out
-        # to them (audio_analysis, provenance, streaming).
+        # Ensure the media binaries (ffmpeg/fpcalc/deno, and a Mac's git and
+        # Node) resolve for the backend even when the launcher was started as
+        # a GUI .app (minimal PATH without the bundled bins). The audio
+        # pipeline shells out to them (audio_analysis, provenance, streaming).
         #
         # ensure_media_tools first: it's idempotent-fast when the binaries
         # exist, and it's the only retry path if the wizard's media step

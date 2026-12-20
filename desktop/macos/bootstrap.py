@@ -45,11 +45,6 @@ PAYLOAD = RESOURCES / "payload"
 REPO_URL = "https://github.com/the7oker/sautium.git"
 PAYLOAD_SIGNERS = PAYLOAD / "desktop" / "release_signers"
 
-BREW_INSTALL_CMD = (
-    '/bin/bash -c "$(curl -fsSL '
-    'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-)
-
 # backend/static/tokens.css — the app's first screen should already look like
 # the app.
 BG = "#1B1714"
@@ -94,6 +89,11 @@ LOG_PATH = ROOT / "bootstrap.log"
 # is a reinstall, and a reinstall moves the clone to the newest release the
 # new payload's keys verify (see sync_payload).
 PAYLOAD_SEEN = ROOT / ".payload_build"
+# Sautium's own git, ffmpeg and ffprobe (desktop/macos_tools), beside the tree:
+# the first clone runs that git, so a Mac needs neither Homebrew nor Apple's
+# command line tools — whose /usr/bin/git stub would pop their installer.
+TOOLS = ROOT / "tools"
+GIT = TOOLS / "git" / "bin" / "git"
 
 
 def log(line: str) -> None:
@@ -102,13 +102,13 @@ def log(line: str) -> None:
         fh.write(line.rstrip("\n") + "\n")
 
 
-def find_brew() -> Optional[str]:
-    """Well-known paths first: an app launched from Finder inherits a minimal
-    PATH that has never heard of /opt/homebrew."""
-    for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
-        if os.path.isfile(candidate):
-            return candidate
-    return shutil.which("brew")
+def tools_first_on_path() -> None:
+    """Every git this process and its children run is ours: the payload's
+    updater here, the launcher after it (desktop.utils.repair_gui_path names
+    the same folders)."""
+    ours = [str(GIT.parent), str(TOOLS / "bin")]
+    rest = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d and d not in ours]
+    os.environ["PATH"] = os.pathsep.join(ours + rest)
 
 
 def bundle_build_id() -> str:
@@ -215,13 +215,27 @@ def sync_payload(report: Callable[[str], None]) -> None:
         shutil.move(str(stash), str(keep))
 
 
+def install_tools(report: Callable[[str], None]) -> None:
+    """Our tools at the payload's pin, when there are none: the payload's
+    desktop.macos_tools on the installed runtime, which checks the archive
+    against its digest before it is opened. From then on the launcher keeps
+    them at its own tree's pin (db_init.ensure_media_tools). Raises on a
+    failure."""
+    if GIT.exists():
+        return
+    report("Downloading ffmpeg and git…")
+    run_streamed([RUNTIME_PYTHON, "-B", "-m", "desktop.macos_tools", ROOT], report, cwd=PAYLOAD)
+
+
 def clone_tree(report: Callable[[str], None]) -> bool:
     """Check out the newest signed release into APP_DIR, or say why not.
 
     Not fatal: an install with no network, or none signed, still runs from
     the bundled copy."""
-    if not shutil.which("git"):
-        log("git not found — falling back to the bundled copy")
+    try:
+        install_tools(report)
+    except Exception as exc:
+        log(f"no git ({exc}) — falling back to the bundled copy")
         return False
     report("Downloading the latest release…")
     # No terminal to answer a credential prompt: without this a repository that
@@ -229,8 +243,8 @@ def clone_tree(report: Callable[[str], None]) -> bool:
     # falling back to the copy we already have.
     os.environ["GIT_TERMINAL_PROMPT"] = "0"
     try:
-        run_streamed(["git", "init", "--quiet", APP_DIR], report)
-        run_streamed(["git", "-C", APP_DIR, "config", "remote.origin.url", REPO_URL], report)
+        run_streamed([GIT, "init", "--quiet", APP_DIR], report)
+        run_streamed([GIT, "-C", APP_DIR, "config", "remote.origin.url", REPO_URL], report)
         checked_out = install_release(report)
     except Exception as exc:
         log(f"no release checked out ({exc}) — falling back to the bundled copy")
@@ -478,48 +492,6 @@ class BootstrapWindow:
                 ).pack(side="left")
         _button(row, "Quit", self.root.destroy, primary=True).pack(side="left", padx=(10, 0))
 
-    def _on_needs_brew(self, _):
-        self.progress.stop()
-        self.subtitle.configure(text="One thing is missing")
-        self._clear()
-        _label(self.content, "Homebrew is required", size=16, weight="bold").pack(anchor="w")
-        _label(
-            self.content,
-            "Sautium uses ffmpeg and fpcalc for audio analysis. On macOS they "
-            "are installed through Homebrew, the standard macOS package "
-            "manager. Paste this line into Terminal, follow its prompts, then "
-            "come back and press Check again.",
-            color=MUTED, size=12, wraplength=480, justify="left",
-        ).pack(anchor="w", pady=(8, 14))
-
-        command = tk.Entry(self.content, bg=SURFACE, fg=TEXT, font=("Menlo", 10),
-                           relief="flat", highlightthickness=1,
-                           highlightbackground=DIVIDER, insertbackground=TEXT)
-        command.insert(0, BREW_INSTALL_CMD)
-        command.configure(state="readonly", readonlybackground=SURFACE)
-        command.pack(fill="x", ipady=8)
-
-        row = tk.Frame(self.content, bg=BG)
-        row.pack(anchor="w", pady=(18, 0))
-        _button(row, "Copy command", self._copy_brew_command).pack(side="left")
-        _button(row, "Open Terminal", self._open_terminal).pack(side="left", padx=(10, 0))
-        _button(row, "Check again", self._recheck_brew, primary=True).pack(side="left", padx=(10, 0))
-
-    def _copy_brew_command(self):
-        subprocess.run(["pbcopy"], input=BREW_INSTALL_CMD, text=True)
-
-    def _open_terminal(self):
-        self._copy_brew_command()
-        subprocess.run(["open", "-a", "Terminal"])
-
-    def _recheck_brew(self):
-        if find_brew():
-            self.show_progress("Setting up — this happens once.")
-            self.post("status", "Continuing…")
-            start_worker(self)
-        else:
-            self.post("status", "Still not found — is the Terminal step finished?")
-
     def _on_volume_warning(self, _):
         self.subtitle.configure(text="Almost there")
         self._clear()
@@ -545,11 +517,9 @@ class BootstrapWindow:
 def start_worker(window: BootstrapWindow) -> None:
     def work():
         try:
-            if not find_brew():
-                window.post("needs_brew", None)
-                return
             # The runtime and the payload's packages first: the first checkout
-            # is verified by the payload's code on that runtime.
+            # is verified by the payload's code on that runtime, and our git
+            # is fetched by it.
             detail = lambda line: window.post("detail", line)
             status = lambda text: window.post("status", text)
             install_runtime(status)
@@ -560,6 +530,7 @@ def start_worker(window: BootstrapWindow) -> None:
                 if not clone_reconciled():
                     try:
                         install_deps(detail, PAYLOAD)
+                        install_tools(status)
                         reconcile_clone(status)
                     except Exception as exc:
                         log(f"the reinstall waits for the next start ({exc})")
@@ -580,7 +551,8 @@ def main() -> None:
     if not PAYLOAD.exists() or not BUNDLED_RUNTIME.exists():
         sys.exit("bootstrap.py runs from inside Sautium.app, not on its own")
 
-    if is_installed() and find_brew():
+    tools_first_on_path()
+    if is_installed():
         launch()   # never returns
 
     log(f"--- bootstrap {bundle_build_id()} ---")

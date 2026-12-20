@@ -111,6 +111,7 @@ def prints(monkeypatch):
     printed = {}
     monkeypatch.setattr(provenance, "chromaprint_file", lambda path, *a: printed.get(
         "/music/" + path.rsplit("/", 1)[-1], printed.get("stream")))
+    monkeypatch.setattr(provenance, "chromaprint_stream", lambda path: printed.get("stream"))
     monkeypatch.setattr(provenance, "_probe_audio", lambda path: (44100, 16, printed["stream_dur"]))
     return printed
 
