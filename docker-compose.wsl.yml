@@ -49,6 +49,8 @@ services:
     shm_size: ${PG_SHM_SIZE:-1gb}
     # Tiered PG memory settings, the WAL lines and jit=off — see
     # docker-compose.yml for rationale.
+    # hnsw.iterative_scan=off: pgvector's search setting stated, so a node
+    # searches alike under 0.8 and 1.0 (desktop/db_init._PGVECTOR_SETTINGS).
     command: postgres
       -c shared_buffers=${PG_SHARED_BUFFERS:-1GB}
       -c effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-6GB}
@@ -58,6 +60,7 @@ services:
       -c max_wal_senders=0
       -c max_wal_size=${PG_MAX_WAL_SIZE:-4GB}
       -c jit=off
+      -c hnsw.iterative_scan=off
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-music_ai}
       POSTGRES_USER: ${POSTGRES_USER:-musicai}

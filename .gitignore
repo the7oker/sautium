@@ -106,6 +106,10 @@ htmlcov/
 /backend/.cache
 /tmp/
 /pgsql/
+# A PostgreSQL install cut short (desktop/db_init.ensure_postgres): the next start finishes it
+/pgsql.new/
+/pgsql.old/
+/_postgresql_download.*
 /python312/
 # The model stack the backend installs beside the runtime (backend/ml_stack.py), and its wheels
 /ml/

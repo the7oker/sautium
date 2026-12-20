@@ -485,10 +485,10 @@ class BootstrapWindow:
         _label(self.content, "Homebrew is required", size=16, weight="bold").pack(anchor="w")
         _label(
             self.content,
-            "Sautium runs its own PostgreSQL 18 and uses ffmpeg for audio "
-            "analysis. Both are installed through Homebrew, the standard macOS "
-            "package manager. Paste this line into Terminal, follow its "
-            "prompts, then come back and press Check again.",
+            "Sautium uses ffmpeg and fpcalc for audio analysis. On macOS they "
+            "are installed through Homebrew, the standard macOS package "
+            "manager. Paste this line into Terminal, follow its prompts, then "
+            "come back and press Check again.",
             color=MUTED, size=12, wraplength=480, justify="left",
         ).pack(anchor="w", pady=(8, 14))
 

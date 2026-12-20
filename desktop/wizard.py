@@ -207,6 +207,9 @@ class SetupWizard(ctk.CTkToplevel):
         # what the restore said it did not bring (node_backup.fit_to_machine),
         # shown by the launcher once its window is up
         self.restore_notes: list = []
+        # What the database's set-up did that is said once after the wizard
+        # (db_init.initialize_cluster: a data folder moved aside)
+        self.start_notes: list = []
         # Claude Code state is computed on-demand via _claude_state()
         # because it can change during the wizard (install, sign-in).
         self._claude_install_thread: Optional[threading.Thread] = None
@@ -1160,9 +1163,9 @@ class SetupWizard(ctk.CTkToplevel):
     def _render_node_missing(self, on_refresh) -> None:
         """Both agents are npm packages, so both stall on the same missing
         Node — one panel serves both. Setup installs it the way it installs
-        PostgreSQL and ffmpeg — Homebrew on macOS, the official zip beside
-        the other tools on Windows (db_init.install_node) — not by asking
-        the user to open a terminal and paste."""
+        ffmpeg — Homebrew on macOS, the official zip beside the other tools
+        on Windows (db_init.install_node) — not by asking the user to open a
+        terminal and paste."""
         ctk.CTkLabel(
             self._provider_fields_frame,
             text="Node.js 18+ is required.",
@@ -1894,7 +1897,7 @@ class SetupWizard(ctk.CTkToplevel):
         ctk.CTkLabel(
             dialog,
             text=(
-                "Sautium needs Homebrew to install PostgreSQL\n"
+                "Sautium needs Homebrew to install its audio tools\n"
                 "on macOS. It's a one-time setup."
             ),
             justify="center",
@@ -2027,7 +2030,7 @@ class SetupWizard(ctk.CTkToplevel):
                 password = self.config.get("postgres_password", "changeme")
                 port = self.config.get("ports", {}).get("postgres", 5432)
 
-                full_init(password, port=port, progress_cb=progress)
+                full_init(password, port=port, progress_cb=progress, notes=self.start_notes)
 
                 if account_data and account_data.get("restore"):
                     if self._restore.get("path"):

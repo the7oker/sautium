@@ -1374,26 +1374,45 @@ The short version of the hard-learned lessons:
   the main thread, which Tk owns, so the close button hides the window and
   the Dock tile brings it back; Cmd+Q routes into `_quit` so PostgreSQL and
   the backend are stopped rather than orphaned.
-- **Homebrew stays the macOS dependency** for PostgreSQL 18 + pgvector,
-  ffmpeg, flac and fpcalc, instead of relocated dylibs the bundle would have
-  to keep patched. deno left it on 2026-10-05: Homebrew carries Intel Macs
-  at Tier 3 (no bottles), deno's formula then wants a full Xcode to compile,
-  so macOS takes Deno's release zip, as Windows always has.
-- **pgvector reaches PostgreSQL 18 by brew's own link, never by the
-  launcher's** (since 2026-12-19, B-509; the formulas and brew's Keg#link
-  as read that day). postgresql@18 reads extensions from
-  `<brew prefix>/share/postgresql@18` and `lib/postgresql@18` (its
-  `pg_config`), never from its keg; pgvector keeps one build per major
-  (1.0.0: 18 and 19) and brew links each where that major reads, in real
-  folders whichever of the two came first. The launcher asks `pg_config`
-  and checks that every file of pgvector's `postgresql@18` build resolves
-  there; when one does not (pgvector unlinked, its install's link stopped
-  by a conflict) it removes a LINK in the way at the build's names, never a
-  file, and runs `brew unlink` + `brew link pgvector`; it stops the start
-  when pgvector has no build for 18. The links its earlier versions made in
-  the keg (to the NEWEST build: PG19's with 1.0.0) are removed: PostgreSQL
-  never read them, but `brew postinstall postgresql@18` would have put them
-  where it does, in the way of brew's own link.
+- **Homebrew is the macOS dependency for the media tools** (ffmpeg, flac,
+  fpcalc), instead of builds the bundle would have to keep patched. deno
+  left it on 2026-10-05: Homebrew carries Intel Macs at Tier 3 (no bottles),
+  deno's formula then wants a full Xcode to compile, so macOS takes Deno's
+  release zip, as Windows always has. PostgreSQL left it on 2026-12-20
+  (MAC-PG-1, B-510): `postgresql@18` has no Intel bottle, moves its minor and
+  its ICU at the person's `brew upgrade` (18.4 linked ICU 78 where EDB's
+  18.7 has 77), and pgvector reached it only through brew's own link
+  (B-509).
+- **The launcher's PostgreSQL is the release's pin on both OSes** (since
+  2026-12-20, MAC-PG-1 phase 2; B-510, B-513, B-514). Windows: EDB's 18.7-1
+  zip and the pinned pgvector build; macOS: the release asset
+  `macos-pg-<N>`, EDB's universal 18.7-1 cut to what a node runs and thinned
+  per architecture, with pgvector 1.0.0 built against EDB's `pg_config`
+  (`scripts/macos-pg/`; `docs/RELEASING.md` § The macOS PostgreSQL asset).
+  `pgsql/ARTIFACT` names what the tree was made from; a tree of another pin
+  is fetched again, unpacked beside and swapped in whole once the server on
+  the data folder has stopped; a node that cannot have it starts on the
+  tree of the major it has, and a start cut short is finished by the next.
+  A Mac that ran Homebrew's moves at its next start: the text indexes are
+  rebuilt once with progress, then `REFRESH COLLATION VERSION`, and
+  pgvector's catalog is updated (`db_init.fit_database`), before the
+  backend; Homebrew's packages are left and the node says once, in a window
+  of its own, that it no longer uses them. Why the rebuild cannot wait: on
+  a test Mac (2026-12-20) a database Homebrew's 18.4 made, opened by EDB's
+  18.7, failed `bt_index_check` with "high key invariant violated" until
+  its index was rebuilt — ICU 78's order is not 77's; the same misorder can
+  let a unique index take a key twice, so an index the rebuild cannot make
+  stops the start with its name. The data folder is never deleted (B-513):
+  a cluster of another major refuses the start before the binaries are
+  touched and is left as it is; a folder that is no cluster (no
+  `global/pg_control`) is moved aside to `pgdata.incomplete-<time>` and
+  said; initdb makes a cluster beside it, renamed into place once whole.
+- **pgvector's search settings are stated, not inherited** (B-514): 1.0
+  turned `hnsw.iterative_scan` on by default (0.8: off), so the launcher's
+  `postgresql.conf` and every compose file set it off, and the queries that
+  walk on past a filter ask for it themselves. `ef_search` (40),
+  `max_scan_tuples` (20 000) and `scan_mem_multiplier` (1) are the same in
+  both; IVFFlat serves no index of the node's.
 - **The dependency install got an hour, not ten minutes**: the first
   backend start pulled ~1.3 GB of wheels, and a 600 s cap is a guess about
   the link speed. Since 2026-12-19 (FIRST-RUN-1) no install waits on the

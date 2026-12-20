@@ -90,7 +90,7 @@ def test_close_stops_a_start_caught_mid_spawn_and_refuses_the_next(sm, monkeypat
 
 def test_postgres_does_not_start_after_close(sm, monkeypatch):
     started = []
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: "/nonexistent")
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: False)

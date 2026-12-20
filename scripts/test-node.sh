@@ -26,11 +26,12 @@ set -euo pipefail
 
 SANDBOX="${SAUTIUM_TEST_ROOT:-/tmp/sautium-test}"
 APP="${SAUTIUM_APP:-/Applications/Sautium.app}"
-PG_CTL="$(brew --prefix postgresql@18 2>/dev/null || echo /opt/homebrew/opt/postgresql@18)/bin/pg_ctl"
 
-stop_cluster() {   # $1 = pgdata
-    [ -x "$PG_CTL" ] && [ -f "$1/PG_VERSION" ] || return 0
-    "$PG_CTL" -D "$1" -m fast stop >/dev/null 2>&1 || true
+stop_cluster() {   # $1 = pgdata; the node's own PostgreSQL is beside it, in app/pgsql
+    local pg_ctl
+    pg_ctl="$(dirname "$1")/app/pgsql/bin/pg_ctl"
+    [ -x "$pg_ctl" ] && [ -f "$1/PG_VERSION" ] || return 0
+    "$pg_ctl" -D "$1" -m fast stop >/dev/null 2>&1 || true
 }
 
 case "${1:-}" in

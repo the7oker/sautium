@@ -533,7 +533,9 @@ turns HNSW's iterative scans on by default and sets IVFFlat's probes to
 database first: every index over a libc-collated text key rebuilt
 (`REINDEX`, the expression indexes over `lower()` among them), then `ALTER
 DATABASE … REFRESH COLLATION VERSION`, and `ALTER EXTENSION vector UPDATE`.
-It is designed, not built (2026-12-19).
+For the Docker node it is designed, not built (2026-12-19). The launcher,
+which swaps its own binaries, takes the same steps for its own database at
+its start (since 2026-12-20, MAC-PG-1: § The macOS PostgreSQL asset).
 
 **What a node made from another image says.** At each start, before the
 migrations, the backend compares what its database was made under with what
@@ -828,6 +830,83 @@ locks fails `tests/test_locks.py`.
 Commit the four with the requirements change; the whole suite runs on the
 tree that carries them.
 
+## The macOS PostgreSQL asset
+
+The launcher runs PostgreSQL from its own `pgsql/` on both OSes (since
+2026-12-20, MAC-PG-1). Windows takes EDB's zip from EDB's site and a pinned
+pgvector build; a Mac takes the asset of the GitHub release
+`macos-pg-<N>`: EDB's universal macOS binaries for the pinned minor cut to
+what a node runs (the binaries the launcher and the backup run, the server's
+modules but the procedural languages, `share/postgresql`, the libraries
+those load), each Mach-O thinned to one architecture with its signature
+whole, and pgvector built against EDB's `pg_config` and signed ad hoc by the
+linker, as `pg-macos-arm64.tar.xz` and `pg-macos-x86_64.tar.xz` (about 17
+and 18 MB). EDB's licence files and pgvector's travel inside with a
+`MANIFEST.json` of every file's sha256. The tree carries the digest,
+`desktop/macos_pg.json`; `desktop/downloads.py` pins both from it, and
+`pgsql/ARTIFACT` records what a node's tree was made from, so a release
+with another pin installs it again at every node's next start
+(`db_init.ensure_postgres`): fetched, unpacked beside the tree
+(`pgsql.new`, its record written last) and swapped in whole after the server
+on the data folder stops. A node that cannot have the new tree (offline, a
+server that does not stop, a file held) starts on the tree of the major it
+has and tries again at its next start with what was staged; only a node with
+none stops, with the reason.
+
+**At the first start under a new engine** (`db_init.fit_database`, before
+the migrations and the backend): a database whose recorded collation
+version is not the server's has every index in its order rebuilt, one at a
+time and said, then `REFRESH COLLATION VERSION`; an older `vector` catalog
+is updated; a newer one stops the start with nothing changed. An index the
+rebuild cannot make (a unique one holding a key twice, which the misordered
+index let in) stops the start with its name, the version left to be asked
+again. A Mac that ran Homebrew's PostgreSQL moves this way once (Homebrew's
+18 links its own ICU), and says once that Homebrew's `postgresql@18` and
+`pgvector` are no longer used; they are left installed. So that the move
+never meets a newer catalog, **the asset's pgvector is never older than
+Homebrew's `pgvector` formula** while Macs still move. A data folder is
+never deleted: a cluster of another major stops the start before the
+binaries are touched and is left as it is, and a folder that is no cluster
+(no `global/pg_control`) is moved aside to `pgdata.incomplete-<time>` and
+said.
+
+pgvector 1.0 turned HNSW's iterative scan on by default; the launcher's
+`postgresql.conf` and every compose file state `hnsw.iterative_scan = off`
+(`db_init._PGVECTOR_SETTINGS`), so a node searches alike under 0.8 and 1.0,
+and the queries that walk on past a filter ask for it themselves.
+
+**The build** is on a Mac with the Command Line Tools (no Homebrew, no
+Xcode), in a folder of its own; it downloads EDB's zip and pgvector's source
+tag, each checked against its sha256 in the scripts:
+
+    curl -fLO https://get.enterprisedb.com/postgresql/postgresql-18.7-1-osx-binaries.zip
+    scripts/macos-pg/build-pgvector.sh postgresql-18.7-1-osx-binaries.zip build
+    python3 scripts/macos-pg/pack.py postgresql-18.7-1-osx-binaries.zip build/pgvector out --release <N>
+
+`build-pgvector.sh` builds pgvector universal and checks both slices and
+the arm64 signature. `pack.py` stops on any Mach-O a node could not run:
+another architecture, a minimum macOS above the launcher's, a library
+outside `@rpath` and the system's, an absolute rpath, a page its signature
+does not match, an arm64 slice with no signature. The archive is
+reproducible (sorted entries, one time, one owner, xz at one preset): the
+same inputs give the same bytes on any machine, so packing twice, or once
+on the Mac and once elsewhere, and comparing is the check. `<N>` is a new
+release number whenever the bytes change. Run each archive on the Mac
+(the x86_64 one under Rosetta) before publishing: `initdb`, the migrations,
+`CREATE EXTENSION vector`, an HNSW index and a search.
+
+**Publishing is the owner's** (a GitHub release asset; no agent publishes):
+
+    scripts/macos-pg-publish.sh <the out folder>
+
+It makes the release `macos-pg-<N>` (never the latest: the installers'
+release is), uploads both archives, fetches each back over its public URL,
+checks it against the digest and writes `desktop/macos_pg.json`. Commit
+that file; the next release's launchers take the new PostgreSQL. A new
+minor moves `pack.py`'s and `build-pgvector.sh`'s pins (EDB's version and
+sha256), and Windows' zip in `desktop/downloads.py` with them; the major
+stays (`db_init.EXPECTED_PG_MAJOR`, a PG18 datadir).
+
 ## The installers
 
 The desktop launcher's two packages: how they are built, signed, published,
@@ -921,8 +1000,10 @@ re-downloads every asset over the public URL and verifies it.
    `xattr -dr com.apple.quarantine /Applications/Sautium.app` first.) A
    notarized build skips this step.
 3. The first launch unpacks the app and builds its Python environment, then
-   asks for **Homebrew** if it is missing — PostgreSQL 18, pgvector, ffmpeg,
-   flac and fpcalc arrive through it; deno comes from Deno's own release.
+   asks for **Homebrew** if it is missing — ffmpeg, flac and fpcalc arrive
+   through it; deno comes from Deno's own release, and PostgreSQL 18 with
+   pgvector from the release asset `macos-pg-<N>` (§ The macOS PostgreSQL
+   asset).
 4. The setup wizard creates the account and the database. Its MusicBrainz
    catalogue step is pre-ticked when the disk has room (~21 GB in the
    background) — untick it for a quick trial. Finishing the wizard starts the

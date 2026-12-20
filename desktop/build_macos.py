@@ -183,8 +183,8 @@ FIRST_LAUNCH_NOTE = """Sautium — first launch on macOS
 2. Open it.{gatekeeper}
 3. The first launch sets itself up (a few minutes). If Homebrew is missing
    it will ask for it: the command is copied for you — paste it into
-   Terminal, let it finish, and press "Check again". PostgreSQL, ffmpeg and
-   the rest arrive through it.
+   Terminal, let it finish, and press "Check again". ffmpeg and the other
+   audio tools arrive through it; the database comes with Sautium.
 
 4. The setup wizard creates your account and the database. Its music
    catalogue step downloads ~21 GB in the background — untick it if you

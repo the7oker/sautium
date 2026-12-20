@@ -1,0 +1,17 @@
+{
+  "release": 1,
+  "postgresql": "18.7-1",
+  "pgvector": "1.0.0",
+  "assets": {
+    "arm64": {
+      "url": "https://github.com/the7oker/sautium/releases/download/macos-pg-1/pg-macos-arm64.tar.xz",
+      "sha256": "f5511e4bf9fac7419ddf625bf1406cde7acd31a7605481a0635b7716ffab0c7f",
+      "size": 17090400
+    },
+    "x86_64": {
+      "url": "https://github.com/the7oker/sautium/releases/download/macos-pg-1/pg-macos-x86_64.tar.xz",
+      "sha256": "501e24d67372d6d5600b3d136ef06373a4ec197a187eb547d5177569e503a9b3",
+      "size": 18417800
+    }
+  }
+}
