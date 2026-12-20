@@ -132,10 +132,26 @@ unresolved AS (
            AND r.detail->>'to' = 'ready'
            AND r.ts > s.ts)
      GROUP BY s.node_pubkey
+),
+-- How far a node got in its first steps (diag_events.reached), the earliest
+-- of each kind — two machines of one account report under one key. The
+-- scan's bit by a jsonb comparison, which no value a node sends can fail
+first_run AS (
+    SELECT node_pubkey, jsonb_build_object(
+               'started_at', min(ts) FILTER (WHERE kind = 'node.started'),
+               'folder_added_at', min(ts) FILTER (WHERE kind = 'first_run.folder_added'),
+               'scan_done_at', min(ts) FILTER (WHERE kind = 'first_run.scan_done'),
+               'scan_found_audio', (array_agg(detail->'found_audio' = 'true'::jsonb ORDER BY ts)
+                                    FILTER (WHERE kind = 'first_run.scan_done'))[1],
+               'first_play_at', min(ts) FILTER (WHERE kind = 'first_run.first_play')) AS steps
+      FROM support_reports
+     WHERE kind IN ('node.started', 'first_run.folder_added', 'first_run.scan_done',
+                    'first_run.first_play')
+     GROUP BY node_pubkey
 )
 SELECT n.node_pubkey AS pubkey,
        f.username, f.display_name, f.last_seen AS friend_last_seen, f.is_blocked,
-       st.ts AS last_started_at, st.detail AS started,
+       st.ts AS last_started_at, st.detail AS started, fr.steps AS first_run,
        lr.ts AS last_report_at, lr.kind AS last_report_kind,
        COALESCE(u.items, '[]'::jsonb) AS unresolved_signins,
        (SELECT count(*) FROM support_warrants w
@@ -152,6 +168,7 @@ SELECT n.node_pubkey AS pubkey,
   LEFT JOIN started st ON st.node_pubkey = n.node_pubkey
   LEFT JOIN last_report lr ON lr.node_pubkey = n.node_pubkey
   LEFT JOIN unresolved u ON u.node_pubkey = n.node_pubkey
+  LEFT JOIN first_run fr ON fr.node_pubkey = n.node_pubkey
  ORDER BY lr.ts DESC NULLS LAST
 """
 

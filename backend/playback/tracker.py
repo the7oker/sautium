@@ -24,6 +24,7 @@ from typing import Callable, Optional, Union
 from psycopg2.extras import RealDictCursor
 
 from db_pool import transaction as _transaction
+from desktop.p2p import diag_events
 from play_stats import PLAY_STATS_SQL, TRACK_LISTEN_LOCK_SQL, listen_track_sql
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,10 @@ logger = logging.getLogger(__name__)
 _SCROBBLE_MIN_SECONDS = 240  # Last.fm: scrobble after >50% OR >4 min, whichever first
 
 _play_session: "Optional[_PlaySession]" = None
+# Whether this process knows the node's first listen is noted
+# (first_run_milestones): until then each listen that opens hands the
+# writer its note (_first_play), a statement that takes nothing again
+_first_play_said = False
 # A status tick and a re-key of the playing item's track (follow) never
 # interleave: a tick reads the item's uuid and the session's as of one moment
 _lock = threading.Lock()
@@ -390,6 +395,23 @@ def _save_play_session(s: "_PlaySession") -> None:
         logger.error("save play session failed: %s", e)
 
 
+def _first_play(started_at: datetime) -> None:
+    """A listen opened (a write handed to the one writer): the node's first
+    is its first track played, for support (diag_events.reached), at the
+    listen's start — any output, a stream's too; not its end, which a quit
+    mid-track never writes. Once the row stands this process hands over no
+    more. The write says its own failure: the writer goes on."""
+    global _first_play_said
+    try:
+        with _transaction() as cur:
+            diag_events.reached(cur.connection, "first_play", ts=started_at)
+    except Exception as e:
+        logger.error("the node's first listen was not noted for support: %s", e, exc_info=True)
+        return
+    with _lock:
+        _first_play_said = True
+
+
 _LISTEN_TRACK = listen_track_sql("%(mf)s", "%(tid)s::uuid")
 
 # The references as their foreign keys keep them — the row is written when the
@@ -695,6 +717,10 @@ def _track_play_event(state_name: str, position: float, length: float, item, *,
         # Aware UTC: a naive local clock written through the UTC session put
         # every launcher listen hours off (play_stats.repaired_start).
         _play_session = _PlaySession(ident, datetime.now(timezone.utc), length)
+        if not _first_play_said:
+            # The node's first listen, at its start: by the one writer, never
+            # on the tick's thread
+            _hand_over(lambda started=_play_session.started_at: _first_play(started))
         try:
             _lastfm_report(
                 "update_now_playing", track_id=ident["track_id"], artist=ident["artist"] or "",

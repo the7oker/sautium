@@ -1804,6 +1804,7 @@ def heard(monkeypatch):
     monkeypatch.setattr(tracker, "_play_session", None)
     monkeypatch.setattr(tracker, "_carried", False)
     monkeypatch.setattr(tracker, "_write_listen", lambda p: listened.append((p["tid"], round(p["pct"]))))
+    monkeypatch.setattr(tracker, "_first_play_said", True)     # the node's first listen, noted long ago
     # The report goes: queued, the Scrobbling switch on (lastfm_scrobbles.queue reads it).
     monkeypatch.setattr(tracker, "_lastfm_report",
                         lambda method, **kw: lastfm.append((method, kw.get("title"))) or True)

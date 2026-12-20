@@ -10,6 +10,10 @@ start failure — events go to a spool file under <data_dir>/diag/ that the
 launcher drains at its next successful start (a Docker backend starts after
 its database: it spools nothing).
 
+A new node's first steps — its first music folder, first scan, first track
+played — are events too, each once in the node's life (`reached`: the
+PRIMARY KEY of first_run_milestones decides), shipped at any age.
+
 Also here: the per-warrant state machine on the receiving node
 (receive_warrant → [decide] → mark_collected → mark_uploaded), whose PRIMARY
 KEY is what makes a warrant single-use; a warrant naming a content scope
@@ -27,8 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
 
-from desktop.p2p.diag_protocol import (CONTENT_SCOPES, REPORT_MAX_AGE_DAYS, REPORT_MAX_EVENTS,
-                                        scrub_detail)
+from desktop.p2p.diag_protocol import (CONTENT_SCOPES, FIRST_RUN_KINDS, REPORT_MAX_AGE_DAYS,
+                                        REPORT_MAX_EVENTS, scrub_detail)
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +113,29 @@ def record(conn, kind: str, detail: Optional[dict] = None,
     return row[0] if row else None
 
 
+def reached(conn, milestone: str, detail: Optional[dict] = None,
+            ts: Optional[datetime] = None) -> bool:
+    """A new node's first step — `folder_added`, `scan_done`, `first_play`
+    (first_run_milestones) — the first time it is taken: its row, the
+    PRIMARY KEY deciding in one statement, and in the same transaction its
+    event `first_run.<milestone>` (record: under the switch's rule like any).
+    Every later time, nothing. The row stands whatever the switch says, so a
+    step taken while diagnostics were off is never reported later as a
+    first. `ts`: when it was taken, if not now. In the caller's transaction,
+    with the write it reports. True when this call took it first."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO first_run_milestones (milestone, reached_at)
+            VALUES (%s, coalesce(%s::timestamptz, now()))
+            ON CONFLICT (milestone) DO NOTHING
+            RETURNING 1
+        """, (milestone, ts))
+        first = cur.fetchone() is not None
+    if first:
+        record(conn, f"first_run.{milestone}", detail, ts=ts, commit=False)
+    return first
+
+
 def record_or_spool(dsn: str, data_dir: Path, kind: str,
                     detail: Optional[dict] = None) -> bool:
     """Record through a short-lived connection; when the database is not
@@ -135,6 +162,11 @@ def record_or_spool(dsn: str, data_dir: Path, kind: str,
     return False
 
 
+# An unreported row that may still leave: an incident younger than the
+# report's age bound, a first step at any age (diag_protocol.FIRST_RUN_KINDS)
+_SHIPPABLE = "(ts > now() - make_interval(days => %(days)s) OR kind = ANY(%(first_run)s))"
+
+
 def drain_unreported(conn, max_age_days: int = REPORT_MAX_AGE_DAYS,
                      limit: int = REPORT_MAX_EVENTS) -> list:
     with conn.cursor() as cur:
@@ -142,11 +174,11 @@ def drain_unreported(conn, max_age_days: int = REPORT_MAX_AGE_DAYS,
             SELECT id, kind, ts, detail
               FROM diag_events
              WHERE reported_at IS NULL
-               AND ts > now() - make_interval(days => %s)
+               AND {_SHIPPABLE}
                AND {SWITCH_ALLOWS.format(since="diag_events.ts")}
              ORDER BY id
-             LIMIT %s
-        """, (max_age_days, limit))
+             LIMIT %(limit)s
+        """, {"days": max_age_days, "first_run": list(FIRST_RUN_KINDS), "limit": limit})
         return [{"id": r[0], "kind": r[1], "ts": r[2].isoformat(), "detail": r[3] or {}}
                 for r in cur.fetchall()]
 
@@ -165,9 +197,9 @@ def pending_count(conn, max_age_days: int = REPORT_MAX_AGE_DAYS) -> int:
         cur.execute(f"""
             SELECT count(*) FROM diag_events
              WHERE reported_at IS NULL
-               AND ts > now() - make_interval(days => %s)
+               AND {_SHIPPABLE}
                AND {SWITCH_ALLOWS.format(since="diag_events.ts")}
-        """, (max_age_days,))
+        """, {"days": max_age_days, "first_run": list(FIRST_RUN_KINDS)})
         return int(cur.fetchone()[0])
 
 

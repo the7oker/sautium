@@ -34,7 +34,9 @@ mcp = FastMCP(
 # The keys of each route's rows the master itself makes or checks; every
 # other value is the node's (support_desk.marked)
 NODE_KEYS = {"pubkey", "friend_last_seen", "is_blocked", "last_started_at", "last_report_at",
-             "last_report_kind", "open_warrants", "bundles", "problems_7d"}
+             "last_report_kind", "open_warrants", "bundles", "problems_7d",
+             # the reports' times the master checked, and its own comparison
+             "first_run"}
 REPORT_KEYS = {"id", "node_pubkey", "kind", "ts", "received_at"}
 MESSAGE_KEYS = {"id", "direction", "timestamp", "delivered", "read", "message_uuid", "state"}
 WARRANT_KEYS = {"id", "node_pubkey", "scopes", "since", "note", "issued_at", "expires_at",

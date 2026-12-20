@@ -297,6 +297,14 @@ they bound or confirmed. Two cards of one album become one: a named step,
 on the owner's yes of 2026-12-20 ("once at start"), in one transaction,
 reading only the groups two rows or more hold.
 
+The first-steps step (`first_run_milestones_v1`, 2026-12-20,
+FIRST-RUN-MILESTONES-1 B-512) marks once, with no event, the first steps a
+node took before the release that reports them (_mark_first_steps): its
+first folder where the library has one, its first scan where a scan was
+stamped or a file is in the library, its first play where a listen of its
+own is — so an update reports none of them as a first. After the library's
+folders (`library_folders_v1`), whose rows it reads. It removes nothing.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -647,6 +655,29 @@ def _library_folders(conn) -> dict:
         logger.warning("%d album(s) lie under no folder of the library: listed in Settings › Library as "
                        "\"Elsewhere\", for the owner to forget", elsewhere)
     return {"folders": [k for k, _at in kept], "kind": kind, "elsewhere": elsewhere}
+
+
+def _mark_first_steps(conn) -> list:
+    """first_run_milestones_v1 (the module docstring's ledger): the first
+    steps this database shows taken, as rows with no event — a folder of the
+    library, a scan stamped or a file in it, a listen of this node's own
+    (an imported history is no play here). Returns the steps marked."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO first_run_milestones (milestone)
+            SELECT m::first_run_milestone FROM (VALUES
+                ('folder_added', EXISTS (SELECT 1 FROM library_folders)),
+                ('scan_done', EXISTS (SELECT 1 FROM user_settings WHERE key = 'library.last_scan_at')
+                              OR EXISTS (SELECT 1 FROM media_files)),
+                ('first_play', EXISTS (SELECT 1 FROM listening_history WHERE source = 'sautium'))
+            ) AS taken(m, done)
+             WHERE done
+            ON CONFLICT (milestone) DO NOTHING
+            RETURNING milestone::text
+        """)
+        marked = sorted(r[0] for r in cur.fetchall())
+    conn.commit()
+    return marked
 
 
 def _remove_tracklist_leftovers(conn) -> dict:
@@ -1731,6 +1762,13 @@ def apply_pending() -> dict:
             logger.info("rows of a release group folded into the row that stands for it, once: %s",
                         out["group_rows"])
             _mark(conn, "group_rows_v1")
+
+        # After the library's folders (library_folders_v1), whose rows it reads
+        if not _marked(conn, "first_run_milestones_v1"):
+            out["first_steps"] = _mark_first_steps(conn)
+            logger.info("first steps this node took before they were reported, marked once with "
+                        "no event: %s", out["first_steps"])
+            _mark(conn, "first_run_milestones_v1")
 
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):

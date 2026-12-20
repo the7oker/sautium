@@ -2325,6 +2325,31 @@ last change leaves after it. They land decrypted in `support_reports`, which is 
 problem count. Reachability is the trigger for retries: a master
 reconnect resumes staged uploads and unshipped reports — no timers.
 
+**First steps** (since 2026-12-20, FIRST-RUN-MILESTONES-1, B-512, release
+0.3.15). Three kinds say how far a new node got, each once in its life and
+carrying only the fact and its time: `first_run.folder_added` (its first
+music folder: `library_root._place`, the one writer of `library_folders` —
+the launcher's host-signed Add, the Web UI's on a node that picks under
+roots, the start's row for a setup node's `.env` folder),
+`first_run.scan_done` (its first scan round that walked a folder of the
+library and was not cancelled, `main._scan_round`, with `found_audio`:
+whether the walk found an audio file, never how many) and
+`first_run.first_play` (its first listen, at its start — any output, a
+stream's too, an excerpt never — on the tracker's one writer).
+`diag_events.reached` writes a row of `first_run_milestones` (the
+milestone its PRIMARY KEY) and, only when that row is new, the event, in
+one transaction with what it reports; the row stands whatever the switch
+says, so a step taken while diagnostics were off is never reported later
+as a first, and it rides the node's backup. An update marks the steps the
+database shows already taken with no event (`db_migrate`'s
+`first_run_milestones_v1`). Unlike an incident, an unreported first step
+leaves at any age (`diag_protocol.FIRST_RUN_KINDS`, exempt from
+`REPORT_MAX_AGE_DAYS`): a node that befriends the master weeks after its
+first play still says it, within the 90 days the node keeps its events.
+`support_nodes` gives each node's `first_run` — its earliest start the
+master keeps, and the earliest of each step — plain beside the node's
+text: the master checked every time and made the scan's bit itself.
+
 **The desk is two MCP servers** (since 2026-11-18, SEC-S3). `support`
 (`mcp/support_server.py`) reads — `support_nodes`, `support_reports`,
 `support_threads`, `support_messages`, `support_warrants`,

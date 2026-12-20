@@ -2536,6 +2536,8 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # fetch from Last.fm. A Docker node has no listener: harmless.
             if result.get("added"):
                 db_execute("NOTIFY sautium_sync_request")
+        if not state["cancel_requested"] and scanner.last_scopes:
+            _scan_reached(result)
         state["result"] = result
         return result
     except LibraryUnreachable as e:
@@ -2548,6 +2550,17 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             with _scan_lock:
                 state["prune_plan"] = plan
         notify_library_subscribers()
+
+
+def _scan_reached(result: Dict[str, Any]) -> None:
+    """A round that walked a folder of the library and was not cancelled:
+    the node's first such one is its first scan, for support
+    (diag_events.reached) — with whether its walk found an audio file, never
+    how many."""
+    from db_pool import transaction
+    from desktop.p2p import diag_events
+    with transaction() as cur:
+        diag_events.reached(cur.connection, "scan_done", {"found_audio": result["processed"] > 0})
 
 
 def _walked_alone(scopes: Dict[str, bool]) -> Optional[Dict[str, Any]]:

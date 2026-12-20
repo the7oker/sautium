@@ -76,7 +76,15 @@ EVENT_KINDS = frozenset({
     "migration.waiting",
     "database.drift",
     "listen.stopped",
+    "first_run.folder_added",
+    "first_run.scan_done",
+    "first_run.first_play",
 })
+# A new node's first steps (diag_events.reached), each once in its life: how
+# far a newcomer got. Shipped whenever the node first reaches the master,
+# never aged out as an incident is (REPORT_MAX_AGE_DAYS): a node that comes
+# to the master late still says how far it got.
+FIRST_RUN_KINDS = ("first_run.folder_added", "first_run.scan_done", "first_run.first_play")
 # What a report may call an event: `family.name`. EVENT_KINDS is the
 # vocabulary nodes emit today; the master accepts any well-formed kind so a
 # node one release ahead never has a whole report refused over one new name.
@@ -93,7 +101,7 @@ CHAT_DEFAULT_DAYS = 14                # chat scope window when `since` is absent
 WARRANT_TTL_DEFAULT_S = 7 * 86400     # parked warrants wait this long for the node
 WARRANT_ISSUE_SKEW_S = 60             # issued_at may lead the node's clock by this much
 BUNDLE_ACCEPT_GRACE_S = 3600          # the master still takes a bundle this long past expiry
-REPORT_MAX_AGE_DAYS = 7               # older unreported events are never shipped
+REPORT_MAX_AGE_DAYS = 7               # older unreported events are never shipped (FIRST_RUN_KINDS are)
 REPORT_MAX_PER_HOUR = 30              # node-side send cap and master-side per-node backstop
 LOCAL_ONLY_FIELDS = frozenset({"log_tail"})
 
