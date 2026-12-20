@@ -240,10 +240,17 @@ artist read at the artist layer
 (`_ArtistReading`, the owner's three layers, artist → album → track, one
 way: the credit never names it): cleaned, a VA placeholder MB's Various
 Artists, a featuring compound's first part, a name MB registers whole
-kept, a compound every part of which MB knows its first part; then ONE MB
-artist, written as its name — by name (&↔and, MB's punctuation, the
-unaccent fold), by alias where the name is no compound, an inverted
-"Last, First" by sort name. Several candidates: the one whose
+kept (its joining word spelt `&`, `and` or `+`: "Florence And The
+Machine" is "Florence + the Machine"), a compound every part of which MB
+knows its first part (its joining words in any case since 2026-12-20,
+CANON-WITH-1 B-516: a tag title-cases MB's " with " — "Jeff Golub With
+Brian Auger" — and was read whole while "with" read as Jeff Golub); then
+ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
+unaccent fold), by alias where the name is no compound and by its own
+spelling (never its joining word respelt: MB keeps a collaboration's "X and
+Y" as an alias redirected onto a member), an inverted "Last, First" by sort
+name. The spellings are one copy, `mb_slice_queries.joiner_spellings`, which
+the slice server probes too (`name_spellings`). Several candidates: the one whose
 discography holds the copy's album, else whose recording of the file's
 title is of its length (2 s), or two of the copy's titles, while no title
 is another's; a name that is one candidate's own MB name is that artist.
@@ -335,12 +342,19 @@ MBIDs to that row.
 **The reading is the one writer of a file's track**: the canon's rename
 (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
 artist row a file's identity names where it is (`identity.names_a_file`)
-and write facts only (an MBID, members); the AI canon writes a verdict and
+and write facts only (an MBID, members); the cascade then binds a split
+row's albums and files as any artist's, the MBIDs staying the members'
+(since 2026-12-20, CANON-WITH-1: until then the pass went on to the primary
+member, who held none of the files, and the row's albums stayed unbound,
+split again every pass); the AI canon writes a verdict and
 settles. `occurrence.settle_copies` is the one replay: the scanner's import
 and re-read, the end of a canon pass (after an own cascade binding of an
 older matcher the pass did not state again is dropped), a slice import
 that names a file's artist (it wakes that artist's pass), an AI verdict,
-the end of an identity migration, and `db_migrate`'s `file_identity_v1`.
+the end of an identity migration, and `db_migrate`'s `file_identity_v1`
+and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
+its names in a case other than lowercase, or whose `+` spelling MB registers
+whole).
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.

@@ -270,6 +270,19 @@ every folder would reach. No track id changes (each folder stays one copy,
 so every title's place in it stays), and no album id travels; announced
 like an identity step, `IDENTITY_RULE` stays 2: `normalize` did not change.
 
+The compound-case step (`compound_case_v1`, 2026-12-20, CANON-WITH-1 B-516)
+reads once more the copies whose tag artist the reading now reads
+otherwise: a joining word is read in any case ("Jeff Golub With Brian
+Auger" is "Jeff Golub", as "… with …" always was), and "+" is a spelling of
+"and"/"&" in a name MusicBrainz registers whole ("Florence And The Machine"
+is "Florence + the Machine", never "Florence"), so each of their files
+goes to the track its identity names through the one settle
+(canon.occurrence.settle_copies, _replay_compound_case) — a track whose
+files all leave it merges into the one they reach, its listens, analysis
+and bindings with it, and the moves wake both artists' canon. A name
+MusicBrainz registers whole stays whole, as in every reading.
+`IDENTITY_RULE` stays 2: `normalize` did not change.
+
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
 (_assistant_role); the runner states its grants after the deltas.
@@ -291,6 +304,7 @@ comes back.
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -1688,6 +1702,14 @@ def apply_pending() -> dict:
                         out["loose_tracks"])
             _mark(conn, "loose_tracks_v1")
 
+        # After the loose tracks' move, whose copies the settle reads as the
+        # folder rule left them
+        if not _marked(conn, "compound_case_v1"):
+            out["compound_case"] = _replay_compound_case(conn)
+            logger.info("copies whose tag artist joins its names in another case, at the track "
+                        "their identity names, once: %s", out["compound_case"])
+            _mark(conn, "compound_case_v1")
+
         # Before the seed: its segments get their scores as they land.
         if not _marked(conn, "zero_shot_labels_v1"):
             out["zero_shot"] = _load_zero_shot_labels(conn)
@@ -1756,6 +1778,54 @@ def _replay_identities(conn) -> dict:
         out["copies"] = settle_copies(db, complete=True)
         db.commit()
     out["canon_woken"] = _wake_owned_canon(conn)
+    return out
+
+
+_TAG_ARTISTS_SQL = """
+    SELECT DISTINCT coalesce(nullif(raw_artist, ''), raw_album_artist) AS name FROM {t}
+     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) ~* ' and | with | & | [+] '"""
+_MB_NAMED_SQL = "SELECT DISTINCT lower(name) FROM mb_artist WHERE lower(name) = ANY(%s)"
+_COPIES_OF_SQL = """
+    SELECT DISTINCT album_variant_id FROM {t}
+     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) = ANY(%s)"""
+
+
+def _replay_compound_case(conn) -> dict:
+    """compound_case_v1 (CANON-WITH-1, B-516): the copies holding a file
+    whose tag artist this slice reads otherwise — the case-blind separators
+    split it otherwise than the lowercase ones did ("A With B", "A And B"),
+    or a spelling of its joining word as "+" (or of its "+" as "and"/"&") is
+    a name MusicBrainz registers whole (mb_slice_queries.joiner_spellings) —
+    settled by the one writer: each file on the track its identity names
+    (file_identity, whose reading keeps a name MusicBrainz registers whole),
+    a moved file waking its artists' canon. Idempotent: a copy whose files
+    are where their identity says moves nothing."""
+    from canon.content import _COLLAB_RE, _COLLAB_SEP
+    from canon.occurrence import settle_copies
+    from database import get_db_context
+    from desktop.p2p.mb_slice_queries import joiner_spellings
+    with conn.cursor() as cur:
+        tags = set()
+        for t in ("media_files", "hqp_library_files"):
+            cur.execute(_TAG_ARTISTS_SQL.format(t=t))
+            tags |= {r[0] for r in cur.fetchall()}
+        plus = {n: {v.lower() for v in joiner_spellings(n)
+                    if (" + " in v) != (" + " in " ".join(n.split()))} for n in tags}
+        cur.execute(_MB_NAMED_SQL, (sorted(set().union(*plus.values())),))
+        named = {r[0] for r in cur.fetchall()}
+        names = sorted(n for n in tags
+                       if _COLLAB_RE.split(n) != re.split(_COLLAB_SEP, n) or plus[n] & named)
+        variants = set()
+        for t in ("media_files", "hqp_library_files"):
+            cur.execute(_COPIES_OF_SQL.format(t=t), (names,))
+            variants |= {r[0] for r in cur.fetchall()}
+    conn.commit()
+    out = {"names": len(names), "asked": len(variants)}
+    if variants:
+        logger.info("compound_case_v1: settling %d copies of %d tag artists", len(variants), len(names))
+        with get_db_context() as db:
+            out.update(settle_copies(db, sorted(variants), complete=True))
+            db.commit()
     return out
 
 

@@ -526,7 +526,7 @@ def _evidence_of(rows: Iterable[Row]) -> Dict[str, Row]:
 
 def _candidates(credit: str) -> List[str]:
     """MB artist gids the credit's head may denote — the phantom canon's
-    deterministic set (name, &↔and, MB punctuation, alias for non-compounds,
+    deterministic set (name, &↔and↔+, MB punctuation, alias for non-compounds,
     unaccent) — minus MB's special-purpose artists."""
     from canon.match import phantom_candidate_gids
     gids = phantom_candidate_gids(_head(credit))

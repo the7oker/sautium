@@ -1191,7 +1191,7 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                            "recordings": c["recordings"]})
     loose = plan.get("loose")
     if loose and checked:
-        verdict, _target = _trackonly_verdict(aid, name, loose["artist_mbid"], loose["hits"])
+        verdict, _target = _trackonly_verdict(aid, loose.get("name", name), loose["artist_mbid"], loose["hits"])
         if verdict is confirm.WAIT:
             st["waiting"] = True
         if verdict is not True:
@@ -2783,6 +2783,11 @@ def _follow_merged(artist_id: str, mbid: str, target: str) -> None:
 
 # The separators a compound's parts are read by, in the credit and the name paths
 _COLLAB_SEP = r' & | and | with | / |,|;'
+# The joining words in any case: a tag title-cases MusicBrainz's " with " and
+# " and " ("Jeff Golub With Brian Auger"), and until 2026-12-20 such a name
+# was read whole while its lowercase spelling read as its first part
+# (CANON-WITH-1, B-516)
+_COLLAB_RE = re.compile(_COLLAB_SEP, re.IGNORECASE)
 
 
 def _collab_members(artist_id, name: str, plan: dict) -> list:
@@ -2815,7 +2820,7 @@ def _collab_members(artist_id, name: str, plan: dict) -> list:
     # most often met would drop Hans Zimmer (CANON-SYNC-1 Q7). The credit
     # count ties on the credit's id, so two nodes pick the same one.
     recs = [r for alb in plan["albums"] for r in alb["recordings"].values()]
-    parts = [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()]
+    parts = [p.strip() for p in _COLLAB_RE.split(name) if p.strip()]
     credits = db_query("""
         WITH c AS (
             SELECT rec.artist_credit AS cid, ac.artist_count AS n, count(*) AS k
@@ -2876,14 +2881,14 @@ def name_parts(name: str, parts: list = None) -> list:
     The collaboration split's name path and the file identity's reading of an
     unbound file's artist (canon.occurrence) are this one rule."""
     if parts is None:
-        parts = [p.strip() for p in re.split(_COLLAB_SEP, name) if p.strip()]
+        parts = [p.strip() for p in _COLLAB_RE.split(name) if p.strip()]
     if len(parts) < 2:
         return []
     # "Kaji, Meiko" is a REORDERED person ("Meiko Kaji"), not a collaboration —
     # a comma-only 2-part name whose swap is an MB artist OR ALIAS must not be
     # split (梶芽衣子 carries "Meiko Kaji" only as an alias, not the name).
     if (len(parts) == 2 and "," in name
-            and not re.search(r" & | and | with | / |;", name)
+            and not re.search(r" & | and | with | / |;", name, re.IGNORECASE)
             and db_query("""
                 SELECT 1 FROM mb_artist WHERE lower(name) = lower(%(s)s)
                 UNION ALL
@@ -2981,12 +2986,13 @@ def _confirmed_name_members(artist_id, members: list) -> list:
     return [(part, next(iter(named))) for part, named in found]
 
 
-def _split_collab(artist_id, name: str, members: list) -> tuple:
+def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
     """Split a collaboration into its MB credit members (primary = position 0),
     each stamped with its own MBID. Reuses the deterministic compound-split
-    primitive (tracks move to the primary, members recorded in artist_members).
-    Returns (primary_id, primary_name) so the caller re-resolves the primary's
-    albums; the featured members carry no primary album, only their MBID."""
+    primitive (members recorded in artist_members; a row a file's identity
+    names keeps its tracks and albums, CANON-SYNC-1 Q10). Returns `plan` as
+    the row's albums are applied by: the groups it verified and its files'
+    recordings, no artist MBID — those are the members'."""
     db = SessionLocal()
     try:
         parts = [m[0] for m in members]
@@ -3007,9 +3013,19 @@ def _split_collab(artist_id, name: str, members: list) -> tuple:
                             "ON CONFLICT (mbid) DO UPDATE SET artist_id = EXCLUDED.artist_id"),
                        {"m": mmbid, "a": str(artist_uuid(mname))})
         db.commit()
-        return str(artist_uuid(parts[0])), parts[0]
     finally:
         db.close()
+    # The loose residue binds under the MBID of the member its recordings
+    # name: on a node fed by slices MusicBrainz is asked by that member's
+    # name, never the row's, which no member's strings bear out (the answer
+    # would refute the pair for good)
+    member = {str(m): n for n, m in members if m}
+    loose = plan.get("loose")
+    return {**plan, "artist_mbids": [],
+            "albums": [{**a, "artist_mbid": None} for a in plan["albums"]],
+            "lifts": [{**c, "artist_mbid": None} for c in plan["lifts"]],
+            "loose": ({**loose, "name": member[str(loose["artist_mbid"])]}
+                      if loose and str(loose["artist_mbid"]) in member else None)}
 
 
 def split_collaborations(dry_run: bool = False) -> dict:
@@ -3025,8 +3041,8 @@ def split_collaborations(dry_run: bool = False) -> dict:
         return {"skipped": "no local MB dump", "split": 0, "plan": []}
     owned = db_query("""
         SELECT DISTINCT a.id::text AS id, a.name FROM artists a
-        WHERE (a.name ~ ' & ' OR a.name ~ ', ' OR a.name ~ ' and '
-               OR a.name ~ ' with ' OR a.name ~ ' / ' OR a.name ~ '; ')
+        WHERE (a.name ~ ' & ' OR a.name ~ ', ' OR a.name ~* ' and '
+               OR a.name ~* ' with ' OR a.name ~ ' / ' OR a.name ~ '; ')
           AND EXISTS (SELECT 1 FROM track_artists ta
                 JOIN owned_files mf ON mf.track_id = ta.track_id
                 WHERE ta.artist_id = a.id AND ta.role = 'primary')
@@ -3040,8 +3056,7 @@ def split_collaborations(dry_run: bool = False) -> dict:
                 continue
             out["plan"].append({"from": r["name"], "to": [m[0] for m in members]})
             if not dry_run:
-                pid, pname = _split_collab(r["id"], r["name"], members)
-                apply_artist(pid, pname)   # materialize the primary member's albums/MBID
+                apply_artist(r["id"], r["name"], _split_collab(r["id"], r["name"], members, plan))
                 out["split"] += 1
         except Exception as e:
             out["errors"] += 1
@@ -3103,13 +3118,16 @@ def assign_name_exact(artist_ids: list, waiting: set = None) -> int:
     its mbid at confidence 'name_exact'. No rename, no stealing an mbid another
     artist holds (DO NOTHING) — name-only evidence stays humble. The uniqueness
     guard is the safety net against the legacy experiments' failure mode: a namesake
-    collision (or an accent-collapse onto two entities) is skipped, not guessed."""
+    collision (or an accent-collapse onto two entities) is skipped, not guessed.
+    A collaboration whose members a split recorded takes none: its name is often
+    an alias MusicBrainz redirects onto a member, and the MBIDs are the members'."""
     if not artist_ids:
         return 0
     rows = db_query(f"""
         SELECT a.id::text AS id, a.name FROM artists a
         WHERE a.id::text = ANY(%(ids)s)
           AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+          AND a.verification_status IS DISTINCT FROM 'verified_collab'
           AND NOT {mb_answers.WAITING_SQL.format(subject='owned_artist', key='a.id::text')}
     """, {"ids": [a for a in artist_ids if a not in (waiting or ())]})
     n = 0
@@ -3347,16 +3365,9 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
     with get_conn() as conn:
         unanswered = mb_slice_queries.unanswered_artists(conn, [a["id"] for a in pending])
     skipped = []
-    # Worklist (not a flat for): a collaboration is split into its members, and the
-    # primary member is re-queued so its albums resolve under the now-split identity.
-    worklist = [(a["id"], a["name"]) for a in pending]
-    seen = set()
     track_only = []
-    while worklist:
-        aid, aname = worklist.pop(0)
-        if aid in seen:
-            continue
-        seen.add(aid)
+    for a in pending:
+        aid, aname = a["id"], a["name"]
         try:
             if aid in unanswered and not _unrefuted(aid, _candidates(aname)):
                 skipped.append(aid)         # its facts are not here yet
@@ -3367,13 +3378,20 @@ def canonicalize_pending(limit: int = None, artist_ids: list = None, woken=(),
                 waiting.add(aid)
                 continue
             if members:
-                primary = _split_collab(aid, aname, members)   # → (id, name) of pos-0
+                # A collaboration's members are facts of the row its files'
+                # identity names (CANON-SYNC-1 Q10): no file leaves it here —
+                # only the reading moves one, at this pass's settle — so its
+                # albums take the groups its plan verified and its files the
+                # recordings, as any artist's, the MBIDs the members'. Never
+                # the track layer's, which would bind the row to a member's
+                # MBID. Until 2026-12-20 the pass went on to the primary
+                # member, who owned none of the files, and the row's albums
+                # were never bound (CANON-WITH-1, B-516).
+                plan = _split_collab(aid, aname, members, plan)
                 st["split"] += 1
-                worklist.append(primary)
-                continue
             # No release: no album, or only loose tracks (no release either,
             # SINGLES-1) — the track layer's, after this pass's groups
-            if not plan["albums"] or plan["no_release"]:
+            elif not plan["albums"] or plan["no_release"]:
                 track_only.append((aid, aname))
                 continue
             # materialize (reuses the resolve, atomic)

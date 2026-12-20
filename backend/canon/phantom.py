@@ -25,7 +25,7 @@ carries no identity or discography, and every consumer (artist screen, missing-
 albums recommender) already filters to canonized artists — so it is invisible
 graph bloat. Each pass deletes the batch's failures (edges/members CASCADE); they
 re-mint from Last.fm on the next similar-sync if still relevant, and re-attempt
-then. Registered bands keep whole via the &↔and name-match and ARE canonized.
+then. Registered bands keep whole via the &↔and↔+ name-match and ARE canonized.
 
 On a node whose MB rows came from other nodes' slices (canon/confirm.py) the
 slice only nominates: every candidate is asked of MusicBrainz by MBID, the
@@ -104,15 +104,16 @@ def canonize_phantom_similars(limit: Optional[int] = None, dry_run: bool = False
     def lname(i):
         return (ph_name[i] or "").strip().lower()
 
-    # candidate MB entities per phantom — exact name OR alias, separator-spelling
-    # aware so '&'<->'and' band variants whole-match ('Jon & Vangelis' resolves to
-    # the registered group 'Jon and Vangelis', not 0 namesakes). One batched
-    # ANY-probe over every variant, mapped back to the phantom that produced it.
-    from canon.match import _whole_variants
+    # candidate MB entities per phantom — exact name, separator-spelling
+    # aware so '&'<->'and'<->'+' band variants whole-match ('Jon & Vangelis'
+    # resolves to the registered group 'Jon and Vangelis', not 0 namesakes). One
+    # batched ANY-probe over every variant, mapped back to the phantom that
+    # produced it.
+    from desktop.p2p.mb_slice_queries import joiner_spellings
     variant_orig = defaultdict(set)        # variant_lower -> {phantom_lower_name}
     for i in ph_ids:
         if lname(i):
-            for v in _whole_variants(ph_name[i]):
+            for v in joiner_spellings(ph_name[i]):
                 variant_orig[v.strip().lower()].add(lname(i))
     # NAME-only (not alias): a compound's 'and'-form is often an alias/credit-
     # redirect on one member ('Vangelis and Irene Papas' aliases Vangelis), which

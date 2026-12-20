@@ -2,16 +2,17 @@
 
 Name → MusicBrainz candidate MBIDs: exact name/alias probe, fuzzy search
 score-gate, and name-variant (surname reorder / prefix strip / diacritic /
-mojibake) probes. The one place future match-whole improvements (&↔and,
-alias-aware, unaccent) should land — every specialized canon algorithm
-(content, phantom) draws its candidates from here.
+mojibake) probes. The one place future match-whole improvements (alias-aware,
+unaccent) should land — every specialized canon algorithm (content, phantom)
+draws its candidates from here; a joining word's spellings (&↔and↔+) are the
+one copy the slice server shares, desktop/p2p/mb_slice_queries.joiner_spellings.
 """
 import re
 import unicodedata
 
 import mb_backend as mb
 from db_pool import db_query
-from uuid_utils import normalize
+from desktop.p2p.mb_slice_queries import MB_PUNCT, joiner_spellings
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
 
@@ -26,27 +27,9 @@ def _exact_mbids(q: str) -> list:
     """, {"q": q})]
 
 
-def _whole_variants(name: str) -> list:
-    """`name` plus separator-spelling variants that denote the SAME entity:
-    ' & ' <-> ' and '. MB registers many bands under the 'and' spelling
-    ('Jon and Vangelis', 'Gerry and the Pacemakers', 'Nelson Riddle and His
-    Orchestra') while libraries and Last.fm tag them with '&'. Whole-entity
-    matching must see through that so a REGISTERED band is kept whole, never
-    mis-split into its tokens."""
-    n = " ".join(name.split())
-    out = [n]
-    amp = re.sub(r"\s+&\s+", " and ", n)
-    if amp != n:
-        out.append(amp)
-    a_nd = re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE)
-    if a_nd != n:
-        out.append(a_nd)
-    return out
-
-
 def match_whole_gids(name: str) -> list:
     """Distinct exact whole-entity MBIDs for `name` by mb_artist.NAME (not alias),
-    separator-spelling aware (see _whole_variants). A non-empty result means MB
+    separator-spelling aware (joiner_spellings). A non-empty result means MB
     holds this as a SINGLE registered entity (band/group/orchestra), so it must be
     kept whole rather than split into members.
 
@@ -55,9 +38,9 @@ def match_whole_gids(name: str) -> list:
     and matching that would collapse the collaboration onto one member. Registered
     bands carry the '&'/'and' form as their NAME (Jon and Vangelis, Gerry and the
     Pacemakers), so name-match keeps them whole without the trap. Shared by the
-    content `_collab_members` guard and the phantom canon — the &↔and home."""
+    content `_collab_members` guard and the phantom canon — the &↔and↔+ home."""
     seen = []
-    for v in _whole_variants(name):
+    for v in joiner_spellings(name):
         for r in db_query("SELECT gid::text AS gid FROM mb_artist "
                           "WHERE lower(name) = lower(%(q)s)", {"q": v}):
             if r["gid"] not in seen:
@@ -74,7 +57,7 @@ def _probe_variants(name: str) -> list:
     mojibake round-trips ('Andrй Sobota' → 'André Sobota')."""
     n = name.strip()
     out = []
-    if n.count(",") == 1 and not re.search(r" & | and | with | / ", n):
+    if n.count(",") == 1 and not re.search(r" & | and | with | / ", n, re.IGNORECASE):
         a, b = (p.strip() for p in n.split(","))
         if a and b:
             out.append(f"{b} {a}")
@@ -123,7 +106,7 @@ def _candidates(name: str) -> list:
             if r["gid"] not in seen:
                 seen.add(r["gid"])
                 strong.append(r["gid"])
-    # &↔and whole-entity variants (registered bands spelled with the other separator)
+    # &↔and↔+ whole-entity variants (registered bands spelled with another separator)
     for g in match_whole_gids(name):
         if g not in seen:
             seen.add(g)
@@ -142,11 +125,16 @@ def _candidates(name: str) -> list:
 # miss the exact index against the MB spelling. _mb_spelling re-spells to MB's form
 # (+ collapses whitespace) so they match off the existing lower(name) index — no
 # fuzzy, no new index. Oracle-justified (canon.eval punct-bucket misses).
-_MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’", "-": "‐"})
-
-
 def _mb_spelling(name: str) -> str:
-    return " ".join(name.translate(_MB_PUNCT).split())
+    return " ".join(name.translate(MB_PUNCT).split())
+
+
+def _own_spellings(name: str) -> list:
+    """`name` as it is spelt and in MB's punctuation — the spellings an alias
+    is probed by. Never its joining word respelt (joiner_spellings): MB keeps
+    a collaboration's "X and Y" as an alias redirected onto a member, so the
+    respellings are probed by NAME alone (CANON-WITH-1, 2026-12-20)."""
+    return list(dict.fromkeys((" ".join(name.split()), _mb_spelling(name))))
 
 
 def _name_exact_gids(name: str) -> list:
@@ -215,12 +203,14 @@ _PHANTOM_SEP = r'\s+&\s+|\s+and\s+|\s+with\s+|\s*/\s*|\s*,\s*|;'
 def phantom_candidate_gids(name: str) -> list:
     """Deterministic MB candidate MBIDs for a phantom (no owned content to verify)
     — NO trgm fuzzy, precision over recall like the rest of canon. Gathers: exact
-    name + &↔and + MB-punctuation respelling + surname/prefix/diacritic/mojibake
-    probes + sort_name; PLUS exact ALIAS for NON-compound names (a non-Latin act's
-    romanization is stored as an alias — 윈터플레이→Winterplay — recovering it safely,
-    while a collaboration's 'X and Y' alias would be a credit-redirect onto a
-    member, so alias is gated to non-compounds). The phantom canon feeds the result
-    through the same 1-namesake / genre-disambiguation logic."""
+    name + &↔and↔+ + MB-punctuation respelling + surname/prefix/diacritic/mojibake
+    probes + sort_name; PLUS exact ALIAS for a NON-compound name's own spellings
+    (a non-Latin act's romanization is stored as an alias — 윈터플레이→Winterplay —
+    recovering it safely, while a collaboration's 'X and Y' alias would be a
+    credit-redirect onto a member, so alias is gated to non-compounds and never
+    probed by a joining word respelt, as a "+" name's "and"/"&" form). The
+    phantom canon feeds the result through the same 1-namesake /
+    genre-disambiguation logic."""
     compound = bool(re.search(_PHANTOM_SEP, name, re.IGNORECASE))
     out, seen = [], set()
 
@@ -230,8 +220,9 @@ def phantom_candidate_gids(name: str) -> list:
                 seen.add(g)
                 out.append(g)
 
-    for v in set(_whole_variants(name)) | {_mb_spelling(name)}:
-        if compound:   # name-only: a compound's alias is a member credit-redirect
+    own = [] if compound else _own_spellings(name)
+    for v in set(joiner_spellings(name)) | {_mb_spelling(name)}:
+        if v not in own:   # name-only: a compound's alias is a member credit-redirect
             add(r["gid"] for r in db_query(
                 "SELECT gid::text AS gid FROM mb_artist WHERE lower(name) = lower(%(q)s)",
                 {"q": v}))

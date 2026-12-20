@@ -345,3 +345,55 @@ def test_a_node_without_the_dump_asks_by_mbid_through_the_queue_before_it_binds(
     assert ("recording", STRAY) in mb.asked
     assert all(uuid.UUID(m) for _kind, m in mb.asked)
     assert _bucket(cur) == (None, None, True)
+
+
+COMPOUND = "Jeff Golub & Brian Augur"
+
+
+def test_a_split_compound_s_loose_track_is_asked_by_its_member_s_name(fed, cur, library, template,
+                                                                      monkeypatch):
+    """A compound the reading keeps whole ("Brian Augur" is no artist), whose
+    recordings carry MusicBrainz's credit of two — the second credited under
+    that spelling — is split by the content and bound by its own plan; its
+    loose track binds under the member's MBID, asked of MusicBrainz by the
+    member's name (CANON-WITH-1). The row's name reached him through the
+    slice's alias, which MusicBrainz's own answer does not hold: asked by it,
+    the pair would be refuted for good and the track never bound."""
+    from canon import content
+    from mb_fakes import FakeMusicBrainz, Slice, drain
+    mb = FakeMusicBrainz().install(monkeypatch)
+    jeff, brian, group, release, stray = (_mbid() for _ in range(5))
+    recs = [_mbid() for _ in TITLES]
+    _album(template, library, artist=COMPOUND)
+    _loose(template, library, artist=COMPOUND, folder=COMPOUND)
+    _scan()
+    with fed.cursor() as c:
+        s = Slice(c)
+        duo = s.credit((s.artist(jeff, "Jeff Golub", aliases=(COMPOUND,)), "Jeff Golub"),
+                       (s.artist(brian, "Brian Auger"), "Brian Augur"))
+        s.release(release, "Album Title", s.release_group(group, "Album Title", duo), duo,
+                  [(t, 3000, r) for t, r in zip(TITLES, recs)])
+        s.release(_mbid(), "Stray", s.release_group(_mbid(), "Stray", duo, "Single"), duo,
+                  [("Stray", 3000, stray)])
+    by = [{"name": "Jeff Golub", "joinphrase": " & ", "artist": {"id": jeff, "name": "Jeff Golub"}},
+          {"name": "Brian Augur", "joinphrase": "", "artist": {"id": brian, "name": "Brian Auger"}}]
+    mb.artist(jeff, "Jeff Golub")
+    mb.artist(brian, "Brian Auger")
+    mb.release_group(group, "Album Title", by)
+    mb.release(release, "Album Title", group, by,
+               [{"title": t, "length": 3000, "recording": r} for t, r in zip(TITLES, recs)])
+    mb.recording(stray, "Stray", 3000, by)
+
+    for _ in range(8):
+        st = content.canonicalize_pending()
+        if not st["waiting"]:
+            break
+        drain()
+    assert st["waiting"] == 0
+    compound = str(artist_uuid(COMPOUND))
+    cur.execute("SELECT artist_type::text, verification_status::text FROM artists WHERE id = %s", (compound,))
+    assert cur.fetchone() == ("collaboration", "verified_collab")
+    cur.execute("SELECT mbid::text FROM mb_refuted_bindings WHERE artist_id = %s", (compound,))
+    assert cur.fetchall() == []
+    assert _loose_bindings(cur) == [("Demo One", None, []), ("Demo Two", None, []),
+                                    ("Stray", stray, _bound(stray))]
