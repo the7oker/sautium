@@ -330,14 +330,19 @@ def _start(conn) -> dict:
     return db_migrate._replay_compound_case(conn)
 
 
-def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(node, monkeypatch):
+@pytest.mark.parametrize("stream_analysed", (False, True))
+def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(node, monkeypatch,
+                                                                                 stream_analysed):
     """The master's 49 listens of the rip and the stream's of the phantom:
     compound_case_v1 settles the rip's copy through the one settle — each
     file to the track its identity names, the phantom's — and the next
     canon pass binds the album to the group. The listens add up on the
     phantom's tracks, the rip's analysis and binding go with its tracks;
     nothing is lost (albums.user_rating has no writer: no rating to keep).
-    A second start moves nothing."""
+    Where the stream's full demo play was analysed too, a track keeps one
+    record of a kind, the better material's — the rip's own file over a
+    lossy stream (canon.identity._merge_analysis), as when a scan lands a
+    rip on a phantom's track. A second start moves nothing."""
     from uuid_utils import album_uuid
     with _cur(node) as cur:
         _catalogue(Slice(cur.connection.cursor()))
@@ -364,6 +369,15 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         cur.execute("""INSERT INTO audio_features (track_id, bpm, analysis_source_id)
                        SELECT s.track_id, 100 + mf.track_number, s.id FROM analysis_sources s
                          JOIN media_files mf ON mf.id = s.media_file_id""")
+        streamed = {n: t for n, t in slots.items() if n <= 3} if stream_analysed else {}
+        if streamed:
+            cur.execute("INSERT INTO stream_providers (id, name, lossless) VALUES ('demo', 'Demo', false)")
+        for n, t in streamed.items():
+            cur.execute("""WITH s AS (INSERT INTO analysis_sources (track_id, provider_id, chromaprint,
+                                                                    duration_seconds, is_lossless)
+                                      VALUES (%s, 'demo', %s, 200, false) RETURNING id)
+                           INSERT INTO audio_features (track_id, bpm, analysis_source_id)
+                           SELECT %s, %s, id FROM s""", (t, f"AQAB{n}", t, 50 + n))
         cur.execute("SELECT t.id::text AS t, count(h.id) AS n FROM tracks t "
                     "LEFT JOIN listening_history h ON h.track_id = t.id GROUP BY 1")
         before_by_track = {r["t"]: r["n"] for r in cur.fetchall()}
@@ -374,7 +388,11 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         st = _start(node)
         assert (st["names"], st["asked"], st["moved"]) == (1, 1, len(TRACKS))
         after = _counts(cur)
-        assert after == before
+        assert after == {**before, "features": before["features"] - len(streamed)}
+        cur.execute("""SELECT at.position AS n, af.bpm FROM audio_features af
+                         JOIN album_tracks at ON at.track_id = af.track_id AND at.album_id = %s
+                        ORDER BY 1""", (album,))
+        assert [(r["n"], r["bpm"]) for r in cur.fetchall()] == [(n, 100 + n) for n in slots]
         # every listen on the phantom's track at the file's place: the
         # stream's one and the rip's own, added up
         cur.execute("SELECT track_id::text AS t, count(*) AS n FROM listening_history GROUP BY 1")
@@ -392,7 +410,7 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
 
         _canon(take_arriving=False)                                  # the pass the moves woke
         _one_with_the_phantom(cur, album)
-        assert _counts(cur) == {**before, "bindings": len(TRACKS)}
+        assert _counts(cur) == {**after, "bindings": len(TRACKS)}
         # the rip's album re-keyed under its group's title and its artist;
         # the phantom's row stays the group's mint
         assert _rip_album(cur)["id"] == str(album_uuid("Train Keeps a Rolling", "Jeff Golub"))
