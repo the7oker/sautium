@@ -577,16 +577,16 @@ def _clock_stepped() -> None:
             logger.exception("a clock step's subscriber failed")
 
 
-def _heard_set(offset: float) -> float:
-    """The kernel said the wall clock was set: the waiters hear it when it
-    moved by CLOCK_STEP_S or more against the monotonic clock since
+def _heard_set(offset: float, tell: Callable[[], None] = _clock_stepped) -> float:
+    """The kernel said the wall clock was set: the waiters hear it (`tell`)
+    when it moved by CLOCK_STEP_S or more against the monotonic clock since
     `offset`, the two's last difference. Returns the difference now."""
     now = time.time() - time.monotonic()
     if abs(now - offset) < CLOCK_STEP_S:
         logger.debug("the wall clock was set by %+.3f s: no step", now - offset)
         return now
     logger.info("the wall clock was set by %+.0f s: the waits to a time of day read it again", now - offset)
-    _clock_stepped()
+    tell()
     return now
 
 
@@ -623,15 +623,18 @@ class QuietHours:
     person chose is the event, as the dumps' night is (NightlyCheck). The
     end's edge wakes every pass held on it (`Listening.set_quiet`); nothing
     samples the clock between. A change of the setting wakes it
-    (`changed`)."""
+    (`changed`), and so does a set of the wall clock (`clock_steps`: the
+    kernel's word, or a test's for the clock it drives)."""
 
     # A read that failed (the database restarting) is tried again after
     # this, or at the next change
     RETRY_S = 600.0
 
-    def __init__(self, read: Callable[[], Optional[Window]], switch: Optional[Listening] = None) -> None:
+    def __init__(self, read: Callable[[], Optional[Window]], switch: Optional[Listening] = None,
+                 clock_steps: Callable[[Callable[[], None]], Callable[[], None]] = on_clock_step) -> None:
         self._read = read
         self._switch = switch if switch is not None else listening
+        self._clock_steps = clock_steps
         self._wake = threading.Event()
         self._stopped = False
         self._thread: Optional[threading.Thread] = None
@@ -642,7 +645,7 @@ class QuietHours:
         it holds from its first seam —, then the thread to their boundary,
         which a step of the wall clock wakes too."""
         self._stopped = False
-        self._off_clock = on_clock_step(self.changed)
+        self._off_clock = self._clock_steps(self.changed)
         first = self._look()
         self._thread = threading.Thread(target=self._run, args=(first,), name="quiet-hours", daemon=True)
         self._thread.start()

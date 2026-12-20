@@ -716,6 +716,18 @@ def test_a_parked_handshake_goes_out_at_the_workers_ready(node, parked, cert_fir
         client.running = True
         client._loop = asyncio.get_running_loop()
         client._resolve_nudge = asyncio.Event()
+        # What the issuer had seen as each pass ended: a pass ends once it
+        # has read the issuer's answer — the contact resolved, or parked
+        ends, ended = [], asyncio.Event()
+        resolve = client._do_resolve_pending
+
+        async def resolve_pass():
+            try:
+                await resolve()
+            finally:
+                ends.append(len(issuer.seen))
+                ended.set()
+        client._do_resolve_pending = resolve_pass
         resolver = asyncio.create_task(client._resolve_loop())
         deadline = time.monotonic() + 15
         while not issuer.seen:                                # the first pass (after 5 s)
@@ -729,6 +741,11 @@ def test_a_parked_handshake_goes_out_at_the_workers_ready(node, parked, cert_fir
         while len(issuer.seen) == parked_at:
             assert time.monotonic() < ready_at + 5, "the parked handshake did not go out"
             await asyncio.sleep(0.05)
+        # The issuer has the handshake, not yet the client its answer: the
+        # resolver stops only after the pass that sent it (B-501, od1)
+        while not any(seen > parked_at for seen in ends):
+            ended.clear()
+            await asyncio.wait_for(ended.wait(), 30)
         client.running = False
         resolver.cancel()
         return parked_at

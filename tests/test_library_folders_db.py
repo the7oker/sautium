@@ -31,7 +31,7 @@ import library_root  # noqa: E402
 import scanner  # noqa: E402
 from config import settings  # noqa: E402
 from tests.test_library_reread_db import _flac, template  # noqa: E402,F401
-from tests.test_scan_unreachable import (_answer, _post_import, _wait_until, cur, heard,  # noqa: E402,F401
+from tests.test_scan_unreachable import (_answer, _job_ended, _post_import, _wait_until, cur, heard,  # noqa: E402,F401
                                          main_module)
 
 
@@ -153,7 +153,7 @@ def test_a_disk_out_is_forgotten_with_what_it_alone_held(cur, disks, main_module
     _listen(cur, "Dusk")
     disks.pull("B")
     asyncio.run(main_module.scan_forget(disks.folders["B"]["id"]))
-    assert _wait_until(lambda: not main_module._scan_state["running"])
+    assert _job_ended(main_module)
     asked = main_module._prune_plan_counts(main_module._scan_state["prune_plan"])
     assert (asked["kind"], asked["name"], asked["connected"], asked["disk"], asked["elsewhere"]) == (
         "folder", "STICK B · Music", False, True, False)
@@ -179,7 +179,7 @@ def test_a_disk_out_is_forgotten_with_what_it_alone_held(cur, disks, main_module
 def test_a_folder_that_answers_is_forgotten_and_its_files_stay(cur, disks, main_module, monkeypatch):
     monkeypatch.setattr(library_root, "_counted", {})
     asyncio.run(main_module.scan_forget(disks.folders["A"]["id"]))
-    assert _wait_until(lambda: not main_module._scan_state["running"])
+    assert _job_ended(main_module)
     asked = main_module._prune_plan_counts(main_module._scan_state["prune_plan"])
     # A's copy of "First Light" goes, the album stays with B's; "Noon" only A held, unheard
     assert (asked["connected"], asked["files"], asked["copies"], asked["tracks"]) == (True, 0, 1, 1)
@@ -195,7 +195,7 @@ def test_a_folder_that_answers_is_forgotten_and_its_files_stay(cur, disks, main_
 def test_a_no_to_the_forget_keeps_everything_and_a_scan_meanwhile_is_refused(cur, disks, main_module):
     from fastapi import HTTPException
     asyncio.run(main_module.scan_forget(disks.folders["B"]["id"]))
-    assert _wait_until(lambda: not main_module._scan_state["running"])
+    assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
     with pytest.raises(HTTPException) as busy:
         asyncio.run(main_module.scan_forget(disks.folders["A"]["id"]))
@@ -331,7 +331,7 @@ def _away_in_both(disks, main_module, template):
 
 def _plan_away(main_module, route, *args):
     asyncio.run(route(*args))
-    assert _wait_until(lambda: not main_module._scan_state["running"])
+    assert _job_ended(main_module)
     return main_module._prune_plan_counts(main_module._scan_state["prune_plan"])
 
 

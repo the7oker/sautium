@@ -167,17 +167,20 @@ def test_a_channel_another_key_holds_is_no_answer(node, peer, monkeypatch, caplo
 
 def test_a_click_to_mints_slice_read_is_pinned_to_the_listed_key(node, peer, monkeypatch):
     import mb_discovery
-    import desktop.api_client as api_client
+    from desktop.api_client import BackendAPIClient
+    from desktop.mb_slice_client import MBSliceClient
     made = []
-    real = api_client.BackendAPIClient
+    real = BackendAPIClient.__init__
 
-    def client(*args, **kwargs):
+    def client(self, *args, **kwargs):
         made.append(kwargs.get("expected_pubkey"))
-        return real(*args, **kwargs)
+        real(self, *args, **kwargs)
 
-    monkeypatch.setattr(api_client, "BackendAPIClient", client)
-    monkeypatch.setattr("desktop.mb_slice_client.MBSliceClient", lambda api, **kw: SimpleNamespace(
-        run=lambda names: {"error": "test"}, close=lambda: None))
+    # The classes' own methods, never the modules' names: a module first
+    # imported here (sync_walk, slice_sources, the cycles) would keep a
+    # stand-in under the name for the rest of the process
+    monkeypatch.setattr(BackendAPIClient, "__init__", client)
+    monkeypatch.setattr(MBSliceClient, "run", lambda self, names: {"error": "test"})
     _list(node, [{"url": peer.url, "kind": "replica", "node": STRANGER.pub},
                  {"url": peer.url, "kind": "dump", "node": DUMP.pub}])
     assert mb_discovery._fetch_remote_slice("Tangerine Dream") == {"ok": False, "retry_after": None}
@@ -189,7 +192,8 @@ def test_a_map_with_no_keys_is_no_map_yet(node, monkeypatch):
     dialled, the chip says the sources are being looked for, and a search
     asks the cycle for the probe that writes the map again."""
     import mb_discovery
-    monkeypatch.setattr("desktop.api_client.BackendAPIClient",
+    from desktop.api_client import BackendAPIClient
+    monkeypatch.setattr(BackendAPIClient, "__init__",
                         lambda *a, **kw: pytest.fail("a source with no key was dialled"))
     asked = []
     monkeypatch.setattr(mb_discovery, "db_execute", lambda sql, *a: asked.append(sql))

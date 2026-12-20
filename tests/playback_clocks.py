@@ -353,10 +353,15 @@ class JumpClock:
     its real `t` and reads the jumped time then. The poller is woken by a
     read the test gives; `woken` names what else a jump notifies."""
 
-    def __init__(self):
+    def __init__(self, steady_wall: bool = False):
         self._lock = threading.Lock()
         self._ahead = 0.0           # the monotonic clock's
         self._wall_ahead = 0.0
+        # A wall of its own, for a test that makes the wall's sets itself: the
+        # real wall at its making, run on by the monotonic clock — the lab
+        # VM's time sync (B-261: a set of a second and more every ~34 s on a
+        # crowded lab) never reaches it
+        self._wall_base = _time.time() - _time.monotonic() if steady_wall else None
         self.woken: list = []       # callables a jump calls: a fake's silence that ends by the clock
         # ...and those it calls first, before what was set for later runs: a
         # fake told its silence is over before a later() asks it something
@@ -368,8 +373,10 @@ class JumpClock:
         return getattr(_time, name)
 
     # Read through the module at each call: a test that patches time.time
-    # itself still decides it
+    # itself still decides it (a steady wall reads the monotonic clock alone)
     def time(self) -> float:
+        if self._wall_base is not None:
+            return self._wall_base + _time.monotonic() + self._wall_ahead
         return _time.time() + self._wall_ahead
 
     def monotonic(self) -> float:

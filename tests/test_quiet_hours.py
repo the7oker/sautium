@@ -65,13 +65,28 @@ class _Night:
     boundary comes only when the clock is moved to it and its due wait woken."""
 
     def __init__(self, monkeypatch, window):
-        self.clock = JumpClock()
+        # The wall's sets are the test's, as the clock is: the lab VM's time
+        # sync set the wall by a second and more every ~34 s on a crowded
+        # lab, and its word woke the thread once more (trial-stack2,
+        # trial-stack3: passes 3 where 2), or a boundary was due a second
+        # later than the jump to it said (the thread held past 08:00)
+        self.clock = JumpClock(steady_wall=True)
         self.clock.install(monkeypatch, load_meter)
         self.switch = load_meter.Listening()
         self.window = window
-        self.hours = load_meter.QuietHours(read=lambda: self.window, switch=self.switch)
+        self.stepped = []
+        self.hours = load_meter.QuietHours(read=lambda: self.window, switch=self.switch,
+                                           clock_steps=self._clock_steps)
         self.step = StepEvent(self.clock)
         self.hours._wake = self.step
+
+    def _clock_steps(self, fn):
+        self.stepped.append(fn)
+        return lambda: self.stepped.remove(fn)
+
+    def tell_steps(self) -> None:
+        for fn in list(self.stepped):
+            fn()
 
     def to(self, hour: int, minute: int = 0) -> None:
         """The clock on to the next hh:mm UTC; the thread woken if its
@@ -85,9 +100,11 @@ class _Night:
         if self.hours._thread is not None:
             # A boundary at hh:mm is due by the wait's own reading, taken a
             # moment after the thread read the time: moved on to it
+            # (read once: a second read is later, and its jump may go back)
             due = self.step.due()
-            if due is not None and 0 < due - self.clock.monotonic() < 1.0:
-                self.clock.jump(due - self.clock.monotonic())
+            left = None if due is None else due - self.clock.monotonic()
+            if left is not None and 0 < left < 1.0:
+                self.clock.jump(left)
             self.step.wake_if_due(self.clock.monotonic())
             self.step.rest()
 
@@ -195,18 +212,18 @@ def test_a_step_of_the_wall_clock_wakes_the_thread_to_read_the_hours_again(night
     assert n.switch.quiet and n.step.passes == 1
     offset = n.clock.time() - n.clock.monotonic()
     n.clock.jump(0.004, monotonic=0)                    # a hypervisor's resync: no step
-    offset = load_meter._heard_set(offset)
+    offset = load_meter._heard_set(offset, n.tell_steps)
     n.step.wake_if_due(n.clock.monotonic())
     assert n.step.passes == 1
     n.clock.jump(9 * 3600 + 2 * 60, monotonic=0)        # the step: the wall alone
     n.step.wake_if_due(n.clock.monotonic())
     assert n.switch.quiet and n.step.passes == 1        # nothing by the monotonic clock
-    load_meter._heard_set(offset)
+    load_meter._heard_set(offset, n.tell_steps)
     n.step.rest()
     assert not n.switch.quiet and n.step.passes == 2
     assert n.step.deadline == pytest.approx(n.clock.monotonic() + (23 * 60 - 9 * 60 - 5) * 60, abs=1)
     n.hours.stop()
-    assert n.hours.changed not in load_meter._clock_subs
+    assert n.stepped == []
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the kernel's clock-set word is Linux's")
@@ -214,6 +231,11 @@ def test_the_kernel_is_asked_to_say_when_the_wall_clock_is_set():
     """The watcher's timer: CLOCK_REALTIME, armed absolute with
     TFD_TIMER_CANCEL_ON_SET (settime flags 3), whose read fails with
     ECANCELED at a set of the clock — setting it is the root's alone."""
+    hours = load_meter.QuietHours(read=lambda: None, switch=load_meter.Listening())      # the node's hours: the kernel's
+    hours.start()
+    assert hours.changed in load_meter._clock_subs
+    hours.stop()
+    assert hours.changed not in load_meter._clock_subs
     off = load_meter.on_clock_step(lambda: None)
     try:
         def armed():

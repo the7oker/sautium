@@ -343,6 +343,49 @@ def test_a_malformed_word_is_said_and_dropped_and_the_listener_listens_on(backen
     assert "launcher-listen" not in [e["name"] for e in db_pool.listeners_stopped()]
 
 
+def _word(name: str, channel: str, error: str) -> str:
+    import json
+    return json.dumps([{"name": name, "stops": [{**_STOP, "channels": [channel], "error": error}]}])
+
+
+def test_the_words_of_one_read_are_each_read_and_the_newest_set_holds(backend, caplog):
+    """Words that arrive together reach the handler as one call (Listener,
+    a burst cleared together): a foreign word after the launcher's set hides
+    it from nobody, and one before it is still said (B-501)."""
+    from psycopg2.extensions import Notify
+    db_pool.hear_the_launcher()
+    heard = db_pool._launcher_listener.on_notify
+    first, second = _word(SYNC_LOOP, "sautium_quiet", "KeyError"), _word(P2P_LOOP, "sautium_chat", "TypeError")
+    with caplog.at_level(logging.WARNING, logger="db_pool"):
+        heard([Notify(1, STOPPED_CHANNEL, first), Notify(2, STOPPED_CHANNEL, "not json")])
+        assert _held() == [(SYNC_LOOP, [(["sautium_quiet"], "KeyError")])]
+        heard([Notify(2, STOPPED_CHANNEL, "{}"), Notify(1, STOPPED_CHANNEL, second),
+               Notify(2, STOPPED_CHANNEL, "[1]")])
+        assert _held() == [(P2P_LOOP, [(["sautium_chat"], "TypeError")])]
+        heard([Notify(1, STOPPED_CHANNEL, first), Notify(1, STOPPED_CHANNEL, second)])
+    assert _held() == [(P2P_LOOP, [(["sautium_chat"], "TypeError")])]
+    assert len([r for r in caplog.records if "not the launcher's set" in r.getMessage()]) == 3
+    # The pages were told once a read, of its newest set alone
+    assert backend.told == [[(SYNC_LOOP, [(["sautium_quiet"], "KeyError")])],
+                            [(P2P_LOOP, [(["sautium_chat"], "TypeError")])]]
+
+
+def test_a_set_and_a_foreign_word_sent_together_reach_the_backend_both(backend, caplog):
+    """The two committed in one transaction reach the listener together: the
+    set holds and the foreign word is said, whichever read each came in."""
+    db_pool.hear_the_launcher()
+    conn = psycopg2.connect(backend.dsn)
+    try:
+        with caplog.at_level(logging.WARNING, logger="db_pool"):
+            with conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_notify(%s, %s)", (STOPPED_CHANNEL, _word(SYNC_LOOP, "sautium_quiet", "E")))
+                cur.execute("SELECT pg_notify(%s, %s)", (STOPPED_CHANNEL, "not the launcher's"))
+            _until(lambda: any("not the launcher's set" in r.getMessage() for r in caplog.records))
+            _until(lambda: _held() == [(SYNC_LOOP, [(["sautium_quiet"], "E")])])
+    finally:
+        conn.close()
+
+
 # -- the backend's start -----------------------------------------------------------------------
 
 def test_the_start_waits_for_the_listen_or_for_a_listener_that_will_never_listen(backend, monkeypatch):

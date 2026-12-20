@@ -570,14 +570,19 @@ def hear_the_launcher() -> None:
     from desktop import backend_serve
 
     def heard(notifies: list) -> None:
-        # The whole set each time, the newest last
-        payload = notifies[-1].payload
-        stopped = backend_serve.read_stopped(payload)
-        if stopped is None:
-            logger.warning("launcher-listen: a word that is not the launcher's set (%d characters) — dropped",
-                           len(payload))
-            return
-        launcher_stopped(stopped)
+        # The whole set each time, the newest last: of the words one read
+        # brought, the newest that is a set holds, and each that is not one
+        # is said — a foreign word after a set hides neither
+        newest = None
+        for note in notifies:
+            stopped = backend_serve.read_stopped(note.payload)
+            if stopped is None:
+                logger.warning("launcher-listen: a word that is not the launcher's set (%d characters) — dropped",
+                               len(note.payload))
+            else:
+                newest = stopped
+        if newest is not None:
+            launcher_stopped(newest)
 
     def ask() -> None:
         db_execute("SELECT pg_notify(%s, '')", (backend_serve.ASK_CHANNEL,))

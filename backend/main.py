@@ -2225,6 +2225,9 @@ _scan_pending: Optional[Dict[str, Any]] = None
 # A burst's canon not run because HQPlayer began playing here: the next worker
 # runs it first (_scan_loop, resume_scans)
 _scan_canon_owed: Optional[Dict[str, Any]] = None
+# The job holding the queue (`running`): a scan's worker or a removal's. A job
+# says its end (_announce_done) after it clears `running`, so what must outlast
+# the job itself joins this thread
 _scan_thread: Optional[threading.Thread] = None
 
 
@@ -2727,6 +2730,7 @@ async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) ->
     row), a folder's (`folder_id`: its row) or those under no folder
     (`elsewhere`): the plan, then the same question and answer as a
     Rescan's (/scan/prune)."""
+    global _scan_thread
     from playback import hqp_benchmark
     from routers.settings import notify_library_subscribers
     if hqp_benchmark.measures_here():
@@ -2747,7 +2751,8 @@ async def scan_away(folder_id: Optional[int] = None, elsewhere: bool = False) ->
                 "A question about removals is waiting for its answer — answer it first."))
         _scan_state.update(running=True, cancel_requested=False, stats=None, result=None,
                            prune_plan=None, progress="Looking at what is away...")
-    threading.Thread(target=_away_worker, args=(folder, elsewhere), daemon=True).start()
+    _scan_thread = threading.Thread(target=_away_worker, args=(folder, elsewhere), daemon=True)
+    _scan_thread.start()
     notify_library_subscribers()
     return {"success": True}
 
@@ -2786,6 +2791,7 @@ async def scan_forget(folder_id: Optional[int]) -> Dict[str, Any]:
     and answer as a Rescan's (/scan/prune); the folder's state asks nothing
     of it (a disk out is the point). A setup node's .env folder is no one's
     to forget here: it would be back at the next start."""
+    global _scan_thread
     import library_root
     from playback import hqp_benchmark
     from routers.settings import notify_library_subscribers
@@ -2805,7 +2811,8 @@ async def scan_forget(folder_id: Optional[int]) -> Dict[str, Any]:
                 "A question about removals is waiting for its answer — answer it first."))
         _scan_state.update(running=True, cancel_requested=False, stats=None, result=None,
                            prune_plan=None, progress="Counting what would leave the library...")
-    threading.Thread(target=_forget_worker, args=(folder,), daemon=True).start()
+    _scan_thread = threading.Thread(target=_forget_worker, args=(folder,), daemon=True)
+    _scan_thread.start()
     notify_library_subscribers()
     return {"success": True}
 
@@ -2815,6 +2822,7 @@ async def scan_prune(plan_id: str, remove: bool) -> Dict[str, Any]:
     """The owner's answer to a Rescan's plan (`prune_plan` in /scan/status):
     `remove=true` removes its files that are still missing, `false` keeps
     everything. A plan is answered once; a newer scan replaces it."""
+    global _scan_thread
     from playback import hqp_benchmark
     if remove and hqp_benchmark.measures_here():
         raise HTTPException(status_code=409, detail=hqp_benchmark.HERE_BUSY)
@@ -2842,7 +2850,8 @@ async def scan_prune(plan_id: str, remove: bool) -> Dict[str, Any]:
         else:
             _scan_state["progress"] = f"Kept — {_plan_said(plan)} stay in the library"
     if remove:
-        threading.Thread(target=_prune_worker, args=(plan,), daemon=True).start()
+        _scan_thread = threading.Thread(target=_prune_worker, args=(plan,), daemon=True)
+        _scan_thread.start()
     from routers.settings import notify_library_subscribers
     notify_library_subscribers()
     return {"success": True, "removed": remove}

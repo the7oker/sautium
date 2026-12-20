@@ -10,6 +10,7 @@ log holds a password. On a real database; made-up passwords only."""
 import asyncio
 import base64
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,14 @@ REFUSED = "sunshine"                     # 47 guesses: about 2 minutes of one GP
 WORD = "Sunshine1!"                      # about a day
 CLEAR = "tangerine volcano quiet"        # beyond ten thousand years
 SENTINEL = "Qz7vXk2Lp9WmTr4"             # the password a log must never hold
+
+
+def _phrase_words(phrase):
+    """A drawn phrase's words: four of the list hold a hyphen of their own
+    (drop-down, felt-tip, t-shirt, yo-yo), so a split on every hyphen counts
+    five in about 1 phrase in 480 (B-422, uit1-full2)."""
+    hyphenated = "|".join(re.escape(w) for w in password_strength.EFF_WORDS if "-" in w)
+    return re.findall(rf"(?:{hyphenated})(?=-|$)|[^-]+", phrase)
 
 
 class _Key:
@@ -246,7 +255,7 @@ def test_the_setup_door_seals_its_refusal_with_a_phrase_and_keeps_the_code(db, d
                             {"username": "alice", "password": REFUSED, "setup_code": code})
     assert status == 200 and said["password"]["zone"] == "refused"
     offer = said["password"]["offer"]
-    assert len(offer["phrase"].split("-")) == 4 and offer["guesses"] == 7776 ** 4
+    assert len(_phrase_words(offer["phrase"])) == 4 and offer["guesses"] == 7776 ** 4
     # in the clear: an envelope, nothing that marks a refusal
     assert set(r.json()) == {"nonce", "box"} and "x-sautium-auth-error" not in r.headers
     assert device_auth._setup_code == code and device_auth._doors["setup"]["failures"] == 0
@@ -263,7 +272,7 @@ def test_the_setup_meter_answers_only_while_the_node_has_no_account(db, doors, t
                             {"password": "zorbulon", "username": "zorbulon", "email": ""})
     assert status == 200 and said["zone"] == "refused"
     status, said, _ = _call(doors, "/api/auth/setup-phrase", {})
-    assert status == 200 and len(said["phrase"].split("-")) == 4
+    assert status == 200 and len(_phrase_words(said["phrase"])) == 4
     monkeypatch.setattr(device_auth, "account_configured", lambda: True)
     assert _call(doors, "/api/auth/setup-estimate", {"password": "x"})[0] == 409
     assert _call(doors, "/api/auth/setup-phrase", {})[0] == 409

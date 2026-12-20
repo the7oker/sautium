@@ -590,11 +590,25 @@ def _rescan(main_module, monkeypatch):
     return _scan(main_module, monkeypatch, True)
 
 
+def _job_ended(main_module):
+    """The scan queue's jobs waited for to their end, never to `running`: a
+    job says its end (NOTIFY sautium_scan_done) after it clears `running`, and
+    a teardown that closed the pool under that word left the next test a
+    PoolError from the job's thread. A job that hands the queue on
+    (resume_scans) names the next before it exits, so each is joined."""
+    while (job := main_module._scan_thread) is not None and job.is_alive():
+        job.join(60)
+        if job.is_alive():
+            return False
+    return True
+
+
 def _answer(main_module, plan_id, remove):
     """The owner's answer, as the Library screen sends it; a yes runs the
     removal in a worker of its own, waited for here."""
     out = asyncio.run(main_module.scan_prune(plan_id=plan_id, remove=remove))
-    assert _wait_until(lambda: not main_module._scan_state["running"], timeout=60)
+    if remove:
+        assert _job_ended(main_module)
     return out
 
 
@@ -835,7 +849,7 @@ def test_a_rescan_judges_its_folders_alone_and_a_row_under_none_is_elsewhere(
     assert asyncio.run(settings_router._library_state())["elsewhere"] == {"albums": 1, "tracks": 1, "away_copies": 0}
 
     asyncio.run(main_module.scan_forget(None))
-    assert _wait_until(lambda: not state["running"])
+    assert _job_ended(main_module)
     asked = main_module._prune_plan_counts(state["prune_plan"])
     assert (asked["kind"], asked["elsewhere"], asked["files"], asked["tracks"], asked["albums"]) == (
         "folder", True, 1, 1, 0)
@@ -860,7 +874,7 @@ def test_a_scan_that_asks_nothing_keeps_the_question_and_a_rescan_replaces_it(
     monkeypatch.setattr(post_import, "run", lambda *a, **kw: None)
 
     asyncio.run(main_module.scan_start())         # "Scan for new"
-    assert _wait_until(lambda: not state["running"], timeout=60)
+    assert _job_ended(main_module)
     assert state["prune_plan"]["id"] == first
 
     _rescan(main_module, monkeypatch)
@@ -1024,7 +1038,7 @@ def _move(src: Path, dst: Path):
 def _remove_away(main_module):
     """The Library's Away row: Remove, then the question's yes."""
     asyncio.run(main_module.scan_away())
-    assert _wait_until(lambda: not main_module._scan_state["running"], timeout=60)
+    assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
     assert plan["kind"] == "away"
     _answer(main_module, plan["id"], True)
@@ -1271,7 +1285,7 @@ def test_the_albums_away_are_removed_only_from_their_row_and_as_today(
     _move(library / "Q2 Probe", tmp_path / "away" / "Q2 Probe")
     _rescan(main_module, monkeypatch)
     asyncio.run(main_module.scan_away())
-    assert _wait_until(lambda: not main_module._scan_state["running"], timeout=60)
+    assert _job_ended(main_module)
     plan = main_module._scan_state["prune_plan"]
     assert plan["counts"] == {"files": 1, "copies": 0, "tracks": 1, "albums": 1,
                               "artists": 1, "away": 0}

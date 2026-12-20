@@ -124,7 +124,10 @@ def test_the_words_err_short():
 
 def test_a_phrase_is_four_words_of_the_list_with_the_draw_s_own_count():
     offer = ps.phrase_offer()
-    words = offer["phrase"].split("-")
+    # four of the list hold a hyphen of their own (drop-down, felt-tip, t-shirt, yo-yo): a split on every hyphen
+    # counted five in about 1 phrase in 480 (B-422)
+    hyphenated = "|".join(re.escape(w) for w in ps.EFF_WORDS if "-" in w)
+    words = re.findall(rf"(?:{hyphenated})(?=-|$)|[^-]+", offer["phrase"])
     assert len(words) == 4 and set(words) <= set(ps.EFF_WORDS)
     assert offer["guesses"] == 7776 ** 4
     assert offer["words"] == "more than ten thousand years"
