@@ -246,8 +246,11 @@ knows its first part (its joining words in any case since 2026-12-20,
 CANON-WITH-1 B-516: a tag title-cases MB's " with " — "Jeff Golub With
 Brian Auger" — and was read whole while "with" read as Jeff Golub); then
 ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
-unaccent fold), by alias where the name is no compound, an inverted
-"Last, First" by sort name. Several candidates: the one whose
+unaccent fold), by alias where the name is no compound and by its own
+spelling (never its joining word respelt: MB keeps a collaboration's "X and
+Y" as an alias redirected onto a member), an inverted "Last, First" by sort
+name. The spellings are one copy, `mb_slice_queries.joiner_spellings`, which
+the slice server probes too (`name_spellings`). Several candidates: the one whose
 discography holds the copy's album, else whose recording of the file's
 title is of its length (2 s), or two of the copy's titles, while no title
 is another's; a name that is one candidate's own MB name is that artist.

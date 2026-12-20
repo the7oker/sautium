@@ -479,18 +479,19 @@ def _ser(v):
 
 
 # MB's style guide stores apostrophes as U+2019 and hyphens as U+2010 while
-# library tags use ASCII — mirror of canon/match.py's _mb_spelling (desktop
-# must not import the backend package).
-_MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’",
-                           "-": "‐"})
+# library tags use ASCII (canon.match._mb_spelling respells by this table).
+MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’",
+                          "-": "‐"})
 
 
-def _name_variants(name: str) -> list:
-    """`name` plus deterministic same-entity spelling variants (mirror of
-    canon/match.py _whole_variants + _mb_spelling): ' & '<->' and '<->' + '
-    separator swaps and MB punctuation respelling. Every variant is exact-probed on the
-    same indexes — the requester's canon probes these variants locally, so a
-    variant the server never matched would be a permanent hole in the slice."""
+def joiner_spellings(name: str) -> list:
+    """`name` (whitespace collapsed) plus its joining word spelt the other
+    ways that name the SAME entity: ' & ' <-> ' and ' <-> ' + '. MB registers
+    many bands under 'and' ('Jon and Vangelis', 'Gerry and the Pacemakers')
+    and some under '+' ('Florence + the Machine', 'Mike + The Mechanics'),
+    while libraries and Last.fm tag them with '&' or 'and' ("+" since
+    2026-12-20, CANON-WITH-1). The one copy: the slice server probes these
+    (name_spellings) and the requester's canon reads by them (canon.match)."""
     n = " ".join(name.split())
     out = [n]
     for v in (re.sub(r"\s+&\s+", " and ", n),
@@ -500,10 +501,16 @@ def _name_variants(name: str) -> list:
               re.sub(r"\s+\+\s+", " & ", n)):
         if v not in out:
             out.append(v)
-    respelled = n.translate(_MB_PUNCT)
-    if respelled != n:
-        out.append(respelled)
     return out
+
+
+def name_spellings(name: str) -> list:
+    """The joiner spellings of `name` and of `name` in MB's punctuation:
+    every spelling the requester's reading probes (canon.occurrence), each
+    exact-probed here on the same indexes, for a spelling the server never
+    matched would be a permanent hole in the slice."""
+    return list(dict.fromkeys(v for n in (name, name.translate(MB_PUNCT))
+                              for v in joiner_spellings(n)))
 
 
 def _match_artist_ids(cur, name: str) -> list:
@@ -522,7 +529,7 @@ def _match_artist_ids(cur, name: str) -> list:
         SELECT a.id FROM mb_artist a JOIN vars v ON f_unaccent(a.name) = v.f
         UNION
         SELECT al.artist FROM mb_artist_alias al JOIN vars v ON f_unaccent(al.name) = v.f
-    """, {"vs": _name_variants(name)})
+    """, {"vs": name_spellings(name)})
     return [r[0] for r in cur.fetchall()]
 
 
@@ -580,7 +587,7 @@ def search_artists(conn, q: str, limit: int = SEARCH_LIMIT_MAX) -> list:
             FROM best b JOIN mb_artist a ON a.id = b.id
             ORDER BY b.rank, rg_count DESC, a.name
             LIMIT %(limit)s
-        """, {"vs": _name_variants(q), "q": q, "limit": limit})
+        """, {"vs": name_spellings(q), "q": q, "limit": limit})
         return [{"gid": r[0], "name": r[1], "comment": r[2],
                  "rg_count": int(r[3] or 0)} for r in cur.fetchall()]
 

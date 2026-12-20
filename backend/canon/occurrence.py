@@ -446,9 +446,10 @@ class _ArtistReading:
         from canon import confirm
         from canon.content import name_parts
         from canon.identity import _clean_artist_name
-        from canon.match import _PHANTOM_SEP, _mb_spelling, _whole_variants, match_whole_gids
+        from canon.match import _PHANTOM_SEP, _own_spellings, match_whole_gids
         from canon.split import detect_compound_type
         from db_pool import db_query
+        from desktop.p2p.mb_slice_queries import name_spellings
         from uuid_utils import artist_uuid
         from canon.content import _VA_GID, _VA_NAME, _VA_NAMES
         cleaned = _clean_artist_name(name) or name
@@ -473,8 +474,7 @@ class _ArtistReading:
                     parts = []
                 if parts:
                     cleaned = parts[0][0]
-        spellings = list(dict.fromkeys(v.lower() for n in (cleaned, _mb_spelling(cleaned))
-                                       for v in _whole_variants(n)))
+        spellings = list(dict.fromkeys(v.lower() for v in name_spellings(cleaned)))
         rows = db_query("""
             SELECT a.gid::text AS gid, a.name FROM mb_artist a
              WHERE lower(a.name) = ANY(%(s)s) OR f_unaccent(a.name) = f_unaccent(%(q)s)""",
@@ -484,7 +484,7 @@ class _ArtistReading:
                 SELECT a.gid::text AS gid, a.name FROM mb_artist a
                   JOIN mb_artist_alias al ON al.artist = a.id
                  WHERE lower(al.name) = ANY(%(s)s) OR f_unaccent(al.name) = f_unaccent(%(q)s)""",
-                             {"s": spellings, "q": cleaned})
+                             {"s": [v.lower() for v in _own_spellings(cleaned)], "q": cleaned})
         if not rows and ", " in cleaned:
             rows = db_query("SELECT gid::text AS gid, name FROM mb_artist WHERE lower(sort_name) = lower(%(q)s)",
                             {"q": cleaned})

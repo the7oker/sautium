@@ -1794,21 +1794,21 @@ def _replay_compound_case(conn) -> dict:
     whose tag artist this slice reads otherwise — the case-blind separators
     split it otherwise than the lowercase ones did ("A With B", "A And B"),
     or a spelling of its joining word as "+" (or of its "+" as "and"/"&") is
-    a name MusicBrainz registers whole (canon.match._whole_variants) —
+    a name MusicBrainz registers whole (mb_slice_queries.joiner_spellings) —
     settled by the one writer: each file on the track its identity names
     (file_identity, whose reading keeps a name MusicBrainz registers whole),
     a moved file waking its artists' canon. Idempotent: a copy whose files
     are where their identity says moves nothing."""
     from canon.content import _COLLAB_RE, _COLLAB_SEP
-    from canon.match import _whole_variants
     from canon.occurrence import settle_copies
     from database import get_db_context
+    from desktop.p2p.mb_slice_queries import joiner_spellings
     with conn.cursor() as cur:
         tags = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_TAG_ARTISTS_SQL.format(t=t))
             tags |= {r[0] for r in cur.fetchall()}
-        plus = {n: {v.lower() for v in _whole_variants(n)
+        plus = {n: {v.lower() for v in joiner_spellings(n)
                     if (" + " in v) != (" + " in " ".join(n.split()))} for n in tags}
         cur.execute(_MB_NAMED_SQL, (sorted(set().union(*plus.values())),))
         named = {r[0] for r in cur.fetchall()}
@@ -1821,6 +1821,7 @@ def _replay_compound_case(conn) -> dict:
     conn.commit()
     out = {"names": len(names), "asked": len(variants)}
     if variants:
+        logger.info("compound_case_v1: settling %d copies of %d tag artists", len(variants), len(names))
         with get_db_context() as db:
             out.update(settle_copies(db, sorted(variants), complete=True))
             db.commit()

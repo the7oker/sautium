@@ -152,19 +152,20 @@ def name_premise(local_name: str, a: dict) -> bool:
     """MusicBrainz's own strings for the artist `a` name the owned artist
     `local_name` the way the owned canon's nomination does (canon.match.
     _candidates): the name or an alias equal or at the search's trigram
-    floor, a probe variant equal to the name or an alias, an &↔and spelling
+    floor, a probe variant equal to the name or an alias, an &↔and↔+ spelling
     equal to the name, the unaccented name, a comma form equal to the sort
     name — or both fold to one identity (uuid_utils.normalize). Not the
     search's top-candidate fallback: a node without the dump never nominates
     by it (canon.match._candidates), for no name of MusicBrainz's would
     confirm it."""
-    from canon.match import _probe_variants, _whole_variants
+    from canon.match import _probe_variants
+    from desktop.p2p.mb_slice_queries import joiner_spellings
     q = (local_name or "").strip()
     if not q or not _mb_strings(a):
         return False
     if any(normalize(s) == normalize(q) for s in _mb_strings(a)):
         return True
-    return _spelled(a, name_eq=_whole_variants(q), both_eq=[q] + list(_probe_variants(q)),
+    return _spelled(a, name_eq=joiner_spellings(q), both_eq=[q] + list(_probe_variants(q)),
                     unaccent_eq=[local_name], sort_eq=q if "," in q else None, trigram=q)
 
 
@@ -172,17 +173,19 @@ def phantom_premise(name: str, a: dict) -> bool:
     """MusicBrainz's own strings for `a` name a credit, a stub or a heard
     artist `name` with no owned content behind it the way the phantom canon
     nominates (canon.match.phantom_candidate_gids): no fuzzy score, and an
-    alias only for a name that is no compound — a collaboration's "X and Y"
-    alias is a credit-redirect onto a member."""
-    from canon.match import _PHANTOM_SEP, _mb_spelling, _probe_variants, _whole_variants
+    alias only for a name that is no compound, by its own spelling — a
+    collaboration's "X and Y" alias is a credit-redirect onto a member."""
+    from canon.match import _PHANTOM_SEP, _mb_spelling, _own_spellings, _probe_variants
+    from desktop.p2p.mb_slice_queries import joiner_spellings
     if not (name or "").strip():
         return False
-    forms = sorted(set(_whole_variants(name)) | {_mb_spelling(name)})
+    forms = sorted(set(joiner_spellings(name)) | {_mb_spelling(name)})
     probes = list(_probe_variants(name))
     sort_eq = name.strip() if "," in name else None
     if re.search(_PHANTOM_SEP, name, re.IGNORECASE):
         return _spelled(a, name_eq=forms, both_eq=probes, sort_eq=sort_eq)
-    return _spelled(a, both_eq=forms + [name] + probes, unaccent_eq=[name], sort_eq=sort_eq)
+    return _spelled(a, name_eq=forms, both_eq=_own_spellings(name) + [name] + probes,
+                    unaccent_eq=[name], sort_eq=sort_eq)
 
 
 def exact_premise(name: str, a: dict) -> bool:
@@ -204,12 +207,13 @@ def part_premise(part: str, a: dict) -> bool:
 def credit_premise(local_name: str, credit: Sequence[dict]) -> bool:
     """MusicBrainz's credit `credit` is the owned compound `local_name`: the
     credit's own string (each member as credited, or under its name, with
-    the join phrases) folds to the name or one of its &↔and spellings, or
+    the join phrases) folds to the name or one of its &↔and↔+ spellings, or
     the name's parts are the credit's members, in any order."""
-    from canon.match import _PHANTOM_SEP, _whole_variants
+    from canon.match import _PHANTOM_SEP
+    from desktop.p2p.mb_slice_queries import joiner_spellings
     if len(credit) < 2 or not (local_name or "").strip():
         return False
-    keys = {normalize(v) for v in _whole_variants(local_name)}
+    keys = {normalize(v) for v in joiner_spellings(local_name)}
     for field in ("credited_as", "name"):
         if normalize("".join((c.get(field) or c["name"]) + (c.get("join") or "")
                              for c in credit)) in keys:

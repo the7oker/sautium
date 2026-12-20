@@ -278,7 +278,7 @@ def _track_of(cur, title: str) -> str:
 
 
 def _and_amp_only(name: str) -> list:
-    """canon.match._whole_variants as it was before 2026-12-20: & and "and"."""
+    """The joiner spellings as they were before 2026-12-20: & and "and"."""
     n = " ".join(name.split())
     out = [n]
     for v in (re.sub(r"\s+&\s+", " and ", n), re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE)):
@@ -292,18 +292,20 @@ def test_a_band_musicbrainz_spells_with_a_plus_is_kept_whole_and_taken_back_at_t
     Machine" are artists too. A tag "Florence And The Machine" (split since
     the joining words are read in any case) or "Florence & The Machine" is
     the band, never "Florence": "+" is one more spelling of the joining word
-    of a name MusicBrainz registers whole (canon.match._whole_variants). A
+    of a name MusicBrainz registers whole (joiner_spellings). A
     node that read "Florence & The Machine" as "Florence" before takes its
     file back at compound_case_v1, through the one settle; a second start
     moves nothing."""
     from canon import match
+    from desktop.p2p import mb_slice_queries
     from uuid_utils import track_uuid
     with _cur(node) as cur:
         s = Slice(cur.connection.cursor())
         for name in ("Florence", "The Machine", "Florence + the Machine"):
             s.artist(mbid(), name)
         with monkeypatch.context() as m:
-            m.setattr(match, "_whole_variants", _and_amp_only)
+            m.setattr(match, "joiner_spellings", _and_amp_only)
+            m.setattr(mb_slice_queries, "joiner_spellings", _and_amp_only)
             _scan_song("Florence & The Machine/Lungs", "Florence & The Machine", "Dog Days Are Over")
         assert _track_of(cur, "Dog Days Are Over") == str(track_uuid("Dog Days Are Over", "Florence"))
         _scan_song("Florence And The Machine/Ceremonials", "Florence And The Machine", "Shake It Out")
@@ -313,6 +315,57 @@ def test_a_band_musicbrainz_spells_with_a_plus_is_kept_whole_and_taken_back_at_t
         assert (st["names"], st["asked"], st["moved"]) == (2, 2, 1)
         assert _track_of(cur, "Dog Days Are Over") == str(track_uuid("Dog Days Are Over", "Florence + the Machine"))
         assert _start(node)["moved"] == 0
+
+
+def test_a_plus_name_s_joining_word_respelt_is_probed_by_name_alone(node):
+    """"+" spells a joining word, so "Robert Plant + Alison Krauss" is also
+    probed as "Robert Plant and Alison Krauss" — which MusicBrainz keeps as
+    an alias of Alison Krauss: a credit redirected onto a member, not the
+    head. A respelling is probed by NAME alone, in the reading, the phantom
+    canon's candidates and its premise; an alias of the name's own spelling
+    still reads ("Matt Berry + The Maypoles", an alias of Matt Berry), as
+    before "+" was a joining word. Red before: each took Alison Krauss by
+    the respelling."""
+    from canon import confirm
+    from canon.match import phantom_candidate_gids
+    from uuid_utils import track_uuid
+    krauss, berry = mbid(), mbid()
+    plus = "Robert Plant + Alison Krauss"
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        s.artist(mbid(), "Robert Plant")
+        s.artist(krauss, "Alison Krauss", aliases=("Robert Plant and Alison Krauss",))
+        s.artist(berry, "Matt Berry", aliases=("Matt Berry + The Maypoles",))
+        assert krauss not in phantom_candidate_gids(plus)
+        assert not confirm.phantom_premise(plus, {"name": "Alison Krauss", "aliases": [
+            {"name": "Robert Plant and Alison Krauss"}]})
+        assert berry in phantom_candidate_gids("Matt Berry + The Maypoles")
+        _scan_song("Robert Plant + Alison Krauss/Raising Sand", plus, "Rich Woman")
+        assert _track_of(cur, "Rich Woman") == str(track_uuid("Rich Woman", plus))
+        _scan_song("Matt Berry + The Maypoles/Phantom Birds", "Matt Berry + The Maypoles", "Like Splinters")
+        assert _track_of(cur, "Like Splinters") == str(track_uuid("Like Splinters", "Matt Berry"))
+
+
+def test_the_server_probes_every_spelling_the_reading_does():
+    """The slice server and the requester's canon spell a name by one copy
+    (mb_slice_queries.joiner_spellings): the joining word in any of its
+    three spellings, whatever its case, and the server's probes hold every
+    spelling the reading, the phantom canon and the whole-name guard probe —
+    the joiners of the name in MusicBrainz's punctuation too, for a spelling
+    the server never matched would be a hole in the slice."""
+    from canon.match import _mb_spelling, _own_spellings
+    from desktop.p2p.mb_slice_queries import joiner_spellings, name_spellings
+    assert joiner_spellings("Florence And  The Machine") == [
+        "Florence And The Machine", "Florence & The Machine", "Florence + The Machine"]
+    assert joiner_spellings("Mike + The Mechanics") == [
+        "Mike + The Mechanics", "Mike and The Mechanics", "Mike & The Mechanics"]
+    assert joiner_spellings("Lab`s Cloud") == ["Lab`s Cloud"]
+    for name in ("Guns N' Roses and Friends", "Florence And The Machine", "Mike + The Mechanics",
+                 " Simon  &  Garfunkel ", "Lab`s Cloud", "Aphrodite´s Child"):
+        served = set(name_spellings(name))
+        assert set(joiner_spellings(name)) | set(_own_spellings(name)) <= served
+        assert set(joiner_spellings(_mb_spelling(name))) <= served
+    assert "Guns N\u2019 Roses & Friends" in name_spellings("Guns N' Roses and Friends")
 
 
 # -- a compound the reading keeps whole and the content splits ------------------
