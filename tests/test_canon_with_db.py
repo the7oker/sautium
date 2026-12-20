@@ -325,7 +325,9 @@ def test_a_plus_name_s_joining_word_respelt_is_probed_by_name_alone(node):
     canon's candidates and its premise; an alias of the name's own spelling
     still reads ("Matt Berry + The Maypoles", an alias of Matt Berry), as
     before "+" was a joining word. Red before: each took Alison Krauss by
-    the respelling."""
+    the respelling. (With "Raising Sand" in her discography the loose
+    channel still takes her by the alias's trigram and the album, as before
+    this slice: "+" is no joining word of a compound's parts.)"""
     from canon import confirm
     from canon.match import phantom_candidate_gids
     from uuid_utils import track_uuid
@@ -344,6 +346,21 @@ def test_a_plus_name_s_joining_word_respelt_is_probed_by_name_alone(node):
         assert _track_of(cur, "Rich Woman") == str(track_uuid("Rich Woman", plus))
         _scan_song("Matt Berry + The Maypoles/Phantom Birds", "Matt Berry + The Maypoles", "Like Splinters")
         assert _track_of(cur, "Like Splinters") == str(track_uuid("Like Splinters", "Matt Berry"))
+
+
+def test_a_slice_node_confirms_a_band_by_every_spelling_the_reading_probes(node):
+    """The reading probes a name's joining word respelt in MusicBrainz's
+    punctuation too ("Booker T. and the M.G.'s" as "Booker T. & the
+    M.G.’s"), and the slice server serves that row; the premise a node fed by
+    slices holds the reading's candidates to accepts the same spellings, or
+    such a band is read one way on a dump node and another on a slice node.
+    Red before: the premise took the joiners of the name and its MusicBrainz
+    punctuation, never both at once."""
+    from canon import confirm
+    assert confirm.phantom_premise("Booker T. and the M.G.'s", {"name": "Booker T. & the M.G.\u2019s",
+                                                                "aliases": []})
+    assert not confirm.phantom_premise("Booker T. and the M.G.'s", {"name": "Booker T. Jones", "aliases": [
+        {"name": "Booker T. and the M.G.'s"}]})
 
 
 def test_the_server_probes_every_spelling_the_reading_does():

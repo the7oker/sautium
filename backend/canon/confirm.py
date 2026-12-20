@@ -172,14 +172,16 @@ def name_premise(local_name: str, a: dict) -> bool:
 def phantom_premise(name: str, a: dict) -> bool:
     """MusicBrainz's own strings for `a` name a credit, a stub or a heard
     artist `name` with no owned content behind it the way the phantom canon
-    nominates (canon.match.phantom_candidate_gids): no fuzzy score, and an
-    alias only for a name that is no compound, by its own spelling — a
-    collaboration's "X and Y" alias is a credit-redirect onto a member."""
-    from canon.match import _PHANTOM_SEP, _mb_spelling, _own_spellings, _probe_variants
-    from desktop.p2p.mb_slice_queries import joiner_spellings
+    nominates (canon.match.phantom_candidate_gids) and the reading reads
+    (canon.occurrence, every spelling the slice server probes): no fuzzy
+    score, and an alias only for a name that is no compound, by its own
+    spelling — a collaboration's "X and Y" alias is a credit-redirect onto a
+    member."""
+    from canon.match import _PHANTOM_SEP, _own_spellings, _probe_variants
+    from desktop.p2p.mb_slice_queries import name_spellings
     if not (name or "").strip():
         return False
-    forms = sorted(set(joiner_spellings(name)) | {_mb_spelling(name)})
+    forms = name_spellings(name)
     probes = list(_probe_variants(name))
     sort_eq = name.strip() if "," in name else None
     if re.search(_PHANTOM_SEP, name, re.IGNORECASE):

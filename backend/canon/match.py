@@ -2,9 +2,10 @@
 
 Name → MusicBrainz candidate MBIDs: exact name/alias probe, fuzzy search
 score-gate, and name-variant (surname reorder / prefix strip / diacritic /
-mojibake) probes. The one place future match-whole improvements (&↔and↔+,
-alias-aware, unaccent) should land — every specialized canon algorithm
-(content, phantom) draws its candidates from here.
+mojibake) probes. The one place future match-whole improvements (alias-aware,
+unaccent) should land — every specialized canon algorithm (content, phantom)
+draws its candidates from here; a joining word's spellings (&↔and↔+) are the
+one copy the slice server shares, desktop/p2p/mb_slice_queries.joiner_spellings.
 """
 import re
 import unicodedata
@@ -12,7 +13,6 @@ import unicodedata
 import mb_backend as mb
 from db_pool import db_query
 from desktop.p2p.mb_slice_queries import MB_PUNCT, joiner_spellings
-from uuid_utils import normalize
 
 _CAND_SCORE = 70   # candidate name-score floor — drops generic partial namesakes
 
