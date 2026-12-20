@@ -330,9 +330,8 @@ def _start(conn) -> dict:
     return db_migrate._replay_compound_case(conn)
 
 
-@pytest.mark.parametrize("stream_analysed", (False, True))
-def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(node, monkeypatch,
-                                                                                 stream_analysed):
+@pytest.mark.parametrize("analysed", ("the rip", "both", "the stream alone"))
+def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(node, monkeypatch, analysed):
     """The master's 49 listens of the rip and the stream's of the phantom:
     compound_case_v1 settles the rip's copy through the one settle — each
     file to the track its identity names, the phantom's — and the next
@@ -342,7 +341,11 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
     Where the stream's full demo play was analysed too, a track keeps one
     record of a kind, the better material's — the rip's own file over a
     lossy stream (canon.identity._merge_analysis), as when a scan lands a
-    rip on a phantom's track. A second start moves nothing."""
+    rip on a phantom's track. Where only the stream's was (the master: the
+    rip not analysed yet), it stays, pending for the owned file by the
+    passes' one rule (provenance.pending_sql), whose record replaces it.
+    A second start moves nothing."""
+    from provenance import pending_sql
     from uuid_utils import album_uuid
     with _cur(node) as cur:
         _catalogue(Slice(cur.connection.cursor()))
@@ -355,7 +358,7 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         assert [r for _n, _t, r in rip] == [TRACKS[0][4]] + [None] * 10
         assert _rip_album(cur)["grp"] is None
         # the stream's listens on the phantom's tracks, the rip's on its own;
-        # the rip analysed, its first file bound
+        # its first file bound
         for n, t in slots.items():
             cur.execute("INSERT INTO listening_history (track_id, started_at, completed, source) "
                         "VALUES (%s, '2026-12-19 20:00+00', true, 'sautium')", (t,))
@@ -364,14 +367,17 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
             cur.execute("INSERT INTO listening_history (track_id, media_file_id, started_at, completed, source) "
                         "SELECT %s, id, '2026-12-20 10:00+00'::timestamptz + %s * interval '5 min', true, "
                         "'sautium' FROM media_files WHERE track_number = %s", (t, i, n))
-        cur.execute("""INSERT INTO analysis_sources (track_id, media_file_id, chromaprint, duration_seconds)
-                       SELECT track_id, id, 'AQAA' || track_number, duration_seconds FROM media_files""")
-        cur.execute("""INSERT INTO audio_features (track_id, bpm, analysis_source_id)
-                       SELECT s.track_id, 100 + mf.track_number, s.id FROM analysis_sources s
-                         JOIN media_files mf ON mf.id = s.media_file_id""")
-        streamed = {n: t for n, t in slots.items() if n <= 3} if stream_analysed else {}
+        if analysed != "the stream alone":
+            cur.execute("""INSERT INTO analysis_sources (track_id, media_file_id, chromaprint, duration_seconds)
+                           SELECT track_id, id, 'AQAA' || track_number, duration_seconds FROM media_files""")
+            cur.execute("""INSERT INTO audio_features (track_id, bpm, analysis_source_id)
+                           SELECT s.track_id, 100 + mf.track_number, s.id FROM analysis_sources s
+                             JOIN media_files mf ON mf.id = s.media_file_id""")
+        streamed = {"the rip": {}, "both": {n: t for n, t in slots.items() if n <= 3},
+                    "the stream alone": slots}[analysed]
         if streamed:
-            cur.execute("INSERT INTO stream_providers (id, name, lossless) VALUES ('demo', 'Demo', false)")
+            cur.execute("INSERT INTO stream_providers (id, name, lossless) VALUES ('demo', 'Demo', false) "
+                        "ON CONFLICT DO NOTHING")
         for n, t in streamed.items():
             cur.execute("""WITH s AS (INSERT INTO analysis_sources (track_id, provider_id, chromaprint,
                                                                     duration_seconds, is_lossless)
@@ -388,11 +394,17 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
         st = _start(node)
         assert (st["names"], st["asked"], st["moved"]) == (1, 1, len(TRACKS))
         after = _counts(cur)
-        assert after == {**before, "features": before["features"] - len(streamed)}
-        cur.execute("""SELECT at.position AS n, af.bpm FROM audio_features af
-                         JOIN album_tracks at ON at.track_id = af.track_id AND at.album_id = %s
-                        ORDER BY 1""", (album,))
-        assert [(r["n"], r["bpm"]) for r in cur.fetchall()] == [(n, 100 + n) for n in slots]
+        assert after == {**before, "features": len(TRACKS)}           # one record a kind a track
+        cur.execute(f"""SELECT at.position AS n, af.bpm,
+                               {pending_sql("audio_features", "af", "s", "mf", "false")} AS pending
+                          FROM audio_features af
+                          JOIN album_tracks at ON at.track_id = af.track_id AND at.album_id = %s
+                          JOIN media_files mf ON mf.track_id = af.track_id
+                          LEFT JOIN analysis_sources s ON s.id = af.analysis_source_id
+                         ORDER BY 1""", (album,))
+        own = analysed != "the stream alone"
+        assert [(r["n"], r["bpm"], r["pending"]) for r in cur.fetchall()] == [
+            (n, 100 + n, False) if own else (n, 50 + n, True) for n in slots]
         # every listen on the phantom's track at the file's place: the
         # stream's one and the rip's own, added up
         cur.execute("SELECT track_id::text AS t, count(*) AS n FROM listening_history GROUP BY 1")
