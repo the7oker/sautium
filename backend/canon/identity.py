@@ -620,7 +620,9 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
         # genres, descriptions, streaming mints, session origins and slots;
         # fill blank canon fields from the old row — the group with its
         # confidence as one row's pair; none of a target another author gave
-        # (AUTHORED_ELSEWHERE) — then delete old.
+        # (AUTHORED_ELSEWHERE); an external cover only where no file of the
+        # merged album carries art (the page prefers the url, and the
+        # discography's reconcile clears it there) — then delete old.
         _merge_album_variants(db, new_str, from_album=old_str)
         p = {"new": new_str, "old": old_str}
         db.execute(text("""
@@ -674,7 +676,11 @@ def _update_album_uuid(db: Session, old_id, new_id) -> str:
                                            ELSE n.mb_match_confidence END,
                 release_year = CASE WHEN {sealed} THEN n.release_year
                                     ELSE COALESCE(n.release_year, o.release_year) END,
-                cover_url = COALESCE(n.cover_url, o.cover_url)
+                cover_url = CASE WHEN EXISTS (
+                                     SELECT 1 FROM album_variants av
+                                       JOIN media_files mf ON mf.album_variant_id = av.id
+                                      WHERE av.album_id = n.id AND mf.cover_id IS NOT NULL)
+                                 THEN NULL ELSE COALESCE(n.cover_url, o.cover_url) END
             FROM albums o WHERE n.id = :new AND o.id = :old"""), p)
         db.execute(text("DELETE FROM albums WHERE id = :old"), {"old": old_str})
 
@@ -912,6 +918,21 @@ def recanonicalize_album_variants(db: Session, src_album_id, variant_ids: List[i
         db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :a"),
                    {"t": canonical_title, "tl": latinize(canonical_title), "a": src})
         return src
+
+    if not db.execute(text("SELECT 1 FROM album_variants WHERE album_id = :a AND id <> ALL(:v) LIMIT 1"),
+                      {"a": src, "v": vids}).fetchone():
+        # Every variant moves: the album itself is re-keyed, and what it holds
+        # goes with it — its tracklist, genres, descriptions, seed pick,
+        # sessions (_update_album_uuid); a fresh row and the source's delete
+        # would leave them behind (B-519: the rip of "Train Keeps a Rolling"
+        # re-keyed under its group's title lost its listening sessions' origin).
+        if edition is not None:
+            db.execute(text("UPDATE album_variants SET edition = :ed WHERE id = ANY(:v)"),
+                       {"ed": edition, "v": vids})
+        final_id = _update_album_uuid(db, src, new_id)
+        db.execute(text("UPDATE albums SET title = :t, title_latin = :tl WHERE id = :id"),
+                   {"t": canonical_title, "tl": latinize(canonical_title), "id": final_id})
+        return final_id
 
     # Materialize the destination edition row, inheriting the release group.
     db.execute(text("""

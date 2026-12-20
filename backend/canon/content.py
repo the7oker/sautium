@@ -30,7 +30,7 @@ import mb_backend as mb
 from database import SessionLocal
 from album_identity import dir_disc as _dir_disc
 from db_pool import db_execute, db_query, db_query_one, get_conn, transaction
-from discography import release_match_key, title_residual
+from discography import fold_group_rows, release_match_key, title_residual
 import mb_answers
 from canon import confirm
 from canon.occurrence import TRACK_LENGTH_FIT_S
@@ -1949,6 +1949,11 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
             _album_waits(asks, artist_id, waiting, st)
             return
         rg_target, rg_name = group
+    if not attaching:
+        # the group the album holds, on a node without the dump as
+        # MusicBrainz confirms it: its other rows fold into the album's
+        # (apply_editions)
+        st["groups"].add(rg)
     editions = _group_editions(variants)   # release-independent (recs / titles / disc)
     multi = len(editions) > 1
     rg_base = release_match_key(rg_name)
@@ -2056,6 +2061,7 @@ def _split_album_editions(db, album_id: str, dry_run: bool, st: dict, rel_cache:
                         "mb_match_confidence = 'overlap_verified' "
                         "WHERE id = :a AND musicbrainz_id IS NULL"),
                    {"rg": rg, "a": album_id})
+        st["groups"].add(rg)
     for canon, qualifier, vids, release_mbid in plan:
         if release_mbid:
             db.execute(_sql("UPDATE album_variants SET release_mbid = :r WHERE id = ANY(:v)"),
@@ -2083,28 +2089,37 @@ def _confirmed_group(album_id: str, rg: str, artist_id: str, variants: list,
     credited to the album's artist, and the album's tracks match its tracklist
     (canon.confirm.release_premise). "The album's artist" is only a binding
     MusicBrainz's answers confirm (canon.confirm.binding): the slice's own
-    binding is what is being checked. False when MusicBrainz's answers say
-    otherwise, WAIT while they are missing — all of them asked in one round."""
-    held = db_query_one("SELECT name FROM artists WHERE id = %(a)s::uuid", {"a": artist_id})
-    mbids = [r["m"] for r in db_query("""
-        SELECT DISTINCT mbid::text AS m FROM (
-            SELECT mbid FROM album_artists WHERE album_id = %(al)s::uuid AND role = 'primary'
-                                              AND mbid IS NOT NULL
-            UNION SELECT mbid FROM artist_mbids WHERE artist_id = %(ar)s::uuid) x""",
-                                      {"al": album_id, "ar": artist_id})]
-    if held is None or not mbids or not variants:
+    binding is what is being checked — for a collaboration its split
+    recorded (_split_collab), whose row holds no MBID of its own, each
+    member's binding, weighed for the member's row. False when MusicBrainz's
+    answers say otherwise, WAIT while they are missing — all of them asked
+    in one round."""
+    # (the row a binding is weighed for, its name, the MBID)
+    binds = [(r["a"], r["name"], r["m"]) for r in db_query("""
+        SELECT DISTINCT x.a::text AS a, ar.name, x.m::text AS m FROM (
+            SELECT %(ar)s::uuid AS a, mbid AS m FROM album_artists
+             WHERE album_id = %(al)s::uuid AND role = 'primary' AND mbid IS NOT NULL
+            UNION SELECT artist_id, mbid FROM artist_mbids WHERE artist_id = %(ar)s::uuid
+            UNION SELECT am.member_artist_id, m.mbid FROM artist_members am
+                    JOIN artist_mbids m ON m.artist_id = am.member_artist_id
+                   WHERE am.compound_artist_id = %(ar)s::uuid) x
+          JOIN artists ar ON ar.id = x.a""", {"al": album_id, "ar": artist_id})]
+    if not binds or not variants:
         return False
     verdicts = {}
-    for m in mbids:
-        # A settled verdict is the artist's for the whole pass; a waiting one
+    for a, name, m in binds:
+        # A settled verdict is the row's for the whole pass; a waiting one
         # is asked again so each album's asks name what it waits on.
-        key = ("binding", artist_id, m)
+        key = ("binding", a, m)
         verdict = rel_cache.get(key, confirm.WAIT)
         if verdict is confirm.WAIT:
-            verdict = confirm.binding(artist_id, held["name"], m, asks)
+            verdict = confirm.binding(a, name, m, asks)
             if verdict is not confirm.WAIT:
                 rel_cache[key] = verdict
-        verdicts[m] = verdict
+        # an MBID two rows weigh is bound if either binds it, waits while one may
+        held = verdicts.get(m)
+        if held is not True and (held is not confirm.WAIT or verdict is True):
+            verdicts[m] = verdict
     row = db_query("""SELECT release_mbid::text AS r FROM album_variants
                        WHERE album_id = %(a)s::uuid AND release_mbid IS NOT NULL
                        ORDER BY id LIMIT 1""", {"a": album_id})
@@ -2163,9 +2178,13 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
     (one tracklist) stay folded as the variants of an edition. Per-album commit
     (isolation: one pathological album can't abort the batch); reversible via
     album_variants.raw_title; local-only. artist_ids scopes to those primary
-    artists; None = whole library. dry_run logs the plan without mutating."""
+    artists; None = whole library. dry_run logs the plan without mutating.
+    Then each group those albums hold — on a node without the dump, as
+    MusicBrainz confirms it — keeps one row of this node's own beside its
+    editions (discography.fold_group_rows, `folded`)."""
     db = SessionLocal()
-    st = {"albums": 0, "editions_split": 0, "attached": 0, "anomalies": 0, "merged": 0}
+    st = {"albums": 0, "editions_split": 0, "attached": 0, "anomalies": 0, "merged": 0, "folded": 0,
+          "groups": set()}
     rel_cache: dict = {}
     try:
         sql = """
@@ -2186,15 +2205,29 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
             arriving = arriving_albums(album_ids)
             album_ids = [a for a in album_ids if a not in arriving]
         for album_id in album_ids:
+            before = set(st["groups"])
             try:
                 _split_album_editions(db, album_id, dry_run, st, rel_cache, waiting)
                 db.commit() if not dry_run else db.rollback()
             except Exception as e:
                 db.rollback()
+                st["groups"] = before
                 st["anomalies"] += 1
                 logger.error("apply_editions failed for album %s: %s", album_id, e)
+        if not dry_run and st["groups"]:
+            # One release group, one row: the group's other rows of this
+            # node's own fold into the album these artists hold of it, under
+            # whatever key each was minted (B-519)
+            try:
+                st["folded"] = fold_group_rows(db, st["groups"])["pairs"]
+                db.commit()
+            except Exception as e:
+                db.rollback()
+                st["anomalies"] += 1
+                logger.error("apply_editions: the groups' rows failed to fold: %s", e)
     finally:
         db.close()
+        st.pop("groups")
     return st
 
 
@@ -2409,7 +2442,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
     for r in todo:
         by_artist.setdefault((r["artist_id"], r["artist"]), []).append(r)
     st = {"artists": 0, "asked": len({r["album_id"] for r in todo}), "bound": 0, "waiting": 0,
-          "failed": 0, "abstained": Counter(), "examples": [], "abstained_albums": []}
+          "failed": 0, "folded": 0, "abstained": Counter(), "examples": [], "abstained_albums": []}
     checked = confirm.required()
     cache: dict = {}
     if not dry_run:
@@ -2424,6 +2457,20 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
             st["failed"] += 1
             logger.error("album residue: the pass over %s failed — asked again next pass", name,
                          exc_info=True)
+    if st["bound"] and not dry_run:
+        # The groups it bound keep one row of this node's own each: a phantom
+        # of the group minted under another key folds into the album (B-519)
+        try:
+            with SessionLocal() as db:
+                st["folded"] = fold_group_rows(db, [r[0] for r in db.execute(_sql(
+                    "SELECT DISTINCT musicbrainz_id::text FROM albums WHERE id = ANY(CAST(:ids AS uuid[])) "
+                    "AND musicbrainz_id IS NOT NULL AND mb_match_confidence IS DISTINCT FROM 'ai'"),
+                    {"ids": sorted({r["album_id"] for r in todo})})])["pairs"]
+                db.commit()
+        except Exception:
+            st["failed"] += 1
+            logger.error("album residue: the bound groups' rows failed to fold — left to the "
+                         "artist's next editions step", exc_info=True)
     st["abstained"] = dict(st["abstained"])
     logger.info("distill_album_residue: %s",
                 {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})
