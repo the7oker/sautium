@@ -349,7 +349,7 @@ after a rebuild): union, keyed so that a second import changes nothing.
 | `local_play_stats` | — | **recompute** from history for every track the merge touched, never merge counters |
 | `demo_plays` | `track_id` | the one full demo stream of a track is spent on whichever machine heard it first: insert missing, and an earlier `played_at` replaces a later one |
 | `withheld_records` (since 2026-12-14, TERMS-1) | `(track_id, kind)` | what the owner withholds from serving — his word to a rightholder (TERMS.md clause 8) holds on the machine he moved to: insert missing, a row here keeps its own note and time; one naming a track this node does not know waits for it. His acceptance of the network's terms (`terms_accepted`) is never merged: a node set up anew asks for them again (the owner's answers of 2026-12-14) |
-| `listening_sessions`, `session_tracks` | session uuid | insert missing **closed** sessions whose tracks are all known here (an open one is the other machine's live queue; a partial card would never complete) |
+| `listening_sessions`, `session_tracks` | session uuid | insert missing **closed** sessions whose tracks are all known here (an open one is the other machine's live queue; a partial card would never complete). A session both machines hold, which a Play from Listening history went on with on either (since 2026-12-20, B-503), becomes the **union**: every span it was the live queue (`live_spans`), the first start, the last end (none while it is the live queue here), this node's slots as they are and the other's besides after them (`sessions.grown_snapshot`: a track held twice is two slots), the stop of the later listen — the other's, none if it was heard out, where it ended later — and a mix's name where this one's is the placeholder. A session held whole here (its spans and every slot) is left as it is, so a second merge changes nothing; one whose added slots name a track this node does not know waits whole |
 | `friends`, `friend_rights`, `friend_grants` | friend pubkey | insert missing; rights = union; blocked on either side = blocked; a friend who rotated is one row under the newer key; a `pending:<invite>` row binds when the other side has the key — one bound to a key's fingerprint (a long code, an accepted invite; 2026-11-07) only to the key it names — and, waiting on both sides, takes the fingerprint the backup's names when it names none |
 | `p2p_messages` | `message_uuid` | insert missing (already the dedup key), with a received message's sender signature and the time it signed |
 | `chat_sessions`, `chat_messages` | session `created_at`, message `(created_at, role)` | insert missing — the tables have no uuid; the agent session ids (`claude_session_id`, `codex_thread_id`) stay behind, they name a session on the other machine |
@@ -378,7 +378,10 @@ for a reason found while building:
 
 - **Sessions are not derivable from history.** `listening_history` has no
   session column; a session is a queue snapshot with an origin, a card and
-  positions. So sessions merge by their uuid like everything else, and only
+  positions. So sessions merge by their uuid like everything else (since
+  2026-12-20 a session two machines both went on with unions its spans and
+  slots, B-503: either order gives the same spans, ends, stop and slots,
+  each machine keeping its own order and the other's slots after them), and only
   `local_play_stats` is recomputed. Recomputing is also the *right* thing:
   measured on the master, the incrementally kept counters had drifted from
   the history they summarise (567 of 2,205 tracks carried a skip's seconds

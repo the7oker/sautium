@@ -648,3 +648,50 @@ def test_withheld_records_merge_by_track_and_the_terms_acceptance_stays_behind(c
     _exec(a, [(track, (unknown, "w3"))])
     assert _merge(_backup(b, tmp_path / "b3"), a)["merged"]["withheld"] == 1
     assert _rows(a, "SELECT kind::text FROM withheld_records WHERE track_id = %s", (unknown,)) == [("instruments",)]
+
+
+def test_a_session_gone_on_with_on_both_machines_merges_to_the_union_in_either_order(clones, tmp_path):
+    """B-503: a Play from Listening history went on with the same session on
+    each machine. The merge makes it the union on either: every span it was
+    the live queue, its first start and its last end, this node's slots as
+    they are and the other's besides (a track it holds twice is two slots),
+    and the stop of the later listen; a second merge changes nothing, and a
+    session this node holds whole is left as it is."""
+    a, b = clones["a"], clones["b"]
+    sid = str(uuid.UUID(int=0x5E5))
+    h = lambda n: T0 + timedelta(hours=n)
+
+    def gone_on(target, slots, stop, spans):
+        _exec(target, [
+            ("INSERT INTO listening_sessions (id, origin, title, track_count, started_at, ended_at, live_spans) "
+             "VALUES (%s, 'mix', 'Mix', %s, %s, %s, tstzmultirange(VARIADIC %s::tstzrange[]))",
+             (sid, len(slots), h(spans[0][0]), h(spans[-1][1]),
+              [f"[{h(x).isoformat()},{h(y).isoformat()}]" for x, y in spans]))]
+            + [("INSERT INTO session_tracks (session_id, position, track_id, stop_seconds) VALUES (%s, %s, %s, %s)",
+                (sid, pos, str(t), stop[1] if stop and stop[0] == pos else None)) for pos, t in enumerate(slots)])
+
+    gone_on(a, [T1, T2, T3], (1, 50.0), [(5, 6), (8, 9)])
+    gone_on(b, [T1, T2, T1], (2, 20.0), [(5, 6), (10, 11)])
+    file_a, file_b = _backup(a, tmp_path / "a"), _backup(b, tmp_path / "b")
+
+    def held(target):
+        return (_rows(target, "SELECT started_at, ended_at, live_spans::text, track_count, title "
+                              "FROM listening_sessions WHERE id = %s", (sid,))[0],
+                _rows(target, "SELECT track_id::text, stop_seconds::float FROM session_tracks "
+                              "WHERE session_id = %s ORDER BY position", (sid,)))
+
+    assert _merge(file_b, a)["merged"]["sessions_grown"] == 1
+    assert _merge(file_a, b)["merged"]["sessions_grown"] == 1
+    (row_a, slots_a), (row_b, slots_b) = held(a), held(b)
+    assert row_a == row_b and row_a[:2] == (h(5), h(11)) and row_a[3:] == (4, "Mix")
+    assert _rows(a, "SELECT array_agg(upper(r) ORDER BY r) FROM listening_sessions, unnest(live_spans) r "
+                    "WHERE id = %s", (sid,))[0][0] == [h(6), h(9), h(11)]
+    # each keeps its own order and the other's slot after it; the stop is the
+    # later listen's — b's, on its second T1 — on both
+    assert slots_a == [(str(T1), None), (str(T2), None), (str(T3), None), (str(T1), 20.0)]
+    assert slots_b == [(str(T1), None), (str(T2), None), (str(T1), 20.0), (str(T3), None)]
+
+    for file, target in ((file_b, a), (file_a, b), (_backup(b, tmp_path / "b2"), a)):
+        again = _merge(file, target)
+        assert again["merged"]["sessions_grown"] == 0 and again["merged"]["sessions"] == 0
+    assert (held(a), held(b)) == ((row_a, slots_a), (row_b, slots_b))

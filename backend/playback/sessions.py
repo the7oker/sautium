@@ -1,9 +1,12 @@
 """
 Listening sessions (queue-lifetime snapshots) — the archival core.
 
-Each destructive play archives the live queue as an immutable snapshot and
-opens a new active session. Snapshots are captured at the instant the queue
-is replaced; `origin` (how the queue started) is the one fact the player
+Each destructive play archives the live queue as a snapshot and opens a new
+active session — or, a Play from Listening history, makes the session it
+plays the active one again (B-503): the same session goes on, its card on
+top, and its next archive grows its snapshot (grown_snapshot) rather than
+writing a second card. Snapshots are captured at the instant the queue is
+replaced; `origin` (how the queue started) is the one fact the player
 itself doesn't know, so it rides on the active-session marker. Reading the
 live queue is the caller's job (routers/player.py) — this module owns the
 transactional archive/open logic and the session card derivation.
@@ -13,6 +16,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import timedelta
 from itertools import groupby
 from typing import NamedTuple, Optional
@@ -25,6 +29,7 @@ from db_pool import (
     get_conn as _get_conn,
 )
 from play_stats import listen_track_sql
+from sql_queries import live_spans
 from playback import tracker
 
 logger = logging.getLogger(__name__)
@@ -33,9 +38,17 @@ _SESSION_ORIGINS = ("album", "track", "radio", "mix")
 # Idempotent-replay window: a destructive play of the same origin within this
 # many seconds of the active session opening is treated as a duplicate (double-
 # tapped "Play all", a retried request) and skipped. Beyond it, replaying the
-# same album/track is a genuinely new listen and opens a fresh session — so
-# re-playing a track minutes later isn't swallowed into the stale one.
+# same album/track from its page is a genuinely new listen and opens a fresh
+# session — so re-playing a track minutes later isn't swallowed into the stale
+# one. A Play from Listening history needs it for nothing but the cost: it
+# names the session it goes on with, so a second Play of the same one — the
+# session already the active one — archives it into itself and makes it the
+# active one again, one card at any distance (B-503).
 _SESSION_DEDUP_WINDOW_SEC = 30
+
+# What the card and the snapshot's guard read of a session's row
+_HEADER = ("id::text AS id, origin, title, origin_album_id::text AS origin_album_id, "
+           "seed_track_id::text AS seed_track_id, seed_media_file_id")
 
 
 # The line under a mix card: its artists by share, top three, "+N" for the
@@ -113,6 +126,7 @@ def rotate_session(
     seed_media_file_id: Optional[int] = None,
     origin_album_id: Optional[str] = None,
     title: Optional[str] = None,
+    resume: Optional[str] = None,
 ) -> None:
     """Archive the live queue as a session snapshot, then open a new active
     session. Called by every destructive play BEFORE the queue is replaced
@@ -124,6 +138,12 @@ def rotate_session(
     derives seed_track_id from it. `title` is a name the new session keeps —
     a replayed mix's, so the AI does not christen the same tracks anew.
 
+    `resume` — a Play from Listening history: the session it plays, which
+    is the active one again instead of a new one (B-503), under its own
+    origin, seed and name — the rest names them only for the session's row
+    should it be gone (it never is: nothing removes a session of the
+    node's own with slots).
+
     Idempotent re-play: a repeated destructive play of the same thing within
     _SESSION_DEDUP_WINDOW_SEC (double-tapped "Play all", a retried request)
     does not archive the just-opened session against the still-old queue and
@@ -133,21 +153,21 @@ def rotate_session(
     global _current
     with queue.reading():
         items = tuple(it for it in queue.snapshot() if it.track_id)
-    slots, stop = _slots(items), tracker.stop_in(list(items))
-    asked = (origin, origin_album_id, seed_track_id, seed_media_file_id, title)
+    slots, heard = _slots(items), tracker.heard_in(list(items))
+    asked = (origin, origin_album_id, seed_track_id, seed_media_file_id, title, resume)
     with _lock:
         known = _current
         if (isinstance(known, _Current) and known.asked == asked
                 and time.monotonic() - known.opened < _SESSION_DEDUP_WINDOW_SEC):
             return
-        _current = _Current(str(uuid.uuid4()), asked, time.monotonic(), queue, items)
+        _current = _Current(resume or str(uuid.uuid4()), asked, time.monotonic(), queue, items)
         opened = _current
 
         def write() -> None:
             try:
                 archived_mix_id = _archive_and_open_session(
                     slots, origin, seed_track_id, seed_media_file_id, origin_album_id,
-                    title=title, stop=stop, new_id=opened.id)
+                    title=title, heard=heard, new_id=opened.id)
             except Exception as e:
                 logger.error("listening session %s was not opened (the one before it not archived "
                              "against the queue it replaced): %s", opened.id, e, exc_info=True)
@@ -162,7 +182,8 @@ def close_active_session(queue, ended: list) -> None:
     """Archive the active session on a natural end-of-queue (the player
     stopped on the last track) WITHOUT opening a new one, so a fully-
     listened album lands in history without a follow-up play. It was heard
-    to its end: no stop. Runs on the output's thread that said the end, with
+    to its end: no stop — a session a Play from Listening history went on
+    with loses the one it had. Runs on the output's thread that said the end, with
     the queue's items as it read them there (`ended`): the session it saw as
     the queue's and its slots are handed to the one writer
     (tracker.hand_over), which archives that session only while it is still
@@ -184,7 +205,7 @@ def close_active_session(queue, ended: list) -> None:
         def write() -> None:
             try:
                 archived_mix_id = _archive_and_open_session(
-                    slots, "mix", None, None, None, open_new=False, target=target)
+                    slots, "mix", None, None, None, open_new=False, heard=(True, None), target=target)
             except Exception as e:
                 logger.error("listening session %s was not archived at the end of its queue: %s",
                              target or "(the one open)", e, exc_info=True)
@@ -216,7 +237,7 @@ def _archive_and_open_session(
     *,
     title: Optional[str] = None,
     open_new: bool = True,
-    stop: Optional[tuple[int, float]] = None,
+    heard: tuple[bool, Optional[tuple[int, float]]] = (False, None),
     new_id: Optional[str] = None,
     target: Optional[str] = None,
 ) -> Optional[str]:
@@ -227,9 +248,15 @@ def _archive_and_open_session(
     db_pool.db_query_with_ef_search). With open_new=False (end-of-queue
     completion) the session `target` is archived while it is the active one
     (None: whichever is), and no new one is opened.
-    `stop` — (index into `old_slots`, second) — is where the queue's listen
-    stopped: kept on that slot, unless the snapshot is not the queue's own
-    (_snapshot_slots_for put the origin's tracks in its place).
+    `heard` — tracker.heard_in over the queue: whether it sounded, and where
+    its listen stopped, (index into `old_slots`, second) — kept on that
+    slot, unless the snapshot is not the queue's own (_snapshot_slots_for
+    put the origin's tracks in its place).
+    A session that holds slots already is one a Play from Listening history
+    went on with (B-503): its snapshot grows (grown_snapshot), never shrinks
+    nor goes. `new_id` naming a session that exists is that Play: the
+    session is the active one again, its live spans one more (or the one it
+    had, if it was the active one itself).
     Returns the archived session id IFF it was a mix needing a background
     title (one opened without a name of its own), else None."""
     import psycopg2.extras
@@ -265,54 +292,21 @@ def _archive_and_open_session(
                 # before it opened, or one a write that failed left —, so one
                 # session stays the active one (idx_listening_sessions_one_active)
                 cur.execute(
-                    "SELECT id::text AS id, origin, title, "
-                    "origin_album_id::text AS origin_album_id, "
-                    "seed_track_id::text AS seed_track_id, seed_media_file_id "
-                    "FROM listening_sessions WHERE ended_at IS NULL "
+                    f"SELECT {_HEADER} FROM listening_sessions WHERE ended_at IS NULL "
                     "AND (%(target)s::uuid IS NULL OR id = %(target)s::uuid) FOR UPDATE",
                     {"target": target})
                 active = cur.fetchone()
 
                 if active is not None:
                     old_slots = _slots_now(cur, old_slots)
-                    snapshot = _snapshot_slots_for(cur, active, old_slots)
-                    stop_at = stop if snapshot is old_slots else None
+                    kept = _kept_slots(cur, active["id"])
+                    if kept:
+                        snapshot, stop_at = grown_snapshot(kept, old_slots, heard)
+                    else:
+                        snapshot = _snapshot_slots_for(cur, active, old_slots)
+                        stop_at = heard[1] if snapshot is old_slots else None
                     if snapshot:
-                        # Each reference as its foreign key keeps it. The
-                        # snapshot is written after the fact, so a file or an
-                        # album that left the catalogue while queued is NULL
-                        # (ON DELETE SET NULL) and a track that did is no row
-                        # (ON DELETE CASCADE) — what those deletes would have
-                        # left of a row written before them. The queue re-binds
-                        # a slot whose file went (PlaybackManager.rebind_files);
-                        # this covers the moment before that lands. A track the
-                        # canon rewrote is the one _slots_now read.
-                        psycopg2.extras.execute_values(
-                            cur,
-                            "INSERT INTO session_tracks "
-                            "(session_id, position, track_id, media_file_id, album_id, "
-                            " stop_seconds) "
-                            "SELECT v.session_id, v.position, t.id, mf.id, al.id, v.stop "
-                            "FROM (VALUES %s) AS v(session_id, position, track_id, "
-                            "                      media_file_id, album_id, stop) "
-                            "JOIN tracks t ON t.id = v.track_id "
-                            "LEFT JOIN media_files mf ON mf.id = v.media_file_id "
-                            "LEFT JOIN albums al ON al.id = v.album_id",
-                            [(active["id"], i, tid, mid, aid,
-                              stop_at[1] if stop_at is not None and stop_at[0] == i else None)
-                             for i, (tid, mid, aid) in enumerate(snapshot)],
-                            template="(%s::uuid, %s, %s::uuid, %s::int, %s::uuid, %s::numeric)",
-                        )
-                        card_title, subtitle, cover_id, cover_url = _compute_session_card(
-                            cur, active, snapshot,
-                        )
-                        cur.execute(
-                            "UPDATE listening_sessions SET ended_at = now(), "
-                            "track_count = %s, title = %s, subtitle = %s, "
-                            "cover_id = %s::uuid, cover_url = %s WHERE id = %s::uuid",
-                            (len(snapshot), card_title, subtitle,
-                             cover_id, cover_url, active["id"]),
-                        )
+                        _write_snapshot(cur, active, snapshot, stop_at, ends=True)
                         if active["origin"] == "mix" and not active["title"]:
                             archived_mix_id = active["id"]
                     else:
@@ -323,10 +317,17 @@ def _archive_and_open_session(
                         )
 
                 if open_new:
+                    # A Play from Listening history names the session it goes
+                    # on with (B-503): the active one again, one span more —
+                    # adjacent to the one the archive above just ended when
+                    # it was the active one itself, so one stretch stays one
                     cur.execute(
                         "INSERT INTO listening_sessions "
                         "(id, origin, title, seed_track_id, seed_media_file_id, origin_album_id) "
-                        "VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s::uuid)",
+                        "VALUES (%s::uuid, %s, %s, %s::uuid, %s, %s::uuid) "
+                        "ON CONFLICT (id) DO UPDATE SET ended_at = NULL, live_spans = "
+                        + live_spans("listening_sessions")
+                        + " + tstzmultirange(tstzrange(now(), NULL))",
                         (new_id, origin, title, seed_track_id, seed_media_file_id, origin_album_id),
                     )
             conn.commit()
@@ -336,6 +337,117 @@ def _archive_and_open_session(
         finally:
             conn.autocommit = True
     return archived_mix_id
+
+
+def _kept_slots(cur, session_id: str) -> list:
+    """A session's stored slots in order, (track_id, media_file_id,
+    album_id, stop_seconds): none for one never archived."""
+    cur.execute("SELECT track_id::text AS track_id, media_file_id, album_id::text AS album_id, "
+                "stop_seconds FROM session_tracks WHERE session_id = %s::uuid ORDER BY position",
+                (session_id,))
+    return [(r["track_id"], r["media_file_id"], r["album_id"], r["stop_seconds"]) for r in cur.fetchall()]
+
+
+def _write_snapshot(cur, active: dict, snapshot: list, stop_at: Optional[tuple[int, float]],
+                    *, ends: bool) -> None:
+    """`snapshot` — (track_id, media_file_id, album_id) slots — as the
+    session's slots in place of any it had, the stop on its slot, and its
+    card and count from them; `ends`: the archive's — the session ended
+    now, its open live span with it (one never continued keeps NULL: its
+    one span is started_at to ended_at)."""
+    cur.execute("DELETE FROM session_tracks WHERE session_id = %s::uuid", (active["id"],))
+    # Each reference as its foreign key keeps it. The snapshot is written
+    # after the fact, so a file or an album that left the catalogue while
+    # queued is NULL (ON DELETE SET NULL) and a track that did is no row (ON
+    # DELETE CASCADE) — what those deletes would have left of a row written
+    # before them. The queue re-binds a slot whose file went
+    # (PlaybackManager.rebind_files); this covers the moment before that
+    # lands. A track the canon rewrote is the one _slots_now read.
+    execute_values(
+        cur,
+        "INSERT INTO session_tracks "
+        "(session_id, position, track_id, media_file_id, album_id, "
+        " stop_seconds) "
+        "SELECT v.session_id, v.position, t.id, mf.id, al.id, v.stop "
+        "FROM (VALUES %s) AS v(session_id, position, track_id, "
+        "                      media_file_id, album_id, stop) "
+        "JOIN tracks t ON t.id = v.track_id "
+        "LEFT JOIN media_files mf ON mf.id = v.media_file_id "
+        "LEFT JOIN albums al ON al.id = v.album_id",
+        [(active["id"], i, tid, mid, aid,
+          stop_at[1] if stop_at is not None and stop_at[0] == i else None)
+         for i, (tid, mid, aid) in enumerate(snapshot)],
+        template="(%s::uuid, %s, %s::uuid, %s::int, %s::uuid, %s::numeric)",
+    )
+    card_title, subtitle, cover_id, cover_url = _compute_session_card(cur, active, snapshot)
+    cur.execute(
+        "UPDATE listening_sessions SET track_count = %s, title = %s, subtitle = %s, "
+        "cover_id = %s::uuid, cover_url = %s"
+        + (", ended_at = now(), live_spans = live_spans * tstzmultirange(tstzrange(NULL, now(), '[]'))"
+           if ends else "")
+        + " WHERE id = %s::uuid",
+        (len(snapshot), card_title, subtitle, cover_id, cover_url, active["id"]),
+    )
+
+
+def grown_snapshot(kept: list, live: list, heard: tuple[bool, Optional[tuple[int, float]]]
+                   ) -> tuple[list, Optional[tuple[int, float]]]:
+    """The snapshot of a session a Play from Listening history went on with
+    (B-503), grown by a queue that played it. `kept`: the session's slots in
+    order, (track_id, media_file_id, album_id, stop_seconds); `live`: the
+    queue's as the archive read them, (track_id, media_file_id, album_id),
+    track_id None for one that is no track any more.
+
+    The kept slots stay as they were, where they were: one the queue lacks
+    (left out of the replay — nothing plays it here now —, or removed from
+    the queue) is still the session's. Each of the queue's slots takes a
+    kept slot of its track, the first one free, in order (a track held
+    twice is two slots); what the queue gained besides — a radio's batches,
+    a track queued, wherever in the queue — follows them, in the queue's
+    order. A queue that holds none of the session's tracks is not its own
+    (replaced behind the node's back) and adds nothing. So a queue the
+    session holds whole adds nothing: the life merge's union of one session
+    two machines went on with, merged twice, is merged once.
+
+    Returns the slots, (track_id, media_file_id, album_id), and the stop,
+    (index into them, second): where the queue's listen stopped (`heard`,
+    tracker.heard_in over the queue); none when the queue was heard to its
+    end; the session's own when nothing of the queue sounded (a Play that
+    went no further than its start keeps the place to resume from)."""
+    sounded, stop = heard
+    free: dict = {}
+    for i, k in enumerate(kept):
+        free.setdefault(k[0], deque()).append(i)
+    slots = [k[:3] for k in kept]
+    placed: dict = {}         # live index → slot index
+    gained = []
+    for j, slot in enumerate(live):
+        if slot[0] is None:
+            continue
+        if free.get(slot[0]):
+            placed[j] = free[slot[0]].popleft()
+        else:
+            gained.append(j)
+    own_stop = next(((i, float(k[3])) for i, k in enumerate(kept) if k[3] is not None), None)
+    if not placed:
+        return slots, own_stop
+    for j in gained:
+        placed[j] = len(slots)
+        slots.append(live[j])
+    if stop is not None:
+        return slots, ((placed[stop[0]], stop[1]) if stop[0] in placed else None)
+    return slots, (None if sounded else own_stop)
+
+
+def grow_session(cur, session_id: str, live: list, heard: tuple[bool, Optional[tuple[int, float]]]) -> None:
+    """A stored session grown by `live` slots (grown_snapshot) and its card
+    with it — the life merge's union of a session both machines hold, which
+    a Play from Listening history went on with on either (B-503). `cur`: a
+    RealDictCursor in the caller's transaction."""
+    cur.execute(f"SELECT {_HEADER} FROM listening_sessions WHERE id = %s::uuid FOR UPDATE", (session_id,))
+    active = cur.fetchone()
+    snapshot, stop_at = grown_snapshot(_kept_slots(cur, session_id), live, heard)
+    _write_snapshot(cur, active, snapshot, stop_at, ends=False)
 
 
 def _slots_now(cur, slots: list[tuple[str, Optional[int], Optional[str]]]

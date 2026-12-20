@@ -45,7 +45,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from sql_queries import ARTIST_OWNED_SET
+from sql_queries import ARTIST_OWNED_SET, live_spans
 
 logger = logging.getLogger(__name__)
 
@@ -1053,17 +1053,18 @@ _INPUTS = {
                     FROM mbws_artist_members""",
     # the owner's own listens as the sittings read them (their times, their
     # tracks' primary artists), and the radio and mix sessions that take
-    # listens out of them
+    # listens out of them — by the spans each was the live queue (B-503: a
+    # session a Play from Listening history went on with was more than once),
+    # the one live now among them
     "listens": """SELECT md5(string_agg(lh.id || ':' || extract(epoch FROM lh.started_at) || ':'
                                         || coalesce(extract(epoch FROM lh.ended_at)::text, '') || ':' || ta.artist_id,
                                         ',' ORDER BY lh.id, ta.artist_id))
                     FROM listening_history lh
                     JOIN track_artists ta ON ta.track_id = lh.track_id AND ta.role = 'primary'
                    WHERE lh.source = 'sautium' AND lh.completed AND NOT lh.skipped""",
-    "sessions": """SELECT md5(string_agg(id || ':' || extract(epoch FROM started_at) || ':'
-                                         || extract(epoch FROM ended_at), ',' ORDER BY id))
-                     FROM listening_sessions
-                    WHERE origin IN ('radio', 'mix') AND source = 'sautium' AND ended_at IS NOT NULL""",
+    "sessions": f"""SELECT md5(string_agg(ls.id || ':' || {live_spans('ls')}::text, ',' ORDER BY ls.id))
+                      FROM listening_sessions ls
+                     WHERE ls.origin IN ('radio', 'mix') AND ls.source = 'sautium'""",
 }
 
 # The table's four parts, each a mark of its own on every seed and the
@@ -1272,11 +1273,12 @@ _LINKS_SQL = (
 _SITTINGS_SQL = (
     # The owner's own listens (never an imported history), split into
     # sittings at a gap between one's end and the next's start; those inside
-    # a radio or mix session left out (the kin arm drew them itself); over
+    # a radio or mix session — a span it was the live queue — left out (the
+    # kin arm drew them itself); over
     # the sittings of two to SITTING_MAX_ARTISTS artists, a pair in
     # SITTING_PAIR_MIN of them that meets more often than its artists' own
     # counts give (§ 2.4, P1n).
-    """SELECT s.artist_id, p.b, 'played_together'::artist_kin_reason, p.n
+    f"""SELECT s.artist_id, p.b, 'played_together'::artist_kin_reason, p.n
          FROM kin_seeds_now s
          JOIN (WITH heard AS (
                    SELECT lh.started_at AS t, coalesce(lh.ended_at, lh.started_at) AS until, ta.artist_id AS a
@@ -1285,8 +1287,7 @@ _SITTINGS_SQL = (
                     WHERE lh.source = 'sautium' AND lh.completed AND NOT lh.skipped
                       AND NOT EXISTS (SELECT 1 FROM listening_sessions ls
                                        WHERE ls.origin IN ('radio', 'mix') AND ls.source = 'sautium'
-                                         AND ls.ended_at IS NOT NULL
-                                         AND lh.started_at BETWEEN ls.started_at AND ls.ended_at)),
+                                         AND lh.started_at <@ {live_spans('ls')})),
                gaps AS (
                    SELECT t, a, CASE WHEN t - lag(until) OVER (ORDER BY t) > make_interval(secs => %(gap)s)
                                      THEN 1 ELSE 0 END AS fresh

@@ -4011,12 +4011,19 @@
       ? `<span class="album-tile-feat album-tile-out">${escapeHtml(notHereWords(item.not_here).mark)}</span>` : '';
     if (out) tile.classList.add('is-not-here');
     if (item.album_id) tile.dataset.albumId = item.album_id;
+    // A list a Play from here went on with after a pause sits by its last
+    // listening; a small line says when it was first started (B-503).
+    const day = item.continued ? fmtSessionDate(item.started_at) : '';
+    const started = day
+      ? `<div class="album-started">Started ${escapeHtml(/^(Today|Yesterday)$/.test(day) ? day.toLowerCase() : day)}</div>`
+      : '';
     tile.innerHTML = `
       <div class="album-cover" style="--cover-bg-1: ${c.bg1}; --cover-bg-2: ${c.bg2};">
         ${cover}${repeat}${stack}${out}
       </div>
       <div class="album-title">${escapeHtml(title || '')}</div>
       <div class="album-artist">${escapeHtml(subtitle || '')}${source}</div>
+      ${started}
     `;
     if (id) {
       tile.addEventListener('click', () => navigateToEntity('session', id));

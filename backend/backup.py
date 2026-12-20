@@ -931,7 +931,8 @@ def _cmd_import(args) -> int:
     return 0
 
 
-MERGE_LABELS = (("listens", "listens"), ("sessions", "listening sessions"), ("friends", "friends"),
+MERGE_LABELS = (("listens", "listens"), ("sessions", "listening sessions"),
+                ("sessions_grown", "listening sessions continued on the other machine"), ("friends", "friends"),
                 ("rights", "friend rights"), ("messages", "messages"), ("chats", "AI chats"),
                 ("chat_messages", "chat messages"), ("gear", "gear"), ("pair_notes", "gear pair notes"),
                 ("tokens", "invite tokens"), ("identities", "identities"), ("bans", "bans"),

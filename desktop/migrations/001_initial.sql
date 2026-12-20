@@ -2647,8 +2647,10 @@ CREATE TABLE IF NOT EXISTS demo_plays (
 -- ============================================================
 -- A session is one queue lifetime. Each destructive play endpoint
 -- (play-track / play-album / play-similar / play-tracks / radio-start)
--- archives the previous queue as an immutable snapshot and opens a new
--- active session. ended_at IS NULL ⇔ active; the partial unique index
+-- archives the previous queue as a snapshot and opens a new active session
+-- — play-session, a Play from Listening history, makes the session it plays
+-- the active one again, whose archive grows its snapshot and never shrinks
+-- it (since 2026-12-20, B-503). ended_at IS NULL ⇔ active; the partial unique index
 -- enforces at most one active session at a time. The card cover is
 -- denormalised from the first snapshot track so the Home shelf renders
 -- without a join: cover_id (owned art) OR cover_url (a phantom album's CAA
@@ -2679,11 +2681,22 @@ CREATE TABLE IF NOT EXISTS listening_sessions (
     -- rebuild_imported_sessions — its source the first listen's), not a queue
     -- this node played.
     source             listen_source NOT NULL DEFAULT 'sautium',
+    -- The spans of time the session was the live queue, once a Play from
+    -- Listening history went on with it (B-503, 2026-12-20): that session is
+    -- the active one again — ended_at NULL, its last span open — and its
+    -- archive grows the snapshot, so started_at is its first start and
+    -- ended_at its last end. NULL for one never continued: its one span is
+    -- started_at to ended_at (sql_queries.live_spans reads both).
+    -- What a listen's time is read against (the radio and mix listens the
+    -- artist kin's sittings leave out), and what the life merge unions.
+    live_spans         TSTZMULTIRANGE,
     CONSTRAINT chk_listening_sessions_track_count CHECK (track_count >= 0)
 );
 
--- Immutable per-session track snapshot, written when the session is
--- archived. Source-agnostic dual key (mirrors listening_history): track_id
+-- Per-session track snapshot, written when the session is archived; a
+-- session a Play from Listening history went on with keeps every slot it
+-- had and gains the queue's new ones after them (B-503,
+-- playback.sessions.grown_snapshot). Source-agnostic dual key (mirrors listening_history): track_id
 -- (UUID, the logical identity, owned AND phantom) is the real key;
 -- media_file_id is the owned-only physical file, NULL for streamed phantoms.
 -- media_file_id ON DELETE SET NULL — a removed owned file must not erase

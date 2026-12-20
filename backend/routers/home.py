@@ -780,8 +780,11 @@ def get_listening_history(
     before: datetime | None = None,
     before_id: UUID | None = None,
 ) -> dict[str, Any]:
-    """Archived listening sessions (queue-lifetime snapshots), newest first,
-    with consecutive replays of one queue collapsed into a single card,
+    """Listening sessions (queue-lifetime snapshots) by their last listening,
+    newest first — when each stopped being the live queue: one list is live
+    at a time and a listen is only ever of it, so the order of their ends is
+    the order of their last listens —, with consecutive replays of one queue
+    collapsed into a single card,
     paged by a keyset cursor (B-270): `next_cursor` is `{before, before_id}`,
     the (ended_at, id) of the last card's OLDEST member, or null at the end.
     Sessions arrive at the head, so an offset would shift under the row; the
@@ -790,8 +793,13 @@ def get_listening_history(
     a row paged across one may miss or repeat such a card until Home is
     drawn again.
 
-    Only completed sessions — the active queue lives in Now Playing / Queue,
-    not here. The card (title, subtitle, cover) is denormalised onto the
+    Completed sessions, and on the first page the session live now when a
+    Play from here went on with it (B-503): its card rose to the top, and
+    stays there while it plays (its slots are those it had; the queue joins
+    them at its archive). A list started now has no slots before its archive
+    — it lives in Now Playing / Queue, not here. `continued`: the card's
+    list went on after a pause (more than one live span), whose first start
+    the card names. The card (title, subtitle, cover) is denormalised onto the
     session row; the live facts are counted over the slots (a PK-prefix scan
     per card): album_count flags a snapshot that spans several albums, and
     the content key — the ordered track ids — is what makes two sessions
@@ -812,9 +820,19 @@ def get_listening_history(
         WITH RECURSIVE walk(id, ended_at, content_key, run_key, run_no) AS (
             -- where the page starts: past the cursor, or above every session
             -- (a row comparison decided by its first pair never reads the
-            -- NULL id)
-            SELECT %(before_id)s::uuid, COALESCE(%(before)s::timestamptz, 'infinity'),
-                   NULL::text, NULL::text, 0
+            -- NULL id) — on the first page at the session live now that
+            -- holds slots, a member of the first run, as if it ended last
+            (SELECT id, at, content_key, content_key, (content_key IS NOT NULL)::int
+             FROM (SELECT ls.id, 'infinity'::timestamptz AS at, k.content_key
+                   FROM listening_sessions ls,
+                   LATERAL (SELECT md5(string_agg(st.track_id::text, ',' ORDER BY st.position)) AS content_key
+                            FROM session_tracks st WHERE st.session_id = ls.id) k
+                   WHERE %(before)s::timestamptz IS NULL AND ls.ended_at IS NULL
+                     AND k.content_key IS NOT NULL
+                   UNION ALL
+                   SELECT %(before_id)s::uuid, COALESCE(%(before)s::timestamptz, 'infinity'), NULL::text) start
+             ORDER BY content_key IS NULL
+             LIMIT 1)
             UNION ALL
             -- run_key is the content of the run the walk is in; a session with
             -- no slots carries it on, so it neither starts nor ends a run
@@ -865,6 +883,7 @@ def get_listening_history(
                s.origin,
                s.track_count,
                s.started_at,
+               (SELECT count(*) FROM unnest(s.live_spans)) > 1 AS continued,
                s.album_count,
                s.repeat_count,
                s.source,
@@ -895,7 +914,9 @@ def get_listening_history(
 @router.get("/listening-history/{session_id}")
 def get_listening_session(session_id: str) -> dict[str, Any]:
     """Session header, the artists the snapshot spans, and its ordered slots
-    for the session-detail view.
+    for the session-detail view — of the session live now too, which a Play
+    from Listening history went on with (B-503): the slots it had, the
+    queue joining them at its archive.
 
     The context is derived from the CONTENT, not the origin: `artists` is
     every primary artist in the snapshot by share (the screen links each),
@@ -918,7 +939,7 @@ def get_listening_session(session_id: str) -> dict[str, Any]:
                started_at,
                ended_at
         FROM listening_sessions
-        WHERE id = %(id)s::uuid AND ended_at IS NOT NULL
+        WHERE id = %(id)s::uuid
     """, {"id": session_id})
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")

@@ -309,6 +309,7 @@ body.sautium-base {
 .album-tile.is-not-here .album-cover img,
 .album-tile.is-not-here .album-title,
 .album-tile.is-not-here .album-artist,
+.album-tile.is-not-here .album-started,
 .mosaic-tile.is-not-here .mosaic-cover img,
 .mosaic-tile.is-not-here .mosaic-title,
 .mosaic-tile.is-not-here .mosaic-artist {
@@ -370,6 +371,14 @@ body.sautium-base {
 }
 /* "· last.fm" after the line of a card generated from the imported history. */
 .album-artist .tile-source { color: var(--color-text-dim); }
+/* "Started 3 Dec" under a history card whose list went on after a pause. */
+.album-started {
+  font-size: var(--text-caption);
+  color: var(--color-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .album-similarity {
   font-family: var(--font-mono);
