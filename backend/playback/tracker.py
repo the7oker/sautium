@@ -257,18 +257,27 @@ def stop_in(items: list) -> Optional[tuple[int, float]]:
     (none past the last: the list was heard out). None when nothing of
     `items` sounded — a queue never played, or one the last sound was not
     of."""
+    return heard_in(items)[1]
+
+
+def heard_in(items: list) -> tuple[bool, Optional[tuple[int, float]]]:
+    """Whether the last sound was of one of `items`, and where their listen
+    stopped (stop_in), in one reading: heard with no stop is a list heard
+    out, not heard is a list nothing of which sounded — what a session a
+    Play continues tells apart (sessions.grown_snapshot): the first clears its stop,
+    the second keeps the one it had."""
     with _lock:
         heard = _last_heard
     if heard is None:
-        return None
+        return False, None
     item, second, length = heard
     at = next((i for i, it in enumerate(items) if it is item), None)
     if at is None:
-        return None
+        return False, None
     length = length or item.duration_seconds or 0.0
     if length > 0 and second >= length - _STOP_NEAR_END:
-        return (at + 1, 0.0) if at + 1 < len(items) else None
-    return at, round(float(second), 2)
+        return True, ((at + 1, 0.0) if at + 1 < len(items) else None)
+    return True, (at, round(float(second), 2))
 
 
 def heard_to_keep() -> Optional[tuple]:

@@ -1,4 +1,5 @@
-"""Home's Listening history goes on as its row is scrolled (B-270).
+"""Home's Listening history goes on as its row is scrolled (B-270), by the
+last listening — a session a Play from it went on with first (B-503).
 
 The shelf showed the 20 newest cards and nothing older was reachable. The
 route now pages by a keyset cursor — the (ended_at, id) of the last card's
@@ -189,3 +190,49 @@ def test_a_cursor_is_both_halves_or_none(shelf):
     r = shelf.client.get("/api/home/listening-history", params={"before": "yesterday",
                                                                 "before_id": str(uuid.uuid4())})
     assert r.status_code == 422
+
+
+def _go_on(shelf, sid):
+    """A Play from Listening history went on with the session (B-503): it is
+    the live queue again — its slots those it had, its first span kept."""
+    shelf.cur.execute("UPDATE listening_sessions SET ended_at = NULL, live_spans = "
+                      "tstzmultirange(tstzrange(started_at, ended_at, '[]'), tstzrange(%s, NULL)) "
+                      "WHERE id = %s", (T0, sid))
+
+
+def test_a_session_gone_on_with_is_the_first_card_while_it_plays(shelf):
+    """By the last listening: the session a Play from Listening history went
+    on with is first while it plays — a run with the ones after it if they
+    are its queue — and a list started now, with no slots yet, is no card."""
+    shelf.play("A", 1)
+    c = shelf.play("C", 2)
+    shelf.play("B", 3)
+    shelf.play("B", 4)
+    fresh = str(uuid.uuid4())
+    shelf.cur.execute("INSERT INTO listening_sessions (id, origin) VALUES (%s, 'album')", (fresh,))
+    assert shelf.walk(5) == [[("A", 1), ("C", 1), ("B", 2)]]
+    shelf.cur.execute("DELETE FROM listening_sessions WHERE id = %s", (fresh,))
+    _go_on(shelf, c)
+    assert shelf.walk(1) == [[("C", 1)], [("A", 1)], [("B", 2)]]
+    assert shelf.walk(5) == [[("C", 1), ("A", 1), ("B", 2)]]
+    assert datetime.fromisoformat(shelf.page(5)["sessions"][0]["started_at"]) == T0 - timedelta(minutes=12)
+
+
+def test_a_session_gone_on_with_joins_the_run_of_its_queue_at_the_head(shelf):
+    shelf.play("A", 1)
+    shelf.play("A", 2)
+    a = shelf.play("A", 3)
+    shelf.play("B", 4)
+    _go_on(shelf, a)
+    assert shelf.walk(1) == [[("A", 3)], [("B", 1)]]
+    assert shelf.page(1)["sessions"][0]["id"] == a
+
+
+def test_the_spans_delta_is_a_no_op_on_the_schema_and_run_again(shelf):
+    sql = (Path(__file__).resolve().parent.parent / "desktop/migrations/124_session_spans.sql").read_text(
+        encoding="utf-8")
+    a = shelf.play("A", 1)
+    shelf.cur.execute(sql)
+    shelf.cur.execute(sql)
+    shelf.cur.execute("SELECT live_spans FROM listening_sessions WHERE id = %s", (a,))
+    assert shelf.cur.fetchone() == (None,)                 # a session never gone on with: one span

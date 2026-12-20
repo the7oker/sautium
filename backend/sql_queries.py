@@ -610,3 +610,20 @@ LASTFM_TOP_SET = f"""
                                      coalesce(min(rank) FILTER (WHERE total > 0
                                                   AND covered >= {LASTFM_TOP_COVER} * total), 0)))
                           FROM ranked)"""
+
+
+# ---------------------------------------------------------------------------
+# When a listening session was the live queue
+# ---------------------------------------------------------------------------
+# A Play from Listening history goes on with the session it plays (B-503): it
+# is the active one again, so it may have been the live queue more than once.
+# listening_sessions.live_spans holds those spans once that happened; NULL is
+# a session never continued, its one span from started_at to ended_at — open
+# while it is the active one. LEAST: a card generated from imported listens
+# carries their times, never checked against each other.
+
+def live_spans(session: str) -> str:
+    """The tstzmultirange of the times the listening_sessions row aliased
+    `session` was the live queue."""
+    return (f"COALESCE({session}.live_spans, tstzmultirange(tstzrange("
+            f"LEAST({session}.started_at, {session}.ended_at), {session}.ended_at, '[]')))")

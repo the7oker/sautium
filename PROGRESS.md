@@ -3785,6 +3785,64 @@ it for 45 minutes more.
   setup now offers `/etc/sysctl.d/90-sautium-arp.conf` where two links share
   a network.
 
+### A Play from Listening history goes on with that session (2026-12-20)
+
+HISTORY-RESUME-1 (B-503). A Play or Resume on a Listening history card used to
+archive the live queue and open a new session with the old one's origin and
+name, so each resume added another card. The owner wants a resume to continue
+the same session, and History ordered by the last listening. He weighed
+deleting old cards and refused: History is life data, kept in the `.sbk` and
+merged between devices.
+
+- **The order is `ended_at`, no new column.** One session is the live queue
+  at a time and a listen is only ever of the live queue, so the order of the
+  ends is the order of the last listens. `listening_history` cannot give it:
+  it has no session column, and one track sits in many sessions. The session
+  a Play went on with is reopened (`ended_at` NULL) and is the first card
+  while it plays (the walk starts there at `infinity`); a list started now
+  still has no card until its archive. The card says nothing of when the
+  list was first started: B-503 allowed a small line, and the owner declined
+  it (2026-12-20) — listening history is about what was listened to, not
+  when.
+- **Its archive grows, never shrinks** (`sessions.grown_snapshot`). The slots
+  it had stay where they were, a slot left out of the queue (removed, or not
+  playable here now) included. Each queue slot takes a kept slot of its
+  track. What the queue gained (a radio's batches, a track queued) follows
+  them in the queue's order. A queue holding none of its tracks adds nothing.
+  The stop moves to where the listen stopped, is cleared when the queue was
+  heard out, and stays when nothing sounded (a Play that went no further
+  than its start keeps the place to resume from). Placing gains in their
+  queue position (a sequence alignment) was tried first and dropped: an
+  alignment can place a slot twice, so two merges of one file would not give
+  one answer.
+- **`live_spans` (delta 124).** A reopened session's `started_at`..`ended_at`
+  covers days it was not playing, but the artist kin's sittings leave out
+  the listens inside a radio or mix session by that window. So the
+  session keeps the spans it was the live queue; NULL is one span (every
+  session never gone on with: no backfill, and an explicit-time insert of
+  a test, an imported card or an older `.sbk` needs no default). The same
+  spans are what the life merge unions.
+- **The dedup window stays 30 s for a page's Play.** A Play from History names
+  the session it goes on with, so a later Play of the live session from its
+  page archives the queue into the session and reopens it. The open span
+  just closed and the new one touch, so they stay one span: no card, no
+  pause.
+- **An imported card's Play opens a session of the node's own**, as before:
+  those cards are projections rebuilt with the imported listens.
+- **The life merge unions a session both machines went on with**: spans,
+  first start, last end, this node's slots and then the other's besides, the
+  later listen's stop. Each machine keeps its own slot order. Spans, ends,
+  stop and the set of slots come out the same in either order, and a second
+  merge changes nothing. A session that is the live queue here waits for a
+  merge after its archive: the merge's transaction never holds the row the
+  one writer archives next.
+- **The kin reads a span with no range built per listen**: a session never
+  gone on with is still read by `BETWEEN started_at AND ended_at`, once
+  archived, and only one gone on with by `<@ live_spans`.
+- **What it costs:** a card's ×N no longer counts History replays (they are
+  one session now), and the kin's `sessions` mark moves once on every node
+  (it now digests the spans).
+
 ## Known Gotchas
 
 - **A database image's tag moves under the datadirs made from it.**

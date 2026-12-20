@@ -609,7 +609,9 @@ opening their page (`artist_kin_seeds.asked`).
   none on a dump node, whose dump load does not take artist relations),
   `plays_songs_by` / `songs_played_by` (a track's composer who performs
   himself), `played_together` (the owner's own completed listens, outside
-  radio and mixes, in sittings of at most sixty artists split where
+  radio and mixes — the spans each was the live queue, `live_spans`, a
+  session gone on with from Listening history having more than one (since
+  2026-12-20, B-503) —, in sittings of at most sixty artists split where
   thirty minutes pass between a listen's end and the next's start, met in
   two of them and more often than their counts give). Its `position` is its place among the seed's links of that reason,
   the most attested first; fifty of a reason are kept.

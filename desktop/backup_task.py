@@ -110,7 +110,8 @@ def describe_event(ev: dict, job: str = "Backup") -> str:
     return f"{job}: {phase}"
 
 
-_MERGE_LABELS = (("listens", "listens"), ("sessions", "sessions"), ("friends", "friends"),
+_MERGE_LABELS = (("listens", "listens"), ("sessions", "sessions"),
+                 ("sessions_grown", "sessions continued on the other machine"), ("friends", "friends"),
                  ("messages", "messages"), ("chats", "AI chats"), ("gear", "gear"),
                  ("settings", "settings"), ("rotations", "rotation records"),
                  ("demo_plays", "demo plays"), ("witness", "witness records"),

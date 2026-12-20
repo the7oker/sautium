@@ -467,7 +467,7 @@ def test_play_from_the_dot_starts_the_replay_at_that_slot_and_second(node):
         session_id=session, start=player.SessionStart(position=2, seconds=75.0)))
     assert [it.track_id for it in node["mgr"].queue.snapshot()] == node["tracks"]
     assert node["out"].starts[-1] == (3, 75.0)
-    assert _session(node) == ("album", node["owned"], node["tracks"][2])
+    assert _session(node) == ("album", node["owned"], node["tracks"][0])   # the session's own (B-503)
     player.play_session(player.PlaySessionRequest(
         session_id=session, start=player.SessionStart(position=0, seconds=0)))
     assert node["out"].starts[-1] == (1, 0.0)
@@ -516,6 +516,180 @@ def test_the_life_data_merge_names_the_stop(node):
     src = (BACKEND / "life_merge.py").read_text()
     insert = src[src.index("INSERT INTO session_tracks"):]
     assert "stop_seconds" in insert[:insert.index("ON CONFLICT")]
+
+
+# -- B-503: a Play from Listening history goes on with that session -----------------
+
+
+def _active(node):
+    _written(node)
+    node["cur"].execute("SELECT id::text FROM listening_sessions WHERE ended_at IS NULL")
+    return node["cur"].fetchone()[0]
+
+
+def _slots_of(node, session):
+    """The session's slots in order: (track id, stop)."""
+    _written(node)
+    node["cur"].execute("SELECT track_id::text, stop_seconds::float FROM session_tracks "
+                        "WHERE session_id = %s ORDER BY position", (session,))
+    return node["cur"].fetchall()
+
+
+def _spans(node, session):
+    """How many spans the session was the live queue, and whether it is now."""
+    _written(node)
+    node["cur"].execute("SELECT (SELECT count(*) FROM unnest(live_spans)), ended_at IS NULL "
+                        "FROM listening_sessions WHERE id = %s", (session,))
+    return node["cur"].fetchone()
+
+
+def _history(node):
+    from routers.home import get_listening_history
+    _written(node)
+    return get_listening_history(limit=20, before=None, before_id=None)["sessions"]
+
+
+def test_play_from_history_goes_on_with_that_session_and_its_card_is_first(node):
+    """The session played is the active one again — no second card — and
+    its card is first in Listening history, by its last listening, its
+    first start its own; the sessions after it keep their order."""
+    player, cur = node["player"], node["cur"]
+    session = _archived(node)                         # the album, then the streamed one plays
+    player.play_tracks(player.PlayTracksRequest(track_ids=node["files"][:1]))
+    mix = _active(node)
+    streamed = [c["id"] for c in _history(node)][0]
+    assert [c["id"] for c in _history(node)] == [streamed, session]
+    cur.execute("SELECT started_at FROM listening_sessions WHERE id = %s", (session,))
+    started = cur.fetchone()[0]
+    player.play_session(player.PlaySessionRequest(
+        session_id=session, start=player.SessionStart(position=2, seconds=75.0)))
+    assert node["out"].starts[-1] == (3, 75.0)
+    assert (_active(node), _sessions(node), _spans(node, session)) == (session, 3, (2, True))
+    cards = _history(node)
+    assert [c["id"] for c in cards] == [session, mix, streamed]
+    assert cards[0]["started_at"] == started
+
+
+def test_the_queue_gone_on_with_grows_the_session_and_keeps_what_it_left_out(node):
+    """What the queue gained — a track queued — follows the session's slots;
+    one taken out of the queue stays the session's; the stop is where the
+    listen stopped, on the slot it was heard on."""
+    player, tracks, phantoms = node["player"], node["tracks"], node["phantoms"]
+    session = _archived(node)
+    _replay(node, session, (2, 75.0))
+    assert player.remove(player.RemoveRequest(index=1, track_id=tracks[0]))["ok"]
+    player.queue_phantom_track(player.PlayPhantomTrackRequest(track_id=phantoms[0], album_id=node["streamed"]))
+    assert [it.track_id for it in node["mgr"].queue.snapshot()] == tracks[1:] + phantoms[:1]
+    _heard(node, 4, 30.0)
+    _another(node)
+    assert _slots_of(node, session) == [(t, None) for t in tracks] + [(phantoms[0], 30.0)]
+    assert _spans(node, session) == (2, False) and _sessions(node) == 3
+    from routers.home import get_listening_session
+    d = get_listening_session(session)
+    assert d["track_count"] == 5 and d["stop"] == {"position": 4, "seconds": 30.0}
+
+
+def test_a_session_gone_on_with_keeps_its_stop_until_its_queue_sounds_and_none_once_heard_out(node):
+    tracks = node["tracks"]
+    session = _archived(node)                         # stopped on its third slot at 1:15
+    _replay(node, session, (2, 75.0))
+    _another(node)                                    # nothing of it sounded: the place to resume from stays
+    assert _slots_of(node, session) == [(t, 75.0 if t == tracks[2] else None) for t in tracks]
+    _replay(node, session, (2, 75.0))
+    _heard(node, 4, 120.0)
+    node["mgr"]._on_backend_status(node["out"], PlaybackStatus(state="stopped", queue_index=4))
+    assert _slots_of(node, session) == [(t, None) for t in tracks]
+    assert _spans(node, session) == (3, False) and _sessions(node) == 3
+
+
+def test_a_play_of_the_session_live_now_goes_on_with_it_as_one_stretch(node, monkeypatch):
+    """Pressed twice, a Play is one; pressed again minutes on — its page's
+    Play while it plays — the queue's listen is archived into the session
+    itself and it goes on: no card, no pause."""
+    from playback import sessions
+    session = _archived(node)
+    _replay(node, session)
+    _replay(node, session)
+    assert (_active(node), _sessions(node), _spans(node, session)) == (session, 2, (2, True))
+    monkeypatch.setattr(sessions, "_SESSION_DEDUP_WINDOW_SEC", 0)
+    _heard(node, 2, 10.0)
+    _replay(node, session)
+    assert (_active(node), _sessions(node), _spans(node, session)) == (session, 2, (2, True))
+    assert [stop for _t, stop in _slots_of(node, session)] == [None, 10.0, None, None]
+    assert [c["id"] for c in _history(node)][:1] == [session]
+
+
+def test_a_card_from_an_imported_history_opens_a_session_of_the_nodes_own(node):
+    """A card generated from imported listens is a projection of them, rebuilt
+    with them: its Play opens a session of the node's own, the card left as
+    it is."""
+    player, cur = node["player"], node["cur"]
+    imported = str(uuid.uuid4())
+    cur.execute("INSERT INTO listening_sessions (id, origin, origin_album_id, title, track_count, source, "
+                "started_at, ended_at) VALUES (%s, 'album', %s, 'Night Walks', 4, 'lastfm', "
+                "now() - interval '2 days', now() - interval '2 days' + interval '40 minutes')",
+                (imported, node["owned"]))
+    for pos, (t, f) in enumerate(zip(node["tracks"], node["files"])):
+        cur.execute("INSERT INTO session_tracks (session_id, position, track_id, media_file_id, album_id) "
+                    "VALUES (%s, %s, %s, %s, %s)", (imported, pos, t, f, node["owned"]))
+    player.play_session(player.PlaySessionRequest(session_id=imported))
+    assert _active(node) != imported and _sessions(node) == 2
+    assert _spans(node, imported) == (0, False) and len(_slots_of(node, imported)) == 4
+
+
+def test_a_radio_gone_on_with_takes_its_batches(station):
+    """A station played again from Listening history: its batches join the
+    session's slots at its archive — one radio card, grown."""
+    node, cur = station, station["cur"]
+    _replay(node, node["session"])
+    _heard(node, 4, 5.0)
+    _filled(node, 8)
+    _another(node)
+    assert _slots_of(node, node["session"]) == [(t, 5.0 if t == node["tracks"][3] else None)
+                                                for t in node["tracks"]]
+    cur.execute("SELECT count(*), max(track_count) FROM listening_sessions WHERE origin = 'radio'")
+    assert cur.fetchone() == (1, 8)
+
+
+def test_the_station_live_now_played_again_from_its_page_queues_none_of_its_batches_again(station, monkeypatch):
+    """Its page holds the slots of its last archive; the batches its queue
+    took since are queued already: the station's memory has them, and they
+    join the session at the archive the Play makes (B-495, B-503)."""
+    from playback import sessions
+    node, player, mgr = station, station["player"], station["mgr"]
+    _replay(node, node["session"])
+    _heard(node, 4, 5.0)
+    _filled(node, 8)
+    monkeypatch.setattr(sessions, "_SESSION_DEDUP_WINDOW_SEC", 0)
+    _replay(node, node["session"])
+    assert [it.track_id for it in mgr.queue.snapshot()] == node["snapshot"]
+    assert player._radio_played == set(node["tracks"])
+    assert _slots_of(node, node["session"]) == [(t, 5.0 if t == node["tracks"][3] else None)
+                                                for t in node["tracks"]]
+
+
+@pytest.mark.parametrize("kept, live, heard, grown", [
+    # the queue holds the session whole: nothing grows, the stop moves
+    (["a", "b", "c"], ["a", "b", "c"], (True, (2, 5.0)), (["a", "b", "c"], (2, 5.0))),
+    # a slot left out stays where it was; a gain follows; a gained slot's stop
+    (["a", "b", "c"], ["a", "c", "d"], (True, (2, 9.0)), (["a", "b", "c", "d"], (3, 9.0))),
+    # a track twice is two slots, the queue's second takes the second
+    (["a", "b", "a"], ["a", "a", "a"], (True, (1, 1.0)), (["a", "b", "a", "a"], (2, 1.0))),
+    # nothing sounded: the session's own stop; heard out: none
+    (["a", "b"], ["b", "a", "e"], (False, None), (["a", "b", "e"], (0, 3.0))),
+    (["a", "b"], ["b", "a"], (True, None), (["a", "b"], None)),
+    # a queue that is not the session's adds nothing and keeps its stop
+    (["a", "b"], ["x", "y"], (True, (0, 2.0)), (["a", "b"], (0, 3.0))),
+    # a slot whose track is gone takes no place
+    (["a", "b"], [None, "b", "f"], (True, (0, 4.0)), (["a", "b", "f"], None)),
+], ids=["whole", "left out and gained", "twice", "nothing sounded", "heard out", "not its own", "gone"])
+def test_grown_snapshot(kept, live, heard, grown):
+    from playback.sessions import grown_snapshot
+    stored = [(t, None, None, 3.0 if i == 0 else None) for i, t in enumerate(kept)]
+    slots, stop = grown_snapshot(stored, [(t, None, None) for t in live], heard)
+    assert ([t for t, _m, _a in slots], stop) == grown
+    again, _ = grown_snapshot([(*s, None) for s in slots], [(t, None, None) for t in live], heard)
+    assert again == slots                              # merged twice is merged once
 
 
 # -- B-495: a radio played again runs on as its station ------------------------------

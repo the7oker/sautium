@@ -884,6 +884,47 @@ def test_a_guest_on_an_owned_file_a_composer_who_performs_and_a_listening_habit_
     assert done.said() == "artist kin: sittings 24 seed(s) computed (moved: listens)"
 
 
+def test_a_radio_gone_on_with_leaves_out_the_listens_of_its_spans_alone(lib):
+    """B-503: a radio a Play from Listening history went on with was the live
+    queue in spans, days apart: the listens inside them are the radio's, left
+    out of the sittings; those between them are the owner's own, a habit.
+    A span more is a mark moved."""
+    scenes = lib.scenes()
+    evenings = itertools.count()
+
+    def evening(*artists):
+        day = next(evenings)
+        for minute, artist in enumerate(artists):
+            lib.cur.execute("""INSERT INTO listening_history (track_id, started_at, ended_at, completed, skipped,
+                                                              source)
+                               SELECT ta.track_id, t, t + interval '4 minutes', TRUE, FALSE, 'sautium'
+                                 FROM track_artists ta,
+                                      LATERAL (SELECT '2026-10-01 20:00+00'::timestamptz
+                                                      + make_interval(days => %s, mins => %s)) at(t)
+                                WHERE ta.artist_id = %s LIMIT 1""", (day, minute * 5, artist))
+        return day
+
+    m, n = scenes["kraut"][2], scenes["kraut"][3]       # the radio's, inside its spans
+    x, y = scenes["bop"][1], scenes["kraut"][1]         # the owner's own, between them
+    first, _, _, last = evening(m, n), evening(x, y, x, y), evening(x, y, x, y), evening(m, n)
+    for pair in zip(scenes["dub"][2:5], scenes["dub"][5:8]):
+        evening(*pair)
+    span = "tstzrange(d + make_interval(days => %s) - interval '1 minute', " \
+           "d + make_interval(days => %s) + interval '1 hour')"
+    lib.cur.execute(f"""INSERT INTO listening_sessions (origin, source, started_at, ended_at, live_spans)
+                        SELECT 'radio', 'sautium', lower(r), upper(r), r
+                          FROM (SELECT tstzmultirange({span}, {span}) AS r
+                                  FROM (SELECT '2026-10-01 20:00+00'::timestamptz) at(d)) s""",
+                    (first, first, last, last))
+    seen = _round().inputs
+    assert lib.links(x) == {(y, "played_together")}
+    assert lib.links(m) == set() and lib.links(n) == set()
+
+    lib.cur.execute("UPDATE listening_sessions SET live_spans = live_spans + tstzmultirange(tstzrange("
+                    "upper(live_spans) + interval '1 day', upper(live_spans) + interval '1 day 1 hour'))")
+    assert _round(since=seen).moved == ["sessions"]
+
+
 def test_a_band_and_its_member_an_albums_credit_two_on_one_track_and_a_compounds_parts_are_links(lib):
     scenes = lib.scenes()
     band, member = scenes["dub"][0], scenes["dub"][1]

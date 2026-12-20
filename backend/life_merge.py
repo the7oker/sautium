@@ -42,9 +42,9 @@ from psycopg2.extras import RealDictCursor
 
 from desktop import node_backup as nb
 from desktop.p2p.identity_registry import REFUSED_SQL
-from playback.sessions import rebuild_imported_sessions
+from playback.sessions import grow_session, rebuild_imported_sessions
 from play_stats import LISTENS_LOCK_KEY, refresh_play_stats, repair_naive_listen_times, same_listen
-from sql_queries import best_rip_order
+from sql_queries import best_rip_order, live_spans
 
 logger = logging.getLogger(__name__)
 
@@ -528,13 +528,13 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
         # rebuilt here from the merged ones.
         run(f"""INSERT INTO listening_sessions (id, origin, title, subtitle, cover_id, origin_album_id,
                                                 seed_media_file_id, track_count, started_at, ended_at,
-                                                created_at, seed_track_id, cover_url)
+                                                created_at, seed_track_id, cover_url, live_spans)
                 SELECT s.id, s.origin, s.title, s.subtitle,
                        (SELECT c.id FROM covers c WHERE c.id = s.cover_id),
                        (SELECT a.id FROM albums a WHERE a.id = s.origin_album_id),
                        {_MEDIA_FILE_FOR.format(track='s.seed_track_id')},
                        s.track_count, s.started_at, s.ended_at, s.created_at,
-                       (SELECT t.id FROM tracks t WHERE t.id = s.seed_track_id), s.cover_url
+                       (SELECT t.id FROM tracks t WHERE t.id = s.seed_track_id), s.cover_url, s.live_spans
                   FROM _S_.listening_sessions s
                  WHERE s.ended_at IS NOT NULL AND s.source = 'sautium'
                    AND NOT EXISTS (SELECT 1 FROM _S_.session_tracks st
@@ -552,12 +552,61 @@ def merge_life(conn, *, progress: Optional[ProgressFn] = None, own_keys: List[st
                       FROM _S_.session_tracks st
                      WHERE st.session_id = ANY(CAST(%(ids)s AS uuid[]))
                     ON CONFLICT DO NOTHING""", {"ids": [str(s) for s in sessions]})
-        run("""SELECT count(*) FROM _S_.listening_sessions s
-                WHERE s.ended_at IS NOT NULL AND s.source = 'sautium'
-                  AND NOT EXISTS (SELECT 1 FROM listening_sessions l WHERE l.id = s.id)
-                  AND EXISTS (SELECT 1 FROM _S_.session_tracks st
-                               WHERE st.session_id = s.id
-                                 AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = st.track_id))""")
+        # --- a session both machines hold, which a Play from Listening
+        # history went on with on either (B-503): the union — this node's
+        # slots as they are, then what the backup's holds besides, in its
+        # order (sessions.grown_snapshot); the spans of both, the first start,
+        # the last end; the stop of the later listen — the backup's, none if
+        # it was heard out, where it ended later, else this node's; a mix's
+        # name where this node's is the placeholder. A session this node holds
+        # whole — its spans and every slot — is left as it is, so a second
+        # merge changes nothing. One that is the live queue here waits for a
+        # merge after its archive: its row is the one writer's
+        # (playback.sessions), never held by a merge's transaction.
+        theirs_more = f"""(NOT ({live_spans('l')} @> {live_spans('s')})
+                          OR EXISTS (SELECT 1 FROM _S_.session_tracks st WHERE st.session_id = s.id
+                                      GROUP BY st.track_id
+                                     HAVING count(*) > (SELECT count(*) FROM session_tracks o
+                                                         WHERE o.session_id = l.id
+                                                           AND o.track_id = st.track_id)))"""
+        unknown = """EXISTS (SELECT 1 FROM _S_.session_tracks st
+                              WHERE st.session_id = s.id
+                                AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.id = st.track_id))"""
+        run(f"""SELECT s.id::text, s.ended_at > l.ended_at
+                  FROM _S_.listening_sessions s JOIN listening_sessions l ON l.id = s.id
+                 WHERE s.ended_at IS NOT NULL AND l.ended_at IS NOT NULL
+                   AND s.source = 'sautium' AND l.source = 'sautium'
+                   AND NOT {unknown} AND {theirs_more}
+                 ORDER BY s.id
+                   FOR UPDATE OF l""")
+        grown = cur.fetchall()
+        merged["sessions_grown"] = len(grown)
+        if grown:
+            run(f"""UPDATE listening_sessions l
+                       SET live_spans = {live_spans('l')} + {live_spans('s')},
+                           started_at = LEAST(l.started_at, s.started_at),
+                           ended_at = GREATEST(l.ended_at, s.ended_at),
+                           title = CASE WHEN l.origin = 'mix' AND l.title = 'Mix' THEN s.title ELSE l.title END
+                      FROM _S_.listening_sessions s
+                     WHERE s.id = l.id AND l.id = ANY(CAST(%(ids)s AS uuid[]))""",
+                {"ids": [sid for sid, _later in grown]})
+            with conn.cursor(cursor_factory=RealDictCursor) as dcur:
+                for sid, later in grown:
+                    dcur.execute(f"""SELECT st.track_id::text AS track_id,
+                                            {_MEDIA_FILE_FOR.format(track='st.track_id')} AS media_file_id,
+                                            (SELECT a.id::text FROM albums a WHERE a.id = st.album_id) AS album_id,
+                                            st.stop_seconds
+                                       FROM {SCRATCH}.session_tracks st
+                                      WHERE st.session_id = %s::uuid ORDER BY st.position""", (sid,))
+                    rows = dcur.fetchall()
+                    stop = next(((j, float(r["stop_seconds"])) for j, r in enumerate(rows)
+                                 if r["stop_seconds"] is not None), None)
+                    grow_session(dcur, sid, [(r["track_id"], r["media_file_id"], r["album_id"]) for r in rows],
+                                 (True, stop) if later else (False, None))
+        run(f"""SELECT count(*) FROM _S_.listening_sessions s
+                  LEFT JOIN listening_sessions l ON l.id = s.id
+                 WHERE s.ended_at IS NOT NULL AND s.source = 'sautium' AND {unknown}
+                   AND (l.id IS NULL OR (l.source = 'sautium' AND {theirs_more}))""")
         waiting["sessions"] = int(cur.fetchone()[0])
 
         # --- AI chats by creation time (microseconds; the tables have no
