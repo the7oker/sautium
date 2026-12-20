@@ -3969,14 +3969,17 @@ NET-ADDR-2 (B-474, B-475, B-476), the follow-up to NET-ADDR-1.
   stands somewhere new (the default route's source, the address its
   mappings name, the router, each as the round read it). A runtime says its
   keeper as it opens, so a move during the open is never told by both. A
-  route back after none is told once, even at the same address.
+  route back after none is told once, even at the same address, and a round
+  with no route tells no move.
 - **A control URL's host name is resolved** (AF_INET, once per discovery,
   as miniupnpc does for every request). That revises NET-ADDR-1's "never
   resolved": with no name resolved, an unheard move was renewed at the
   address of before on a router that maps any client.
 - **A renewal reads the router's external address again,** and the DHT's
   peers seeing another address asks the verdict too. A stale one beside the
-  DHT-observed one made the verdict's local tell say "cgnat" for 6 hours.
+  DHT-observed one made the verdict's local tell say "cgnat" for 6 hours. The
+  two reads of an ISP's change come minutes apart; a mismatch with the other
+  side's address of before is that lag, never "cgnat".
 
 ### A Play from Listening history goes on with that session (2026-12-20)
 

@@ -730,11 +730,14 @@ the default route's source, the address its mappings name, and the router
   listens. A move heard before its keeper runs (while the first mapping is
   made) is then that keeper's first round's to follow and tell, never the
   runtime's as well. The open tells the mapping it made, and the first round
-  tells the move. Before, the runtime told it too, while the router still led
-  to the address of before, and that probe could turn the verdict
-  unreachable.
+  tells the move: the DHT's keys once, and the verdict asked again within a
+  second, which the probe loop's wake or the master's cooldown absorbs.
+  Before, the runtime told it too, while the router still led to the address
+  of before, and that probe could turn the verdict unreachable.
 - A route back after none is told once (`UPnPService.route_lost`), even at the
-  address of before: the DHT's keys may have lapsed meanwhile.
+  address of before: the DHT's keys may have lapsed meanwhile. A round with no
+  route tells no move (a mapping it lost is said as a port), and a round under
+  way as the route went leaves the telling to the round of the route back.
 
 A renewal also reads the router's external address again (since 2026-12-21,
 NET-ADDR-2, B-476). An ISP that hands the router another address moves no
@@ -747,14 +750,17 @@ announces were held and relays taken until the next check, 6 hours on.
   (its WAN down), changes nothing.
 - The DHT's peers seeing this node at another address asks the verdict too
   (`DHTService.set_seen_elsewhere_listener`, never at the first sighting).
-  The two reads come minutes apart in either order, and the second one's ask
-  finds them agreeing.
+- The two reads come minutes apart, in either order. A mismatch with the other
+  side's address of before (`external_ip_before`, `observed_before`) is that
+  lag, never a "cgnat" tell. A mismatch with an address neither side said
+  before is still one: a NAT above the router.
 
 What the follow does not see:
 - a VPN carrying the default route (only the address toward the router can
   be mapped, and inbound through the router does not reach a full tunnel);
-- a sleep past the lease with the route kept (the monotonic clock stops in
-  suspend, so the first renewal after it is late by the sleep);
+- a sleep past the lease with the route kept (on Linux and macOS the
+  monotonic clock stops in suspend, so the first renewal after it is late by
+  the sleep);
 - the media and GENA addresses a queue or a renderer's subscription was
   given before a move;
 - `portmap map --pcp`'s mapping, asked once for PCP's 2 hours and never

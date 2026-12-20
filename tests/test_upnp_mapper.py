@@ -1158,12 +1158,13 @@ def test_a_move_heard_before_the_keeper_runs_is_followed_by_its_first_round_wher
 
 # -- one move, told once (B-474) ---------------------------------------------------------
 
-def _kept(upnp, scene, rounds_back: int):
+def _kept(upnp, scene, rounds_back: int, told: list = None):
     """Run the keeper until it is back at its wait after `rounds_back`
     rounds (its deadline read once more each time), with `scene(loop)` set
     going before its first wait; returns what it told: ("followed", port) or
-    ("external", port), in order."""
-    told = []
+    ("external", port), in order — into `told` where the scene writes there
+    too."""
+    told = [] if told is None else told
 
     async def run():
         loop = asyncio.get_running_loop()
@@ -1246,7 +1247,7 @@ def test_a_runtime_that_keeps_nothing_tells_a_move_itself(moving, monkeypatch):
     upnp.will_keep()
     upnp.route_lost()
     assert _kept(upnp, lambda loop: None, rounds_back=0) == []        # a keeper that ran, and ended
-    assert upnp.address_moved() is False and upnp._check is False and upnp._owed is False
+    assert upnp.address_moved() is False and upnp._check is False and upnp._owed == 0
 
 
 def test_a_move_during_a_renewals_calls_is_the_words_round_to_tell(moving, monkeypatch):
@@ -1315,6 +1316,67 @@ def test_a_route_back_at_the_address_of_before_is_told_once(moving, monkeypatch,
     assert router.table[8801][:2] == (WIRED, 8801)
 
 
+def test_a_route_lost_during_a_round_is_paid_by_the_round_after_it(moving, monkeypatch):
+    """Review round 2: the route goes while a renewal asks the router, after
+    it read the address — that round, which read a route, owes nothing of
+    the outage, and tells nothing; the round of the route back tells it."""
+    _routed(monkeypatch, Router(moving, secure=False))
+    upnp = UPnPService(ports=[8801])
+    upnp.will_keep()
+    upnp.open_ports()
+    upnp._renew_at = 0.0                                 # the renewal is due
+    trace = []
+
+    def scene(loop):
+        real_round = upnp._keep_round
+
+        def outage_during_the_renewal(moved):
+            trace.append(("round", moved))
+            held = real_round(moved)
+            if not moved:
+                loop.call_soon_threadsafe(upnp.route_lost)      # gone as the router answered,
+                loop.call_soon_threadsafe(upnp.address_moved)   # and back at the same address
+            return held
+        upnp._keep_round = outage_during_the_renewal
+    _kept(upnp, scene, rounds_back=2, told=trace)
+    assert trace == [("round", False), ("round", True), ("followed", 8801)]
+
+
+def test_a_round_with_no_route_tells_no_move(moving, monkeypatch):
+    """A renewal while there is no route finds the router gone: its mapping
+    lost is said as a port (the DHT's own port announced), never as a move —
+    there is nothing to re-announce from or probe at. The route back is the
+    move, told once."""
+    _routed(monkeypatch, Router(moving, secure=False))
+    upnp = UPnPService(ports=[8801])
+    upnp.will_keep()
+    upnp.open_ports()
+
+    def scene(loop):
+        real_due, said = upnp._until_due, []
+
+        def due():
+            if not said:
+                said.append(1)
+
+                def outage():
+                    moving[0] = None                     # no route; the renewal falls due in it
+                    upnp.route_lost()
+                    upnp._renew_at = 0.0
+                    upnp._wake.set()
+                loop.call_soon(outage)
+            elif len(said) == 1:
+                said.append(2)
+
+                def back():
+                    moving[0] = WIRED
+                    upnp.address_moved()
+                loop.call_soon(back)
+            return real_due()
+        upnp._until_due = due
+    assert _kept(upnp, scene, rounds_back=2) == [("external", None), ("followed", 8801)]
+
+
 @pytest.mark.parametrize("router_first", [True, False])
 def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, monkeypatch, router_first):
     """B-476: the ISP hands the router another external address, and no LAN
@@ -1324,8 +1386,9 @@ def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, m
     master away) — announces held, relays taken, for the 6 h to the next
     check. Now the renewal reads it (a change told as a move: the verdict
     asked), and the DHT's peers seeing another address asks the verdict too
-    — the two reads come minutes apart, in either order, and the second
-    one's ask finds them agreeing (review round 1 of NET-ADDR-2)."""
+    (review round 1 of NET-ADDR-2). The two reads come minutes apart, in
+    either order: a mismatch with the other side's address of before is
+    that lag, never "cgnat", in between either (review round 2)."""
     from desktop.p2p import dht_service
     from desktop.p2p.chat_client import public_addresses, upnp_heuristic
     Ext = type("Ext", (), {})
@@ -1353,14 +1416,28 @@ def test_a_wan_address_the_isp_changed_is_read_at_the_renewal_and_told(moving, m
     told = _kept(upnp, scene, rounds_back=1)
     assert told == [("followed", 8801)]                  # the verdict asked: the router's read of it
     if router_first:
-        assert asked == []
+        assert asked == [] and upnp_heuristic(upnp, dht) is None      # the DHT's old address: its lag
         dht._handle_alert(seen("93.184.216.34"))         # minutes later, the DHT's voters agree
-        assert asked == [None]                           # and the verdict asked again finds no tell
-    else:                                                # the DHT's ask met the router's old read: a
-        assert [status for status, _ in asked] == ["cgnat"]     # moment's "cgnat", which the renewal's ask ends
+    assert asked == [None]                               # the DHT's ask: the router's old read is its lag
     assert upnp.external_ip == "93.184.216.34"
-    assert upnp_heuristic(upnp, dht) is None             # the second ask's: no "cgnat", the probe unanswered
+    assert upnp_heuristic(upnp, dht) is None             # no "cgnat" with the probe unanswered, either way
     assert public_addresses(upnp, dht) == frozenset({"93.184.216.34"})
+
+
+def test_a_nat_above_the_router_is_still_told_after_the_isps_change(moving, monkeypatch):
+    """The lag rule names only the other side's address of before: a router
+    whose WAN is a public address, with the DHT's peers seeing another one
+    that neither side ever said, is a NAT above it — "cgnat" as before."""
+    from desktop.p2p.chat_client import upnp_heuristic
+    router = _routed(monkeypatch, Router(moving))
+    wan = ["145.40.1.2"]
+    router.externalipaddress = lambda: wan[0]
+    upnp = UPnPService(ports=[8801], declared=lambda: 8801)
+    upnp.open_ports()
+    wan[0] = "93.184.216.34"
+    assert upnp.renew_ports() and upnp.external_ip_before == "145.40.1.2"
+    dht = SimpleNamespace(observed_external_ip="203.0.113.77", observed_before="198.51.100.20")
+    assert upnp_heuristic(upnp, dht) == ("cgnat", "router WAN 93.184.216.34 != observed 203.0.113.77")
 
 
 def test_a_router_whose_wan_is_down_leaves_the_address_it_said(moving, monkeypatch):
