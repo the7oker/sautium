@@ -5,7 +5,8 @@
 -- functions as 001_initial.sql's, for nodes that ran the earlier files (113
 -- among them, which a fresh node runs after 001 too). Idempotent: a no-op on
 -- the schema 001 just created. No stored seal changes: no writer updates a
--- stored vector in place (a grid and a lyric set are written whole, unsealed).
+-- stored vector in place (a grid and a lyric set are written whole, by DELETE
+-- and INSERT).
 
 CREATE OR REPLACE FUNCTION seal_guard_embedding_segments() RETURNS trigger AS $$
 BEGIN

@@ -275,7 +275,8 @@ def test_a_holder_of_two_models_grids_of_a_track_serves_one_bundle_the_asker_tak
     another model beside its own) served every sealed segment as one bundle
     under the first's model and provenance; every asker's gate dropped it —
     duplicate windows, seals that do not verify under those fields — and,
-    no seal of it checking out as served, asked for it again at every sync.
+    not every seal of it checking out as served, asked for it again at every
+    sync.
     The holder serves the pinned model's grid alone: taken at the first
     walk, held at the next."""
     track = str(uuid.uuid4())
@@ -295,17 +296,21 @@ def test_a_holder_of_two_models_grids_of_a_track_serves_one_bundle_the_asker_tak
 
 
 def test_a_bundle_of_another_model_is_refused_once(conn, scratch_dsn):
-    """A grid in another model's space is none this node ranks with: the
+    """A grid in another model's space compares with none of this one's: the
     gate refuses an author's bundle of any model but the pinned one, as an
     older holder serves it, and remembers it by its seals (the model is in
     every one): no peer is asked for it again. A holder older than
     SYNC-SEAL-2 holding both models' grids serves them as one bundle, which
-    the gate drops as before and never remembers — none of its seals checks
-    out as served."""
+    the gate drops as before and never remembers — not every seal of it
+    checks out as served."""
     track = str(uuid.uuid4())
     with conn.cursor() as cur:
         cur.execute("INSERT INTO tracks (id, title) VALUES (%s, 'another model')", (track,))
     older = _Peer(conn, track, AUTHOR, model=OTHER_MODEL, any_model=True)
+    # under the CLAP's name, as a release that took a peer's word for the
+    # pair may hold it (db_migrate's zero-shot step names such a row): the
+    # name, which no seal covers, says nothing of whose the bundle is
+    older.payloads["segments"]["items"][0]["model_name"] = rs.SEGMENT_MODEL_NAME
     _walk(older, scratch_dsn, track)
     assert older.pulls == ["segments", "audio-features", "instruments"]
     assert _segments(conn, track) == 0

@@ -30,7 +30,9 @@ Content: the structural rows the records need (like the seed: albums,
 tracklists, credits, genres, descriptions), then EVERY sealed analysis
 record the node holds per sync category — segments, audio features,
 instruments, track↔recording bindings; its own and what it received, each
-under its author's seal, exactly what the node serves on the network. The
+under its author's seal, exactly what the node serves on the network (so
+not a grid of a model other than record_sig.SEGMENT_MODEL_UUID, since
+2026-12-21). The
 envelopes carry their records in each kind's format (record_sig), so a file
 written before the records' cutover of 2026-11-10 still reads: its segments
 import, its v3 features fail the gate. "What I

@@ -1507,8 +1507,8 @@ class SyncClient:
         claim this node would go on to redistribute unattributably. A bundle of
         any model but the one a segment is of (record_sig.SEGMENT_MODEL_UUID)
         is refused, its seals remembered (since 2026-12-21, SYNC-SEAL-2,
-        B-467): a grid in another space is none this node ranks with, and a
-        node holding one beside its own served both as one bundle. Returns
+        B-467): a grid in another space compares with none of this model's,
+        and a node holding one beside its own served both as one bundle. Returns
         the count of imported tracks; `authors` gains the author of every
         bundle whose seals all verified under one key."""
         batch_ok = self._batch_verifier(batches)
@@ -1533,11 +1533,13 @@ class SyncClient:
             if not _on_the_grid(item.get("segments"), prov["duration_seconds"]):
                 refuse(item, "segments off the grid", of_its_seals=True)
                 continue
-            if not _names_its_model(item):
-                refuse(item, "its model id is not its model name's")
-                continue
+            # Before the name, which no seal covers: a bundle of another
+            # model is its author's whatever name rides with it
             if item["model_uuid"].lower() != rs.SEGMENT_MODEL_UUID:
                 refuse(item, "a model this release does not compute", of_its_seals=True)
+                continue
+            if not _names_its_model(item):
+                refuse(item, "its model id is not its model name's")
                 continue
             segs, bad, of_its_seals = [], None, False
             for s in item.get("segments", []):

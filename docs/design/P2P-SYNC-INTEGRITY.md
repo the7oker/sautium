@@ -279,13 +279,13 @@ newer methodology no newer than the release computes (2026-11-10).
   SYNC-SEAL-2, B-467): a holder serves that model's grid of a track alone —
   the pull, the inventory's row, the carry's offer — and the import gate
   refuses a bundle of any other, remembering it by its seals (the model is
-  in every one), as the lyric gate holds its one model. Until then a holder
+  in every one), as the lyric gate takes its one model alone. Until then a holder
   of two models' grids of a track (a peer's bundle of another model taken
   beside its own) served every sealed segment as one bundle under the
   first's model and provenance, which every asker's gate dropped, at every
   sync. A holder of a release before 2026-12-21 still serves such a merged
   bundle until it updates; an asker drops it as before and never remembers
-  it (none of its seals checks out as served). A release that moves the
+  it (not every seal of it checks out as served). A release that moves the
   CLAP model moves `SEGMENT_MODEL_UUID` and `sync_client.GATE_REV` with it,
   or the refusals of the new model's bundles would stand for good.
 - **Per-record signatures, not batches.** Ed25519 signs at ~15–20k/s and

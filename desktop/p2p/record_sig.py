@@ -107,8 +107,8 @@ GRID_VERSION = 1
 
 # The one model a segment is of (config.embedding_model, the one CLAP
 # model_cache loads; pinned to them by test): a track's grid in another
-# model's space is none a node ranks with, so a holder serves this model's
-# grid alone and the import gate takes no other (SYNC-SEAL-2, B-467: a holder
+# model's space compares with no grid of this one, so a holder serves this
+# model's grid alone and the import gate takes no other (SYNC-SEAL-2, B-467: a holder
 # of two models' grids served them as one bundle under the first's fields,
 # and every asker dropped it at every sync). Its id is
 # uuid_utils.embedding_model_uuid of the name.
