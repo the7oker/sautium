@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="inotify")
 import library_watch  # noqa: E402
 import scanner  # noqa: E402
 from tests.test_library_reread_db import _clean, _flac, _rows, template  # noqa: E402,F401
-from tests.test_scan_unreachable import _wait_until, cur, library, main_module  # noqa: E402,F401
+from tests.test_scan_unreachable import _job_ended, _wait_until, cur, library, main_module  # noqa: E402,F401
 
 _MOUNTS = """\
 22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw
@@ -96,8 +96,7 @@ def watching(library, monkeypatch, cur, main_module):
     assert _watch()["state"] == library_watch.WATCHING
     yield reads
     library_watch.stop()
-    if main_module._scan_thread is not None:
-        main_module._scan_thread.join(60)        # its end, not `running`: test_scan_unreachable._job_ended
+    assert _job_ended(main_module)
 
 
 def _settled(main_module, check, timeout=60):
