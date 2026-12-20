@@ -160,12 +160,12 @@ RUN curl -fsSLo /tmp/opus.tar.gz https://downloads.xiph.org/releases/opus/opus-$
     && tar -xzf /tmp/opus.tar.gz -C /build/opus --strip-components=1 \
     && tar -xJf /tmp/ffmpeg.tar.xz -C /build/ffmpeg --strip-components=1 \
     && cd /build/opus \
-    && ./configure --prefix=/build/opus-prefix --disable-shared --enable-static \
-        --disable-doc --disable-extra-programs > /build/opus.log 2>&1 \
+    && opus_conf="--prefix=/build/opus-prefix --disable-shared --enable-static \
+        --disable-doc --disable-extra-programs" \
+    && ./configure $opus_conf > /build/opus.log 2>&1 \
     && make -j"$(nproc)" >> /build/opus.log 2>&1 && make install >> /build/opus.log 2>&1 \
     && cd /build/ffmpeg-build \
-    && PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig /build/ffmpeg/configure \
-        --prefix=/usr/local --pkg-config-flags=--static --enable-static --disable-shared \
+    && ff_conf="--prefix=/usr/local --pkg-config-flags=--static --enable-static --disable-shared \
         --disable-autodetect --enable-zlib --enable-bzlib --enable-libopus \
         --disable-programs --enable-ffmpeg --enable-ffprobe --disable-doc --disable-debug \
         --disable-decoder=libopus \
@@ -180,7 +180,8 @@ RUN curl -fsSLo /tmp/opus.tar.gz https://downloads.xiph.org/releases/opus/opus-$
         --enable-muxer=pcm_f32le,pcm_f64le,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_u8 \
         --disable-filters \
         --enable-filter=abuffer,abuffersink,aformat,anull,aresample,atrim,asetpts,afade,adelay,aeval,amerge \
-        --enable-filter=anoisesrc,sine,volume,buffer,buffersink,format,null,scale,trim,setpts \
+        --enable-filter=anoisesrc,sine,volume,buffer,buffersink,format,null,scale,trim,setpts" \
+    && PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig /build/ffmpeg/configure $ff_conf \
         > /build/ffmpeg-configure.log 2>&1 \
     && ! grep "did not match anything" /build/ffmpeg-configure.log \
     && make -j"$(nproc)" > /build/ffmpeg-make.log 2>&1 \
@@ -195,10 +196,12 @@ RUN curl -fsSLo /tmp/opus.tar.gz https://downloads.xiph.org/releases/opus/opus-$
     && printf '%s\n' \
         '[{"name": "FFmpeg", "version": "'"${FFMPEG_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
         '  "in": "ffmpeg, ffprobe", "source": {"url": "https://ffmpeg.org/releases/ffmpeg-'"${FFMPEG_VERSION}"'.tar.xz",' \
-        '  "sha256": "'"${FFMPEG_SHA256}"'"}},' \
+        '  "sha256": "'"${FFMPEG_SHA256}"'"},' \
+        '  "configure": "PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig /build/ffmpeg/configure '"$(echo $ff_conf)"'"},' \
         ' {"name": "Opus", "version": "'"${OPUS_VERSION}"'", "licence": "BSD-3-Clause", "copyleft": false,' \
         '  "in": "ffmpeg, ffprobe", "source": {"url": "https://downloads.xiph.org/releases/opus/opus-'"${OPUS_VERSION}"'.tar.gz",' \
-        '  "sha256": "'"${OPUS_SHA256}"'"}}]' > "$built/ffmpeg.json" \
+        '  "sha256": "'"${OPUS_SHA256}"'"},' \
+        '  "configure": "./configure '"$(echo $opus_conf)"'"}]' > "$built/ffmpeg.json" \
     && cd / && rm -rf /build /tmp/opus.tar.gz /tmp/ffmpeg.tar.xz \
     && /ffmpeg/usr/local/bin/ffmpeg -hide_banner -version | head -1
 
@@ -240,20 +243,22 @@ RUN curl -fsSLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FPCALC_F
     && tar -xJf /tmp/ffmpeg.tar.xz -C /build/ffmpeg --strip-components=1 \
     && tar -xzf /tmp/chromaprint.tar.gz -C /build/chromaprint --strip-components=1 \
     && cd /build/ffmpeg \
-    && ./configure --prefix=/build/ffmpeg-prefix --enable-static --disable-shared \
+    && ff_conf="--prefix=/build/ffmpeg-prefix --enable-static --disable-shared \
         --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-everything \
         --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc --disable-network \
         --enable-protocol=pipe --enable-demuxer=wav \
-        --enable-decoder=pcm_u8,pcm_s16le,pcm_s32le,pcm_f32le,pcm_f64le --enable-rdft \
-        > /build/ffmpeg-configure.log 2>&1 \
+        --enable-decoder=pcm_u8,pcm_s16le,pcm_s32le,pcm_f32le,pcm_f64le --enable-rdft" \
+    && ./configure $ff_conf > /build/ffmpeg-configure.log 2>&1 \
     && ! grep "did not match anything" /build/ffmpeg-configure.log \
     && make -j"$(nproc)" > /build/ffmpeg-make.log 2>&1 && make install > /build/ffmpeg-install.log 2>&1 \
     && cd /build/chromaprint-build \
-    && CFLAGS="$(dpkg-buildflags --get CFLAGS)" CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)" \
+    && export CFLAGS="$(dpkg-buildflags --get CFLAGS)" CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)" \
         LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" \
-        cmake /build/chromaprint -DCMAKE_BUILD_TYPE=None -DBUILD_TOOLS=ON -DBUILD_SHARED_LIBS=OFF \
-        -DBUILD_TESTS=OFF -DFFT_LIB=avfft -DFFMPEG_ROOT=/build/ffmpeg-prefix \
-        -DCMAKE_CXX_STANDARD_LIBRARIES="-lm -lpthread" > /build/chromaprint-cmake.log 2>&1 \
+    && cp_conf="-DCMAKE_BUILD_TYPE=None -DBUILD_TOOLS=ON -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TESTS=OFF -DFFT_LIB=avfft -DFFMPEG_ROOT=/build/ffmpeg-prefix" \
+    && cp_libs="-lm -lpthread" \
+    && cmake /build/chromaprint $cp_conf -DCMAKE_CXX_STANDARD_LIBRARIES="$cp_libs" \
+        > /build/chromaprint-cmake.log 2>&1 \
     && make -j"$(nproc)" > /build/chromaprint-make.log 2>&1 \
     && install -D -m 755 src/cmd/fpcalc /fpcalc/usr/local/bin/fpcalc \
     && strip /fpcalc/usr/local/bin/fpcalc \
@@ -265,10 +270,12 @@ RUN curl -fsSLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FPCALC_F
     && printf '%s\n' \
         '[{"name": "Chromaprint", "version": "'"${CHROMAPRINT_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
         '  "in": "fpcalc", "source": {"url": "https://github.com/acoustid/chromaprint/releases/download/v'"${CHROMAPRINT_VERSION}"'/chromaprint-'"${CHROMAPRINT_VERSION}"'.tar.gz",' \
-        '  "sha256": "'"${CHROMAPRINT_SHA256}"'"}},' \
+        '  "sha256": "'"${CHROMAPRINT_SHA256}"'"},' \
+        '  "configure": "CFLAGS='"'$CFLAGS'"' CXXFLAGS='"'$CXXFLAGS'"' LDFLAGS='"'$LDFLAGS'"' cmake /build/chromaprint '"$(echo $cp_conf)"' '"'-DCMAKE_CXX_STANDARD_LIBRARIES=$cp_libs'"'"},' \
         ' {"name": "FFmpeg", "version": "'"${FPCALC_FFMPEG_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
         '  "in": "fpcalc", "source": {"url": "https://ffmpeg.org/releases/ffmpeg-'"${FPCALC_FFMPEG_VERSION}"'.tar.xz",' \
-        '  "sha256": "'"${FPCALC_FFMPEG_SHA256}"'"}}]' > "$built/fpcalc.json" \
+        '  "sha256": "'"${FPCALC_FFMPEG_SHA256}"'"},' \
+        '  "configure": "./configure '"$(echo $ff_conf)"'"}]' > "$built/fpcalc.json" \
     && cd / && rm -rf /build /tmp/ffmpeg.tar.xz /tmp/chromaprint.tar.gz \
     && ldd /fpcalc/usr/local/bin/fpcalc \
     && /fpcalc/usr/local/bin/fpcalc -version

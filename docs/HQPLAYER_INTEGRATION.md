@@ -1922,8 +1922,17 @@ of 16 bytes and `data`, which HQPlayer opens as a stream (ffmpeg's own WAV
 carries `fact` and `LIST` chunks it skips by a seek, and does not open) — of
 32-bit float samples, the decoder's own: nothing clipped above full scale,
 nothing truncated (2026-12-01; until then a 24-bit FLAC that clipped them);
-a 32-bit integer source as such a WAV of its integers, lossless (Ubuntu
-22.04's ffmpeg and flac write no 32-bit FLAC). A FLAC cut is made by the fetch
+a 32-bit integer source as such a WAV of its integers, lossless (FFmpeg 9
+writes a 32-bit FLAC only as an experimental format; the image's FFmpeg 4.4
+until 2026-12-20 and Ubuntu's flac wrote none). A FLAC cut's frames are the
+encoder's: FFmpeg 4.4 wrote 4608 samples a frame at 44.1 kHz (32 768 for
+DSD64's 352.8 kHz PCM), FFmpeg 9 — the launchers' (Windows' 9.0.2, the macOS
+tools' 9.1) and the images' since 2026-12-20 (IMAGE-FFMPEG-1) — the frame the
+decoder or the filter hands it (measured: 4608 from an APE, 4096 from a DSF,
+1024 from a generated tone, 1098 after a resample to 48 kHz); each measured
+cut was one size but its last frame and decoded clean, and the proxy reads
+the size from the file, so a start at a second still lands on a frame's
+start. A FLAC cut is made by the fetch
 lane before the slot is handed (a start of it waits, the slot loading, as a
 start waits for bytes still to come; a long hi-res WAV is encoded whole
 first), kept in the transcode cache beside the CUE cuts under its one budget

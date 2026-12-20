@@ -924,7 +924,7 @@ def test_the_images_ffmpeg_is_the_macos_tools_build_from_the_same_pins():
         assert (url.replace("${" + version + "}", args[version]), args[digest]) == sources[name], name
     build = (REPO / "scripts" / "macos-tools" / "build.sh").read_text(encoding="utf-8")
     mac = _configure(_code(build[build.index("ff_conf=("):build.index("\n)\n", build.index("ff_conf=("))]))
-    linux = _configure(_code(stage[stage.index("/build/ffmpeg/configure"):stage.index("ffmpeg-configure.log")]))
+    linux = _configure(_code(stage[stage.index('ff_conf="'):stage.index("/build/ffmpeg/configure $ff_conf")]))
     assert mac == linux and "--enable-libopus" in linux and "--disable-encoders" in linux
     # every decoder and demuxer: a library's every format is read, only what the node writes is chosen
     assert not {flag for flag in linux if flag.startswith(("--disable-decoders", "--disable-demuxers",
@@ -942,14 +942,14 @@ def test_fpcalcs_ffmpeg_reads_the_nodes_pcm_and_nothing_else():
     stage = _stages(_dockerfile("Dockerfile.mac"))["fpcalc"]
     args = dict(re.findall(r"^ARG (\w+)=(\S+)$", stage, re.MULTILINE))
     assert args["CHROMAPRINT_VERSION"] == "1.5.1" and args["FPCALC_FFMPEG_VERSION"].startswith("4.4.")
-    configure = _configure(_code(stage[stage.index("./configure"):stage.index("ffmpeg-configure.log")]))
+    configure = _configure(_code(stage[stage.index('ff_conf="'):stage.index("./configure $ff_conf")]))
     assert {"--disable-everything", "--disable-autodetect", "--enable-protocol=pipe", "--enable-demuxer=wav",
             "--enable-rdft"} <= configure
     assert {flag for flag in configure if flag.startswith("--enable-") and "=" in flag} == {
         "--enable-protocol=pipe", "--enable-demuxer=wav",
         "--enable-decoder=pcm_u8,pcm_s16le,pcm_s32le,pcm_f32le,pcm_f64le"}
     for flag in ("-DCMAKE_BUILD_TYPE=None", "-DFFT_LIB=avfft", "-DBUILD_SHARED_LIBS=OFF",
-                 'CFLAGS="$(dpkg-buildflags --get CFLAGS)"'):
+                 'export CFLAGS="$(dpkg-buildflags --get CFLAGS)"'):
         assert flag in stage, flag
 
 
@@ -957,7 +957,9 @@ def test_what_the_tools_stages_build_is_listed_with_its_source():
     """The image's sources artifact holds the source of every copyleft
     component it carries: the stages write what they built — each
     component's version, licence and source tarball by URL and digest, the
-    ones they checked — where the image's inventory reads it
+    ones they checked, and the configure line it was built with, the very
+    words the build ran (a part linked statically can be built and linked
+    again from what ships) — where the image's inventory reads it
     (scripts/image_sources.py), and lay in the licence texts."""
     import json
     stages = _stages(_dockerfile("Dockerfile.mac"))
@@ -965,8 +967,13 @@ def test_what_the_tools_stages_build_is_listed_with_its_source():
                         ("fpcalc", {"Chromaprint": "CHROMAPRINT", "FFmpeg": "FPCALC_FFMPEG"})):
         stage = stages[name]
         args = dict(re.findall(r"^ARG (\w+)=(\S+)$", stage, re.MULTILINE))
-        written = stage[stage.index("printf '%s\\n'"):stage.index(f'> "$built/{name}.json"')]
-        listed = json.loads(subprocess.run(["sh", "-c", written.replace("\\\n", " ")], env=args, check=True,
+        code = _code(stage)
+        steps = [step.strip() for step in code[code.rindex("RUN "):].replace("\\\n", " ").split(" && ")]
+        # the stage's own words: its configure lines' variables, then the list it writes, run as the build runs them
+        script = [step for step in steps if re.match(r"export \w+=|[a-z_]+=", step)]
+        written = next(step for step in steps if step.startswith("printf '%s\\n'"))
+        script.append(written[:written.index(f'> "$built/{name}.json"')])
+        listed = json.loads(subprocess.run(["sh", "-c", " && ".join(script)], env=args, check=True,
                                            capture_output=True, text=True).stdout)
         assert {part["name"]: part["version"] for part in listed} == {
             part: args[f"{arg}_VERSION"] for part, arg in parts.items()}
@@ -975,6 +982,22 @@ def test_what_the_tools_stages_build_is_listed_with_its_source():
             assert part["source"]["sha256"] == args[f"{arg}_SHA256"]
             assert part["source"]["url"] in stage.replace(f"${{{arg}_VERSION}}", args[f"{arg}_VERSION"])
             assert part["copyleft"] == part["licence"].startswith("LGPL")
+        # each part's configure line is the one its build ran, every flag of it
+        ran = {step for step in steps if re.search(r"(configure|cmake /build/chromaprint) \$", step)}
+        assert len(ran) == 2, ran
+        for part in listed:
+            line = part["configure"]
+            assert line.startswith(("./configure --prefix=", "PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig "
+                                    "/build/ffmpeg/configure --prefix=", "CFLAGS='")), line
+            assert _configure(line) or "-DFFT_LIB=avfft" in line
+        configured = {part["name"]: part["configure"] for part in listed}
+        for variable, part in {"ffmpeg": {"ff_conf": "FFmpeg", "opus_conf": "Opus"},
+                               "fpcalc": {"ff_conf": "FFmpeg", "cp_conf": "Chromaprint"}}[name].items():
+            value = re.search(variable + r'="([^"]+)"', " ".join(steps)).group(1)
+            assert " ".join(value.split()) in configured[part], (name, variable)
+        if name == "fpcalc":
+            assert configured["Chromaprint"].endswith(" '-DCMAKE_CXX_STANDARD_LIBRARIES=-lm -lpthread'")
+            assert "-DFFMPEG_ROOT=/build/ffmpeg-prefix" in configured["Chromaprint"]
         assert f"/{name}/usr/local/share/doc/{name}" in stage
 
 

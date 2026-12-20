@@ -2912,7 +2912,9 @@ device on the network; none of them may hold for it more than a bound.
   its 120 s window, and the CPU architecture moved none. So
   `Dockerfile.mac` is `ubuntu:22.04`, as the release image is. Moving the
   release's base off FFmpeg 4.4 is a design question first, never a
-  routine bump.
+  routine bump. Since 2026-12-20 the base supplies neither tool (next
+  bullet): the FFmpeg the print rests on is the 4.4.9 inside fpcalc, and
+  moving that is the design question now.
 - **The image builds its own ffmpeg and fpcalc, and fpcalc reads the
   node's decode on a pipe** (2026-12-20, IMAGE-FFMPEG-1, the owner's option
   c with the pipe form). Ubuntu 22.04's FFmpeg was 4.4.2-0ubuntu0.22.04.1
@@ -2927,8 +2929,11 @@ device on the network; none of them may hold for it more than a bound.
   longer opens a file on a Docker node: `provenance._run_piped` hands it, on
   its stdin, a WAV of the source's own samples as the node's ffmpeg decodes
   them (ffprobe's sample format → the PCM of that width, up to 125 s or a
-  slice's own length), for a file, a CUE slice and a stream alike. The pipe
-  is the point: FFmpeg 6 and later resample otherwise than fpcalc's 4.4, so
+  slice's own length), for a file, a CUE slice and a stream alike; an
+  ffmpeg that ends in an error before fpcalc has its window (a read error
+  on a share, a kill) is no print, never the print of the part fpcalc got
+  (the process holds the pipe's writing end until it has asked whether
+  fpcalc still reads, `provenance._still_read`). The pipe is the point: FFmpeg 6 and later resample otherwise than fpcalc's 4.4, so
   fpcalc reading files through FFmpeg 9.1 printed 74 of the 338 reference
   files otherwise (by at most 0.0083: the same material, another address),
   and MAC-TOOLS-1's 11 025 Hz WAV would have done the same; given the

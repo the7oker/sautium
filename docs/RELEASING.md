@@ -459,8 +459,11 @@ from the tree, and the setup and the host agent say so.
   fpcalc (Chromaprint 1.5.1 over FFmpeg 4.4.9) are built in stages from
   upstream tarballs pinned by SHA-256, and each stage writes down what it
   built: a JSON list in `/usr/local/share/doc/sautium/built/`, each part
-  with its version, licence, copyleft or not, what holds it, and its source
-  by the URL and SHA-256 the stage checked. The list reads it as it is
+  with its version, licence, copyleft or not, what holds it, its source
+  by the URL and SHA-256 the stage checked, and the configure line it was
+  built with — the very words the build ran, from the one variable, so a
+  part linked statically (FFmpeg 4.4.9 in fpcalc) can be built and linked
+  again from what ships. The list reads it as it is
   written (`built`), and the copyleft parts' tarballs go into `/bundled/`
   by that digest — FFmpeg 9.1, FFmpeg 4.4.9 and Chromaprint 1.5.1; Opus is
   BSD and its text is in the image. `tag` refuses sources whose `/bundled/`

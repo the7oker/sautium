@@ -740,7 +740,7 @@ def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
             if part["copyleft"]:
                 item = {**part["source"], "file": urllib.parse.unquote(part["source"]["url"].rsplit("/", 1)[1])}
                 if wanted.setdefault(item["file"], item) != item:
-                    raise Refused(f"{variant}'s stages name two files {item['file']}: "
+                    raise Refused(f"{variant}: two sources take the file name {item['file']}: "
                                   f"{wanted[item['file']]['url']} and {item['url']}")
     if unknown:
         raise Refused(f"{variant} carries libraries {BUNDLED_TABLE.name} does not identify — a published image's "

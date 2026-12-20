@@ -41,6 +41,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -433,7 +434,7 @@ def _probe_verdict(path: Optional[str], absent: str) -> Fingerprinter:
     except subprocess.CalledProcessError as e:
         said = (e.stderr or "").strip().splitlines()
         return Fingerprinter("failed", path, f"exit {e.returncode}" + (f": {said[-1]}" if said else ""))
-    except (subprocess.SubprocessError, OSError) as e:
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
         return Fingerprinter("failed", path, str(e))
     if not fingerprint:
         return Fingerprinter("failed", path, "no fingerprint printed")
@@ -567,8 +568,10 @@ def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
     """fpcalc's print of `path` (or of its slice) as the node's ffmpeg decodes
     it, piped: no file written whatever the rate — a DSD128 file's window is
     705 MB of samples. fpcalc stops reading at its window's end, and the
-    ffmpeg still writing then ends on the broken pipe: fpcalc's outcome is
-    the print's. Raises as _run_fpcalc does."""
+    ffmpeg still writing then ends on the broken pipe; an ffmpeg that ends
+    otherwise before fpcalc has its window (a read error, a kill) is no
+    print — fpcalc would print the part it got, another address. Raises as
+    _run_fpcalc does."""
     sample_format = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_fmt",
          "-of", "csv=p=0", path],
@@ -584,32 +587,56 @@ def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
     decode += ["-i", path, "-map", "0:a:0", "-t", f"{seconds:.6f}", "-c:a", _PCM[sample_format],
                "-f", "wav", "-"]
     pcm_in, pcm_out = os.pipe()
-    try:
-        reader = subprocess.Popen([fpcalc, "-plain", "-length", str(material.FPCALC_SECONDS), "-"],
-                                  stdin=pcm_in, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except BaseException:
-        os.close(pcm_out)
-        raise
-    finally:
-        os.close(pcm_in)
-    with reader:
+    # fpcalc's words go to a file: a pipe nobody reads while ffmpeg runs would stop fpcalc at 64 KB of them
+    with tempfile.TemporaryFile() as fpcalc_said:
         try:
-            try:
-                decoded = subprocess.run(decode, stdin=subprocess.DEVNULL, stdout=pcm_out,
-                                         stderr=subprocess.PIPE, timeout=300)
-            finally:
-                os.close(pcm_out)
-            out, err = reader.communicate(timeout=60)
+            reader = subprocess.Popen([fpcalc, "-plain", "-length", str(material.FPCALC_SECONDS), "-"],
+                                      stdin=pcm_in, stdout=subprocess.PIPE, stderr=fpcalc_said)
         except BaseException:
-            reader.kill()
+            os.close(pcm_out)
             raise
+        finally:
+            os.close(pcm_in)
+        with reader:
+            try:
+                try:
+                    decoded = subprocess.run(decode, stdin=subprocess.DEVNULL, stdout=pcm_out,
+                                             stderr=subprocess.PIPE, timeout=300)
+                    cut_short = decoded.returncode != 0 and _still_read(pcm_out)
+                finally:
+                    os.close(pcm_out)
+                if cut_short:
+                    reader.kill()
+                out, _ = reader.communicate(timeout=60)
+            except BaseException:
+                reader.kill()
+                raise
+        fpcalc_said.seek(0)
+        said = fpcalc_said.read().decode("utf-8", "replace").strip()
+    told = decoded.stderr.decode("utf-8", "replace").strip().splitlines()
+    ffmpeg_said = f"ffmpeg exit {decoded.returncode}" + (f": {told[-1]}" if told else "")
+    if cut_short:
+        raise subprocess.CalledProcessError(decoded.returncode, decode, out, ffmpeg_said)
     if reader.returncode:
-        said = err.decode("utf-8", "replace").strip()
         if decoded.returncode:
-            told = decoded.stderr.decode("utf-8", "replace").strip().splitlines()
-            said += f"\nffmpeg exit {decoded.returncode}" + (f": {told[-1]}" if told else "")
+            said += "\n" + ffmpeg_said
         raise subprocess.CalledProcessError(reader.returncode, [fpcalc, "-"], out, said)
     return out.decode("utf-8", "replace").strip()
+
+
+def _still_read(pcm_out: int) -> bool:
+    """Whether fpcalc still reads the pipe — so an ffmpeg that ended in an
+    error left it short of its window. This process holds the pipe's writing
+    end until it has asked, so fpcalc has seen no end of its input: it has
+    let go of the pipe only if it stopped on its own (its window read, or
+    its own failure, which its exit says). A write to a pipe nobody reads
+    fails (EPIPE; EINVAL on Windows); one byte to a pipe still read is
+    taken, and that fpcalc is killed unheard."""
+    try:
+        os.write(pcm_out, b"\0")
+    except OSError:
+        return False
+    return True
 
 
 def _piped_print(fpcalc: str, local_path: str, cue_start, cue_end) -> Optional[str]:

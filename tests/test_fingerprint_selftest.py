@@ -316,8 +316,8 @@ def test_this_fpcalc_fingerprints_the_probe_as_the_release(monkeypatch):
 @needs_the_tools
 def test_a_long_file_prints_though_its_decode_ends_on_the_broken_pipe(monkeypatch, tmp_path, caplog):
     """fpcalc stops reading at its window's end; the ffmpeg still writing then
-    fails on the pipe (exit 224 here), and the print is fpcalc's. A file
-    ffmpeg cannot open is no print, said."""
+    fails on the pipe (exit 224 here), and the print is fpcalc's. A file the
+    node cannot read is no print, said."""
     import subprocess
     monkeypatch.setattr(provenance, "_verdicts", {})
     monkeypatch.delenv("FPCALC", raising=False)
@@ -329,3 +329,38 @@ def test_a_long_file_prints_though_its_decode_ends_on_the_broken_pipe(monkeypatc
     assert len(provenance.material.decode(printed)) > 900         # 120 s of items, not a cut-short read
     assert provenance.chromaprint_file(str(tmp_path / "gone.flac")) is None
     assert "no fingerprint for" in caplog.text and "gone.flac" in caplog.text
+
+
+@needs_the_tools
+@pytest.mark.parametrize("written, printed", [
+    ("head -c 7056044", False),     # 40 s of the window, then an error: fpcalc would print those 40 s
+    ("cat", True),                   # the whole window and more: the error comes after fpcalc stopped reading
+])
+def test_a_decode_that_ends_in_an_error_short_of_fpcalcs_window_is_no_print(monkeypatch, tmp_path, caplog,
+                                                                         written, printed):
+    """An ffmpeg that ends in an error (a read error on a share, a kill)
+    while fpcalc still reads its window would leave fpcalc the part it got
+    and a print of it — another address than every other node's. That is
+    no print, said with ffmpeg's words; an error after fpcalc stopped
+    reading is no matter, the print fpcalc's."""
+    import subprocess
+    fpcalc = shutil.which("fpcalc")
+    long, pcm = tmp_path / "long.flac", tmp_path / "long.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=200:c=pink:r=44100:a=0.3",
+                    "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", str(long)], check=True, timeout=120)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(long), "-t", "125", "-c:a", "pcm_s16le", "-f", "wav",
+                    str(pcm)], check=True, timeout=120)
+    whole = provenance._run_piped(fpcalc, str(long))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    _tool(tools / "ffprobe", "echo s16\n")
+    _tool(tools / "ffmpeg", f"{written} {pcm}\necho 'read error' >&2\nexit 1\n")
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    if printed:
+        assert provenance._piped_print(fpcalc, str(long), None, None) == whole
+    else:
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            provenance._run_piped(fpcalc, str(long))
+        assert refused.value.cmd[0] == "ffmpeg" and refused.value.stderr == "ffmpeg exit 1: read error"
+        assert provenance._piped_print(fpcalc, str(long), None, None) is None
+        assert "no fingerprint for" in caplog.text and "ffmpeg exit 1: read error" in caplog.text

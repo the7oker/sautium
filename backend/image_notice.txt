@@ -18,8 +18,9 @@ Every component keeps its own licence. Where each lies in this image:
   /usr/local/share/doc/fpcalc/
       fpcalc: Chromaprint's licence, and that of the FFmpeg linked in
   /usr/local/share/doc/sautium/built/
-      what those three were built from: each part's version, licence and
-      source tarball, by its SHA-256
+      what those three were built from: each part's version, licence,
+      source tarball (by its SHA-256) and the configure line it was built
+      with
   /usr/local/lib/python3.11/LICENSE.txt
       CPython
   /usr/local/lib/python3.11/site-packages/<package>-<version>.dist-info/
