@@ -3625,7 +3625,10 @@ class _Building:
         self.ab, self.name, self.seconds = ab, name, seconds
         # `runs`: it plays that long first and then sticks — no build's silence
         # `gone`: that many seconds from Play it is gone for good, past the
-        # link's reconnect pauses (the kernel ended it and nothing starts it)
+        # link's reconnect pauses (the kernel ended it and nothing starts it):
+        # powered off as the sitting finds it gone, so the attach at the
+        # hold's release finds no HQPlayer either and the put-back stays
+        # owed — answered there, it was put back under the test's read (B-526)
         self.runs, self.gone, self.gone_at, self.since = runs, gone, None, 0.0
         # restarted out of the build that many seconds from Play — or
         # "limit": as the ask after the first silent one ends, the build
@@ -3640,15 +3643,13 @@ class _Building:
     def __call__(self, method, *args, **kw):
         from playback import hqp_benchmark as bench
         fake, clock = self.ab.fake, self.ab.clock
-        if self.gone_at is not None and clock.monotonic() >= self.gone_at:
-            raise bench._Lost(f"{method}: connection refused")
+        self._if_gone(method)
         if self.until is not None and self.since <= clock.monotonic() < self.until:
             wait = self.real.c.waits.get({"get_status": "Status", "pause": "Pause"}.get(method),
                                          self.real.c.timeout)
             ends = min(t for t in (self.until, self.restart_at, self.gone_at) if t is not None)
             clock.sleep(min(wait, ends - clock.monotonic()))
-            if self.gone_at is not None and clock.monotonic() >= self.gone_at:
-                raise bench._Lost(f"{method}: connection refused")
+            self._if_gone(method)
             if (self.restarted == "limit" and self.silent
                     or self.restart_at is not None and clock.monotonic() >= self.restart_at):
                 self.until, self.restart_at, self.restarted, self.late = clock.monotonic(), None, None, []
@@ -3680,6 +3681,12 @@ class _Building:
                 self.gone_at = clock.monotonic() + self.gone
             fake.params[playing].b = 0.05       # built once, it starts at once the next time
         return out
+
+    def _if_gone(self, method):
+        from playback import hqp_benchmark as bench
+        if self.gone_at is not None and self.ab.clock.monotonic() >= self.gone_at:
+            self.ab.fake.close()
+            raise bench._Lost(f"{method}: connection refused")
 
     def __getattr__(self, name):
         return getattr(self.real, name)
