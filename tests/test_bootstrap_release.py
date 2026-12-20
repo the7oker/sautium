@@ -120,6 +120,7 @@ def macos(tmp_path, monkeypatch, origin):
     monkeypatch.setattr(boot, "PAYLOAD", root)
     monkeypatch.setattr(boot, "PAYLOAD_SIGNERS", root / "desktop" / "release_signers")
     monkeypatch.setattr(boot, "RUNTIME_PYTHON", Path(sys.executable))
+    monkeypatch.setattr(boot, "GIT", Path(shutil.which("git")))
     return boot
 
 
@@ -317,7 +318,6 @@ def _run_worker(boot, monkeypatch, calls, keep_deps=False):
     monkeypatch.setattr(boot, "sync_payload", lambda report: calls.append(("sync", None)))
     monkeypatch.setattr(boot, "reconcile_clone", lambda report: calls.append(("reconcile", None)))
     monkeypatch.setattr(boot, "install_runtime", lambda report: calls.append(("runtime", None)), raising=False)
-    monkeypatch.setattr(boot, "find_brew", lambda: "/opt/homebrew/bin/brew", raising=False)
     threads = []
     real = threading.Thread
     monkeypatch.setattr(boot.threading, "Thread", lambda **kw: threads.append(real(**kw)) or threads[-1])
@@ -377,3 +377,46 @@ def test_the_macos_runtime_is_in_place_before_the_payloads_packages(macos, monke
     calls = []
     _run_worker(macos, monkeypatch, calls)
     assert [step[0] for step in calls] == ["runtime", "deps", "sync", "deps"]
+
+
+# -- a Mac's own git (desktop/macos_tools) -----------------------------------------------
+
+def test_a_macs_first_clone_fetches_our_git_with_the_payloads_code_first(macos, monkeypatch, tmp_path):
+    """No Homebrew, no command line tools: the payload's macos_tools on the
+    installed runtime puts git in the data root before the clone runs it."""
+    monkeypatch.setattr(macos, "GIT", tmp_path / "share" / "Sautium" / "tools" / "git" / "bin" / "git")
+    ran = []
+    monkeypatch.setattr(macos, "run_streamed", lambda cmd, report, cwd=None, ok=(0,): ran.append((cmd, cwd)) or 0)
+    macos.install_tools(lambda _: None)
+    assert ran == [([macos.RUNTIME_PYTHON, "-B", "-m", "desktop.macos_tools", macos.ROOT], macos.PAYLOAD)]
+    macos.GIT.parent.mkdir(parents=True)
+    macos.GIT.write_text("")
+    macos.install_tools(lambda _: None)
+    assert len(ran) == 1                                  # there: the launcher keeps it current
+
+
+def test_a_mac_whose_git_cannot_be_fetched_runs_the_bundled_copy(macos, monkeypatch, tmp_path):
+    monkeypatch.setattr(macos, "GIT", tmp_path / "no-such-git")
+    def offline(cmd, report, cwd=None, ok=(0,)):
+        raise RuntimeError("python3 failed (exit 1)")
+    monkeypatch.setattr(macos, "run_streamed", offline)
+    assert macos.clone_tree(lambda _: None) is False
+    assert "no git (python3 failed (exit 1)) — falling back to the bundled copy" in macos.LOG_PATH.read_text()
+
+
+def test_a_reinstall_over_a_macs_clone_brings_our_git_before_the_payloads_updater_runs(macos, monkeypatch):
+    _a_clone(macos)
+    calls = []
+    monkeypatch.setattr(macos, "install_tools", lambda report: calls.append(("tools", None)))
+    _run_worker(macos, monkeypatch, calls)
+    assert calls == [("runtime", None), ("deps", macos.PAYLOAD), ("tools", None), ("reconcile", None),
+                     ("deps", macos.APP_DIR)]
+
+
+def test_every_git_a_mac_runs_is_ours(macos, monkeypatch):
+    monkeypatch.setattr(macos, "GIT", macos.TOOLS / "git" / "bin" / "git")
+    ours = [str(macos.TOOLS / "git" / "bin"), str(macos.TOOLS / "bin")]
+    monkeypatch.setenv("PATH", f"/usr/bin:{ours[1]}:/bin")
+    macos.tools_first_on_path()
+    import os
+    assert os.environ["PATH"].split(os.pathsep) == ours + ["/usr/bin", "/bin"]

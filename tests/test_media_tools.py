@@ -1,4 +1,5 @@
-"""Media tools from upstream's zip (desktop/db_init._download_tool).
+"""Media tools from upstream's archive (desktop/db_init._download_tool), a
+Mac's own ffmpeg and git (desktop/macos_tools) and Node (install_node).
 
 Every backend start installs a missing tool, and the next start only asks
 whether the file exists — so an installed binary must be a whole one, and
@@ -6,11 +7,19 @@ executable: zipfile drops the archive's mode bits. The archive is a local
 file:// URL, pinned with its digest as desktop/downloads pins upstream's;
 the download path is the same urlopen."""
 
+import ast
 import hashlib
+import io
 import os
+import tarfile
 import zipfile
+from pathlib import Path
 
-from desktop import db_init, downloads, utils
+import pytest
+
+from desktop import config_manager, db_init, downloads, macos_tools, utils
+
+REPO = Path(__file__).resolve().parent.parent
 
 
 def _pin(monkeypatch, name, archive, digest=None):
@@ -35,7 +44,7 @@ def test_a_downloaded_tool_lands_whole_and_executable(tmp_path, monkeypatch):
     assert not list(bin_dir.glob("*.part"))
     assert not (root / "_deno_download.zip").exists()
     monkeypatch.setattr(db_init, "IS_MACOS", True)
-    assert db_init.media_tool_dirs()[0] == str(bin_dir)        # ahead of Homebrew's
+    assert str(bin_dir) in db_init.media_tool_dirs()
 
 
 def test_an_archive_that_is_not_the_pinned_file_is_never_opened(tmp_path, monkeypatch):
@@ -51,3 +60,180 @@ def test_an_archive_that_is_not_the_pinned_file_is_never_opened(tmp_path, monkey
     assert not db_init._download_tool("deno", "deno-test")
     assert not (root / "deno" / "bin" / "deno").exists()
     assert sorted(p.name for p in root.rglob("*") if p.is_file()) == []
+
+
+def _tar(path: Path, files: dict, links: dict = None, mode="w:xz") -> Path:
+    """A tar archive of `files` {name: text} (executable) and `links`
+    {name: target}."""
+    with tarfile.open(path, mode) as tar:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            tar.addfile(info, io.BytesIO(data))
+        for name, target in (links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.SYMTYPE, target
+            tar.addfile(info)
+    return path
+
+
+TOOLS = {"bin/ffmpeg": "#!/bin/sh\necho ffmpeg 1\n", "bin/ffprobe": "#!/bin/sh\n",
+         "git/bin/git": "#!/bin/sh\necho git\n", "README.txt": "ours\n"}
+
+
+@pytest.fixture
+def mac(tmp_path, monkeypatch):
+    """A Mac's data root and tree, the tools' pin for this interpreter's
+    arch pointed at local archives."""
+    data, tree = tmp_path / "data", tmp_path / "tree"
+    data.mkdir()
+    tree.mkdir()
+    monkeypatch.setattr(config_manager, "get_data_dir", lambda: data)
+    monkeypatch.setattr(utils, "get_project_root", lambda: tree)
+    monkeypatch.setattr(db_init, "IS_MACOS", True)
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    return type("Mac", (), {"data": data, "tree": tree, "tmp": tmp_path})
+
+
+def test_a_macs_tools_are_put_in_place_whole_with_their_pin(mac, monkeypatch):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", TOOLS,
+                                                  {"git/libexec/git-core/git": "../../bin/git"}))
+    assert not macos_tools.current(mac.data)
+    assert macos_tools.ensure(mac.data)
+    tools = mac.data / "tools"
+    assert (tools / "bin" / "ffmpeg").read_text() == TOOLS["bin/ffmpeg"]
+    assert os.access(tools / "git" / "bin" / "git", os.X_OK)
+    assert (tools / "git" / "libexec" / "git-core" / "git").resolve() == (tools / "git" / "bin" / "git").resolve()
+    assert macos_tools.current(mac.data)
+    # Nothing beside the folder: the archive, the unpacked copy, the old one
+    assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
+    assert macos_tools.path_dirs(mac.data) == [str(tools / "bin"), str(tools / "git" / "bin")]
+
+
+def test_a_moved_pin_replaces_the_folder_and_a_kept_one_downloads_nothing(mac, monkeypatch):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", {**TOOLS, "bin/old": "x"}))
+    assert macos_tools.ensure(mac.data)
+    _pin(monkeypatch, macos_tools.artifact(),
+         _tar(mac.tmp / "t2.tar.xz", {**TOOLS, "bin/ffmpeg": "#!/bin/sh\necho ffmpeg 2\n"}))
+    assert not macos_tools.current(mac.data)
+    assert macos_tools.ensure(mac.data)
+    tools = mac.data / "tools"
+    assert (tools / "bin" / "ffmpeg").read_text() == "#!/bin/sh\necho ffmpeg 2\n"
+    assert not (tools / "bin" / "old").exists()
+    assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
+    (mac.tmp / "t2.tar.xz").unlink()       # current: never fetched again
+    assert macos_tools.ensure(mac.data)
+
+
+def test_an_archive_that_is_not_the_pinned_file_leaves_the_tools_there(mac, monkeypatch):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", TOOLS))
+    assert macos_tools.ensure(mac.data)
+    said = []
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t2.tar.xz", {"bin/ffmpeg": "evil"}),
+         digest="0" * 64)
+    assert not macos_tools.ensure(mac.data, said.append)
+    assert (mac.data / "tools" / "bin" / "ffmpeg").read_text() == TOOLS["bin/ffmpeg"]
+    assert said[-1].startswith("ffmpeg and git download failed")
+    assert sorted(p.name for p in mac.data.iterdir()) == ["tools"]
+
+
+@pytest.mark.parametrize("links", [{"git/bin/x": "/etc/passwd"}, {"git/bin/x": "../../../../outside"}])
+def test_a_link_out_of_the_folder_is_refused_and_leaves_nothing(mac, monkeypatch, links):
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t1.tar.xz", TOOLS, links))
+    assert not macos_tools.ensure(mac.data)
+    assert list(mac.data.iterdir()) == []
+
+
+def test_the_architecture_is_the_interpreters(monkeypatch):
+    monkeypatch.setattr(macos_tools.platform, "machine", lambda: "arm64")
+    assert macos_tools.artifact() == "macos-tools-arm64"
+    monkeypatch.setattr(macos_tools.platform, "machine", lambda: "x86_64")     # under Rosetta too
+    assert macos_tools.artifact() == "macos-tools-x86_64"
+    assert {"macos-tools-arm64", "macos-tools-x86_64", "fpcalc-macos",
+            "node-macos-arm64", "node-macos-x86_64"} <= set(downloads.ARTIFACTS)
+
+
+def test_a_mac_takes_its_fingerprinter_from_the_pin_never_from_path(mac, monkeypatch):
+    """The fingerprint is the content address: an fpcalc on PATH (Homebrew's
+    1.6, which prints a fifth of a library otherwise) is never taken."""
+    elsewhere = mac.tmp / "homebrew" / "bin"
+    elsewhere.mkdir(parents=True)
+    for tool in ("fpcalc", "ffmpeg", "deno"):
+        (elsewhere / tool).write_text("#!/bin/sh\n")
+        (elsewhere / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", str(elsewhere))
+    _pin(monkeypatch, macos_tools.artifact(), _tar(mac.tmp / "t.tar.xz", TOOLS))
+    _pin(monkeypatch, "fpcalc-macos", _tar(
+        mac.tmp / "fp.tar.gz", {"chromaprint-fpcalc-1.5.1-macos-universal/fpcalc": "#!/bin/sh\necho 1.5.1\n"},
+        mode="w:gz"))
+
+    assert db_init.ensure_media_tools() == {"ffmpeg": True, "fpcalc": True, "deno": True}
+    fpcalc = mac.tree / "fpcalc" / "bin" / "fpcalc"
+    assert fpcalc.read_text() == "#!/bin/sh\necho 1.5.1\n" and os.access(fpcalc, os.X_OK)
+    assert (mac.data / "tools" / "bin" / "ffmpeg").exists()
+    assert not (mac.tree / "deno").exists()          # deno from PATH is anyone's
+    assert db_init.media_tool_dirs() == [
+        str(mac.data / "tools" / "bin"), str(mac.data / "tools" / "git" / "bin"),
+        str(mac.tree / "fpcalc" / "bin"), str(mac.tree / "deno" / "bin"), str(mac.tree / "node" / "bin")]
+
+
+def test_a_gui_launch_puts_sautiums_tools_first_then_homebrews(mac, monkeypatch):
+    monkeypatch.setattr(utils.sys, "platform", "darwin")
+    monkeypatch.setattr(utils, "_MACOS_TOOL_DIRS", (str(mac.tmp),))
+    ours = db_init.media_tool_dirs()
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", ours[0], "/bin"]))
+    utils.repair_gui_path()
+    assert os.environ["PATH"].split(os.pathsep) == ours + [str(mac.tmp), "/usr/bin", "/bin"]
+
+
+def test_node_comes_from_nodejs_orgs_tarball_on_a_mac(mac, monkeypatch):
+    monkeypatch.setattr(utils, "detect_node_version", lambda: None)
+    monkeypatch.setattr(db_init.platform, "machine", lambda: "arm64")
+    top = "node-v22.23.2-darwin-arm64/"
+    _pin(monkeypatch, "node-macos-arm64", _tar(
+        mac.tmp / "node.tar.xz",
+        {top + "bin/node": "#!/bin/sh\necho v22\n", top + "lib/node_modules/npm/bin/npm-cli.js": "//\n"},
+        {top + "bin/npm": "../lib/node_modules/npm/bin/npm-cli.js"}))
+    said = []
+    assert db_init.install_node(said.append)
+    node = mac.tree / "node"
+    assert os.access(node / "bin" / "node", os.X_OK)
+    assert (node / "bin" / "npm").resolve() == (node / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js").resolve()
+    assert said == ["Downloading Node.js (~27 MB)..."]
+    assert sorted(p.name for p in mac.tree.iterdir()) == ["node"]
+    monkeypatch.setattr(utils.sys, "platform", "darwin")
+    assert utils.get_bundled_node_dir() == node
+    assert utils.get_node_executable() == node / "bin" / "node"
+    assert utils.get_npm_executable() == node / "bin" / "npm"
+
+
+def _runs(node: ast.AST, program: str) -> bool:
+    """A literal command line whose program is `program` — a list or tuple
+    that starts with it and carries an option, as an argv does (a tuple of
+    format names does not) — or a `which` of it."""
+    if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+        first, rest = node.elts[0], node.elts[1:]
+        return (isinstance(first, ast.Constant) and first.value == program
+                and any(isinstance(e, ast.Constant) and isinstance(e.value, str)
+                        and e.value.startswith("-") for e in rest))
+    if isinstance(node, ast.Call) and node.args:
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+        arg = node.args[0]
+        return name in ("which", "_which_tool", "_which") and isinstance(arg, ast.Constant) and arg.value == program
+    return False
+
+
+def test_nothing_runs_the_flac_command_line_tool():
+    """FLAC is ffmpeg's own encoder and decoder everywhere: the flac and
+    metaflac programs were installed and never run (B-514), so neither is
+    downloaded any more."""
+    found = []
+    for folder in ("backend", "desktop", "mcp", "scripts"):
+        for path in (REPO / folder).rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            found += [f"{path.relative_to(REPO)}:{n.lineno}" for n in ast.walk(tree)
+                      if _runs(n, "flac") or _runs(n, "metaflac")]
+    assert found == []
+    assert "flac" not in downloads.ARTIFACTS
+    assert "flac" not in [tool for tool, *_ in db_init._MEDIA_TOOLS]

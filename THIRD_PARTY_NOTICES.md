@@ -16,14 +16,15 @@ models are downloaded from Hugging Face on first use.
 |---|---|---|---|
 | CPython 3.12 (python-build-standalone) | github.com/astral-sh/python-build-standalone | PSF-2.0; statically linked components (OpenSSL, Tcl/Tk, libffi, SQLite, zlib, bzip2, xz) under their own licences, see the distribution's `LICENSE.txt` | the launcher's interpreter, carried by the macOS bundle and the Windows installer; on Windows a copy of its `pythonw.exe` runs as `Sautium.exe` with Sautium's icon and version strings, the PSF copyright notice retained |
 | MinGit (Git for Windows) | github.com/git-for-windows/git | GPL-2.0-only | carried by the Windows installer; run as a separate process to clone and update the tree |
+| git 2.56.1, Sautium's macOS build | git-scm.com (kernel.org's tarball), built unmodified by `scripts/macos-tools/build.sh`; published with its source as the GitHub release `macos-tools-<N>` | GPL-2.0-only | downloaded by the macOS app at its first start; run as a separate process to clone and update the tree |
 | PostgreSQL | get.enterprisedb.com (Windows zip) / Homebrew (macOS) | PostgreSQL License | database server |
 | pgvector | github.com/andreiramani/pgvector_pgsql_windows / Homebrew | PostgreSQL License | vector index extension |
 | Python 3.12 (embeddable) | python.org | PSF-2.0 | the backend's interpreter on Windows |
-| FFmpeg 9.0.2 ("essentials" build) | gyan.dev, from github.com/GyanD/codexffmpeg | GPL-3.0 (this build) | run as a separate process for decoding, slicing and transcoding; sources for the build are published by gyan.dev |
-| flac 1.4.3 | xiph.org | flac tool GPL-2.0-or-later; libFLAC BSD-3-Clause | run as a separate process |
-| fpcalc (Chromaprint 1.5.1) | acoustid.org/chromaprint | LGPL-2.1-or-later | run as a separate process; fingerprints are computed locally |
+| FFmpeg 9.0.2 ("essentials" build) | gyan.dev, from github.com/GyanD/codexffmpeg | GPL-3.0 (this build) | Windows; run as a separate process for decoding, slicing and transcoding; sources for the build are published by gyan.dev |
+| FFmpeg 9.1 with libopus 1.6.1, Sautium's macOS build | ffmpeg.org and opus-codec.org tarballs, built unmodified by `scripts/macos-tools/build.sh` (no `--enable-gpl`, nothing nonfree; libopus linked statically); published with the sources and the configure line as the GitHub release `macos-tools-<N>` | FFmpeg LGPL-2.1-or-later; libopus BSD-3-Clause | macOS; run as a separate process for decoding, slicing and transcoding |
+| fpcalc (Chromaprint 1.5.1), Chromaprint's own builds | acoustid.org/chromaprint, from github.com/acoustid/chromaprint releases | LGPL-2.1-or-later (with FFmpeg 4.4, LGPL, linked statically by Chromaprint's build) | run as a separate process; fingerprints are computed locally |
 | Deno 2.9.8 | deno.com, from github.com/denoland/deno | MIT | JavaScript runtime for yt-dlp's player-challenge solver |
-| Node.js | nodejs.org | MIT | runtime for the optional AI-agent CLIs |
+| Node.js 22 | nodejs.org | MIT (bundled components under their own licences, see its `LICENSE`) | runtime for the optional AI-agent CLIs |
 | yt-dlp, its own build (with yt-dlp-ejs) | github.com/yt-dlp/yt-dlp, stable releases, checked against its release key | Unlicense; the build bundles GPL-3.0-or-later code, which makes the build GPL-3.0-or-later | the built-in YouTube provider: downloaded by the node, run as a separate process |
 | PyTorch wheels | download.pytorch.org | BSD-3-Clause; a CUDA build pulls NVIDIA's runtime libraries (the `nvidia-*` wheels) under NVIDIA's licence | installed by pip |
 

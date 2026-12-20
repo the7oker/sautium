@@ -1,0 +1,8 @@
+# The sources Sautium's macOS tools are built from (scripts/macos-tools/build.sh):
+# name, URL and sha256 — each checked against what its publisher signs (FFmpeg's
+# release key, kernel.org's checksum autosigner; xiph.org's SHA256SUMS) when it
+# was pinned, and against this sha256 from then on. The tarballs themselves
+# travel beside the archives as the release's sources asset.
+ffmpeg      https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz                                              1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+opus        https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz                                 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+git         https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz                     f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f

@@ -1160,9 +1160,9 @@ class SetupWizard(ctk.CTkToplevel):
     def _render_node_missing(self, on_refresh) -> None:
         """Both agents are npm packages, so both stall on the same missing
         Node — one panel serves both. Setup installs it the way it installs
-        PostgreSQL and ffmpeg — Homebrew on macOS, the official zip beside
-        the other tools on Windows (db_init.install_node) — not by asking
-        the user to open a terminal and paste."""
+        ffmpeg — nodejs.org's own build, beside the other tools
+        (db_init.install_node) — not by asking the user to open a terminal
+        and paste."""
         ctk.CTkLabel(
             self._provider_fields_frame,
             text="Node.js 18+ is required.",
@@ -1171,9 +1171,8 @@ class SetupWizard(ctk.CTkToplevel):
         ).pack(anchor="w")
         ctk.CTkLabel(
             self._provider_fields_frame,
-            text=("Sautium installs it through Homebrew — about a minute."
-                  if sys.platform == "darwin" else
-                  "Sautium downloads it from nodejs.org — about 35 MB."),
+            text=("Sautium downloads it from nodejs.org — about "
+                  + ("27 MB." if sys.platform == "darwin" else "35 MB.")),
             text_color="gray",
         ).pack(anchor="w", pady=(2, 5))
         self._node_install_status = ctk.CTkLabel(
@@ -1219,9 +1218,7 @@ class SetupWizard(ctk.CTkToplevel):
             return
         self._node_install_btn.configure(state="normal", text="Install Node.js")
         self._node_install_status.configure(
-            text=("Install failed. Run `brew install node` in Terminal, then Refresh."
-                  if sys.platform == "darwin" else
-                  "Install failed. Check the connection, or install Node.js 18+ "
+            text=("Install failed. Check the connection, or install Node.js 18+ "
                   "from nodejs.org, then Refresh."),
             text_color="red",
         )
@@ -1863,117 +1860,8 @@ class SetupWizard(ctk.CTkToplevel):
         _link_button(self.content_frame, "Open the guides",
                      f"{SITE_URL}/guides/").pack(pady=(8, 10))
 
-    def _check_macos_homebrew(self) -> bool:
-        """On macOS, check if Homebrew is installed. Show dialog if not."""
-        if sys.platform != "darwin":
-            return True
-
-        from desktop.db_init import _find_brew
-        if _find_brew():
-            return True
-
-        # Homebrew not found — show dialog
-        self._show_homebrew_dialog()
-        return False
-
-    def _show_homebrew_dialog(self):
-        """Show a dialog explaining how to install Homebrew."""
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Homebrew Required")
-        dialog.geometry("520x310")
-        dialog.resizable(False, False)
-        dialog.transient(self)
-        dialog.grab_set()
-
-        ctk.CTkLabel(
-            dialog,
-            text="Homebrew Required",
-            font=ctk.CTkFont(size=20, weight="bold"),
-        ).pack(pady=(20, 5))
-
-        ctk.CTkLabel(
-            dialog,
-            text=(
-                "Sautium needs Homebrew to install PostgreSQL\n"
-                "on macOS. It's a one-time setup."
-            ),
-            justify="center",
-        ).pack(pady=5)
-
-        ctk.CTkLabel(
-            dialog,
-            text="Open Terminal and paste this command:",
-            text_color="gray",
-        ).pack(pady=(10, 3))
-
-        brew_cmd = '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-
-        cmd_frame = ctk.CTkFrame(dialog)
-        cmd_frame.pack(fill="x", padx=30, pady=5)
-
-        cmd_entry = ctk.CTkEntry(
-            cmd_frame, width=420,
-            font=ctk.CTkFont(size=12, family="Courier"),
-        )
-        cmd_entry.insert(0, brew_cmd)
-        cmd_entry.configure(state="readonly")
-        cmd_entry.pack(side="left", padx=(10, 5), pady=8)
-
-        def _copy():
-            dialog.clipboard_clear()
-            dialog.clipboard_append(brew_cmd)
-            copy_btn.configure(text="Copied!")
-            dialog.after(1500, lambda: copy_btn.configure(text="Copy"))
-
-        copy_btn = ctk.CTkButton(
-            cmd_frame, text="Copy", width=60, command=_copy,
-        )
-        copy_btn.pack(side="right", padx=(0, 10), pady=8)
-
-        ctk.CTkLabel(
-            dialog,
-            text=(
-                "After installing Homebrew, close Terminal\n"
-                "and click 'Retry' below."
-            ),
-            text_color="gray",
-            font=ctk.CTkFont(size=12),
-            justify="center",
-        ).pack(pady=8)
-
-        btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
-        btn_frame.pack(pady=10)
-
-        def _retry():
-            from desktop.db_init import _find_brew
-            if _find_brew():
-                dialog.destroy()
-                self._finish()
-            else:
-                retry_status.configure(
-                    text="Homebrew still not found. Check Terminal.",
-                    text_color="red",
-                )
-
-        ctk.CTkButton(
-            btn_frame, text="Retry", width=120, command=_retry,
-        ).pack(side="left", padx=10)
-
-        ctk.CTkButton(
-            btn_frame, text="Cancel", width=100,
-            command=dialog.destroy,
-            fg_color="transparent", border_width=1,
-        ).pack(side="left", padx=10)
-
-        retry_status = ctk.CTkLabel(dialog, text="", text_color="gray")
-        retry_status.pack()
-
     def _finish(self):
         """Save config and start initialization."""
-        # macOS: check Homebrew before proceeding
-        if not self._check_macos_homebrew():
-            return
-
         # Create account before saving config (don't persist password)
         account_data = self.config.pop("_account", None)
 
@@ -2001,7 +1889,7 @@ class SetupWizard(ctk.CTkToplevel):
                 def progress(msg):
                     self.ui_call(lambda: self._progress_label.configure(text=msg))
 
-                # Ensure the media CLI tools (ffmpeg, fpcalc, flac). Non-fatal:
+                # Ensure the media CLI tools (ffmpeg, fpcalc, deno). Non-fatal:
                 # setup continues; a missing tool only degrades that step
                 # (ffmpeg -> no audio analysis, fpcalc -> no fingerprint).
                 from desktop.db_init import ensure_media_tools

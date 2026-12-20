@@ -1374,11 +1374,39 @@ The short version of the hard-learned lessons:
   the main thread, which Tk owns, so the close button hides the window and
   the Dock tile brings it back; Cmd+Q routes into `_quit` so PostgreSQL and
   the backend are stopped rather than orphaned.
-- **Homebrew stays the macOS dependency** for PostgreSQL 18 + pgvector,
+- **Homebrew was the macOS dependency** for PostgreSQL 18 + pgvector,
   ffmpeg, flac and fpcalc, instead of relocated dylibs the bundle would have
   to keep patched. deno left it on 2026-10-05: Homebrew carries Intel Macs
   at Tier 3 (no bottles), deno's formula then wants a full Xcode to compile,
   so macOS takes Deno's release zip, as Windows always has.
+- **No Mac needs Homebrew for the tools** (since 2026-12-20, MAC-TOOLS-1,
+  B-510): ffmpeg, ffprobe and git are Sautium's own static, relocatable
+  build (`scripts/macos-tools/build.sh`, the GitHub release
+  `macos-tools-<N>`, pinned in `desktop/downloads.py`), fetched by the
+  bootstrap before its first clone — git with them, so neither Homebrew
+  nor Apple's command line tools (whose `/usr/bin/git` stub opens their
+  installer) are asked for; Node is nodejs.org's tarball, as on Windows.
+  Not Apple's tools behind their dialog (a gigabyte, Homebrew's burden by
+  another name), not dulwich (the updater's every git call rewritten while
+  Windows keeps MinGit, for no gain: the release signature is checked in
+  Python whatever git fetched the tag).
+- **The fingerprinter is Chromaprint's own 1.5.1 build on every launcher**
+  (2026-12-20, MAC-TOOLS-1): the release image's version, compared over
+  338 files of the owner's library — x86_64 printed all of them as the
+  amd64 image does, arm64 all but one mp3, which Ubuntu 22.04's arm64
+  packages print as the Mac does (the per-arch float of FFmpeg's mp3
+  decoder, also the Pi's). Homebrew's 1.6.0 printed 22 % of them otherwise
+  (44.1 kHz above all). A Mac fetches the pinned fpcalc whatever PATH holds
+  and puts it ahead of everything else there. The prints a Mac stored with 1.6.0 stay: the content address
+  compares by `material.same_material` (BER at most 0.05, durations within
+  2 s; equal digests are only the fast path), 1.6.0's worst non-exact print
+  in the sample was 0.0083 off and two different recordings are never
+  closer than 0.347 — no match is missed and none is wrong; a file
+  registered again makes at most one more declaration row in the same
+  material group, and no row is rewritten (a seal binds it).
+- **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
+  ffmpeg's own encoder and decoder everywhere, and nothing ran either
+  program (`tests/test_media_tools.py` holds it).
 - **pgvector reaches PostgreSQL 18 by brew's own link, never by the
   launcher's** (since 2026-12-19, B-509; the formulas and brew's Keg#link
   as read that day). postgresql@18 reads extensions from

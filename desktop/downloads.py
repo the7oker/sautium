@@ -5,9 +5,11 @@ match is deleted and the step fails; nothing in it is used.
 
 A version moves with its digest, in one commit. Where the publisher prints
 its own sums they were checked against it at the pin — python.org's MD5,
-PyPI, nodejs.org's SHASUMS256, GitHub's asset digests, gyan.dev's .sha256,
-deno's .sha256sum — and the rest (EDB's PostgreSQL, fpcalc, flac) were taken
-from the file as served then: from that day on a changed file is refused.
+PyPI, nodejs.org's SHASUMS256 (its signature checked for the macOS
+tarballs), GitHub's asset digests, gyan.dev's .sha256, deno's .sha256sum —
+and the rest (EDB's PostgreSQL, fpcalc) were taken from the file as served
+then: from that day on a changed file is refused. Sautium's own macOS tools
+are pinned at the digest of the archive build.sh made (scripts/macos-tools).
 """
 
 import hashlib
@@ -32,6 +34,8 @@ class Artifact(NamedTuple):
 
 
 _DENO = "https://github.com/denoland/deno/releases/download/v2.9.8/"
+_NODE = "https://nodejs.org/dist/v22.23.2/"
+_MACOS_TOOLS = "https://github.com/the7oker/sautium/releases/download/macos-tools-1/"
 
 ARTIFACTS = {
     # The backend's interpreter on Windows (python_env), and the pip it installs into it
@@ -55,13 +59,30 @@ ARTIFACTS = {
         "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/"
         "ffmpeg-9.0.2-essentials_build.zip",
         "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"),
+    # The content address: Chromaprint's own 1.5.1 builds, whose prints are
+    # the release image's to the bit (MAC-TOOLS-1: 338 files, both Mac arches)
     "fpcalc": Artifact(
         "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/"
         "chromaprint-fpcalc-1.5.1-windows-x86_64.zip",
         "36b478e16aa69f757f376645db0d436073a42c0097b6bb2677109e7835b59bbc"),
-    "flac": Artifact(
-        "https://ftp.osuosl.org/pub/xiph/releases/flac/flac-1.4.3-win.zip",
-        "c4558cf79fc1365d1822f7945a20bdbf55f99642cee95a823d44f3a61fb748c6"),
+    "fpcalc-macos": Artifact(
+        "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/"
+        "chromaprint-fpcalc-1.5.1-macos-universal.tar.gz",
+        "d4d8faff4b5f7c558d9be053da47804f9501eaa6c2f87906a9f040f38d61c860"),
+    # Sautium's own ffmpeg, ffprobe and git for macOS (desktop/macos_tools)
+    "macos-tools-arm64": Artifact(
+        _MACOS_TOOLS + "sautium-macos-tools-1-arm64.tar.xz",
+        "88c16f25a8464d4d0f1e11348a3832fadd6303a85cd7073e317f52e40b6c0cb5"),
+    "macos-tools-x86_64": Artifact(
+        _MACOS_TOOLS + "sautium-macos-tools-1-x86_64.tar.xz",
+        "bec9a3827401bce895f8b9597aac0a251ab8e272b7ced7f7e71668b8d81998cd"),
+    # Never fetched by a node: the upstream tarballs and the scripts the two
+    # archives are built from (their licences' sources), pinned here so the
+    # asset is checked against the signed tree like the archives
+    # (scripts/macos-tools-publish.sh)
+    "macos-tools-sources": Artifact(
+        _MACOS_TOOLS + "sautium-macos-tools-1-sources.tar",
+        "dfb1311e7368ca9f5662121b06b9caa237d6592148ac3c1ace9ff2bc30cdb062"),
     "deno-windows": Artifact(
         _DENO + "deno-x86_64-pc-windows-msvc.zip",
         "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"),
@@ -71,10 +92,16 @@ ARTIFACTS = {
     "deno-macos-x86_64": Artifact(
         _DENO + "deno-x86_64-apple-darwin.zip",
         "4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c"),
-    # Node for the AI agents' npm installs on Windows (db_init.install_node)
+    # Node for the AI agents' npm installs (db_init.install_node)
     "node": Artifact(
-        "https://nodejs.org/dist/v22.23.2/node-v22.23.2-win-x64.zip",
+        _NODE + "node-v22.23.2-win-x64.zip",
         "1177b4137ba5adaa56354ae40f1080c7450e8ae09cecb47da459d1c52ac99f97"),
+    "node-macos-arm64": Artifact(
+        _NODE + "node-v22.23.2-darwin-arm64.tar.xz",
+        "5eff7a9011895aae3f29d06f167b84a62b028a591370c7cafb59103559fd26e1"),
+    "node-macos-x86_64": Artifact(
+        _NODE + "node-v22.23.2-darwin-x64.tar.xz",
+        "96dff79f4e19a78715da559ec7cac2028f4985a175ea0c3454625a269c21deb7"),
 }
 
 # Bytes between two progress reports, and the silence after which a stalled

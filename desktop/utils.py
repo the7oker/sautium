@@ -31,24 +31,31 @@ def get_project_root() -> Path:
     return Path(__file__).parent.parent
 
 
+# The portable Node's program in its folder (db_init.install_node), and npm's:
+# on Windows npm.cmd runs its sibling node.exe, on a Mac bin/npm finds node on
+# PATH, which repair_gui_path gives bin/
+_BUNDLED_NODE = {"win32": ("node.exe", "npm.cmd"), "darwin": ("bin/node", "bin/npm")}
+
+
 def get_bundled_node_dir() -> Optional[Path]:
-    """The portable Node the launcher unpacked beside the tree (Windows only,
-    db_init.install_node). None if not present or not on Windows."""
-    if sys.platform != "win32":
-        return None
+    """The portable Node the launcher unpacked beside the tree
+    (db_init.install_node). None if not present, or on Linux."""
+    names = _BUNDLED_NODE.get(sys.platform)
     candidate = get_project_root() / "node"
-    if (candidate / "node.exe").is_file():
+    if names and (candidate / names[0]).is_file():
         return candidate
     return None
 
 
-# Where a Mac keeps the tools a launcher shells out to. Homebrew's own prefix
-# first, Intel's second — both are checked because either can be the real one.
+# Where a Mac keeps the tools a person installed for themselves. Homebrew's
+# own prefix first, Intel's second — both are checked because either can be
+# the real one.
 _MACOS_TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 
 
 def repair_gui_path() -> None:
-    """Put Homebrew back on PATH when the launcher was started as a GUI app.
+    """On a Mac, put Sautium's own tools first on PATH, then the folders a
+    person's own tools live in, when the launcher was started as a GUI app.
 
     Finder and the Dock hand a process /usr/bin:/bin:/usr/sbin:/sbin — a PATH
     that has never heard of Homebrew — while a terminal has already sourced a
@@ -56,18 +63,21 @@ def repair_gui_path() -> None:
     every child that inherits this environment therefore answers differently
     depending on how the app was started, and the .app is the half where the
     answers are wrong: the wizard reports "Node.js not found" on a machine
-    where node is installed and on PATH for its owner.
+    where node is installed and on PATH for its owner. Sautium's own ffmpeg,
+    fpcalc, git and Node go ahead of both (db_init.media_tool_dirs), named
+    before the first run has fetched them, so a tool that arrives is found.
 
     Called once at launcher start, so the fix lands in one place instead of at
-    every lookup that would otherwise have to know about Homebrew.
+    every lookup that would otherwise have to know about either.
     """
     if sys.platform != "darwin":
         return
-    current = os.environ.get("PATH", "").split(os.pathsep)
-    missing = [d for d in _MACOS_TOOL_DIRS if os.path.isdir(d) and d not in current]
-    if missing:
-        os.environ["PATH"] = os.pathsep.join(missing + current)
-        logger.info("PATH repaired for GUI launch: added %s", ", ".join(missing))
+    from desktop.db_init import media_tool_dirs
+    ours = media_tool_dirs()
+    current = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d not in ours]
+    theirs = [d for d in _MACOS_TOOL_DIRS if os.path.isdir(d) and d not in current]
+    os.environ["PATH"] = os.pathsep.join(ours + theirs + current)
+    logger.info("PATH for a GUI launch: Sautium's tools, then %s", ", ".join(theirs) or "the system's")
 
 
 # Shared with the installer (desktop/installer/sautium.iss) and its bootstrap
@@ -100,10 +110,10 @@ def claim_windows_app_identity() -> None:
 
 
 def get_node_executable() -> Optional[Path]:
-    """Find a usable Node binary: bundled (Win) → PATH."""
+    """Find a usable Node binary: bundled → PATH."""
     bundled = get_bundled_node_dir()
     if bundled is not None:
-        return bundled / "node.exe"
+        return bundled / _BUNDLED_NODE[sys.platform][0]
     found = shutil.which("node")
     return Path(found) if found else None
 
@@ -112,7 +122,7 @@ def get_npm_executable() -> Optional[Path]:
     """Find npm alongside Node. Win: npm.cmd; Mac/Linux: npm."""
     bundled = get_bundled_node_dir()
     if bundled is not None:
-        cand = bundled / "npm.cmd"
+        cand = bundled / _BUNDLED_NODE[sys.platform][1]
         if cand.is_file():
             return cand
     found = shutil.which("npm")
