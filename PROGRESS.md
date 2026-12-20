@@ -1461,6 +1461,17 @@ The short version of the hard-learned lessons:
   PATH the backend has — so the Claude Code and Codex screens said
   `node_missing` and refused to install after the wizard had installed
   Node. A Docker node has no bundled Node and keeps its image's, on PATH.
+- **An agent's install on the AI screen fetches Node first** (2026-12-20,
+  MAC-TOOLS-1, the owner's choice): on a Windows or Mac launcher with no
+  Node 18+, Install for Claude Code or Codex downloads nodejs.org's pinned
+  build into `<root>/node` (`db_init.install_node`, the wizard's own, one
+  fetch at a time) and then runs `npm ci` with it, found by its path with no
+  restart (`routers/settings._install_agent`); the state says the download
+  first (`node_fetch_mb`). Node had come from the wizard alone, at first
+  setup, so a person who picked no agent there, or whose download failed,
+  had to install Node and restart Sautium. A failed download ends the
+  install with its reason, and no CLI install is tried. `node_missing` is a
+  launcher that fetches no Node (Linux) and finds none of 18+.
 - **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
   ffmpeg's own encoder and decoder everywhere, and nothing ran either
   program (`tests/test_media_tools.py` holds it).

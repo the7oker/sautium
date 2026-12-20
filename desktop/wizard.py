@@ -1172,10 +1172,10 @@ class SetupWizard(ctk.CTkToplevel):
             text_color="orange",
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor="w")
+        from desktop.db_init import node_download_mb
         ctk.CTkLabel(
             self._provider_fields_frame,
-            text=("Sautium downloads it from nodejs.org — about "
-                  + ("27 MB." if sys.platform == "darwin" else "35 MB.")),
+            text=f"Sautium downloads it from nodejs.org — about {node_download_mb()} MB.",
             text_color="gray",
         ).pack(anchor="w", pady=(2, 5))
         self._node_install_status = ctk.CTkLabel(
@@ -1208,8 +1208,11 @@ class SetupWizard(ctk.CTkToplevel):
 
         def _worker():
             from desktop.db_init import install_node
-            ok = install_node(lambda msg: self.ui_call(
-                lambda m=msg: self._node_install_status.configure(text=m)))
+            try:
+                ok = install_node(lambda msg: self.ui_call(
+                    lambda m=msg: self._node_install_status.configure(text=m)))
+            except RuntimeError:
+                ok = False      # the download's reason: db_init logged it
             self.ui_call(lambda: self._on_node_install_done(ok, on_refresh))
 
         self._node_install_thread = threading.Thread(target=_worker, daemon=True)

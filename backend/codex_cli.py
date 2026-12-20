@@ -215,7 +215,9 @@ def get_state(fresh: bool = False) -> str:
     claude_code.get_state() — a present CLI whose version OpenAI refused is
     'version_refused', one whose program would not start at the look
     'cannot_run', one that is signed out is 'not_authed' on every
-    runtime, 'host_unsupported' is a container without the CLI."""
+    runtime, 'host_unsupported' is a container without the CLI,
+    'node_missing' a launcher that fetches no Node (Linux) and finds none
+    of 18+."""
     codex = get_codex_executable()
     if codex is not None and auth.version_refused() is not None:
         return "version_refused"
@@ -227,9 +229,8 @@ def get_state(fresh: bool = False) -> str:
             return "ready"
     if not is_launcher_mode():
         return "not_authed" if codex is not None else "host_unsupported"
-    from desktop.utils import detect_node_version
-    node_ver = detect_node_version()
-    if node_ver is None or node_ver[0] < 18:
+    from desktop.db_init import fetches_node, node_serves
+    if not fetches_node() and not node_serves():
         return "node_missing"
     if codex is None:
         return "codex_missing"

@@ -342,6 +342,123 @@ def test_the_backend_finds_the_node_the_launcher_unpacked_on_no_path_of_its_own(
     assert codex_cli.get_state() == "codex_missing"
 
 
+@pytest.fixture
+def agents(mac, monkeypatch):
+    """The AI screens on a launcher with no Node anywhere and neither CLI:
+    the backend's modules, Node's pin for a Mac (arm64) at a local archive,
+    `<tree>/node` laid out as nodejs.org's darwin tarball has it, and the
+    CLI's install a stand-in that says which npm it was handed and whether
+    a Node was there to run it."""
+    import sys
+    from desktop import agent_login
+    monkeypatch.syspath_prepend(str(REPO / "backend"))
+    import agent_install
+    import claude_code
+    import codex_cli
+    settings_router = pytest.importorskip("routers.settings")
+    monkeypatch.setitem(utils._BUNDLED_NODE, sys.platform, ("bin/node", "bin/npm"))
+    monkeypatch.setenv("PATH", str(mac.tmp / "nothing"))
+    monkeypatch.setattr(db_init.platform, "machine", lambda: "arm64")
+    top = "node-v22.23.2-darwin-arm64/"
+    _pin(monkeypatch, "node-macos-arm64", _tar(
+        mac.tmp / "node.tar.xz", {top + "bin/node": "#!/bin/sh\necho v22.23.2\n", top + "bin/npm": "#!/bin/sh\n"}))
+    fetched = []
+    real_fetch = db_init.fetch
+    monkeypatch.setattr(db_init, "fetch", lambda name, dest: fetched.append(name) or real_fetch(name, dest))
+    monkeypatch.setattr(agent_install, "on_demand", lambda: False)
+    for module in (claude_code, codex_cli):
+        monkeypatch.setattr(module, "is_launcher_mode", lambda: True)
+        monkeypatch.setattr(module.auth, "signed_in", lambda fresh=False: False)
+    monkeypatch.setattr(claude_code, "get_claude_executable", lambda: None)
+    monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: None)
+    handed = []
+    monkeypatch.setattr(agent_login, "install_pinned", lambda npm, prefix, cli: handed.append(
+        (npm, cli, utils.get_node_executable())) or (True, "installed"))
+    told = []
+    monkeypatch.setattr(settings_router, "_tell_library_streams", lambda word: told.append(
+        (word, dict(getattr(settings_router, f"_{word}_install_state")))))
+    for word in ("claude", "codex"):
+        monkeypatch.setattr(settings_router, f"_{word}_install_state", {})
+
+    def install(*words):
+        import threading
+        for word in words:                      # a refusal is an HTTPException
+            getattr(settings_router, f"post_{word}_install")()
+        for thread in [t for t in threading.enumerate() if t.name in {f"{w}-install" for w in words}]:
+            thread.join(10)
+        return [getattr(settings_router, f"_{w}_install_state") for w in words]
+
+    return type("Agents", (), {
+        "claude": claude_code, "codex": codex_cli, "router": settings_router, "install": staticmethod(install),
+        "fetched": fetched, "handed": handed, "told": told, "node": mac.tree / "node"})
+
+
+def test_an_agents_install_fetches_node_first_where_sautium_downloads_it(agents):
+    """No Node anywhere on a Windows or Mac launcher: the AI screen offers the
+    agent's install with the Node download it starts with, the install fetches
+    nodejs.org's build into <tree>/node (db_init.install_node, the wizard's
+    own) and then installs the CLI with that Node — found by its path, no
+    restart, nothing on PATH — and the second agent's install finds it."""
+    assert (agents.claude.get_state(), agents.codex.get_state()) == ("claude_missing", "codex_missing")
+    assert agents.router._node_fetch_mb(utils.detect_node_version()) == 27
+
+    [claude] = agents.install("claude")
+    assert agents.fetched == ["node-macos-arm64"]
+    node = agents.node / "bin" / "node"
+    assert agents.handed == [(agents.node / "bin" / "npm", "claude-code", node)]
+    assert claude == {"running": False, "fetching_node": False, "progress": "Claude Code installed", "error": None}
+    assert [(s["fetching_node"], s["progress"]) for _, s in agents.told] == [
+        (True, ""), (True, "Downloading Node.js (~27 MB)..."), (False, "Running npm install…"),
+        (False, "Claude Code installed")]
+    assert agents.router._node_fetch_mb(utils.detect_node_version()) is None
+
+    [codex] = agents.install("codex")
+    assert agents.fetched == ["node-macos-arm64"]
+    assert agents.handed[1] == (agents.node / "bin" / "npm", "codex", node)
+    assert codex["error"] is None
+
+
+def test_two_installs_at_once_fetch_node_once(agents):
+    claude, codex = agents.install("claude", "codex")
+    assert agents.fetched == ["node-macos-arm64"]
+    assert sorted(cli for _, cli, _ in agents.handed) == ["claude-code", "codex"]
+    assert claude["error"] is None and codex["error"] is None
+
+
+def test_a_failed_node_download_ends_the_install_with_its_reason_and_no_agent_install(
+        agents, monkeypatch, caplog):
+    gone = agents.node.parent.parent / "gone.tar.xz"
+    monkeypatch.setitem(downloads.ARTIFACTS, "node-macos-arm64", downloads.Artifact(gone.as_uri(), "0" * 64))
+    with caplog.at_level("ERROR", logger="desktop.db_init"):
+        [claude] = agents.install("claude")
+    assert claude["error"].startswith("Node.js download failed: ")
+    assert "No such file" in claude["error"]
+    assert (claude["running"], claude["fetching_node"]) == (False, False)
+    assert agents.handed == []
+    assert any("Failed to download Node.js" in r.getMessage() for r in caplog.records)
+    assert sorted(p.name for p in agents.node.parent.iterdir()) == []
+    # Offered again, the download with it
+    assert agents.claude.get_state() == "claude_missing"
+    assert agents.router._node_fetch_mb(utils.detect_node_version()) == 27
+
+
+def test_a_launcher_that_fetches_no_node_says_node_missing_and_refuses_the_install(agents, monkeypatch):
+    """Linux: Sautium downloads no Node there, so the screens say node_missing
+    while the host has none of 18+, and an install is refused before
+    anything is fetched or run."""
+    from fastapi import HTTPException
+    monkeypatch.setattr(db_init, "IS_MACOS", False)
+    monkeypatch.setattr(db_init, "IS_WINDOWS", False)
+    assert (agents.claude.get_state(), agents.codex.get_state()) == ("node_missing", "node_missing")
+    assert agents.router._node_fetch_mb(None) is None
+    for word in ("claude", "codex"):
+        with pytest.raises(HTTPException) as refused:
+            agents.install(word)
+        assert refused.value.status_code == 400
+    assert db_init.install_node() is False
+    assert (agents.fetched, agents.handed, agents.told) == ([], [], [])
+
+
 def test_the_backend_has_no_node_lookup_of_its_own():
     """One lookup, desktop/utils', the bundled Node first: a second one in the
     backend found no Node on a Windows launcher whose owner had none on PATH."""

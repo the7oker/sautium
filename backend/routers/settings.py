@@ -3468,13 +3468,77 @@ def load_ai_credentials_from_db() -> None:
 # Claude Code (subscription CLI) state + install + sign-in
 # ============================================================
 
-# Reuse the existing _scan/_enrich pattern: a single dict tracks the
-# install job so the UI can poll it while npm runs in a thread.
+# A single dict tracks the install job while Node's download and npm run
+# in a thread (_install_agent); its changes are the Library's word.
 _claude_install_state: Dict[str, Any] = {
     "running": False,
+    "fetching_node": False,
     "progress": "",
     "error": None,
 }
+
+
+def _node_fetch_mb(node_ver) -> Optional[int]:
+    """The Node download an agent's install starts with on this launcher, in
+    MB, where Sautium fetches Node and the one found (node_ver) is not 18+."""
+    from desktop import db_init
+    if node_ver is not None and node_ver[0] >= db_init.NODE_MIN_MAJOR:
+        return None
+    return db_init.node_download_mb() if db_init.fetches_node() else None
+
+
+# Two taps of one Install (two tabs) start one job
+_agent_install_lock = threading.Lock()
+
+
+def _install_agent(state: Dict[str, Any], word: str, install_runtime) -> Dict[str, Any]:
+    """A launcher's install of an agent CLI in a worker thread: Node first
+    where Sautium fetches it and none of 18+ is found — db_init.install_node,
+    the wizard's own — then the CLI at the release's pin with that Node, found
+    by its path (desktop.utils), with no restart. A failed download ends it
+    with its reason, and the CLI's install is never tried. Its progress and
+    end are the Library's word `word`. Idempotent: while a job runs, its
+    state."""
+    from desktop import db_init
+    with _agent_install_lock:
+        if state.get("running"):
+            return dict(state)
+        fetch_node = not db_init.node_serves()
+        if fetch_node and not db_init.fetches_node():
+            raise HTTPException(
+                status_code=400,
+                detail="Node.js 18+ is required. Re-run the Sautium installer to repair the Node bundle.",
+            )
+        state.update({
+            "running": True,
+            "fetching_node": fetch_node,
+            "progress": "" if fetch_node else "Running npm install…",
+            "error": None,
+        })
+    _tell_library_streams(word)
+
+    def _said(msg: str) -> None:
+        state["progress"] = msg
+        _tell_library_streams(word)
+
+    def _worker():
+        try:
+            if fetch_node:
+                db_init.install_node(_said)
+                state["fetching_node"] = False
+                _said("Running npm install…")
+            ok, msg = install_runtime()
+            state["progress"] = msg
+            state["error"] = None if ok else msg
+        except Exception as e:
+            state["error"] = str(e)
+        finally:
+            state["running"] = False
+            state["fetching_node"] = False
+            _tell_library_streams(word)
+
+    threading.Thread(target=_worker, daemon=True, name=f"{word}-install").start()
+    return dict(state)
 
 
 @router.get("/ai/claude/state")
@@ -3504,10 +3568,13 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
         _reset_providers()
     node_ver = detect_node_version()
     claude = get_claude_executable()
+    launcher = is_launcher_mode()
     return {
         "state":          state,
-        "launcher_mode":  is_launcher_mode(),
+        "launcher_mode":  launcher,
         "node_version":   ".".join(str(p) for p in node_ver) if node_ver else None,
+        # The Node download an install starts with (_install_agent)
+        "node_fetch_mb":  _node_fetch_mb(node_ver) if launcher else None,
         "claude_path":    str(claude) if claude else None,
         "install":        dict(_claude_install_state),
         "signin":         signin_snapshot(),
@@ -3524,15 +3591,14 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
 def post_claude_install() -> Dict[str, Any]:
     """Install Claude Code in a worker thread: on an image that fetches it,
     the release's pinned version from npm, checked (agent_install); on the
-    launcher, the release's pin by `npm ci`, its program run before it is
-    kept (agent_login.install_pinned) — the AI screen's "Install again" of a
+    launcher, Node where it must be fetched, then the release's pin by `npm
+    ci`, its program run before it is kept (_install_agent,
+    agent_login.install_pinned) — the AI screen's "Install again" of a
     program that cannot run here too. Returns at once; its
     progress and end are the Library's word `claude`, after which the page
     reads /state again. Idempotent — calling while a job is already running
     returns the in-flight state."""
-    import threading
     from claude_code import is_launcher_mode, install_claude_runtime
-    from desktop.utils import detect_node_version
     if agent_install.on_demand():
         # The image's own fetch at the release's pin, checked (agent_install):
         # its progress and end are the Library's word `claude`
@@ -3543,36 +3609,7 @@ def post_claude_install() -> Dict[str, Any]:
             detail="Claude Code install is only available in the native launcher. "
                    "Open Sautium's Desktop Launcher to install.",
         )
-    if _claude_install_state.get("running"):
-        return dict(_claude_install_state)
-
-    node_ver = detect_node_version()
-    if node_ver is None or node_ver[0] < 18:
-        raise HTTPException(
-            status_code=400,
-            detail="Node.js 18+ is required. Re-run the Sautium installer to repair the Node bundle.",
-        )
-
-    _claude_install_state.update({
-        "running": True,
-        "progress": "Running npm install…",
-        "error":   None,
-    })
-    _tell_library_streams("claude")
-
-    def _worker():
-        try:
-            ok, msg = install_claude_runtime()
-            _claude_install_state["progress"] = msg
-            _claude_install_state["error"] = None if ok else msg
-        except Exception as e:
-            _claude_install_state["error"] = str(e)
-        finally:
-            _claude_install_state["running"] = False
-            _tell_library_streams("claude")
-
-    threading.Thread(target=_worker, daemon=True, name="claude-install").start()
-    return dict(_claude_install_state)
+    return _install_agent(_claude_install_state, "claude", install_claude_runtime)
 
 
 # An agent's sign-in is the owner's assistant traffic through whichever
@@ -3696,6 +3733,7 @@ def delete_claude_signin() -> Dict[str, Any]:
 
 _codex_install_state: Dict[str, Any] = {
     "running": False,
+    "fetching_node": False,
     "progress": "",
     "error": None,
 }
@@ -3716,10 +3754,12 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
         _reset_providers()
     node_ver = detect_node_version()
     codex = codex_cli.get_codex_executable()
+    launcher = is_launcher_mode()
     return {
         "state":          state,
-        "launcher_mode":  is_launcher_mode(),
+        "launcher_mode":  launcher,
         "node_version":   ".".join(str(p) for p in node_ver) if node_ver else None,
+        "node_fetch_mb":  _node_fetch_mb(node_ver) if launcher else None,
         "codex_path":     str(codex) if codex else None,
         "auth_method":    codex_cli.codex_auth_method(),
         "install":        dict(_codex_install_state),
@@ -3733,48 +3773,17 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
 
 @router.post("/ai/codex/install")
 def post_codex_install() -> Dict[str, Any]:
-    """Codex at the release's pin in a worker thread (agent_login.install_pinned) —
-    mirror of /ai/claude/install."""
-    import threading
-    import codex_cli
+    """Codex at the release's pin in a worker thread, Node first where it must
+    be fetched (_install_agent, agent_login.install_pinned) — mirror of
+    /ai/claude/install."""
     from claude_code import is_launcher_mode
-    from desktop.utils import detect_node_version
     if not is_launcher_mode():
         raise HTTPException(
             status_code=400,
             detail="Codex install is only available in the native launcher. "
                    "Open Sautium's Desktop Launcher to install.",
         )
-    if _codex_install_state.get("running"):
-        return dict(_codex_install_state)
-
-    node_ver = detect_node_version()
-    if node_ver is None or node_ver[0] < 18:
-        raise HTTPException(
-            status_code=400,
-            detail="Node.js 18+ is required. Re-run the Sautium installer to repair the Node bundle.",
-        )
-
-    _codex_install_state.update({
-        "running": True,
-        "progress": "Running npm install…",
-        "error":   None,
-    })
-    _tell_library_streams("codex")
-
-    def _worker():
-        try:
-            ok, msg = codex_cli.install_codex_runtime()
-            _codex_install_state["progress"] = msg
-            _codex_install_state["error"] = None if ok else msg
-        except Exception as e:
-            _codex_install_state["error"] = str(e)
-        finally:
-            _codex_install_state["running"] = False
-            _tell_library_streams("codex")
-
-    threading.Thread(target=_worker, daemon=True, name="codex-install").start()
-    return dict(_codex_install_state)
+    return _install_agent(_codex_install_state, "codex", codex_cli.install_codex_runtime)
 
 
 def _public_signin(snap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

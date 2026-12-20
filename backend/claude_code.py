@@ -429,7 +429,9 @@ def get_state(fresh: bool = False) -> str:
     'not_authed' on every runtime, because the sign-in runs headless
     from here (prepare_signin). Only the install needs the native host,
     so a container WITHOUT the CLI is 'host_unsupported' and native
-    mode walks through node/install."""
+    mode walks through the install, which fetches Node first where
+    Sautium downloads it (db_init.install_node): 'node_missing' is a
+    launcher that fetches none (Linux) and finds no Node 18+."""
     claude = get_claude_executable()
     if claude is None and sys.platform == "linux":
         import agent_install
@@ -445,9 +447,8 @@ def get_state(fresh: bool = False) -> str:
             return "ready"
     if not is_launcher_mode():
         return "not_authed" if claude is not None else "host_unsupported"
-    from desktop.utils import detect_node_version
-    node_ver = detect_node_version()
-    if node_ver is None or node_ver[0] < 18:
+    from desktop.db_init import fetches_node, node_serves
+    if not fetches_node() and not node_serves():
         return "node_missing"
     if claude is None:
         return "claude_missing"
@@ -462,8 +463,7 @@ def install_claude_runtime() -> Tuple[bool, str]:
     program run before it is kept — then the CLI asked again, so the
     verdict and whether it runs are the new program's.
     Long-running and network-bound — caller must run from a worker
-    thread / background task. Caller is responsible for verifying Node
-    is present (use `detect_node_version` first)."""
+    thread / background task, after db_init.install_node."""
     from desktop.agent_login import install_pinned
     from desktop.utils import get_npm_executable
     npm = get_npm_executable()

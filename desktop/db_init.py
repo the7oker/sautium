@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -722,35 +723,59 @@ def ensure_media_tools(progress_cb: Optional[Callable] = None) -> dict:
 # unpacked beside the other tools as <project_root>/node
 # (utils.get_bundled_node_dir looks there first).
 NODE_MIN_MAJOR = 18
+# The AI screen's two installs may start together, and each would write the
+# same archive and folder: one fetch, and the other finds its Node
+_node_lock = threading.Lock()
+
+
+def fetches_node() -> bool:
+    """Sautium downloads Node itself here (install_node); a Linux launcher
+    runs on the host's."""
+    return IS_WINDOWS or IS_MACOS
+
+
+def node_download_mb() -> int:
+    """nodejs.org's archive for this OS, as said before it is fetched."""
+    return 35 if IS_WINDOWS else 27
+
+
+def node_serves() -> bool:
+    """A Node the agents' installs can run, the bundled one first (utils)."""
+    from desktop.utils import detect_node_version
+    version = detect_node_version()
+    return version is not None and version[0] >= NODE_MIN_MAJOR
 
 
 def install_node(progress_cb: Optional[Callable] = None) -> bool:
     """Deliberately NOT in _MEDIA_TOOLS: Node is only needed when the user
     picks an agent, and a node install is a minute the rest of setup should
-    not spend on everyone."""
-    from desktop.utils import detect_node_version
-    version = detect_node_version()
-    if version and version[0] >= NODE_MIN_MAJOR:
+    not spend on everyone. The wizard's Node panel and the AI screen's
+    install (routers/settings) both run it. True once a Node 18+ is there,
+    False where Sautium fetches none (Linux); a failed download raises with
+    its reason."""
+    with _node_lock:
+        if node_serves():
+            return True
+        if not fetches_node():
+            return False
+        _download_node(progress_cb)
         return True
-    if IS_WINDOWS or IS_MACOS:
-        return _download_node(progress_cb)
-    return False
 
 
-def _download_node(progress_cb: Optional[Callable] = None) -> bool:
+def _download_node(progress_cb: Optional[Callable] = None) -> None:
     import tarfile
     import tempfile
     from desktop.utils import get_project_root
     root = get_project_root()
     target = root / "node"
     if IS_WINDOWS:
-        artifact, archive, size = "node", root / "_node_download.zip", "~35 MB"
+        artifact, archive, program = "node", root / "_node_download.zip", "node.exe"
     else:
         arch = "arm64" if platform.machine() == "arm64" else "x86_64"
-        artifact, archive, size = f"node-macos-{arch}", root / "_node_download.tar.xz", "~27 MB"
+        artifact, archive, program = f"node-macos-{arch}", root / "_node_download.tar.xz", "bin/node"
     try:
         if progress_cb:
-            progress_cb(f"Downloading Node.js ({size})...")
+            progress_cb(f"Downloading Node.js (~{node_download_mb()} MB)...")
         fetch(artifact, archive)
         # Unpacked beside its destination so the final move is a rename.
         with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -766,13 +791,12 @@ def _download_node(progress_cb: Optional[Callable] = None) -> bool:
                 raise RuntimeError("node-v* not found in the archive")
             shutil.rmtree(target, ignore_errors=True)
             shutil.move(str(unpacked), str(target))
+        if not (target / program).exists():
+            raise RuntimeError(f"{program} not found in the archive")
         logger.info("Node.js installed to %s", target)
-        return (target / ("node.exe" if IS_WINDOWS else "bin/node")).exists()
     except Exception as e:
         logger.error("Failed to download Node.js: %s", e)
-        if progress_cb:
-            progress_cb(f"Node.js download failed: {e}")
-        return False
+        raise RuntimeError(f"Node.js download failed: {e}") from e
     finally:
         archive.unlink(missing_ok=True)
 
