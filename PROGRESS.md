@@ -1471,7 +1471,9 @@ The short version of the hard-learned lessons:
   setup, so a person who picked no agent there, or whose download failed,
   had to install Node and restart Sautium. A failed download ends the
   install with its reason, and no CLI install is tried. `node_missing` is a
-  launcher that fetches no Node (Linux) and finds none of 18+.
+  launcher that fetches no Node (Linux) and finds none of 18+: there the AI
+  screen and the wizard's Node panel say to install it with the package
+  manager, and the wizard offers no download.
 - **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
   ffmpeg's own encoder and decoder everywhere, and nothing ran either
   program (`tests/test_media_tools.py` holds it).

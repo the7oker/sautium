@@ -1050,7 +1050,7 @@ class SetupWizard(ctk.CTkToplevel):
             state = "not_authed"
 
         if state == "node_missing":
-            self._render_node_missing(self._refresh_claude_state)
+            self._render_node_missing("Claude Code", self._refresh_claude_state)
             return
 
         if state == "claude_missing":
@@ -1160,36 +1160,47 @@ class SetupWizard(ctk.CTkToplevel):
         if self._claude_login is not None and self._claude_login.running:
             self._on_claude_login_change(self._claude_login.snapshot())
 
-    def _render_node_missing(self, on_refresh) -> None:
+    def _render_node_missing(self, name: str, on_refresh) -> None:
         """Both agents are npm packages, so both stall on the same missing
         Node — one panel serves both. Setup installs it the way it installs
         ffmpeg — nodejs.org's own build, beside the other tools
         (db_init.install_node) — not by asking the user to open a terminal
-        and paste."""
-        ctk.CTkLabel(
-            self._provider_fields_frame,
-            text="Node.js 18+ is required.",
-            text_color="orange",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).pack(anchor="w")
-        from desktop.db_init import node_download_mb
-        ctk.CTkLabel(
-            self._provider_fields_frame,
-            text=f"Sautium downloads it from nodejs.org — about {node_download_mb()} MB.",
-            text_color="gray",
-        ).pack(anchor="w", pady=(2, 5))
-        self._node_install_status = ctk.CTkLabel(
-            self._provider_fields_frame, text="", text_color="gray",
-            wraplength=420, justify="left",
-        )
-        self._node_install_status.pack(anchor="w", pady=(0, 5))
-        self._node_install_btn = ctk.CTkButton(
-            self._provider_fields_frame,
-            text="Install Node.js",
-            width=200,
-            command=lambda: self._install_node_clicked(on_refresh),
-        )
-        self._node_install_btn.pack(anchor="w", pady=(0, 5))
+        and paste. A launcher where Sautium fetches none (Linux) says to
+        install it with the package manager, and offers no download."""
+        from desktop.db_init import fetches_node, node_download_mb
+        if not fetches_node():
+            ctk.CTkLabel(
+                self._provider_fields_frame,
+                text=(f"{name} needs Node.js 18 or later, which the computer Sautium runs on "
+                      "does not have. Install it there with your package manager, then tap Refresh."),
+                text_color="orange",
+                wraplength=420,
+                justify="left",
+            ).pack(anchor="w", pady=(0, 5))
+        else:
+            ctk.CTkLabel(
+                self._provider_fields_frame,
+                text="Node.js 18+ is required.",
+                text_color="orange",
+                font=ctk.CTkFont(size=13, weight="bold"),
+            ).pack(anchor="w")
+            ctk.CTkLabel(
+                self._provider_fields_frame,
+                text=f"Sautium downloads it from nodejs.org — about {node_download_mb()} MB.",
+                text_color="gray",
+            ).pack(anchor="w", pady=(2, 5))
+            self._node_install_status = ctk.CTkLabel(
+                self._provider_fields_frame, text="", text_color="gray",
+                wraplength=420, justify="left",
+            )
+            self._node_install_status.pack(anchor="w", pady=(0, 5))
+            self._node_install_btn = ctk.CTkButton(
+                self._provider_fields_frame,
+                text="Install Node.js",
+                width=200,
+                command=lambda: self._install_node_clicked(on_refresh),
+            )
+            self._node_install_btn.pack(anchor="w", pady=(0, 5))
 
         ctk.CTkButton(
             self._provider_fields_frame,
@@ -1455,7 +1466,7 @@ class SetupWizard(ctk.CTkToplevel):
             state = "not_authed"
 
         if state == "node_missing":
-            self._render_node_missing(self._refresh_codex_state)
+            self._render_node_missing("Codex", self._refresh_codex_state)
             return
 
         if state == "codex_missing":
