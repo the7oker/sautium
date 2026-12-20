@@ -167,14 +167,16 @@ def _catalogue_overlap(artist_id, tiers: Sequence[Sequence[str]]) -> tuple:
                  for titles in tiers)
 
 
-def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]]) -> Tuple[dict, bool]:
+def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]],
+          weigh_lone: bool) -> Tuple[dict, bool]:
     """The candidate our albums point at — the most owned matches, then the
     most listened, then the rest — the most-followed one otherwise; and
-    whether the albums chose him."""
+    whether the albums chose him. A lone exact namesake is weighed only when
+    `weigh_lone`: otherwise the name alone chooses him."""
     exact = [a for a in candidates if _norm(a.get("name", "")) == _norm(name)]
     if not exact:
         return candidates[0], False   # no exact namesake — Deezer's own best guess
-    if len(exact) == 1:
+    if len(exact) == 1 and not weigh_lone:
         return exact[0], False
 
     exact.sort(key=lambda a: a.get("nb_fan") or 0, reverse=True)
@@ -197,14 +199,17 @@ def _pick(candidates: list, name: str, tiers: Sequence[Sequence[str]]) -> Tuple[
     return exact[0], False
 
 
-def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = ()) -> Optional[Tuple[dict, bool]]:
+def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = (),
+                weigh_lone: bool = False) -> Optional[Tuple[dict, bool]]:
     """The Deezer artist the name and our albums point at, and whether his
     catalogue's overlap with them chose him (not the name alone or his
     followers) — or None when the search finds no one.
 
     `tiers` are albums WE credit to this artist, in tiers of evidence — owned,
     listened, the rest (see the module docstring). Passing none is safe; it
-    just leaves popularity as the only tiebreak.
+    just leaves popularity as the only tiebreak. `weigh_lone`: the caller
+    wears only what the albums choose (a row of namesakes, B-507), so a lone
+    exact namesake's catalogue is read too — one request more.
 
     Raises RateLimitError on quota/429 and TransientFetchError on network
     errors so the caller backs off instead of marking the artist
@@ -219,7 +224,7 @@ def search_pick(artist_name: str, tiers: Sequence[Sequence[str]] = ()) -> Option
         return None
     if not data:
         return None
-    return _pick(data, name, [list(t) for t in tiers])
+    return _pick(data, name, [list(t) for t in tiers], weigh_lone)
 
 
 def pick_linked(ids: Sequence[int]) -> Optional[dict]:

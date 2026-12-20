@@ -314,6 +314,7 @@ def test_a_name_with_one_namesake_is_worn_and_never_bound(node):
     lib.album("Only Album", [("Only Song", 300)])
     node.deezer.add(5, "Unique Name", 40)
     assert _view(lib.id).status_code == 200
+    assert node.deezer.calls() == ["search:Unique Name", node.deezer.artists[5]["picture_xl"]]   # unweighed
     assert _bindings(node) == []
     assert _pick(node, lib.id)[1] == 5
 
@@ -589,3 +590,120 @@ def test_a_namesake_split_shows_the_photo_on_the_namesake_it_was_picked_for(node
     assert landing["namesake"]["mbid"] == ERA_JP and landing["namesake"]["wears_photo"] is True
     lean = artists.get_artist(lib.id, sort="release_year", mbid=ERA_FR)
     assert lean["namesake"]["mbid"] == ERA_FR and lean["namesake"]["wears_photo"] is False
+
+
+# ── a row of namesakes with no evidence: the initials (B-507) ────────────────
+
+ERA_PAGE, ERA_OTHER_PAGE, ERA_JP_PAGE = 2401, 4001, 3001     # eRa, a stranger, the Japanese band
+
+
+def _era(cur, *mbids):
+    """His Era: the Japanese band's album on his shelf, credited to its MBID,
+    so that one is decided; the row holds `mbids`. A dump node whose
+    MusicBrainz links neither MBID to a Deezer page; Deezer's "Era" is eRa,
+    whose catalogue holds none of his albums."""
+    _dump(cur)
+    s = cur.slice
+    jp = s.artist(ERA_JP, "Era")
+    s.artist(ERA_FR, "Era")
+    lib = Library(cur, "Era")
+    for m in mbids:
+        cur.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                    (m, lib.id))
+    cur.kasumi = _owned_album(cur, lib, s.credit((jp, "Era")), "Kasumi", [("Kasumi", 600), ("Tsuki", 500)],
+                              ERA_JP)
+    cur.deezer.add(ERA_PAGE, "Era", 377_000, albums=("Ameno", "The Mass"))
+    return lib
+
+
+def test_on_a_row_of_namesakes_a_search_with_no_evidence_wears_the_initials(node):
+    """The owner's example: the Japanese band is decided, MusicBrainz links it
+    to no Deezer page, and no Deezer "Era" holds his album — eRa, the most
+    followed, would wear the row's photo. No one does: the initials, nothing
+    bound, no picture fetched; the pick stands, and neither the re-check nor
+    the next showing asks again."""
+    lib = _era(node, ERA_JP, ERA_FR)
+    node.deezer.add(ERA_OTHER_PAGE, "Era", 12, albums=("Elsewhere",))
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums", f"artist/{ERA_OTHER_PAGE}/albums"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _pick(node, lib.id) == (ERA_JP, None, [ERA_JP], [node.kasumi[1]], False)
+    assert _bindings(node) == []
+    assert artist_photo.recheck() == 0
+    assert _view(lib.id).status_code == 404 and node.deezer.calls() == []
+
+
+def test_on_a_row_of_namesakes_a_lone_namesake_is_weighed_by_its_catalogue(node):
+    """The search finds one "Era" alone. On a row of one MBID the name alone
+    chooses him, unweighed (test_a_name_with_one_namesake_is_worn_and_never
+    _bound); on a row of namesakes his catalogue is read: eRa's holds none of
+    his albums — the initials; the Japanese band's holds "Kasumi" — its face,
+    bound by the overlap."""
+    lib = _era(node, ERA_JP, ERA_FR)
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums"]
+    assert _bindings(node) == []
+
+    node.execute("DELETE FROM artist_photo_picks")              # picked afresh: Deezer's lone "Era" the band
+    node.deezer.search["Era"] = []
+    node.deezer.add(ERA_JP_PAGE, "Era", 900, albums=("Kasumi",))
+    assert _view(lib.id).status_code == 200
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_JP_PAGE}/albums",
+                                   node.deezer.artists[ERA_JP_PAGE]["picture_xl"]]
+    assert _bindings(node) == [(ERA_JP, ERA_JP_PAGE, "catalogue_overlap")]
+    assert _pick(node, lib.id)[:2] == (ERA_JP, ERA_JP_PAGE)
+
+
+def test_a_row_of_namesakes_with_none_decided_wears_the_initials_too_and_with_no_album_searches_nothing(node):
+    """Neither MBID owned nor heard, so none decided: with no album of the row
+    to weigh nothing is searched; with the phantom layer's "Kasumi", which no
+    Deezer "Era" holds, the search is weighed and chooses no one."""
+    _dump(node)
+    lib = Library(node, "Era")
+    for m in (ERA_JP, ERA_FR):
+        node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                     (m, lib.id))
+    node.deezer.add(ERA_PAGE, "Era", 377_000, albums=("Ameno", "The Mass"))
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == []
+    assert _pick(node, lib.id)[:2] == (None, None)
+
+    _phantom_album(node, lib.id, "Kasumi")
+    node.execute("DELETE FROM artist_photo_picks")
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
+
+
+def test_a_face_a_search_chose_with_no_evidence_is_marked_once_its_row_holds_namesakes_and_dropped_when_shown(node):
+    """The state a pick before B-507 left on a row of namesakes — a face the
+    name alone chose, nothing bound — made here the way it still arises: the
+    row held the Japanese MBID alone, then gains eRa's. The re-check (each
+    start's connect sweep among its events) marks that pick and no other —
+    not a namesake row the overlap bound, not a row of one MBID — fetching
+    nothing; its next showing drops the face for the initials and lets its
+    cover go. Run again, the re-check marks nothing, and the showing reads
+    no Deezer."""
+    lib = _era(node, ERA_JP)
+    assert _view(lib.id).status_code == 200                     # a row of one MBID: the name alone chose eRa
+    assert _pick(node, lib.id)[:2] == (ERA_JP, ERA_PAGE) and _bindings(node) == []
+    face = _photo(node, lib.id)
+    space = _space(node, links=False)                           # a row of namesakes the overlap bound
+    assert _view(space.id).status_code == 200
+    assert _bindings(node) == [(FR, FR_PAGE, "catalogue_overlap")]
+    node.deezer.calls()
+    assert artist_photo.recheck() == 0
+
+    node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                 (ERA_FR, lib.id))
+    assert artist_photo.recheck() == 1
+    assert _pick(node, lib.id)[4] is True and _pick(node, space.id)[4] is False
+    assert node.deezer.calls() == []                            # marked, nothing fetched
+
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _pick(node, lib.id) == (ERA_JP, None, [ERA_JP], [node.kasumi[1]], False)
+    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == (0,)
+    assert artist_photo.recheck() == 0
+    assert _view(lib.id).status_code == 404 and node.deezer.calls() == []
