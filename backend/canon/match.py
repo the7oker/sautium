@@ -74,7 +74,7 @@ def _probe_variants(name: str) -> list:
     mojibake round-trips ('Andrй Sobota' → 'André Sobota')."""
     n = name.strip()
     out = []
-    if n.count(",") == 1 and not re.search(r" & | and | with | / ", n):
+    if n.count(",") == 1 and not re.search(r" & | and | with | / ", n, re.IGNORECASE):
         a, b = (p.strip() for p in n.split(","))
         if a and b:
             out.append(f"{b} {a}")
