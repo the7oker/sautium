@@ -325,7 +325,9 @@ _NOTIFY_BODY_MAX = 64 * 1024
 # is a late one (UDA's SEQ: 0 for the initial event, one more per message,
 # 4294967295 wrapping to 1). Further behind is a renderer numbering afresh,
 # and the same number again one that does not number at all: both are taken
-# as they come
+# as they come. One that numbers afresh under the same SID before its 17th
+# event (UDA keeps the count across a renewal) has its events left until
+# their number passes the newest taken: accepted, no renderer seen doing it
 _LATE_EVENTS = 16
 
 if HAS_UPNP:
@@ -354,8 +356,13 @@ if HAS_UPNP:
             already taken: the older one's state, taken last, would stand
             over the newer — the STOPPED of a URI's load landing after its
             Play's PLAYING read the renderer as stopped under its own play,
-            and the listen it began ended at 0 % (B-526). Superseded: what
-            it alone carried of a LastChange the next poll reads again."""
+            and the listen it began ended at 0 % (B-526). What it alone
+            carried (a LastChange names only what changed) is lost with it:
+            while playing the position poll reads the transport again within
+            POLL_S; stopped or paused nothing does until the next event, and
+            a RenderingControl variable (a Mute overtaken by a Volume) waits
+            for its own next change; an initial event landing after the
+            first change leaves its snapshot to the attach's own read."""
             try:
                 seq = int(headers.get("SEQ"))
             except (TypeError, ValueError):

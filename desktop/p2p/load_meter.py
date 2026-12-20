@@ -538,7 +538,9 @@ _clock_thread: Optional[threading.Thread] = None
 _TFD_TIMER_ABSTIME, _TFD_TIMER_CANCEL_ON_SET = 1, 2
 # How far the wall may move from the monotonic clock, since the waiters last
 # read it, before they read it again: the most a wait to a time of day (the
-# quiet hours, the dumps' night — a minute's boundaries) lands off its time.
+# quiet hours, the dumps' night — a minute's boundaries) lands off its time
+# while the sets go one way, as a VM's rate error makes them (sets either way,
+# a hand's against the drift, up to twice it).
 # A VM's time sync sets its wall every 32-34 s while the monotonic clock
 # carries the VM's rate error (B-525, a WSL2 lab: +0.4..0.6 s a set one
 # night, +1.4..2.4 s another, none for stretches) — each set no step, their
