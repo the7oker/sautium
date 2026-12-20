@@ -303,20 +303,22 @@ _GROUP_FOLDS_SQL = f"""
      ORDER BY keeper, id
 """
 
-# A slot of the folded row whose recording one slot of the keeper holds is
-# that slot: its track, held by that slot alone (no file, no other album's
-# slot), merges into the keeper's — dropped, it would leave its listens,
-# analysis and spent demo play on a track no album holds.
+# A slot of the folded row whose recording one slot of the keeper holds (a
+# merged MBID is the same recording, occurrence._SAME_RECORDING_NOT) is that
+# slot: its track, held by that slot alone (no file, no other slot), merges
+# into the keeper's — dropped, it would leave its listens, analysis and spent
+# demo play on a track no album holds. Formatted with the three comparisons.
 _SAME_RECORDING_SQL = """
     SELECT f.track_id::text AS old, k.track_id::text AS new
       FROM album_tracks f
-      JOIN album_tracks k ON k.album_id = CAST(:keeper AS uuid) AND k.recording_mbid = f.recording_mbid
-     WHERE f.album_id = CAST(:folded AS uuid) AND f.track_id <> k.track_id
-       AND (SELECT count(*) FROM album_tracks k2
-             WHERE k2.album_id = k.album_id AND k2.recording_mbid = f.recording_mbid) = 1
-       AND (SELECT count(*) FROM album_tracks f2
-             WHERE f2.album_id = f.album_id AND f2.recording_mbid = f.recording_mbid) = 1
-       AND NOT EXISTS (SELECT 1 FROM album_tracks o WHERE o.track_id = f.track_id AND o.album_id <> f.album_id)
+      JOIN album_tracks k ON k.album_id = CAST(:keeper AS uuid) AND k.track_id <> f.track_id
+                         AND k.recording_mbid IS NOT NULL AND NOT {k_f}
+     WHERE f.album_id = CAST(:folded AS uuid) AND f.recording_mbid IS NOT NULL
+       AND (SELECT count(*) FROM album_tracks k2 WHERE k2.album_id = k.album_id
+                AND k2.recording_mbid IS NOT NULL AND NOT {k2_f}) = 1
+       AND (SELECT count(*) FROM album_tracks f2 WHERE f2.album_id = f.album_id
+                AND f2.recording_mbid IS NOT NULL AND NOT {f2_f}) = 1
+       AND (SELECT count(*) FROM album_tracks o WHERE o.track_id = f.track_id) = 1
        AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.track_id = f.track_id)
        AND NOT EXISTS (SELECT 1 FROM hqp_library_files h WHERE h.track_id = f.track_id)
 """
@@ -327,9 +329,9 @@ def fold_group_rows(db, groups=None, into_copies: bool = True) -> Dict[str, int]
     _GROUP_FOLDS_SQL names among `groups` (None: every group) folds into the
     row that stands for its group by the canon's album merge
     (canon.identity._update_album_uuid: its genres, descriptions, sessions,
-    the owner's rating, cover and year go along, a seed pick where the keeper
-    has none; the group is the same, its confidence the keeper's unless the
-    keeper names none — the merge's pair rule, B-436), then the tracks of its
+    the owner's rating, cover and year go along; the group is the same, its
+    confidence the keeper's unless the keeper names none — the merge's pair
+    rule, B-436), then the tracks of its
     slots nothing refers to any more go (ORPHAN_TRACK_SQL: a heard, analysed
     or queued one stays). Its artist links go along onto a keeper with no
     copy; an owned album's artists are its files', and MusicBrainz's credit
@@ -339,7 +341,8 @@ def fold_group_rows(db, groups=None, into_copies: bool = True) -> Dict[str, int]
     to every pick by id. Where the keeper holds a tracklist the folded row's
     slots are dropped, not moved — it may be another release of the group
     (B-267 (a)) —, a slot of a recording one of the keeper's slots holds
-    first merging its track into that slot's (_SAME_RECORDING_SQL); else
+    first merging its track into that slot's (_SAME_RECORDING_SQL), whose
+    primary credit stays its own (as seed_import._take_places keeps it); else
     they move, and on a keeper with a copy they go onto the copy's tracks
     (canon.occurrence.slots_onto_copies) — the state of a rip that landed on
     its phantom's id. No file's track changes. `into_copies` false leaves
@@ -349,8 +352,12 @@ def fold_group_rows(db, groups=None, into_copies: bool = True) -> Dict[str, int]
     `db`'s transaction; the caller commits."""
     from sqlalchemy import text
     from canon.identity import ORPHAN_TRACK_SQL, _update_album_uuid, _update_track_uuid
-    from canon.occurrence import slots_onto_copies
+    from canon.occurrence import _SAME_RECORDING_NOT, slots_onto_copies
     from credits import lock_credits
+    same = text(_SAME_RECORDING_SQL.format(
+        k_f=_SAME_RECORDING_NOT.format(a="k.recording_mbid", b="f.recording_mbid"),
+        k2_f=_SAME_RECORDING_NOT.format(a="k2.recording_mbid", b="f.recording_mbid"),
+        f2_f=_SAME_RECORDING_NOT.format(a="f2.recording_mbid", b="f.recording_mbid")))
     st = {"pairs": 0, "slots_dropped": 0, "tracks_merged": 0, "tracks_removed": 0}
     gs = None if groups is None else sorted({str(g) for g in groups})
     if gs == []:
@@ -364,13 +371,20 @@ def fold_group_rows(db, groups=None, into_copies: bool = True) -> Dict[str, int]
         {"f": [p["folded"] for p in pairs]})]
     for p in pairs:
         pair = {"folded": p["folded"], "keeper": p["keeper"]}
-        merges = db.execute(text(_SAME_RECORDING_SQL), pair).all()
+        merges = db.execute(same, pair).all()
         st["slots_dropped"] += db.execute(text("""
             DELETE FROM album_tracks f WHERE f.album_id = CAST(:folded AS uuid)
                AND EXISTS (SELECT 1 FROM album_tracks k WHERE k.album_id = CAST(:keeper AS uuid))"""),
             pair).rowcount
         for old, new in merges:         # their slots gone, each track held by nothing
+            heads = db.execute(text("SELECT array_agg(artist_id::text) FROM track_artists "
+                                    "WHERE track_id = CAST(:t AS uuid) AND role = 'primary'"),
+                               {"t": new}).scalar()
             _update_track_uuid(db, old, new)
+            if heads:
+                db.execute(text("DELETE FROM track_artists WHERE track_id = CAST(:t AS uuid) "
+                                "AND role = 'primary' AND NOT artist_id = ANY(CAST(:h AS uuid[]))"),
+                           {"t": new, "h": heads})
         st["tracks_merged"] += len(merges)
         if p["held"]:
             db.execute(text("DELETE FROM album_artists WHERE album_id = CAST(:folded AS uuid)"), pair)

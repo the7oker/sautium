@@ -761,13 +761,17 @@ def test_the_start_folds_the_groups_rows_standing_once(cur, library, monkeypatch
     assert db_migrate._fold_group_rows()["pairs"] == 0
 
 
-def test_a_slot_of_a_recording_the_keeper_holds_brings_its_track_along(cur, library):
-    """Two phantoms of one group whose slots name the same recordings on
-    different tracks (one row minted under the identity rule of before): the
-    folded row's slots are dropped — the keeper holds the tracklist —, but a
-    track its slot alone held merges into the keeper's slot of the same
-    recording, with the listen the owner gave it; nothing lands on a track
-    no album holds."""
+@pytest.mark.parametrize("keeper_is", ("a phantom", "an owned album"))
+def test_a_slot_of_a_recording_the_keeper_holds_brings_its_track_along(cur, library, keeper_is):
+    """Two rows of one group whose slots name the same recordings on
+    different tracks (one minted under another spelling of its artist, or
+    under the identity rule of before) — the keeper a phantom, or an owned
+    album holding MusicBrainz's slots on its files' tracks: the folded row's
+    slots are dropped — the keeper holds the tracklist —, but a track its
+    slot alone held merges into the keeper's slot of the same recording,
+    with the listen the owner gave it; nothing lands on a track no album
+    holds, and the keeper's tracks keep their own primary artist (a file's
+    is the file's and MusicBrainz's alone)."""
     group = str(uuid.uuid4())
     a, a_tracks = _mint(cur, group)
     b, b_tracks = _mint(cur, group, artist_name="Haruomi Hosono")
@@ -776,16 +780,30 @@ def test_a_slot_of_a_recording_the_keeper_holds_brings_its_track_along(cur, libr
         for n, rec in enumerate(recs, 1):
             cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = %s",
                         (rec, album, n))
-    keeper, folded = sorted([a, b])
+    if keeper_is == "an owned album":
+        _copy(cur, a, "/music/hosono/Hosono House")
+        for n, t in enumerate(a_tracks, 1):
+            cur.execute("""INSERT INTO media_files (track_id, file_path, album_variant_id)
+                           SELECT %s, %s, id FROM album_variants WHERE album_id = %s""",
+                        (t, f"/music/hosono/Hosono House/{n:02d}.flac", a))
+        keeper, folded = a, b
+    else:
+        keeper, folded = sorted([a, b])
     kept, gone = (a_tracks, b_tracks) if keeper == a else (b_tracks, a_tracks)
+    head = "Hosono Haruomi" if keeper == a else "Haruomi Hosono"
     _listen(cur, gone[1])
     before = _life(cur)
     st = _fold()
     assert (st["pairs"], st["slots_dropped"], st["tracks_merged"]) == (1, len(TITLES), len(TITLES))
+    assert [r["id"] for r in _group_rows(cur, group)] == [keeper]
     assert [(n, t) for n, t, _ in _slots(cur, keeper)] == list(enumerate(kept, 1))
     assert not any(_exists(cur, t) for t in gone)
     cur.execute("SELECT track_id::text AS t FROM listening_history")
     assert [r["t"] for r in cur.fetchall()] == [kept[1]]
+    cur.execute("""SELECT ta.track_id::text AS t, array_agg(ar.name ORDER BY ar.name) AS names
+                     FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+                    WHERE ta.role = 'primary' GROUP BY 1""")
+    assert {r["t"]: r["names"] for r in cur.fetchall()} == {t: [head] for t in kept}
     assert _life(cur) == {**before, "albums": before["albums"] - 1}
 
 

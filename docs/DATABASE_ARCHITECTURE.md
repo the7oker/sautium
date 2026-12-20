@@ -469,34 +469,35 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   gave, then the master's seed pick, then by id — the row a mint of the
   group joins) takes the group's other rows of this node's own with no copy,
   by the canon's album merge (`identity._update_album_uuid`: genres,
-  descriptions, sessions, the owner's rating and year go along, a seed pick
-  where the keeper has none, the Cover Art Archive front only where no file
-  of the album carries art; the confidence stays the keeper's unless it
-  names none, the B-436 pair rule). The folded row's artist links go along
-  onto a keeper with no copy, never onto an owned album: its artists are its
-  files', MusicBrainz's credit is its `album_credits` (an artist's page
-  lists an owned album by either), as the mint links no member to a group
-  owned elsewhere. Its slots are dropped where the keeper holds a tracklist
-  (B-267 (a)) — a slot of a recording one of the keeper's slots holds first
-  merging its track, held by nothing else, into that slot's, with its
-  listens, analysis and spent demo play — else moved, onto the copy's tracks
-  (`slots_onto_copies`); then their tracks nothing refers to go. No file's
-  track changes: the state of a rip that landed on its phantom's id. An
-  edition the owner holds stays a row of its own, a row another author gave
-  and a seed pick (the seed's export finds it by its id) are never folded
-  (where no copy holds the group and two authors' rows do, the group stays
-  as it is), and a row the AI canon grouped is none of the group's. It runs
-  where a group meets an owned album: at the end of the editions step, over
-  the groups its albums hold (on a node fed by slices as MusicBrainz
-  confirms them), after the residue's binds, and in the seed's and a share's
-  import (`seed_import.fold_phantom_mints`: the imported rows' groups that
-  no copy holds, B-262); and once over every group at a start,
-  `db_migrate`'s `group_rows_v1` (the pairs standing: an owned album beside
-  its group's phantom of another key — on a node fed by slices left to the
-  editions step, its artists due again —, and two phantoms of one group the
-  phantom layer's restore of 2026-09-01 left). The editions step's re-key of
-  a whole album is the same merge (`identity.recanonicalize_album_variants`:
-  until then a fresh row, the source's tracklist, genres, descriptions and
+  descriptions, sessions, the owner's rating and year go along, the Cover
+  Art Archive front only where no file of the album carries art; the
+  confidence stays the keeper's unless it names none, the B-436 pair rule).
+  The folded row's artist links go along onto a keeper with no copy, never
+  onto an owned album: its artists are its files', MusicBrainz's credit is
+  its `album_credits` (an artist's page lists an owned album by either), as
+  the mint links no member to a group owned elsewhere. Its slots are dropped
+  where the keeper holds a tracklist (B-267 (a)) — a slot of a recording one
+  of the keeper's slots holds first merging its track, held by nothing else,
+  into that slot's (a merged MBID is the same recording), with its listens,
+  analysis and spent demo play, that track's own primary artist staying the
+  one — else moved, onto the copy's tracks (`slots_onto_copies`); then their
+  tracks nothing refers to go. No file's track changes: the state of a rip
+  that landed on its phantom's id. An edition the owner holds stays a row of
+  its own, a row another author gave and a seed pick (the seed's export
+  finds it by its id) are never folded (where no copy holds the group and
+  two authors' rows do, the group stays as it is), and a row the AI canon
+  grouped is none of the group's. It runs where a group meets an owned
+  album: at the end of the editions step, over the groups its albums hold
+  (on a node fed by slices as MusicBrainz confirms them), after the
+  residue's binds, and in the seed's and a share's import
+  (`seed_import.fold_phantom_mints`: the imported rows' groups that no copy
+  holds, B-262); and once over every group at a start, `db_migrate`'s
+  `group_rows_v1` (the pairs standing: an owned album beside its group's
+  phantom of another key — on a node fed by slices left to the editions
+  step, its artists due again —, and two phantoms of one group the phantom
+  layer's restore of 2026-09-01 left). The editions step's re-key of a whole
+  album is the same merge (`identity.recanonicalize_album_variants`: until
+  then a fresh row, the source's tracklist, genres, descriptions and
   sessions' origin left behind). On a node fed by slices a collaboration its
   split recorded is confirmed by its members' bindings
   (`content._confirmed_group`: its row holds no MBID of its own, so until

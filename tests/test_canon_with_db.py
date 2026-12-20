@@ -758,7 +758,7 @@ def test_a_node_that_read_the_rip_whole_takes_it_at_its_start_with_every_listen(
     file to the track its identity names, the phantom's — and the next
     canon pass binds the album to the group. The listens add up on the
     phantom's tracks, the rip's analysis and binding go with its tracks;
-    nothing is lost (albums.user_rating has no writer: no rating to keep).
+    nothing is lost.
     Where the stream's full demo play was analysed too, a track keeps one
     record of a kind, the better material's — the rip's own file over a
     lossy stream (canon.identity._merge_analysis), as when a scan lands a
