@@ -132,7 +132,7 @@ def reached(conn, milestone: str, detail: Optional[dict] = None,
         """, (milestone, ts))
         first = cur.fetchone() is not None
     if first:
-        record(conn, f"first_run.{milestone}", detail, ts=ts, commit=False)
+        record(conn, f"first_run.{milestone}", detail, ts=ts and ts.isoformat(), commit=False)
     return first
 
 

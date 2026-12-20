@@ -4021,7 +4021,8 @@ CREATE INDEX IF NOT EXISTS idx_support_reports_kind
 -- diagnostics were off is never reported later as a first. Only a fresh row
 -- records the event `first_run.<milestone>` for support. A step a node took
 -- before the release that reports them is marked with no event
--- (db_migrate's first_run_milestones_v1), its reached_at that step's.
+-- (db_migrate's first_run_milestones_v1): its reached_at is when that
+-- step ran, not when the node took it.
 DO $$ BEGIN
     CREATE TYPE first_run_milestone AS ENUM ('folder_added', 'scan_done', 'first_play');
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;

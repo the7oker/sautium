@@ -2332,13 +2332,15 @@ music folder: `library_root._place`, the one writer of `library_folders` —
 the launcher's host-signed Add, the Web UI's on a node that picks under
 roots, the start's row for a setup node's `.env` folder),
 `first_run.scan_done` (its first scan round that walked a folder of the
-library and was not cancelled, `main._scan_round`, with `found_audio`:
+library and was not cancelled, `main._scan_round`: the round the Library
+stamps "Last scan", or a walk that found nothing; with `found_audio`:
 whether the walk found an audio file, never how many) and
 `first_run.first_play` (its first listen, at its start — any output, a
 stream's too, an excerpt never — on the tracker's one writer).
 `diag_events.reached` writes a row of `first_run_milestones` (the
-milestone its PRIMARY KEY) and, only when that row is new, the event, in
-one transaction with what it reports; the row stands whatever the switch
+milestone its PRIMARY KEY) and, only when that row is new, the event —
+in the transaction of the folder's row, of the scan's stamp, and at a
+listen's open in one of its own; the row stands whatever the switch
 says, so a step taken while diagnostics were off is never reported later
 as a first, and it rides the node's backup. An update marks the steps the
 database shows already taken with no event (`db_migrate`'s

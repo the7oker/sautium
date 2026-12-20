@@ -35,7 +35,7 @@ from auth_hmac import secret_path as _secret_path
 from config import (settings, get_settings, ui_build, build_identity, running_line,
                     running_version, LOGGING_CONFIG, HEALTH_PROBE_PATH)
 from db_pool import (db_query, db_query_one, diag_record, hear_the_launcher, id_batches, listen_stopped,
-                     stop_hearing_the_launcher)
+                     stop_hearing_the_launcher, transaction)
 import csp
 import device_auth
 import lastfm_auth
@@ -2472,6 +2472,8 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # refused like ones gone before the walk.
             refuse_if_unreachable()
             state["progress"] = "No audio files found" + unread_note + out_note
+            with transaction() as cur:
+                _scan_reached(cur, scanner, result)
         else:
             if req["prune"] and not state["cancel_requested"]:
                 # The canon first: the plan counts what only the missing files
@@ -2519,16 +2521,18 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             from datetime import datetime, timezone
             import json as _json
             from db_pool import db_execute
-            db_execute(
-                """
-                INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
-                ON CONFLICT (key) DO UPDATE
-                    SET value = EXCLUDED.value,
-                        updated_at = CURRENT_TIMESTAMP
-                """,
-                ("library.last_scan_at",
-                 _json.dumps(datetime.now(timezone.utc).isoformat())),
-            )
+            with transaction() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO user_settings (key, value) VALUES (%s, %s::jsonb)
+                    ON CONFLICT (key) DO UPDATE
+                        SET value = EXCLUDED.value,
+                            updated_at = CURRENT_TIMESTAMP
+                    """,
+                    ("library.last_scan_at",
+                     _json.dumps(datetime.now(timezone.utc).isoformat())),
+                )
+                _scan_reached(cur, scanner, result)
 
             # New files are new gaps. Kick the launcher's P2P sync now (it
             # LISTENs on this channel) instead of leaving them to the next
@@ -2536,8 +2540,6 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
             # fetch from Last.fm. A Docker node has no listener: harmless.
             if result.get("added"):
                 db_execute("NOTIFY sautium_sync_request")
-        if not state["cancel_requested"] and scanner.last_scopes:
-            _scan_reached(result)
         state["result"] = result
         return result
     except LibraryUnreachable as e:
@@ -2552,14 +2554,13 @@ def _scan_round(req: Dict[str, Any], since) -> Optional[Dict[str, Any]]:
         notify_library_subscribers()
 
 
-def _scan_reached(result: Dict[str, Any]) -> None:
-    """A round that walked a folder of the library and was not cancelled:
-    the node's first such one is its first scan, for support
-    (diag_events.reached) — with whether its walk found an audio file, never
-    how many."""
-    from db_pool import transaction
+def _scan_reached(cur, scanner, result: Dict[str, Any]) -> None:
+    """A round that walked a folder of the library, in the transaction of
+    its outcome (the Library's "Last scan", or a walk that found nothing):
+    the node's first is its first scan, for support (diag_events.reached) —
+    with whether its walk found an audio file, never how many."""
     from desktop.p2p import diag_events
-    with transaction() as cur:
+    if scanner.last_scopes:
         diag_events.reached(cur.connection, "scan_done", {"found_audio": result["processed"] > 0})
 
 
