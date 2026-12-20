@@ -217,10 +217,15 @@ MODEL_STACK = sorted({re.match(r"[\w.-]+", line).group(0).lower().replace("-", "
 # node's. "absent": the stack is not there, as on an m0 image — the path
 # finder finds none of it, so find_spec answers None and an import fails with
 # "No module named" — and every import of it is written down, one a start
-# step catches and logs included. Not `None` in sys.modules: libraries the
+# step catches and logs included: at the import machinery's load of a module
+# not loaded yet (_find_and_load), which the import statement and
+# import_module both pass through and a find_spec probe does not. Never an
+# audit hook: a Python one runs on every event, sys.settrace's among them,
+# and reopens the window in which a thread starting under coverage dies
+# (LAB-FLAKES-3 § 2.3, B-526). Not `None` in sys.modules: libraries the
 # image has (scipy's array API) take a "torch" key there for torch itself.
 _NO_MODEL_PROBE = r"""
-import asyncio, importlib.machinery, json, sys, traceback
+import asyncio, importlib._bootstrap, importlib.machinery, json, sys, traceback
 models, stack, role, mcp = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
 asked = []
 if models == "absent":
@@ -232,10 +237,12 @@ if models == "absent":
                 return None
             return super().find_spec(name, path, target)
     sys.meta_path[:] = [_Absent if f is importlib.machinery.PathFinder else f for f in sys.meta_path]
-    def _asked(event, args):
-        if event == "import" and args[0].partition(".")[0] in stack:
-            asked.append(f"{args[0]}:\n" + "".join(traceback.format_stack(limit=10)))
-    sys.addaudithook(_asked)
+    _find_and_load = importlib._bootstrap._find_and_load
+    def _asked(name, import_):
+        if name.partition(".")[0] in stack:
+            asked.append(f"{name}:\n" + "".join(traceback.format_stack(limit=10)))
+        return _find_and_load(name, import_)
+    importlib._bootstrap._find_and_load = _asked
 from desktop import db_init
 db_init.ASSISTANT_ROLE = role                 # the run's own login (conftest)
 import logging.config
