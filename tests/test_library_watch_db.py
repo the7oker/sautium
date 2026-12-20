@@ -96,7 +96,8 @@ def watching(library, monkeypatch, cur, main_module):
     assert _watch()["state"] == library_watch.WATCHING
     yield reads
     library_watch.stop()
-    _wait_until(lambda: not main_module._scan_state["running"], timeout=60)
+    if main_module._scan_thread is not None:
+        main_module._scan_thread.join(60)        # its end, not `running`: test_scan_unreachable._job_ended
 
 
 def _settled(main_module, check, timeout=60):
