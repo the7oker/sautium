@@ -2505,12 +2505,23 @@ def test_a_takeover_in_a_starts_first_seconds_leaves_the_spot_there(fake, listen
             assert b.select(2)
         assert _wait(lambda: mgr._latest_status.get("state") == "playing"
                      and mgr._latest_status.get("track_index") == 2, timeout=15)
+        # Where HQPlayer was as Roon's Stop took it: the fake's position moves
+        # a second at each Status read, and a stall of the host lets one more
+        # read of slot 2 in before Roon's Stop lands (B-526)
+        taken = []
+        dispatch = fake._dispatch
+
+        def at_roons_stop(command, attrs):
+            if command == "Stop" and not taken:
+                taken.append(fake.position)
+            return dispatch(command, attrs)
+        monkeypatch.setattr(fake, "_dispatch", at_roons_stop)
         roon.play_track()
         assert _wait(lambda: mgr._latest_status.get("source") == "external", timeout=10)
         k = len(fake.commands)
         _read_on(fake, lambda: _statuses(fake, k) >= 2, limit=10)
         spot = mgr._latest_status.get("resume")
-        assert spot is not None and spot["index"] == 2 and spot["position"] <= 2
+        assert spot is not None and spot["index"] == 2 and spot["position"] <= taken[0], (spot, taken)
         assert b.play()
         _wait(lambda: fake.playlist == MIRROR and fake.state == PLAYING, timeout=15)
         assert fake.track == 2
