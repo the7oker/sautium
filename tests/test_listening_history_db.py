@@ -200,7 +200,7 @@ def _go_on(shelf, sid):
                       "WHERE id = %s", (T0, sid))
 
 
-def test_a_session_gone_on_with_is_the_first_card_while_it_plays_and_says_it_went_on(shelf):
+def test_a_session_gone_on_with_is_the_first_card_while_it_plays(shelf):
     """By the last listening: the session a Play from Listening history went
     on with is first while it plays — a run with the ones after it if they
     are its queue — and a list started now, with no slots yet, is no card."""
@@ -215,9 +215,7 @@ def test_a_session_gone_on_with_is_the_first_card_while_it_plays_and_says_it_wen
     _go_on(shelf, c)
     assert shelf.walk(1) == [[("C", 1)], [("A", 1)], [("B", 2)]]
     assert shelf.walk(5) == [[("C", 1), ("A", 1), ("B", 2)]]
-    first = shelf.page(5)["sessions"]
-    assert [s["continued"] for s in first] == [True, False, False]
-    assert datetime.fromisoformat(first[0]["started_at"]) == T0 - timedelta(minutes=12)   # its first start
+    assert datetime.fromisoformat(shelf.page(5)["sessions"][0]["started_at"]) == T0 - timedelta(minutes=12)
 
 
 def test_a_session_gone_on_with_joins_the_run_of_its_queue_at_the_head(shelf):

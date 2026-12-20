@@ -551,8 +551,8 @@ def _history(node):
 
 def test_play_from_history_goes_on_with_that_session_and_its_card_is_first(node):
     """The session played is the active one again — no second card — and
-    its card is first in Listening history, by its last listening, saying
-    that it went on after a pause; the sessions after it keep their order."""
+    its card is first in Listening history, by its last listening, its
+    first start its own; the sessions after it keep their order."""
     player, cur = node["player"], node["cur"]
     session = _archived(node)                         # the album, then the streamed one plays
     player.play_tracks(player.PlayTracksRequest(track_ids=node["files"][:1]))
@@ -566,7 +566,7 @@ def test_play_from_history_goes_on_with_that_session_and_its_card_is_first(node)
     assert node["out"].starts[-1] == (3, 75.0)
     assert (_active(node), _sessions(node), _spans(node, session)) == (session, 3, (2, True))
     cards = _history(node)
-    assert [(c["id"], c["continued"]) for c in cards] == [(session, True), (mix, False), (streamed, False)]
+    assert [c["id"] for c in cards] == [session, mix, streamed]
     assert cards[0]["started_at"] == started
 
 

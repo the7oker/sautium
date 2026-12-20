@@ -797,9 +797,8 @@ def get_listening_history(
     Play from here went on with it (B-503): its card rose to the top, and
     stays there while it plays (its slots are those it had; the queue joins
     them at its archive). A list started now has no slots before its archive
-    — it lives in Now Playing / Queue, not here. `continued`: the card's
-    list went on after a pause (more than one live span), whose first start
-    the card names. The card (title, subtitle, cover) is denormalised onto the
+    — it lives in Now Playing / Queue, not here. The card (title, subtitle,
+    cover) is denormalised onto the
     session row; the live facts are counted over the slots (a PK-prefix scan
     per card): album_count flags a snapshot that spans several albums, and
     the content key — the ordered track ids — is what makes two sessions
@@ -883,7 +882,6 @@ def get_listening_history(
                s.origin,
                s.track_count,
                s.started_at,
-               (SELECT count(*) FROM unnest(s.live_spans)) > 1 AS continued,
                s.album_count,
                s.repeat_count,
                s.source,

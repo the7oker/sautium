@@ -3800,7 +3800,10 @@ merged between devices.
   it has no session column, and one track sits in many sessions. The session
   a Play went on with is reopened (`ended_at` NULL) and is the first card
   while it plays (the walk starts there at `infinity`); a list started now
-  still has no card until its archive.
+  still has no card until its archive. The card says nothing of when the
+  list was first started: B-503 allowed a small line, and the owner declined
+  it (2026-12-20) — listening history is about what was listened to, not
+  when.
 - **Its archive grows, never shrinks** (`sessions.grown_snapshot`). The slots
   it had stay where they were, a slot left out of the queue (removed, or not
   playable here now) included. Each queue slot takes a kept slot of its
