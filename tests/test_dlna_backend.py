@@ -250,6 +250,13 @@ class FakeRenderer:
         # (its wake, on the renderer's loop; the release, set on the test's thread)
         self._holds: dict[str, tuple[asyncio.Event, threading.Event]] = {}
         self.answered: list[str] = []          # actions in the order their answers went
+        # Its first AVTransport event that says STOPPED on a loaded URI goes
+        # out once the next event of that subscription is answered, with its
+        # own (older) SEQ: two NOTIFYs in flight at once, landing out of order
+        # (B-526). `late_answered`: the node's answer to it
+        self.late_stop = False
+        self._late: Optional[tuple[str, asyncio.Event]] = None
+        self.late_answered: Optional[int] = None
         self._base = 0.0                  # position at _t0
         self._t0: Optional[float] = None  # monotonic start while PLAYING
         self._subs: dict[str, tuple[str, str]] = {}   # sid → (service key, callback)
@@ -660,14 +667,25 @@ class FakeRenderer:
                 f"{props}</e:propertyset>")
         seq = self._seq[sid]
         self._seq[sid] = seq + 1
+        change = values.get("LastChange", "")
+        late = (self.late_stop and self._late is None and _svc == "avt"
+                and 'TransportState val="STOPPED"' in change and 'CurrentTrackURI val=""' not in change)
+        if late:
+            self._late = (sid, asyncio.Event())
+            await self._late[1].wait()
         try:
             async with self._session.request(
                     "NOTIFY", callback, data=body.encode(),
                     headers={"CONTENT-TYPE": 'text/xml; charset="utf-8"', "NT": "upnp:event",
                              "NTS": "upnp:propchange", "SID": sid, "SEQ": str(seq)}) as resp:
                 await resp.read()
+                if late:
+                    self.late_answered = resp.status
         except Exception:
             pass            # a subscriber gone is the subscriber's business, as on a device
+        finally:
+            if not late and self._late is not None and self._late[0] == sid:
+                self._late[1].set()
 
     # -- for the tests ---------------------------------------------------------------
 
@@ -1822,6 +1840,32 @@ def test_a_switch_carries_the_listen_to_the_next_renderer(tmp_path, proxy, rende
     wait_for(lambda: b.called("Seek"), what="the new renderer sought")
     second = _seconds(b.called("Seek")[-1]["Target"])
     _playing_at(manager, b, second + 2)
+    assert tracker.written(10)
+    assert listened == []
+    assert lastfm == [("update_now_playing", "Track 1")]
+
+
+def test_an_event_older_than_one_taken_is_not_taken(tmp_path, proxy, renderers, manager, quality, heard):
+    """B-526: a renderer's NOTIFYs in flight at once land in either order —
+    its load's STOPPED after its Play's PLAYING. Taken last, the older one
+    read the renderer as stopped under its own play: the listen ended at
+    0 % and the next poll's PLAYING opened it again, a second now-playing
+    (hrl1-main3's red). By its SEQ it is older than one already taken: it
+    is answered and left, and the track plays one listen."""
+    listened, lastfm = heard
+    r = renderers()
+    r.late_stop = True
+    said = []
+    push = manager._push_status
+
+    def pushed(new_data):
+        said.append(new_data.get("state"))
+        return push(new_data)
+    manager._push_status = pushed
+    _on_renderer(manager, r, [track(tmp_path, 1, seconds=40.0), track(tmp_path, 2, seconds=40.0)])
+    _playing_at(manager, r, 3)
+    assert r.late_answered == 200                                    # it came, late, and was answered
+    assert "stopped" not in said[said.index("playing"):]
     assert tracker.written(10)
     assert listened == []
     assert lastfm == [("update_now_playing", "Track 1")]

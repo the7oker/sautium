@@ -321,23 +321,55 @@ def _ensure_loop() -> asyncio.AbstractEventLoop:
 _EARLY_EVENT_SECONDS = 30.0
 _EARLY_EVENTS = 16
 _NOTIFY_BODY_MAX = 64 * 1024
+# A NOTIFY at most this many behind the newest one taken of its subscription
+# is a late one (UDA's SEQ: 0 for the initial event, one more per message,
+# 4294967295 wrapping to 1). Further behind is a renderer numbering afresh,
+# and the same number again one that does not number at all: both are taken
+# as they come
+_LATE_EVENTS = 16
 
 if HAS_UPNP:
     class _EventHandler(UpnpEventHandler):
-        """The library's handler with its early events bounded. An event
-        whose SID no subscription knows is kept only while a SUBSCRIBE of
-        this node's is in flight or just answered — at most _EARLY_EVENTS,
-        each for _EARLY_EVENT_SECONDS — and played to its subscription
-        when the answer names it; any other is refused as UPnP says (412).
-        The library kept every such event, without bound and for good."""
+        """The library's handler with its early events bounded and its late
+        ones left. An event whose SID no subscription knows is kept only
+        while a SUBSCRIBE of this node's is in flight or just answered — at
+        most _EARLY_EVENTS, each for _EARLY_EVENT_SECONDS — and played to
+        its subscription when the answer names it; any other is refused as
+        UPnP says (412). The library kept every such event, without bound
+        and for good. An event older than one already taken of its
+        subscription (_late) is answered and not taken: the library reads
+        no SEQ, and two NOTIFYs in flight at once land in either order."""
 
         def __init__(self, notify_server, requester) -> None:
             super().__init__(notify_server, requester)
             self._early: OrderedDict = OrderedDict()    # SID -> (monotonic time, request)
             self._expect_until = 0.0
+            self._newest: dict = {}                     # SID -> the newest SEQ taken
 
         def _expect(self) -> None:
             self._expect_until = max(self._expect_until, time.monotonic() + _EARLY_EVENT_SECONDS)
+
+        def _late(self, sid: str, headers) -> bool:
+            """Whether this NOTIFY is older than one of its subscription
+            already taken: the older one's state, taken last, would stand
+            over the newer — the STOPPED of a URI's load landing after its
+            Play's PLAYING read the renderer as stopped under its own play,
+            and the listen it began ended at 0 % (B-526). Superseded: what
+            it alone carried of a LastChange the next poll reads again."""
+            try:
+                seq = int(headers.get("SEQ"))
+            except (TypeError, ValueError):
+                return False
+            newest = self._newest.get(sid)
+            if newest is not None and 1 <= (newest - seq) % 2 ** 32 <= _LATE_EVENTS:
+                logger.debug("GENA event %d of %s after %d: late, not taken", seq, sid, newest)
+                return True
+            if newest is None:
+                for gone in [k for k in self._newest
+                             if self.service_for_sid(k) is None and k not in self._early]:
+                    del self._newest[gone]
+            self._newest[sid] = seq
+            return False
 
         async def handle_notify(self, http_request):
             headers = http_request.headers
@@ -347,12 +379,16 @@ if HAS_UPNP:
             if not sid:
                 return HTTPStatus.PRECONDITION_FAILED
             if self.service_for_sid(sid) is not None:
+                if self._late(sid, headers):
+                    return HTTPStatus.OK
                 return await super().handle_notify(http_request)
             now = time.monotonic()
             for stale in [k for k, (at, _) in self._early.items() if now - at > _EARLY_EVENT_SECONDS]:
                 del self._early[stale]
             if now > self._expect_until:
                 return HTTPStatus.PRECONDITION_FAILED
+            if self._late(sid, headers):
+                return HTTPStatus.OK
             self._early[sid] = (now, http_request)
             self._early.move_to_end(sid)
             while len(self._early) > _EARLY_EVENTS:
