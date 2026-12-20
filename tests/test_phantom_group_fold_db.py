@@ -584,8 +584,8 @@ def _held_by(cur, album, track):
     cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'wikipedia', 'x')",
                 (album,))
     cur.execute("UPDATE albums SET user_rating = 4 WHERE id = %s", (album,))
-    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count) "
-                "VALUES ('album', %s, 1) RETURNING id::text AS id", (album,))
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count, ended_at) "
+                "VALUES ('album', %s, 1, now()) RETURNING id::text AS id", (album,))
     session = cur.fetchone()["id"]
     cur.execute("INSERT INTO session_tracks (session_id, position, track_id, album_id) VALUES (%s, 1, %s, %s)",
                 (session, track, album))

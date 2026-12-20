@@ -138,13 +138,20 @@ def _musicbrainz(mb: FakeMusicBrainz) -> None:
                 for n, (p, _name, ms, _rms, rec) in enumerate(TRACKS, 1)])
 
 
-def _slice_fed(conn, monkeypatch) -> FakeMusicBrainz:
+def _slice_fed(conn, monkeypatch, *unknown) -> FakeMusicBrainz:
     """`node` as a node fed by slices: no dump held, MusicBrainz's answers
-    asked of the fake (returned) and drained by the test."""
+    asked of the fake (returned) and drained by the test; the slice pool has
+    answered the two artists' names (one artist each) and `unknown`'s (none:
+    MusicBrainz names no such artist) — a name no slice answered is left due
+    until the pool asks it (mb_slice_queries.unanswered_artists)."""
     import mb_answers
     from desktop.p2p import mb_asks
+    from desktop.p2p.mb_slice_queries import name_key
     with conn.cursor() as cur:
         cur.execute("DELETE FROM user_settings WHERE key = %s", (mb_asks.DUMP_MARKER,))
+        for name, matched in [("Jeff Golub", 1), ("Brian Auger", 1)] + [(n, 0) for n in unknown]:
+            cur.execute("INSERT INTO mb_slice_fetches (name_key, matched_ids) VALUES (%s, %s)",
+                        (name_key(name), matched))
     monkeypatch.setattr(mb_answers, "_wakers", {})
     mb = FakeMusicBrainz().install(monkeypatch)
     _musicbrainz(mb)
@@ -287,9 +294,10 @@ def test_a_rip_tagged_with_its_credit_in_any_case_is_one_with_the_phantom(node, 
 # -- one release group, one row (B-519) ----------------------------------------
 
 def _session(cur, album: str, tracks: list) -> str:
-    """A listening session started from `album`, `tracks` queued from it."""
-    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count) "
-                "VALUES ('album', %s, %s) RETURNING id::text AS id", (album, len(tracks)))
+    """An archived listening session started from `album`, `tracks` queued
+    from it (a snapshot is written at the archive; one session is live)."""
+    cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count, ended_at) "
+                "VALUES ('album', %s, %s, now()) RETURNING id::text AS id", (album, len(tracks)))
     sid = cur.fetchone()["id"]
     for n, t in enumerate(tracks, 1):
         cur.execute("INSERT INTO session_tracks (session_id, position, track_id, album_id) "
@@ -399,37 +407,70 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
             db.rollback()
 
 
-@pytest.mark.parametrize("fed", ("a dump", "slices"))
-def test_a_split_rows_album_takes_its_groups_title_and_phantom_on_either_node(node, monkeypatch, fed):
+def test_a_split_rows_album_takes_its_groups_title_and_phantom(node):
     """"Jeff Golub & Brian Augur" (a part misspelt) is read whole, its files
     on the compound's tracks; the canon records MusicBrainz's credit as its
-    members and binds its album to the group. On a node fed by slices the
-    editions step holds the group to MusicBrainz's word, the album's artist's
-    binding first — and a split row holds no MBID of its own: its members'
-    are weighed, each for the member's row. So on either node the album takes
-    the group's title and the group's phantom (Brian Auger's mint) folds into
-    it, its slots onto the rip's tracks. Red before on slices (CANON-WITH-1's
-    review finding 5): no binding to weigh, the tag's title kept, and the
-    phantom's row beside it."""
+    members and binds its album to the group; the album takes the group's
+    title and the group's phantom (Brian Auger's mint) folds into it, its
+    slots onto the rip's tracks. (A node fed by slices splits no such name:
+    MusicBrainz's credit is not it, confirm.credit_premise.)"""
     name = "Jeff Golub & Brian Augur"
     with _cur(node) as cur:
-        if fed == "slices":
-            _slice_fed(node, monkeypatch)
         _catalogue(Slice(cur.connection.cursor()))
         _artists(cur)
         phantom = _phantom()
         _scan(range(1, 12), name)
-        for _ in range(8):      # the canon and MusicBrainz's answers in turn, as the wakes run them
-            st = _canon(take_arriving=True)
-            if not st.get("waiting") and not (st.get("occurrences") or {}).get("moved"):
-                break
-            drain()
-        else:
-            raise AssertionError("still waiting")
+        _canon(take_arriving=True)
         got = _rip_album(cur)
         assert (got["grp"], got["conf"], got["title"]) == (GROUP, "overlap_verified", "Train Keeps a Rolling")
         assert [r for _n, _t, r in _rip(cur)] == [t[4] for t in TRACKS]
         assert _slots(cur, got["id"]) == [(n, t) for n, t, _r in _rip(cur)]
+        cur.execute("SELECT id::text AS id FROM albums WHERE musicbrainz_id = %s", (GROUP,))
+        assert [r["id"] for r in cur.fetchall()] == [got["id"]]
+        cur.execute("SELECT 1 FROM albums WHERE id = %s", (phantom,))
+        assert cur.fetchone() is None
+
+
+def test_a_split_rows_album_is_confirmed_by_its_members_bindings_on_a_node_fed_by_slices(node, monkeypatch):
+    """On a node fed by slices the editions step holds an album's group to
+    MusicBrainz's word, the album's artist's binding first — and the row a
+    collaboration's split left holds no MBID of its own (_split_collab
+    records its members): its members' bindings are weighed, each for the
+    member's row. So the split row's album, bound to the group, takes the
+    group's title and the group's phantom folds into it. Red before
+    (CANON-WITH-1's review finding 5): no binding to weigh, the tag's title
+    kept, and the phantom's row beside it. The state is the split's as a
+    node leaves it (MusicBrainz's credit as the compound's members, the
+    album bound, the files on their recordings)."""
+    from canon import content
+    from uuid_utils import artist_uuid
+    name = "Jeff Golub & Brian Augur"
+    with _cur(node) as cur:
+        _slice_fed(node, monkeypatch, name)
+        _catalogue(Slice(cur.connection.cursor()))
+        _artists(cur)
+        phantom = _phantom()
+        _scan(range(1, 12), name)
+        compound = str(artist_uuid(name))
+        for member, role in (("Jeff Golub", "primary"), ("Brian Auger", "featured")):
+            cur.execute("INSERT INTO artist_members (compound_artist_id, member_artist_id, role) "
+                        "VALUES (%s, %s, %s)", (compound, str(artist_uuid(member)), role))
+        for n, t in enumerate(TRACKS, 1):
+            cur.execute("UPDATE media_files SET recording_mbid = %s WHERE track_number = %s", (t[4], n))
+        album = _rip_album(cur)["id"]
+        cur.execute("UPDATE albums SET musicbrainz_id = %s, mb_match_confidence = 'overlap_verified' "
+                    "WHERE id = %s", (GROUP, album))
+        for _ in range(8):      # the step and MusicBrainz's answers in turn, as the wakes run them
+            waiting: set = set()
+            st = content.apply_editions(dry_run=False, artist_ids=[compound], waiting=waiting)
+            if not waiting:
+                break
+            drain()
+        else:
+            raise AssertionError("still waiting")
+        assert (st["albums"], st["folded"]) == (1, 1)
+        got = _rip_album(cur)
+        assert (got["grp"], got["conf"], got["title"]) == (GROUP, "overlap_verified", "Train Keeps a Rolling")
         cur.execute("SELECT id::text AS id FROM albums WHERE musicbrainz_id = %s", (GROUP,))
         assert [r["id"] for r in cur.fetchall()] == [got["id"]]
         cur.execute("SELECT 1 FROM albums WHERE id = %s", (phantom,))
