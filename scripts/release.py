@@ -923,12 +923,17 @@ def tag_images(commit: str, name: str, no_images: bool, plain_http: bool = False
 
 def pinned_at(commit: str) -> Dict[str, Tuple[str, str]]:
     """desktop/downloads.ARTIFACTS as the tree at `commit` states it,
-    {name: (url, sha256)}; none in a tree without the file."""
+    {name: (url, sha256)}; none in a tree without the file. The module runs
+    as that tree's desktop/downloads.py, so what it reads beside itself (the
+    macOS PostgreSQL's assets, macos_pg.json) is the commit's too."""
     source = git("show", f"{commit}:desktop/downloads.py", check=False)
     if not source:
         return {}
-    module: dict = {"__name__": "downloads_at_commit"}
-    exec(compile(source, f"{commit[:12]}:desktop/downloads.py", "exec"), module)
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(git_bytes("archive", commit, "desktop"))) as tar:
+            tar.extractall(tmp, filter="data")
+        module: dict = {"__name__": "downloads_at_commit", "__file__": str(Path(tmp) / "desktop" / "downloads.py")}
+        exec(compile(source, f"{commit[:12]}:desktop/downloads.py", "exec"), module)
     return {name: (a.url, a.sha256) for name, a in module["ARTIFACTS"].items()}
 
 

@@ -1305,7 +1305,13 @@ def test_the_pins_are_read_from_the_commit_tagged(stand, monkeypatch):
     monkeypatch.setattr(release, "REPO", stand.repo)
     assert release.pinned_at("HEAD") == {}                       # a tree without the file pins nothing
     shutil.copy2(SCRIPT.parent.parent / "desktop" / "downloads.py", stand.repo / "desktop" / "downloads.py")
+    # What downloads.py reads beside itself is the commit's, never this tree's
+    pg = json.loads((SCRIPT.parent.parent / "desktop" / "macos_pg.json").read_text(encoding="utf-8"))
+    pg["assets"]["arm64"].update(url=release.OWN_DOWNLOADS + "macos-pg-9/pg-macos-arm64.tar.xz", sha256="9" * 64)
+    (stand.repo / "desktop" / "macos_pg.json").write_text(json.dumps(pg), encoding="utf-8")
     stand.commit("0.2.0")
+    (stand.repo / "desktop" / "macos_pg.json").unlink()        # the working tree's is not read
     pinned = release.pinned_at("HEAD")
     assert pinned["macos-tools-arm64"][0].startswith(release.OWN_DOWNLOADS)
     assert not pinned["node"][0].startswith(release.OWN_DOWNLOADS)
+    assert pinned["postgresql-macos-arm64"] == (release.OWN_DOWNLOADS + "macos-pg-9/pg-macos-arm64.tar.xz", "9" * 64)
