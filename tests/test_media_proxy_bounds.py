@@ -256,17 +256,20 @@ def test_a_lossless_cut_runs_beside_the_encodes_a_request_offset_names(tmp_path,
                  if int(hashlib.sha1(f"{image}|{mtime}|slice|{float(n):.6f}|{float(n) + 10:.6f}"
                                      .encode()).hexdigest()[:8], 16) % transcode._KEY_STRIPES == stripe)
     cut = threading.Thread(target=transcode.flac_slice_path_for_file, args=(str(image), start, start + 10, {}))
+    started = []
     try:
         for t in held:
             t.start()
+            started.append(t)
         for _ in held:                         # each encode in its place, holding its locks
             assert holding.acquire(timeout=10)
         cut.start()
+        started.append(cut)
         cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two encodes
     finally:
         release.set()
-        for t in (*held, cut):
+        for t in started:                      # a thread never started is no failure of its own
             t.join(10)
 
 
@@ -281,31 +284,43 @@ def test_a_cue_cut_runs_beside_the_lossless_copies_a_request_names(tmp_path, mon
             release.wait()                     # the finally lets them go, whatever the cut did
         out_path.write_bytes(b"x")
     monkeypatch.setattr(transcode, "run_ffmpeg", encode)
-    files = [tmp_path / f"t{i}.dsf" for i in range(transcode.ENCODES)]
-    for f in files:
+
+    def stripe(path):
+        key = f"{path}|{int(os.path.getmtime(path))}|{transcode.FLAC_TIER}"
+        return int(hashlib.sha1(key.encode()).hexdigest()[:8], 16) % transcode._KEY_STRIPES
+    # The copies' keys in stripes of their own: two in one stripe make one
+    # copy, the other waiting for it (one encode a stripe) — 1 run in 64 by
+    # the path and the second it was written in (B-422, mpg1 and cw1-full3)
+    by_stripe, n = {}, 0
+    while len(by_stripe) < transcode.ENCODES:
+        f = tmp_path / f"t{n}.dsf"
         f.write_bytes(b"dsd")
+        by_stripe.setdefault(stripe(f), f)
+        n += 1
+    files = list(by_stripe.values())
     held = [threading.Thread(target=transcode.flac_path_for_file, args=(str(f),)) for f in files]
     # a cut whose key falls in the same stripe as a held copy's
-    copy_key = f"{files[0]}|{int(os.path.getmtime(files[0]))}|{transcode.FLAC_TIER}"
-    stripe = int(hashlib.sha1(copy_key.encode()).hexdigest()[:8], 16) % transcode._KEY_STRIPES
     image = tmp_path / "image.flac"
     image.write_bytes(b"flac")
     mtime = int(os.path.getmtime(image))
     start = next(float(n) for n in range(100000)
                  if int(hashlib.sha1(f"{image}|{mtime}|slice|{float(n):.6f}|{float(n) + 10:.6f}"
-                                     .encode()).hexdigest()[:8], 16) % transcode._KEY_STRIPES == stripe)
+                                     .encode()).hexdigest()[:8], 16) % transcode._KEY_STRIPES == stripe(files[0]))
     cut = threading.Thread(target=transcode.flac_slice_path_for_file, args=(str(image), start, start + 10, {}))
+    started = []
     try:
         for t in held:
             t.start()
+            started.append(t)
         for _ in held:                         # each copy in its place, holding its locks
             assert holding.acquire(timeout=10)
         cut.start()
+        started.append(cut)
         cut.join(10)
         assert not cut.is_alive()              # the CUE track's cut did not wait for the two copies
     finally:
         release.set()
-        for t in (*held, cut):
+        for t in started:                      # a thread never started is no failure of its own
             t.join(10)
 
 
