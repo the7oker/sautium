@@ -1160,9 +1160,9 @@ class SetupWizard(ctk.CTkToplevel):
     def _render_node_missing(self, on_refresh) -> None:
         """Both agents are npm packages, so both stall on the same missing
         Node — one panel serves both. Setup installs it the way it installs
-        PostgreSQL and ffmpeg — Homebrew on macOS, the official zip beside
-        the other tools on Windows (db_init.install_node) — not by asking
-        the user to open a terminal and paste."""
+        ffmpeg — Homebrew on macOS, the official zip beside the other tools
+        on Windows (db_init.install_node) — not by asking the user to open a
+        terminal and paste."""
         ctk.CTkLabel(
             self._provider_fields_frame,
             text="Node.js 18+ is required.",
@@ -1894,7 +1894,7 @@ class SetupWizard(ctk.CTkToplevel):
         ctk.CTkLabel(
             dialog,
             text=(
-                "Sautium needs Homebrew to install PostgreSQL\n"
+                "Sautium needs Homebrew to install its audio tools\n"
                 "on macOS. It's a one-time setup."
             ),
             justify="center",

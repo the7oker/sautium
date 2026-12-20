@@ -680,7 +680,7 @@ from the sketch above, each for a reason found while building:
 - **Docker needs the PG 18 client.** jammy's `postgresql-client` is 14 and
   refuses an 18 server; both Dockerfiles install `postgresql-client-18`
   from PGDG and pin `PG_BIN=/usr/lib/postgresql/18/bin`. The launcher
-  passes its `pgsql/bin` (or Homebrew's) as `PG_BIN` in `backend.env`, and
+  passes its `pgsql/bin` as `PG_BIN` in `backend.env`, and
   `BACKUP_DIR=<data_dir>/backup`; Docker mounts `./data/backup`.
 - **Anonymous identities back up like any other** (since 2026-11-26,
   SEC-S5 §16; until then refused, the key being a password nobody had

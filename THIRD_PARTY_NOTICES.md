@@ -16,8 +16,8 @@ models are downloaded from Hugging Face on first use.
 |---|---|---|---|
 | CPython 3.12 (python-build-standalone) | github.com/astral-sh/python-build-standalone | PSF-2.0; statically linked components (OpenSSL, Tcl/Tk, libffi, SQLite, zlib, bzip2, xz) under their own licences, see the distribution's `LICENSE.txt` | the launcher's interpreter, carried by the macOS bundle and the Windows installer; on Windows a copy of its `pythonw.exe` runs as `Sautium.exe` with Sautium's icon and version strings, the PSF copyright notice retained |
 | MinGit (Git for Windows) | github.com/git-for-windows/git | GPL-2.0-only | carried by the Windows installer; run as a separate process to clone and update the tree |
-| PostgreSQL | get.enterprisedb.com (Windows zip) / Homebrew (macOS) | PostgreSQL License | database server |
-| pgvector | github.com/andreiramani/pgvector_pgsql_windows / Homebrew | PostgreSQL License | vector index extension |
+| PostgreSQL | get.enterprisedb.com (the Windows zip; on macOS EDB's binaries for 18.7, cut to what Sautium runs and published per architecture as the release asset `macos-pg-<N>`) | PostgreSQL License; bundled libraries under their own: OpenSSL (Apache-2.0), ICU (Unicode-3.0), libxml2 and libxslt (MIT), zlib, lz4, zstd and libedit (BSD), krb5, libiconv (LGPL, an unmodified dynamic library; source at ftp.gnu.org/gnu/libiconv) | database server; EDB's licence files travel inside the archive |
+| pgvector | github.com/andreiramani/pgvector_pgsql_windows (Windows); on macOS built from github.com/pgvector/pgvector v1.0.0 and carried in the same archive | PostgreSQL License | vector index extension |
 | Python 3.12 (embeddable) | python.org | PSF-2.0 | the backend's interpreter on Windows |
 | FFmpeg 9.0.2 ("essentials" build) | gyan.dev, from github.com/GyanD/codexffmpeg | GPL-3.0 (this build) | run as a separate process for decoding, slicing and transcoding; sources for the build are published by gyan.dev |
 | flac 1.4.3 | xiph.org | flac tool GPL-2.0-or-later; libFLAC BSD-3-Clause | run as a separate process |

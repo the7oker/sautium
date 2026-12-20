@@ -1228,7 +1228,7 @@ def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
       every index in the database's order, one at a time and said, then
       records the server's version (REFRESH COLLATION VERSION). Until then
       PostgreSQL warns at every connection and a text index can misplace
-      rows (seen on the owner's Mac, MAC-PG-1 § 13). Deterministic
+      rows (seen on a test Mac: PROGRESS.md, Desktop packaging). Deterministic
       collations break ties by bytes, so a rebuilt unique index cannot
       newly refuse a row; a start cut short rebuilds them all again, since
       the version moves only after the last.
