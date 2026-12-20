@@ -10,10 +10,14 @@ tarballs), GitHub's asset digests, gyan.dev's .sha256, deno's .sha256sum —
 and the rest (EDB's PostgreSQL, fpcalc) were taken from the file as served
 then: from that day on a changed file is refused. Sautium's own macOS tools
 are pinned at the digest of the archive build.sh made (scripts/macos-tools).
+The macOS PostgreSQL is Sautium's own asset, one per architecture, its pins
+in macos_pg.json (scripts/macos-pg-publish.sh writes it, as the seed's
+digest is written).
 """
 
 import hashlib
 import http.client
+import json
 import logging
 import os
 import threading
@@ -48,8 +52,8 @@ ARTIFACTS = {
         "fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70"),
     # Windows' portable PostgreSQL and its pgvector (db_init)
     "postgresql": Artifact(
-        "https://get.enterprisedb.com/postgresql/postgresql-18.4-1-windows-x64-binaries.zip",
-        "7effe34c0bf89027b3f171447d351cbc460f4566c8d0f643daec67f140787858"),
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip",
+        "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33"),
     "pgvector": Artifact(
         "https://github.com/andreiramani/pgvector_pgsql_windows/releases/download/0.8.3_18.4/"
         "vector.v0.8.3-pg18.zip",
@@ -105,6 +109,13 @@ ARTIFACTS = {
         _NODE + "node-v22.23.2-darwin-x64.tar.xz",
         "96dff79f4e19a78715da559ec7cac2028f4985a175ea0c3454625a269c21deb7"),
 }
+
+# The macOS PostgreSQL (db_init.ensure_postgres): EDB's universal build cut
+# to what a node runs, with pgvector, one archive per architecture
+# (scripts/macos-pg), published as the release macos-pg-<N>
+MACOS_PG = json.loads(Path(__file__).with_name("macos_pg.json").read_text(encoding="utf-8"))
+for _arch, _asset in MACOS_PG["assets"].items():
+    ARTIFACTS[f"postgresql-macos-{_arch}"] = Artifact(_asset["url"], _asset["sha256"])
 
 # Bytes between two progress reports, and the silence after which a stalled
 # connection fails instead of holding the step for ever.

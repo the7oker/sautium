@@ -2,7 +2,9 @@
 say_database_drift): a database made under one collation version and run
 under another, or a `vector` catalog newer than the library running it, is
 said in the log before anything writes and told to support once the
-migrations ran (main.lifespan), and nothing is mended.
+migrations ran (main.lifespan), and nothing is mended. The judgement is the
+launcher's too (desktop/db_init.database_drift), which mends it before its
+backend starts (tests/test_launcher_engine_db.py).
 
 The judgement is pure logic; the reading and the words on a real PostgreSQL
 — a throwaway database built from the migrations, its catalog rows set to
@@ -23,9 +25,11 @@ if str(BACKEND) not in sys.path:
 psycopg2 = pytest.importorskip("psycopg2")
 db_migrate = pytest.importorskip("db_migrate")
 
+from desktop import db_init  # noqa: E402
+
 
 def test_drift_is_what_made_the_database_against_what_runs_it():
-    drift = db_migrate.database_drift
+    drift = db_init.database_drift
     assert drift("2.36", "2.36", "0.8.7", "0.8.7") == {}
     assert drift("2.41", "2.36", "0.8.7", "0.8.7") == {"collation": {"made": "2.41", "actual": "2.36"}}
     # A version never recorded, or a provider with none (C), is no mismatch:

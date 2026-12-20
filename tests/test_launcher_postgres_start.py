@@ -11,7 +11,9 @@ pgvector's own download comes before any of it (FIRST-RUN-1)."""
 
 import socket
 import struct
+import sys
 import threading
+import types
 
 import psycopg2
 import pytest
@@ -84,10 +86,11 @@ def _recv(conn: socket.socket, n: int) -> bytes:
 def start(tmp_path, monkeypatch):
     """A start of the launcher's PostgreSQL that finds it already running;
     the steps around the database are stubbed."""
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
     monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
     servers = []
@@ -95,8 +98,10 @@ def start(tmp_path, monkeypatch):
     def run(server: StandInServer, progress: list):
         servers.append(server)
         sm = ServiceManager({"ports": {"web": 18999, "postgres": server.port}})
+        run.managers.append(sm)
         return sm._start_postgres(progress.append)
 
+    run.managers = []
     yield run
     for server in servers:
         server.close()
@@ -127,6 +132,51 @@ def test_a_database_that_cannot_be_set_up_stops_the_start(start, monkeypatch):
         'The database could not be set up: extension "vector" is not available')
 
 
+def test_a_database_that_cannot_be_fitted_to_the_engine_stops_the_start(start, monkeypatch):
+    def refused(*a, **k):
+        raise psycopg2.errors.QueryCanceled("canceling statement due to lock timeout\n")
+
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "settle_engine", refused)
+    monkeypatch.setattr(db_init, "run_migrations",
+                        lambda *a, **k: pytest.fail("migrations ran past the failed step"))
+
+    assert start(StandInServer(not_yet=0), []) == (
+        "The database could not be set up: canceling statement due to lock timeout")
+
+
+def test_the_move_off_homebrew_is_said_once_even_when_the_start_stops_after_it(start, monkeypatch):
+    """The move is done once ensure_postgres returns: said with the start's
+    notes whether this start comes up or the launcher's next one does."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(db_init, "moving_from_homebrew", lambda: True)
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: "The database didn't start: why")
+    assert start(StandInServer(not_yet=0), []) == "The database didn't start: why"
+    [sm] = start.managers
+    assert sm.take_start_notes() == ["The database now runs on Sautium's own PostgreSQL. Homebrew's "
+                                     "postgresql@18 and pgvector are no longer used by Sautium."]
+    assert sm.take_start_notes() == []
+
+
+def test_the_rebuild_sweeps_a_backend_an_earlier_launcher_left_never_its_own(start, monkeypatch):
+    swept = []
+    monkeypatch.setattr(ServiceManager, "_kill_orphan_on_port", staticmethod(swept.append))
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+
+    def rebuild(*a, before_rebuild, **k):
+        before_rebuild()
+
+    monkeypatch.setattr(db_init, "settle_engine", rebuild)
+    assert start(StandInServer(not_yet=0), []) is None
+    assert swept == [18999]
+
+    sm = start.managers[0]
+    sm.backend_proc = types.SimpleNamespace(poll=lambda: None)
+    assert sm._start_postgres(None) is None
+    assert swept == [18999]
+
+
 def _pgvector_zip(path):
     import zipfile
     with zipfile.ZipFile(path, "w") as zf:
@@ -149,12 +199,13 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
     monkeypatch.setattr(service_manager, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setattr(utils, "get_project_root", lambda: tmp_path)
     (tmp_path / "pgsql" / "lib").mkdir(parents=True)
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     reached = []
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: reached.append("cluster"))
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "wait_until_accepting", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: reached.append("database"))
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
     monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
     asked = []
