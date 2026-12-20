@@ -665,6 +665,69 @@ class ChatService:
         finally:
             self._return_db(conn)
 
+    # A relay's place in the book is kept this long past its voucher's
+    # `until`: a relay that took the subscription keeps a clock within
+    # chat_wire.TS_WINDOW of ours and proves the voucher until ITS clock
+    # reaches `until`; the rest is room for a clock that drifts after.
+    VOUCHER_PLACE_SLACK_S = 3600
+
+    def vouch_relay(self, client_pubkey: str, relay_pubkey: str, how: str, until: int,
+                    places: int) -> Optional[int]:
+        """The `until` (epoch seconds) `client_pubkey` signs in a voucher
+        for `relay_pubkey` — None: no place for it in the voucher book
+        (relay_vouchers, B-460). A relay holding a live voucher keeps its
+        place and is given the `until` it holds again ("keep", "take");
+        only a renewal ("renew": a stream that carried us to it) moves a
+        place, to `until`. A new relay takes a free place ("take") while
+        fewer than `places` are held, its voucher lasting to `until`. The
+        rows that lapsed, and a retired key's, go first. Nothing is written
+        but a place taken or renewed."""
+        client, relay = bytes.fromhex(client_pubkey), bytes.fromhex(relay_pubkey)
+        slack = self.VOUCHER_PLACE_SLACK_S
+        conn = self._get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM relay_vouchers WHERE client_key <> %s OR until <= now()",
+                            (client,))
+                cur.execute("""
+                    SELECT extract(epoch FROM until)::bigint - %(slack)s,
+                           until - make_interval(secs => %(slack)s) > now()
+                      FROM relay_vouchers WHERE client_key = %(client)s AND relay_key = %(relay)s
+                """, {"client": client, "relay": relay, "slack": slack})
+                held = cur.fetchone()
+                if held is not None and how == "renew":
+                    cur.execute("""
+                        UPDATE relay_vouchers SET until = to_timestamp(%s)
+                         WHERE client_key = %s AND relay_key = %s
+                    """, (until + slack, client, relay))
+                    return until
+                if held is not None:
+                    return held[0] if held[1] else None
+                if how != "take":
+                    return None
+                cur.execute("""
+                    INSERT INTO relay_vouchers (client_key, relay_key, until)
+                    SELECT %(client)s, %(relay)s, to_timestamp(%(until)s)
+                     WHERE (SELECT count(*) FROM relay_vouchers
+                             WHERE client_key = %(client)s) < %(places)s
+                """, {"client": client, "relay": relay, "until": until + slack, "places": places})
+                return until if cur.rowcount else None
+        finally:
+            self._return_db(conn)
+
+    def vouched_relays(self, client_pubkey: str) -> list[str]:
+        """The relays holding a live voucher of `client_pubkey`, as hex."""
+        conn = self._get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT encode(relay_key, 'hex') FROM relay_vouchers
+                     WHERE client_key = %s AND until > now()
+                """, (bytes.fromhex(client_pubkey),))
+                return [r[0] for r in cur.fetchall()]
+        finally:
+            self._return_db(conn)
+
     def mark_delivered_by_uuid(self, message_uuid: str):
         """Mark an outgoing message as delivered by its UUID."""
         conn = self._get_db()

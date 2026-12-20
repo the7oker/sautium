@@ -168,7 +168,12 @@ already prove they carry (each holds the node's own signed voucher, found
 under a key derived from the node's own key), so one node key takes at most
 four places. A modified node that does not answer the connection back still
 holds one of its four; one that makes a new identity for each relay pays the
-identity gate's price for each.
+identity gate's price for each. Since 2026-12-20 a node hands its voucher to
+at most three relays besides the project's at once, so relays it dialled
+that refuse it and keep the voucher cannot make the relays that do carry it
+let it go. That is narrowed, not closed: an account signed in on two
+machines has one key and two such limits, and a node older than this has
+none.
 
 The password against a guess at home: the key is derived from the nickname
 and the password (Argon2id at t=8000 over 128 MiB — minutes a guess on a

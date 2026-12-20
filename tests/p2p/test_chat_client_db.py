@@ -459,7 +459,7 @@ def test_a_message_kept_past_the_mailboxs_keep_is_waiting_again(conn, scratch_ds
     assert row["parked_at"] is not None              # kept again, from now
 
 
-def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch):
+def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch, scratch_dsn):
     """A stranger recruited as a peer relay streams frames without end: the
     client lets it go past its budget, and asks it again only in an hour."""
     from collections import deque
@@ -505,8 +505,8 @@ def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch):
     monkeypatch.setattr(aiohttp, "ClientSession", Session)
     monkeypatch.setattr(aiohttp, "TCPConnector", lambda **k: None)
     monkeypatch.setattr(cc, "pinned_ssl_context", lambda *a: None)
-    client = cc.ChatClient(SimpleNamespace(), identity=lambda: _ident(ME), announce_port=lambda: 1)
-    client.running = True
+    client = _client(scratch_dsn)
+    assert asyncio.run(client._vouch(RELAY.pub, "take")) is not None     # the recruiter's place
     handled = []
 
     async def frame(*a):

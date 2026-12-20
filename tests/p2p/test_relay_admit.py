@@ -633,8 +633,14 @@ def _ident(who: Node):
                              sign=who.key.sign, cert_bundle=lambda: None)
 
 
+# The voucher book's store, room for every relay: the book itself is
+# tests/p2p/test_relay_voucher_db.py's, on its real SQL.
+_ROOMY_BOOK = SimpleNamespace(vouch_relay=lambda client, relay, how, until, places: until,
+                              vouched_relays=lambda client: [])
+
+
 def _client(port: int):
-    client = cc.ChatClient(SimpleNamespace(), identity=lambda: _ident(CLIENT), announce_port=lambda: port)
+    client = cc.ChatClient(_ROOMY_BOOK, identity=lambda: _ident(CLIENT), announce_port=lambda: port)
     client.running = True
     client.said = []
 
@@ -686,7 +692,7 @@ class _MovingClient:
 
     def __init__(self, mapped: int, relays: list):
         self.named = [mapped]
-        self.client = cc.ChatClient(SimpleNamespace(), identity=lambda: _ident(CLIENT),
+        self.client = cc.ChatClient(_ROOMY_BOOK, identity=lambda: _ident(CLIENT),
                                     announce_port=lambda: self.named[0])
         client = self.client
         client.running, client.said = True, []
@@ -956,6 +962,112 @@ def test_the_relay_manager_wakes_on_a_verdict_that_changed():
         return woke
     # a verdict that moved its port is one that changed (B-441)
     assert asyncio.run(scene()) == [True, False, True, True]
+
+
+# ---------------------------------------------------------------------------
+# A Host its sender wrote (B-459); a stranger's relay keys (B-460) are
+# tests/p2p/test_relay_voucher_db.py's, the voucher book being SQL
+# ---------------------------------------------------------------------------
+
+def test_a_forged_host_never_overturns_the_probes_no_it_asks_the_probe_again():
+    """B-459: the probe at 8801 said no. A stranger who reaches the node at
+    another port writes `Host: …:8801`: the passive tell does not turn the
+    verdict there, it asks the probe once more — once, however many such
+    requests come before the probe answers."""
+    async def scene():
+        client = _client(8801)
+        client._loop = asyncio.get_running_loop()
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        probes, answered = [], asyncio.Queue()
+
+        async def probe(port):
+            probes.append(port)
+            return cc._ProbeResult(False, "master probe failed: no answer (seen as 198.51.100.7:8801)")
+
+        async def rest(seconds):
+            if seconds != 20:                              # the start's settling wait
+                await client._recheck.wait()
+            client._recheck.clear()
+        write = client._write_settings
+
+        async def written(values, notify=None):
+            await write(values, notify)
+            answered.put_nowait(values["p2p.reachability"])
+        client._probe_reachability_via_master, client._rest = probe, rest
+        client._write_settings = written
+        loop = asyncio.create_task(client._reachability_loop())
+        try:
+            first = await asyncio.wait_for(answered.get(), 10)
+            tell = SyncServer("unused")
+            tell.set_inbound_cb(client.note_inbound_reachable)
+            tell._note_inbound("203.0.113.9", "victim.example:8801")
+            tell._note_inbound("203.0.113.9", "victim.example:8801")
+            await asyncio.sleep(0)
+            held = client.reachability, client.verdict_port
+            second = await asyncio.wait_for(answered.get(), 10)
+            return first, held, second, probes
+        finally:
+            loop.cancel()
+    first, held, second, probes = asyncio.run(scene())
+    assert first == "unreachable"
+    assert held == ("unreachable", 8801)
+    assert second == "unreachable" and probes == [8801, 8801]
+
+
+def test_a_knock_where_the_probe_said_no_settles_through_the_probe():
+    """The mapping came up after the probe's no at 8801, and a relay's knock
+    reaches the node there: its tell asks the probe, whose yes is the
+    verdict — a minute late at most (the master's per-key cooldown), never
+    turned by the tell alone."""
+    async def scene():
+        client = _client(8801)
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        answers = [cc._ProbeResult(False, "master probe failed"), cc._ProbeResult(True, "connected")]
+        probes, answered = [], asyncio.Queue()
+
+        async def probe(port):
+            probes.append(port)
+            return answers[len(probes) - 1]
+
+        async def rest(seconds):
+            if seconds != 20:
+                await client._recheck.wait()
+            client._recheck.clear()
+        write = client._write_settings
+
+        async def written(values, notify=None):
+            await write(values, notify)
+            answered.put_nowait(values["p2p.reachability"])
+        client._probe_reachability_via_master, client._rest = probe, rest
+        client._write_settings = written
+        loop = asyncio.create_task(client._reachability_loop())
+        try:
+            first = await asyncio.wait_for(answered.get(), 10)
+            client.note_inbound_reachable(8801)
+            held = client.reachability
+            second = await asyncio.wait_for(answered.get(), 10)
+            return first, held, second, client.reachable_at(8801), probes
+        finally:
+            loop.cancel()
+    first, held, second, reachable, probes = asyncio.run(scene())
+    assert (first, held, second) == ("unreachable", "unreachable", "reachable")
+    assert reachable and probes == [8801, 8801]
+
+
+@pytest.mark.parametrize("verdict, said_at", [
+    ("no vantage", 8801),          # the probe could not look: the tell is the only evidence
+    ("no", 8802),                  # its no was at a port the node no longer names
+])
+def test_the_tell_still_turns_a_verdict_the_probe_did_not_refute_at_that_port(verdict, said_at):
+    async def scene():
+        client = _client(8801)
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        await client._apply_reachability("cgnat", "heuristic", said_at, refuted=verdict == "no")
+        client.note_inbound_reachable(8801)
+        for _ in range(5):                         # the tell's verdict, said on the loop
+            await asyncio.sleep(0)
+        return client.reachable_at(8801), client._recheck.is_set(), client.said[-1]["p2p.reachability"]
+    assert asyncio.run(scene()) == (True, False, "reachable")
 
 
 # ---------------------------------------------------------------------------
