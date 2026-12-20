@@ -306,7 +306,8 @@ class ChatClient:
                  on_reachability: Optional[Callable[[str, str, Optional[int]], Awaitable[None]]] = None,
                  on_incoming: Optional[Callable[[dict], None]] = None,
                  on_warrant: Optional[Callable[[dict, tuple], None]] = None,
-                 on_master_reachable: Optional[Callable[[tuple], None]] = None):
+                 on_master_reachable: Optional[Callable[[tuple], None]] = None,
+                 clock: Callable[[], float] = time.time):
         """
         Args:
             store: a ChatService on this node's database and key.
@@ -328,6 +329,9 @@ class ChatClient:
                 the master's address (desktop/p2p/diag_worker.py); None
                 drops it.
             on_master_reachable: the master's stream connected, at (ip, port).
+            clock: the wall the voucher book reads (_vouch) — a peer
+                voucher's end and its place's, and when a stream's voucher
+                lapses: one clock for all three.
         """
         self.store = store
         self._identity = identity
@@ -340,6 +344,7 @@ class ChatClient:
         self._on_incoming = on_incoming
         self._on_warrant = on_warrant
         self._on_master_reachable = on_master_reachable
+        self._clock = clock
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="chat-store")
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self.running = False
@@ -1443,7 +1448,7 @@ class ChatClient:
         addresses across restarts."""
         import aiohttp
         own = ident.public_key_hex
-        book = await self._db(self.store.vouched_relays, own)
+        book = await self._db(self.store.vouched_relays, own, self._clock())
         known = {pk for pk, _, _ in book}
         candidates = list(await self.dht.lookup_capability("relay") or [])
         if not candidates:
@@ -1550,8 +1555,9 @@ class ChatClient:
         stranger's relays do with the vouchers they were given."""
         ident = self._identity()
         life = VOUCHER_TTL if how == "renew" else self.FIRST_VOUCHER_S
+        now = self._clock()
         return await self._db(self.store.vouch_relay, ident.public_key_hex, relay_pubkey, how,
-                              int(time.time()) + life, relay_admit.MAX_OTHERS, at)
+                              int(now) + life, relay_admit.MAX_OTHERS, at, now)
 
     async def _relay_subscription_loop(self, relay_pubkey: str, resolve,
                                        is_master: bool) -> None:
@@ -1710,7 +1716,7 @@ class ChatClient:
                         cut_at = lapse_at = None
                         if not is_master:
                             now = asyncio.get_running_loop().time()
-                            lapse_at = now + until - time.time()
+                            lapse_at = now + until - self._clock()
                             cut_at = min(lapse_at, max(lapse_at - self.RENEW_BEFORE_S,
                                                        now + self.MIN_CARRY_S))
                         lines = aiter(resp.content)
