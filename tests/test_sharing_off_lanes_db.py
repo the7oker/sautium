@@ -64,7 +64,12 @@ def test_discovery_asks_no_node_and_says_sharing_is_off(node, monkeypatch):
     import mb_discovery
     from fastapi import HTTPException
     from routers import discovery
-    monkeypatch.setattr("desktop.api_client.BackendAPIClient", _refuse)
+    from desktop.api_client import BackendAPIClient
+    # The class's own method, never the module's name: a module first
+    # imported here (diag_node, desktop.sync_client, desktop.diag_bundle by
+    # the switch's move) would keep a stand-in under the name for the rest
+    # of the process, and refuse a later file's reads (cw1-full, block 10)
+    monkeypatch.setattr(BackendAPIClient, "__init__", _refuse)
     _sharing(node, False)
     assert mb_discovery.state() == {"available": False, "remote": False, "state": "off"}
     assert not mb_discovery.remote_available()
@@ -165,22 +170,22 @@ def test_a_click_asks_for_its_name_in_the_stream_s_one_form(node, monkeypatch):
     """MusicBrainz's casing, as a search result carries it, would tell a
     click from a name the background stream drew."""
     import mb_discovery
+    from desktop.api_client import BackendAPIClient
     from desktop.p2p import mb_slice_queries
     asked = []
 
-    class _Source:
-        def __init__(self, url, peer=None, remote=False, expected_pubkey=None):
-            # a catalogue source is a peer, with or without an identity here, pinned to its listed key
-            assert remote and expected_pubkey == "ab" * 32
+    def source(self, url, peer=None, remote=False, expected_pubkey=None):
+        # a catalogue source is a peer, with or without an identity here, pinned to its listed key
+        assert remote and expected_pubkey == "ab" * 32
 
-        def get_health(self):
-            return {}
+    def mb_slice(self, names):
+        asked.append(list(names))
+        return {"v": mb_slice_queries.PROTOCOL_VERSION, "slices": {}, "missing": list(names)}
 
-        def mb_slice(self, names):
-            asked.append(list(names))
-            return {"v": mb_slice_queries.PROTOCOL_VERSION, "slices": {}, "missing": list(names)}
-
-    monkeypatch.setattr("desktop.api_client.BackendAPIClient", _Source)
+    # The class's own methods: a module first imported here keeps the class
+    monkeypatch.setattr(BackendAPIClient, "__init__", source)
+    monkeypatch.setattr(BackendAPIClient, "get_health", lambda self: {})
+    monkeypatch.setattr(BackendAPIClient, "mb_slice", mb_slice)
     monkeypatch.setattr("p2p_identity.peer_identity", lambda settings: None)
     _sharing(node, True)
     assert mb_discovery._fetch_remote_slice(" Sigur Rós ")["ok"] is False
