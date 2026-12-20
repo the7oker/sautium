@@ -57,6 +57,7 @@ from typing import Any, Dict, List, Optional
 
 from config import settings
 from desktop.console_command import console_command
+from desktop.p2p import diag_events
 from db_pool import db_execute, db_query, db_query_one, transaction
 
 logger = logging.getLogger(__name__)
@@ -446,7 +447,10 @@ def _place(cur, folder: str, label: Optional[str], narrow: bool = False) -> tupl
         cur.execute("DELETE FROM library_folders WHERE id = ANY(%s)", ([r["id"] for r in gone],))
     cur.execute("INSERT INTO library_folders (path, label) VALUES (%s, %s) RETURNING id, path, label",
                 (folder, label))
-    return dict(zip(("id", "path", "label"), cur.fetchone())), [r["path"] for r in gone]
+    row = dict(zip(("id", "path", "label"), cur.fetchone()))
+    # The node's first folder, for support: in this transaction, with the row
+    diag_events.reached(cur.connection, "folder_added")
+    return row, [r["path"] for r in gone]
 
 
 def _unnest(cur) -> None:

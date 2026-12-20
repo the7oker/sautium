@@ -212,7 +212,9 @@ as a line below says. What leaves, and where:
 - **The maintainer's node** — event reports, on by default on every node: the node started (build, OS,
   hardware tier, GPU, the AI provider and model and whether they are signed in, the CLI versions, among other
   facts about the machine and the node), or a
-  service, a sign-in, a sync or an update failed — nothing about your music, files or listening. On a signed
+  service, a sign-in, a sync or an update failed; and, once each, when the node got its first music folder,
+  finished its first scan (and whether it found any music files) and played its first track — nothing about your
+  music, files or listening beyond those three moments. On a signed
   request it answers facts about the node (system, settings, network, jobs, events); your assistant
   conversations, logs and playback traces go only if you tick them on that request. Switch: **Share
   diagnostics with support**, in **More → Support**.

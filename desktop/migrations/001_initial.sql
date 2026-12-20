@@ -4036,6 +4036,25 @@ CREATE INDEX IF NOT EXISTS idx_support_reports_node
 CREATE INDEX IF NOT EXISTS idx_support_reports_kind
     ON support_reports (kind, ts DESC);
 
+-- A new node's first steps (diag_events.reached, FIRST-RUN-MILESTONES-1): the
+-- first music folder added, the first scan finished, the first track played.
+-- The PRIMARY KEY makes each once in the node's life — a restart, a Rescan, a
+-- folder forgotten and another added never take it again — and its row is
+-- the node's fact whatever the support switch says, so a step taken while
+-- diagnostics were off is never reported later as a first. Only a fresh row
+-- records the event `first_run.<milestone>` for support. A step a node took
+-- before the release that reports them is marked with no event
+-- (db_migrate's first_run_milestones_v1): its reached_at is when that
+-- step ran, not when the node took it.
+DO $$ BEGIN
+    CREATE TYPE first_run_milestone AS ENUM ('folder_added', 'scan_done', 'first_play');
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+CREATE TABLE IF NOT EXISTS first_run_milestones (
+    milestone first_run_milestone PRIMARY KEY,
+    reached_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ============================================================
 -- Profile + Audio chain (single-user appliance)
 -- ============================================================

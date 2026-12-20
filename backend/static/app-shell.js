@@ -19900,7 +19900,7 @@
     const parts = [s.enabled && !s.sends_reports
       ? 'This node sends nothing to Sautium support yet: it has no account, or its link to the network did not start'
       : s.enabled
-      ? 'Event reports are sent on their own — what failed here, and when an assistant\'s vendor refused the version Sautium carries (its two version numbers, nothing of the conversation) — and so is a request from Sautium support for facts about this node; a request that also asks for your conversations, logs or playback traces waits — all of it — until you review it, and those go only if you tick them'
+      ? 'Event reports are sent on their own — what failed here, when an assistant\'s vendor refused the version Sautium carries (its two version numbers, nothing of the conversation), and this node\'s first steps, once each: its first music folder, first scan (whether it found music files) and first track played, by their time alone — and so is a request from Sautium support for facts about this node; a request that also asks for your conversations, logs or playback traces waits — all of it — until you review it, and those go only if you tick them'
       : 'Nothing is sent to Sautium support'];
     if (s.pending_events) parts.push(`${fmtNum(s.pending_events)} event${s.pending_events === 1 ? '' : 's'} waiting`);
     return parts.join(' · ');
