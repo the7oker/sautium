@@ -288,11 +288,14 @@ folds once every row of this node's own with no copy into the row that
 stands for its release group (discography.fold_group_rows over every group,
 _fold_group_rows): the pairs the canon's binds left — an owned album beside
 its group's phantom minted under another key — and those the phantom
-layer's restore of 2026-09-01 left, two phantoms of one group. From then on
-the canon folds a group's rows wherever it meets an owned album. Two cards
-of one album become one: a named step, on the owner's yes of 2026-12-20
-("once at start"), in one transaction, reading only the groups two rows or
-more hold.
+layer's restore of 2026-09-01 left, two phantoms of one group. On a node
+fed by slices the first kind is left to the editions step, which confirms
+the owned album's group on MusicBrainz's answers first: its artists are due
+again (discography.wake_group_rows). From then on the editions step and the
+residue pass fold a group's rows where they meet an owned album whose group
+they bound or confirmed. Two cards of one album become one: a named step,
+on the owner's yes of 2026-12-20 ("once at start"), in one transaction,
+reading only the groups two rows or more hold.
 
 Before the schema deltas, where this node's own role administers the
 cluster (Docker), the assistant's read-only login is re-stated
@@ -1863,11 +1866,18 @@ def _fold_phantom_groups() -> dict:
 def _fold_group_rows() -> dict:
     """group_rows_v1 (B-519): every row of this node's own with no copy
     beside the row that stands for its release group folds into it
-    (discography.fold_group_rows over every group)."""
+    (discography.fold_group_rows over every group), in one transaction. On
+    a node fed by slices an owned album's group is the editions step's to
+    confirm on MusicBrainz's answers (content._confirmed_group): the pairs
+    whose keeper has a copy are left to it, their artists due again
+    (discography.wake_group_rows)."""
+    from canon import confirm
     from database import get_db_context
-    from discography import fold_group_rows
+    from discography import fold_group_rows, wake_group_rows
+    checked = confirm.required()
     with get_db_context() as db:
-        out = fold_group_rows(db)
+        out = fold_group_rows(db, into_copies=not checked)
+        out["woken"] = wake_group_rows(db) if checked else 0
         db.commit()
     return out
 

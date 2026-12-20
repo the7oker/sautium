@@ -341,9 +341,12 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
     Brian Auger's discography, keyed by him, Jeff Golub's shelf linking it —
     and ripped it; the canon binds the rip's album to the group under Jeff
     Golub's key. The two rows are one release group: the rip's row stays
-    and takes the phantom's — its slots on the rip's tracks, its links,
-    genre, description, cover and the sessions started from it — beside its
-    own sessions. Every listen stays on its track.
+    and takes the phantom's — its slots on the rip's tracks, genre,
+    description, the owner's rating, cover and the sessions started from it
+    — beside its own sessions; its artists stay its files' (Brian Auger's
+    link to the phantom does not land on it: MusicBrainz's credit of the
+    album is its album_credits, Brian Auger's page's). Every listen stays on
+    its track.
     Neither artist's page lists the group as missing any more, and a second
     pass folds nothing. Red before: two rows, the phantom on both artists'
     New albums shelves."""
@@ -375,7 +378,7 @@ def test_the_phantom_of_the_rips_group_folds_into_the_rip_with_all_it_holds(node
         assert _rip_album(cur)["id"] == one
         _one_with_the_phantom(cur, slots)
         assert _album_state(cur, one) == {
-            "artists": ["Brian Auger", "Jeff Golub"], "genres": ["jazz fusion"],
+            "artists": ["Jeff Golub"], "genres": ["jazz fusion"],
             "descriptions": ["wikipedia"], "sessions": 2, "session_slots": 2,
             "cover_url": cover}
         cur.execute("SELECT id::text AS id, origin_album_id::text AS a FROM listening_sessions ORDER BY 1")

@@ -2224,7 +2224,7 @@ def apply_editions(dry_run: bool = True, artist_ids: list = None, waiting: set =
             except Exception as e:
                 db.rollback()
                 st["anomalies"] += 1
-                logger.error("apply_editions: the groups' rows failed to fold: %s", e)
+                logger.error("apply_editions: the groups' rows failed to fold: %s", e, exc_info=True)
     finally:
         db.close()
         st.pop("groups")
@@ -2469,8 +2469,7 @@ def distill_album_residue(dry_run: bool = True, take_arriving: bool = True,
                 db.commit()
         except Exception:
             st["failed"] += 1
-            logger.error("album residue: the bound groups' rows failed to fold — left to the "
-                         "artist's next editions step", exc_info=True)
+            logger.error("album residue: the bound groups' rows failed to fold", exc_info=True)
     st["abstained"] = dict(st["abstained"])
     logger.info("distill_album_residue: %s",
                 {k: v for k, v in st.items() if k not in ("examples", "abstained_albums")})

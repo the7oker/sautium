@@ -17,7 +17,9 @@ Since B-519 (CANON-COLLAB-ROW-1) that fold is one case of one rule
 (discography.fold_group_rows): every row of this node's own with no copy
 folds into the row that stands for its group — an owned album the canon
 bound to it first —, never an edition the owner holds, a row another author
-gave, or one the AI canon grouped.
+gave, a seed pick, or one the AI canon grouped; its artist links never land
+on an owned album, and a slot of a recording the keeper holds brings its
+track along.
 
 On a real PostgreSQL — the module's scratch database, the pool and the
 SQLAlchemy sessions pointed at it (test_copy_removal_db's fixtures).
@@ -563,6 +565,8 @@ def _life(cur) -> dict:
                           (SELECT count(*) FROM session_tracks WHERE album_id IS NOT NULL) AS session_slots,
                           (SELECT count(*) FROM album_descriptions) AS descriptions,
                           (SELECT count(*) FROM seed_picks) AS picks,
+                          (SELECT count(*) FROM albums WHERE user_rating IS NOT NULL) AS ratings,
+                          (SELECT count(*) FROM albums WHERE cover_url IS NOT NULL) AS covers,
                           (SELECT count(*) FROM album_variants) AS copies,
                           (SELECT count(DISTINCT genre_id) FROM album_genres) AS genres,
                           (SELECT count(*) FROM albums) AS albums""")
@@ -570,15 +574,16 @@ def _life(cur) -> dict:
 
 
 def _held_by(cur, album, track):
-    """A genre, a description, a seed pick, a session started from `album`
-    with `track` queued from it, and a listen of `track`: what a row holds."""
+    """A genre, a description, the owner's rating, a session started from
+    `album` with `track` queued from it, and a listen of `track`: what a row
+    holds."""
     genre = str(uuid.uuid4())
     cur.execute("INSERT INTO genres (id, name) VALUES (%s, %s)", (genre, "g-" + genre[:8]))
     cur.execute("INSERT INTO album_genres (album_id, genre_id, source, count) VALUES (%s, %s, 'mb', 1)",
                 (album, genre))
     cur.execute("INSERT INTO album_descriptions (album_id, source, summary) VALUES (%s, 'wikipedia', 'x')",
                 (album,))
-    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (album,))
+    cur.execute("UPDATE albums SET user_rating = 4 WHERE id = %s", (album,))
     cur.execute("INSERT INTO listening_sessions (origin, origin_album_id, track_count) "
                 "VALUES ('album', %s, 1) RETURNING id::text AS id", (album,))
     session = cur.fetchone()["id"]
@@ -593,11 +598,12 @@ def test_two_mints_of_one_group_are_one_row_with_all_either_held(cur, library):
     held by two phantom rows: the backend's mint, keyed by one member of the
     credit, made between the loss and the restore, and the restored row,
     keyed by another (or under the identity rule of before). The row that
-    stands for the group stays — neither has a copy or came from another
-    author, so the lower id — with both artists' links, the other's genre,
-    description, seed pick and sessions; the other's slots go (the keeper
-    holds the group's tracklist, B-267 (a)) with their tracks, but the one a
-    listen holds. Nothing the owner made is lost, and a second run folds
+    stands for the group stays — neither has a copy, came from another
+    author or is a seed pick, so the lower id — with both artists' links,
+    the other's genre, description, rating and sessions; the other's slots
+    go (the keeper holds the group's tracklist, B-267 (a)) with their
+    tracks, but the one a listen holds (no recording names it one of the
+    keeper's). Nothing the owner made is lost, and a second run folds
     nothing."""
     group = str(uuid.uuid4())
     a, a_tracks = _mint(cur, group)
@@ -609,7 +615,8 @@ def test_two_mints_of_one_group_are_one_row_with_all_either_held(cur, library):
 
     st = _fold()
 
-    assert (st["pairs"], st["slots_dropped"], st["tracks_removed"]) == (1, len(gone), len(gone) - 1)
+    assert (st["pairs"], st["slots_dropped"], st["tracks_merged"], st["tracks_removed"]) == (
+        1, len(gone), 0, len(gone) - 1)
     assert [r["id"] for r in _group_rows(cur, group)] == [keeper]
     assert [(n, t) for n, t, _ in _slots(cur, keeper)] == list(enumerate(kept, 1))
     assert _exists(cur, gone[0]) and not any(_exists(cur, t) for t in gone[1:])
@@ -617,10 +624,10 @@ def test_two_mints_of_one_group_are_one_row_with_all_either_held(cur, library):
                 "WHERE aa.album_id = %s ORDER BY 1", (keeper,))
     assert [r["name"] for r in cur.fetchall()] == ["Haruomi Hosono", "Hosono Haruomi"]
     cur.execute("""SELECT (SELECT genre_id::text FROM album_genres WHERE album_id = %(k)s) AS genre,
-                          (SELECT album_id::text FROM seed_picks) AS pick,
+                          (SELECT user_rating FROM albums WHERE id = %(k)s) AS rating,
                           (SELECT origin_album_id::text FROM listening_sessions) AS origin,
                           (SELECT album_id::text FROM session_tracks) AS queued""", {"k": keeper})
-    assert dict(cur.fetchone()) == {"genre": genre, "pick": keeper, "origin": keeper, "queued": keeper}
+    assert dict(cur.fetchone()) == {"genre": genre, "rating": 4, "origin": keeper, "queued": keeper}
     assert _life(cur) == {**before, "albums": before["albums"] - 1}
     assert _fold()["pairs"] == 0
 
@@ -629,7 +636,9 @@ def test_editions_the_owner_holds_stay_apart_and_the_groups_phantom_folds_into_o
     """Two owned rows of one group are two editions — the folder rule's and
     the editions step's — and stay two; the group's phantom, keyed by another
     member, folds into the one that stands for the group (a copy first, then
-    the lower id), and its slots go where that row holds a tracklist."""
+    the lower id), and its slots go where that row holds a tracklist. Its
+    artist's link does not land on the owned album: an owned album's artists
+    are its files'."""
     group = str(uuid.uuid4())
     first, _ = _mint(cur, group)
     second, _ = _mint(cur, group, artist_name="Haruomi Hosono", titles=["Hikari (Live)", "Kaze (Live)"])
@@ -639,9 +648,9 @@ def test_editions_the_owner_holds_stay_apart_and_the_groups_phantom_folds_into_o
     st = _fold()
     assert st["pairs"] == 1
     assert {r["id"] for r in _group_rows(cur, group)} == {first, second}
-    cur.execute("SELECT album_id::text AS a FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id "
-                "WHERE ar.name = '細野晴臣'")
-    assert [r["a"] for r in cur.fetchall()] == [min(first, second)]
+    cur.execute("SELECT aa.album_id::text AS a, ar.name FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id "
+                "ORDER BY ar.name")
+    assert [(r["a"], r["name"]) for r in cur.fetchall()] == [(second, "Haruomi Hosono"), (first, "Hosono Haruomi")]
     assert _fold()["pairs"] == 0
 
 
@@ -701,15 +710,20 @@ def test_a_row_another_author_gave_or_the_ai_canon_grouped_is_never_folded(cur, 
     assert cur.fetchone() is None
 
 
-def test_the_start_folds_the_groups_rows_standing_once(cur, library):
+@pytest.mark.parametrize("fed", ("a dump", "slices"))
+def test_the_start_folds_the_groups_rows_standing_once(cur, library, monkeypatch, fed):
     """group_rows_v1 on the master's two kinds of pairs: an owned album the
     canon bound to its group beside the group's phantom of another key
     ("New Age of Earth": the copy's album keyed by Ashra, the phantom by Ash
     Ra Tempel, its slots on the copy's tracks, a listen on them), and two
     phantoms of one group the restore of 2026-09-01 left, their tracks
     shared, one keyed under the identity rule of before ("Soul Love"). One
-    row a group, every listen where it was; a second start folds nothing."""
+    row a group, every listen where it was; a second start folds nothing. On
+    a node fed by slices the owned album's group is the editions step's to
+    confirm first: that pair stays, its artist due again."""
     import db_migrate
+    import mb_answers
+    monkeypatch.setattr(mb_answers, "required", lambda: fed == "slices")
     owned_group, restored = str(uuid.uuid4()), str(uuid.uuid4())
     owned, owned_tracks = _mint(cur, owned_group, artist_name="Ashra")
     phantom, _ = _mint(cur, owned_group, artist_name="Ash Ra Tempel")
@@ -729,17 +743,72 @@ def test_the_start_folds_the_groups_rows_standing_once(cur, library):
     cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) "
                 "SELECT %s, track_id, disc, position FROM album_tracks WHERE album_id = %s", (second, first))
     _listen(cur, shared[1])
+    cur.execute("UPDATE artists SET last_mb_sync = now()")
     before = _life(cur)
 
     st = db_migrate._fold_group_rows()
 
-    assert st["pairs"] == 2
-    assert [r["id"] for r in _group_rows(cur, owned_group)] == [owned]
-    assert [(n, t) for n, t, _ in _slots(cur, owned)] == list(enumerate(owned_tracks, 1))
+    folds_owned = fed == "a dump"
+    assert (st["pairs"], st["woken"]) == ((2, 0) if folds_owned else (1, 1))
+    assert [r["id"] for r in _group_rows(cur, owned_group)] == ([owned] if folds_owned else sorted([owned, phantom]))
+    if folds_owned:
+        assert [(n, t) for n, t, _ in _slots(cur, owned)] == list(enumerate(owned_tracks, 1))
+    cur.execute("SELECT name FROM artists WHERE last_mb_sync IS NULL")
+    assert [r["name"] for r in cur.fetchall()] == ([] if folds_owned else ["Ashra"])
     assert [r["id"] for r in _group_rows(cur, restored)] == [min(first, second)]
     assert [(n, t) for n, t, _ in _slots(cur, min(first, second))] == list(enumerate(shared, 1))
-    assert _life(cur) == {**before, "albums": before["albums"] - 2}
+    assert _life(cur) == {**before, "albums": before["albums"] - st["pairs"]}
     assert db_migrate._fold_group_rows()["pairs"] == 0
+
+
+def test_a_slot_of_a_recording_the_keeper_holds_brings_its_track_along(cur, library):
+    """Two phantoms of one group whose slots name the same recordings on
+    different tracks (one row minted under the identity rule of before): the
+    folded row's slots are dropped — the keeper holds the tracklist —, but a
+    track its slot alone held merges into the keeper's slot of the same
+    recording, with the listen the owner gave it; nothing lands on a track
+    no album holds."""
+    group = str(uuid.uuid4())
+    a, a_tracks = _mint(cur, group)
+    b, b_tracks = _mint(cur, group, artist_name="Haruomi Hosono")
+    recs = [str(uuid.uuid4()) for _ in TITLES]
+    for album in (a, b):
+        for n, rec in enumerate(recs, 1):
+            cur.execute("UPDATE album_tracks SET recording_mbid = %s WHERE album_id = %s AND position = %s",
+                        (rec, album, n))
+    keeper, folded = sorted([a, b])
+    kept, gone = (a_tracks, b_tracks) if keeper == a else (b_tracks, a_tracks)
+    _listen(cur, gone[1])
+    before = _life(cur)
+    st = _fold()
+    assert (st["pairs"], st["slots_dropped"], st["tracks_merged"]) == (1, len(TITLES), len(TITLES))
+    assert [(n, t) for n, t, _ in _slots(cur, keeper)] == list(enumerate(kept, 1))
+    assert not any(_exists(cur, t) for t in gone)
+    cur.execute("SELECT track_id::text AS t FROM listening_history")
+    assert [r["t"] for r in cur.fetchall()] == [kept[1]]
+    assert _life(cur) == {**before, "albums": before["albums"] - 1}
+
+
+def test_a_seed_pick_is_never_folded_and_stands_for_its_group(cur, library):
+    """The master's seed export finds a pick by its id: a pick row is never
+    folded. Beside another phantom of its group the pick stands for the group
+    whatever the ids, and the other folds into it; beside an owned album of
+    its group it stays a row of its own."""
+    lone, owned_group = str(uuid.uuid4()), str(uuid.uuid4())
+    a, _ = _mint(cur, lone)
+    b, _ = _mint(cur, lone, artist_name="Haruomi Hosono")
+    pick = max(a, b)
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 1)", (pick,))
+    owned, _ = _mint(cur, owned_group, artist_name="Ashra")
+    _copy(cur, owned, "/music/ashra/New Age of Earth")
+    owned_pick, _ = _mint(cur, owned_group, artist_name="Ash Ra Tempel")
+    cur.execute("INSERT INTO seed_picks (album_id, tier, rank) VALUES (%s, 1, 2)", (owned_pick,))
+    assert _fold()["pairs"] == 1
+    assert [r["id"] for r in _group_rows(cur, lone)] == [pick]
+    assert {r["id"] for r in _group_rows(cur, owned_group)} == {owned, owned_pick}
+    cur.execute("SELECT album_id::text AS a FROM seed_picks ORDER BY rank")
+    assert [r["a"] for r in cur.fetchall()] == [pick, owned_pick]
+    assert _fold()["pairs"] == 0
 
 
 def test_an_owned_album_holding_its_tracklist_drops_the_phantoms_slots(cur, library):
