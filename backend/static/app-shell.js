@@ -19422,7 +19422,7 @@
             <button class="btn-link" data-action="cc-refresh">Refresh</button>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Node.js 18+ is required for Claude Code. Re-run the Sautium installer (it bundles Node) or install Node.js manually, then tap Refresh.
+            Claude Code needs Node.js 18 or later, which the computer Sautium runs on does not have. Install it there with your package manager, then tap Refresh.
           </div>
         </div>`;
     }
@@ -19436,9 +19436,10 @@
           <div class="row-stack-value" style="${_cliSigninProse}">
             Claude Code is not installed yet. Sautium installs this release's version from npm — about 150 MB.
           </div>
+          ${cc.node_fetch_mb ? `<div class="row-stack-sub">Node.js 18+ is required. Sautium downloads it from nodejs.org — about <span class="num">${cc.node_fetch_mb}</span> MB.</div>` : ''}
           ${installErr ? `<div class="row-stack-sub" style="color:var(--color-negative);white-space:pre-wrap;">${escapeProfileHtml(installErr)}</div>` : ''}
           <div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
-            <button class="btn btn-primary" data-action="cc-install" ${installing ? 'disabled' : ''}>${installing ? 'Installing…' : 'Install Claude Code'}</button>
+            <button class="btn btn-primary" data-action="cc-install" ${installing ? 'disabled' : ''}>${installing ? (cc.install.fetching_node ? 'Downloading Node.js…' : 'Installing…') : 'Install Claude Code'}</button>
           </div>
         </div>`;
     }
@@ -19550,7 +19551,7 @@
             <button class="btn-link" data-action="cx-refresh">Refresh</button>
           </div>
           <div class="row-stack-value" style="${_cliSigninProse}">
-            Node.js 18+ is required for Codex. Re-run the Sautium installer (it bundles Node) or install Node.js manually, then tap Refresh.
+            Codex needs Node.js 18 or later, which the computer Sautium runs on does not have. Install it there with your package manager, then tap Refresh.
           </div>
         </div>`;
     }
@@ -19564,9 +19565,10 @@
           <div class="row-stack-value" style="${_cliSigninProse}">
             OpenAI Codex is not installed yet. Downloads via npm.
           </div>
+          ${cx.node_fetch_mb ? `<div class="row-stack-sub">Node.js 18+ is required. Sautium downloads it from nodejs.org — about <span class="num">${cx.node_fetch_mb}</span> MB.</div>` : ''}
           ${installErr ? `<div class="row-stack-sub" style="color:var(--color-negative);white-space:pre-wrap;">${escapeProfileHtml(installErr)}</div>` : ''}
           <div class="btn-row single" style="margin:calc(10*var(--px)) 0 0;">
-            <button class="btn btn-primary" data-action="cx-install" ${installing ? 'disabled' : ''}>${installing ? 'Installing…' : 'Install Codex'}</button>
+            <button class="btn btn-primary" data-action="cx-install" ${installing ? 'disabled' : ''}>${installing ? (cx.install.fetching_node ? 'Downloading Node.js…' : 'Installing…') : 'Install Codex'}</button>
           </div>
         </div>`;
     }

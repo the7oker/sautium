@@ -1224,8 +1224,8 @@ class SetupWizard(ctk.CTkToplevel):
             return
         self._node_install_btn.configure(state="normal", text="Install Node.js")
         self._node_install_status.configure(
-            text=("Install failed. Check the connection, or install Node.js 18+ "
-                  "from nodejs.org, then Refresh."),
+            text=("Install failed. Check the connection and try again, or install "
+                  "the agent later in More › AI assistant."),
             text_color="red",
         )
 

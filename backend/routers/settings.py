@@ -3491,7 +3491,7 @@ def _node_fetch_mb(node_ver) -> Optional[int]:
 _agent_install_lock = threading.Lock()
 
 
-def _install_agent(state: Dict[str, Any], word: str, install_runtime) -> Dict[str, Any]:
+def _install_agent(state: Dict[str, Any], word: str, name: str, install_runtime) -> Dict[str, Any]:
     """A launcher's install of an agent CLI in a worker thread: Node first
     where Sautium fetches it and none of 18+ is found — db_init.install_node,
     the wizard's own — then the CLI at the release's pin with that Node, found
@@ -3507,7 +3507,8 @@ def _install_agent(state: Dict[str, Any], word: str, install_runtime) -> Dict[st
         if fetch_node and not db_init.fetches_node():
             raise HTTPException(
                 status_code=400,
-                detail="Node.js 18+ is required. Re-run the Sautium installer to repair the Node bundle.",
+                detail=f"{name} needs Node.js 18 or later on the computer Sautium runs on. "
+                   "Install it there with your package manager, then try again.",
             )
         state.update({
             "running": True,
@@ -3609,7 +3610,7 @@ def post_claude_install() -> Dict[str, Any]:
             detail="Claude Code install is only available in the native launcher. "
                    "Open Sautium's Desktop Launcher to install.",
         )
-    return _install_agent(_claude_install_state, "claude", install_claude_runtime)
+    return _install_agent(_claude_install_state, "claude", "Claude Code", install_claude_runtime)
 
 
 # An agent's sign-in is the owner's assistant traffic through whichever
@@ -3783,7 +3784,7 @@ def post_codex_install() -> Dict[str, Any]:
             detail="Codex install is only available in the native launcher. "
                    "Open Sautium's Desktop Launcher to install.",
         )
-    return _install_agent(_codex_install_state, "codex", codex_cli.install_codex_runtime)
+    return _install_agent(_codex_install_state, "codex", "Codex", codex_cli.install_codex_runtime)
 
 
 def _public_signin(snap: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
