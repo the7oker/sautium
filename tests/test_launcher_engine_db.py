@@ -5,13 +5,16 @@ database made under another build holds.
 
 A collation version other than the server's rebuilds every index in the
 database's order — and only those: an HNSW index has no collation — then
-records the server's version. A `vector` catalog newer than the library
-stops the start before anything changes. An older one is updated."""
+records the server's version; an index that cannot be rebuilt stops the
+start with its name, the version unrecorded. A `vector` catalog newer than
+the library stops the start before anything changes. An older one is
+updated; a database the migrations have not made yet has none."""
 
 import psycopg2
 import pytest
 
 from desktop import db_init
+from tests import conftest
 
 
 @pytest.fixture
@@ -118,6 +121,113 @@ def test_an_older_vector_catalog_is_updated_to_the_library(cur):
     assert db_init.fit_database(cur) is None
     cur.execute("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
     assert cur.fetchone()[0] == "0.8.7"
+
+
+def test_an_index_that_cannot_be_rebuilt_stops_the_start_and_says_which(cur):
+    """A unique index holding a key twice — what a misordered index lets in
+    while a node runs under another collation library — is the owner's to
+    settle: named, nothing removed, the version left to be asked again."""
+    cur.execute("CREATE TABLE zz_names (name text)")
+    try:
+        cur.execute("INSERT INTO zz_names VALUES ('Ångström'), ('Ångström')")
+        cur.execute("CREATE INDEX zz_names_name ON zz_names (name)")
+        cur.execute("UPDATE pg_index SET indisunique = true WHERE indexrelid = 'zz_names_name'::regclass")
+        cur.execute("UPDATE pg_database SET datcollversion = '0.1' WHERE datname = current_database()")
+        assert db_init.fit_database(cur) == (
+            "The database didn't start: an index could not be rebuilt for the new database engine "
+            "(public.zz_names_name: could not create unique index \"zz_names_name\": Key (name)=(Ångström) is "
+            "duplicated). Nothing was deleted.")
+        assert _made(cur) == "0.1"
+        cur.execute("SELECT count(*) FROM zz_names")
+        assert cur.fetchone()[0] == 2
+    finally:
+        cur.execute("DROP TABLE zz_names")
+
+
+def test_the_rebuild_ends_the_sessions_an_earlier_backend_left_on_the_database(cur, scratch_dsn):
+    """The step runs before the launcher's backend starts, so a session on
+    the database is one a backend from before left running: its locks would
+    hold a REINDEX, its writes go through an index not yet rebuilt."""
+    left = psycopg2.connect(scratch_dsn)
+    try:
+        with left.cursor() as c:
+            c.execute("SELECT 1")
+        cur.execute("UPDATE pg_database SET datcollversion = '0.1' WHERE datname = current_database()")
+        assert db_init.fit_database(cur) is None
+        with pytest.raises(psycopg2.OperationalError), left.cursor() as c:
+            c.execute("SELECT 1")
+    finally:
+        left.close()
+
+
+def test_a_new_database_before_its_first_migration_fits_as_it_is(cur):
+    """No `vector` catalog yet (the first migration creates the extension):
+    nothing to update."""
+    name = "sautium_test_launcher_engine_new"
+    assert conftest._recreate(name, create=True)
+    try:
+        conn = psycopg2.connect(dbname=name, **conftest.PG)
+        conn.autocommit = True
+        try:
+            with conn.cursor() as c:
+                assert db_init.fit_database(c) is None
+                c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+                assert c.fetchone()[0] == 0
+        finally:
+            conn.close()
+    finally:
+        conftest._recreate(name, create=False)
+
+
+def test_the_schema_has_no_index_a_collation_orders_that_the_rebuild_leaves(cur):
+    """_COLLATION_INDEXES selects by the index's collation. What it would
+    miss: a btree over jsonb or a composite (their text parts compare in the
+    database's collation, the index's own collation none), a predicate
+    applying an ordering operator to text. The schema has none of them."""
+    cur.execute(db_init._COLLATION_INDEXES)
+    selected = {name for _, name in cur.fetchall()}
+    cur.execute("""
+        SELECT c.relname, am.amname, pg_get_expr(i.indpred, i.indrelid),
+               EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+                        WHERE a.attrelid = i.indexrelid AND a.attnum > 0
+                          AND (t.typname = 'jsonb' OR t.typtype = 'c'))
+          FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+          JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_am am ON am.oid = c.relam
+         WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')""")
+    missed = []
+    for name, am, predicate, jsonb_or_composite in cur.fetchall():
+        if name in selected:
+            continue
+        if am == "btree" and jsonb_or_composite:
+            missed.append(name)
+        if predicate:
+            cur.execute("""SELECT count(*) FROM pg_index i, regexp_matches(i.indpred::text,
+                                  ':opno (\\d+) .*?:inputcollid (\\d+)', 'g') m
+                             JOIN pg_operator o ON o.oid = m[1]::oid
+                            WHERE i.indexrelid = %s::regclass AND m[2]::oid <> 0
+                              AND o.oprname IN ('<', '<=', '>', '>=')""", (name,))
+            if cur.fetchone()[0]:
+                missed.append(name)
+    assert missed == []
+
+
+def test_an_extension_update_that_fails_stops_the_start_and_says_why():
+    """ALTER EXTENSION refused (a catalog an update script cannot follow):
+    the start stops with the server's words, nothing removed."""
+    error = psycopg2.errors.FeatureNotSupported("extension \"vector\" has no update path from version "
+                                                "\"0.4.9\" to version \"1.0.0\"")
+
+    class Cursor:
+        def execute(self, statement, *args):
+            if statement.startswith("ALTER EXTENSION"):
+                raise error
+
+        def fetchone(self):
+            return ("153.128", "153.128", "0.4.9", "1.0.0", "18.7")
+
+    said = db_init.fit_database(Cursor())
+    assert said == ("The database didn't start: pgvector could not be updated from 0.4.9 to 1.0.0 "
+                    f"({str(error).strip()}). Nothing was deleted.")
 
 
 def test_the_launcher_fits_its_database_before_the_migrations_and_the_backend():

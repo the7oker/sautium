@@ -846,19 +846,29 @@ and 18 MB). EDB's licence files and pgvector's travel inside with a
 `desktop/macos_pg.json`; `desktop/downloads.py` pins both from it, and
 `pgsql/ARTIFACT` records what a node's tree was made from, so a release
 with another pin installs it again at every node's next start
-(`db_init.ensure_postgres`): fetched, unpacked beside the tree and swapped
-in whole after the server on the data folder stops.
+(`db_init.ensure_postgres`): fetched, unpacked beside the tree
+(`pgsql.new`, its record written last) and swapped in whole after the server
+on the data folder stops. A node that cannot have the new tree (offline, a
+server that does not stop, a file held) starts on the tree of the major it
+has and tries again at its next start with what was staged; only a node with
+none stops, with the reason.
 
 **At the first start under a new engine** (`db_init.fit_database`, before
 the migrations and the backend): a database whose recorded collation
 version is not the server's has every index in its order rebuilt, one at a
 time and said, then `REFRESH COLLATION VERSION`; an older `vector` catalog
-is updated; a newer one stops the start with nothing changed. A Mac that ran
-Homebrew's PostgreSQL moves this way once (Homebrew's 18 links its own
-ICU), and says once that Homebrew's `postgresql@18` and `pgvector` are no
-longer used; they are left installed. A data folder is never deleted: one
-of another major stops the start and is left as it is, and one that has no
-`PG_VERSION` is moved aside to `pgdata.incomplete-<time>` and said.
+is updated; a newer one stops the start with nothing changed. An index the
+rebuild cannot make (a unique one holding a key twice, which the misordered
+index let in) stops the start with its name, the version left to be asked
+again. A Mac that ran Homebrew's PostgreSQL moves this way once (Homebrew's
+18 links its own ICU), and says once that Homebrew's `postgresql@18` and
+`pgvector` are no longer used; they are left installed. So that the move
+never meets a newer catalog, **the asset's pgvector is never older than
+Homebrew's `pgvector` formula** while Macs still move. A data folder is
+never deleted: a cluster of another major stops the start before the
+binaries are touched and is left as it is, and a folder that is no cluster
+(no `global/pg_control`) is moved aside to `pgdata.incomplete-<time>` and
+said.
 
 pgvector 1.0 turned HNSW's iterative scan on by default; the launcher's
 `postgresql.conf` and every compose file state `hnsw.iterative_scan = off`

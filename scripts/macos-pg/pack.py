@@ -23,7 +23,8 @@ runs no unsigned arm64 code).
 
 The archive is reproducible: entries sorted, one fixed time, owner and mode
 normalised, xz at one preset, so the same inputs give the same bytes on any
-machine. Beside the archives it writes macos_pg.json, the digest
+machine whose xz encodes alike (macOS's Python 3.9 and conda's 3.13 with its
+liblzma gave the same bytes for release 1). Beside the archives it writes macos_pg.json, the digest
 scripts/macos-pg-publish.sh uploads by and copies into desktop/macos_pg.json.
 Pure Python 3.9+, no dependency.
 """
@@ -38,6 +39,7 @@ import lzma
 import posixpath
 import re
 import struct
+import stat
 import sys
 import tarfile
 import zipfile
@@ -59,7 +61,9 @@ NOTICES = ("server_license.txt", "commandlinetools_3rd_party_licenses.txt")
 # plperl, pltcl, plpython3 and their transforms (bool_plperl, jsonb_plpython3…)
 _PL = re.compile(r"[/_]pl(perl|tcl|python3)\.dylib$")
 MINOS_MAX = (14, 0, 0)
-MTIME = 1762905600          # 2026-11-12T00:00:00Z, EDB's 18.7-1
+# One time for every entry: 2025-11-12T00:00:00Z (meant as EDB's 18.7-1 day,
+# 2026-11-12, and a year off; release 1's bytes carry it, so it stays)
+MTIME = 1762905600
 XZ_PRESET = 9
 
 FAT_MAGIC, FAT_MAGIC_64, MH_MAGIC_64 = 0xCAFEBABE, 0xCAFEBABF, 0xFEEDFACF
@@ -204,8 +208,14 @@ def read_inputs(edb_zip: Path, pgvector: Path) -> tuple[dict, dict]:
     members = {i.filename: i for i in zf.infolist() if not i.is_dir()}
 
     def take(path: str) -> tuple:
-        info = members[path]
-        return zf.read(info), bool((info.external_attr >> 16) & 0o100)
+        info = members.get(path)
+        if info is None:
+            raise PackError(f"{edb_zip} has no {path}")
+        mode = info.external_attr >> 16
+        # zf.read gives a link's target as its bytes: a file the tree would carry as text
+        if stat.S_ISLNK(mode):
+            raise PackError(f"{path} is a symbolic link in {edb_zip}: the pack takes files only")
+        return zf.read(info), bool(mode & 0o100)
 
     tree = {}
     for b in BINS:
@@ -226,8 +236,9 @@ def read_inputs(edb_zip: Path, pgvector: Path) -> tuple[dict, dict]:
     if sha256(tree["pgsql/lib/postgresql/vector.dylib"][0]) != build["dylib_sha256"]:
         raise PackError(f"{pgvector}/lib/vector.dylib is not the one its BUILD.json records")
 
-    # The libraries the tree loads, by their load commands (any slice names
-    # the same ones: EDB builds both in one pass)
+    # The libraries the tree loads, by their load commands, read off the arm64
+    # slices (EDB builds both in one pass; pack() holds each architecture's
+    # own slices to the tree it finds here)
     executable = read_macho(thin(tree["pgsql/bin/postgres"][0], "arm64", "postgres"), "postgres")["rpaths"]
     queue = [p for p, (blob, _) in tree.items() if is_macho(blob)]
     seen = set(queue)
@@ -247,13 +258,18 @@ def read_inputs(edb_zip: Path, pgvector: Path) -> tuple[dict, dict]:
 
 def pack(tree: dict, build: dict, arch: str) -> bytes:
     """One architecture's tar.xz of `tree`, every Mach-O thinned and checked."""
-    files = {}
+    files, images = {}, {}
     for path, (blob, executable) in tree.items():
         if is_macho(blob):
             blob = thin(blob, arch, path)
-            check_macho(blob, arch, path)
+            images[path] = check_macho(blob, arch, path)
             executable = executable or path.startswith("pgsql/bin/")
         files[path] = (blob, executable)
+    # Every library this architecture's slices load is in its tree
+    for path, info in images.items():
+        for lib in info["loads"]:
+            if lib.startswith("@rpath/"):
+                _resolve(lib, path, info["rpaths"], images["pgsql/bin/postgres"]["rpaths"], set(files))
     manifest = {
         "arch": arch,
         "postgresql": {"version": EDB["version"], "source": EDB["url"], "sha256": EDB["sha256"]},

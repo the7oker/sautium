@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Publish the macOS PostgreSQL asset scripts/macos-pg/pack.py wrote: create the
 # GitHub release `macos-pg-<N>` when it does not exist, upload both archives
-# (pg-macos-arm64.tar.xz, pg-macos-x86_64.tar.xz; a same-named asset is
-# replaced), then fetch each back over its public URL and check its sha256
-# against the digest pack.py wrote beside them (<folder>/macos_pg.json), and
-# write that digest into desktop/macos_pg.json — the pin every launcher
-# fetches by (desktop/downloads.py). Commit it afterwards if it changed.
+# (pg-macos-arm64.tar.xz, pg-macos-x86_64.tar.xz), then fetch each back over
+# its public URL and check its sha256 against the digest pack.py wrote beside
+# them (<folder>/macos_pg.json), and write that digest into
+# desktop/macos_pg.json — the pin every launcher fetches by
+# (desktop/downloads.py). Commit it afterwards if it changed.
+#
+# A published asset is never replaced: launchers of a release pin its bytes,
+# so an asset already there with the same bytes is left as it is, and one
+# with other bytes stops the script — pack again with --release N+1.
 #
 #     scripts/macos-pg-publish.sh <the folder pack.py wrote>
 #
@@ -37,11 +41,13 @@ for arch in ("arm64", "x86_64"):
 print(release, d["postgresql"], d["pgvector"], *fields)' "$info")
 [ -n "$x86_size" ] || { echo "$info is not a pack digest" >&2; exit 1; }
 
+sha256() { python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"; }
+
 for arch in arm64 x86_64; do
     if [ $arch = arm64 ]; then sha=$arm_sha; size=$arm_size; else sha=$x86_sha; size=$x86_size; fi
     file="$out/pg-macos-$arch.tar.xz"
     [ -f "$file" ] && [ ! -L "$file" ] || { echo "no archive at $file — run pack.py first" >&2; exit 1; }
-    [ "$(wc -c <"$file")" -eq "$size" ] && echo "$sha  $file" | sha256sum -c --quiet \
+    [ "$(wc -c <"$file" | tr -d ' ')" -eq "$size" ] && [ "$(sha256 "$file")" = "$sha" ] \
         || { echo "macos_pg.json does not describe $file — run pack.py again" >&2; exit 1; }
 done
 
@@ -52,10 +58,22 @@ api() {
     curl -sSf -H "Authorization: Bearer $token" -H "Accept: application/vnd.github+json" \
          -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
-field() { python3 -c 'import json, sys; d = json.load(sys.stdin); print(eval(sys.argv[1]))' "$@"; }
+field() { python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(eval(sys.argv[1]))' "$@"; }
 
+check=$(mktemp)
+answer=$(mktemp)
+trap 'rm -f "$check" "$answer"' EXIT
 tag="macos-pg-${release}"
-existing=$(api "https://api.github.com/repos/$repo/releases/tags/$tag" 2>/dev/null || true)
+# A release that is not there is a 404; any other failure (a token refused,
+# GitHub down) stops here rather than reading as "not there"
+status=$(curl -sS -o "$answer" -w '%{http_code}' -H "Authorization: Bearer $token" \
+    -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+    "https://api.github.com/repos/$repo/releases/tags/$tag")
+case $status in
+    200) existing=$(cat "$answer") ;;
+    404) existing= ;;
+    *) echo "GitHub answered $status for the release $tag" >&2; exit 1 ;;
+esac
 if [ -z "$existing" ]; then
     existing=$(api -X POST "https://api.github.com/repos/$repo/releases" -d "$(python3 -c '
 import json, sys
@@ -76,21 +94,24 @@ print(json.dumps({
 fi
 rid=$(field 'd["id"]' <<<"$existing")
 
-check=$(mktemp)
-trap 'rm -f "$check"' EXIT
 for arch in arm64 x86_64; do
     if [ $arch = arm64 ]; then sha=$arm_sha; else sha=$x86_sha; fi
     name="pg-macos-$arch.tar.xz"
-    aid=$(field 'next((a["id"] for a in d.get("assets", []) if a["name"] == sys.argv[2]), "")' "$name" \
-        <<<"$existing")
-    if [ -n "$aid" ]; then
-        api -X DELETE "https://api.github.com/repos/$repo/releases/assets/$aid"
-        echo "replaced the previous $name"
+    public="https://github.com/$repo/releases/download/$tag/$name"
+    there=$(field 'any(a["name"] == sys.argv[2] for a in d.get("assets", []))' "$name" <<<"$existing")
+    if [ "$there" = True ]; then
+        curl -sSfL -o "$check" "$public"
+        [ "$(sha256 "$check")" = "$sha" ] || {
+            echo "$tag already holds another $name: launchers pin its bytes, so it stays — pack with --release $((release + 1))" >&2
+            exit 1
+        }
+        echo "$name is already published with these bytes"
+        continue
     fi
     api -X POST -H "Content-Type: application/x-xz" --data-binary @"$out/$name" \
         "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=$name" >/dev/null
-    curl -sSfL -o "$check" "https://github.com/$repo/releases/download/$tag/$name"
-    echo "$sha  $check" | sha256sum -c --quiet
+    curl -sSfL -o "$check" "$public"
+    [ "$(sha256 "$check")" = "$sha" ] || { echo "$public does not give back the bytes uploaded" >&2; exit 1; }
     echo "published $name (sha256 $sha), fetched back and checked"
 done
 

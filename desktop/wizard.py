@@ -207,6 +207,9 @@ class SetupWizard(ctk.CTkToplevel):
         # what the restore said it did not bring (node_backup.fit_to_machine),
         # shown by the launcher once its window is up
         self.restore_notes: list = []
+        # What the database's set-up did that is said once after the wizard
+        # (db_init.initialize_cluster: a data folder moved aside)
+        self.start_notes: list = []
         # Claude Code state is computed on-demand via _claude_state()
         # because it can change during the wizard (install, sign-in).
         self._claude_install_thread: Optional[threading.Thread] = None
@@ -2027,7 +2030,7 @@ class SetupWizard(ctk.CTkToplevel):
                 password = self.config.get("postgres_password", "changeme")
                 port = self.config.get("ports", {}).get("postgres", 5432)
 
-                full_init(password, port=port, progress_cb=progress)
+                full_init(password, port=port, progress_cb=progress, notes=self.start_notes)
 
                 if account_data and account_data.get("restore"):
                     if self._restore.get("path"):

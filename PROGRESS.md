@@ -1391,17 +1391,22 @@ The short version of the hard-learned lessons:
   (`scripts/macos-pg/`; `docs/RELEASING.md` § The macOS PostgreSQL asset).
   `pgsql/ARTIFACT` names what the tree was made from; a tree of another pin
   is fetched again, unpacked beside and swapped in whole once the server on
-  the data folder has stopped. A Mac that ran Homebrew's moves at its next
-  start: the text indexes are rebuilt once with progress, then `REFRESH
-  COLLATION VERSION`, and pgvector's catalog is updated
-  (`db_init.fit_database`), before the backend; Homebrew's packages are
-  left and the node says once that it no longer uses them. Why the rebuild
-  cannot wait: on a test Mac (2026-12-20) a database Homebrew's 18.4
-  made, opened by EDB's 18.7, failed `bt_index_check` with "high key
-  invariant violated" until its index was rebuilt — ICU 78's order is not
-  77's. The data folder is never deleted (B-513): one of another major
-  refuses the start with its reason and is left as it is; one without
-  `PG_VERSION` is moved aside to `pgdata.incomplete-<time>` and said.
+  the data folder has stopped; a node that cannot have it starts on the
+  tree of the major it has, and a start cut short is finished by the next.
+  A Mac that ran Homebrew's moves at its next start: the text indexes are
+  rebuilt once with progress, then `REFRESH COLLATION VERSION`, and
+  pgvector's catalog is updated (`db_init.fit_database`), before the
+  backend; Homebrew's packages are left and the node says once, in a window
+  of its own, that it no longer uses them. Why the rebuild cannot wait: on
+  a test Mac (2026-12-20) a database Homebrew's 18.4 made, opened by EDB's
+  18.7, failed `bt_index_check` with "high key invariant violated" until
+  its index was rebuilt — ICU 78's order is not 77's; the same misorder can
+  let a unique index take a key twice, so an index the rebuild cannot make
+  stops the start with its name. The data folder is never deleted (B-513):
+  a cluster of another major refuses the start before the binaries are
+  touched and is left as it is; a folder that is no cluster (no
+  `global/pg_control`) is moved aside to `pgdata.incomplete-<time>` and
+  said; initdb makes a cluster beside it, renamed into place once whole.
 - **pgvector's search settings are stated, not inherited** (B-514): 1.0
   turned `hnsw.iterative_scan` on by default (0.8: off), so the launcher's
   `postgresql.conf` and every compose file set it off, and the queries that

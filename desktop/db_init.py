@@ -10,6 +10,7 @@ Handles:
 
 import hashlib
 import hmac
+import http.client
 import logging
 import os
 import platform
@@ -218,8 +219,8 @@ def get_pg_bin_dir() -> Path:
 PG_ZIP_PARTS = ("pgsql/bin/", "pgsql/lib/", "pgsql/share/")
 
 # What pgsql/ was made from: a line `<artifact> <sha256>` for each archive
-# in it — the server's, and on Windows pgvector's (ensure_pgvector_windows).
-# A tree without the line of this release's pin is made again.
+# in it — the server's, and on Windows pgvector's. A tree without the line of
+# this release's pin is made again.
 TREE_RECORD = "ARTIFACT"
 
 
@@ -239,49 +240,147 @@ def _tree_record(pgsql: Path) -> dict:
         lines = (pgsql / TREE_RECORD).read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return {}
-    return dict(line.split(" ", 1) for line in lines if line)
+    return {name: sha for name, _, sha in (line.partition(" ") for line in lines) if sha}
 
 
 def _write_tree_record(pgsql: Path, record: dict) -> None:
-    (pgsql / TREE_RECORD).write_text(
-        "".join(f"{name} {sha}\n" for name, sha in sorted(record.items())), encoding="utf-8")
+    """Written whole or not at all: every start reads it."""
+    part = pgsql / (TREE_RECORD + ".part")
+    part.write_text("".join(f"{name} {sha}\n" for name, sha in sorted(record.items())), encoding="utf-8")
+    os.replace(part, pgsql / TREE_RECORD)
+
+
+def _tree_major(pgsql: Path) -> Optional[int]:
+    """The PostgreSQL major of the binaries in `pgsql`, None where there are none."""
+    pg_ctl = pgsql / "bin" / ("pg_ctl.exe" if IS_WINDOWS else "pg_ctl")
+    if not pg_ctl.exists():
+        return None
+    try:
+        said = _run_pg_cmd([str(pg_ctl), "--version"]).stdout       # "pg_ctl (PostgreSQL) 18.4"
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.warning("%s --version: %s", pg_ctl, e)
+        return None
+    version = said.strip().rsplit(" ", 1)[-1]
+    return int(version.split(".")[0]) if version.split(".")[0].isdigit() else None
 
 
 def moving_from_homebrew() -> bool:
     """A Mac node that ran Homebrew's PostgreSQL until this release: a data
-    folder and no pgsql/ of the launcher's own (ensure_postgres moves it)."""
+    folder and no tree of the launcher's own, not even one a start cut short
+    left aside (ensure_postgres moves it)."""
     from desktop.utils import get_project_root
-    return (IS_MACOS and not (get_project_root() / "pgsql").exists()
+    root = get_project_root()
+    return (IS_MACOS and not (root / "pgsql").exists() and not (root / "pgsql.old").exists()
             and (get_pg_data_dir() / "PG_VERSION").exists())
+
+
+def data_folder_refusal() -> Optional[str]:
+    """Why the node's data folder cannot run on this release's PostgreSQL,
+    or None. A folder is a cluster once it has global/pg_control (initdb
+    writes PG_VERSION first, so a PG_VERSION alone is an initdb cut short:
+    initialize_cluster's to move aside). A cluster of another major, or one
+    whose major cannot be read, is refused and left as it is — asked before
+    the binaries are touched, so a node refused keeps the binaries that ran
+    it (B-513): the move to another major is a named step with the owner's
+    yes (pg_upgrade with both majors' binaries, or a dump and a restore)."""
+    data_dir = get_pg_data_dir()
+    if not (data_dir / "global" / "pg_control").exists():
+        return None
+    major = _datadir_pg_major(data_dir)
+    if major == EXPECTED_PG_MAJOR:
+        return None
+    logger.error("The data folder %s is PostgreSQL %s's and this release runs %s: not started, "
+                 "the folder left as it is", data_dir, major, EXPECTED_PG_MAJOR)
+    if major is None:
+        return ("The database didn't start: the PostgreSQL version of its folder could not be read. "
+                f"Nothing was changed: the folder ({data_dir}) is kept as it is.")
+    return (f"The database didn't start: its folder is from PostgreSQL {major}, and this Sautium runs "
+            f"PostgreSQL {EXPECTED_PG_MAJOR}. Nothing was changed: the folder ({data_dir}) is kept as it is.")
 
 
 def ensure_postgres(progress_cb: Optional[Callable] = None) -> Optional[str]:
     """PostgreSQL's binaries in <project root>/pgsql, made from the archive
-    this release pins (pg_artifact): None once they are, otherwise the line
-    that says why not.
+    this release pins (pg_artifact): None once the node can start on them,
+    otherwise the line that says why not.
 
     One path on both platforms, keyed by the pin (pgsql/ARTIFACT): a tree
     made from another — an earlier release's minor, a tree from before the
     record, none at all on a Mac that ran Homebrew's — is made again at this
-    start (MAC-PG-1 D7). The archive is fetched and checked (downloads.fetch),
-    unpacked beside the tree and swapped in whole, so a start never runs half
-    of one. The server on the node's data folder runs from the binaries that
-    go: one still running there (after a crash — stop_all stops it at quit;
-    on a Mac moving, Homebrew's) is stopped first, by the old tree's pg_ctl
-    or the new one's: any build of the major stops it. The data folder is
-    never touched here (initialize_cluster's), nor Homebrew's packages: they
-    may serve the person's own databases."""
+    start (MAC-PG-1 D7). The new tree is made whole beside the old one
+    (pgsql.new, its record written last, so a staged tree with the pin's
+    record is complete and a later start takes it as it is), the server on
+    the data folder stopped (_stop_on_data_dir), and the two swapped by
+    rename. A start cut short between the renames finds pgsql.old alone and
+    puts it back first.
+
+    A new tree that cannot be made or swapped in — offline, the server not
+    stopping, a file of the new tree held by a scanner — leaves the node on
+    the tree it has when that one is of this major: said in the log, and
+    tried again at the next start with what was staged. Only a node with no
+    such tree (a new install, a Mac moving from Homebrew) is stopped, with
+    the reason. The data folder is never touched here (initialize_cluster's),
+    nor Homebrew's packages: they may serve the person's own databases."""
     from desktop.utils import get_project_root
+    refusal = data_folder_refusal()
+    if refusal is not None:
+        return refusal
     root = get_project_root()
     pgsql, staging, retired = root / "pgsql", root / "pgsql.new", root / "pgsql.old"
     name = pg_artifact()
     artifact = ARTIFACTS[name]
-    # What a start cut short left beside the tree
-    for leftover in (staging, retired):
-        if leftover.exists():
-            shutil.rmtree(leftover)
+    if not pgsql.exists() and retired.exists():
+        try:
+            os.replace(retired, pgsql)
+        except OSError as e:
+            logger.error("The previous PostgreSQL could not be put back from %s: %s", retired, e)
+            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+        logger.warning("A start cut short left PostgreSQL in %s: put back", retired)
     if _tree_record(pgsql).get(name) == artifact.sha256:
+        _remove_leftover(staging)
+        _remove_leftover(retired)
         return None
+
+    usable = _tree_major(pgsql) == EXPECTED_PG_MAJOR
+    logger.info("Installing PostgreSQL from %s (pgsql/ holds %s)", artifact.url,
+                "another build of this major" if usable else "nothing that runs this release's data")
+    failure = _stage(name, artifact, root, staging, progress_cb)
+    if failure is None:
+        failure = _stop_on_data_dir((pgsql if usable else staging / "pgsql") / "bin")
+    if failure is None:
+        failure = _swap(pgsql, staging, retired)
+    if failure is None:
+        logger.info("PostgreSQL installed from %s", name)
+        return None
+    if usable and _tree_major(pgsql) == EXPECTED_PG_MAJOR:
+        logger.warning("This release's PostgreSQL was not installed (%s): this start runs the one in %s, "
+                       "and the next start tries again", failure, pgsql)
+        return None
+    return failure
+
+
+def _remove_leftover(path: Path) -> None:
+    """A tree no start runs from: removed, or left for a later start when a
+    file of it is still held (Windows)."""
+    if path.exists():
+        try:
+            shutil.rmtree(path)
+        except OSError as e:
+            logger.warning("%s stays until a later start: %s", path, e)
+
+
+def _stage(name: str, artifact, root: Path, staging: Path, progress_cb: Optional[Callable]) -> Optional[str]:
+    """The pin's tree, complete, in staging/pgsql — kept from a start that
+    did not swap it in, otherwise fetched (downloads.fetch: checked against
+    the pin) and unpacked, on Windows with pgvector in it: None once it is
+    there, otherwise why not."""
+    if _tree_record(staging / "pgsql").get(name) == artifact.sha256:
+        logger.info("PostgreSQL's new tree is staged already in %s", staging)
+        return None
+    if staging.exists():
+        try:
+            shutil.rmtree(staging)
+        except OSError as e:
+            return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
 
     if moving_from_homebrew():
         what = f"Moving the database to Sautium's own PostgreSQL {MACOS_PG['postgresql'].split('-')[0]} (once)"
@@ -296,81 +395,129 @@ def ensure_postgres(progress_cb: Optional[Callable] = None) -> Optional[str]:
             progress_cb(f"{what} — {mb} of {total // 1_000_000} MB" if total else f"{what} — {mb} MB")
 
     archive = root / ("_postgresql_download" + (".zip" if artifact.url.endswith(".zip") else ".tar.xz"))
-    logger.info("Installing PostgreSQL from %s (pgsql/ holds %s)", artifact.url,
-                _tree_record(pgsql).get(name) or ("another build" if pgsql.exists() else "nothing"))
     try:
-        fetch(name, archive, _progress)
+        try:
+            fetch(name, archive, _progress)
+        except (OSError, http.client.HTTPException, Refused) as e:
+            logger.error("PostgreSQL did not download: %s", e)
+            return (f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: "
+                    "check the internet connection, then start Sautium again.")
         if progress_cb:
             progress_cb("Unpacking PostgreSQL…")
-        staging.mkdir()
-        if artifact.url.endswith(".zip"):
-            with zipfile.ZipFile(archive) as zf:
-                zf.extractall(staging, [m for m in zf.namelist() if m.startswith(PG_ZIP_PARTS)])
-        else:
-            with tarfile.open(archive, "r:xz") as tf:
-                tf.extractall(staging, [m for m in tf.getmembers() if m.name.split("/")[0] == "pgsql"],
-                              filter="data")
-        _write_tree_record(staging / "pgsql", {name: artifact.sha256})
-    except (OSError, zipfile.BadZipFile, tarfile.TarError, Refused) as e:
-        # What was unpacked stays until the next start removes it
-        logger.error("PostgreSQL was not installed: %s", e)
-        return (f"PostgreSQL, the database, did not download ({e}). Sautium cannot start without it: "
-                "check the internet connection, then start Sautium again.")
+        try:
+            staging.mkdir()
+            if artifact.url.endswith(".zip"):
+                with zipfile.ZipFile(archive) as zf:
+                    zf.extractall(staging, [m for m in zf.namelist() if m.startswith(PG_ZIP_PARTS)])
+            else:
+                with tarfile.open(archive, "r:xz") as tf:
+                    tf.extractall(staging, [m for m in tf.getmembers() if m.name.split("/")[0] == "pgsql"],
+                                  filter="data")
+        except (OSError, zipfile.BadZipFile, tarfile.TarError) as e:
+            logger.error("PostgreSQL was not unpacked: %s", e)
+            return (f"PostgreSQL could not be unpacked ({e}). Sautium cannot start without it: check the free "
+                    "disk space, then start Sautium again.")
     finally:
         archive.unlink(missing_ok=True)
+    record = {name: artifact.sha256}
+    if IS_WINDOWS:
+        # Windows' zip has no pgvector: in the new tree before it runs, so a
+        # swap never leaves a node without it
+        failure = _install_pgvector_windows(staging / "pgsql", progress_cb)
+        if failure is not None:
+            return failure
+        record["pgvector"] = ARTIFACTS["pgvector"].sha256
+    _write_tree_record(staging / "pgsql", record)
+    return None
 
-    failure = _stop_on_data_dir((pgsql if (pgsql / "bin").exists() else staging / "pgsql") / "bin")
-    if failure is not None:
-        return failure
+
+def _swap(pgsql: Path, staging: Path, retired: Path) -> Optional[str]:
+    """staging/pgsql in pgsql's place, the old tree aside and then removed:
+    None once it is. A second rename that fails puts the old tree back."""
     try:
+        if retired.exists():
+            shutil.rmtree(retired)
         if pgsql.exists():
             os.replace(pgsql, retired)
+    except OSError as e:
+        logger.error("The previous PostgreSQL could not be moved aside: %s", e)
+        return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
+    try:
         os.replace(staging / "pgsql", pgsql)
     except OSError as e:
-        # A file of the old tree held open (Windows): the next start tries again
-        logger.error("PostgreSQL's new binaries were not swapped in: %s", e)
+        # A file of the new tree still held — a scanner reading what was just
+        # unpacked (Windows); the next start takes the staged tree again
+        logger.error("PostgreSQL's new tree was not swapped in: %s", e)
+        if retired.exists():
+            try:
+                os.replace(retired, pgsql)
+            except OSError as back:
+                logger.error("The previous PostgreSQL stays in %s until the next start puts it back: %s",
+                             retired, back)
         return f"PostgreSQL could not be updated: {e}. Close what uses it, then start Sautium again."
     staging.rmdir()
-    if retired.exists():
-        try:
-            shutil.rmtree(retired)
-        except OSError as e:
-            logger.warning("The previous PostgreSQL stays in %s until the next start: %s", retired, e)
-    logger.info("PostgreSQL installed from %s", name)
+    _remove_leftover(retired)
     return None
+
+
+def _running_postmaster(data_dir: Path):
+    """The PostgreSQL server postmaster.pid names while it runs, as a
+    psutil.Process: None for no file, a pid that is gone, or a pid another
+    program now has (a pid file a crash left, its number reused — never
+    signalled)."""
+    import psutil
+    try:
+        pid = int((data_dir / "postmaster.pid").read_text().split("\n", 1)[0])
+    except (FileNotFoundError, ValueError):
+        return None
+    try:
+        process = psutil.Process(pid)
+        name = process.name()
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None
+    if not name.lower().startswith("postgres"):
+        logger.warning("postmaster.pid in %s names PID %d, which is %s: no PostgreSQL server runs there",
+                       data_dir, pid, name)
+        return None
+    return process
 
 
 def _stop_on_data_dir(pg_bin: Path) -> Optional[str]:
     """Stop the server running on the node's data folder, with `pg_bin`'s
-    pg_ctl: None once none runs there, else why it still does."""
+    pg_ctl (any build of the major stops it, Homebrew's included): None once
+    none runs there, else why it still does."""
+    import psutil
     data_dir = get_pg_data_dir()
-    pg_ctl = str(pg_bin / "pg_ctl")
-    if _run_pg_cmd([pg_ctl, "status", "-D", str(data_dir)]).returncode != 0:
+    server = _running_postmaster(data_dir)
+    if server is None:
         return None
-    logger.warning("A PostgreSQL server still runs on %s, from binaries about to be replaced: stopping it",
-                   data_dir)
-    result = _run_pg_cmd([pg_ctl, "stop", "-D", str(data_dir), "-m", "fast", "-w", "-t", "60"], timeout=90)
-    if result.returncode != 0:
-        said = (result.stderr or result.stdout).strip()
+    logger.warning("A PostgreSQL server (PID %d) still runs on %s, from binaries about to be replaced: "
+                   "stopping it", server.pid, data_dir)
+    said = None
+    try:
+        result = _run_pg_cmd([str(pg_bin / "pg_ctl"), "stop", "-D", str(data_dir), "-m", "fast", "-w",
+                              "-t", "60"], timeout=90)
+        if result.returncode != 0:
+            said = (result.stderr or result.stdout).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        said = str(e)
+    if said is None and IS_WINDOWS:
+        # pg_ctl returns once the pid file is gone; Windows frees the files
+        # of the binaries only at the process's end (a wait on its handle)
+        try:
+            server.wait(timeout=30)
+        except psutil.TimeoutExpired:
+            said = f"PID {server.pid} still runs"
+    if said is not None:
         logger.error("pg_ctl stop: %s", said)
         return f"PostgreSQL could not be updated: the database's server did not stop ({said[:200]})"
     return None
 
 
-def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[str]:
-    """pgvector in Windows' portable PostgreSQL: None once it is there,
-    otherwise the line that says why the node cannot start. Not optional:
-    the schema (migration 001) creates the extension on every node. Asked at
-    every start, so a download that failed once is tried again; installed
-    again when the release pins another build, and into every new tree
-    (ensure_postgres makes pgsql/ without it)."""
-    from desktop.utils import get_project_root
-    pgsql_dir = get_project_root() / "pgsql"
+def _install_pgvector_windows(pgsql_dir: Path, progress_cb: Optional[Callable]) -> Optional[str]:
+    """The pinned pgvector build's files into `pgsql_dir`: None once they
+    are, otherwise the line that says why not."""
     ext_dir = pgsql_dir / "share" / "extension"
-    record = _tree_record(pgsql_dir)
-    if record.get("pgvector") == ARTIFACTS["pgvector"].sha256 and (ext_dir / "vector.control").exists():
-        return None
-
     zip_path = pgsql_dir.parent / "_pgvector_download.zip"
     try:
         if progress_cb:
@@ -385,7 +532,6 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
             with zipfile.ZipFile(zip_path, "r") as zf:
                 zf.extractall(tmp)
 
-            # Copy files to correct locations
             lib_dir = pgsql_dir / "lib"
             ext_dir.mkdir(parents=True, exist_ok=True)
             for f in tmp_path.rglob("*.dll"):
@@ -398,8 +544,7 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
             for f in tmp_path.rglob("*.control"):
                 shutil.copy2(f, ext_dir / f.name)
                 logger.info(f"Installed {f.name} -> {ext_dir}")
-        _write_tree_record(pgsql_dir, {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
-    except (OSError, zipfile.BadZipFile, Refused) as e:
+    except (OSError, http.client.HTTPException, zipfile.BadZipFile, Refused) as e:
         logger.error(f"pgvector was not installed: {e}")
         return (f"pgvector, the database's search extension, did not download ({e}). Sautium cannot "
                 "start without it: check the internet connection, then start Sautium again.")
@@ -407,6 +552,32 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
         zip_path.unlink(missing_ok=True)
     logger.info("pgvector extension installed successfully")
     return None
+
+
+def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[str]:
+    """pgvector in Windows' portable PostgreSQL: None once it is there,
+    otherwise the line that says why the node cannot start. Not optional:
+    the schema (migration 001) creates the extension on every node. A tree
+    ensure_postgres makes has it (_stage); this installs the pin into a tree
+    whose record lacks it — another pgvector pin, or a tree of an earlier
+    release this start runs on while its new one waits — asked at every
+    start. One whose own pgvector is there runs on it while the pin cannot
+    be fetched."""
+    from desktop.utils import get_project_root
+    pgsql_dir = get_project_root() / "pgsql"
+    record = _tree_record(pgsql_dir)
+    installed = (pgsql_dir / "share" / "extension" / "vector.control").exists()
+    if record.get("pgvector") == ARTIFACTS["pgvector"].sha256 and installed:
+        return None
+    failure = _install_pgvector_windows(pgsql_dir, progress_cb)
+    if failure is None:
+        _write_tree_record(pgsql_dir, {**record, "pgvector": ARTIFACTS["pgvector"].sha256})
+        return None
+    if installed:
+        logger.warning("The pinned pgvector was not installed (%s): this start runs the one in %s",
+                       failure, pgsql_dir)
+        return None
+    return failure
 
 
 # ================================================================
@@ -739,6 +910,10 @@ def _datadir_pg_major(data_dir: Path) -> Optional[int]:
         return None
 
 
+# initdb's bound: a cut one leaves only its own folder (initialize_cluster)
+INITDB_TIMEOUT_S = 300
+
+
 def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
                        notes: Optional[list] = None) -> Optional[str]:
     """The node's data folder, a cluster of EXPECTED_PG_MAJOR: made when
@@ -746,78 +921,90 @@ def initialize_cluster(password: str, progress_cb: Optional[Callable] = None,
     otherwise why the start stops.
 
     The folder is the node — its library, its listening, its friends — and
-    is never deleted (B-513). A folder of another major is refused with its
-    reason and left as it is: the move to another major is a step of its own
-    (pg_upgrade with both majors' binaries, or a dump and a restore), with
-    the owner's yes. A folder that is not empty and has no PG_VERSION, which
-    no PostgreSQL opens (an initdb cut short), is moved aside under a dated
-    name and said — in the log, on the way and in `notes`, the lines the
-    launcher shows once the services are up — and a new cluster is made."""
+    is never deleted (B-513). A cluster of another major is refused
+    (data_folder_refusal). initdb runs into a folder of its own beside it
+    (pgdata.initdb), renamed into place only once made and configured, so a
+    data folder is always a whole cluster; a cut-short initdb's folder is
+    initdb's alone and goes at the next start. A folder that is not empty and
+    no cluster (no global/pg_control: an initdb an earlier release cut short)
+    is moved aside under a dated name and said — in the log, on the way and
+    in `notes`, the lines the launcher shows once the services are up."""
     pg_bin = get_pg_bin_dir()
     data_dir = get_pg_data_dir()
-    initdb = str(pg_bin / "initdb")
-
-    existing_major = _datadir_pg_major(data_dir)
-    if existing_major == EXPECTED_PG_MAJOR:
+    refusal = data_folder_refusal()
+    if refusal is not None:
+        return refusal
+    if (data_dir / "global" / "pg_control").exists():
         logger.info(f"PostgreSQL cluster already exists at {data_dir}")
         return None
-    if existing_major is not None:
-        logger.error("The data folder %s is PostgreSQL %s's and this release runs %s: not started, "
-                     "the folder left as it is", data_dir, existing_major, EXPECTED_PG_MAJOR)
-        return (f"The database didn't start: its folder is from PostgreSQL {existing_major}, and this "
-                f"Sautium runs PostgreSQL {EXPECTED_PG_MAJOR}. Nothing was changed: the folder "
-                f"({data_dir}) is kept as it is.")
+    aside = None
     if data_dir.exists() and any(data_dir.iterdir()):
         aside = data_dir.with_name(f"{data_dir.name}.incomplete-{time.strftime('%Y%m%d-%H%M%S')}")
-        os.replace(data_dir, aside)
-        line = (f"The database folder could not be opened (it has no PG_VERSION): it was moved aside "
-                f"to {aside}, and a new database was made.")
-        logger.warning(line)
-        if progress_cb:
-            progress_cb(line)
-        if notes is not None:
-            notes.append(line)
+        try:
+            os.replace(data_dir, aside)
+        except OSError as e:
+            logger.error("The data folder %s holds no cluster and could not be moved aside: %s", data_dir, e)
+            return (f"The database folder was incomplete and could not be moved aside ({e}). Close what uses "
+                    "it, then start Sautium again.")
+        logger.warning("The data folder %s held no cluster (no global/pg_control): moved aside to %s",
+                       data_dir, aside)
 
-    data_dir.mkdir(parents=True, exist_ok=True)
+    staging = data_dir.with_name(data_dir.name + ".initdb")
+    if staging.exists():
+        shutil.rmtree(staging)
+    data_dir.parent.mkdir(parents=True, exist_ok=True)
 
     if progress_cb:
         progress_cb("Initializing PostgreSQL database cluster...")
 
     logger.info(f"Initializing PostgreSQL cluster at {data_dir}")
 
-    # Write password to temp file OUTSIDE pgdata (initdb requires empty dir)
+    # The password in a file beside the folders, never in initdb's own
     pw_file = data_dir.parent / ".pwfile"
     pw_file.write_text(password, encoding="utf-8")
 
     try:
-        logger.info(f"Running: {initdb} -D {data_dir}")
-        result = _run_pg_cmd(
-            [
-                initdb,
-                "-D", str(data_dir),
-                "-U", "postgres",
-                "-E", "UTF8",
-                "--locale=C",
-                f"--pwfile={pw_file}",
-                "-A", "md5",
-            ],
-            timeout=120,
-        )
+        initdb = str(pg_bin / "initdb")
+        logger.info(f"Running: {initdb} -D {staging}")
+        try:
+            result = _run_pg_cmd(
+                [
+                    initdb,
+                    "-D", str(staging),
+                    "-U", "postgres",
+                    "-E", "UTF8",
+                    "--locale=C",
+                    f"--pwfile={pw_file}",
+                    "-A", "md5",
+                ],
+                timeout=INITDB_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired:
+            logger.error("initdb did not finish in %d s", INITDB_TIMEOUT_S)
+            return f"The database could not be created (initdb): initdb did not finish in {INITDB_TIMEOUT_S} s"
 
         if result.returncode != 0:
             err_msg = result.stderr or result.stdout or "Unknown error"
             logger.error(f"initdb failed (rc={result.returncode}): {err_msg}")
             return f"The database could not be created (initdb): {err_msg.strip()[:200]}"
 
-        logger.info("PostgreSQL cluster initialized successfully")
-
         # Configure for local connections
-        _configure_pg_hba(data_dir)
-        _configure_postgresql_conf(data_dir)
-
-        return None
+        _configure_pg_hba(staging)
+        _configure_postgresql_conf(staging)
+        if data_dir.exists():
+            data_dir.rmdir()                # empty: a folder with anything in it went aside above
+        os.replace(staging, data_dir)
+        logger.info("PostgreSQL cluster initialized successfully")
     finally:
         pw_file.unlink(missing_ok=True)
+
+    if aside is not None:
+        line = f"The database folder was incomplete: it was moved aside to {aside}, and a new database was made."
+        if progress_cb:
+            progress_cb(line)
+        if notes is not None:
+            notes.append(line)
+    return None
 
 
 def _configure_pg_hba(data_dir: Path) -> None:
@@ -1187,14 +1374,20 @@ def database_drift(made, actual, catalog, library) -> dict:
 
 # The indexes in the order of the database's own collation: what a new
 # collation library can leave misordered. The schema names no collation of
-# its own, so these are all of them (MAC-PG-1 § 3.2: 134 in v0.3.14's).
-# Each is rebuilt as it is; HNSW's order is no collation's.
+# its own, so these are all of them (MAC-PG-1 § 3.2: 134 in v0.3.14's), but
+# for kinds it has none of — a btree on jsonb or on a composite, a predicate
+# ordering text — which test_launcher_engine_db holds it to. Each is rebuilt
+# as it is; HNSW's order is no collation's. Not another session's temporary
+# index (no session may rebuild one), nor one a cut REINDEX CONCURRENTLY left
+# invalid (a REINDEX would make it valid and keep it for good).
 _COLLATION_INDEXES = """
     SELECT n.nspname, c.relname
       FROM pg_index i
       JOIN pg_class c ON c.oid = i.indexrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+       AND c.relpersistence <> 't'
+       AND i.indisvalid AND i.indislive
        AND EXISTS (SELECT 1 FROM pg_collation pc
                     WHERE pc.oid = ANY (i.indcollation::oid[]) AND pc.collprovider = 'd')
      ORDER BY 1, 2"""
@@ -1215,6 +1408,12 @@ def settle_engine(password: str, port: int = 5432,
         conn.close()
 
 
+def _pg_said(e: psycopg2.Error) -> str:
+    """A server error's words, its detail with them (the duplicated key)."""
+    primary = e.diag.message_primary or str(e).strip()
+    return f"{primary}: {e.diag.message_detail.rstrip('.')}" if e.diag.message_detail else primary
+
+
 def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
     """Fit the cursor's database (autocommit, a superuser's) to the server:
     None once it fits, otherwise why the start stops. Asked at every start;
@@ -1225,13 +1424,15 @@ def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
       functions the library lacks.
     - A collation version other than the server's (another ICU: a Mac that
       ran Homebrew's PostgreSQL, a pinned build with a new ICU) rebuilds
-      every index in the database's order, one at a time and said, then
+      every index whose order it can change, one at a time and said, then
       records the server's version (REFRESH COLLATION VERSION). Until then
       PostgreSQL warns at every connection and a text index can misplace
-      rows (seen on a test Mac: PROGRESS.md, Desktop packaging). Deterministic
-      collations break ties by bytes, so a rebuilt unique index cannot
-      newly refuse a row; a start cut short rebuilds them all again, since
-      the version moves only after the last.
+      rows (seen on a test Mac: PROGRESS.md, Desktop packaging). A start cut
+      short rebuilds them all again: the version moves only after the last.
+      An index that cannot be rebuilt stops the start with its name and the
+      server's words, the version unrecorded: a unique index holding a key
+      twice, which the misordered index let in while the node ran under the
+      other library, is the owner's to settle, never this step's.
     - An older catalog is updated to the library (ALTER EXTENSION vector
       UPDATE: the catalog's functions, no rewrite)."""
     cur.execute(DRIFT_SQL)
@@ -1243,28 +1444,52 @@ def fit_database(cur, progress_cb: Optional[Callable] = None) -> Optional[str]:
         return (f"The database didn't start: it was created with pgvector {catalog}, newer than "
                 f"this release's {library}. Nothing was changed — update Sautium.")
     if "collation" in drift:
-        _rebuild_collation_indexes(cur, made, actual, progress_cb)
-    if version_numbers(catalog) < version_numbers(library):
-        cur.execute("ALTER EXTENSION vector UPDATE")
+        failure = _rebuild_collation_indexes(cur, made, actual, progress_cb)
+        if failure is not None:
+            return failure
+    # No catalog before the first migration creates the extension (a new node)
+    if catalog and version_numbers(catalog) < version_numbers(library):
+        try:
+            cur.execute("ALTER EXTENSION vector UPDATE")
+        except psycopg2.Error as e:
+            logger.error("ALTER EXTENSION vector UPDATE from %s to %s: %s", catalog, library, e)
+            return (f"The database didn't start: pgvector could not be updated from {catalog} to {library} "
+                    f"({_pg_said(e)}). Nothing was deleted.")
         logger.info("pgvector's catalog updated from %s to %s", catalog, library)
     return None
 
 
-def _rebuild_collation_indexes(cur, made: str, actual: str, progress_cb: Optional[Callable]) -> None:
+def _rebuild_collation_indexes(cur, made: str, actual: str, progress_cb: Optional[Callable]) -> Optional[str]:
     cur.execute(_COLLATION_INDEXES)
     indexes = cur.fetchall()
     logger.info("The database's text indexes were built in collation version %s and this PostgreSQL "
                 "sorts by %s: rebuilding %d of them", made, actual, len(indexes))
+    # This step runs before the launcher's backend: a session on the database
+    # now is one an earlier launcher's backend left running, which could hold
+    # a lock a REINDEX waits on, or write through an index not yet rebuilt
+    cur.execute("""SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                      AND backend_type = 'client backend'""")
+    ended = sum(1 for (done,) in cur.fetchall() if done)
+    if ended:
+        logger.warning("%d other session(s) on the database ended before its rebuild", ended)
     started = time.monotonic()
     for n, (schema, index) in enumerate(indexes, 1):
         if progress_cb:
             progress_cb(f"Rebuilding text indexes for the new database engine — once ({n} of {len(indexes)})…")
-        cur.execute(sql.SQL("REINDEX INDEX {}").format(sql.Identifier(schema, index)))
+        try:
+            cur.execute(sql.SQL("REINDEX INDEX {}").format(sql.Identifier(schema, index)))
+        except psycopg2.Error as e:
+            logger.error("REINDEX %s.%s: %s; the collation version stays %s", schema, index, e, made)
+            return ("The database didn't start: an index could not be rebuilt for the new database engine "
+                    f"({schema}.{index}: {_pg_said(e)}). Nothing was deleted.")
     cur.execute("SELECT current_database()")
     cur.execute(sql.SQL("ALTER DATABASE {} REFRESH COLLATION VERSION").format(
         sql.Identifier(cur.fetchone()[0])))
     logger.info("%d text indexes rebuilt in %.1f s; the database now records collation version %s",
                 len(indexes), time.monotonic() - started, actual)
+    return None
+
 
 def ensure_migrations_table(conn) -> None:
     with conn.cursor() as cur:
@@ -1399,6 +1624,7 @@ def full_init(
     password: str,
     port: int = 5432,
     progress_cb: Optional[Callable] = None,
+    notes: Optional[list] = None,
 ) -> None:
     """
     Full initialization sequence (the wizard's; the launcher's start is
@@ -1418,7 +1644,7 @@ def full_init(
         if failure is not None:
             raise RuntimeError(failure)
 
-    failure = initialize_cluster(password, progress_cb=progress_cb)
+    failure = initialize_cluster(password, progress_cb=progress_cb, notes=notes)
     if failure is not None:
         raise RuntimeError(failure)
     start_postgres(port=port)

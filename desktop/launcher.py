@@ -242,7 +242,8 @@ class LauncherApp(ctk.CTk):
             self.lift()
             self.focus_force()
             self.after(100, self._startup_sequence)
-            self.after(200, lambda: self._show_restore_notes(wiz.restore_notes))
+            self.after(200, lambda: self._show_notes("Restored from backup", wiz.restore_notes))
+            self.after(200, lambda: self._show_notes("Sautium", wiz.start_notes))
 
         self.update_idletasks()
         wiz = SetupWizard(self, on_complete=on_wizard_complete)
@@ -572,9 +573,11 @@ class LauncherApp(ctk.CTk):
         self._btn_open.configure(state="normal")
         self._btn_scan.configure(state="normal", text=self._scan_button_label())
         self._folder_caption.configure(text=self._folder_caption_text())
+        self._progress_text.configure(text="")
         # What the start did that is said once (the database's move, a data
-        # folder moved aside); otherwise the line is cleared
-        self._progress_text.configure(text=" ".join(self.service_manager.take_start_notes()))
+        # folder moved aside): in a window of its own, as a restore's notes —
+        # the line here is the models' (_on_models_stage)
+        self._show_notes("Sautium", self.service_manager.take_start_notes())
 
         # Connect API client to the right port
         self.api_client.set_port(port)
@@ -1724,7 +1727,7 @@ class LauncherApp(ctk.CTk):
                            if result.get("previous") else ""))
                 logger.info(note)
                 self.ui_call(lambda: self._progress_text.configure(text=note))
-                self.ui_call(lambda: self._show_restore_notes(result["fit"]["notes"]))
+                self.ui_call(lambda: self._show_notes("Restored from backup", result["fit"]["notes"]))
             self.service_manager.start_backend(progress_cb=progress)
             self.service_manager.start_tracker()
             if failure:
@@ -1736,14 +1739,16 @@ class LauncherApp(ctk.CTk):
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _show_restore_notes(self, lines):
+    def _show_notes(self, title: str, lines):
         """What a restore did not bring and what stayed this machine's
         (node_backup.fit_to_machine) — a dump to load again, an HQPlayer to
-        pick again: said once, in a window that stays until it is closed."""
+        pick again — or what a start did to the database (a data folder moved
+        aside, the move off Homebrew's PostgreSQL): said once, in a window
+        that stays until it is closed."""
         if not lines:
             return
         dialog = ctk.CTkToplevel(self)
-        dialog.title("Restored from backup")
+        dialog.title(title)
         dialog.resizable(False, False)
         dialog.transient(self)
         ctk.CTkLabel(dialog, wraplength=430, justify="left", text="\n\n".join(lines)).pack(

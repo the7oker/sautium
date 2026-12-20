@@ -5,16 +5,24 @@ The binaries follow the release's pin on both platforms: pgsql/ARTIFACT says
 what the tree was made from, and a tree made from anything else — another
 minor, a tree from before the record, none at all on a Mac that ran
 Homebrew's PostgreSQL — is fetched, unpacked beside it and swapped in whole,
-the server on the data folder stopped first. The data folder is the node:
-never deleted. One of another major is refused with its reason and left as
-it is; one no PostgreSQL opens (no PG_VERSION) is moved aside and said.
+the server on the data folder stopped first. A new tree that cannot be
+made or swapped in leaves a node on the tree of the major it has; a start
+cut short is finished by the next. The data folder is the node: never
+deleted. A cluster of another major is refused before the binaries are
+touched and left as it is; a folder that is no cluster (no
+global/pg_control) is moved aside and said; initdb makes a cluster beside
+it, renamed into place only once whole.
 
 The archives here are made in the test and served as file:// artifacts; the
-pg_ctl and initdb runs are stand-ins that record what they were asked."""
+pg_ctl and initdb runs, and the server on the data folder, are stand-ins
+that record what they were asked."""
 
 import hashlib
 import io
 import lzma
+import os
+import shutil
+import subprocess
 import tarfile
 import types
 import zipfile
@@ -44,24 +52,29 @@ def pinned(monkeypatch, name: str, archive: Path) -> Artifact:
 
 
 class PgCtl:
-    """pg_ctl as the steps run it: `status` says running while `running`,
-    `stop` stops it unless told to fail. Each call records the pg_ctl it ran
-    and what the tree at pgsql/ was at that moment."""
+    """pg_ctl as the steps run it: `--version` says the version its file
+    holds, `stop` stops the server unless told to fail. A stop records the
+    pg_ctl it ran and what the tree at pgsql/ was at that moment.
+    `postmaster` stands in for the server postmaster.pid names while
+    `running` (db_init._running_postmaster)."""
 
     def __init__(self, root: Path, running=False, stop_fails=False):
         self.root, self.running, self.stop_fails = root, running, stop_fails
         self.calls = []
 
     def __call__(self, cmd, env=None, timeout=60):
+        if cmd[1] == "--version":
+            return types.SimpleNamespace(returncode=0, stdout=Path(cmd[0]).read_text(), stderr="")
         marker = self.root / "pgsql" / "which"
         self.calls.append((Path(cmd[0]).relative_to(self.root).as_posix(), cmd[1],
                            marker.read_text() if marker.exists() else None))
-        if cmd[1] == "status":
-            return types.SimpleNamespace(returncode=0 if self.running else 3, stdout="", stderr="")
         if self.stop_fails:
             return types.SimpleNamespace(returncode=1, stdout="", stderr="pg_ctl: server does not shut down")
         self.running = False
         return types.SimpleNamespace(returncode=0, stdout="server stopped", stderr="")
+
+    def postmaster(self, data_dir):
+        return types.SimpleNamespace(pid=4242, wait=lambda timeout: None) if self.running else None
 
 
 @pytest.fixture
@@ -74,23 +87,25 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(db_init, "get_pg_data_dir", lambda: tmp_path / "pgdata")
     monkeypatch.setattr(db_init, "IS_WINDOWS", False)
     archive = tar_xz(tmp_path / "asset.tar.xz", {
-        "pgsql/bin/postgres": b"18.7", "pgsql/bin/pg_ctl": b"new pg_ctl", "pgsql/which": b"new",
+        "pgsql/bin/postgres": b"18.7", "pgsql/bin/pg_ctl": b"pg_ctl (PostgreSQL) 18.7\n", "pgsql/which": b"new",
         "pgsql/share/postgresql/extension/vector.control": b"default_version = '1.0.0'\n",
         "README": b"outside the tree: not unpacked"})
     artifact = pinned(monkeypatch, db_init.pg_artifact(), archive)
     pg_ctl = PgCtl(root)
     monkeypatch.setattr(db_init, "_run_pg_cmd", pg_ctl)
+    monkeypatch.setattr(db_init, "_running_postmaster", pg_ctl.postmaster)
     return types.SimpleNamespace(root=root, data=tmp_path / "pgdata", artifact=artifact, pg_ctl=pg_ctl,
                                  name=db_init.pg_artifact())
 
 
-def old_tree(root: Path, record: str = None) -> None:
-    (root / "pgsql" / "bin").mkdir(parents=True)
-    (root / "pgsql" / "bin" / "pg_ctl").write_bytes(b"old pg_ctl")
-    (root / "pgsql" / "which").write_text("old")
-    (root / "pgsql" / "only-in-the-old-tree").write_text("x")
+def old_tree(root: Path, record: str = None, major: int = 18, at: str = "pgsql") -> None:
+    """A tree an earlier release made, `major`.4's, at root/`at`."""
+    (root / at / "bin").mkdir(parents=True)
+    (root / at / "bin" / "pg_ctl").write_text(f"pg_ctl (PostgreSQL) {major}.4\n")
+    (root / at / "which").write_text("old")
+    (root / at / "only-in-the-old-tree").write_text("x")
     if record is not None:
-        (root / "pgsql" / "ARTIFACT").write_text(record)
+        (root / at / "ARTIFACT").write_text(record)
 
 
 def test_a_missing_tree_is_fetched_from_the_pin_and_a_tree_of_the_pin_is_kept(node, monkeypatch):
@@ -102,7 +117,7 @@ def test_a_missing_tree_is_fetched_from_the_pin_and_a_tree_of_the_pin_is_kept(no
     assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]       # no archive, no staging
     assert said[0].startswith("Downloading PostgreSQL — 0") and said[-1] == "Unpacking PostgreSQL…"
     # Nothing ran on the data folder, so nothing was stopped
-    assert [c[1] for c in node.pg_ctl.calls] == ["status"]
+    assert node.pg_ctl.calls == []
 
     monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("a tree of the pin fetched again"))
     assert db_init.ensure_postgres(said.append) is None
@@ -116,38 +131,108 @@ def test_a_tree_of_another_pin_is_replaced_whole_after_its_server_stops(node, re
     old_tree(node.root, record and record.replace("postgresql-macos-arm64", node.name))
     node.pg_ctl.running = True
     assert db_init.ensure_postgres() is None
-    assert node.pg_ctl.calls == [("pgsql/bin/pg_ctl", "status", "old"), ("pgsql/bin/pg_ctl", "stop", "old")]
+    assert node.pg_ctl.calls == [("pgsql/bin/pg_ctl", "stop", "old")]
     pgsql = node.root / "pgsql"
     assert (pgsql / "which").read_text() == "new" and not (pgsql / "only-in-the-old-tree").exists()
     assert (pgsql / "ARTIFACT").read_text() == f"{node.name} {node.artifact.sha256}\n"
     assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
 
 
-def test_a_server_that_does_not_stop_keeps_the_old_tree_and_the_next_start_begins_clean(node):
+def test_a_server_that_does_not_stop_leaves_the_node_on_its_tree_and_the_next_start_takes_the_staged_one(
+        node, monkeypatch):
     old_tree(node.root)
     node.pg_ctl.running, node.pg_ctl.stop_fails = True, True
-    said = db_init.ensure_postgres()
-    assert said == ("PostgreSQL could not be updated: the database's server did not stop "
-                    "(pg_ctl: server does not shut down)")
+    assert db_init.ensure_postgres() is None
     assert (node.root / "pgsql" / "which").read_text() == "old"
-    assert (node.root / "pgsql.new").exists()            # the next start removes it
+    staged = node.root / "pgsql.new" / "pgsql"
+    assert (staged / "ARTIFACT").read_text() == f"{node.name} {node.artifact.sha256}\n"
 
     node.pg_ctl.stop_fails = False
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("a staged tree fetched again"))
     assert db_init.ensure_postgres() is None
     assert (node.root / "pgsql" / "which").read_text() == "new"
     assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
 
 
-def test_a_download_that_fails_says_so_and_leaves_the_tree(node, monkeypatch):
-    old_tree(node.root)
+def test_a_download_that_fails_leaves_a_node_on_its_tree_and_stops_one_with_none(node, monkeypatch):
     monkeypatch.setitem(downloads.ARTIFACTS, node.name, Artifact(node.artifact.url, "0" * 64))
+    old_tree(node.root)
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "which").read_text() == "old"
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
+    assert node.pg_ctl.calls == []
+
+    shutil.rmtree(node.root / "pgsql")
     said = db_init.ensure_postgres()
     assert said.startswith("PostgreSQL, the database, did not download (")
     assert "is not the file this release pins" in said
     assert said.endswith("check the internet connection, then start Sautium again.")
+    assert list(node.root.iterdir()) == []
+
+
+def test_a_tree_of_another_major_is_no_tree_to_run_on(node, monkeypatch):
+    """A tree whose pg_ctl is of another major (a tree an older release
+    pinned, never this one's data folder) is not run on while the new one
+    cannot be had."""
+    old_tree(node.root, major=17)
+    monkeypatch.setitem(downloads.ARTIFACTS, node.name, Artifact(node.artifact.url, "0" * 64))
+    assert db_init.ensure_postgres().startswith("PostgreSQL, the database, did not download (")
+
+
+def test_a_cluster_of_another_major_is_refused_before_the_binaries_are_touched(node, monkeypatch):
+    old_tree(node.root)
+    (node.data / "global").mkdir(parents=True)
+    (node.data / "global" / "pg_control").write_bytes(b"17's")
+    (node.data / "PG_VERSION").write_text("17\n")
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("fetched for a refused folder"))
+    assert db_init.ensure_postgres() == (
+        "The database didn't start: its folder is from PostgreSQL 17, and this Sautium runs PostgreSQL 18. "
+        f"Nothing was changed: the folder ({node.data}) is kept as it is.")
     assert (node.root / "pgsql" / "which").read_text() == "old"
-    assert not list(node.root.glob("_postgresql_download*"))
-    assert node.pg_ctl.calls == []
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
+
+
+def test_a_new_tree_that_cannot_take_the_place_puts_the_old_one_back(node, monkeypatch):
+    """The second rename refused (a file of the new tree held, Windows): the
+    old tree goes back, the new one stays staged for the next start."""
+    old_tree(node.root)
+    replace = os.replace
+
+    def held(src, dst):
+        if Path(src) == node.root / "pgsql.new" / "pgsql":
+            raise PermissionError(13, "The process cannot access the file", str(src))
+        replace(src, dst)
+
+    monkeypatch.setattr(db_init.os, "replace", held)
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "which").read_text() == "old"
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql", "pgsql.new"]
+
+    monkeypatch.setattr(db_init.os, "replace", replace)
+    assert db_init.ensure_postgres() is None
+    assert (node.root / "pgsql" / "which").read_text() == "new"
+
+
+def test_a_start_cut_short_between_the_renames_is_finished_by_the_next(node, monkeypatch):
+    """The old tree aside and the new one still staged: the old goes back,
+    then the staged one takes its place, nothing fetched."""
+    old_tree(node.root, at="pgsql.old")
+    db_init._stage(node.name, node.artifact, node.root, node.root / "pgsql.new", None)
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("a staged tree fetched again"))
+    node.pg_ctl.running = True
+    assert db_init.ensure_postgres() is None
+    assert node.pg_ctl.calls == [("pgsql/bin/pg_ctl", "stop", "old")]
+    assert (node.root / "pgsql" / "which").read_text() == "new"
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
+
+
+def test_a_tree_of_the_pin_left_aside_is_put_back(node, monkeypatch):
+    """The new tree in place, the old one aside, and a crash before the old
+    one went: nothing to fetch, the leftover goes."""
+    old_tree(node.root, f"{node.name} {node.artifact.sha256}\n", at="pgsql.old")
+    monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("fetched"))
+    assert db_init.ensure_postgres() is None
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
 
 
 def test_a_mac_that_ran_homebrews_postgresql_moves_once_and_is_said(node, monkeypatch):
@@ -163,17 +248,37 @@ def test_a_mac_that_ran_homebrews_postgresql_moves_once_and_is_said(node, monkey
     said = []
     assert db_init.ensure_postgres(said.append) is None
     assert said[0].startswith("Moving the database to Sautium's own PostgreSQL 18.7 (once) — 0")
-    assert node.pg_ctl.calls == [("pgsql.new/pgsql/bin/pg_ctl", "status", None),
-                                 ("pgsql.new/pgsql/bin/pg_ctl", "stop", None)]
+    assert node.pg_ctl.calls == [("pgsql.new/pgsql/bin/pg_ctl", "stop", None)]
     assert (node.root / "pgsql" / "which").read_text() == "new"
     assert not db_init.moving_from_homebrew()
     assert (node.data / "PG_VERSION").read_text() == "18\n"
 
 
-def test_windows_takes_its_zip_by_its_parts_and_pgvector_again_into_the_new_tree(node, tmp_path, monkeypatch):
+def test_a_homebrew_server_that_does_not_stop_stops_the_move_and_says_why(node, monkeypatch):
+    monkeypatch.setattr(db_init, "IS_MACOS", True)
+    node.data.mkdir()
+    (node.data / "PG_VERSION").write_text("18\n")
+    node.pg_ctl.running, node.pg_ctl.stop_fails = True, True
+    assert db_init.ensure_postgres() == ("PostgreSQL could not be updated: the database's server did not stop "
+                                         "(pg_ctl: server does not shut down)")
+    assert not (node.root / "pgsql").exists() and db_init.moving_from_homebrew()
+
+
+def test_a_pid_file_a_crash_left_names_no_server(tmp_path):
+    """postmaster.pid's number gone, or reused by another program: no server
+    runs there, and nothing is signalled."""
+    pytest.importorskip("psutil")
+    assert db_init._running_postmaster(tmp_path) is None
+    (tmp_path / "postmaster.pid").write_text(f"{os.getpid()}\n{tmp_path}\n")
+    assert db_init._running_postmaster(tmp_path) is None              # this test's Python
+    (tmp_path / "postmaster.pid").write_text(f"{2 ** 22 + 1}\n")
+    assert db_init._running_postmaster(tmp_path) is None
+
+
+def test_windows_takes_its_zip_by_its_parts_with_pgvector_in_the_new_tree(node, tmp_path, monkeypatch):
     """Windows' tree is EDB's zip but pgAdmin and the rest; pgvector is not in
-    it, so a new tree has its pgvector installed again (ensure_pgvector_windows
-    keyed by the same record)."""
+    it, so it is put into the new tree before the swap (a node never runs a
+    tree without it), and the record keys both."""
     monkeypatch.setattr(db_init, "IS_WINDOWS", True)
     assert db_init.pg_artifact() == "postgresql"
     edb = tmp_path / "edb.zip"
@@ -197,13 +302,43 @@ def test_windows_takes_its_zip_by_its_parts_and_pgvector_again_into_the_new_tree
     assert db_init.ensure_postgres() is None
     pgsql = node.root / "pgsql"
     assert sorted(p.relative_to(pgsql).as_posix() for p in pgsql.rglob("*") if p.is_file()) == [
-        "ARTIFACT", "bin/pg_ctl.exe", "lib/libpq.dll", "share/extension/plpgsql.control"]
-    assert db_init.ensure_pgvector_windows() is None
-    assert (pgsql / "lib" / "vector.dll").exists() and (pgsql / "share" / "extension" / "vector.control").exists()
+        "ARTIFACT", "bin/pg_ctl.exe", "lib/libpq.dll", "lib/vector.dll", "share/extension/plpgsql.control",
+        "share/extension/vector.control"]
     assert (pgsql / "ARTIFACT").read_text() == (f"pgvector {vector_pin.sha256}\n"
                                                 f"postgresql {edb_pin.sha256}\n")
+    assert sorted(p.name for p in node.root.iterdir()) == ["pgsql"]
     monkeypatch.setattr(db_init, "fetch", lambda *a, **k: pytest.fail("fetched again"))
     assert db_init.ensure_postgres() is None and db_init.ensure_pgvector_windows() is None
+
+
+def test_windows_takes_pgvectors_new_pin_into_the_tree_it_runs(node, tmp_path, monkeypatch):
+    """A release that pins another pgvector build and the same server: the
+    build goes into the tree in place; one that cannot be fetched leaves the
+    tree's own while there is one."""
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    pgsql = node.root / "pgsql"
+    (pgsql / "share" / "extension").mkdir(parents=True)
+    (pgsql / "lib").mkdir()
+    (pgsql / "share" / "extension" / "vector.control").write_text("default_version = '0.8.0'")
+    (pgsql / "ARTIFACT").write_text("pgvector " + "0" * 64 + "\n")
+    monkeypatch.setitem(downloads.ARTIFACTS, "pgvector", Artifact((tmp_path / "gone.zip").as_uri(), "1" * 64))
+    assert db_init.ensure_pgvector_windows() is None
+    assert (pgsql / "ARTIFACT").read_text() == "pgvector " + "0" * 64 + "\n"
+
+    vector = tmp_path / "pgvector.zip"
+    with zipfile.ZipFile(vector, "w") as zf:
+        zf.writestr("pgvector/lib/vector.dll", b"MZ")
+        zf.writestr("pgvector/share/extension/vector.control", b"default_version = '0.8.1'")
+    vector_pin = pinned(monkeypatch, "pgvector", vector)
+    assert db_init.ensure_pgvector_windows() is None
+    assert (pgsql / "ARTIFACT").read_text() == f"pgvector {vector_pin.sha256}\n"
+    assert (pgsql / "share" / "extension" / "vector.control").read_text() == "default_version = '0.8.1'"
+
+    (pgsql / "share" / "extension" / "vector.control").unlink()
+    (pgsql / "ARTIFACT").write_text("")
+    monkeypatch.setitem(downloads.ARTIFACTS, "pgvector", Artifact((tmp_path / "gone.zip").as_uri(), "1" * 64))
+    assert db_init.ensure_pgvector_windows().startswith("pgvector, the database's search extension, did not "
+                                                         "download (")
 
 
 def test_the_pins_are_this_releases_major():
@@ -223,15 +358,24 @@ def test_the_pins_are_this_releases_major():
 # -- the data folder (B-513) --------------------------------------------------------------
 
 class InitDb:
-    def __init__(self, fails=False):
-        self.fails, self.ran = fails, []
+    """initdb as initialize_cluster runs it: a cluster in the folder it is
+    given (PG_VERSION first, global/pg_control last, as initdb writes them),
+    or a failure, or no end."""
+
+    def __init__(self, fails=False, hangs=False):
+        self.fails, self.hangs, self.ran = fails, hangs, []
 
     def __call__(self, cmd, env=None, timeout=60):
         self.ran.append(cmd)
+        data = Path(cmd[cmd.index("-D") + 1])
         if self.fails:
             return types.SimpleNamespace(returncode=1, stdout="", stderr="initdb: error: invalid locale settings")
-        data = Path(cmd[cmd.index("-D") + 1])
+        data.mkdir(parents=True, exist_ok=True)
         (data / "PG_VERSION").write_text("18\n")
+        if self.hangs:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        (data / "global").mkdir()
+        (data / "global" / "pg_control").write_bytes(b"18's")
         (data / "postgresql.conf").write_text("# initdb's\n")
         (data / "pg_hba.conf").write_text("# initdb's\n")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -251,16 +395,18 @@ def cluster(tmp_path, monkeypatch):
 def test_a_cluster_of_the_major_is_kept_and_a_new_one_made_where_there_is_none(cluster):
     assert db_init.initialize_cluster("pw") is None
     assert len(cluster.initdb.ran) == 1
+    assert cluster.initdb.ran[0][cluster.initdb.ran[0].index("-D") + 1] == str(cluster.data) + ".initdb"
     conf = (cluster.data / "postgresql.conf").read_text()
     assert "\nhnsw.iterative_scan = off\n" in conf
-    assert not (cluster.data.parent / ".pwfile").exists()
+    assert sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
 
     assert db_init.initialize_cluster("pw") is None
     assert len(cluster.initdb.ran) == 1
 
 
-def test_a_folder_of_another_major_is_refused_and_left_as_it_is(cluster):
-    cluster.data.mkdir(parents=True)
+def test_a_cluster_of_another_major_is_refused_and_left_as_it_is(cluster):
+    (cluster.data / "global").mkdir(parents=True)
+    (cluster.data / "global" / "pg_control").write_bytes(b"17's")
     (cluster.data / "PG_VERSION").write_text("17\n")
     (cluster.data / "base").mkdir()
     (cluster.data / "base" / "1").write_text("the node's rows")
@@ -272,28 +418,62 @@ def test_a_folder_of_another_major_is_refused_and_left_as_it_is(cluster):
     assert sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
 
 
-def test_a_folder_no_postgresql_opens_is_moved_aside_and_said(cluster):
+def test_a_cluster_whose_major_cannot_be_read_is_refused_and_left_as_it_is(cluster):
+    (cluster.data / "global").mkdir(parents=True)
+    (cluster.data / "global" / "pg_control").write_bytes(b"a cluster's")
+    said = db_init.initialize_cluster("pw")
+    assert said == ("The database didn't start: the PostgreSQL version of its folder could not be read. "
+                    f"Nothing was changed: the folder ({cluster.data}) is kept as it is.")
+    assert cluster.initdb.ran == [] and sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
+
+
+def test_a_folder_that_is_no_cluster_is_moved_aside_and_said(cluster):
+    """What an initdb an earlier release cut short left: PG_VERSION and no
+    global/pg_control."""
     cluster.data.mkdir(parents=True)
-    (cluster.data / "global").mkdir()
-    (cluster.data / "global" / "pg_control").write_text("half an initdb")
+    (cluster.data / "PG_VERSION").write_text("18\n")
+    (cluster.data / "base").mkdir()
     notes, said = [], []
     assert db_init.initialize_cluster("pw", progress_cb=said.append, notes=notes) is None
     [aside] = [p for p in cluster.data.parent.iterdir() if p.name != "pgdata"]
-    assert aside.name.startswith("pgdata.incomplete-")
-    assert (aside / "global" / "pg_control").read_text() == "half an initdb"
-    line = (f"The database folder could not be opened (it has no PG_VERSION): it was moved aside to "
-            f"{aside}, and a new database was made.")
-    assert notes == [line] and said[0] == line
-    assert (cluster.data / "PG_VERSION").exists() and len(cluster.initdb.ran) == 1
+    assert aside.name.startswith("pgdata.incomplete-") and (aside / "base").is_dir()
+    line = f"The database folder was incomplete: it was moved aside to {aside}, and a new database was made."
+    assert notes == [line] and said[-1] == line
+    assert (cluster.data / "global" / "pg_control").exists() and len(cluster.initdb.ran) == 1
 
 
-def test_an_empty_folder_is_used_and_an_initdb_that_fails_says_why(cluster, monkeypatch):
+def test_a_folder_that_cannot_be_moved_aside_says_so(cluster, monkeypatch):
+    cluster.data.mkdir(parents=True)
+    (cluster.data / "PG_VERSION").write_text("18\n")
+
+    def held(src, dst):
+        raise PermissionError(13, "The process cannot access the file", str(src))
+
+    monkeypatch.setattr(db_init.os, "replace", held)
+    said = db_init.initialize_cluster("pw")
+    assert said.startswith("The database folder was incomplete and could not be moved aside ([Errno 13] ")
+    assert said.endswith("). Close what uses it, then start Sautium again.")
+    assert cluster.initdb.ran == [] and (cluster.data / "PG_VERSION").exists()
+
+
+def test_an_initdb_that_fails_or_does_not_end_leaves_no_data_folder_and_the_next_start_makes_one(
+        cluster, monkeypatch):
     cluster.data.mkdir(parents=True)
     monkeypatch.setattr(db_init, "_run_pg_cmd", InitDb(fails=True))
     said = db_init.initialize_cluster("pw")
     assert said == "The database could not be created (initdb): initdb: error: invalid locale settings"
     assert sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
+
+    monkeypatch.setattr(db_init, "_run_pg_cmd", InitDb(hangs=True))
+    said = db_init.initialize_cluster("pw")
+    assert said == "The database could not be created (initdb): initdb did not finish in 300 s"
+    assert not (cluster.data / "PG_VERSION").exists()               # the cut one is initdb's folder alone
     assert not (cluster.data.parent / ".pwfile").exists()
+
+    monkeypatch.setattr(db_init, "_run_pg_cmd", cluster.initdb)
+    assert db_init.initialize_cluster("pw") is None
+    assert (cluster.data / "global" / "pg_control").exists()
+    assert sorted(p.name for p in cluster.data.parent.iterdir()) == ["pgdata"]
 
 
 def test_an_existing_cluster_gets_pgvectors_settings_once(tmp_path, monkeypatch):

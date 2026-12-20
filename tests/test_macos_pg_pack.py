@@ -90,7 +90,7 @@ def universal(**kw) -> bytes:
     return fat(macho(ARM64, **kw), macho(X86_64, **kw))
 
 
-def edb_zip(path: Path, **overrides) -> Path:
+def edb_zip(path: Path, links=(), **overrides) -> Path:
     """A zip shaped like EDB's macOS binaries: the binaries, the server's
     modules (a procedural language that links a framework outside the
     system's among them), the libraries, share, the notices, and the parts a
@@ -124,6 +124,8 @@ def edb_zip(path: Path, **overrides) -> Path:
         for name, data in sorted(members.items()):
             info = zipfile.ZipInfo(name, (2026, 11, 12, 11, 0, 0))
             info.external_attr = (0o100755 if name.startswith("pgsql/bin/") else 0o100644) << 16
+            if name in links:                       # as `zip -y` stores one: the target's name as its bytes
+                info.external_attr = 0o120777 << 16
             zf.writestr(info, data)
     return path
 
@@ -146,8 +148,8 @@ def pgvector_build(folder: Path, dylib: bytes = None) -> Path:
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
-    def make(**overrides):
-        zip_path = edb_zip(tmp_path / "edb.zip", **overrides)
+    def make(links=(), **overrides):
+        zip_path = edb_zip(tmp_path / "edb.zip", links, **overrides)
         monkeypatch.setitem(pack.EDB, "sha256", hashlib.sha256(zip_path.read_bytes()).hexdigest())
         folder = tmp_path / "pgvector"
         if not folder.exists():
@@ -224,6 +226,24 @@ def test_a_macho_a_node_cannot_run_stops_the_pack(inputs, tmp_path, capsys, over
     zip_path, folder = inputs(**override)
     assert pack.main([str(zip_path), str(folder), str(tmp_path / "out"), "--release", "1"]) == 1
     assert said in capsys.readouterr().err
+    assert not (tmp_path / "out" / "macos_pg.json").exists()
+
+
+def test_a_link_in_the_zip_and_a_library_only_one_slice_loads_stop_the_pack(inputs, tmp_path, capsys):
+    """zipfile reads a link as its target's name: carried, it would be a text
+    file where a library is. And the closure is read off the arm64 slices, so
+    each architecture's own slices are held to the tree it found."""
+    zip_path, folder = inputs(links=("pgsql/lib/libicudata.77.dylib",),
+                              **{"pgsql/lib/libicudata.77.dylib": b"libicudata.77.1.dylib"})
+    assert pack.main([str(zip_path), str(folder), str(tmp_path / "out"), "--release", "1"]) == 1
+    assert "pgsql/lib/libicudata.77.dylib is a symbolic link in" in capsys.readouterr().err
+
+    x86_only = fat(macho(ARM64), macho(X86_64, loads=("@rpath/libx86only.dylib",), rpaths=("@loader_path/..",)))
+    zip_path, folder = inputs(**{"pgsql/lib/postgresql/plpgsql.dylib": x86_only,
+                                 "pgsql/lib/libx86only.dylib": universal()})
+    assert pack.main([str(zip_path), str(folder), str(tmp_path / "out"), "--release", "1"]) == 1
+    assert ("pgsql/lib/postgresql/plpgsql.dylib loads @rpath/libx86only.dylib, which is in none of its rpaths"
+            in capsys.readouterr().err)
     assert not (tmp_path / "out" / "macos_pg.json").exists()
 
 

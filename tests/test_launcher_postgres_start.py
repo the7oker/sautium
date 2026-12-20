@@ -11,6 +11,7 @@ pgvector's own download comes before any of it (FIRST-RUN-1)."""
 
 import socket
 import struct
+import sys
 import threading
 
 import psycopg2
@@ -96,8 +97,10 @@ def start(tmp_path, monkeypatch):
     def run(server: StandInServer, progress: list):
         servers.append(server)
         sm = ServiceManager({"ports": {"web": 18999, "postgres": server.port}})
+        run.managers.append(sm)
         return sm._start_postgres(progress.append)
 
+    run.managers = []
     yield run
     for server in servers:
         server.close()
@@ -126,6 +129,33 @@ def test_a_database_that_cannot_be_set_up_stops_the_start(start, monkeypatch):
 
     assert start(StandInServer(not_yet=0), []) == (
         'The database could not be set up: extension "vector" is not available')
+
+
+def test_a_database_that_cannot_be_fitted_to_the_engine_stops_the_start(start, monkeypatch):
+    def refused(*a, **k):
+        raise psycopg2.errors.QueryCanceled("canceling statement due to lock timeout\n")
+
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "settle_engine", refused)
+    monkeypatch.setattr(db_init, "run_migrations",
+                        lambda *a, **k: pytest.fail("migrations ran past the failed step"))
+
+    assert start(StandInServer(not_yet=0), []) == (
+        "The database could not be set up: canceling statement due to lock timeout")
+
+
+def test_the_move_off_homebrew_is_said_once_even_when_the_start_stops_after_it(start, monkeypatch):
+    """The move is done once ensure_postgres returns: said with the start's
+    notes whether this start comes up or the launcher's next one does."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(db_init, "moving_from_homebrew", lambda: True)
+    monkeypatch.setattr(db_init, "create_database", lambda *a, **k: None)
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: "The database didn't start: why")
+    assert start(StandInServer(not_yet=0), []) == "The database didn't start: why"
+    [sm] = start.managers
+    assert sm.take_start_notes() == ["The database now runs on Sautium's own PostgreSQL. Homebrew's "
+                                     "postgresql@18 and pgvector are no longer used by Sautium."]
+    assert sm.take_start_notes() == []
 
 
 def _pgvector_zip(path):

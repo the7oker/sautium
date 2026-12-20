@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional, Callable
 
 import psutil
+import psycopg2
 
 from desktop.node_stop import STOP_CEILING_S
 
@@ -96,8 +97,8 @@ class ServiceManager:
         # follows; never fired for a start refused while closing.
         self.on_backend_state: Optional[Callable[[bool, str, str], None]] = None
         self.last_failure: Optional[str] = None     # the detail of the last "down"
-        # What a start did that is said once, in the launcher's window when
-        # the services are up (take_start_notes): the database moved off
+        # What a start did that is said once, in a window of its own when the
+        # services are up (take_start_notes): the database moved off
         # Homebrew's PostgreSQL, a data folder moved aside
         self.start_notes: list = []
         self._backend_stopping = False
@@ -142,12 +143,16 @@ class ServiceManager:
         # The binaries of this release's pin (one path for both OSes: a
         # changed pin installs them again). Bare-metal Linux is expected to
         # provide PostgreSQL itself.
-        moving = False
         if sys.platform in ("win32", "darwin"):
             moving = moving_from_homebrew()
             failure = ensure_postgres(progress_cb)
             if failure is not None:
                 return failure
+            if moving:
+                # Said once the services are up, or at the next start's if
+                # this one stops: the move itself is done
+                self.start_notes.append("The database now runs on Sautium's own PostgreSQL. Homebrew's "
+                                        "postgresql@18 and pgvector are no longer used by Sautium.")
             if sys.platform == "win32":
                 failure = ensure_pgvector_windows(progress_cb)
                 if failure is not None:
@@ -193,12 +198,13 @@ class ServiceManager:
             return f"The database could not be set up: {str(e)[:200]}"
         # Before the migrations and the backend: the index rebuild a new
         # collation library asks, pgvector's catalog
-        failure = settle_engine(password, port=port, progress_cb=progress_cb)
+        try:
+            failure = settle_engine(password, port=port, progress_cb=progress_cb)
+        except psycopg2.Error as e:
+            logger.error(f"settle_engine: {e}")
+            return f"The database could not be set up: {str(e).strip()[:200]}"
         if failure is not None:
             return failure
-        if moving:
-            self.start_notes.append("The database now runs on Sautium's own PostgreSQL. Homebrew's "
-                                    "postgresql@18 and pgvector are no longer used by Sautium.")
 
         # Wait for connection
         if progress_cb:
