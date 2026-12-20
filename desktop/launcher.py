@@ -572,7 +572,9 @@ class LauncherApp(ctk.CTk):
         self._btn_open.configure(state="normal")
         self._btn_scan.configure(state="normal", text=self._scan_button_label())
         self._folder_caption.configure(text=self._folder_caption_text())
-        self._progress_text.configure(text="")
+        # What the start did that is said once (the database's move, a data
+        # folder moved aside); otherwise the line is cleared
+        self._progress_text.configure(text=" ".join(self.service_manager.take_start_notes()))
 
         # Connect API client to the right port
         self.api_client.set_port(port)

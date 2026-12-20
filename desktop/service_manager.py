@@ -96,6 +96,10 @@ class ServiceManager:
         # follows; never fired for a start refused while closing.
         self.on_backend_state: Optional[Callable[[bool, str, str], None]] = None
         self.last_failure: Optional[str] = None     # the detail of the last "down"
+        # What a start did that is said once, in the launcher's window when
+        # the services are up (take_start_notes): the database moved off
+        # Homebrew's PostgreSQL, a data folder moved aside
+        self.start_notes: list = []
         self._backend_stopping = False
         self._backend_started_at = 0.0
         self._crash_restarts = 0
@@ -128,18 +132,22 @@ class ServiceManager:
         """None once PostgreSQL is up and migrated, otherwise why not."""
         from desktop.db_init import (
             start_postgres, is_postgres_running, run_migrations,
-            get_pg_bin_dir, download_portable_postgres, initialize_cluster,
-            create_database, ensure_pgvector_windows, wait_until_accepting,
+            get_pg_bin_dir, ensure_postgres, initialize_cluster, moving_from_homebrew,
+            create_database, ensure_pgvector_windows, wait_until_accepting, settle_engine,
         )
 
         port = self.ports.get("postgres", 5432)
         password = self.config.get("postgres_password", "changeme")
 
-        # Ensure the correct PostgreSQL major (idempotent; upgrades a stale major
-        # in place). Bare-metal Linux is expected to provide PostgreSQL itself.
+        # The binaries of this release's pin (one path for both OSes: a
+        # changed pin installs them again). Bare-metal Linux is expected to
+        # provide PostgreSQL itself.
+        moving = False
         if sys.platform in ("win32", "darwin"):
-            if not download_portable_postgres(progress_cb):
-                return "PostgreSQL could not be installed"
+            moving = moving_from_homebrew()
+            failure = ensure_postgres(progress_cb)
+            if failure is not None:
+                return failure
             if sys.platform == "win32":
                 failure = ensure_pgvector_windows(progress_cb)
                 if failure is not None:
@@ -151,8 +159,9 @@ class ServiceManager:
                 logger.error("PostgreSQL not found. Install it manually.")
                 return "PostgreSQL is not installed"
 
-        # Initialize cluster if needed
-        initialize_cluster(password, progress_cb=progress_cb)
+        failure = initialize_cluster(password, progress_cb=progress_cb, notes=self.start_notes)
+        if failure is not None:
+            return failure
 
         with self._lifecycle:
             if self._closed:
@@ -182,6 +191,14 @@ class ServiceManager:
         except Exception as e:
             logger.error(f"create_database: {e}")
             return f"The database could not be set up: {str(e)[:200]}"
+        # Before the migrations and the backend: the index rebuild a new
+        # collation library asks, pgvector's catalog
+        failure = settle_engine(password, port=port, progress_cb=progress_cb)
+        if failure is not None:
+            return failure
+        if moving:
+            self.start_notes.append("The database now runs on Sautium's own PostgreSQL. Homebrew's "
+                                    "postgresql@18 and pgvector are no longer used by Sautium.")
 
         # Wait for connection
         if progress_cb:
@@ -199,6 +216,10 @@ class ServiceManager:
             return f"A database migration failed: {str(e)[:200]}"
 
         return None
+
+    def take_start_notes(self) -> list:
+        notes, self.start_notes = self.start_notes, []
+        return notes
 
     def stop_postgres(self) -> bool:
         """Stop PostgreSQL."""

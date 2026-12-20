@@ -83,6 +83,8 @@ services:
     # and compiling took 0.86 s of its 1.1 s (the discovery engine 1.87 →
     # 0.80 s and the assistant's search_tracks 719 → 126 ms before that,
     # each once switched off per query). It never paid back here.
+    # hnsw.iterative_scan=off: pgvector's search setting stated, so a node
+    # searches alike under 0.8 and 1.0 (desktop/db_init._PGVECTOR_SETTINGS).
     command: postgres
       -c shared_buffers=${PG_SHARED_BUFFERS:-2GB}
       -c effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-8GB}
@@ -95,6 +97,7 @@ services:
       -c max_wal_senders=0
       -c max_wal_size=${PG_MAX_WAL_SIZE:-4GB}
       -c jit=off
+      -c hnsw.iterative_scan=off
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-music_ai}
       POSTGRES_USER: ${POSTGRES_USER:-musicai}

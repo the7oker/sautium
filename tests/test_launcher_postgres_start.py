@@ -84,10 +84,11 @@ def _recv(conn: socket.socket, n: int) -> bytes:
 def start(tmp_path, monkeypatch):
     """A start of the launcher's PostgreSQL that finds it already running;
     the steps around the database are stubbed."""
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "get_pg_bin_dir", lambda *a, **k: tmp_path)
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
     monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
     servers = []
@@ -149,12 +150,13 @@ def test_windows_pgvector_not_downloaded_stops_the_start_and_is_fetched_at_the_n
     monkeypatch.setattr(service_manager, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setattr(utils, "get_project_root", lambda: tmp_path)
     (tmp_path / "pgsql" / "lib").mkdir(parents=True)
-    monkeypatch.setattr(db_init, "download_portable_postgres", lambda *a, **k: True)
+    monkeypatch.setattr(db_init, "ensure_postgres", lambda *a, **k: None)
     reached = []
     monkeypatch.setattr(db_init, "initialize_cluster", lambda *a, **k: reached.append("cluster"))
     monkeypatch.setattr(db_init, "is_postgres_running", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "wait_until_accepting", lambda *a, **k: True)
     monkeypatch.setattr(db_init, "create_database", lambda *a, **k: reached.append("database"))
+    monkeypatch.setattr(db_init, "settle_engine", lambda *a, **k: None)
     monkeypatch.setattr(db_init, "run_migrations", lambda *a, **k: 0)
     monkeypatch.setattr(ServiceManager, "_wait_for_postgres", lambda self, password, port: True)
     asked = []
