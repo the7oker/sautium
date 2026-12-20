@@ -921,13 +921,10 @@ def dsf_bytes(seconds: float = 0.5) -> bytes:
     return struct.pack("<4sQQQ", b"DSD ", 28, 28 + len(fmt) + len(chunk), 0) + fmt + chunk
 
 
-def wavpack_bytes(tmp_path: Path, seconds: float = 0.5) -> bytes:
-    import subprocess
-    out = tmp_path / "source.wv"
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                    f"sine=frequency=1000:sample_rate=44100:duration={seconds}",
-                    "-ac", "2", "-c:a", "wavpack", str(out)], check=True)
-    return out.read_bytes()
+def wavpack_bytes() -> bytes:
+    """Half a second of a 1 kHz tone in stereo, as WavPack: the node's ffmpeg
+    cannot write it, so it is the tree's (tests/fixtures/audio)."""
+    return (BACKEND.parent / "tests" / "fixtures" / "audio" / "stereo.wv").read_bytes()
 
 
 def probe(url: str) -> dict:
@@ -987,7 +984,7 @@ def test_a_queue_with_formats_a_phone_lacks_plays_through(tmp_path, proxy, rende
     q = CanonicalQueue()
     q.replace([track(tmp_path, 1, seconds=1.5),
                track(tmp_path, 2, fmt="DSF", seconds=1.5, data=dsf_bytes()),
-               track(tmp_path, 3, fmt="WV", seconds=1.5, data=wavpack_bytes(tmp_path))])
+               track(tmp_path, 3, fmt="WV", seconds=1.5, data=wavpack_bytes())])
     n = nodes(q, r)
     assert n.backend.select(1)
     plays_until(r, lambda: n.last.queue_index == 3 and n.last.state == "playing", seconds=20,
@@ -1011,7 +1008,7 @@ def test_a_format_listed_under_another_spelling_goes_as_it_is(tmp_path, proxy, r
     r = renderers(sink=AK_CONNECT_SINK)
     q = CanonicalQueue()
     q.replace([track(tmp_path, 1, fmt="DSF", seconds=1.5, data=dsf_bytes()),
-               track(tmp_path, 2, fmt="WV", seconds=1.5, data=wavpack_bytes(tmp_path))])
+               track(tmp_path, 2, fmt="WV", seconds=1.5, data=wavpack_bytes())])
     n = nodes(q, r)
     assert n.backend.select(1)
     wait_for(lambda: r.called("SetNextAVTransportURI"), what="the next track armed")

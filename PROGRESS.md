@@ -1416,42 +1416,36 @@ The short version of the hard-learned lessons:
   closer than 0.347 — no match is missed and none is wrong; a file
   registered again makes at most one more declaration row in the same
   material group, and no row is rewritten (a seal binds it).
-- **Every WAV the node's ffmpeg hands fpcalc is fpcalc's own input, cut
-  5 s past its window** (2026-12-20, MAC-TOOLS-1): one form for a CUE
-  slice, a file fpcalc cannot open and a launcher's stream
-  (`provenance._decoded_print`) — one channel at Chromaprint's 11 025 Hz
-  through its own resampler settings (`_CHROMAPRINT_INPUT`), up to 125 s
-  (a shorter slice stays whole): 2.8 MB at any rate and channel count. fpcalc
-  reads its first 120 s alone, and Chromaprint's own builds, on both OSes,
-  open no `.dff`: each went through a WAV of the whole file at the source
-  rate (176 MB for 4:55 of DSD64 stereo, some 5 GB for 20 minutes of 5.1).
-  Measured on the release image and on a Mac (both arches): the cut prints
-  as the whole in every case (13 of 13: three DSDIFF files rewrapped from
-  library DSF, long FLAC, wv and dsf files, three slices each of a 16-bit
-  APE image and a 24-bit FLAC image); a `.dff` now prints exactly as the
-  image's fpcalc prints the file, on all three hosts; the form moves a print
-  from the one stored before it (s16 at the source rate) by at most 0.0002
-  (5 of 13 equal in the image), so a slice printed again joins its stored
-  row's material group, with at most one more declaration row. Durations
-  never came from the WAV (`-plain`; the scan's). Every ffmpeg that makes it
-  — the image's 4.4.2, Windows' pinned 9.0.2, the macOS tools' 9.1 — has
+- **A CUE slice, a file fpcalc cannot open and a launcher's stream reach
+  fpcalc as the node's own decode, cut 5 s past its window** (2026-12-20,
+  MAC-TOOLS-1): fpcalc reads its first 120 s alone, and Chromaprint's own
+  builds, on both OSes, open no `.dff`: each went through a WAV of the whole
+  file at the source rate (176 MB for 4:55 of DSD64 stereo, some 5 GB for
+  20 minutes of 5.1). MAC-TOOLS-1 made it a file of fpcalc's own input, one
+  channel at 11 025 Hz through the node's resampler (2.8 MB); IMAGE-FFMPEG-1
+  replaced that form the same day, before a release carried it, by the
+  source's own samples on a pipe (§ "The fingerprinter is part of the
+  format"). Measured on the release image and on a Mac (both arches): the
+  cut prints as the whole in every case (13 of 13: three DSDIFF files
+  rewrapped from library DSF, long FLAC, wv and dsf files, three slices each
+  of a 16-bit APE image and a 24-bit FLAC image); a `.dff` prints exactly as
+  the image's fpcalc prints the file, on all three hosts. Durations never
+  came from the decode (`-plain`; the scan's). Every ffmpeg that makes it —
+  Windows' pinned 9.0.2, the macOS tools' and the image's 9.1 — has
   DSDIFF's `iff` demuxer and the `dst` decoder, so a DST-compressed `.dff`
   decodes; one that does not gives no address (a warning, the analysis not
   saved), never another print.
 - **A launcher's fpcalc never reads a provider's bytes** (2026-12-20,
   MAC-TOOLS-1): the decoders inside it are Chromaprint's static FFmpeg 4.4.1,
   which nobody keeps current, so `provenance.chromaprint_stream` hands it a
-  spooled stream only as that WAV. Measured over 8 library tracks (16-bit,
-  24/96 to 24/352.8, one 5.1), each taken as a lossless stream: the print
-  equals fpcalc's on the file in all 8 in the release image and in 7 on a
-  Mac, both arches (the eighth 0.00003 off). A demo stream (Opus 128k, then
-  FLAC, as the demo channel lands it) is 0.004–0.011 from its owned file
-  either way and joins it in all 8. The scope is the binary: where fpcalc is
-  the one on PATH (the image's, whose FFmpeg its ffmpeg shares, so a WAV
-  passes the bytes through the same decoders) it reads the spool's file
-  where it lies (B-236 O2). The image's FFmpeg is Ubuntu 22.04's
-  4.4.2-0ubuntu0.22.04.1 (May 2022): a universe package, with no update
-  since.
+  spooled stream only as the node's own decode. Measured (MAC-TOOLS-1, its
+  form of then) over 8 library tracks (16-bit, 24/96 to 24/352.8, one 5.1),
+  each taken as a lossless stream: the print equals fpcalc's on the file in
+  all 8 in the release image and in 7 on a Mac, both arches (the eighth
+  0.00003 off). A demo stream (Opus 128k, then FLAC, as the demo channel
+  lands it) is 0.004–0.011 from its owned file either way and joins it in
+  all 8. Since IMAGE-FFMPEG-1 (the same day) the image's fpcalc opens no
+  file at all, so there too every print is the node's decode.
 - **The backend finds Node by the launcher's own lookup** (2026-12-20,
   MAC-TOOLS-1): `desktop.utils.get_node_executable`, the bundled
   `<root>/node` first, for the AI screens' state and installs
@@ -2918,7 +2912,56 @@ device on the network; none of them may hold for it more than a bound.
   its 120 s window, and the CPU architecture moved none. So
   `Dockerfile.mac` is `ubuntu:22.04`, as the release image is. Moving the
   release's base off FFmpeg 4.4 is a design question first, never a
-  routine bump.
+  routine bump. Since 2026-12-20 the base supplies neither tool (next
+  bullet): the FFmpeg the print rests on is the 4.4.9 inside fpcalc, and
+  moving that is the design question now.
+- **The image builds its own ffmpeg and fpcalc, and fpcalc reads the
+  node's decode on a pipe** (2026-12-20, IMAGE-FFMPEG-1, the owner's option
+  c with the pipe form). Ubuntu 22.04's FFmpeg was 4.4.2-0ubuntu0.22.04.1
+  of May 2022, a universe package with no update since. Neither tool is the
+  base's now: ffmpeg and ffprobe are FFmpeg 9.1 with libopus 1.6.1, the
+  macOS tools' build (`scripts/macos-tools/`: the same pins, the same
+  configure components — `tests/test_supply_chain.py` holds them equal), and
+  fpcalc is Chromaprint 1.5.1 over a static FFmpeg 4.4.9 cut to the WAV
+  demuxer and the five PCM decoders the node hands it, in stages both
+  Dockerfiles share; each stage writes down what it built, and its copyleft
+  sources go into the sources artifact (`docs/RELEASING.md`). fpcalc no
+  longer opens a file on a Docker node: `provenance._run_piped` hands it, on
+  its stdin, a WAV of the source's own samples as the node's ffmpeg decodes
+  them (ffprobe's sample format → the PCM of that width, up to 125 s or a
+  slice's own length), for a file, a CUE slice and a stream alike; an
+  ffmpeg that ends in an error before fpcalc has its window (a read error
+  on a share, a kill) is no print, never the print of the part fpcalc got
+  (the process holds the pipe's writing end until it has asked whether
+  fpcalc still holds it, `provenance._still_read`). Not closed: an input
+  that ends early (a share's read error, a dropped connection) is an end of
+  input to FFmpeg 9.1 — exit 0, measured — so its print is of the part
+  read, as fpcalc's own read of a file always was; `-xerror` would close it
+  and also refuse a file with one bad frame, which prints today. The pipe is the point: FFmpeg 6 and later resample otherwise than fpcalc's 4.4, so
+  fpcalc reading files through FFmpeg 9.1 printed 74 of the 338 reference
+  files otherwise (by at most 0.0083: the same material, another address),
+  and MAC-TOOLS-1's 11 025 Hz WAV would have done the same; given the
+  source rate, fpcalc resamples with its own 4.4. Measured in the built
+  image over those 338 files (MAC-TOOLS-1's, the owner's library, every
+  kind), read in place by the node's own code: every print equals the
+  release image's fpcalc on the file, on amd64 and on arm64 (against that
+  arch's own reference); a `.dff`, AIFF 16/24, TTA, Ogg FLAC/Vorbis, Opus,
+  ALAC 16/24 and W64 print as the release's fpcalc prints the file. A
+  launcher's fpcalc keeps reading an owned file itself; its slices, `.dff`
+  files and streams go the same way (Windows' fpcalc reads the pipe: 14
+  files as it prints each file, a `.dff` as the release image prints it). A node does nothing after the update — no pass, no
+  re-print: the stored prints stay, and a file printed again prints as
+  before. Only CUE slices move, from the prints 0.3.14 stored (s16 at the
+  source rate): a 24-bit image's by at most 0.00013, an APE image's by at
+  most 0.00036 (9.x seeks an APE otherwise than 4.4 did), each joining its
+  stored row's material group with at most one more declaration row. Every
+  decoder and demuxer a library needs stays — 214 audio decoders against
+  jammy's 199; missing are only external-library twins of native decoders
+  (libopus, libvorbis, libspeex, libgsm), libcodec2 and `sonic` —, while
+  the encoders, muxers and filters are the node's set: the MP3, AAC and
+  WavPack files the tests read are generated signals kept in
+  `tests/fixtures/audio/`. The m0 image is 1.17 GB on disk against
+  1.52 GB, some 116 MB less to download.
 - **The interpreter is built from python.org's source** (since 2026-11-26,
   IMAGE-BUILD-1): the deadsnakes PPA, which nothing pinned, failed two of
   five builds on a Pi with a 503; python-build-standalone ran bytecode

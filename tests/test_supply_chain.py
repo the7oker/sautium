@@ -859,28 +859,146 @@ def test_every_image_a_node_runs_or_builds_on_is_named_by_its_digest():
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", entry["digest"]), variant
 
 
-def test_the_arm64_image_fingerprints_with_the_release_images_ffmpeg():
-    """The fingerprint is the content address and FFmpeg's decode makes it:
-    the arm64 image sits on the release image's Ubuntu 22.04 (FFmpeg 4.4), not
-    a Debian whose FFmpeg moves prints, with the release's tools."""
+def test_both_images_fingerprint_with_the_tools_built_in_their_shared_stages():
+    """The fingerprint is the content address, made by fpcalc over the node's
+    ffmpeg's decode: neither tool is a package of the base (jammy's FFmpeg
+    4.4.2 of 2022, never updated), both are built from pinned sources in
+    stages the two files share word for word (IMAGE-FFMPEG-1), and every
+    stage sits on the one Ubuntu 22.04 the release image runs."""
     release, arm64 = _dockerfile("Dockerfile"), _dockerfile("Dockerfile.mac")
     def bases(text):
         return [line for line in text.splitlines() if line.startswith("FROM ")]
-    assert bases(release) == [f"FROM {UBUNTU} AS os", "FROM os AS python", f"FROM {CUDA}"]
+    assert bases(release) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS ffmpeg",
+                              "FROM os AS fpcalc", f"FROM {CUDA}"]
     # One base under every stage: the interpreter and the packages are built
-    # on the FFmpeg and libraries the image runs them on
-    assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS system",
+    # on the libraries the image runs them on
+    assert bases(arm64) == [f"FROM {UBUNTU} AS os", "FROM os AS python", "FROM os AS ffmpeg",
+                            "FROM os AS fpcalc", "FROM os AS system",
                             "FROM system AS base", "FROM base AS build", "FROM build AS bytecode",
                             "FROM system AS node", "FROM node AS cli", "FROM node AS codex", "FROM base AS deno",
                             "FROM system AS licences", "FROM system AS notice",
                             "FROM system AS claude-code-a1-c1", "FROM system AS claude-code-a1-c0",
                             "FROM system AS claude-code-a0-c0", "FROM claude-code-a0-c0 AS claude-code-a0-c1",
                             "FROM claude-code-a${ASSISTANT_CLI}-c${CLAUDE_CODE}"]
+    def tools(text):
+        start = text.index("# -- FFmpeg: the node's ffmpeg and ffprobe")
+        return text[start:text.index("\n# -- ", text.index("FROM os AS fpcalc"))]
+    assert tools(release) == tools(arm64)
     for text in (release, arm64):
-        for wanted in ("libchromaprint-tools", "lbzip2",
-                       "unidic-lite==1.0.8 && touch /usr/local/etc/mecabrc", "jammy-pgdg main",
+        code = _code(text)
+        for package in ("ffmpeg \\", "libchromaprint-tools", "libavcodec", "chromaprint1"):
+            assert package not in code.split("FROM os AS fpcalc")[1].split("\nFROM ", 1)[1], package
+        for wanted in ("lbzip2", "unidic-lite==1.0.8 && touch /usr/local/etc/mecabrc", "jammy-pgdg main",
                        "pip install --no-index /tmp/${PIP_WHEEL}"):
             assert wanted in text, wanted
+    assert "COPY --from=ffmpeg /ffmpeg/usr/local/ /usr/local/\n" in _stages(_code(release))[""]
+    assert "COPY --from=fpcalc /fpcalc/usr/local/ /usr/local/\n" in _stages(_code(release))[""]
+
+
+def _configure(text: str) -> set:
+    """The components a configure line of a build names: what it enables and
+    disables, its platform's own flags aside"""
+    flags = set(re.findall(r"--(?:enable|disable)-[a-z0-9-]+(?:=[a-z0-9_,]+)?", text))
+    return flags - {"--enable-cross-compile", "--disable-x86asm"}
+
+
+def test_the_images_ffmpeg_is_the_macos_tools_build_from_the_same_pins():
+    """One FFmpeg for every node that builds its own: the image's stage takes
+    the macOS tools' sources (scripts/macos-tools/sources.txt, by URL and
+    digest) and their component set — every native decoder and demuxer, the
+    encoders, muxers, filters and protocols the node runs — so a pin's move
+    is one move, and no format a Mac reads is one a box does not."""
+    sources = {}
+    for line in (REPO / "scripts" / "macos-tools" / "sources.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, url, sha256 = line.split()
+            sources[name] = (url, sha256)
+    stage = _stages(_dockerfile("Dockerfile.mac"))["ffmpeg"]
+    args = dict(re.findall(r"^ARG (\w+)=(\S+)$", stage, re.MULTILINE))
+    for name, version, digest, url in (
+            ("ffmpeg", "FFMPEG_VERSION", "FFMPEG_SHA256",
+             "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"),
+            ("opus", "OPUS_VERSION", "OPUS_SHA256",
+             "https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz")):
+        assert url in stage, name
+        assert (url.replace("${" + version + "}", args[version]), args[digest]) == sources[name], name
+    build = (REPO / "scripts" / "macos-tools" / "build.sh").read_text(encoding="utf-8")
+    mac = _configure(_code(build[build.index("ff_conf=("):build.index("\n)\n", build.index("ff_conf=("))]))
+    linux = _configure(_code(stage[stage.index('ff_conf="'):stage.index("/build/ffmpeg/configure $ff_conf")]))
+    assert mac == linux and "--enable-libopus" in linux and "--disable-encoders" in linux
+    # every decoder and demuxer: a library's every format is read, only what the node writes is chosen
+    assert not {flag for flag in linux if flag.startswith(("--disable-decoders", "--disable-demuxers",
+                                                           "--enable-gpl", "--enable-nonfree"))}
+    assert {flag for flag in linux if flag.startswith("--disable-decoder=")} == {"--disable-decoder=libopus"}
+
+
+def test_fpcalcs_ffmpeg_reads_the_nodes_pcm_and_nothing_else():
+    """fpcalc is Chromaprint 1.5.1 over FFmpeg 4.4 — the print is its own
+    resampler and FFT, which FFmpeg 6 and later moved — built as Ubuntu
+    22.04 built its package, static; it reads only the node's ffmpeg's WAV on
+    its stdin (provenance._run_piped), so its FFmpeg has the WAV demuxer, the
+    five PCM decoders that WAV carries and the pipe, and no decoder of a
+    file's bytes."""
+    stage = _stages(_dockerfile("Dockerfile.mac"))["fpcalc"]
+    args = dict(re.findall(r"^ARG (\w+)=(\S+)$", stage, re.MULTILINE))
+    assert args["CHROMAPRINT_VERSION"] == "1.5.1" and args["FPCALC_FFMPEG_VERSION"].startswith("4.4.")
+    configure = _configure(_code(stage[stage.index('ff_conf="'):stage.index("./configure $ff_conf")]))
+    assert {"--disable-everything", "--disable-autodetect", "--enable-protocol=pipe", "--enable-demuxer=wav",
+            "--enable-rdft"} <= configure
+    assert {flag for flag in configure if flag.startswith("--enable-") and "=" in flag} == {
+        "--enable-protocol=pipe", "--enable-demuxer=wav",
+        "--enable-decoder=pcm_u8,pcm_s16le,pcm_s32le,pcm_f32le,pcm_f64le"}
+    for flag in ("-DCMAKE_BUILD_TYPE=None", "-DFFT_LIB=avfft", "-DBUILD_SHARED_LIBS=OFF",
+                 'export CFLAGS="$(dpkg-buildflags --get CFLAGS)"'):
+        assert flag in stage, flag
+
+
+def test_what_the_tools_stages_build_is_listed_with_its_source():
+    """The image's sources artifact holds the source of every copyleft
+    component it carries: the stages write what they built — each
+    component's version, licence and source tarball by URL and digest, the
+    ones they checked, and the configure line it was built with, the very
+    words the build ran (a part linked statically can be built and linked
+    again from what ships) — where the image's inventory reads it
+    (scripts/image_sources.py), and lay in the licence texts."""
+    import json
+    stages = _stages(_dockerfile("Dockerfile.mac"))
+    for name, parts in (("ffmpeg", {"FFmpeg": "FFMPEG", "Opus": "OPUS"}),
+                        ("fpcalc", {"Chromaprint": "CHROMAPRINT", "FFmpeg": "FPCALC_FFMPEG"})):
+        stage = stages[name]
+        args = dict(re.findall(r"^ARG (\w+)=(\S+)$", stage, re.MULTILINE))
+        code = _code(stage)
+        steps = [step.strip() for step in code[code.rindex("RUN "):].replace("\\\n", " ").split(" && ")]
+        # the stage's own words: its configure lines' variables, then the list it writes, run as the build runs them
+        script = [step for step in steps if re.match(r"export \w+=|[a-z_]+=", step)]
+        written = next(step for step in steps if step.startswith("printf '%s\\n'"))
+        script.append(written[:written.index(f'> "$built/{name}.json"')])
+        listed = json.loads(subprocess.run(["sh", "-c", " && ".join(script)], env=args, check=True,
+                                           capture_output=True, text=True).stdout)
+        assert {part["name"]: part["version"] for part in listed} == {
+            part: args[f"{arg}_VERSION"] for part, arg in parts.items()}
+        for part in listed:
+            arg = parts[part["name"]]
+            assert part["source"]["sha256"] == args[f"{arg}_SHA256"]
+            assert part["source"]["url"] in stage.replace(f"${{{arg}_VERSION}}", args[f"{arg}_VERSION"])
+            assert part["copyleft"] == part["licence"].startswith("LGPL")
+        # each part's configure line is the one its build ran, every flag of it
+        ran = {step for step in steps if re.search(r"(configure|cmake /build/chromaprint) \$", step)}
+        assert len(ran) == 2, ran
+        for part in listed:
+            line = part["configure"]
+            assert line.startswith(("./configure --prefix=", "PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig "
+                                    "/build/ffmpeg/configure --prefix=", "CFLAGS='")), line
+            assert _configure(line) or "-DFFT_LIB=avfft" in line
+        configured = {part["name"]: part["configure"] for part in listed}
+        for variable, part in {"ffmpeg": {"ff_conf": "FFmpeg", "opus_conf": "Opus"},
+                               "fpcalc": {"ff_conf": "FFmpeg", "cp_conf": "Chromaprint"}}[name].items():
+            value = re.search(variable + r'="([^"]+)"', " ".join(steps)).group(1)
+            assert " ".join(value.split()) in configured[part], (name, variable)
+        if name == "fpcalc":
+            assert configured["Chromaprint"].endswith(" '-DCMAKE_CXX_STANDARD_LIBRARIES=-lm -lpthread'")
+            assert "-DFFMPEG_ROOT=/build/ffmpeg-prefix" in configured["Chromaprint"]
+        assert f"/{name}/usr/local/share/doc/{name}" in stage
 
 
 UBUNTU = "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"
@@ -1034,9 +1152,11 @@ def test_the_cpu_image_is_its_runtime_laid_in_pieces_that_do_not_rest_on_each_ot
     assert "COPY . ." not in _dockerfile("Dockerfile.mac")
     # what must be a RUN on the image's own filesystem comes first, the rarest to move lowest
     system = stages["system"]
-    assert system.index("ffmpeg") < system.index("postgresql-client-18") < system.index("useradd -m -s /bin/bash agent")
+    assert system.index("libsndfile1") < system.index("postgresql-client-18") < system.index(
+        "useradd -m -s /bin/bash agent")
     # each piece from its own stage; the entrypoint, the smallest and the most often moved, from the context
     for source in ("--from=python /usr/local/ /usr/local/",
+                   "--from=ffmpeg /ffmpeg/usr/local/ /usr/local/", "--from=fpcalc /fpcalc/usr/local/ /usr/local/",
                    "--from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages",
                    "--from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache",
                    "--from=deno /deno/ /usr/local/", "--from=node /usr/local/ /usr/local/",
@@ -1227,8 +1347,12 @@ def test_the_image_says_what_it_is_and_where_its_sources_are():
     for said in ("/usr/share/doc/<package>/copyright", "/usr/share/common-licenses/",
                  "/usr/local/lib/python3.11/LICENSE.txt", "/usr/local/share/doc/sautium/licences/",
                  "/usr/local/share/doc/node/LICENSE", "/opt/agents/codex/LICENSE", "/opt/agents/codex/NOTICE",
-                 "/usr/local/share/doc/deno/LICENSE.md", "/packages.json", "/ubuntu/", "/pypi/", "/bundled/"):
+                 "/usr/local/share/doc/deno/LICENSE.md", "/packages.json", "/ubuntu/", "/pypi/", "/bundled/",
+                 "/usr/local/share/doc/ffmpeg/", "/usr/local/share/doc/fpcalc/",
+                 "/usr/local/share/doc/sautium/built/"):
         assert said in text, said
+    # and so is every copyleft part the image's own stages build
+    assert "FFmpeg (in ffmpeg, ffprobe and fpcalc) and Chromaprint" in flat
     spec = importlib.util.spec_from_file_location("sautium_release_script", REPO / "scripts" / "release.py")
     release = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(release)

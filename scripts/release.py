@@ -546,8 +546,9 @@ def layer_file(registry: Registry, layer: dict, name: str) -> Optional[bytes]:
 def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) -> None:
     """The sources artifact's package list, and — where it names copyleft
     libraries the image's wheels or npm packages carry, or that are linked
-    statically into one they carry — each one's source in its /bundled/
-    layer, as that layer's list says it was fetched and checked."""
+    statically into one they carry, or copyleft parts the image's stages
+    built — each one's source in its /bundled/ layer, as that layer's list
+    says it was fetched and checked."""
     listed = layer_file(registry, layers[-1], "packages.json")
     if listed is None:
         raise Refused(f"the sources {digest[:19]}… hold no package list in their last layer")
@@ -564,11 +565,15 @@ def bundled_sources_held(registry: Registry, digest: str, layers: List[dict]) ->
                         copyleft.add((part["source"]["url"], part["source"]["sha256"],
                                       f"{arch} {dist['name']} {dist['version']}: "
                                       f"{part.get('name') or part['project']} {part['version']}"))
+        for part in held.get("built", []):
+            if part["copyleft"]:
+                copyleft.add((part["source"]["url"], part["source"]["sha256"],
+                              f"{arch} {part['in']}: {part['name']} {part['version']}"))
     if not copyleft:
         return
     fetched = layer_file(registry, layers[-2], "bundled/fetched.json") if len(layers) > 1 else None
     if fetched is None:
-        raise Refused(f"the sources {digest[:19]}… name copyleft libraries the image's packages carry, and hold no "
+        raise Refused(f"the sources {digest[:19]}… name copyleft libraries the image carries, and hold no "
                       "/bundled/ layer with their sources — run images build again")
     held = {(f["url"], f["sha256"]) for f in json.loads(fetched)}
     missing = sorted(what for url, sha256, what in copyleft if (url, sha256) not in held)
@@ -704,7 +709,9 @@ def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
     image's wheels and npm packages carry, and for those linked statically
     into one of them:
     each copyleft one's source, and each permissive one's licence text the
-    wheel does not carry — every file once, by the digest the table pins. A
+    wheel does not carry — every file once, by the digest the table pins —
+    and the source of each copyleft part the image's own stages built, by
+    the digest the stage checked (image_sources.built_parts). A
     library the table could not identify, a copyleft one whose version or
     source it does not know, or one others are linked into in a build it
     does not know, stops the build by name: never a guess, never a library
@@ -729,6 +736,12 @@ def bundled_wanted(variant: str, held: Dict[str, dict]) -> List[dict]:
                     if wanted.setdefault(item["file"], item) != item:
                         raise Refused(f"{BUNDLED_TABLE.name} names two files {item['file']}: "
                                       f"{wanted[item['file']]['url']} and {item['url']}")
+        for part in each.get("built", []):
+            if part["copyleft"]:
+                item = {**part["source"], "file": urllib.parse.unquote(part["source"]["url"].rsplit("/", 1)[1])}
+                if wanted.setdefault(item["file"], item) != item:
+                    raise Refused(f"{variant}: two sources take the file name {item['file']}: "
+                                  f"{wanted[item['file']]['url']} and {item['url']}")
     if unknown:
         raise Refused(f"{variant} carries libraries {BUNDLED_TABLE.name} does not identify — a published image's "
                       "sources are complete or it is not published:\n" + "\n".join(unknown)
@@ -783,7 +796,8 @@ def publish_sources(builder: str, registry_name: str, plain_http: bool, platform
         print(f"    {variant}: {sum(len(each['ubuntu']) for each in held.values())} Ubuntu packages "
               f"({len(ubuntu)} source packages under the GPL or the LGPL), "
               f"{sum(len(each['python']) for each in held.values())} Python packages ({len(pypi)}), "
-              f"{carried} libraries their wheels and npm packages carry "
+              f"{carried} libraries their wheels and npm packages carry and "
+              f"{sum(len(each.get('built', [])) for each in held.values())} parts its stages built "
               f"({sum(1 for b in bundled if not b['file'].startswith('licences/'))} copyleft "
               f"sources, {sum(1 for b in bundled if b['file'].startswith('licences/'))} licence texts), "
               f"over {', '.join(platforms)}\n", flush=True)

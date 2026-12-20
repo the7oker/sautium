@@ -36,6 +36,7 @@ returned file is re-linked to its analysis by the rule rather than by the
 equal digest.
 """
 
+import errno
 import json
 import logging
 import os
@@ -430,11 +431,11 @@ def _probe_verdict(path: Optional[str], absent: str) -> Fingerprinter:
         return Fingerprinter("missing", None, absent)
     try:
         reference = PROBE_REFERENCE.read_text(encoding="ascii").strip()
-        fingerprint = _run_fpcalc(path, str(PROBE))
+        fingerprint = (_run_fpcalc if _launcher_fpcalc() else _run_piped)(path, str(PROBE))
     except subprocess.CalledProcessError as e:
         said = (e.stderr or "").strip().splitlines()
         return Fingerprinter("failed", path, f"exit {e.returncode}" + (f": {said[-1]}" if said else ""))
-    except (subprocess.SubprocessError, OSError) as e:
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
         return Fingerprinter("failed", path, str(e))
     if not fingerprint:
         return Fingerprinter("failed", path, "no fingerprint printed")
@@ -507,89 +508,158 @@ def _fpcalc(fpcalc: str, path: str) -> Optional[str]:
         return None
 
 
-# fpcalc reads the first FPCALC_SECONDS of its input alone, so the WAV it is
-# handed stops a little after them: a longer one prints the same, and the
-# whole of a long DSD or multichannel file is never decoded for 120 s of it.
-# The margin feeds the resampler's look-ahead past the window's end as the
-# whole file would.
+# fpcalc reads the first FPCALC_SECONDS of its input alone, so the node's
+# ffmpeg decodes it a little past them: a longer input prints the same, and
+# the whole of a long DSD or multichannel file is never decoded for 120 s of
+# it. The margin feeds the resampler's look-ahead past the window's end as
+# the whole file would.
 DECODE_MARGIN_SECONDS = 5
 
-# What fpcalc makes of its input before it prints — one channel at
-# Chromaprint's 11 025 Hz, through the resampler settings of its own
-# (SetCompatibleMode) — made by the node's ffmpeg instead, in every WAV it
-# hands fpcalc: 2.8 MB for the window at any rate and channel count (a DSD64
-# stereo file's was 176 MB), and the print fpcalc makes of the file itself
-# (MAC-TOOLS-1: 8 of 8 tracks equal in the image, 7 of 8 on a Mac and the
-# eighth 0.00003 off).
-_CHROMAPRINT_INPUT = ("-af", "aresample=11025:filter_size=16:phase_shift=8:linear_interp=1:cutoff=0.8",
-                      "-ac", "1")
+# The PCM fpcalc reads from the node's ffmpeg: the decoder's own samples, at
+# the source's rate and channels, in a WAV — so fpcalc's own resampler makes
+# of them what it makes of the file itself. 338 of 338 files printed exact
+# against fpcalc on the file, in the image and through a Windows launcher's
+# fpcalc; a WAV ffmpeg had resampled to fpcalc's 11 025 Hz moved 74 of them,
+# FFmpeg 6 and later resampling otherwise than fpcalc's FFmpeg 4.4
+# (IMAGE-FFMPEG-1, 2026-12-20).
+_PCM = {f"{fmt}{planar}": codec
+        for fmt, codec in (("u8", "pcm_u8"), ("s16", "pcm_s16le"), ("s32", "pcm_s32le"),
+                           ("flt", "pcm_f32le"), ("dbl", "pcm_f64le"))
+        for planar in ("", "p")}
 
 
 def chromaprint_file(local_path: str, cue_start=None,
                      cue_end=None) -> Optional[str]:
     """AcoustID fingerprint (fpcalc, its default 120 s window) of a file or of
-    a CUE image slice. fpcalc takes only a path, so a slice is decoded to a
-    temp WAV first — fingerprinting the image would stamp every track of the
-    disc with one identical anchor. The same WAV path is the fallback when
-    fpcalc's own decoder rejects a whole file that ffmpeg can read. None when
-    neither yields a fingerprint: material with no address. The fingerprint
-    is made by the fpcalc file the self-test passed, by its path — one that
-    fails it, or appeared since and fails it, gives no address."""
+    a CUE image slice — fingerprinting the image would stamp every track of
+    the disc with one identical anchor. A launcher's fpcalc (the one it
+    names: Chromaprint's own build) reads a whole file itself, and a slice,
+    or a file its decoders reject (a .dff), as the node's ffmpeg decodes it
+    (_run_piped); the image's fpcalc reads nothing else. None when neither
+    yields a fingerprint: material with no address. The fingerprint is made
+    by the fpcalc file the self-test passed, by its path — one that fails it,
+    or appeared since and fails it, gives no address."""
     verdict = fingerprinter()
     if not verdict.ok:
         logger.debug("no fingerprint for %s: fpcalc %s (%s)", local_path, verdict.state, verdict.detail)
         return None
-    if cue_start is None and cue_end is None:
+    if _launcher_fpcalc() and cue_start is None and cue_end is None:
         fp = _fpcalc(verdict.path, local_path)
         if fp:
             return fp
         logger.info("fpcalc could not read %s directly — decoding through ffmpeg",
                     local_path)
-    return _decoded_print(verdict.path, local_path, cue_start, cue_end)
+    return _piped_print(verdict.path, local_path, cue_start, cue_end)
 
 
 def chromaprint_stream(path: str) -> Optional[str]:
     """AcoustID fingerprint of streamed audio, the spool's file as fetched.
-    A launcher's fpcalc (the one it names: Chromaprint's own build, over a
-    static FFmpeg 4.4.1 nobody keeps current) reads only a WAV the node's
-    ffmpeg made of fpcalc's window, so a provider's bytes never reach its
-    decoders. Where fpcalc is the one on PATH (the image's: its FFmpeg is
-    the image's ffmpeg's own, and a WAV would pass the bytes through the same
-    decoders), it reads the spool's file where it lies, as an owned file
-    (B-236 O2: no copy of it written). None as chromaprint_file."""
-    if _launcher_fpcalc() is None:
-        return chromaprint_file(path)
+    fpcalc reads it only as the node's ffmpeg decodes it, so a provider's
+    bytes never reach a launcher's fpcalc's decoders (a static FFmpeg 4.4.1
+    nobody keeps current); no copy of it is written (B-236 O2). None as
+    chromaprint_file."""
     verdict = fingerprinter()
     if not verdict.ok:
         logger.debug("no fingerprint for %s: fpcalc %s (%s)", path, verdict.state, verdict.detail)
         return None
-    return _decoded_print(verdict.path, path, None, None)
+    return _piped_print(verdict.path, path, None, None)
 
 
-def _decoded_print(fpcalc: str, local_path: str, cue_start, cue_end) -> Optional[str]:
-    tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-    tmp.close()
-    try:
-        cmd = ["ffmpeg", "-v", "error", "-y"]
-        if cue_start is not None:
-            cmd += ["-ss", f"{cue_start:.6f}"]
-        cmd += ["-i", local_path]
-        seconds = material.FPCALC_SECONDS + DECODE_MARGIN_SECONDS
-        if cue_end is not None:
-            seconds = min(seconds, cue_end - (cue_start or 0.0))
-        cmd += ["-t", f"{seconds:.6f}", *_CHROMAPRINT_INPUT, tmp.name]
+def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
+    """fpcalc's print of `path` (or of its slice) as the node's ffmpeg decodes
+    it, piped: no file written whatever the rate — a DSD128 file's window is
+    705 MB of samples. fpcalc stops reading at its window's end, and the
+    ffmpeg still writing then ends on the broken pipe; an ffmpeg that ends
+    otherwise before fpcalc has its window (a read error, a kill) is no
+    print — fpcalc would print the part it got, another address. Raises as
+    _run_fpcalc does."""
+    sample_format = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_fmt",
+         "-of", "csv=p=0", path],
+        capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    if sample_format not in _PCM:
+        raise ValueError(f"no audio fpcalc can read: its sample format is {sample_format!r}")
+    decode = ["ffmpeg", "-nostdin", "-v", "error"]
+    if cue_start is not None:
+        decode += ["-ss", f"{cue_start:.6f}"]
+    seconds = material.FPCALC_SECONDS + DECODE_MARGIN_SECONDS
+    if cue_end is not None:
+        seconds = min(seconds, cue_end - (cue_start or 0.0))
+    decode += ["-i", path, "-map", "0:a:0", "-t", f"{seconds:.6f}", "-c:a", _PCM[sample_format],
+               "-f", "wav", "-"]
+    # fpcalc's words go to a file: a pipe nobody reads while ffmpeg runs would stop fpcalc at 64 KB of them
+    with tempfile.TemporaryFile() as fpcalc_said:
+        pcm_in, pcm_out = os.pipe()
         try:
-            subprocess.run(cmd, capture_output=True, timeout=300, check=True)
-        except (subprocess.SubprocessError, OSError) as e:
-            logger.warning("ffmpeg decode for the fingerprint failed for %s: %s",
-                           local_path, e)
-            return None
-        fp = _fpcalc(fpcalc, tmp.name)
-        if fp is None:
-            logger.warning("no fingerprint for %s: fpcalc produced nothing", local_path)
-        return fp
-    finally:
-        os.unlink(tmp.name)
+            reader = subprocess.Popen([fpcalc, "-plain", "-length", str(material.FPCALC_SECONDS), "-"],
+                                      stdin=pcm_in, stdout=subprocess.PIPE, stderr=fpcalc_said)
+        except BaseException:
+            os.close(pcm_out)
+            raise
+        finally:
+            os.close(pcm_in)
+        with reader:
+            try:
+                try:
+                    decoded = subprocess.run(decode, stdin=subprocess.DEVNULL, stdout=pcm_out,
+                                             stderr=subprocess.PIPE, timeout=300)
+                    cut_short = decoded.returncode != 0 and _still_read(pcm_out)
+                finally:
+                    os.close(pcm_out)
+                if cut_short:
+                    reader.kill()
+                out, _ = reader.communicate(timeout=60)
+            except BaseException:
+                reader.kill()
+                raise
+        fpcalc_said.seek(0)
+        said = fpcalc_said.read().decode("utf-8", "replace").strip()
+    told = decoded.stderr.decode("utf-8", "replace").strip().splitlines()
+    if cut_short:
+        raise subprocess.CalledProcessError(decoded.returncode, decode, out, told[-1] if told else "")
+    if reader.returncode:
+        if decoded.returncode:
+            said += f"\nffmpeg exit {decoded.returncode}" + (f": {told[-1]}" if told else "")
+        raise subprocess.CalledProcessError(reader.returncode, [fpcalc, "-"], out, said)
+    return out.decode("utf-8", "replace").strip()
+
+
+def _still_read(pcm_out: int) -> bool:
+    """Whether fpcalc still holds the pipe — so an ffmpeg that ended in an
+    error left it short of its window. This process holds the pipe's writing
+    end until it has asked, so fpcalc has seen no end of its input: it has
+    let go of the pipe only if it stopped on its own (its window read, or
+    its own failure, which its exit says). A write to a pipe nobody reads
+    fails (EPIPE; EINVAL on Windows); one byte to a pipe still held is taken,
+    or finds it full, and that fpcalc is killed unheard. Never waited on:
+    ffmpeg, the pipe's only other writer, has ended."""
+    os.set_blocking(pcm_out, False)
+    try:
+        os.write(pcm_out, b"\0")
+    except BlockingIOError:
+        return True
+    except BrokenPipeError:
+        return False
+    except OSError as e:
+        if os.name == "nt" and e.errno == errno.EINVAL:
+            return False
+        raise
+    return True
+
+
+def _piped_print(fpcalc: str, local_path: str, cue_start, cue_end) -> Optional[str]:
+    try:
+        fp = _run_piped(fpcalc, local_path, cue_start, cue_end)
+    except subprocess.CalledProcessError as e:
+        logger.warning("no fingerprint for %s: %s exit %s: %s", local_path, e.cmd[0], e.returncode,
+                       (e.stderr or "").strip())
+        return None
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        logger.warning("no fingerprint for %s: %s", local_path, e)
+        return None
+    if not fp:
+        logger.warning("no fingerprint for %s: fpcalc printed nothing", local_path)
+    return fp or None
 
 
 def get_or_create_local(db: Session, track_id, media_file_id: int,

@@ -27,14 +27,15 @@
 ARG ASSISTANT_CLI=1
 ARG CLAUDE_CODE=1
 #
-# Ubuntu 22.04, the release image's own base: the fingerprint (fpcalc over
-# FFmpeg's decode) is the content address of every analysis record, and only
-# the same FFmpeg gives the same fingerprints — Debian trixie's FFmpeg 7.1
-# changed 17 of 90 synthetic test files, bookworm's fpcalc exits 3 on every
-# track under 120 s (measured on a Raspberry Pi 5, 2026-11-09). A move of the base off FFmpeg 4.4 is a design
-# question first: the self-test (provenance.fingerprinter) refuses analysis
-# on an fpcalc that fingerprints its probe signal wrong or not at all, but
-# FFmpeg 7.1 moves a file's print one time in five, and its probe's not.
+# Ubuntu 22.04, the release image's own base. The fingerprint is the content
+# address of every analysis record, and only the same fpcalc gives the same
+# fingerprints — Debian trixie's FFmpeg 7.1 changed 17 of 90 synthetic test
+# files, bookworm's fpcalc exits 3 on every track under 120 s (measured on a
+# Raspberry Pi 5, 2026-11-09). Neither ffmpeg nor fpcalc is the base's: both
+# are built here from pinned sources (their stages below), so a move of the
+# base moves neither, and the self-test (provenance.fingerprinter) still
+# refuses analysis on an fpcalc that fingerprints its probe signal wrong or
+# not at all.
 #
 # The base is named by its digest (Docker Hub's index for ubuntu:22.04): a
 # base that moves reaches nodes in a release, as every other pin does.
@@ -127,6 +128,159 @@ RUN curl -fsSLo /tmp/python.tar.xz \
     && /usr/local/bin/python3 -c "import ssl, sqlite3, ctypes, lzma, bz2, zlib, uuid, decimal, hashlib, math, struct, sys, sysconfig; assert {'math', '_struct', 'array', '_datetime', 'itertools', 'zlib'} <= set(sys.builtin_module_names), 'the built-in modules'; assert 'specs' not in repr(sysconfig.get_config_vars()), 'a spec file recorded'; assert struct.unpack('<H', open(sys.executable, 'rb').read(18)[16:18])[0] == 2, 'a position-independent interpreter'"
 
 
+# -- FFmpeg: the node's ffmpeg and ffprobe, built once per pin ---------------
+# The macOS tools' build for Linux (scripts/macos-tools: the same sources.txt
+# pins, the same configure, the same components — a test holds them one set):
+# LGPL (no --enable-gpl, nothing nonfree), static but for the system's zlib
+# and bzip2, with libopus (BSD) for the Opus encoder; every native decoder and
+# demuxer, so the node reads whatever a library holds, and of the encoders,
+# muxers and filters only those the node runs. It replaced Ubuntu 22.04's
+# FFmpeg 4.4.2 of 2022, which jammy never updated (IMAGE-FFMPEG-1,
+# 2026-12-20): a security release is a pin's move here and on a Mac alike,
+# and a box downloads its one layer.
+FROM os AS ffmpeg
+
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential pkg-config curl ca-certificates xz-utils zlib1g-dev libbz2-dev \
+    && if [ "${TARGETARCH:-$(dpkg --print-architecture)}" = amd64 ]; then \
+        apt-get install -y --no-install-recommends nasm; fi \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG OPUS_VERSION=1.6.1
+ARG OPUS_SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+ARG FFMPEG_VERSION=9.1
+ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+RUN curl -fsSLo /tmp/opus.tar.gz https://downloads.xiph.org/releases/opus/opus-${OPUS_VERSION}.tar.gz \
+    && echo "${OPUS_SHA256}  /tmp/opus.tar.gz" | sha256sum -c - \
+    && curl -fsSLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz \
+    && echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
+    && mkdir -p /build/opus /build/ffmpeg /build/ffmpeg-build \
+    && tar -xzf /tmp/opus.tar.gz -C /build/opus --strip-components=1 \
+    && tar -xJf /tmp/ffmpeg.tar.xz -C /build/ffmpeg --strip-components=1 \
+    && cd /build/opus \
+    && opus_conf="--prefix=/build/opus-prefix --disable-shared --enable-static \
+        --disable-doc --disable-extra-programs" \
+    && ./configure $opus_conf > /build/opus.log 2>&1 \
+    && make -j"$(nproc)" >> /build/opus.log 2>&1 && make install >> /build/opus.log 2>&1 \
+    && cd /build/ffmpeg-build \
+    && ff_conf="--prefix=/usr/local --pkg-config-flags=--static --enable-static --disable-shared \
+        --disable-autodetect --enable-zlib --enable-bzlib --enable-libopus \
+        --disable-programs --enable-ffmpeg --enable-ffprobe --disable-doc --disable-debug \
+        --disable-decoder=libopus \
+        --disable-protocols --enable-protocol=file,pipe,http,tcp \
+        --disable-devices --enable-indev=lavfi \
+        --disable-hwaccels \
+        --disable-encoders \
+        --enable-encoder=flac,libopus,alac,png,mjpeg \
+        --enable-encoder=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f64le,pcm_u8 \
+        --disable-muxers \
+        --enable-muxer=flac,ogg,opus,wav,w64,aiff,mp4,ipod,mov,matroska,webm,null \
+        --enable-muxer=pcm_f32le,pcm_f64le,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_u8 \
+        --disable-filters \
+        --enable-filter=abuffer,abuffersink,aformat,anull,aresample,atrim,asetpts,afade,adelay,aeval,amerge \
+        --enable-filter=anoisesrc,sine,volume,buffer,buffersink,format,null,scale,trim,setpts" \
+    && PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig /build/ffmpeg/configure $ff_conf \
+        > /build/ffmpeg-configure.log 2>&1 \
+    && ! grep "did not match anything" /build/ffmpeg-configure.log \
+    && make -j"$(nproc)" > /build/ffmpeg-make.log 2>&1 \
+    && make install DESTDIR=/ffmpeg > /build/ffmpeg-install.log 2>&1 \
+    && rm -rf /ffmpeg/usr/local/include /ffmpeg/usr/local/lib /ffmpeg/usr/local/share/ffmpeg \
+    && strip /ffmpeg/usr/local/bin/ffmpeg /ffmpeg/usr/local/bin/ffprobe \
+    && doc=/ffmpeg/usr/local/share/doc/ffmpeg && mkdir -p "$doc" \
+    && cp /build/ffmpeg/COPYING.LGPLv2.1 "$doc/COPYING.LGPLv2.1" \
+    && cp /build/ffmpeg/LICENSE.md "$doc/LICENSE.md" \
+    && cp /build/opus/COPYING "$doc/opus-COPYING" \
+    && built=/ffmpeg/usr/local/share/doc/sautium/built && mkdir -p "$built" \
+    && printf '%s\n' \
+        '[{"name": "FFmpeg", "version": "'"${FFMPEG_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
+        '  "in": "ffmpeg, ffprobe", "source": {"url": "https://ffmpeg.org/releases/ffmpeg-'"${FFMPEG_VERSION}"'.tar.xz",' \
+        '  "sha256": "'"${FFMPEG_SHA256}"'"},' \
+        '  "configure": "PKG_CONFIG_LIBDIR=/build/opus-prefix/lib/pkgconfig /build/ffmpeg/configure '"$(echo $ff_conf)"'"},' \
+        ' {"name": "Opus", "version": "'"${OPUS_VERSION}"'", "licence": "BSD-3-Clause", "copyleft": false,' \
+        '  "in": "ffmpeg, ffprobe", "source": {"url": "https://downloads.xiph.org/releases/opus/opus-'"${OPUS_VERSION}"'.tar.gz",' \
+        '  "sha256": "'"${OPUS_SHA256}"'"},' \
+        '  "configure": "./configure '"$(echo $opus_conf)"'"}]' > "$built/ffmpeg.json" \
+    && cd / && rm -rf /build /tmp/opus.tar.gz /tmp/ffmpeg.tar.xz \
+    && /ffmpeg/usr/local/bin/ffmpeg -hide_banner -version | head -1
+
+
+# -- fpcalc: the content address, built once per pin --------------------------
+# Chromaprint's fpcalc 1.5.1 over FFmpeg 4.4, built as Ubuntu 22.04 built its
+# package (CMake's build type None, dpkg-buildflags, FFmpeg's FFT), linked
+# statically. The print is fpcalc's own resampler and FFT over the samples it
+# reads, and FFmpeg 6 and later resample otherwise (74 of 338 files moved, by
+# at most 0.008 of the bits): the FFmpeg inside fpcalc stays 4.4 while the
+# one that decodes moves. fpcalc reads nothing
+# but the node's ffmpeg's PCM on its stdin (provenance._piped_print): the
+# decoder's own samples at the source's rate and channels, in a WAV — so its
+# FFmpeg holds the WAV demuxer, the PCM decoders and the pipe, and no
+# decoder of a file's bytes. Measured against the prints of the release
+# image of 0.3.14 (Ubuntu's fpcalc on the file itself): 338 of 338 files
+# exact on amd64 and on arm64 — FLAC 16- and 24-bit, MP3, AAC, APE, DSF,
+# WavPack, WAV (IMAGE-FFMPEG-1, 2026-12-20).
+FROM os AS fpcalc
+
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake pkg-config curl ca-certificates xz-utils \
+    && if [ "${TARGETARCH:-$(dpkg --print-architecture)}" = amd64 ]; then \
+        apt-get install -y --no-install-recommends nasm; fi \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG FPCALC_FFMPEG_VERSION=4.4.9
+ARG FPCALC_FFMPEG_SHA256=c85dc1f9f35c34bcd1bbba3fdbb44ece296e13769f822534b28b7b1c7be302a1
+ARG CHROMAPRINT_VERSION=1.5.1
+ARG CHROMAPRINT_SHA256=a1aad8fa3b8b18b78d3755b3767faff9abb67242e01b478ec9a64e190f335e1c
+RUN curl -fsSLo /tmp/ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FPCALC_FFMPEG_VERSION}.tar.xz \
+    && echo "${FPCALC_FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
+    && curl -fsSLo /tmp/chromaprint.tar.gz \
+        https://github.com/acoustid/chromaprint/releases/download/v${CHROMAPRINT_VERSION}/chromaprint-${CHROMAPRINT_VERSION}.tar.gz \
+    && echo "${CHROMAPRINT_SHA256}  /tmp/chromaprint.tar.gz" | sha256sum -c - \
+    && mkdir -p /build/ffmpeg /build/chromaprint /build/chromaprint-build \
+    && tar -xJf /tmp/ffmpeg.tar.xz -C /build/ffmpeg --strip-components=1 \
+    && tar -xzf /tmp/chromaprint.tar.gz -C /build/chromaprint --strip-components=1 \
+    && cd /build/ffmpeg \
+    && ff_conf="--prefix=/build/ffmpeg-prefix --enable-static --disable-shared \
+        --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-everything \
+        --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc --disable-network \
+        --enable-protocol=pipe --enable-demuxer=wav \
+        --enable-decoder=pcm_u8,pcm_s16le,pcm_s32le,pcm_f32le,pcm_f64le --enable-rdft" \
+    && ./configure $ff_conf > /build/ffmpeg-configure.log 2>&1 \
+    && ! grep "did not match anything" /build/ffmpeg-configure.log \
+    && make -j"$(nproc)" > /build/ffmpeg-make.log 2>&1 && make install > /build/ffmpeg-install.log 2>&1 \
+    && cd /build/chromaprint-build \
+    && export CFLAGS="$(dpkg-buildflags --get CFLAGS)" CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS)" \
+        LDFLAGS="$(dpkg-buildflags --get LDFLAGS)" \
+    && cp_conf="-DCMAKE_BUILD_TYPE=None -DBUILD_TOOLS=ON -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TESTS=OFF -DFFT_LIB=avfft -DFFMPEG_ROOT=/build/ffmpeg-prefix" \
+    && cp_libs="-lm -lpthread" \
+    && cmake /build/chromaprint $cp_conf -DCMAKE_CXX_STANDARD_LIBRARIES="$cp_libs" \
+        > /build/chromaprint-cmake.log 2>&1 \
+    && make -j"$(nproc)" > /build/chromaprint-make.log 2>&1 \
+    && install -D -m 755 src/cmd/fpcalc /fpcalc/usr/local/bin/fpcalc \
+    && strip /fpcalc/usr/local/bin/fpcalc \
+    && doc=/fpcalc/usr/local/share/doc/fpcalc && mkdir -p "$doc" \
+    && cp /build/chromaprint/LICENSE.md "$doc/LICENSE.md" \
+    && cp /build/ffmpeg/COPYING.LGPLv2.1 "$doc/ffmpeg-COPYING.LGPLv2.1" \
+    && cp /build/ffmpeg/LICENSE.md "$doc/ffmpeg-LICENSE.md" \
+    && built=/fpcalc/usr/local/share/doc/sautium/built && mkdir -p "$built" \
+    && printf '%s\n' \
+        '[{"name": "Chromaprint", "version": "'"${CHROMAPRINT_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
+        '  "in": "fpcalc", "source": {"url": "https://github.com/acoustid/chromaprint/releases/download/v'"${CHROMAPRINT_VERSION}"'/chromaprint-'"${CHROMAPRINT_VERSION}"'.tar.gz",' \
+        '  "sha256": "'"${CHROMAPRINT_SHA256}"'"},' \
+        '  "configure": "CFLAGS='"'$CFLAGS'"' CXXFLAGS='"'$CXXFLAGS'"' LDFLAGS='"'$LDFLAGS'"' cmake /build/chromaprint '"$(echo $cp_conf)"' '"'-DCMAKE_CXX_STANDARD_LIBRARIES=$cp_libs'"'"},' \
+        ' {"name": "FFmpeg", "version": "'"${FPCALC_FFMPEG_VERSION}"'", "licence": "LGPL-2.1-or-later", "copyleft": true,' \
+        '  "in": "fpcalc", "source": {"url": "https://ffmpeg.org/releases/ffmpeg-'"${FPCALC_FFMPEG_VERSION}"'.tar.xz",' \
+        '  "sha256": "'"${FPCALC_FFMPEG_SHA256}"'"},' \
+        '  "configure": "./configure '"$(echo $ff_conf)"'"}]' > "$built/fpcalc.json" \
+    && cd / && rm -rf /build /tmp/ffmpeg.tar.xz /tmp/chromaprint.tar.gz \
+    && ldd /fpcalc/usr/local/bin/fpcalc \
+    && /fpcalc/usr/local/bin/fpcalc -version
+
+
 # -- the image's own filesystem -------------------------------------------------
 # Everything that has to be a RUN on the image itself, the rarest to move
 # first. What comes after it in the image is laid in from stages of its own
@@ -147,13 +301,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libffi8 \
     libuuid1 \
     # Audio processing libraries
-    ffmpeg \
     libsndfile1 \
     # OpenMP's runtime, for the wheels that do not bundle their own
     libgomp1 \
-    # Chromaprint fpcalc — the content address of every analysis record
-    # (provenance.require_fingerprinter refuses an analysis pass without it)
-    libchromaprint-tools \
     # Parallel bzip2 for the MusicBrainz dump (mb_dump_load falls back to bzip2)
     lbzip2 \
     git \
@@ -507,6 +657,12 @@ COPY --link --from=build /usr/local/bin/ /usr/local/bin/
 COPY --link --from=build /usr/local/etc/mecabrc /usr/local/etc/mecabrc
 COPY --link --from=bytecode /usr/local/lib/sautium/pycache /usr/local/lib/sautium/pycache
 ENV PYTHONPYCACHEPREFIX=/usr/local/lib/sautium/pycache
+
+# ffmpeg and ffprobe, and fpcalc — the content address of every analysis
+# record (provenance.require_fingerprinter refuses an analysis pass without
+# it): their stages above
+COPY --link --from=ffmpeg /ffmpeg/usr/local/ /usr/local/
+COPY --link --from=fpcalc /fpcalc/usr/local/ /usr/local/
 
 COPY --link --from=deno /deno/ /usr/local/
 

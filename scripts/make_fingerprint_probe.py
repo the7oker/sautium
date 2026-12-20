@@ -6,10 +6,13 @@ noise percussion — 12 s of 44.1 kHz stereo 16-bit, so fpcalc's own path
 does what it does to a library file: decode, downmix, resample to its
 11025 Hz. The file is what ships; this script only says how it was made.
 Its reference fingerprint (reference.txt) is fpcalc's on the release image,
-never this machine's: run there after a change to the signal,
+never this machine's, as the node hands it the file — the decode on a pipe
+(provenance._run_piped; the image's fpcalc opens no FLAC itself): run there
+after a change to the signal,
 
-    docker run --rm -v "$PWD/backend/fingerprint_probe:/p:ro" --entrypoint fpcalc \
-        <release image> -plain /p/probe.flac > backend/fingerprint_probe/reference.txt
+    docker run --rm -v "$PWD/backend/fingerprint_probe:/p:ro" --entrypoint sh <release image> -c \
+        'ffmpeg -nostdin -v error -i /p/probe.flac -map 0:a:0 -c:a pcm_s16le -f wav - | fpcalc -plain -length 120 -' \
+        > backend/fingerprint_probe/reference.txt
 
 and a new signal is a new reference for every node — the reference names the
 release's decoder, so a move of it is a design question first.

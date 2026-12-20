@@ -43,7 +43,7 @@ def silence(tmp_path_factory):
     def of(seconds: float) -> Path:
         if seconds not in made:
             path = folder / f"{seconds:.3f}.flac"
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono",
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=0:sample_rate=8000",
                             "-t", f"{seconds:.3f}", "-sample_fmt", "s16", str(path)], check=True)
             made[seconds] = path
         return made[seconds]

@@ -52,12 +52,21 @@ edits the resources of the copied `pythonw.exe`).
 
 `backend/Dockerfile` builds the CUDA image from `nvidia/cuda` (the CUDA
 runtime image, NVIDIA's licence), `backend/Dockerfile.mac` the CPU image from
-`ubuntu`: Ubuntu 22.04 packages — ffmpeg and Chromaprint's `fpcalc` (run as
-separate processes) and libsndfile (loaded by `soundfile`), each under its
-own licence —, CPython 3.11 built from python.org's source (PSF-2.0), the
+`ubuntu`: Ubuntu 22.04 packages — libsndfile (loaded by `soundfile`) among
+them, each under its own licence —, ffmpeg and fpcalc built from source in
+the images' own stages (below), CPython 3.11 built from python.org's source (PSF-2.0), the
 Python packages of `backend/requirements*.txt` installed by pip,
 `postgresql-client-18` from the PostgreSQL project's repository (PostgreSQL
 License), and Node.js, the agent CLIs and Deno at pinned versions, as above.
+The images' own stages (since 2026-12-20) build, unmodified, from upstream
+tarballs pinned by SHA-256: **FFmpeg 9.1** (ffmpeg.org; LGPL-2.1-or-later, no
+`--enable-gpl`, nothing nonfree) with **libopus 1.6.1** (opus-codec.org,
+BSD-3-Clause) linked in — the macOS tools' build — as `ffmpeg` and
+`ffprobe`; and **Chromaprint 1.5.1** (github.com/acoustid/chromaprint;
+LGPL-2.1-or-later as a whole, its own code MIT) as `fpcalc`, with **FFmpeg
+4.4.9** (LGPL-2.1-or-later), cut to a WAV reader, linked in statically. Each
+is run as a separate process; their licence texts are at
+`/usr/local/share/doc/ffmpeg/` and `/usr/local/share/doc/fpcalc/`.
 The compose files run the database from `pgvector/pgvector` (PostgreSQL
 License; the `0.8.7-pg18-bookworm` build, named by its digest), pulled from
 Docker Hub.
@@ -88,14 +97,17 @@ texts). The libsndfile that `soundfile`'s wheel carries (1.2.2) has six
 libraries linked into it: mpg123 1.32.3 (LGPL-2.1) and LAME 3.100
 (LGPL-2.0-or-later), whose sources go with libsndfile's own, and FLAC 1.4.3,
 libogg 1.3.5, libvorbis 1.3.7 and Opus 1.4 (BSD-3-Clause, Xiph.Org
-Foundation), whose licence texts go with the image. The Codex CLI's
+Foundation), whose licence texts go with the image. FFmpeg's and
+Chromaprint's release tarballs, at the versions the image's stages built,
+go with it too. The Codex CLI's
 bubblewrap goes with its source, the Codex release's tag tarball, and the
 permissive programs of that package with their licence texts. All of this is one
 artifact in the same registry repository as the image, tagged
 `<variant>-<key>-sources`, its digest named beside the image's in
 `desktop/release_images.json` (`sources`): the list at its `/packages.json`,
 Ubuntu's sources under `/ubuntu/`, PyPI's under `/pypi/`, the wheels' and
-the npm packages' libraries' sources and texts under `/bundled/`. Each image says so itself:
+the npm packages' libraries' sources and texts and FFmpeg's and
+Chromaprint's tarballs under `/bundled/`. Each image says so itself:
 `/usr/local/share/doc/sautium/NOTICE` names where every component's licence
 lies in the image and the reference of its sources artifact, and
 `/usr/local/share/doc/sautium/licences/` holds the licence texts of the
