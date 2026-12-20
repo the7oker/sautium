@@ -34,6 +34,7 @@ and the calls keep their order.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -1436,12 +1437,15 @@ class ChatClient:
         """Find relay-capable nodes and subscribe until K are held. A relay
         is recruited only with a place in the voucher book (_vouch), taken
         here; the relays already holding a live voucher of ours cost none and
-        are tried first, so our DHT announces stay on stable addresses across
-        restarts."""
+        are tried first, at the address each was last dialled on — whether
+        or not the DHT's sample names them, so a restart finds the relays
+        whose places it holds, and our DHT announces stay on stable
+        addresses across restarts."""
         import aiohttp
         own = ident.public_key_hex
-        known = set(await self._db(self.store.vouched_relays, own))
-        candidates = await self.dht.lookup_capability("relay")
+        book = await self._db(self.store.vouched_relays, own)
+        known = {pk for pk, _, _ in book}
+        candidates = list(await self.dht.lookup_capability("relay") or [])
         if not candidates:
             # Dead DHT: relay volunteers from the Worker directory (Ф16c) —
             # the subscription handshake (voucher, signatures) judges them
@@ -1450,20 +1454,22 @@ class ChatClient:
             candidates = [(h, p) for h, p, _ in
                           await asyncio.get_running_loop().run_in_executor(
                               None, node_hints.fetch, "relay")]
-        if not candidates:
-            return
         # Every client sees the SAME candidate order from the DHT — without
         # a shuffle they all pile onto the first relay in the list and the
         # cap does the load spreading the hard way (429s). Known relays
         # still win afterwards via the sort key.
-        candidates = list(candidates)
         random.shuffle(candidates)
+        asked = [(host, port) for pk, host, port in book if pk not in self._peer_relay_subs]
+        asked += [tuple(c) for c in candidates[:10] if tuple(c) not in asked]
+        if not asked:
+            return
         scored: list[tuple[int, str, int, str]] = []
+        found: set[str] = set()
         async with aiohttp.ClientSession(
             connector=aiohttp.TCPConnector(),
             timeout=aiohttp.ClientTimeout(total=5),
         ) as session:
-            for ip, port in candidates[:10]:
+            for ip, port in asked:
                 if len(scored) >= self.PEER_RELAY_K * 3:
                     break
                 channel_ctx = pinned_ssl_context()
@@ -1480,8 +1486,10 @@ class ChatClient:
                 if (node_id == own
                         or node_id == master_node.MASTER_PUBKEY_HEX
                         or node_id in self._peer_relay_subs
+                        or node_id in found     # one relay at two addresses: one task
                         or self._relay_refused_until.get(node_id, 0) > time.time()):
                     continue
+                found.add(node_id)
                 scored.append((0 if node_id in known else 1, ip, port, node_id))
         # Dependency diversity (Ф14): the least similar candidates first —
         # a relay in the /24 of one we already hold is an eclipse waiting to
@@ -1500,10 +1508,10 @@ class ChatClient:
             if len(self._peer_relay_subs) >= self.PEER_RELAY_K:
                 break
             ip, port, node_id = cand["ip"], cand["port"], cand["pubkey"]
-            if await self._vouch(node_id, "take") is None:
+            addr = (ip, port)
+            if await self._vouch(node_id, "take", addr) is None:
                 no_place = True
                 continue
-            addr = (ip, port)
 
             async def resolve(a=addr):
                 return (None, a)
@@ -1523,8 +1531,9 @@ class ChatClient:
         elif len(self._peer_relay_subs) >= self.PEER_RELAY_K:
             self._book_full_said = False
 
-    async def _vouch(self, relay_pubkey: str, how: str) -> Optional[int]:
-        """The `until` to sign in a voucher for this peer relay — or None:
+    async def _vouch(self, relay_pubkey: str, how: str, at: tuple) -> Optional[int]:
+        """The `until` to sign in a voucher for this peer relay, dialled at
+        `at` (host, port) — or None:
         no place for it in the voucher book. "take" (the recruiter): a
         relay new to the book takes a free place, FIRST_VOUCHER_S from now;
         "keep" (a dial): the place it holds; "renew" (a stream that carried
@@ -1542,7 +1551,7 @@ class ChatClient:
         ident = self._identity()
         life = VOUCHER_TTL if how == "renew" else self.FIRST_VOUCHER_S
         return await self._db(self.store.vouch_relay, ident.public_key_hex, relay_pubkey, how,
-                              int(time.time()) + life, relay_admit.MAX_OTHERS)
+                              int(time.time()) + life, relay_admit.MAX_OTHERS, at)
 
     async def _relay_subscription_loop(self, relay_pubkey: str, resolve,
                                        is_master: bool) -> None:
@@ -1557,79 +1566,94 @@ class ChatClient:
         is None: the subscription carries a VOUCHER (query params), there
         is no history to sync with the relay itself, and unknown frames
         degrade to no-ops instead of a history pull. A peer stream is
-        dialled again RENEW_BEFORE_S before its voucher lapses once it
-        carried us MIN_CARRY_S, at once — the same instance, so the relay's
-        new stream supersedes the old one and its announce stays; one that
-        cannot by then ends as its voucher lapses, and so does the task of a
-        relay without a place in the voucher book (_vouch)."""
+        renewed RENEW_BEFORE_S before its voucher lapses once it carried us
+        MIN_CARRY_S: dialled again at once on the same instance while the
+        old stream stays open, so the relay's new stream supersedes it and
+        its announce of us stays; one that cannot by then ends as its
+        voucher lapses, and so does the task of a relay without a place in
+        the voucher book (_vouch)."""
         import aiohttp
         backoff = 5.0
         # The last peer stream carried us to its voucher's renewal: this
-        # dial renews it.
-        carried = False
-        while self.running:
-            addr, connected, refused = None, False, False
-            until, renewed = None, False
-            try:
-                ident = self._identity()
-                if not ident:
-                    await asyncio.sleep(60)
-                    continue
-                resolved = await resolve()
-                if not resolved:
-                    raise ConnectionError("no relay address")
-                relay_row, (ip, port) = resolved
-                addr = (ip, port)
-                own = ident.public_key_hex
-                ts = int(time.time())
-                sig = ident.sign(
-                    f"wake_subscribe:{ts}:{relay_pubkey}:{own}".encode("utf-8")).hex()
-                url = (f"https://{fmt_addr(ip, port)}/api/relay/wake-stream"
-                       f"?pubkey={own}&ts={ts}&sig={sig}"
-                       f"&instance={self._wake_instance}")
-                # A voucher rides along whenever this node needs relaying —
-                # peer relays always (that is their whole point), the master
-                # too while we are unreachable: it then announces us and
-                # COUNTS US AGAINST ITS CAP like any other relay, which is
-                # what makes the load spread instead of pooling on one
-                # laptop. A friend's bare subscription (reachable node, the
-                # phase-A wake channel) carries none and costs no cap slot.
-                # A 429 (relay full) backs off to the bare channel for an
-                # hour rather than losing the wake stream — the peer relays
-                # this node also holds are the ones meant to carry it then.
-                wants_relay = not is_master or self._needs_relay()
-                headers = {}
-                if wants_relay and (not is_master or time.time() >= self._master_relay_denied_until):
-                    if is_master:
-                        until = int(time.time()) + VOUCHER_TTL
-                    else:
-                        until = await self._vouch(relay_pubkey, "renew" if carried else "keep")
-                        if until is None:
-                            logger.info("Peer relay %s… let go: no place for it in the voucher "
-                                        "book", relay_pubkey[:8])
-                            return
-                    v_sig = ident.sign(voucher_payload(own, relay_pubkey, until).encode("utf-8")).hex()
-                    # The port peers dial us on: the relay knocks there, and a
-                    # node that answers needs no relay (relay_admit).
-                    url += (f"&invite={quote(ident.invite_code)}"
-                            f"&voucher_until={until}&voucher_sig={v_sig}"
-                            f"&port={self._announce_port()}")
-                if wants_relay or is_master:
-                    # A relay that is not our friend relays for a verified
-                    # identity only, and the master vouchers for its mailbox
-                    # an identity its gate verified (a key new to it since a
-                    # rotation is checked once): our certificate and proof
-                    # ride along.
-                    bundle = ident.cert_bundle()
-                    if bundle:
-                        from desktop.p2p.peer_auth import HDR_CERT, encode_cert_bundle
-                        headers[HDR_CERT] = encode_cert_bundle(bundle["cert"], bundle.get("proof"))
-                # sock_read=45 → two missed 15s keepalives = dead stream
-                async with aiohttp.ClientSession(
-                    connector=aiohttp.TCPConnector(ssl=pinned_ssl_context(relay_pubkey)),
-                    timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=45),
-                ) as session:
-                    async with session.get(url, headers=headers) as resp:
+        # dial renews it, and that stream stays open until this one is
+        # answered — the relay's new stream supersedes it on the same
+        # instance, so our slot there and its announce of us never end in
+        # between (a relay that noticed the old stream close first would
+        # have let our slot go, and a full one would refuse the renewal).
+        carried, held_over = False, None
+        try:
+            while self.running:
+                addr, connected, refused = None, False, False
+                until, renewed = None, False
+                try:
+                    ident = self._identity()
+                    if not ident:
+                        if held_over is not None:
+                            await held_over.aclose()
+                            held_over = None
+                        await asyncio.sleep(60)
+                        continue
+                    resolved = await resolve()
+                    if not resolved:
+                        raise ConnectionError("no relay address")
+                    relay_row, (ip, port) = resolved
+                    addr = (ip, port)
+                    own = ident.public_key_hex
+                    # A voucher rides along whenever this node needs relaying —
+                    # peer relays always (that is their whole point), the master
+                    # too while we are unreachable: it then announces us and
+                    # COUNTS US AGAINST ITS CAP like any other relay, which is
+                    # what makes the load spread instead of pooling on one
+                    # laptop. A friend's bare subscription (reachable node, the
+                    # phase-A wake channel) carries none and costs no cap slot.
+                    # A 429 (relay full) backs off to the bare channel for an
+                    # hour rather than losing the wake stream — the peer relays
+                    # this node also holds are the ones meant to carry it then.
+                    wants_relay = not is_master or self._needs_relay()
+                    if wants_relay and (not is_master or time.time() >= self._master_relay_denied_until):
+                        if is_master:
+                            until = int(time.time()) + VOUCHER_TTL
+                        else:
+                            until = await self._vouch(relay_pubkey, "renew" if carried else "keep", addr)
+                            if until is None:
+                                logger.info("Peer relay %s… let go: no place for it in the voucher "
+                                            "book", relay_pubkey[:8])
+                                return
+                    # Signed after the book's answer: a store that kept us waiting
+                    # never has the relay read a stale timestamp.
+                    ts = int(time.time())
+                    sig = ident.sign(
+                        f"wake_subscribe:{ts}:{relay_pubkey}:{own}".encode("utf-8")).hex()
+                    url = (f"https://{fmt_addr(ip, port)}/api/relay/wake-stream"
+                           f"?pubkey={own}&ts={ts}&sig={sig}"
+                           f"&instance={self._wake_instance}")
+                    headers = {}
+                    if until is not None:
+                        v_sig = ident.sign(voucher_payload(own, relay_pubkey, until).encode("utf-8")).hex()
+                        # The port peers dial us on: the relay knocks there, and a
+                        # node that answers needs no relay (relay_admit).
+                        url += (f"&invite={quote(ident.invite_code)}"
+                                f"&voucher_until={until}&voucher_sig={v_sig}"
+                                f"&port={self._announce_port()}")
+                    if wants_relay or is_master:
+                        # A relay that is not our friend relays for a verified
+                        # identity only, and the master vouchers for its mailbox
+                        # an identity its gate verified (a key new to it since a
+                        # rotation is checked once): our certificate and proof
+                        # ride along.
+                        bundle = ident.cert_bundle()
+                        if bundle:
+                            from desktop.p2p.peer_auth import HDR_CERT, encode_cert_bundle
+                            headers[HDR_CERT] = encode_cert_bundle(bundle["cert"], bundle.get("proof"))
+                    async with contextlib.AsyncExitStack() as stream:
+                        # sock_read=45 → two missed 15s keepalives = dead stream
+                        session = await stream.enter_async_context(aiohttp.ClientSession(
+                            connector=aiohttp.TCPConnector(ssl=pinned_ssl_context(relay_pubkey)),
+                            timeout=aiohttp.ClientTimeout(total=None, connect=10, sock_read=45)))
+                        resp = await stream.enter_async_context(session.get(url, headers=headers))
+                        if held_over is not None:
+                            await held_over.aclose()
+                            held_over = None
                         if resp.status == 409 and "voucher_sig" in url:
                             body = await self._refused_body(resp)
                             if body is not None:
@@ -1707,7 +1731,7 @@ class ChatClient:
                                                 "the stream carried us long enough to renew it",
                                                 relay_pubkey[:8])
                                     return
-                                renewed = True
+                                renewed, held_over = True, stream.pop_all()
                                 break
                             if not self.running:
                                 break
@@ -1739,35 +1763,41 @@ class ChatClient:
                                 last_bump = time.time()
                                 await self._db(self.store.update_friend_last_seen,
                                                relay_row["public_key_hex"])
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.debug("Relay wake stream (%s…): %s", relay_pubkey[:8], e)
-                if is_master and addr is not None and not connected and not refused:
-                    # Only a connect that failed (a pin, no answer) sends
-                    # this address behind the others; a stream that ran and
-                    # dropped does not, nor a voucher the master answered
-                    # (full, or refused): the address works, bare.
-                    self._master_failed[addr] = time.time() + 600
-            if not self.running:
-                break
-            carried = renewed
-            if renewed:
-                logger.debug("Peer relay %s…: its voucher renewed", relay_pubkey[:8])
-                continue
-            try:
-                cap = await self._reconnect_cap(is_master)
-            except psycopg2.Error as e:
-                # The database is away (a restart): the stream retries at
-                # the ordinary cap rather than end with it
-                logger.warning("Relay wake stream (%s…): the kept mail unread: %s", relay_pubkey[:8], e)
-                cap = RECONNECT_CAP_S
-            backoff = min(backoff, cap)
-            if is_master:
-                await self._rest_master(backoff + random.uniform(0, backoff / 4))
-            else:
-                await asyncio.sleep(backoff + random.uniform(0, backoff / 4))
-            backoff = min(backoff * 2, cap)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.debug("Relay wake stream (%s…): %s", relay_pubkey[:8], e)
+                    if is_master and addr is not None and not connected and not refused:
+                        # Only a connect that failed (a pin, no answer) sends
+                        # this address behind the others; a stream that ran and
+                        # dropped does not, nor a voucher the master answered
+                        # (full, or refused): the address works, bare.
+                        self._master_failed[addr] = time.time() + 600
+                if held_over is not None and not renewed:
+                    await held_over.aclose()        # its renewal dial never got an answer
+                    held_over = None
+                if not self.running:
+                    break
+                carried = renewed
+                if renewed:
+                    logger.debug("Peer relay %s…: its voucher renewed", relay_pubkey[:8])
+                    continue
+                try:
+                    cap = await self._reconnect_cap(is_master)
+                except psycopg2.Error as e:
+                    # The database is away (a restart): the stream retries at
+                    # the ordinary cap rather than end with it
+                    logger.warning("Relay wake stream (%s…): the kept mail unread: %s", relay_pubkey[:8], e)
+                    cap = RECONNECT_CAP_S
+                backoff = min(backoff, cap)
+                if is_master:
+                    await self._rest_master(backoff + random.uniform(0, backoff / 4))
+                else:
+                    await asyncio.sleep(backoff + random.uniform(0, backoff / 4))
+                backoff = min(backoff * 2, cap)
+        finally:
+            if held_over is not None:
+                await held_over.aclose()
 
     async def _reconnect_cap(self, is_master: bool) -> float:
         """The longest wait before a relay's stream is dialled again: shorter
@@ -2013,9 +2043,11 @@ class ChatClient:
         and never overturns the probe's "no" at that port (B-459): a
         stranger who reaches the node at another port can name this one.
         There it asks the probe again instead, once until a verdict is
-        said; the probe is the judge where it can see (a relay's knock
-        settles through it too). Where the probe has no vantage, the tell
-        is the only evidence there is, and counts."""
+        said; the last probe that could see the port is the judge (a
+        relay's knock settles through it too), and one that found no
+        vantage since leaves its "no" standing. Where no probe has said
+        "no" at the port, the tell is the only evidence there is, and
+        counts."""
         if not self.running or port is None or port != self._announce_port():
             return
         if self.reachable_at(port):
@@ -2028,20 +2060,34 @@ class ChatClient:
         self.reachability, self.verdict_port = "reachable", port
         if self._relay_need is not None:
             self._relay_need.set()
-        asyncio.ensure_future(self._apply_reachability(
-            "reachable", "inbound request observed", port)).add_done_callback(_said_if_failed)
+        asyncio.ensure_future(self._tell_says(port)).add_done_callback(_said_if_failed)
+
+    async def _tell_says(self, port: int) -> None:
+        """The passive tell's verdict, said under the lock — unless the
+        probe said "no" at that port while it waited there: the probe's word
+        stands, as it was said."""
+        async with self._reachability_lock:
+            if self._probe_no_at == port:
+                status, _, said_at = self._reachability_said
+                self.reachability, self.verdict_port = status, said_at
+                return
+            await self._say_reachability("reachable", "inbound request observed", port)
 
     async def _apply_reachability(self, status: str, detail: str, port: Optional[int],
-                                  refuted: bool = False) -> None:
-        """`refuted`: the verdict is the probe's "no" at `port`."""
+                                  refuted: Optional[bool] = False) -> None:
+        """`refuted`: the verdict is the probe's "no" at `port` (True), or
+        no probe's word at all (None: a "no" it said at `port` before
+        stands — the last probe that could see decides there)."""
         async with self._reachability_lock:
             await self._say_reachability(status, detail, port, refuted)
 
     async def _say_reachability(self, status: str, detail: str, port: Optional[int],
-                                refuted: bool = False) -> None:
+                                refuted: Optional[bool] = False) -> None:
         if (status, port) != (self.reachability, self.verdict_port) and self._relay_need is not None:
             self._relay_need.set()
         self.reachability, self.verdict_port = status, port
+        if refuted is None:
+            refuted = port is not None and self._probe_no_at == port
         self._probe_no_at, self._tell_asked = (port if refuted else None), False
         if self._on_reachability:
             await self._on_reachability(status, detail, port)
@@ -2182,7 +2228,9 @@ class ChatClient:
                 elif self.reachable_at(port):
                     status, detail = ("reachable", "inbound request observed")
                 retry_soon = status == "unknown" and probe.retry_soon
-                await self._apply_reachability(status, detail, port, refuted=probe.verdict is False)
+                await self._apply_reachability(
+                    status, detail, port,
+                    refuted=None if probe.verdict is None else probe.verdict is False)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

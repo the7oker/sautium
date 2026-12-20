@@ -306,13 +306,13 @@ def p2p_facts(conn, sources: Sources) -> dict:
                      for s, u, r, n in cur.fetchall()]
         cur.execute("SELECT count(*) FROM mb_slice_fetches")
         slice_fetches = cur.fetchone()[0]
-        # The peer relays holding a live voucher of ours (the voucher book,
-        # chat_client._vouch): why a node behind a NAT recruits none
+        # The voucher book's places (chat_client._vouch), each kept an hour
+        # past its voucher: why a node behind a NAT recruits no peer relay
         cur.execute("""
-            SELECT encode(relay_key, 'hex'), until FROM relay_vouchers
-             WHERE until > now() ORDER BY until
+            SELECT encode(client_key, 'hex'), encode(relay_key, 'hex'), until
+              FROM relay_vouchers WHERE until > now() ORDER BY until
         """)
-        vouchers = [{"relay": r, "until": _iso(u)} for r, u in cur.fetchall()]
+        vouchers = [{"client": c, "relay": r, "kept_until": _iso(u)} for c, r, u in cur.fetchall()]
     return {
         "friends": {"total": total, "blocked": blocked, "pending": pending,
                     "last_seen": _iso(last_seen)},

@@ -724,13 +724,15 @@ now: a request naming another port, or none, moves nothing and never takes
 a verdict away. A Host is its sender's to write: a stranger who reaches the
 node at any port can name the announced one. So since 2026-12-20
 (RELAY-VOUCHER-1, B-459) the proof never overturns the probe's "no" at that
-port: there it asks the probe again instead (`recheck_reachability`), once
-until a verdict is said, and the probe's answer is the verdict. A relay's
-knock on a port the probe last found closed settles through that probe, a
-minute late at most (the master's cooldown per key). Narrowed, not closed:
-where the probe has no vantage (no answer, the master away, a verdict of
-`null`), the proof is the only evidence there is and still counts, so a
-forged Host turns the verdict there until the next probe. Every consumer asks
+port: there it wakes the probe loop instead, once until a verdict is said,
+and the probe's answer is the verdict. A probe that finds no vantage there
+afterwards (the master away) leaves that "no" standing: the last probe that
+could see the port decides. A relay's knock on a port the probe last found
+closed settles through that probe, a minute late at most (the master's
+cooldown per key). Narrowed, not closed: at a port no probe has said "no"
+about (none could see it yet), the proof is the only evidence there is and
+still counts, so a forged Host turns the verdict there until the next probe.
+Every consumer asks
 "reachable at the port I name" (`ChatClient.reachable_at`): the DHT's own
 announces, the relay role (`_relays`), the directory's listing and the
 client's own relay need. A mapping lost or moved (a renewal refused, a port
@@ -1689,9 +1691,10 @@ client has no bare dial to fall back on:
   flood hides relays (the count fails open); one
   endpoint per address is tried before a second, eight at most. Past **K+1 = 3
   other** relays the slot ends (`reason: "too_many_relays"`): the master and K
-  peer relays are the honest set, and the one place more is a second machine of
-  the same account (one key, its own K — it keeps one peer relay beside the
-  master's slot) or a relay whose stream to the client died unnoticed. A key
+  peer relays are the honest set, and the one place more is a relay whose
+  stream to the client died unnoticed, or the spare place of the client's
+  voucher book (below; a second machine of the same account, one key with its
+  own K and book, can exceed it). A key
   is counted again whenever a new announcer appears, so a client that dialled
   many relays at once is let go by them at the next re-announce. A relay older
   than this answers no question by key and is not counted (the count fails
@@ -1711,27 +1714,37 @@ once, the master's place apart, so no relay's count can find more than three
 others, whatever any relay does with the voucher it holds. A relay new to
 the book takes a free place at recruitment with a voucher of 2 h
 (`FIRST_VOUCHER_S`). A re-dial is handed the `until` its relay already holds
-and writes nothing. Only a renewal moves a place: a stream that has carried
-the client an hour at least (`MIN_CARRY_S`) is dialled again an hour before
-its voucher lapses (`RENEW_BEFORE_S`) with a full 24 h one, on the same
-instance, so the relay's new stream supersedes the old one and its announce
-stays. A stream that cannot renew by then ends as its voucher lapses, and a
-task whose relay holds no place ends. A place is kept an hour past its
-voucher's `until`: a relay that took the subscription keeps a clock within
-60 s of the client's. The book is in the database: a restart keeps it, a
-backup carries it, the life-data merge and the share export leave it out,
-and a rotated key starts an empty one. No wire change: a relay took any
-`until` ahead of its clock already, and none of its code changed. What it
-costs: a relay that refuses the client holds a place for its first voucher
-and an hour (3 h), however often it is dialled, and while strangers hold all
-three places the client is relayed by the master alone. The renewal also
-ends an older fault: a stream that lived past its voucher's 24 h proved
-nothing to the senders any more, though its relay still carried the client.
-Narrowed, not closed: a relay that truly carries the client an hour a day
-keeps its place, as a black-hole relay holding one of the K slots always
-could; an account on two machines keeps a book on each for its one key, and
-a client older than the book keeps none, so either can still be let go by
-honest relays.
+and writes nothing. Only a renewal moves a place: a stream that has been
+open an hour at least (`MIN_CARRY_S`) is dialled again an hour before its
+voucher lapses (`RENEW_BEFORE_S`) with a full 24 h one, on the same instance
+and before the old stream closes, so the relay's new stream supersedes it
+and the slot and its announce never end in between. A stream that cannot
+renew by then ends as its voucher lapses, and a task whose relay holds no
+place ends. A place is kept an hour past its voucher's `until`: a relay that
+took the subscription keeps a clock within 60 s of the client's. The book
+keeps where each relay was last dialled, and the recruiter asks those
+addresses first, so a restart finds the relays whose places it holds
+whether or not the DHT's sample names them. The book is in the database: a
+restart keeps it, a backup carries it, the life-data merge and the share
+export leave it out; each key the node signs with has its own (a rotation
+starts empty, an account switched back finds its places). No wire change:
+a relay took any `until` ahead of its clock already, and none of its code
+changed. What it costs: a relay that refuses the client holds a place for
+its first voucher and an hour (3 h), however often it is dialled, or for
+its last renewal's day and an hour (25 h) if it carried the client before;
+while strangers hold all three places, the client is relayed by the master
+alone. Where the master's probe and the relays' knocks disagree (a node
+reachable over one address family and not the other, B-226), each relay
+whose knock reaches the node lets it go and keeps a place for 3 h. The
+renewal also ends an older fault: a stream that lived past its voucher's
+24 h proved nothing to the senders any more, though its relay still carried
+the client. Narrowed, not closed: a relay that keeps a stream open to the
+client an hour a day keeps its place, as a black-hole relay holding one of
+the K slots always could; the book forgets the vouchers signed outside it —
+an older client's in the day after the update, those signed after the
+backup a restore went back to — for up to a day; and an account on two
+machines keeps a book on each for its one key, and a client older than the
+book keeps none, so either can still be let go by honest relays.
 
 **Every key announce is on the traversal lane** (since 2026-12-01): the node's
 own keys (the node, the user, the capabilities) and its clients' invites and

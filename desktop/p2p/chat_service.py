@@ -672,23 +672,23 @@ class ChatService:
     VOUCHER_PLACE_SLACK_S = 3600
 
     def vouch_relay(self, client_pubkey: str, relay_pubkey: str, how: str, until: int,
-                    places: int) -> Optional[int]:
+                    places: int, at: tuple) -> Optional[int]:
         """The `until` (epoch seconds) `client_pubkey` signs in a voucher
-        for `relay_pubkey` — None: no place for it in the voucher book
-        (relay_vouchers, B-460). A relay holding a live voucher keeps its
-        place and is given the `until` it holds again ("keep", "take");
-        only a renewal ("renew": a stream that carried us to it) moves a
-        place, to `until`. A new relay takes a free place ("take") while
-        fewer than `places` are held, its voucher lasting to `until`. The
-        rows that lapsed, and a retired key's, go first. Nothing is written
-        but a place taken or renewed."""
+        for `relay_pubkey`, dialled at `at` (host, port) — None: no place for
+        it in the voucher book (relay_vouchers, B-460). A relay holding a
+        live voucher keeps its place and is given the `until` it holds again
+        ("keep", "take"); only a renewal ("renew": a stream that carried us
+        to it) moves a place, to `until`, and its address with it. A new
+        relay takes a free place ("take") while fewer than `places` are
+        held, its voucher lasting to `until`. Lapsed places go first.
+        Nothing is written but a place taken or renewed."""
         client, relay = bytes.fromhex(client_pubkey), bytes.fromhex(relay_pubkey)
         slack = self.VOUCHER_PLACE_SLACK_S
+        host, port = at
         conn = self._get_db()
         try:
             with conn.cursor() as cur:
-                cur.execute("DELETE FROM relay_vouchers WHERE client_key <> %s OR until <= now()",
-                            (client,))
+                cur.execute("DELETE FROM relay_vouchers WHERE until <= now()")
                 cur.execute("""
                     SELECT extract(epoch FROM until)::bigint - %(slack)s,
                            until - make_interval(secs => %(slack)s) > now()
@@ -697,34 +697,37 @@ class ChatService:
                 held = cur.fetchone()
                 if held is not None and how == "renew":
                     cur.execute("""
-                        UPDATE relay_vouchers SET until = to_timestamp(%s)
+                        UPDATE relay_vouchers SET until = to_timestamp(%s), host = %s, port = %s
                          WHERE client_key = %s AND relay_key = %s
-                    """, (until + slack, client, relay))
+                    """, (until + slack, host, port, client, relay))
                     return until
                 if held is not None:
                     return held[0] if held[1] else None
                 if how != "take":
                     return None
                 cur.execute("""
-                    INSERT INTO relay_vouchers (client_key, relay_key, until)
-                    SELECT %(client)s, %(relay)s, to_timestamp(%(until)s)
+                    INSERT INTO relay_vouchers (client_key, relay_key, until, host, port)
+                    SELECT %(client)s, %(relay)s, to_timestamp(%(until)s), %(host)s, %(port)s
                      WHERE (SELECT count(*) FROM relay_vouchers
                              WHERE client_key = %(client)s) < %(places)s
-                """, {"client": client, "relay": relay, "until": until + slack, "places": places})
+                """, {"client": client, "relay": relay, "until": until + slack,
+                      "host": host, "port": port, "places": places})
                 return until if cur.rowcount else None
         finally:
             self._return_db(conn)
 
-    def vouched_relays(self, client_pubkey: str) -> list[str]:
-        """The relays holding a live voucher of `client_pubkey`, as hex."""
+    def vouched_relays(self, client_pubkey: str) -> list[tuple[str, str, int]]:
+        """(relay hex, host, port) of every relay holding a voucher of
+        `client_pubkey` that has not lapsed — the ones a dial can be handed
+        a voucher for."""
         conn = self._get_db()
         try:
             with conn.cursor() as cur:
                 cur.execute("""
-                    SELECT encode(relay_key, 'hex') FROM relay_vouchers
-                     WHERE client_key = %s AND until > now()
-                """, (bytes.fromhex(client_pubkey),))
-                return [r[0] for r in cur.fetchall()]
+                    SELECT encode(relay_key, 'hex'), host, port FROM relay_vouchers
+                     WHERE client_key = %s AND until - make_interval(secs => %s) > now()
+                """, (bytes.fromhex(client_pubkey), self.VOUCHER_PLACE_SLACK_S))
+                return [tuple(r) for r in cur.fetchall()]
         finally:
             self._return_db(conn)
 

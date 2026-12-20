@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS relay_vouchers (
     client_key BYTEA NOT NULL CHECK (octet_length(client_key) = 32),
     relay_key BYTEA NOT NULL CHECK (octet_length(relay_key) = 32),
     until TIMESTAMPTZ NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
     PRIMARY KEY (client_key, relay_key)
 );
 

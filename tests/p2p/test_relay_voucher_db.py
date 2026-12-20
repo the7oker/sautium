@@ -38,6 +38,7 @@ from tests.p2p.test_relay_admit import (  # noqa: E402,F401
     loopback_is_the_internet, surface)
 
 PLACES = relay_admit.MAX_OTHERS
+AT = ("192.0.2.1", 24001)          # where a relay of the book's own tests was dialled
 
 
 @pytest.fixture
@@ -62,10 +63,13 @@ def seconds(monkeypatch):
     monkeypatch.setattr(ChatService, "VOUCHER_PLACE_SLACK_S", 2)
 
 
-def _rows(conn, who: Node = CLIENT) -> dict:
+def _rows(conn, who: Node = CLIENT, live: bool = False) -> dict:
+    """relay -> its place's end (epoch seconds); `live`: the places not
+    lapsed, a row the next signing would delete left out."""
     with conn.cursor() as cur:
         cur.execute("SELECT encode(relay_key, 'hex'), extract(epoch FROM until)::bigint "
-                    "FROM relay_vouchers WHERE client_key = %s", (bytes.fromhex(who.pub),))
+                    "FROM relay_vouchers WHERE client_key = %s"
+                    + (" AND until > now()" if live else ""), (bytes.fromhex(who.pub),))
         return dict(cur.fetchall())
 
 
@@ -163,30 +167,35 @@ def test_a_strangers_relay_keys_never_make_an_honest_relay_refuse_the_node(surfa
 
 def test_a_relay_that_refuses_every_dial_never_moves_its_place_and_loses_it(scratch_dsn, book, seconds):
     """A stranger's relay refuses every dial with a retry of a minute, the
-    shortest a client waits, so the node dials it at every look: each dial
-    is handed the voucher it already holds, its place never moves, and it is
-    gone at the voucher's end and the place's slack (an hour in the
-    product)."""
+    shortest a client waits, so the node dials it at every look while its
+    voucher lives: each dial is handed the voucher it already holds, its
+    place never moves, and it is gone at the voucher's end and the place's
+    slack (an hour in the product)."""
+    slack = ChatService.VOUCHER_PLACE_SLACK_S
+
     async def scene():
         refuser = _Refuser(0, retry_after=60)
         await refuser.surface.__aenter__()
         try:
             client = _with_dht(_node_client(scratch_dsn), [("127.0.0.1", refuser.surface.port)])
             rows = []
-            while True:
-                held = await client._db(client.store.vouched_relays, CLIENT.pub)
-                if refuser.untils and not held:
-                    return refuser.untils, rows, time.time()
+            await _recruiting_passes(client, 1)
+            end = refuser.untils[0] + slack
+            # Looks up to just before the place's end: one at its very end
+            # would find the place free and take a new one, as it should.
+            while time.time() < end - 0.5:
                 client._relay_refused_until.clear()             # the minute it asked for, gone by
                 await _recruiting_passes(client, 1)
                 rows.append(_rows(book)[refuser.node.pub])
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.3)
+            await asyncio.sleep(end - time.time() + 0.2)
+            return refuser.untils, rows, _rows(book, live=True)
         finally:
             await refuser.surface.__aexit__()
-    untils, rows, gone_at = asyncio.run(asyncio.wait_for(scene(), 30))
-    assert len(untils) >= 4 and set(untils) == {untils[0]}       # dialled at every look, never moved
-    assert set(rows) == {untils[0] + ChatService.VOUCHER_PLACE_SLACK_S}
-    assert untils[0] + ChatService.VOUCHER_PLACE_SLACK_S <= gone_at   # gone at its end and the slack
+    untils, rows, live = asyncio.run(asyncio.wait_for(scene(), 30))
+    assert len(untils) >= 4 and set(untils) == {untils[0]}       # dialled at its looks, never moved
+    assert set(rows) == {untils[0] + slack}
+    assert live == {}                                             # gone at its end and the slack
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +209,7 @@ def test_a_relay_keeps_its_place_and_a_new_one_takes_a_free_one(scratch_dsn, boo
     relays = [Node(f"r{i}").pub for i in range(PLACES + 1)]
 
     async def take(client):
-        return [await client._vouch(r, "take") for r in relays]
+        return [await client._vouch(r, "take", AT) for r in relays]
     started = int(time.time())
     placed = asyncio.run(take(_node_client(scratch_dsn)))
     assert placed[PLACES] is None
@@ -211,38 +220,65 @@ def test_a_relay_keeps_its_place_and_a_new_one_takes_a_free_one(scratch_dsn, boo
                     for i, r in enumerate(relays[:PLACES])}
 
     async def again(client):
-        return ([await client._vouch(relays[0], how) for how in ("take", "keep")],
-                await client._vouch(relays[PLACES], "take"), await client._vouch(relays[PLACES], "keep"))
+        return ([await client._vouch(relays[0], how, AT) for how in ("take", "keep")],
+                await client._vouch(relays[PLACES], "take", AT), await client._vouch(relays[PLACES], "keep", AT))
     kept, fourth, unheld = asyncio.run(again(_node_client(scratch_dsn)))      # a restart
     assert kept == [placed[0], placed[0]] and fourth is None and unheld is None
     assert _rows(book) == rows
 
     async def renew(client):
-        return await client._vouch(relays[1], "renew"), await client._vouch(relays[PLACES], "renew")
+        return await client._vouch(relays[1], "renew", AT), await client._vouch(relays[PLACES], "renew", AT)
     renewed, stranger = asyncio.run(renew(_node_client(scratch_dsn)))
     assert renewed >= started + cc.VOUCHER_TTL and stranger is None
     assert _rows(book) == {**rows, relays[1]: renewed + ChatService.VOUCHER_PLACE_SLACK_S}
 
 
-def test_a_lapsed_place_frees_and_a_rotated_key_starts_an_empty_book(scratch_dsn, book):
+def test_a_restart_dials_its_books_relays_where_the_dht_no_longer_names_them(scratch_dsn, book):
+    """The DHT's reply is a sample: a restart whose lookup names none of the
+    relays holding its places still dials them, at the address each was
+    last dialled on — else the places they hold would keep it from relays
+    for up to a day."""
+    async def scene():
+        kept, other = _Refuser(0, retry_after=60), _Refuser(1, retry_after=60)
+        for r in (kept, other):
+            await r.surface.__aenter__()
+        try:
+            await _recruiting_passes(
+                _with_dht(_node_client(scratch_dsn), [("127.0.0.1", kept.surface.port)]), 1)
+            await _recruiting_passes(
+                _with_dht(_node_client(scratch_dsn), [("127.0.0.1", other.surface.port)]), 1)
+            return kept.untils, other.untils
+        finally:
+            for r in (kept, other):
+                await r.surface.__aexit__()
+    kept, other = asyncio.run(scene())
+    assert len(kept) == 2 and kept[0] == kept[1] and len(other) == 1
+
+
+def test_a_lapsed_place_frees_and_another_key_keeps_a_book_of_its_own(scratch_dsn, book):
+    """A place that lapsed is free again. A key the node signs with since
+    (a rotation, another account) starts an empty book, and the first key's
+    places stay until they lapse: switched back, it finds them."""
     relays = [Node(f"l{i}").pub for i in range(PLACES + 1)]
 
     async def fill(client):
-        return [await client._vouch(r, "take") for r in relays]
+        return [await client._vouch(r, "take", AT) for r in relays]
     assert asyncio.run(fill(_node_client(scratch_dsn)))[PLACES] is None
     with book.cursor() as cur:
         cur.execute("UPDATE relay_vouchers SET until = now() - interval '1 second' WHERE relay_key = %s",
                     (bytes.fromhex(relays[0]),))
 
     async def one(client, relay, how="take"):
-        return await client._vouch(relay, how)
+        return await client._vouch(relay, how, AT)
     assert asyncio.run(one(_node_client(scratch_dsn), relays[0], "keep")) is None
     assert asyncio.run(one(_node_client(scratch_dsn), relays[PLACES])) is not None
     assert set(_rows(book)) == set(relays[1:])
 
-    rotated = Node("rotated")
-    assert asyncio.run(one(_node_client(scratch_dsn, rotated), relays[0])) is not None
-    assert _rows(book) == {} and set(_rows(book, rotated)) == {relays[0]}
+    other = Node("other")
+    assert asyncio.run(one(_node_client(scratch_dsn, other), relays[0])) is not None
+    assert set(_rows(book, other)) == {relays[0]} and set(_rows(book)) == set(relays[1:])
+    assert asyncio.run(one(_node_client(scratch_dsn), relays[1], "keep")) is not None   # back
+    assert asyncio.run(one(_node_client(scratch_dsn), relays[0])) is None               # still full
 
 
 def test_a_peer_stream_without_a_place_ends_without_a_dial(scratch_dsn, book):
@@ -254,7 +290,7 @@ def test_a_peer_stream_without_a_place_ends_without_a_dial(scratch_dsn, book):
     async def scene():
         client = _node_client(scratch_dsn)
         for r in others:
-            assert await client._vouch(r, "take") is not None
+            assert await client._vouch(r, "take", AT) is not None
 
         async def resolve():
             resolved.append(1)
@@ -301,7 +337,7 @@ def test_the_masters_voucher_takes_no_place(scratch_dsn, book, monkeypatch):
 
     async def scene():
         for r in others:
-            assert await client._vouch(r, "take") is not None
+            assert await client._vouch(r, "take", AT) is not None
 
         async def resolve():
             return {"id": 1}, ("192.0.2.9", 8801)
@@ -343,7 +379,7 @@ def test_a_relay_that_carries_the_node_renews_and_keeps_proving_it_past_its_firs
     async def scene():
         async with relay:
             client = _node_client(scratch_dsn)
-            first = await client._vouch(HOST.pub, "take")           # the recruiter's
+            first = await client._vouch(HOST.pub, "take", ("127.0.0.1", relay.port))  # the recruiter's
 
             async def resolve():
                 return None, ("127.0.0.1", relay.port)
@@ -376,7 +412,7 @@ def test_a_relay_let_in_for_a_moment_near_its_vouchers_end_gets_no_renewal(
     async def scene():
         async with relay:
             client = _node_client(scratch_dsn)
-            until = await client._vouch(HOST.pub, "take")
+            until = await client._vouch(HOST.pub, "take", ("127.0.0.1", relay.port))
             # its voucher's last "hour", less than MIN_CARRY_S before its end
             await asyncio.sleep(until - time.time() - cc.ChatClient.MIN_CARRY_S + 0.5)
 
@@ -407,8 +443,8 @@ def test_the_delta_drops_the_old_relay_list_and_runs_again_as_a_no_op(book):
     with book.cursor() as cur:
         cur.execute("INSERT INTO user_settings (key, value) VALUES ('p2p.relay_pubkeys', %s) "
                     "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (f'["{relay}"]',))
-        cur.execute("INSERT INTO relay_vouchers VALUES (%s, %s, now() + interval '1 hour')",
-                    (bytes.fromhex(CLIENT.pub), bytes.fromhex(relay)))
+        cur.execute("INSERT INTO relay_vouchers VALUES (%s, %s, now() + interval '1 hour', %s, %s)",
+                    (bytes.fromhex(CLIENT.pub), bytes.fromhex(relay)) + AT)
         cur.execute(sql)
         cur.execute("SELECT count(*) FROM user_settings WHERE key = 'p2p.relay_pubkeys'")
         assert cur.fetchone()[0] == 0

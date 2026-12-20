@@ -506,7 +506,7 @@ def test_a_peer_relay_that_sends_more_than_a_relay_does_is_let_go(monkeypatch, s
     monkeypatch.setattr(aiohttp, "TCPConnector", lambda **k: None)
     monkeypatch.setattr(cc, "pinned_ssl_context", lambda *a: None)
     client = _client(scratch_dsn)
-    assert asyncio.run(client._vouch(RELAY.pub, "take")) is not None     # the recruiter's place
+    assert asyncio.run(client._vouch(RELAY.pub, "take", ("192.0.2.9", 1))) is not None  # the recruiter's
     handled = []
 
     async def frame(*a):

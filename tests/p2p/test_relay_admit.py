@@ -635,7 +635,7 @@ def _ident(who: Node):
 
 # The voucher book's store, room for every relay: the book itself is
 # tests/p2p/test_relay_voucher_db.py's, on its real SQL.
-_ROOMY_BOOK = SimpleNamespace(vouch_relay=lambda client, relay, how, until, places: until,
+_ROOMY_BOOK = SimpleNamespace(vouch_relay=lambda client, relay, how, until, places, at: until,
                               vouched_relays=lambda client: [])
 
 
@@ -1052,6 +1052,60 @@ def test_a_knock_where_the_probe_said_no_settles_through_the_probe():
     first, held, second, reachable, probes = asyncio.run(scene())
     assert (first, held, second) == ("unreachable", "unreachable", "reachable")
     assert reachable and probes == [8801, 8801]
+
+
+def test_forged_requests_while_the_probe_cools_down_ask_it_once():
+    """The probe said no at 8801. A forged request there asks it again; the
+    master's cooldown answers "asked lately", and the loop rests its minute.
+    More forged requests in that minute ask nothing more: one ask per verdict
+    said, never one probe per request."""
+    async def scene():
+        client = _client(8801)
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        probes, rests = [], asyncio.Queue()
+
+        async def probe(port):
+            probes.append(port)
+            if len(probes) == 1:
+                return cc._ProbeResult(False, "master probe failed")
+            return cc._ProbeResult(None, "master probe on cooldown", retry_soon=True, asked_lately=True)
+
+        async def rest(seconds):
+            rests.put_nowait(seconds)
+            if seconds != 20:
+                await client._recheck.wait()
+            client._recheck.clear()
+        client._probe_reachability_via_master, client._rest = probe, rest
+        loop = asyncio.create_task(client._reachability_loop())
+        try:
+            while await asyncio.wait_for(rests.get(), 10) != 6 * 3600:
+                pass                                       # the probe's no said, the cadence's rest
+            client.note_inbound_reachable(8801)
+            assert await asyncio.wait_for(rests.get(), 10) == 60       # asked lately: the minute
+            for _ in range(5):
+                client.note_inbound_reachable(8801)
+                await asyncio.sleep(0.05)
+            return list(probes), client.reachability
+        finally:
+            loop.cancel()
+    assert asyncio.run(scene()) == ([8801, 8801], "unreachable")
+
+
+def test_a_probe_without_vantage_leaves_its_no_standing():
+    """The probe said no at 8801, and the next one found no vantage there (the
+    master away): the last probe that could see decides, so a request naming
+    8801 asks again and turns nothing."""
+    async def scene():
+        client = _client(8801)
+        client._recheck, client._relay_need = asyncio.Event(), asyncio.Event()
+        await client._apply_reachability("unreachable", "master probe failed", 8801, refuted=True)
+        await client._apply_reachability("unknown", "master probe: no vantage answered", 8801,
+                                         refuted=None)
+        client.note_inbound_reachable(8801)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return client.reachable_at(8801), client._recheck.is_set(), client.said[-1]["p2p.reachability"]
+    assert asyncio.run(scene()) == (False, True, "unknown")
 
 
 @pytest.mark.parametrize("verdict, said_at", [

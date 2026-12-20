@@ -3850,14 +3850,18 @@ CREATE TABLE IF NOT EXISTS mail_vouchers (
 -- after its stream carried the node an hour, moves it. At most
 -- relay_admit.MAX_OTHERS peer relays a key at once, the master's place
 -- apart: no relay's count can find the key carried past its bound, whatever
--- another relay does with the voucher it was given. A row lapses with its
--- voucher; a retired key's go at the next signing. Node-local: out of the
--- life-data merge and the share export; a backup carries it (a voucher
--- signed before a restore still lives at its relay).
+-- another relay does with the voucher it was given. `host`/`port`: where the
+-- relay was last dialled, so a restart dials it again whether or not the
+-- DHT's sample names it. A row lapses with its place, another key's too (an
+-- account switched back finds its book). Node-local: out of the life-data
+-- merge and the share export; a backup carries it (a voucher signed before
+-- a restore still lives at its relay).
 CREATE TABLE IF NOT EXISTS relay_vouchers (
     client_key BYTEA NOT NULL CHECK (octet_length(client_key) = 32),
     relay_key BYTEA NOT NULL CHECK (octet_length(relay_key) = 32),
     until TIMESTAMPTZ NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
     PRIMARY KEY (client_key, relay_key)
 );
 

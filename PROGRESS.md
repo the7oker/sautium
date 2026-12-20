@@ -3748,7 +3748,7 @@ announced, listed and relayed there.
   counted only at the port the node names and never taking a verdict away
   (a Host is its sender's to write: narrowed, not closed, B-459; since
   2026-12-20 it never overturns the probe's "no" at that port, asking the
-  probe again instead — still open where the probe has no vantage,
+  probe again instead — still open at a port no probe has said "no" about,
   P2P_NETWORK.md § "The verdict keeps its port").
   Every consumer asks `ChatClient.reachable_at(port)` at the port it names:
   the DHT's gate (`set_verdict`, asked again at every move of the announce
