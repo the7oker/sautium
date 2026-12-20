@@ -192,7 +192,7 @@ class _ArtistReading:
     registers whole kept whole, else the first part of a compound every part
     of which MusicBrainz knows (canon.content.name_parts). That name is then
     resolved to one MusicBrainz artist and written as its name: by name
-    (&↔and, MB's punctuation, the unaccent fold), by alias where the name is
+    (&↔and↔+, MB's punctuation, the unaccent fold), by alias where the name is
     no compound (a compound's alias is a credit's redirect onto a member),
     an inverted "Last, First" by sort name. Several artists of different
     names: the one whose discography holds the file's own album, else the

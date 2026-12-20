@@ -240,11 +240,12 @@ artist read at the artist layer
 (`_ArtistReading`, the owner's three layers, artist → album → track, one
 way: the credit never names it): cleaned, a VA placeholder MB's Various
 Artists, a featuring compound's first part, a name MB registers whole
-kept, a compound every part of which MB knows its first part (its
-joining words in any case since 2026-12-20, CANON-WITH-1 B-516: a tag
-title-cases MB's " with " — "Jeff Golub With Brian Auger" — and was read
-whole while "with" read as Jeff Golub); then ONE MB
-artist, written as its name — by name (&↔and, MB's punctuation, the
+kept (its joining word spelt `&`, `and` or `+`: "Florence And The
+Machine" is "Florence + the Machine"), a compound every part of which MB
+knows its first part (its joining words in any case since 2026-12-20,
+CANON-WITH-1 B-516: a tag title-cases MB's " with " — "Jeff Golub With
+Brian Auger" — and was read whole while "with" read as Jeff Golub); then
+ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
 unaccent fold), by alias where the name is no compound, an inverted
 "Last, First" by sort name. Several candidates: the one whose
 discography holds the copy's album, else whose recording of the file's
@@ -349,7 +350,8 @@ older matcher the pass did not state again is dropped), a slice import
 that names a file's artist (it wakes that artist's pass), an AI verdict,
 the end of an identity migration, and `db_migrate`'s `file_identity_v1`
 and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
-its names in a case other than lowercase).
+its names in a case other than lowercase, or whose `+` spelling MB registers
+whole).
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.

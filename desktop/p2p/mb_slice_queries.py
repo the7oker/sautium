@@ -487,18 +487,19 @@ _MB_PUNCT = str.maketrans({"'": "’", "`": "’", "´": "’",
 
 def _name_variants(name: str) -> list:
     """`name` plus deterministic same-entity spelling variants (mirror of
-    canon/match.py _whole_variants + _mb_spelling): ' & '<->' and ' separator
-    swaps and MB punctuation respelling. Every variant is exact-probed on the
+    canon/match.py _whole_variants + _mb_spelling): ' & '<->' and '<->' + '
+    separator swaps and MB punctuation respelling. Every variant is exact-probed on the
     same indexes — the requester's canon probes these variants locally, so a
     variant the server never matched would be a permanent hole in the slice."""
     n = " ".join(name.split())
     out = [n]
-    amp = re.sub(r"\s+&\s+", " and ", n)
-    if amp != n:
-        out.append(amp)
-    a_nd = re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE)
-    if a_nd != n:
-        out.append(a_nd)
+    for v in (re.sub(r"\s+&\s+", " and ", n),
+              re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE),
+              re.sub(r"\s+(?:&|and)\s+", " + ", n, flags=re.IGNORECASE),
+              re.sub(r"\s+\+\s+", " and ", n),
+              re.sub(r"\s+\+\s+", " & ", n)):
+        if v not in out:
+            out.append(v)
     respelled = n.translate(_MB_PUNCT)
     if respelled != n:
         out.append(respelled)

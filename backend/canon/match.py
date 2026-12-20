@@ -28,19 +28,23 @@ def _exact_mbids(q: str) -> list:
 
 def _whole_variants(name: str) -> list:
     """`name` plus separator-spelling variants that denote the SAME entity:
-    ' & ' <-> ' and '. MB registers many bands under the 'and' spelling
-    ('Jon and Vangelis', 'Gerry and the Pacemakers', 'Nelson Riddle and His
-    Orchestra') while libraries and Last.fm tag them with '&'. Whole-entity
-    matching must see through that so a REGISTERED band is kept whole, never
-    mis-split into its tokens."""
+    ' & ' <-> ' and ' <-> ' + '. MB registers many bands under the 'and'
+    spelling ('Jon and Vangelis', 'Gerry and the Pacemakers', 'Nelson Riddle
+    and His Orchestra') and some under '+' ('Florence + the Machine', 'Mike +
+    The Mechanics') while libraries and Last.fm tag them with '&' or 'and'.
+    Whole-entity matching must see through that so a REGISTERED band is kept
+    whole, never mis-split into its tokens ("+" since 2026-12-20, CANON-WITH-1:
+    a title-cased "Florence And The Machine" is split since then). Mirrored by
+    desktop/p2p/mb_slice_queries._name_variants."""
     n = " ".join(name.split())
     out = [n]
-    amp = re.sub(r"\s+&\s+", " and ", n)
-    if amp != n:
-        out.append(amp)
-    a_nd = re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE)
-    if a_nd != n:
-        out.append(a_nd)
+    for v in (re.sub(r"\s+&\s+", " and ", n),
+              re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE),
+              re.sub(r"\s+(?:&|and)\s+", " + ", n, flags=re.IGNORECASE),
+              re.sub(r"\s+\+\s+", " and ", n),
+              re.sub(r"\s+\+\s+", " & ", n)):
+        if v not in out:
+            out.append(v)
     return out
 
 
@@ -55,7 +59,7 @@ def match_whole_gids(name: str) -> list:
     and matching that would collapse the collaboration onto one member. Registered
     bands carry the '&'/'and' form as their NAME (Jon and Vangelis, Gerry and the
     Pacemakers), so name-match keeps them whole without the trap. Shared by the
-    content `_collab_members` guard and the phantom canon — the &↔and home."""
+    content `_collab_members` guard and the phantom canon — the &↔and↔+ home."""
     seen = []
     for v in _whole_variants(name):
         for r in db_query("SELECT gid::text AS gid FROM mb_artist "
@@ -123,7 +127,7 @@ def _candidates(name: str) -> list:
             if r["gid"] not in seen:
                 seen.add(r["gid"])
                 strong.append(r["gid"])
-    # &↔and whole-entity variants (registered bands spelled with the other separator)
+    # &↔and↔+ whole-entity variants (registered bands spelled with another separator)
     for g in match_whole_gids(name):
         if g not in seen:
             seen.add(g)

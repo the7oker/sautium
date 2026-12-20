@@ -271,9 +271,11 @@ so every title's place in it stays), and no album id travels; announced
 like an identity step, `IDENTITY_RULE` stays 2: `normalize` did not change.
 
 The compound-case step (`compound_case_v1`, 2026-12-20, CANON-WITH-1 B-516)
-reads once more the copies whose tag artist the reading now splits
+reads once more the copies whose tag artist the reading now reads
 otherwise: a joining word is read in any case ("Jeff Golub With Brian
-Auger" is "Jeff Golub", as "… with …" always was), so each of their files
+Auger" is "Jeff Golub", as "… with …" always was), and "+" is a spelling of
+"and"/"&" in a name MusicBrainz registers whole ("Florence And The Machine"
+is "Florence + the Machine", never "Florence"), so each of their files
 goes to the track its identity names through the one settle
 (canon.occurrence.settle_copies, _replay_compound_case) — a track whose
 files all leave it merges into the one they reach, its listens, analysis
@@ -1780,7 +1782,8 @@ def _replay_identities(conn) -> dict:
 
 _TAG_ARTISTS_SQL = """
     SELECT DISTINCT coalesce(nullif(raw_artist, ''), raw_album_artist) AS name FROM {t}
-     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) ~* ' and | with '"""
+     WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) ~* ' and | with | & | [+] '"""
+_MB_NAMED_SQL = "SELECT DISTINCT lower(name) FROM mb_artist WHERE lower(name) = ANY(%s)"
 _COPIES_OF_SQL = """
     SELECT DISTINCT album_variant_id FROM {t}
      WHERE coalesce(nullif(raw_artist, ''), raw_album_artist) = ANY(%s)"""
@@ -1788,21 +1791,29 @@ _COPIES_OF_SQL = """
 
 def _replay_compound_case(conn) -> dict:
     """compound_case_v1 (CANON-WITH-1, B-516): the copies holding a file
-    whose tag artist the case-blind separators split otherwise than the
-    lowercase ones did — "A With B", "A And B" — settled by the one writer:
-    each file on the track its identity names (file_identity, whose reading
-    keeps a name MusicBrainz registers whole), a moved file waking its
-    artists' canon. Idempotent: a copy whose files are where their identity
-    says moves nothing."""
+    whose tag artist this slice reads otherwise — the case-blind separators
+    split it otherwise than the lowercase ones did ("A With B", "A And B"),
+    or a spelling of its joining word as "+" (or of its "+" as "and"/"&") is
+    a name MusicBrainz registers whole (canon.match._whole_variants) —
+    settled by the one writer: each file on the track its identity names
+    (file_identity, whose reading keeps a name MusicBrainz registers whole),
+    a moved file waking its artists' canon. Idempotent: a copy whose files
+    are where their identity says moves nothing."""
     from canon.content import _COLLAB_RE, _COLLAB_SEP
+    from canon.match import _whole_variants
     from canon.occurrence import settle_copies
     from database import get_db_context
     with conn.cursor() as cur:
-        names = set()
+        tags = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_TAG_ARTISTS_SQL.format(t=t))
-            names |= {r[0] for r in cur.fetchall()}
-        names = sorted(n for n in names if _COLLAB_RE.split(n) != re.split(_COLLAB_SEP, n))
+            tags |= {r[0] for r in cur.fetchall()}
+        plus = {n: {v.lower() for v in _whole_variants(n)
+                    if (" + " in v) != (" + " in " ".join(n.split()))} for n in tags}
+        cur.execute(_MB_NAMED_SQL, (sorted(set().union(*plus.values())),))
+        named = {r[0] for r in cur.fetchall()}
+        names = sorted(n for n in tags
+                       if _COLLAB_RE.split(n) != re.split(_COLLAB_SEP, n) or plus[n] & named)
         variants = set()
         for t in ("media_files", "hqp_library_files"):
             cur.execute(_COPIES_OF_SQL.format(t=t), (names,))

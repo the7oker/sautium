@@ -1191,7 +1191,7 @@ def apply_artist(artist_id, name: str, plan: dict = None) -> dict:
                            "recordings": c["recordings"]})
     loose = plan.get("loose")
     if loose and checked:
-        verdict, _target = _trackonly_verdict(aid, name, loose["artist_mbid"], loose["hits"])
+        verdict, _target = _trackonly_verdict(aid, loose.get("name", name), loose["artist_mbid"], loose["hits"])
         if verdict is confirm.WAIT:
             st["waiting"] = True
         if verdict is not True:
@@ -3015,9 +3015,17 @@ def _split_collab(artist_id, name: str, members: list, plan: dict) -> dict:
         db.commit()
     finally:
         db.close()
+    # The loose residue binds under the MBID of the member its recordings
+    # name: on a node fed by slices MusicBrainz is asked by that member's
+    # name, never the row's, which no member's strings bear out (the answer
+    # would refute the pair for good)
+    member = {str(m): n for n, m in members if m}
+    loose = plan.get("loose")
     return {**plan, "artist_mbids": [],
             "albums": [{**a, "artist_mbid": None} for a in plan["albums"]],
-            "lifts": [{**c, "artist_mbid": None} for c in plan["lifts"]]}
+            "lifts": [{**c, "artist_mbid": None} for c in plan["lifts"]],
+            "loose": ({**loose, "name": member[str(loose["artist_mbid"])]}
+                      if loose and str(loose["artist_mbid"]) in member else None)}
 
 
 def split_collaborations(dry_run: bool = False) -> dict:
@@ -3110,13 +3118,16 @@ def assign_name_exact(artist_ids: list, waiting: set = None) -> int:
     its mbid at confidence 'name_exact'. No rename, no stealing an mbid another
     artist holds (DO NOTHING) — name-only evidence stays humble. The uniqueness
     guard is the safety net against the legacy experiments' failure mode: a namesake
-    collision (or an accent-collapse onto two entities) is skipped, not guessed."""
+    collision (or an accent-collapse onto two entities) is skipped, not guessed.
+    A collaboration whose members a split recorded takes none: its name is often
+    an alias MusicBrainz redirects onto a member, and the MBIDs are the members'."""
     if not artist_ids:
         return 0
     rows = db_query(f"""
         SELECT a.id::text AS id, a.name FROM artists a
         WHERE a.id::text = ANY(%(ids)s)
           AND NOT EXISTS (SELECT 1 FROM artist_mbids am WHERE am.artist_id = a.id)
+          AND a.verification_status IS DISTINCT FROM 'verified_collab'
           AND NOT {mb_answers.WAITING_SQL.format(subject='owned_artist', key='a.id::text')}
     """, {"ids": [a for a in artist_ids if a not in (waiting or ())]})
     n = 0

@@ -261,6 +261,60 @@ def test_a_name_musicbrainz_registers_whole_stays_whole_in_any_case(node):
         assert [t for _n, t, _r in _rip(cur)] == whole
 
 
+def _scan_song(folder: str, artist: str, title: str, n: int = 1) -> None:
+    import scanner
+    from config import settings
+    root = f"{settings.music_library_path}/{folder}"
+    scanner.import_metadata([(root, {
+        "file_path": f"{root}/{n:02d}. {title}.flac", "title": title, "artist": artist,
+        "album_artist": None, "album": folder.rsplit("/", 1)[-1], "track_number": n, "disc_number": 1,
+        "duration_seconds": 240.0, "file_format": "FLAC", "is_lossless": True, "sample_rate": 44100,
+        "bit_depth": 16})], sink=scanner.LOCAL_FILES, stats={})
+
+
+def _track_of(cur, title: str) -> str:
+    cur.execute("SELECT track_id::text AS t FROM media_files WHERE raw_track_name = %s", (title,))
+    return cur.fetchone()["t"]
+
+
+def _and_amp_only(name: str) -> list:
+    """canon.match._whole_variants as it was before 2026-12-20: & and "and"."""
+    n = " ".join(name.split())
+    out = [n]
+    for v in (re.sub(r"\s+&\s+", " and ", n), re.sub(r"\s+and\s+", " & ", n, flags=re.IGNORECASE)):
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def test_a_band_musicbrainz_spells_with_a_plus_is_kept_whole_and_taken_back_at_the_start(node, monkeypatch):
+    """"Florence + the Machine" is MusicBrainz's band; "Florence" and "The
+    Machine" are artists too. A tag "Florence And The Machine" (split since
+    the joining words are read in any case) or "Florence & The Machine" is
+    the band, never "Florence": "+" is one more spelling of the joining word
+    of a name MusicBrainz registers whole (canon.match._whole_variants). A
+    node that read "Florence & The Machine" as "Florence" before takes its
+    file back at compound_case_v1, through the one settle; a second start
+    moves nothing."""
+    from canon import match
+    from uuid_utils import track_uuid
+    with _cur(node) as cur:
+        s = Slice(cur.connection.cursor())
+        for name in ("Florence", "The Machine", "Florence + the Machine"):
+            s.artist(mbid(), name)
+        with monkeypatch.context() as m:
+            m.setattr(match, "_whole_variants", _and_amp_only)
+            _scan_song("Florence & The Machine/Lungs", "Florence & The Machine", "Dog Days Are Over")
+        assert _track_of(cur, "Dog Days Are Over") == str(track_uuid("Dog Days Are Over", "Florence"))
+        _scan_song("Florence And The Machine/Ceremonials", "Florence And The Machine", "Shake It Out")
+        assert _track_of(cur, "Shake It Out") == str(track_uuid("Shake It Out", "Florence + the Machine"))
+
+        st = _start(node)
+        assert (st["names"], st["asked"], st["moved"]) == (2, 2, 1)
+        assert _track_of(cur, "Dog Days Are Over") == str(track_uuid("Dog Days Are Over", "Florence + the Machine"))
+        assert _start(node)["moved"] == 0
+
+
 # -- a compound the reading keeps whole and the content splits ------------------
 
 def test_a_compound_its_files_name_is_bound_by_its_own_plan_once(node):
@@ -293,6 +347,35 @@ def test_a_compound_its_files_name_is_bound_by_its_own_plan_once(node):
         cur.execute("SELECT last_mb_sync IS NOT NULL AS stamped FROM artists WHERE id = %s", (compound,))
         assert cur.fetchone()["stamped"]
         assert _canon(take_arriving=True)["split"] == 0
+
+
+def test_a_split_row_takes_no_member_s_mbid_by_name_and_its_loose_tracks_are_asked_by_the_member(node):
+    """A collaboration the split recorded is never given a member's MBID by
+    the name tier, though MusicBrainz holds its name as an alias of that
+    member (a credit's redirect); its loose residue, bound under a member's
+    MBID, is asked of MusicBrainz by that member's name, never the row's
+    (on a node fed by slices the row's name would refute the pair for good).
+    Both reachable since the pass applies a split row's own plan."""
+    from canon import content
+    from uuid_utils import artist_uuid
+    name = "Jeff Golub & Brian Augur"
+    with _cur(node) as cur:
+        _catalogue(Slice(cur.connection.cursor()))
+        _artists(cur)
+        _scan(range(1, 12), name)
+        _canon(take_arriving=True)
+        compound = str(artist_uuid(name))
+        # an MB artist no row here holds, whose alias is the row's name
+        Slice(cur.connection.cursor()).artist(mbid(), "Golub Augur Duo", aliases=(name,))
+        assert content.assign_name_exact([compound]) == 0
+        cur.execute("SELECT count(*) AS n FROM artist_mbids WHERE artist_id = %s", (compound,))
+        assert cur.fetchone()["n"] == 0
+        members = [("Jeff Golub", JEFF), ("Brian Auger", BRIAN)]
+        plan = {"albums": [], "lifts": [], "artist_mbids": [JEFF], "loose": {"artist_mbid": JEFF, "hits": []}}
+        assert content._split_collab(compound, name, members, plan)["loose"] == {
+            "artist_mbid": JEFF, "hits": [], "name": "Jeff Golub"}
+        assert content._split_collab(compound, name, members, {**plan, "loose": {
+            "artist_mbid": CROSS, "hits": []}})["loose"] is None
 
 
 # -- a node that read the rip before: compound_case_v1 ---------------------------
