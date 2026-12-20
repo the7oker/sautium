@@ -322,8 +322,8 @@ below bind with or without it.
    expose to the public internet** — the launcher's sync server
    (random port 20000–29999, UPnP-mapped) and the Docker peer app
    (`backend/p2p_app.py`, port 8801 — mapped by the node itself on host
-   networking, else `python -m desktop.portmap map 8801` or a manual
-   forward; both map only a port answering as the peer surface).
+   networking, else `python -m desktop.portmap map 8801 --keep` or a
+   manual forward; both map only a port answering as the peer surface).
    Self-signed TLS **pinned to the node key** (the cert carries the
    node's Ed25519 signature over its own TLS key — `peer_auth`
    binding extension; peer clients verify it on every handshake, so

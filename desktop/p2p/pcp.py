@@ -11,9 +11,9 @@ v2 on 5351.
 
 MAP is self-addressed by design: the internal address is the packet's
 source, so a client can only open its own ports — no third-party
-poisoning surface. Lifetimes are finite and refreshed by the caller
-(portmap --keep, the future dual-stack reachability loop); lifetime 0
-revokes.
+poisoning surface. Lifetimes are finite and refreshed by the caller (the
+future dual-stack reachability loop; `portmap map --pcp` asks once, for
+DEFAULT_LIFETIME, and nothing renews or follows it); lifetime 0 revokes.
 """
 
 import ipaddress

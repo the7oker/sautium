@@ -583,6 +583,10 @@ def test_the_launcher_starts_the_watch_beside_the_keeper_and_stops_it():
     assert "AddressWatch(self._lan_moved).run()" in source
     assert "self._upnp_renewal_task, self._address_watch_task," in source       # cancelled at the stop
     assert "keep_mapped(self._http_port, self._mapping_changed, self._mapping_followed)" in source
+    # B-474: the keeper is said before the watch can hear a move — a move
+    # while the first mapping is made is the keeper's alone to tell
+    assert source.index("self._upnp.will_keep()") < source.index("AddressWatch(self._lan_moved).run()") \
+        < source.index("self._upnp.open_ports")
 
 
 def _main(monkeypatch):
@@ -617,6 +621,27 @@ def test_a_host_networked_node_follows_a_move(monkeypatch, keeper):
     source = inspect.getsource(main)
     assert "AddressWatch(_lan_moved).run()" in source and \
         "keep_mapped(_listen_port(), _peer_port_mapped, _peer_port_followed)" in source
+
+
+def test_a_host_networked_node_says_its_keeper_before_it_waits_for_the_surface(monkeypatch):
+    """B-474's second window: the Docker node's watch hears a move while
+    its peer surface is not ready yet, or while the first mapping is made —
+    the keeper is said before the first await, so that move is the keeper's
+    first round's to tell, never the runtime's as well."""
+    main = _main(monkeypatch)
+    calls = Calls(True)
+    monkeypatch.setattr(main, "_upnp", calls)
+    monkeypatch.setattr(main, "_peer_ready", asyncio.Event())
+
+    async def scene():
+        task = asyncio.create_task(main._map_peer_port())
+        await _settle()
+        said = list(calls.said)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return said
+    assert asyncio.run(scene()) == ["will_keep"]                       # and then it waits for the surface
 
 
 def _dht(monkeypatch):

@@ -254,6 +254,7 @@ The key modules, each with the document that holds its record (that doc's
 | `desktop/p2p/terms.py` + `desktop/p2p/TERMS.md` | the network's data terms: the text, its hash, the statement a lyric pull carries | P2P_NETWORK |
 | `backend/withhold.py` | `python -m withhold`: the records this node does not serve | P2P_NETWORK |
 | `desktop/p2p/upnp_service.py` + `desktop/p2p/lan_address.py` | the router's mapping of the peer port, and the LAN address it follows | P2P_NETWORK |
+| `desktop/portmap.py` | a bridge-networked node's peer port mapped from its host (`map --keep`: the same keeper) | P2P_NETWORK, NODE-RUNTIME |
 | `desktop/p2p/chat_client.py` | the client half of chat, on both runtimes | P2P_NETWORK |
 | `desktop/p2p/node_hints.py` | the capability directory: what a node reads, when it lists itself | P2P_NETWORK |
 | `desktop/p2p/diag_worker.py` + `backend/diag_node.py` | support diagnostics on a node | P2P_NETWORK |

@@ -1,7 +1,7 @@
 """Open a port on the router from the command line (Windows / macOS / Linux).
 
     python -m desktop.portmap status
-    python -m desktop.portmap map 27846
+    python -m desktop.portmap map 8801 --keep
     python -m desktop.portmap list
     python -m desktop.portmap unmap 27846
 
@@ -10,9 +10,15 @@ discovery is SSDP multicast, which does not survive the container's bridge
 network (nor, on Windows, the WSL VM behind it), so the mapping has to be
 requested from the host — that is what this does.
 
-Mappings are attempted as permanent first; routers that reject a zero lease
-get LEASE_DURATION and the command says so, because such a mapping silently
-expires and has to be refreshed (`--keep` does that in the foreground).
+A mapping is asked for the node's own lease (LEASE_DURATION, ten minutes)
+and never for good: a permanent mapping outlives the command, and once this
+machine's LAN address moves it leads to whoever holds the address next
+(B-475). So it lapses unless `--keep` holds it: that runs the node's own
+keeper (UPnPService) in the foreground — renewed at RENEW_RATIO, and moved
+with this machine's address as the system says it moves (AddressWatch):
+the old mapping removed where the router lets the new address remove it,
+the same external port asked for again, and no other. The mapping lives
+only while the keeper runs.
 
 SAFETY: only the peer surface may face the internet (the Security Posture
 section in CLAUDE.md). A TCP port is mapped only when it answers /health
@@ -23,21 +29,17 @@ mapping is never the LAN beacon's port.
 """
 
 import argparse
+import asyncio
+import logging
 import socket
 import sys
-import time
 
+from desktop.p2p.lan_address import AddressWatch
 from desktop.p2p.lan_discovery import LAN_DISCOVERY_PORT
 from desktop.p2p.upnp_service import (
-    HAS_UPNP, LEASE_DURATION, RENEW_RATIO, PermanentOnly, add_mapping, answers_as_peer_surface,
+    HAS_UPNP, LEASE_DURATION, RENEW_RATIO, PermanentOnly, UPnPService, add_mapping, answers_as_peer_surface,
     discover_igd, held_elsewhere, lan_address, list_mappings,
 )
-
-# A permanent mapping still dies with a router reboot; --keep re-asserts it
-# on this cadence (add_mapping is idempotent) so the dead window after a
-# reboot is minutes, not "until someone notices" — the master's 8801 was
-# down for days exactly that way (2026-08-20, found by an external probe).
-PERMANENT_REASSERT_SECONDS = 15 * 60
 
 
 def _igd_or_exit():
@@ -105,7 +107,7 @@ def cmd_map(args) -> None:
             sys.exit("No default gateway found for PCP.")
         proto_num = pcp_mod.PROTO_UDP if args.udp else pcp_mod.PROTO_TCP
         res = pcp_mod.map_port(gw, port, protocol=proto_num, external_port=external,
-                               lifetime=args.lease or pcp_mod.DEFAULT_LIFETIME)
+                               lifetime=pcp_mod.DEFAULT_LIFETIME)
         if res is None:
             sys.exit(f"No PCP server on {gw}:5351.")
         if not res.success:
@@ -121,23 +123,12 @@ def cmd_map(args) -> None:
         sys.exit(f"{external}/{proto} on the router leads to {held[0]}:{held[1]} - it is "
                  f"not this port's to take. Choose another with --external, or remove "
                  f"that mapping first.")
-    lease = args.lease
-    permanent = lease == 0
     try:
-        if not add_mapping(u, external, port, proto, lease, args.name):
-            if permanent:
-                # Many routers reject a zero (indefinite) lease outright.
-                lease = LEASE_DURATION
-                permanent = False
-                if not add_mapping(u, external, port, proto, lease, args.name):
-                    sys.exit(f"Router refused to map {external}/{proto}. Another "
-                             f"device may already hold that external port - try "
-                             f"--external with a different number.")
-            else:
-                sys.exit(f"Router refused to map {external}/{proto}.")
+        if not add_mapping(u, external, port, proto, LEASE_DURATION, args.name):
+            sys.exit(f"Router refused to map {external}/{proto}.")
     except PermanentOnly:
         sys.exit(f"Router maps {external}/{proto} only for good (UPnP error 725), "
-                 f"not for the {lease}s asked - nothing mapped.")
+                 f"not for the {LEASE_DURATION}s asked - nothing mapped.")
 
     here = lan_address(u)
     print(f"mapped {u.externalipaddress()}:{external}/{proto} -> "
@@ -159,35 +150,38 @@ def cmd_map(args) -> None:
             print(f"           netsh advfirewall firewall add rule "
                   f'name="Sautium P2P (TCP {port})" dir=in action=allow '
                   f"protocol=TCP localport={port} profile=any")
-    if permanent:
-        print("lease: permanent (survives until removed or the router reboots)")
-        if not args.keep:
-            return
-        every = PERMANENT_REASSERT_SECONDS
-        print(f"       holding it open anyway, re-asserting every {every}s so "
-              f"a router reboot costs minutes, not days (Ctrl-C to stop)")
-    else:
-        print(f"lease: {lease}s - this router refused a permanent mapping, "
-              f"so it expires")
-        if not args.keep:
-            print(f"       re-run this command before it lapses, or use "
-                  f"--keep to hold it open")
-            return
-        every = max(60, int(lease * RENEW_RATIO))
-        print(f"       holding it open, refreshing every {every}s "
-              f"(Ctrl-C to stop)")
+    if not args.keep:
+        print(f"lease: {LEASE_DURATION}s - it lapses then. Re-run this command before it does, "
+              f"or use --keep to hold it open and follow this machine's address as it moves.")
+        return
+    print(f"lease: {LEASE_DURATION}s, renewed every {int(LEASE_DURATION * RENEW_RATIO)}s and moved with "
+          f"this machine's address as it moves (Ctrl-C to stop)")
     try:
-        while True:
-            time.sleep(every)
-            if add_mapping(u, external, port, proto, lease, args.name):
-                continue
-            # Router rebooted or dropped the IGD session — rediscover once.
-            u = discover_igd()
-            if u is None or not add_mapping(u, external, port, proto, lease,
-                                            args.name):
-                sys.exit("lost the mapping and could not restore it")
+        asyncio.run(_keep(u, port, external, proto, args.name))
     except KeyboardInterrupt:
-        print("\nstopped refreshing (the mapping stays until its lease ends)")
+        print(f"\nstopped renewing (the mapping lapses within {LEASE_DURATION}s)")
+
+
+async def _keep(u, port: int, external: int, proto: str, name: str) -> None:
+    """--keep: the mapping just made, held by the node's own keeper — the
+    same external port alone (declared), a TCP one only while the port
+    answers as the peer surface (asked before every map, as a node asks
+    it), and followed as this machine's address moves. What it does is
+    said in the keeper's own lines."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    keeper = UPnPService(ports=[port], declared=lambda: external, protocol=proto, description=name,
+                         gate=(lambda: answers_as_peer_surface(port)) if proto == "TCP" else None)
+
+    async def moved(old, new):
+        if new is not None:
+            keeper.address_moved()
+    keeper.will_keep()
+    watch = asyncio.create_task(AddressWatch(moved).run())
+    try:
+        await asyncio.to_thread(keeper.open_ports, u)
+        await keeper.keep_mapped(port, lambda ext: None)
+    finally:
+        watch.cancel()
 
 
 def cmd_unmap(args) -> None:
@@ -221,11 +215,10 @@ def main(argv=None) -> None:
     m.add_argument("--external", type=int,
                    help="external port (default: same as local)")
     m.add_argument("--udp", action="store_true", help="map UDP instead of TCP")
-    m.add_argument("--lease", type=int, default=0,
-                   help="lease seconds; 0 = permanent (default)")
     m.add_argument("--name", default="", help="description shown on the router")
     m.add_argument("--keep", action="store_true",
-                   help="stay running and refresh a non-permanent lease")
+                   help="stay running: renew the lease and follow this "
+                        "machine's address as it moves")
     m.set_defaults(func=cmd_map)
 
     un = sub.add_parser("unmap", help="remove a mapping")

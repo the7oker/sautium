@@ -488,6 +488,11 @@ async def _map_peer_port() -> None:
     if not _upnp.is_available:
         logger.info("UPnP: miniupnpc not installed — the peer port is not mapped")
         return
+    # Before the first await: the LAN address's watch, started after this
+    # task, tells every move to the keeper from its first word on
+    # (_lan_moved) — one heard while the surface is not ready yet or the
+    # open runs is the keeper's first round's to follow and tell
+    _upnp.will_keep()
     await _peer_ready.wait()
     if await asyncio.to_thread(_upnp.open_ports):
         _peer_port_mapped(_announce_port())
@@ -518,10 +523,10 @@ async def _lan_moved(old: Optional[str], new: Optional[str]) -> None:
     """The address this host's default route leaves from moved
     (desktop/p2p/lan_address.AddressWatch): what was set up at the old one
     is set up at the new. The LAN beacon goes out from it now; the router's
-    mapping follows in its keeper, which then re-announces and asks the
-    verdict (_peer_port_followed) — with no keeper running, both are asked
-    here. No default route is nowhere to set anything up: the next route is
-    a move again."""
+    mapping follows in its keeper — running, or to run (_map_peer_port) —
+    which then re-announces and asks the verdict (_peer_port_followed);
+    with no keeper (no miniupnpc), both are asked here. No default route is
+    nowhere to set anything up: the next route is a move again."""
     if new is None:
         return
     if _lan_discovery is not None:

@@ -137,3 +137,27 @@ def test_a_router_that_maps_only_for_good_is_said_and_given_no_lease_it_refused(
     server.shutdown()
     assert str(said.value) == f"Router maps {port}/TCP only for good (UPnP error 725), not for the 600s asked - " \
         "nothing mapped."
+
+
+def test_the_router_is_asked_for_the_nodes_lease_and_never_for_good(monkeypatch, tmp_path, capsys):
+    """B-475: a mapping for good outlives the command, and once this
+    machine's address moves it leads to whoever holds that address next. The
+    node's own lease is asked, and the command says it lapses unless kept."""
+    leases = []
+
+    class Igd:
+        lanaddr = "127.0.0.1"
+
+        def externalipaddress(self):
+            return "192.0.2.1"
+    monkeypatch.setattr(portmap, "_igd_or_exit", lambda: Igd())
+    monkeypatch.setattr(portmap, "held_elsewhere", lambda *_a: None)
+    monkeypatch.setattr(portmap, "add_mapping", lambda _u, ext, port, proto, lease, name: leases.append(lease) or True)
+    server = _serve({"type": "sautium-peer"}, tls_dir=tmp_path)
+    port = server.server_address[1]
+    portmap.main(["map", str(port)])
+    server.shutdown()
+    assert leases == [portmap.LEASE_DURATION] == [600]
+    assert "lease: 600s - it lapses then." in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        portmap.main(["map", str(port), "--lease", "0"])                # no permanent mapping to ask for
