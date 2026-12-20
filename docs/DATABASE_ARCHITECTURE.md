@@ -482,7 +482,10 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   its albums hold (on a node fed by slices as MusicBrainz confirms them),
   after the residue's binds, and in the seed's and a share's import
   (`seed_import.fold_phantom_mints`: the imported rows' groups that no copy
-  holds, B-262). The editions step's re-key of a whole album is the same
+  holds, B-262); once over every group at a start, `db_migrate`'s
+  `group_rows_v1` (the pairs standing: an owned album beside its group's
+  phantom of another key, and two phantoms of one group the phantom
+  layer's restore of 2026-09-01 left). The editions step's re-key of a whole album is the same
   merge (`identity.recanonicalize_album_variants`: until then a fresh row,
   the source's tracklist, genres, descriptions and sessions' origin left
   behind). On a node fed by slices a collaboration its split recorded is

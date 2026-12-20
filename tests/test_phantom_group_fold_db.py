@@ -699,3 +699,43 @@ def test_a_row_another_author_gave_or_the_ai_canon_grouped_is_never_folded(cur, 
     assert {r["id"] for r in _group_rows(cur, judged_group)} == {judged, beside}
     cur.execute("SELECT 1 FROM albums WHERE id = %s", (mint,))
     assert cur.fetchone() is None
+
+
+def test_the_start_folds_the_groups_rows_standing_once(cur, library):
+    """group_rows_v1 on the master's two kinds of pairs: an owned album the
+    canon bound to its group beside the group's phantom of another key
+    ("New Age of Earth": the copy's album keyed by Ashra, the phantom by Ash
+    Ra Tempel, its slots on the copy's tracks, a listen on them), and two
+    phantoms of one group the restore of 2026-09-01 left, their tracks
+    shared. One row a group, every listen where it was; a second start
+    folds nothing."""
+    import db_migrate
+    owned_group, restored = str(uuid.uuid4()), str(uuid.uuid4())
+    owned, owned_tracks = _mint(cur, owned_group, artist_name="Ashra")
+    phantom, _ = _mint(cur, owned_group, artist_name="Ash Ra Tempel")
+    cur.execute("DELETE FROM album_tracks WHERE album_id = %s", (owned,))
+    cur.execute("UPDATE album_tracks SET track_id = t.o FROM (SELECT unnest(%s::uuid[]) AS o, "
+                "generate_series(1, %s) AS n) t WHERE album_id = %s AND position = t.n",
+                (owned_tracks, len(owned_tracks), phantom))
+    cur.execute("UPDATE albums SET mb_match_confidence = 'positional' WHERE id = %s", (owned,))
+    _copy(cur, owned, "/music/ashra/New Age of Earth")
+    _listen(cur, owned_tracks[0])
+    first, shared = _mint(cur, restored, artist_name="Aaron Neville")
+    second = str(uuid.uuid4())
+    cur.execute("INSERT INTO albums (id, title, musicbrainz_id) VALUES (%s, 'Soul Love', %s)", (second, restored))
+    cur.execute("INSERT INTO album_artists (album_id, artist_id, role) "
+                "SELECT %s, artist_id, role FROM album_artists WHERE album_id = %s", (second, first))
+    cur.execute("INSERT INTO album_tracks (album_id, track_id, disc, position) "
+                "SELECT %s, track_id, disc, position FROM album_tracks WHERE album_id = %s", (second, first))
+    _listen(cur, shared[1])
+    before = _life(cur)
+
+    st = db_migrate._fold_group_rows()
+
+    assert st["pairs"] == 2
+    assert [r["id"] for r in _group_rows(cur, owned_group)] == [owned]
+    assert [(n, t) for n, t, _ in _slots(cur, owned)] == list(enumerate(owned_tracks, 1))
+    assert [r["id"] for r in _group_rows(cur, restored)] == [min(first, second)]
+    assert [(n, t) for n, t, _ in _slots(cur, min(first, second))] == list(enumerate(shared, 1))
+    assert _life(cur) == {**before, "albums": before["albums"] - 2}
+    assert db_migrate._fold_group_rows()["pairs"] == 0
