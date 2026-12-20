@@ -504,6 +504,9 @@ const out = {
   sdm48: row(sdm, plays(12288000, 48000)),
   paused: row(pcm, { ...plays(705600, 44100), state: 'paused' }),
   explicit: row(explicit, plays(705600, 44100)),
+  adaptive: row(explicit, plays(352800, 44100)),
+  external: row(pcm, { state: 'stopped', hqplayer_plays: true, active_rate: 705600, source: 'external',
+                       output: { type: 'hqplayer' } }),
   stopped: row(pcm, { state: 'stopped', output: { type: 'hqplayer' } }),
   stoppedSaying: row(pcm, { state: 'stopped', active_rate: 705600 }),
   elsewhere: row(pcm, { state: 'playing', src_rate: 44100, output: { type: 'dlna' } }),
@@ -519,14 +522,18 @@ const look = () => ({ beside: beside.textContent, hz: mark.dataset.hqpRateMark, 
                       writes: { ...writes } });
 out.live = [];
 for (const st of [plays(705600, 44100), plays(705600, 44100), plays(768000, 48000), { state: 'stopped' }]) {
-  paintHqpRateRow(picker, hqpRateRow(pcm, st));
+  paintHqpRateRow(picker, hqpRateRow(pcm, st), true);
   out.live.push(look());
 }
+// A status that makes the screen read HQPlayer again: the text at once, the
+// mark left to the redraw
+paintHqpRateRow(picker, hqpRateRow(pcm, plays(768000, 48000)), false);
+out.reading = look();
 // Where HQPlayer lists no rates to pick: the row's value is the rate
 const alone = { state: { rate: 0 }, rates: rates() };
 out.readout = [];
 for (const st of [plays(705600, 44100), { state: 'stopped' }]) {
-  paintHqpRateRow(reading, hqpRateRow(alone, st));
+  paintHqpRateRow(reading, hqpRateRow(alone, st), true);
   out.readout.push(readout.textContent);
 }
 process.stdout.write(JSON.stringify(out));
@@ -538,22 +545,28 @@ def test_the_rate_row_names_the_rate_hqplayer_plays_at_beside_auto_and_follows_e
     picker's auto entry is the one set and a track plays (or is paused), the
     rate HQPlayer's output runs at — the player status's `active_rate` — is
     plain text before the control, named by fmtRateLabel: "705.6 kHz" in
-    PCM, "DSD256" in SDM. Nothing beside an explicit rate, while stopped
-    (whatever a stopped Status says), while another output plays, or before
-    the first status. Each status paints it in place, only where it changed;
-    the row's headroom mark is read at the same rate, and where HQPlayer
-    lists no rates to pick the row's value is that rate."""
+    PCM, "DSD256" in SDM — and while another app's track plays under the
+    node's stopped spot (`hqplayer_plays`). Nothing beside an explicit rate,
+    while stopped (whatever a stopped Status says), while another output
+    plays, or before the first status. Each status paints it in place, only
+    where it changed; the row's headroom mark is read at the rate that plays,
+    else the rate set (the server's setting), and waits for the redraw where
+    the status makes the screen read HQPlayer again; where HQPlayer lists no
+    rates to pick the row's value is that rate."""
     out = _run(RATE_DRIVER % {"escape": _function("escapeHtml(s)"), "fmt": _function("fmtRateLabel(hz)"),
                               "range": _function("hqpSpeedRange(lo, hi)"),
                               "mark": _function("hqpHeadroomMark(entry, { onlyShort = false } = {})"),
                               "row": _function("hqpRateRow(s, status)"),
-                              "paint": _function("paintHqpRateRow(root, row)")})
+                              "paint": _function("paintHqpRateRow(root, row, withMark)")})
     assert out["pcm"]["beside"] == "705.6 kHz" and out["pcm"]["hz"] == 705600
     assert out["pcm"]["mark"].endswith("1.3×</span>")               # the mark at the rate that plays
     assert out["sdm"]["beside"] == "DSD256" and out["sdm48"]["beside"] == "DSD256 (48k)"
     assert out["paused"]["beside"] == "705.6 kHz"
     assert out["explicit"]["beside"] == "" and out["explicit"]["hz"] == 705600
-    assert out["explicit"]["mark"] == out["pcm"]["mark"]           # an explicit rate's mark is its own
+    assert out["explicit"]["mark"] == out["pcm"]["mark"]
+    # under HQPlayer's adaptive output rate a track plays under the rate set: the mark is the rate that plays
+    assert (out["adaptive"]["beside"], out["adaptive"]["hz"], out["adaptive"]["readout"]) == ("", 352800, "352.8 kHz")
+    assert out["external"]["beside"] == "705.6 kHz" and out["external"]["hz"] == 705600
     for nothing in ("stopped", "stoppedSaying", "elsewhere", "down", "before"):
         assert out[nothing] == {"beside": "", "readout": "—", "hz": 0, "mark": ""}, nothing
     assert out["listless"]["beside"] == ""                         # no list: Auto is not known to be set
@@ -563,6 +576,7 @@ def test_the_rate_row_names_the_rate_hqplayer_plays_at_beside_auto_and_follows_e
     # the same status twice writes nothing
     assert out["live"][0]["writes"] == out["live"][1]["writes"] == {"beside": 1, "readout": 0, "mark": 1}
     assert out["live"][3]["writes"] == {"beside": 3, "readout": 0, "mark": 3}
+    assert (out["reading"]["beside"], out["reading"]["hz"], out["reading"]["mark"]) == ("768 kHz", "0", "")
     assert out["readout"] == ["705.6 kHz", "—"]
 
 
@@ -580,6 +594,9 @@ def test_the_rate_text_stands_before_the_control_which_keeps_saying_auto():
             "${knobTrigger('rate', 'hqpRate')}`") in rate
     assert "options: (s.rates || []).map(r => ({ id: r.index, label: r.rate ? fmtRateLabel(r.rate) : 'Auto'," in SOURCE
     listener = _renderer_part("\n    const onDiagnosis = (e) => {\n", "\n    };\n")
-    assert "if (lastState) paintHqpRateRow(screen, hqpRateRow(lastState, e.detail));" in listener
+    assert "if (lastState) paintHqpRateRow(screen, hqpRateRow(lastState, statusMet), !reload);" in listener
+    assert listener.index("paintHqpRateRow(") < listener.index("if (reload) load();")
+    # a redraw names the rate by the last status the screen met, never a status the page no longer holds
+    assert "const rateRow = hqpRateRow(s, statusMet);" in SOURCE
     css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
     assert ".hqp-row.hqp-rate-row { grid-template-columns: auto minmax(0, 1fr) auto; }" in css

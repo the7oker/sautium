@@ -1573,9 +1573,10 @@ def test_hqplayers_limiter_count_reaches_the_status(fake, listens):
 def test_the_rate_hqplayers_output_runs_at_reaches_the_status(fake, output):
     """B-522: the player status carries the rate HQPlayer's output runs at
     (its Status's `active_rate`) while HQPlayer says one, for the HQPlayer
-    screen's Rate row: the next track, whose 48 kHz source takes Auto's
-    output from 705.6 to 768 kHz, moves it, and a stop — where HQPlayer says
-    0 (Desktop 6.1.1's Status, the probe of 2026-10-11) — takes it off."""
+    screen's Rate row: the next track, a 48 kHz source, with the fake's
+    output set to 768 kHz as HQPlayer's Auto takes it from 705.6, moves it
+    beside the source; a stop, the fake set to say 0 as HQPlayer does
+    (Desktop 6.1.1's Status, the probe of 2026-10-11), takes it off."""
     mgr, b = output
     fake.sources.update({"A/01.flac": (44100, False), "A/02.flac": (48000, False)})
     said = lambda: (mgr._latest_status.get("src_rate"), mgr._latest_status.get("active_rate"))  # noqa: E731

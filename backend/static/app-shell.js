@@ -11050,18 +11050,20 @@
 
   // The rate HQPlayer's output runs at, where the Rate row names it (B-522):
   // the player status's `active_rate`, HQPlayer's own Status word, while a
-  // track plays or is paused (stopped, HQPlayer says 0). While the auto entry
-  // is the one set, the rate stands as plain text before the control, which
-  // keeps saying "Auto"; an explicit rate says itself, nothing beside it.
-  // Where HQPlayer lists no rates to pick from, the rate is the row's value.
-  // The row's headroom mark is read at the rate set or, on Auto, at the one
-  // that plays: all three name one rate.
+  // track plays or is paused — the node's, or another app's under the node's
+  // stopped spot (`hqplayer_plays`); stopped, HQPlayer says 0. While the auto
+  // entry is the one set, the rate stands as plain text before the control,
+  // which keeps saying "Auto"; an explicit rate says itself, nothing beside
+  // it. Where HQPlayer lists no rates to pick from, the rate is the row's
+  // value. The row's headroom mark is read at the rate that plays, else at
+  // the rate set — where the server reads its setting (routers.hqplayer
+  // _headroom): all three name one rate.
   function hqpRateRow(s, status) {
     const st = s.state || {};
     const set = (s.rates || []).find(r => r.index === st.rate);
-    const plays = status && (status.state === 'playing' || status.state === 'paused')
-      ? status.active_rate || 0 : 0;
-    const hz = (set && set.rate) || plays;
+    const sounds = status && (status.state === 'playing' || status.state === 'paused' || status.hqplayer_plays);
+    const plays = sounds ? status.active_rate || 0 : 0;
+    const hz = plays || (set && set.rate) || 0;
     return {
       beside: set && !set.rate && plays ? fmtRateLabel(plays) : '',
       readout: plays ? fmtRateLabel(plays) : '—',
@@ -11070,13 +11072,16 @@
     };
   }
   // Drawn again in place at each status, only where it changed: the text
-  // comes and goes in the room before the control, which stays where it is
-  function paintHqpRateRow(root, row) {
+  // comes and goes in the room before the control, which stays where it is.
+  // The mark waits for the redraw (`withMark` false) where the status makes
+  // the screen read HQPlayer again: its headroom is the source's it was read
+  // for, and a new source's comes with that read.
+  function paintHqpRateRow(root, row, withMark) {
     const beside = root.querySelector('[data-hqp-rate-now]');
     if (beside && beside.textContent !== row.beside) beside.textContent = row.beside;
     const readout = root.querySelector('[data-hqp-rate-readout]');
     if (readout && readout.textContent !== row.readout) readout.textContent = row.readout;
-    const mark = root.querySelector('[data-hqp-rate-mark]');
+    const mark = withMark && root.querySelector('[data-hqp-rate-mark]');
     if (mark && mark.dataset.hqpRateMark !== String(row.hz)) {
       mark.dataset.hqpRateMark = String(row.hz);
       mark.innerHTML = row.mark;
@@ -12233,6 +12238,10 @@
     // whose rate is not said yet: its rate, when it comes, is read), or
     // undefined, no status yet (the first one only says where things are)
     let shownHeard = window.currentStatus ? hqpHeardKey(window.currentStatus) : undefined;
+    // The last status this screen met, the Rate row's word at every draw: the
+    // page's "disconnected" while the events stream is down never becomes
+    // window.currentStatus, and a redraw then must not name the rate before it
+    let statusMet = window.currentStatus;
     const detachDiag = () => {
       document.removeEventListener('np-update', onDiagnosis);
       window.removeEventListener('sautium:route', onRoute);
@@ -12270,7 +12279,8 @@
           note.hidden = !note.textContent;
         }
       }
-      if (lastState) paintHqpRateRow(screen, hqpRateRow(lastState, e.detail));
+      statusMet = e.detail;
+      if (lastState) paintHqpRateRow(screen, hqpRateRow(lastState, statusMet), !reload);
       if (reload) load();
     };
     const onRoute = () => { if (!document.contains(screen)) detachDiag(); };
@@ -12453,7 +12463,7 @@
       const waits = held || buildWaits;
       const buildNote = hqpBuildNote(building);
       const shaperMark = hqpHeadroomMark((hr.shapers || {})[shaperName], { onlyShort: true });
-      const rateRow = hqpRateRow(s, window.currentStatus);
+      const rateRow = hqpRateRow(s, statusMet);
       const profiles = s.matrix_profiles || [];
       // process_speed is HQPlayer's realtime DSP factor, delivered on the
       // player status SSE (player.js mirrors the latest status onto
