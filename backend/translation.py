@@ -54,14 +54,6 @@ CT2_FILES = ("config.json", "model.bin", "shared_vocabulary.json", "tokenizer_co
 SOURCE_FILES = ("generation_config.json", "model.safetensors")
 
 
-def _ct2_model_dir() -> Path:
-    """Converted-model home, sibling of the HF hub cache so it rides the
-    same persistent mount (Docker: ./data/cache; launcher: ~/.cache)."""
-    hub = os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME")
-    root = Path(hub).parent if hub else Path.home() / ".cache"
-    return root / "sautium-ct2" / "madlad400-3b-mt-int8"
-
-
 def ensure_ct2_model() -> Path:
     """Locate (or produce) the CTranslate2 int8 model; idempotent.
 
@@ -85,7 +77,7 @@ def ensure_ct2_model() -> Path:
     from huggingface_hub.errors import (LocalEntryNotFoundError, RepositoryNotFoundError,
                                         RevisionNotFoundError)
 
-    out = _ct2_model_dir()
+    out = model_cache.ct2_model_dir()
     if (out / "model.bin").exists():
         return out
 
@@ -160,7 +152,7 @@ class QueryTranslator:
         # The prebuilt artifact bundles the tokenizer (fresh nodes never
         # touch the 12GB source repo; CT2_FILES holds it whole); a locally
         # converted dir doesn't — those nodes have the source cached anyway.
-        converted = model_dir == _ct2_model_dir()
+        converted = model_dir == model_cache.ct2_model_dir()
         if converted:
             model_cache.fetch(MODEL_ID)
         from desktop.machine_tier import usable_cores

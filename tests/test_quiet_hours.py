@@ -440,6 +440,9 @@ HOLD_SITES = {
     ("backend/main.py", "_start_slice_checker.run", "hold"): {"music"},
     ("backend/main.py", "_start_slice_rebuilder.run", "hold"): {"music"},
     ("backend/main.py", "_waits_for_music", "active"): {"music"},
+    # A launcher's model stack (FIRST-RUN-1): each wheel's unpack, the ready
+    # check and the attach wait for the music alone, never the hours (D8)
+    ("backend/ml_stack.py", "_hold", "hold"): {"music"},
     ("backend/mb_answers.py", "_Worker._run", "active"): {"music"},
     ("backend/mb_answers.py", "_Worker._run", "hold"): {"music"},
     ("backend/notary.py", "_Notary._loop", "hold"): {"music"},

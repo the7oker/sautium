@@ -11,11 +11,15 @@ from the file as served then: from that day on a changed file is refused.
 """
 
 import hashlib
+import http.client
 import logging
 import os
+import threading
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterable, List, NamedTuple, Optional
 
 from desktop import tls_trust
 
@@ -117,3 +121,150 @@ def fetch(name: str, dest: Path,
     os.replace(part, dest)
     logger.info("%s downloaded and verified (%s)", name, artifact.url)
     return dest
+
+
+class Stopped(RuntimeError):
+    """The caller's stop came: what was fetched stays, a wheel's .part too."""
+
+
+def _digest_of(path: Path, digest) -> int:
+    n = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(_CHUNK), b""):
+            digest.update(chunk)
+            n += len(chunk)
+    return n
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    _digest_of(path, digest)
+    return digest.hexdigest()
+
+
+def _whole_size(resp) -> Optional[int]:
+    """The size of the whole file a response says it is part of, when it says."""
+    if resp.status == 206:
+        total = (resp.headers.get("Content-Range") or "").rpartition("/")[2]
+        return int(total) if total.isdigit() else None
+    length = resp.headers.get("Content-Length")
+    return int(length) if length and length.isdigit() else None
+
+
+def fetch_wheels(items: Iterable, folder: Path,
+                 progress: Optional[Callable[[int, int], None]] = None,
+                 stop: Optional[threading.Event] = None, workers: int = 4) -> List[Path]:
+    """The wheels of a lock's entries (desktop/locks.Entry) in `folder`, each
+    checked against the lock's SHA-256 and size as its bytes arrive and
+    renamed into place only then; `workers` at a time, the largest first
+    (one connection is far from a home line's speed: pip's one-at-a-time
+    took 31 s for 110 MB on 500 Mbit/s, FIRST-RUN-1 § 1.1).
+
+    A break keeps the wheel's .part, a prefix of the file whose digest the
+    end still checks: the next call re-reads it and asks the server for the
+    rest (HTTP Range), from zero when the server answers with the whole
+    file. A wheel that is not the lock's file is deleted, .part and all, and
+    raises Refused; a transport error raises as it is, after the other
+    wheels stopped at their next chunk. `progress(done, total)` hears the
+    bytes, those already on the disk included; `stop` ends every wheel at its
+    next chunk (Stopped)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    items = sorted(items, key=lambda e: -e.size)
+    total = sum(e.size for e in items)
+    done = 0
+    lock = threading.Lock()
+    failed = threading.Event()
+
+    def count(n: int) -> None:
+        nonlocal done
+        with lock:
+            done += n
+            now = done
+        if progress:
+            progress(now, total)
+
+    def one(entry) -> Path:
+        dest = folder / entry.filename
+        if dest.exists() and dest.stat().st_size == entry.size:
+            count(entry.size)
+            return dest
+        # A wheel still queued when the stop or another's failure came
+        # opens no connection and hashes no .part
+        if (stop is not None and stop.is_set()) or failed.is_set():
+            raise Stopped(entry.filename)
+        part = dest.with_name(dest.name + ".part")
+        digest = hashlib.sha256()
+        have = part.stat().st_size if part.exists() else 0
+        if have > entry.size:
+            part.unlink()
+            have = 0
+        if have:
+            _digest_of(part, digest)
+            count(have)
+        request = urllib.request.Request(entry.url)
+        if have:
+            request.add_header("Range", f"bytes={have}-")
+
+        def refuse(said: str):
+            part.unlink(missing_ok=True)
+            return Refused(f"{entry.filename}: the download from {entry.url} is not the file this "
+                           f"release's lock names ({said}; expected {entry.size} bytes, {entry.sha256})")
+
+        try:
+            resp = urllib.request.urlopen(request, timeout=_TIMEOUT_S, context=tls_trust.context())
+        except urllib.error.HTTPError as e:
+            if e.code != 416:
+                raise
+            if have != entry.size:
+                raise refuse(f"the server's file ends before {have} bytes")
+            resp = None             # the .part is whole: only its digest is left to check
+        if resp is not None:
+            with resp:
+                whole = _whole_size(resp)
+                if whole is not None and whole != entry.size:
+                    raise refuse(f"the server's file is {whole} bytes")
+                with open(part, "ab" if have and resp.status == 206 else "wb") as out:
+                    if have and resp.status != 206:
+                        count(-have)
+                        digest = hashlib.sha256()
+                        have = 0
+                    for chunk in iter(lambda: resp.read(_CHUNK), b""):
+                        if (stop is not None and stop.is_set()) or failed.is_set():
+                            raise Stopped(entry.filename)
+                        out.write(chunk)
+                        digest.update(chunk)
+                        have += len(chunk)
+                        count(len(chunk))
+                        if have > entry.size:
+                            break
+        if have < entry.size:
+            # The body ended short of its length (http.client's read(n) says
+            # nothing of it): a break, the .part still a prefix to go on from
+            raise ConnectionError(f"{entry.filename}: the download broke off at {have} of "
+                                  f"{entry.size} bytes")
+        got = digest.hexdigest()
+        if have != entry.size or got != entry.sha256:
+            raise refuse(f"{have} bytes, sha256 {got}")
+        os.replace(part, dest)
+        return dest
+
+    def guarded(entry) -> Path:
+        try:
+            return one(entry)
+        except http.client.HTTPException as e:
+            # A body cut short: a transport error like any other, its .part kept
+            failed.set()
+            raise ConnectionError(f"{entry.filename}: {e!r}") from e
+        except BaseException:
+            failed.set()
+            raise
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wheel-fetch") as pool:
+        futures = [pool.submit(guarded, e) for e in items]
+    errors = [f.exception() for f in futures if f.exception() is not None]
+    real = [e for e in errors if not isinstance(e, Stopped)]
+    if real or errors:
+        raise (real or errors)[0]
+    logger.info("%d wheels in place (%.0f MB), each checked against the lock", len(items), total / 1e6)
+    return [f.result() for f in futures]

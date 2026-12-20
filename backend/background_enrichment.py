@@ -754,6 +754,20 @@ def _count_now() -> None:
 _LIBRARY_CHANGED = ("sautium_scan_done", "sautium_files_removed")
 
 
+def models_arrived() -> None:
+    """The text model runs here — from the loop's start, or from the moment a
+    launcher's model stack attached (ml_stack.attach): the library's word from
+    here on, then the loop's first figures — before a first pass a listen may
+    hold for hours — said; a word during this count is counted again. A
+    stopped loop takes none: its start does this."""
+    if not _state["running"]:
+        return
+    library_counts.subscribe(_recount_and_say, _LIBRARY_CHANGED)
+    recount()
+    from routers.settings import notify_library_subscribers
+    notify_library_subscribers()
+
+
 def _recount_and_say() -> None:
     """The count at the library's word, on its listener's thread: a failure
     is recount's to log, never the shared listener's to end on; the next
@@ -909,13 +923,7 @@ def _loop() -> None:
         # A stopped loop's figures are not this one's
         _set(coverage=None)
         if hardware_profile.resolve().ml_available:
-            # The library's word from here on, then the loop's first figures —
-            # before a first pass a listen may hold for hours — said: a word
-            # during this count is counted again
-            library_counts.subscribe(_recount_and_say, _LIBRARY_CHANGED)
-            recount()
-            from routers.settings import notify_library_subscribers
-            notify_library_subscribers()
+            models_arrived()
         load_meter.listening.subscribe(_on_listening)
         load_meter.listening.subscribe_quiet(_on_quiet)
         load_meter.listening.subscribe_tail(_on_tail)

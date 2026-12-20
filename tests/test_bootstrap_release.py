@@ -42,12 +42,21 @@ def origin(tmp_path, monkeypatch):
     git(tmp_path, "clone", "-q", str(bare), str(seed))
     (seed / "desktop").mkdir()
     (seed / "desktop" / "requirements.txt").write_text("released\n")
+    _locks(seed)
     (seed / "desktop" / "build_common.py").write_text('VERSION = "0.2.0"\n')
     git(seed, "add", ".")
     git(seed, "commit", "-qm", "release")
     git(seed, "push", "-q", "origin", "HEAD:main")
     return types.SimpleNamespace(url=str(bare), seed=seed, key=Key(sk=True),
                                  tip=git(seed, "rev-parse", "HEAD"))
+
+
+def _locks(tree: Path) -> None:
+    """A release tree's macOS locks (desktop/locks.py), whose core a Mac's
+    launcher packages are pinned to (bootstrap.install_deps)."""
+    (tree / "backend" / "locks").mkdir(parents=True, exist_ok=True)
+    for arch in ("arm64", "x86_64"):
+        (tree / "backend" / "locks" / f"macos-{arch}.json").write_text('{"packages": []}\n')
 
 
 def publish(origin, name, key=None, lightweight=False):
@@ -65,6 +74,7 @@ def payload(tmp_path, key) -> Path:
     (root / "desktop").mkdir(parents=True)
     for name in ("__init__.py", "updater.py", "release_verify.py", "requirements.txt"):
         shutil.copy2(DESKTOP / name, root / "desktop" / name)
+    _locks(root)
     (root / "desktop" / "release_signers").write_text(key.line() + "\n")
     installer(root, "0.2.0")
     return root
@@ -329,6 +339,7 @@ def _a_clone(bootstrap):
     (bootstrap.APP_DIR / ".git").mkdir(parents=True)
     (bootstrap.APP_DIR / "desktop").mkdir()
     (bootstrap.APP_DIR / "desktop" / "requirements.txt").write_text("x\n")
+    _locks(bootstrap.APP_DIR)
 
 
 def test_a_reinstall_over_a_clone_has_the_payloads_packages_first_too(bootstrap, monkeypatch):

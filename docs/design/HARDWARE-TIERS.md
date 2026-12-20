@@ -594,7 +594,9 @@ lite` decides what the node derives locally (analysis, pre-warm, thread
 caps); it never decides what the node stores. The model axis is the
 owner's switch since 2026-11-19 (`compute.models`, "AI models on this
 machine": `hardware_profile.models` is `on`, `off` or `absent`, read once
-a process before anything imports torch; lite with no model is "Nano") —
+a process before anything imports torch — but for a launcher's one move,
+`absent` to `on` when its model stack lands (`ml_stack.attach`, since
+2026-12-19, FIRST-RUN-1); lite with no model is "Nano") —
 off, nothing stored is removed. A node with no model starts and stops
 without the model stack: `device.py` imports torch only in the functions
 that ask it, since its heavy-pass lane is every node's (2026-12-12, B-414:
@@ -633,6 +635,56 @@ whose answer is past the Worker's word on it, then holds what is left to
 50 MB from the bottom of the node's rank; the values derived from it stay
 (DATABASE_ARCHITECTURE § "The Last.fm layer"). Last.fm's 9.3 step
 (`forget_all`) is written and run by a person alone.
+
+### A launcher is Nano until its model stack lands (FIRST-RUN-1)
+
+Since 2026-12-19 a launcher's first start installs only the core (stage 1:
+PostgreSQL without pgAdmin, the backend's Python and its core packages from
+the release's lock) and opens as Nano by absence (`models` = `absent`).
+Stage 2 is the backend's (`backend/ml_stack.py`): the model stack, from the
+same lock, into a folder of its own beside the runtime (NODE-RUNTIME § "A
+launcher's packages"), then the live attach — torch imported in this
+process (and on CUDA its context made: a refusal there is the check's,
+said), the profile resolved again, the torch threads capped, the load meter
+re-tiered, the models kept as the owner's switch says, streaming's
+enrichers, the background loop and HQPlayer's machine facts told — with no
+restart, and the profile's pre-warm after it, on a thread of its own that
+the stage's stop ends between two models and the node's stop waits for
+(held by `tests/test_nano_node.py`'s attach in a running lifespan, the
+stack imported from its folder). An update whose lock moved the stack runs
+the same road: a stack runs only on the core it was resolved with, so the
+node starts Nano and takes the new one live (NODE-RUNTIME § "A launcher's
+packages"). The pages hear
+each phase on the Library stream (`models_stage`, the word the stage's
+thread makes), This machine says it. Its rules (the owner's D6–D9 of
+2026-12-19):
+- **The owner's switch** (D9): with "AI models on this machine" off nothing
+  downloads; turned on later, stage 2 runs and attaches, no restart. A
+  stack this process can import (the switch off at its start) is taken at
+  once; a folder that passed its check and was not taken yet (the switch
+  turned off while the attach waited) is attached, not built again.
+- **The disk first** (D6): it starts only with room for the wheels, what
+  they unpack to, the tier's pre-warm models the Hugging Face cache (or a
+  translator the node converted) does not hold yet and 2 GB; short, it says
+  both numbers and waits for Try again or the next start.
+- **A CUDA build that does not run** (D7) — no CUDA under the driver, or a
+  GPU that answers and cannot run it — is replaced by the processor's
+  build, and This machine says which. A GPU out of memory or held by
+  another program (HQPlayer's filters) is no refusal: the check fails, said,
+  with Try again. A torch that imports and does not load in the running
+  process (its CUDA context refused) is said with its reason, and Try again
+  takes it — at a start too, where the node then runs without the models
+  (`hardware_profile.not_loaded`) instead of stopping.
+- **The music** (D8): the download runs while HQPlayer plays on this machine;
+  each wheel's unpack, the ready check, the attach and the pre-warm after it
+  wait for a pause (`ml_stack._hold`: the music alone, never the quiet
+  hours).
+- **A failure no step names** (a file Windows holds, a full disk mid-merge)
+  is said with its error and Try again, never left as "Installing…" — only
+  while the switch asks for the models: turned off, a failure is no longer
+  said, and the switch is back on the row.
+- A Docker node is unchanged: its image holds the stack or not, and its
+  switch still says "Sautium restarts".
 
 ### Background work waits while HQPlayer plays on this machine
 

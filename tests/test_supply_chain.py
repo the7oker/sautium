@@ -188,63 +188,428 @@ def test_a_runtime_in_a_folder_of_any_script_is_found_whatever_the_locale(tmp_pa
     assert "Користувач" in str(marker)
 
 
-def test_a_runtime_replaced_at_the_same_path_gets_its_packages_installed_again(tmp_path, monkeypatch):
-    """The macOS app copies its runtime afresh on a new release, at the same
-    path, and the backend shares that runtime: its packages go with it, so
-    the record that they were installed must go too."""
-    import subprocess
-    import sys
-    import venv
+def _entry(name, version, data: bytes, url="https://files.example/x.whl"):
+    import hashlib
 
-    from desktop import python_env, service_manager
-    from desktop.service_manager import ServiceManager
+    from desktop import locks
+    filename = f"{name}-{version}-py3-none-any.whl"
+    return locks.Entry(name, version, "core", filename, url.replace("x.whl", filename),
+                       hashlib.sha256(data).hexdigest(), len(data), len(data), (name,), ())
 
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
-    runtime = tmp_path / "runtime"
-    bindir = "Scripts" if sys.platform == "win32" else "bin"
-    python = str(runtime / bindir / ("python.exe" if sys.platform == "win32" else "python"))
-    venv.create(runtime, with_pip=False)
-    backend = tmp_path / "backend"
-    backend.mkdir()
-    (backend / "requirements.txt").write_text("fastapi>=0.133.0\n", encoding="utf-8")
-    (backend / "requirements-ml.txt").write_text("librosa>=0.10.1\n", encoding="utf-8")
 
-    installs = []
-    real_run = subprocess.run
+class _Stage1:
+    """A launcher's stage 1 against a runtime of its own: the lock, the fetch
+    and pip stood in for, what pip was asked written down."""
 
-    def run(cmd, *args, **kwargs):
-        if "pip" in cmd and "install" in cmd:
-            if "-r" in cmd:
-                installs.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        if "import torch" in " ".join(map(str, cmd)):      # a CUDA build in place
-            return subprocess.CompletedProcess(cmd, 0, "12.6\n", "")
-        return real_run(cmd, *args, **kwargs)
+    def __init__(self, tmp_path, monkeypatch, core):
+        import subprocess
+        import sys
+        import venv
 
-    monkeypatch.setattr(service_manager.subprocess, "run", run)
-    monkeypatch.setattr(python_env, "ensure_project_pth", lambda: None)
-    monkeypatch.setattr(ServiceManager, "_ensure_backend_python", lambda self, cb=None: True)
-    monkeypatch.setattr(ServiceManager, "_get_backend_python", lambda self: python)
-    manager = ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
-    manager._backend_dir = backend
+        from desktop import downloads, locks, python_env, service_manager
+        from desktop.service_manager import ServiceManager
+        self.tmp = tmp_path
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
+        self.runtime = tmp_path / "runtime"
+        bindir = "Scripts" if sys.platform == "win32" else "bin"
+        self.python = str(self.runtime / bindir / ("python.exe" if sys.platform == "win32" else "python"))
+        venv.create(self.runtime, with_pip=False)
+        self.core = list(core)
+        self.ml = [_entry("torch", "2.12.0", b"t")._replace(partition="ml")]
+        self.installed = {}                      # what the stand-in pip laid in: name -> version
+        self.elsewhere = {}                      # name -> (version, folder): a copy outside site-packages
+        self.uninstall_fails = None             # the package whose removal a held file stops
+        self.pip = []
+        monkeypatch.setattr(locks, "core_variant", lambda: "test-variant")
+        monkeypatch.setattr(locks, "load", lambda variant: {"packages": [
+            dict(e._asdict(), top_level=list(e.top_level), pth=list(e.pth)) for e in self.core + self.ml]})
+        monkeypatch.setattr(python_env, "ml_dir", lambda: tmp_path / "ml")
+        monkeypatch.setattr(python_env, "ensure_project_pth", lambda: None)
 
-    assert manager._ensure_backend_deps() is None
-    assert manager._ensure_backend_deps() is None
-    assert len(installs) == 1                      # the second start found them in place
-    # one resolution over the node's packages and the model stack
-    assert [installs[0][i + 1] for i, word in enumerate(installs[0]) if word == "-r"] == [
-        str(backend / "requirements.txt"), str(backend / "requirements-ml.txt")]
+        def fetch_wheels(items, folder, progress=None, stop=None, workers=4):
+            folder.mkdir(parents=True, exist_ok=True)
+            out = []
+            for e in sorted(items, key=lambda e: -e.size):
+                (folder / e.filename).write_bytes(self.bytes_of[e.filename])
+                out.append(folder / e.filename)
+            return out
 
-    (backend / "requirements-ml.txt").write_text("librosa>=0.11\n", encoding="utf-8")
-    assert manager._ensure_backend_deps() is None
-    assert len(installs) == 2                      # a change to either file installs again
+        self.bytes_of = {}
+        monkeypatch.setattr(downloads, "fetch_wheels", fetch_wheels)
+        real_run = subprocess.run
+
+        def run(cmd, *args, **kwargs):
+            if "pip" in cmd:
+                self.pip.append(cmd)
+                if "install" in cmd:
+                    for f in cmd[cmd.index("--quiet") + 1:]:
+                        name, version = Path(f).name.split("-")[:2]
+                        self.installed[name] = version
+                elif "uninstall" in cmd:
+                    # pip removes package by package: the one a held file
+                    # stops is put back, those before it are gone
+                    for name in cmd[cmd.index("--quiet") + 1:]:
+                        if name == self.uninstall_fails:
+                            return subprocess.CompletedProcess(
+                                cmd, 1, "", f"ERROR: [WinError 5] Access is denied: '{name}\\lib\\c10.dll'")
+                        self.installed.pop(name, None)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "importlib.metadata as m" in " ".join(map(str, cmd)):
+                site = Path(real_run([self.python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                                     capture_output=True, text=True).stdout.strip())
+                listed = [[n, v, str(site)] for n, v in self.installed.items()]
+                listed += [[n, v, str(where)] for n, (v, where) in self.elsewhere.items()
+                           if n not in self.installed]
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(listed), "")
+            return real_run(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(service_manager.subprocess, "run", run)
+        monkeypatch.setattr(ServiceManager, "_ensure_backend_python", lambda self, cb=None: True)
+        monkeypatch.setattr(ServiceManager, "_get_backend_python", lambda _self: self.python)
+        self.manager = ServiceManager({"ports": {"web": 18999, "postgres": 15999}})
+
+    def serve(self, entry, data):
+        self.bytes_of[entry.filename] = data
+
+    def installs(self):
+        return [c for c in self.pip if "install" in c]
+
+
+def test_stage_one_lays_in_the_cores_missing_wheels_from_the_lock_and_no_more(tmp_path, monkeypatch):
+    """No resolver on the machine: what the runtime lacks of the lock's core,
+    or has at another version, is fetched, checked and laid in by pip with no
+    index and no dependencies of its own; a start that finds it in place does
+    nothing."""
+    a, b = _entry("alpha", "1.0", b"a" * 10), _entry("beta", "2.0", b"b" * 20)
+    stand = _Stage1(tmp_path, monkeypatch, [a, b])
+    stand.serve(a, b"a" * 10)
+    stand.serve(b, b"b" * 20)
+    stand.installed["beta"] = "2.0"                     # in place at the lock's version
+    assert stand.manager._ensure_backend_deps() is None
+    [first] = stand.installs()
+    assert first[first.index("install") + 1:first.index("--quiet")] == [
+        "--no-index", "--no-deps", "--no-compile", "--no-warn-script-location"]
+    assert [Path(f).name for f in first[first.index("--quiet") + 1:]] == [a.filename]
+    assert not (tmp_path / "ml" / "core-wheels").exists()      # the wheels go once laid in
+    assert stand.manager._ensure_backend_deps() is None
+    assert len(stand.installs()) == 1                            # the record says nothing changed
+
+    newer = _entry("beta", "2.1", b"B" * 30)
+    stand.core = [a, newer]
+    stand.serve(newer, b"B" * 30)
+    assert stand.manager._ensure_backend_deps() is None          # a new release's lock
+    assert [Path(f).name for f in stand.installs()[-1][stand.installs()[-1].index("--quiet") + 1:]] == [
+        newer.filename]
 
     import shutil
-    shutil.rmtree(runtime)
-    venv.create(runtime, with_pip=False)           # the same path, a fresh runtime
-    assert manager._ensure_backend_deps() is None
-    assert len(installs) == 3
+    import venv
+    shutil.rmtree(stand.runtime)
+    venv.create(stand.runtime, with_pip=False)                   # the same path, a fresh runtime
+    stand.installed.clear()
+    assert stand.manager._ensure_backend_deps() is None
+    assert len(stand.installs()) == 3
+
+
+def test_a_wheel_changed_after_its_download_is_never_handed_to_pip(tmp_path, monkeypatch):
+    a = _entry("alpha", "1.0", b"a" * 10)
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.serve(a, b"x" * 10)                                    # the fetch's file, then not the lock's
+    failure = stand.manager._ensure_backend_deps()
+    assert failure and "changed on the disk" in failure
+    assert stand.installs() == [] and not (tmp_path / "ml" / "core-wheels" / a.filename).exists()
+
+
+def test_once_the_stack_runs_from_its_folder_its_old_copy_in_site_packages_goes(tmp_path, monkeypatch):
+    """A launcher from before the split had the model stack in the runtime's
+    site-packages: where that copy is, whole, this release's stack, it runs
+    until stage 2 made the folder, and the next start uninstalls it, once."""
+    from desktop import locks, python_env
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.serve(a, b"a")
+    stand.installed.update(alpha="1.0", torch="2.12.0")
+    assert stand.manager._ensure_backend_deps() is None
+    assert not [c for c in stand.pip if "uninstall" in c]        # no folder yet: the old copy runs
+    name = locks.stack_name(stand.ml)
+    (tmp_path / "ml" / name).mkdir(parents=True)
+    python_env.write_ml_state({"ready": name})
+    assert stand.manager._ensure_backend_deps() is None
+    [uninstall] = [c for c in stand.pip if "uninstall" in c]
+    assert uninstall[-1] == "torch" and "alpha" not in uninstall
+    site = Path(stand.manager._deps_marker(stand.python)).parent
+    assert (site / python_env.ML_PTH).read_text(encoding="utf-8").strip() == str(tmp_path / "ml" / name)
+    assert stand.manager._ensure_backend_deps() is None
+    assert len([c for c in stand.pip if "uninstall" in c]) == 1
+
+
+def test_a_release_that_moves_the_stack_alone_removes_the_old_copy_it_kept(tmp_path, monkeypatch):
+    """An old copy kept whole as one of this release's stacks is foreign to
+    the next release whose lock moved the stack and left the core as it was:
+    the record names the stacks, so that start does its work, and removes it."""
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.serve(a, b"a")
+    stand.installed.update(alpha="1.0", torch="2.12.0")
+    assert stand.manager._ensure_backend_deps() is None
+    assert not [c for c in stand.pip if "uninstall" in c]        # this release's, whole: it runs
+    stand.ml[:] = [_entry("torch", "2.13.0", b"t2")._replace(partition="ml")]
+    assert stand.manager._ensure_backend_deps() is None
+    [uninstall] = [c for c in stand.pip if "uninstall" in c]
+    assert uninstall[-1] == "torch" and stand.installed == {"alpha": "1.0"}
+
+
+def test_an_old_copy_resolved_for_another_core_is_removed_and_the_node_starts_without_it(
+        tmp_path, monkeypatch):
+    """A stack runs only on the core it was resolved with (FIRST-RUN-1 P5):
+    an old copy at a version this release's lock does not name, or short of
+    a package it does, is uninstalled at once — the node starts Nano, and
+    stage 2 lays in this release's stack and attaches it live."""
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.ml.append(_entry("numba", "0.68.1", b"n")._replace(partition="ml"))
+    stand.serve(a, b"a")
+    stand.installed.update(alpha="1.0", torch="2.11.0", numba="0.68.1")
+    assert stand.manager._ensure_backend_deps() is None
+    [uninstall] = [c for c in stand.pip if "uninstall" in c]
+    assert uninstall[-2:] == ["numba", "torch"]
+    assert set(stand.installed) == {"alpha"}
+    assert stand.manager._ensure_backend_deps() is None          # recorded: nothing to do again
+    assert len(stand.pip) == 1
+
+    stand.installed.update(torch="2.12.0")                       # this release's versions, numba missing
+    stand.manager._deps_marker(stand.python).unlink()
+    assert stand.manager._ensure_backend_deps() is None
+    assert "torch" not in stand.installed
+
+
+def test_a_stacks_folder_resolved_for_another_core_loses_its_pointer(tmp_path, monkeypatch):
+    """An update whose lock moved the model stack: the folder the last
+    release laid in is not run on this core — the pointer goes, the node
+    starts Nano, and stage 2 builds this release's folder beside it."""
+    from desktop import locks, python_env
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.serve(a, b"a")
+    site = Path(stand.manager._deps_marker(stand.python)).parent
+    (tmp_path / "ml" / "0ld5tack0000").mkdir(parents=True)
+    python_env.write_ml_state({"ready": "0ld5tack0000"})
+    python_env.write_ml_pointer(site, tmp_path / "ml" / "0ld5tack0000")
+    assert stand.manager._ensure_backend_deps() is None
+    assert not (site / python_env.ML_PTH).exists()
+    assert (tmp_path / "ml" / "0ld5tack0000").is_dir()          # stage 2's clean-up, once it is replaced
+
+    name = locks.stack_name(stand.ml)
+    (tmp_path / "ml" / name).mkdir()
+    python_env.write_ml_state({"ready": name})
+    assert stand.manager._ensure_backend_deps() is None
+    assert (site / python_env.ML_PTH).read_text(encoding="utf-8").strip() == str(tmp_path / "ml" / name)
+
+
+def test_a_core_package_only_the_stacks_folder_carries_is_laid_into_site_packages(tmp_path, monkeypatch):
+    """A release that moves a package from the stack to the core finds it,
+    once, in the stack's folder: that copy goes with the folder, so the core
+    lays in its own — never a record that vouches for a package a clean-up
+    then removes."""
+    a = _entry("filelock", "4.7.0", b"f" * 5)
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.serve(a, b"f" * 5)
+    stand.elsewhere["filelock"] = ("4.7.0", tmp_path / "ml" / "old")
+    assert stand.manager._ensure_backend_deps() is None
+    [install] = stand.installs()
+    assert [Path(f).name for f in install[install.index("--quiet") + 1:]] == [a.filename]
+
+
+def test_an_old_copy_at_this_releases_versions_that_does_not_uninstall_is_tried_at_the_next_start(
+        tmp_path, monkeypatch):
+    """A file held (a scanner) stops pip at one package of an old copy whose
+    versions are this release's: the folder lays in the rest at the same
+    versions, the node starts, and the next start removes what is left."""
+    from desktop import locks, python_env
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.ml.append(_entry("numba", "0.68.1", b"n")._replace(partition="ml"))
+    stand.serve(a, b"a")
+    stand.installed.update(alpha="1.0", torch="2.12.0", numba="0.68.1")
+    name = locks.stack_name(stand.ml)
+    (tmp_path / "ml" / name).mkdir(parents=True)
+    python_env.write_ml_state({"ready": name})
+    stand.uninstall_fails = "torch"
+    assert stand.manager._ensure_backend_deps() is None
+    assert stand.installed == {"alpha": "1.0", "torch": "2.12.0"}
+    stand.uninstall_fails = None
+    assert stand.manager._ensure_backend_deps() is None
+    assert len([c for c in stand.pip if "uninstall" in c]) == 2 and "torch" not in stand.installed
+    assert stand.manager._ensure_backend_deps() is None
+    assert len([c for c in stand.pip if "uninstall" in c]) == 2
+
+
+def test_an_old_copy_for_another_core_that_does_not_uninstall_leaves_the_start_to_the_backend(
+        tmp_path, monkeypatch):
+    """A file another program holds stops pip at one package of an old copy
+    resolved for another core: the node starts all the same — the backend
+    runs no stack the rest would shadow (ml_stack.foreign) — and the next
+    start removes the rest, no record written meanwhile."""
+    a = _entry("alpha", "1.0", b"a")
+    stand = _Stage1(tmp_path, monkeypatch, [a])
+    stand.ml.append(_entry("numba", "0.68.1", b"n")._replace(partition="ml"))
+    stand.serve(a, b"a")
+    stand.installed.update(alpha="1.0", torch="2.11.0", numba="0.67.0")
+    stand.uninstall_fails = "torch"
+    assert stand.manager._ensure_backend_deps() is None
+    assert stand.installed == {"alpha": "1.0", "torch": "2.11.0"}
+    assert not stand.manager._deps_marker(stand.python).exists()
+    stand.uninstall_fails = None
+    assert stand.manager._ensure_backend_deps() is None
+    assert stand.installed == {"alpha": "1.0"}
+    assert stand.manager._deps_marker(stand.python).exists()
+
+
+def test_a_pointer_whose_folder_is_gone_is_removed(tmp_path, monkeypatch):
+    from desktop import python_env
+    monkeypatch.setattr(python_env, "ml_dir", lambda: tmp_path / "ml")
+    site = tmp_path / "site"
+    site.mkdir()
+    (tmp_path / "ml" / "abc").mkdir(parents=True)
+    python_env.write_ml_state({"ready": "abc"})
+    assert python_env.ensure_ml_pth(site, {"abc": {}}) == tmp_path / "ml" / "abc"
+    assert (site / python_env.ML_PTH).exists()
+    (tmp_path / "ml" / "abc").rmdir()
+    assert python_env.ensure_ml_pth(site, {"abc": {}}) is None and not (site / python_env.ML_PTH).exists()
+
+
+# -- the wheel fetcher -----------------------------------------------------------------------
+
+class _Wheels:
+    """A local server of wheels that honours Range, and cuts a body short
+    when told to (a line that broke)."""
+
+    def __init__(self, files: dict, ranges: bool = True):
+        import http.server
+        import threading
+        self.files, self.cut, self.asked = files, {}, []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                data = outer.files[self.path.lstrip("/")]
+                rng = self.headers.get("Range")
+                outer.asked.append((self.path, rng))
+                start = int(rng.split("=")[1].rstrip("-")) if rng and ranges else 0
+                if start >= len(data) and rng and ranges:
+                    self.send_response(416)
+                    self.end_headers()
+                    return
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(data) - start))
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+                self.end_headers()
+                cut = outer.cut.pop(self.path.lstrip("/"), None)
+                self.wfile.write(data[start:cut] if cut else data[start:])
+                if cut:
+                    self.wfile.flush()
+                    self.connection.shutdown(2)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}/"
+
+    def entry(self, name, data):
+        self.files[f"{name}-1.0-py3-none-any.whl"] = data
+        return _entry(name, "1.0", data, url=self.base + "x.whl")
+
+    def close(self):
+        self.server.shutdown()
+
+
+def test_a_wheel_broken_off_goes_on_from_its_part_and_is_checked_whole(tmp_path):
+    from desktop import downloads
+    server = _Wheels({})
+    try:
+        big, small = server.entry("big", bytes(range(256)) * 4000), server.entry("small", b"s" * 100)
+        server.cut[big.filename] = 300_000
+        with pytest.raises(OSError):
+            downloads.fetch_wheels([big, small], tmp_path)
+        part = tmp_path / (big.filename + ".part")
+        assert part.exists() and 0 < part.stat().st_size < big.size
+        assert not (tmp_path / big.filename).exists()
+        seen = []
+        files = downloads.fetch_wheels([big, small], tmp_path, lambda d, t: seen.append((d, t)))
+        assert [f.name for f in files] == [big.filename, small.filename]
+        assert (tmp_path / big.filename).read_bytes() == bytes(range(256)) * 4000
+        assert (f"/{big.filename}", "bytes=300000-") in server.asked
+        assert seen[-1] == (big.size + small.size, big.size + small.size)
+    finally:
+        server.close()
+
+
+def test_a_server_that_answers_a_range_with_the_whole_file_starts_it_again(tmp_path):
+    from desktop import downloads
+    server = _Wheels({}, ranges=False)
+    try:
+        big = server.entry("big", b"q" * 50_000)
+        (tmp_path / (big.filename + ".part")).write_bytes(b"q" * 1000)
+        [got] = downloads.fetch_wheels([big], tmp_path)
+        assert got.read_bytes() == b"q" * 50_000
+    finally:
+        server.close()
+
+
+def test_a_wheel_that_is_not_the_locks_file_is_refused_and_leaves_nothing(tmp_path):
+    from desktop import downloads
+    server = _Wheels({})
+    try:
+        good = server.entry("good", b"g" * 10)
+        bad = good._replace(sha256="0" * 64)
+        with pytest.raises(downloads.Refused, match="not the file this release's lock names"):
+            downloads.fetch_wheels([bad], tmp_path)
+        assert list(tmp_path.iterdir()) == []
+        (tmp_path / (good.filename + ".part")).write_bytes(b"X" * 5)     # a part that is not a prefix
+        with pytest.raises(downloads.Refused):
+            downloads.fetch_wheels([good], tmp_path)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        server.close()
+
+
+def test_a_server_whose_file_is_not_the_locks_size_is_refused_before_its_bytes(tmp_path):
+    from desktop import downloads
+    server = _Wheels({})
+    try:
+        e = server.entry("short", b"s" * 100)
+        long = e._replace(size=200)
+        with pytest.raises(downloads.Refused, match="the server's file is 100 bytes"):
+            downloads.fetch_wheels([long], tmp_path)
+        (tmp_path / (e.filename + ".part")).write_bytes(b"s" * 150)        # beyond its end
+        with pytest.raises(downloads.Refused, match="ends before 150 bytes"):
+            downloads.fetch_wheels([long], tmp_path)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        server.close()
+
+
+def test_a_stop_keeps_what_was_fetched_and_the_part(tmp_path):
+    import threading
+
+    from desktop import downloads
+    server = _Wheels({})
+    try:
+        big = server.entry("big", b"z" * 5_000_000)
+        stop = threading.Event()
+
+        def progress(done, total):
+            if done > 1_000_000:
+                stop.set()
+
+        with pytest.raises(downloads.Stopped):
+            downloads.fetch_wheels([big], tmp_path, progress, stop=stop)
+        assert (tmp_path / (big.filename + ".part")).exists()
+    finally:
+        server.close()
 
 
 def test_the_launcher_installs_no_package_while_it_runs():
@@ -703,8 +1068,6 @@ def test_an_image_without_the_models_installs_the_nodes_packages_alone():
     assert ("pip install --no-cache-dir -r requirements.txt -r requirements-ml.txt; \\\n"
             "    else \\\n        pip install --no-cache-dir -r requirements.txt; \\\n") in build
     assert "pip install --no-cache-dir -r requirements.txt -r requirements-ml.txt" in _dockerfile("Dockerfile")
-    from desktop.service_manager import BACKEND_REQUIREMENTS
-    assert BACKEND_REQUIREMENTS == ("requirements.txt", "requirements-ml.txt")
     for runtime in _RUNTIMES:
         node = _requirements(REPO / "backend" / "requirements.txt", runtime)
         models = _requirements(REPO / "backend" / "requirements-ml.txt", runtime)

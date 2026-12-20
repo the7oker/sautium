@@ -5,7 +5,9 @@ PyTorch requires Python <=3.12, so we bundle an embedded Python
 separately from whatever Python runs the launcher.
 """
 
+import json
 import logging
+import os
 import subprocess
 import sys
 import zipfile
@@ -45,6 +47,72 @@ def ensure_project_pth() -> None:
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
         logger.info("Wrote %s (backend + project root on the embedded sys.path)", path.name)
+
+
+# The model stack lives beside the runtime, never in it (FIRST-RUN-1): the
+# backend installs it in the background into ml/<its lock's hash>/
+# (backend/ml_stack.py), and ml/state.json says which folder passed its
+# ready check. A pointer in the runtime's site-packages names that folder:
+# every process of the interpreter reads it at its start.
+ML_PTH = "sautium-ml.pth"
+
+
+def ml_dir() -> Path:
+    from desktop.utils import get_project_root
+    return get_project_root() / "ml"
+
+
+def ml_state() -> dict:
+    path = ml_dir() / "state.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def write_ml_state(state: dict) -> None:
+    folder = ml_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "state.json.tmp"
+    tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    os.replace(tmp, folder / "state.json")
+
+
+def write_ml_pointer(site: Path, folder: Optional[Path]) -> None:
+    """The pointer naming `folder` (None: no pointer), replaced in one step —
+    a file rename, atomic on NTFS and APFS whatever is open inside the
+    folder, where a folder's rename is refused while anything in it is."""
+    pointer = site / ML_PTH
+    if folder is None:
+        pointer.unlink(missing_ok=True)
+        return
+    line = f"{folder}\n"
+    if pointer.exists() and pointer.read_text(encoding="utf-8") == line:
+        return
+    tmp = site / (ML_PTH + ".tmp")
+    tmp.write_text(line, encoding="utf-8")
+    os.replace(tmp, pointer)
+
+
+def ensure_ml_pth(site: Path, names) -> Optional[Path]:
+    """The model stack's folder named by the pointer in `site` (the backend
+    runtime's site-packages), or None where no folder passed its check or
+    the one that did was resolved with another core: a stack runs only on
+    the core it was resolved with, so a folder whose name is none of `names`
+    (this release's stacks, locks.stack_partitions) loses its pointer — the
+    node starts without it, and stage 2 lays in this release's stack and
+    attaches it live (FIRST-RUN-1 P5). The pointer is written again where a
+    runtime was replaced (a Mac's, copied afresh on a new release)."""
+    ready = ml_state().get("ready")
+    folder = ml_dir() / ready if ready else None
+    if folder is None or not folder.is_dir() or ready not in names:
+        if (site / ML_PTH).exists():
+            if folder is not None and folder.is_dir():
+                logger.info("The model stack in %s was resolved with another core: this start "
+                            "runs without it until this release's stack is attached", folder)
+            else:
+                logger.warning("The model stack's folder %s is gone: its pointer is removed", folder)
+        write_ml_pointer(site, None)
+        return None
+    write_ml_pointer(site, folder)
+    return folder
 
 
 def get_backend_python() -> str:

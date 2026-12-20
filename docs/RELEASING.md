@@ -214,7 +214,10 @@ the Linux side can reach (on WSL that needs `usbipd`):
 
 1. Set `VERSION` in `desktop/build_common.py` to the new version, then commit
    and push `main`. The script refuses a tag whose tree states another
-   version, because the installers are named after it.
+   version, because the installers are named after it. A requirements file
+   changed since the last release needs its package locks made again first
+   (below, "The package locks"): `tests/test_locks.py` fails on a lock older
+   than its files.
 2. The agent CLIs the release carries (`backend/agents/`):
 
        python scripts/agent_pins.py check
@@ -788,6 +791,43 @@ release: its payload carries the new list.
 
 From then on `tag` works as before, on the new chain.
 
+## The package locks
+
+A launcher resolves nothing (since 2026-12-19, FIRST-RUN-1): it installs the
+backend's packages from the lock its release carries,
+`backend/locks/<variant>.json` — `win-amd64-cpu`, `win-amd64-cu126`,
+`macos-arm64`, `macos-x86_64` — each wheel by URL, SHA-256 and size, the core
+apart from the model stack (NODE-RUNTIME § "A launcher's packages"). A lock
+is made from the three requirements files (`backend/requirements.txt`,
+`backend/requirements-ml.txt`; on macOS `desktop/requirements.txt` too, as
+the launcher shares the runtime there) by `desktop/lock_split.py`, with pip's
+stable `install --dry-run --report` (the owner's D3: pip's own `pip lock` when
+pip calls it stable), on the platform it is for and with Python 3.12, the
+runtime's. Its header names each file's SHA-256, so a file edited without new
+locks fails `tests/test_locks.py`.
+
+- **Windows** (the two, on any Windows with a Python 3.12 and the pip of
+  `desktop/downloads.ARTIFACTS`; torch, torchvision and torchaudio from
+  PyTorch's index, the rest from PyPI; ~4 min each, ~6 GB of scratch for
+  the CUDA one):
+
+      python desktop/lock_split.py win-amd64-cpu --repo . --out backend/locks --work <scratch>
+      python desktop/lock_split.py win-amd64-cu126 --repo . --out backend/locks --work <scratch>
+
+- **macOS** (the two, on one Apple-silicon Mac — the Intel one's markers read
+  for Intel; the owner's D2: a paste, so the Mac needs no checkout):
+
+      python scripts/macos_locks_paste.py --out <file>
+
+  hands the maintainer a paste that carries this tree's requirements files
+  and lock tool, runs in `/tmp` and leaves the two locks in
+  `~/Downloads/sautium-macos-locks` with a line of their counts and SHA-256s;
+  the two files go into `backend/locks/` unchanged and the line is checked
+  against them.
+
+Commit the four with the requirements change; the whole suite runs on the
+tree that carries them.
+
 ## The installers
 
 The desktop launcher's two packages: how they are built, signed, published,
@@ -860,8 +900,11 @@ re-downloads every asset over the public URL and verifies it.
    `%LOCALAPPDATA%\Sautium\app` (the bundled copy is the offline fallback),
    installs the launcher's packages
    into the bundled Python and starts the launcher, which then downloads
-   PostgreSQL 18, a Python for the backend, ffmpeg, flac, fpcalc and deno
-   beside the tree. Windows asks for administrator permission once per
+   PostgreSQL 18 (EDB's zip, without pgAdmin), pgvector, a Python for the
+   backend and its core packages from the release's lock, ffmpeg, flac,
+   fpcalc and deno beside the tree — ~0.7 GB; the app opens then, and the AI
+   models install in the background (HARDWARE-TIERS § 7, "A launcher is Nano
+   until its model stack lands"). Windows asks for administrator permission once per
    firewall rule the launcher opens (web player, media surfaces, P2P).
 3. The setup wizard creates the account and the database, as on macOS below.
    Node.js is downloaded from nodejs.org when an AI agent is picked.
@@ -883,7 +926,11 @@ re-downloads every asset over the public URL and verifies it.
 4. The setup wizard creates the account and the database. Its MusicBrainz
    catalogue step is pre-ticked when the disk has room (~21 GB in the
    background) — untick it for a quick trial. Finishing the wizard starts the
-   backend, which installs the ML stack on first run (~1.3 GB, once).
+   backend with its core packages from the release's lock; the AI models and
+   the stack that runs them install in the background and are taken without
+   a restart (HARDWARE-TIERS § 7). An Intel Mac runs as Nano: no model stack
+   is built for it. macOS 14 is the floor (PyTorch's, the owner's D10 of
+   2026-12-19).
 5. In the launcher: **Add Music Folder** adds a music folder — as many as
    you like, a second disk included — and **Open Web UI** opens
    `http://localhost:18000`. On a local disk new music appears by itself

@@ -300,6 +300,149 @@ def test_a_node_with_no_model_starts_and_stops_without_the_model_stack(models, t
     assert not re.search(r"No module named '(%s)\b" % "|".join(MODEL_STACK), said), said[-4000:]
 
 
+# The live transition a launcher makes once its stack lands (FIRST-RUN-1,
+# backend/ml_stack.attach): the node starts with the stack absent, as above;
+# then the path finder finds it again — the folder "arrives" — and the
+# attach makes every start-up decision again in the running process. The
+# pre-warm, the streaming enrichers and the background loop's counts are
+# written down rather than run.
+_ATTACH_PROBE = r"""
+import asyncio, importlib.machinery, json, sys
+stack, role, mcp, folder = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+class _Absent(importlib.machinery.PathFinder):
+    # The stack is found in its folder alone, and only once that folder is
+    # on the path: absent at the start, the folder's own when attached
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if name.partition(".")[0] in stack and path is None:
+            return super().find_spec(name, [p for p in sys.path if p == folder], target)
+        return super().find_spec(name, path, target)
+sys.meta_path[:] = [_Absent if f is importlib.machinery.PathFinder else f for f in sys.meta_path]
+from desktop import db_init
+db_init.ASSISTANT_ROLE = role
+import logging.config
+from config import LOGGING_CONFIG
+logging.config.dictConfig(LOGGING_CONFIG)
+import claude_code_runner
+claude_code_runner.MCP_CONFIG_PATH = mcp
+import main, hardware_profile, model_cache, ml_stack
+import background_enrichment
+from streaming import service as streaming_service
+from desktop.p2p import load_meter
+from routers import settings as settings_router
+said = {"prewarm": [], "enrichers": 0, "arrived": 0, "capped": []}
+model_cache.prewarm = lambda keys, stop=None: said["prewarm"].append(list(keys))
+streaming_service.restart_enrichers = lambda settings: said.__setitem__("enrichers", said["enrichers"] + 1)
+background_enrichment.models_arrived = lambda: said.__setitem__("arrived", said["arrived"] + 1)
+real_cap = hardware_profile.cap_torch_threads
+hardware_profile.cap_torch_threads = lambda profile=None: said["capped"].append(profile.name) or real_cap(profile)
+
+async def start():
+    async with main.lifespan(main.app):
+        assert hardware_profile.resolve().models == "absent"
+        assert "torch" not in sys.modules
+        meter = load_meter.current()
+        said["capped"].clear()                    # the start's own, of the Nano profile
+        import pathlib
+        await asyncio.to_thread(ml_stack._take, pathlib.Path(folder))
+        await asyncio.to_thread(ml_stack.join)    # the pre-warm, on a thread of its own
+        import torch
+        from transformers.utils import is_torch_available
+        profile = hardware_profile.resolve()
+        state = settings_router.get_hardware_profile()
+        out = {"models": profile.models, "name": profile.name, "path": folder in sys.path,
+               "torch_from": torch.__file__.startswith(folder),
+               "phase": ml_stack._state.get("phase"), "attached": ml_stack._state.get("attached"),
+               "kept": model_cache.kept(), "models_kept": settings_router.models_kept(),
+               "prewarm_keys": list(profile.prewarm_keys), "said": said,
+               "meter": meter is None or meter.profile == profile.name,
+               "torch_seen": is_torch_available(), "state_models": state["models"],
+               "nano": state["nano"]}
+        try:
+            ml_stack.attach(pathlib.Path(folder + "-another"))
+            out["second"] = "attached"
+        except RuntimeError as e:
+            out["second"] = str(e)
+        print("ATTACHED " + json.dumps(out), flush=True)
+
+asyncio.run(start())
+"""
+
+
+def _stack_folder(folder: Path) -> None:
+    """The model stack as a folder of its own, as stage 2 lays it: here its
+    top-level packages linked from this interpreter's site-packages."""
+    import importlib.util
+    for name in MODEL_STACK:
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.origin is None:
+            continue
+        source = Path(spec.origin).parent if spec.submodule_search_locations else Path(spec.origin)
+        (folder / source.name).symlink_to(source, target_is_directory=source.is_dir())
+
+
+def test_a_node_born_without_its_stack_takes_it_live_when_it_lands(tmp_path):
+    """A launcher's first start is Nano by absence; the stack's folder
+    arriving is taken by the running process (no restart): torch imported
+    from the folder appended to its path, the profile the machine's, the
+    torch threads capped, the load meter re-tiered, the models kept as the
+    owner's setting says and their pre-warm run after it, streaming's
+    enrichers and the background loop's counts told, transformers sees
+    torch, and the stage says it is done. A second attach refuses: the
+    stack is in."""
+    pytest.importorskip("torch")
+    from tests.conftest import ASSISTANT_ROLE, PG, _recreate
+    name = "sautium_test_nano_attach"
+    if not _recreate(name, create=True):
+        pytest.skip("no PostgreSQL for a scratch database")
+    (tmp_path / "identity").mkdir()
+    (tmp_path / "music").mkdir()
+    (tmp_path / "stack").mkdir()
+    _stack_folder(tmp_path / "stack")
+    env = dict(os.environ, POSTGRES_HOST=PG["host"], POSTGRES_PORT=str(PG["port"]),
+               POSTGRES_USER=PG["user"], POSTGRES_PASSWORD=PG["password"], POSTGRES_DB=name,
+               PYTHONPATH=os.pathsep.join([str(BACKEND), str(REPO)]),
+               P2P_ENABLED="false", P2P_SYNC_PORT="0", P2P_IDENTITY_DIR=str(tmp_path / "identity"),
+               MUSIC_LIBRARY_PATH=str(tmp_path / "music"), STREAMING_PREVIEW_ENABLED="false",
+               HQPLAYER_ENABLED="false", SAUTIUM_MASTER="0", XDG_CACHE_HOME=str(tmp_path / "cache"))
+    # a launcher's first start: no preset, the owner's switch never set (on)
+    for variable in ("SAUTIUM_BIRTH_PRESET", "SAUTIUM_PROFILE", "HQPLAYER_HOST", "DEFAULT_PROVIDER", "SAUTIUM_CLAUDE_CODE",
+                     "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_COMPAT_API_KEY"):
+        env.pop(variable, None)
+    try:
+        out = subprocess.run([sys.executable, "-c", _ATTACH_PROBE, json.dumps(MODEL_STACK), ASSISTANT_ROLE,
+                              str(tmp_path / "mcp.json"), str(tmp_path / "stack")],
+                             capture_output=True, text=True, env=env, cwd=BACKEND, timeout=600)
+    finally:
+        _recreate(name, create=False)
+    said = out.stdout + out.stderr
+    assert out.returncode == 0 and "ATTACHED " in out.stdout, said[-4000:]
+    got = json.loads(out.stdout.split("ATTACHED ", 1)[1].splitlines()[0])
+    assert got["models"] == "on" and got["state_models"] == "on" and got["path"], got
+    assert got["torch_from"] and (got["phase"], got["attached"]) == ("done", True), got
+    assert got["torch_seen"] and got["meter"] and got["said"]["capped"] == [got["name"]], got
+    assert got["kept"] == got["models_kept"], got
+    assert got["said"]["prewarm"] == ([got["prewarm_keys"]] if got["kept"] and got["prewarm_keys"] else []), got
+    assert got["said"]["enrichers"] == 1 and got["said"]["arrived"] == 1, got
+    assert "already in this process" in got["second"], got
+
+
+def test_a_launchers_stack_ready_and_not_taken_says_it_is_on_from_the_next_start(db, monkeypatch):
+    """What an old copy left in site-packages keeps the built stack out of
+    this session (ml_stack.foreign): the row says the words a switch that a
+    start applies says."""
+    settings_router = pytest.importorskip("routers.settings")
+    import ml_stack
+    monkeypatch.setattr(hardware_profile, "resolve", lambda: _profile("absent"))
+    monkeypatch.setattr(ml_stack, "applies", lambda: True)
+    stage = {"phase": "done", "attached": False, "download_bytes": 8 * 1024 ** 3, "tier": "full"}
+    monkeypatch.setattr(ml_stack, "state", lambda: dict(stage))
+    state = settings_router.get_hardware_profile()
+    assert (state["models"], state["models_switch"], state["restart_required"]) == ("absent", True, True)
+    stage["phase"] = "downloading"
+    assert settings_router.get_hardware_profile()["restart_required"] is False
+
+
 def test_the_switchs_route_stores_it_and_says_a_restart_applies_it(db, monkeypatch):
     settings_router = pytest.importorskip("routers.settings")
     from fastapi import HTTPException

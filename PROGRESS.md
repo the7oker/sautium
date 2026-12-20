@@ -1395,8 +1395,18 @@ The short version of the hard-learned lessons:
   never read them, but `brew postinstall postgresql@18` would have put them
   where it does, in the way of brew's own link.
 - **The dependency install got an hour, not ten minutes**: the first
-  backend start pulls ~1.3 GB of wheels, and a 600 s cap is a guess about
-  the link speed.
+  backend start pulled ~1.3 GB of wheels, and a 600 s cap is a guess about
+  the link speed. Since 2026-12-19 (FIRST-RUN-1) no install waits on the
+  link: the fetch is the launcher's own (four wheels at a time, resumed by
+  Range, each checked against the lock), and pip only lays in files on the
+  disk (`--no-index`), 30 min a call.
+- **`http.client`'s `read(n)` says nothing of a body cut short** (found
+  2026-12-19, FIRST-RUN-1): a connection that closes before Content-Length
+  ends the read loop with fewer bytes and no error — only `read()` without a
+  size raises `IncompleteRead`. A fetch that resumes reads the short end as a
+  break (`downloads.fetch_wheels`: keep the `.part`, raise), never as a wrong
+  file, and checks the size the server states first (Content-Length, or
+  Content-Range's total on a 206).
 - **The packaged tree is a checkout, so updates are the launcher's own.**
   The bootstrap makes the data root a git checkout instead of copying the
   bundle's snapshot (which stays as the offline fallback), because the

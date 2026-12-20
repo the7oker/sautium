@@ -533,18 +533,41 @@ class SetupWizard(ctk.CTkToplevel):
     _NO_ML = "Audio analysis and sound search stay off on this Mac."
     _NO_ML_DETAIL = "PyTorch has no build for this Mac. Library, player, streaming and text search work."
 
-    # Fresh-install footprint, from the reference node's own caches and the
-    # pinned wheel set: BGE-M3 4.3 + CLAP 1.2 + MiniLM 0.6 on every tier, plus
-    # AST 0.35 + PaSST 0.35 + MADLAD-ct2 2.8 where instruments are recognised
-    # by default and translation runs (lite fetches the tagger only once its
-    # owner switches the instruments on); the torch trio is ~4.5 GB as a CUDA build and ~1.5 GB otherwise;
-    # portable PostgreSQL and the media tools add ~0.3 GB.
+    # Fresh-install footprint, measured (FIRST-RUN-1 § 1.1): the runtime, the
+    # core's packages, PostgreSQL's server and the media tools ~0.8 GB; the
+    # model stack as this platform's lock unpacks it (CUDA 4.6 GB, the
+    # processor's 0.8); the models once each has run: CLAP 0.62 + BGE-M3 2.29
+    # on every tier, plus the instruments' AST + PaSST 0.7 and MADLAD 3.0
+    # where they run by default (lite fetches the tagger only once its owner
+    # switches the instruments on, and never translates).
+    def _stack_variant(self):
+        from desktop import locks
+        return locks.ml_variant(cuda=self._hw.device == "cuda") if self._hw.ml_available else None
+
     def _install_gb(self) -> int:
-        if not self._hw.ml_available:
-            return 2
-        models = 6.1 if self._hw.name == "lite" else 9.6
-        runtime = 5.2 if self._hw.device == "cuda" else 2.2
-        return round(models + runtime + 0.3)
+        from desktop import locks
+        variant = self._stack_variant()
+        if variant is None:
+            return 1
+        stack = sum(e.unpacked for e in locks.entries(locks.load(variant), "ml")) / 1e9
+        models = 2.9 if self._hw.name == "lite" else 6.6
+        return round(0.8 + stack + models)
+
+    def _first_run_detail(self) -> str:
+        """What ⓘ of "First run" says: what the app waits for, and what
+        follows it in the background (the stack's wheels and the profile's
+        pre-warm set, desktop/locks.stage2_bytes)."""
+        from desktop import locks
+        first = "0.7" if sys.platform == "win32" else "0.5"
+        said = (f"PostgreSQL and the Python runtime download once, right after setup — about {first} GB "
+                "— and the app opens.")
+        variant = self._stack_variant()
+        if variant is None:
+            return said
+        gb = locks.stage2_bytes(variant, self._hw.name) / 1e9
+        return (said + f" The AI models (about {gb:.1f} GB more on this machine) follow in the background: "
+                "search by sound and analysis start when they land; the library, the player, HQPlayer "
+                "and friends work from the first minute.")
 
     def _step_welcome(self):
         ctk.CTkLabel(
@@ -584,11 +607,7 @@ class SetupWizard(ctk.CTkToplevel):
              None if room else f"This drive is tight: ~{install + 10} GB is comfortable.",
              "The runtime, the AI models and the database. Your own library adds about 2 GB per "
              "10,000 tracks; the music catalogue is priced at its own step."),
-            ("First run",
-             "20–40 min on broadband" if hw.ml_available else "A few minutes", None, None,
-             ("PostgreSQL, the Python runtime and the AI models"
-              if hw.ml_available else "PostgreSQL and the Python runtime")
-             + " download once, right after setup. The app opens as they land."),
+            ("First run", "A few minutes", None, None, self._first_run_detail()),
             ("Music folder", "Optional — add it in the launcher", None, None,
              "Home, streaming and friends work without one. Your files are only read: never moved, "
              "renamed or re-tagged."),

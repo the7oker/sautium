@@ -184,6 +184,16 @@ def _start_enrichers(settings) -> None:
                 "analyze + lyrics" if _enricher is not None else "lyrics")
 
 
+def restart_enrichers(settings) -> None:
+    """A launcher's model stack attached (ml_stack.attach): a stream's audio
+    analysis, off for want of it, runs from the next stream on."""
+    with _switch_lock:
+        if _registry is None:
+            return
+        stop_enrichers()
+        _start_enrichers(settings)
+
+
 def _on_track_ready(e) -> None:
     """The proxy's hook, CLAP-agnostic: audio features (GPU, gated on a known
     catalog length; never on an excerpt) + lyrics text and its embedding

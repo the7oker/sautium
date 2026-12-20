@@ -107,6 +107,8 @@ htmlcov/
 /tmp/
 /pgsql/
 /python312/
+# The model stack the backend installs beside the runtime (backend/ml_stack.py), and its wheels
+/ml/
 # Media tools and Node the launcher bootstraps into the project root (desktop/db_init.py)
 /ffmpeg/
 /fpcalc/
