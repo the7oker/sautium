@@ -1046,8 +1046,8 @@ def _joint(name: str, gid: str, mb_name: str, checked: bool):
     MusicBrainz holds for it. "first" where it is the credit's first artist
     (the canon's own reading of a credit whose every part MusicBrainz knows),
     "other" otherwise; None for no joint credit."""
-    from canon.content import _COLLAB_SEP
-    sep = re.search(_COLLAB_SEP, name or "")
+    from canon.content import _COLLAB_RE
+    sep = _COLLAB_RE.search(name or "")
     if sep is None or _latin(name).replace(" ", "") == _latin(mb_name).replace(" ", "") \
             or _mb_holds_name(gid, name, checked):
         return None

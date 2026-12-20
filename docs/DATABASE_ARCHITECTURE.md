@@ -240,10 +240,17 @@ artist read at the artist layer
 (`_ArtistReading`, the owner's three layers, artist → album → track, one
 way: the credit never names it): cleaned, a VA placeholder MB's Various
 Artists, a featuring compound's first part, a name MB registers whole
-kept, a compound every part of which MB knows its first part; then ONE MB
-artist, written as its name — by name (&↔and, MB's punctuation, the
-unaccent fold), by alias where the name is no compound, an inverted
-"Last, First" by sort name. Several candidates: the one whose
+kept (its joining word spelt `&`, `and` or `+`: "Florence And The
+Machine" is "Florence + the Machine"), a compound every part of which MB
+knows its first part (its joining words in any case since 2026-12-20,
+CANON-WITH-1 B-516: a tag title-cases MB's " with " — "Jeff Golub With
+Brian Auger" — and was read whole while "with" read as Jeff Golub); then
+ONE MB artist, written as its name — by name (&↔and↔+, MB's punctuation, the
+unaccent fold), by alias where the name is no compound and by its own
+spelling (never its joining word respelt: MB keeps a collaboration's "X and
+Y" as an alias redirected onto a member), an inverted "Last, First" by sort
+name. The spellings are one copy, `mb_slice_queries.joiner_spellings`, which
+the slice server probes too (`name_spellings`). Several candidates: the one whose
 discography holds the copy's album, else whose recording of the file's
 title is of its length (2 s), or two of the copy's titles, while no title
 is another's; a name that is one candidate's own MB name is that artist.
@@ -335,12 +342,19 @@ MBIDs to that row.
 **The reading is the one writer of a file's track**: the canon's rename
 (`recanonicalize_artist`) and split (`normalize_compound_artist`) leave an
 artist row a file's identity names where it is (`identity.names_a_file`)
-and write facts only (an MBID, members); the AI canon writes a verdict and
+and write facts only (an MBID, members); the cascade then binds a split
+row's albums and files as any artist's, the MBIDs staying the members'
+(since 2026-12-20, CANON-WITH-1: until then the pass went on to the primary
+member, who held none of the files, and the row's albums stayed unbound,
+split again every pass); the AI canon writes a verdict and
 settles. `occurrence.settle_copies` is the one replay: the scanner's import
 and re-read, the end of a canon pass (after an own cascade binding of an
 older matcher the pass did not state again is dropped), a slice import
 that names a file's artist (it wakes that artist's pass), an AI verdict,
-the end of an identity migration, and `db_migrate`'s `file_identity_v1`.
+the end of an identity migration, and `db_migrate`'s `file_identity_v1`
+and `compound_case_v1` (2026-12-20: once, the copies whose tag artist joins
+its names in a case other than lowercase, or whose `+` spelling MB registers
+whole).
 The folds that read other copies (the B-134 twins, the featuring-credit
 fold) are retired: two copies whose tags say one title are one track;
 whose tags tell them apart, two.
@@ -443,6 +457,51 @@ tracklist MusicBrainz wrote holds those slots on its own tracks:
   incoming one where nothing else holds it. A place another recording holds
   keeps its row, counted. A node that took seed v4 so converges on v5's
   tracks.
+- **One release group, one row of this node's own per edition** (since
+  2026-12-20, CANON-COLLAB-ROW-1, B-519, the owner's yes the same day;
+  `discography.fold_group_rows`). An album's id is its title and an artist
+  (`album_uuid`), and the group is what makes two rows one album: the mint
+  keys a phantom by the artist whose discography it came from (a
+  collaboration's other member's, as "Train Keeps a Rolling" was Brian
+  Auger's), the scanner a copy by its tags' credit, and they met only where
+  the two keys agreed. So the row that stands for a group
+  (`discography.GROUP_ROW_ORDER`: one with a copy, then one another author
+  gave, then the master's seed pick, then by id — the row a mint of the
+  group joins) takes the group's other rows of this node's own with no copy,
+  by the canon's album merge (`identity._update_album_uuid`: genres,
+  descriptions, sessions, the owner's rating and year go along, the Cover
+  Art Archive front only where no file of the album carries art; the
+  confidence stays the keeper's unless it names none, the B-436 pair rule).
+  The folded row's artist links go along onto a keeper with no copy, never
+  onto an owned album: its artists are its files', MusicBrainz's credit is
+  its `album_credits` (an artist's page lists an owned album by either), as
+  the mint links no member to a group owned elsewhere. Its slots are dropped
+  where the keeper holds a tracklist (B-267 (a)) — a slot of a recording one
+  of the keeper's slots holds first merging its track, held by nothing else,
+  into that slot's (a merged MBID is the same recording), with its listens,
+  analysis and spent demo play, that track's own primary artist staying the
+  one — else moved, onto the copy's tracks (`slots_onto_copies`); then their
+  tracks nothing refers to go. No file's track changes: the state of a rip
+  that landed on its phantom's id. An edition the owner holds stays a row of
+  its own, a row another author gave and a seed pick (the seed's export
+  finds it by its id) are never folded (where no copy holds the group and
+  two authors' rows do, the group stays as it is), and a row the AI canon
+  grouped is none of the group's. It runs where a group meets an owned
+  album: at the end of the editions step, over the groups its albums hold
+  (on a node fed by slices as MusicBrainz confirms them), after the
+  residue's binds, and in the seed's and a share's import
+  (`seed_import.fold_phantom_mints`: the imported rows' groups that no copy
+  holds, B-262); and once over every group at a start, `db_migrate`'s
+  `group_rows_v1` (the pairs standing: an owned album beside its group's
+  phantom of another key — on a node fed by slices left to the editions
+  step, its artists due again —, and two phantoms of one group the phantom
+  layer's restore of 2026-09-01 left). The editions step's re-key of a whole
+  album is the same merge (`identity.recanonicalize_album_variants`: until
+  then a fresh row, the source's tracklist, genres, descriptions and
+  sessions' origin left behind). On a node fed by slices a collaboration its
+  split recorded is confirmed by its members' bindings
+  (`content._confirmed_group`: its row holds no MBID of its own, so until
+  then its album kept the slice's group and never took MusicBrainz's title).
 - **A merge carries the demo channel's ledger**: `_update_track_uuid` keeps
   the earlier `demo_plays` row of the two on the survivor; and an A/B
   sitting's passage (`hqp_ab_sittings`) and the gate's refusals

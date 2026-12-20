@@ -419,62 +419,35 @@ def phantom_layer_off(conn) -> bool:
     return row is not None and row[0] is False
 
 
-# The node's own phantom mint (not imported, no copy) of a release group an
-# imported phantom row holds alone — no row of the group has a copy (editions
-# are the folder rule's), and no second imported row stands beside it (two
-# authors' rows: which one is the group's is not this node's to say). `:ids` narrows to the
-# imported rows given, NULL is every one.
-_MINT_PAIRS_SQL = """
-    SELECT m.id::text AS mint, i.id::text AS imported
-      FROM albums i
-      JOIN albums m ON m.musicbrainz_id = i.musicbrainz_id AND NOT m.imported
-     WHERE i.imported
+# The groups of imported phantom rows (`:ids`, NULL every one) that no row
+# with a copy holds: there the imported row stands for its group
+# (discography.GROUP_ROW_ORDER) — editions are the folder rule's.
+_IMPORTED_GROUPS_SQL = """
+    SELECT DISTINCT i.musicbrainz_id::text FROM albums i
+     WHERE i.imported AND i.musicbrainz_id IS NOT NULL
        AND (CAST(:ids AS uuid[]) IS NULL OR i.id = ANY(CAST(:ids AS uuid[])))
        AND NOT EXISTS (SELECT 1 FROM albums g JOIN album_variants av ON av.album_id = g.id
                         WHERE g.musicbrainz_id = i.musicbrainz_id)
-       AND NOT EXISTS (SELECT 1 FROM albums o
-                        WHERE o.musicbrainz_id = i.musicbrainz_id AND o.imported AND o.id <> i.id)
-     ORDER BY i.id, m.id
 """
 
 
 def fold_phantom_mints(db, album_ids=None) -> dict:
     """B-262: an imported phantom album takes the place of this node's own
-    mint of the same release group — the mint folded into it by the canon's
-    album merge (`_update_album_uuid`: what the imported row lacks moves, the
-    mint's row goes), then the mint's tracks nothing refers to any more
-    (ORPHAN_TRACK_SQL: a heard, analysed or queued one stays). The imported
-    row keeps: it is its author's, and the records that came with it name
-    its tracks; the mint is this node's own derivation, made again. The
-    result is the state of a node whose seed landed before its first mint:
-    where the imported row holds a tracklist the mint's slots are dropped,
-    not moved — the mint may have picked another release of the group, and
-    its slots would fill the positions the author's release lacks (B-267
-    (a)). On `db`'s transaction; the caller commits."""
+    mint of the same release group, by the one rule of a group's rows
+    (discography.fold_group_rows) over the groups of the imported rows
+    `album_ids` (None: every imported row) that no copy holds — the mint
+    folded into the imported row, its slots dropped where the imported row
+    holds a tracklist (B-267 (a)), a group two authors' rows hold left as it
+    is. The imported row keeps: it is its author's, and the records that
+    came with it name its tracks; the mint is this node's own derivation,
+    made again. The result is the state of a node whose seed landed before
+    its first mint. On `db`'s transaction; the caller commits."""
     from sqlalchemy import text
-    from canon.identity import ORPHAN_TRACK_SQL, _update_album_uuid
-    st = {"pairs": 0, "slots_dropped": 0, "tracks_removed": 0}
+    from discography import fold_group_rows
     ids = None if album_ids is None else sorted({str(a) for a in album_ids})
     if ids == []:
-        return st
-    pairs = db.execute(text(_MINT_PAIRS_SQL), {"ids": ids}).mappings().all()
-    if not pairs:
-        return st
-    tracks = [r[0] for r in db.execute(text(
-        "SELECT DISTINCT track_id::text FROM album_tracks WHERE album_id = ANY(CAST(:m AS uuid[]))"),
-        {"m": [p["mint"] for p in pairs]})]
-    for p in pairs:
-        st["slots_dropped"] += db.execute(text("""
-            DELETE FROM album_tracks m WHERE m.album_id = :mint
-               AND EXISTS (SELECT 1 FROM album_tracks i WHERE i.album_id = :imported)"""),
-            p).rowcount
-        _update_album_uuid(db, p["mint"], p["imported"])
-    st["pairs"] = len(pairs)
-    st["tracks_removed"] = db.execute(text(
-        f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
-        {"t": tracks}).rowcount
-    logger.info("phantom mints folded into the imported rows of their groups: %s", st)
-    return st
+        return {"pairs": 0, "slots_dropped": 0, "tracks_removed": 0}
+    return fold_group_rows(db, [r[0] for r in db.execute(text(_IMPORTED_GROUPS_SQL), {"ids": ids})])
 
 
 # The slots a fold before B-267 (a) moved into an imported phantom row, by the
