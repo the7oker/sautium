@@ -39,7 +39,9 @@ articles, punctuation and edition suffixes, so the same album yields
 different UUIDs on each side. The stored UUID stays
 `album_uuid(title, artist)` so a later local rip can still collapse onto
 it; across artists the rg MBID is the real identity (a collaboration
-synced from the other side only gains an `album_artists` link).
+synced from the other side only gains an `album_artists` link), and a
+copy whose album the canon binds to the group under another key takes
+the phantom's row into its own (fold_group_rows).
 """
 
 import logging
@@ -253,6 +255,166 @@ def _artist_mbids(artist_id: str) -> List[str]:
     )]
 
 
+# The row that stands for a release group among the rows that hold it: one
+# with a copy first, then one another author gave (a seed's, a share's), then
+# the master's seed pick, then by id — with several rows the same one every
+# time (B-262). The row a mint of the group joins (_upsert_phantom_album) and
+# the one the group's other rows fold into (fold_group_rows). Formatted with
+# the row's alias.
+GROUP_ROW_ORDER = ("EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = {a}.id) DESC, "
+                   "{a}.imported DESC, "
+                   "EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = {a}.id) DESC, {a}.id")
+
+# This node's own rows of a release group beside the row that stands for it
+# (GROUP_ROW_ORDER), which fold into it: a phantom the mint keyed by the
+# member whose discography it came from, beside the copy's album the canon
+# bound to the group under the files' own credit (B-519: "Train Keeps a
+# Rolling", keyed by Brian Auger, beside Jeff Golub's rip); a pair the
+# phantom layer's restore of 2026-09-01 left. Only a row with no copy — an
+# edition the owner holds is a row of its own (the folder rule's, the
+# editions step's) —, none another author gave (its group is its author's
+# word, canon.identity.AUTHORED_ELSEWHERE) and no seed pick (the seed's
+# export finds a pick by its id, seed_export). Where no row with a copy
+# holds the group and two authors' rows do, which one is the group's is not
+# this node's to say: the group stays as it is. A row the AI canon grouped
+# is none of the group's (its group is a judgment of its own copy).
+# `:groups` narrows to those groups, NULL is every one; `:into_copies` false
+# leaves the pairs whose keeper has a copy; a group one row holds is read no
+# further.
+_GROUP_FOLDS_SQL = f"""
+    WITH dup AS (
+        SELECT musicbrainz_id AS grp FROM albums
+         WHERE musicbrainz_id IS NOT NULL AND mb_match_confidence IS DISTINCT FROM 'ai'
+           AND (CAST(:groups AS uuid[]) IS NULL OR musicbrainz_id = ANY(CAST(:groups AS uuid[])))
+         GROUP BY 1 HAVING count(*) > 1),
+    g AS (
+        SELECT a.id, a.musicbrainz_id AS grp, a.imported,
+               EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = a.id) AS copy,
+               EXISTS (SELECT 1 FROM seed_picks sp WHERE sp.album_id = a.id) AS pick
+          FROM albums a JOIN dup ON dup.grp = a.musicbrainz_id
+         WHERE a.mb_match_confidence IS DISTINCT FROM 'ai'),
+    r AS (
+        SELECT g.*, first_value(g.id) OVER w AS keeper, first_value(g.copy) OVER w AS held,
+               count(*) FILTER (WHERE g.imported) OVER (PARTITION BY g.grp) AS authors
+          FROM g WINDOW w AS (PARTITION BY g.grp ORDER BY {GROUP_ROW_ORDER.format(a="g")}))
+    SELECT id::text AS folded, keeper::text AS keeper, held FROM r
+     WHERE id <> keeper AND NOT copy AND NOT imported AND NOT pick AND (held OR authors < 2)
+       AND (held IS NOT TRUE OR CAST(:into_copies AS boolean))
+     ORDER BY keeper, id
+"""
+
+# A slot of the folded row whose recording one slot of the keeper holds (a
+# merged MBID is the same recording, occurrence._SAME_RECORDING_NOT) is that
+# slot: its track, held by that slot alone (no file, no other slot), merges
+# into the keeper's — dropped, it would leave its listens, analysis and spent
+# demo play on a track no album holds. Formatted with the three comparisons.
+_SAME_RECORDING_SQL = """
+    SELECT f.track_id::text AS old, k.track_id::text AS new
+      FROM album_tracks f
+      JOIN album_tracks k ON k.album_id = CAST(:keeper AS uuid) AND k.track_id <> f.track_id
+                         AND k.recording_mbid IS NOT NULL AND NOT {k_f}
+     WHERE f.album_id = CAST(:folded AS uuid) AND f.recording_mbid IS NOT NULL
+       AND (SELECT count(*) FROM album_tracks k2 WHERE k2.album_id = k.album_id
+                AND k2.recording_mbid IS NOT NULL AND NOT {k2_f}) = 1
+       AND (SELECT count(*) FROM album_tracks f2 WHERE f2.album_id = f.album_id
+                AND f2.recording_mbid IS NOT NULL AND NOT {f2_f}) = 1
+       AND (SELECT count(*) FROM album_tracks o WHERE o.track_id = f.track_id) = 1
+       AND NOT EXISTS (SELECT 1 FROM media_files m WHERE m.track_id = f.track_id)
+       AND NOT EXISTS (SELECT 1 FROM hqp_library_files h WHERE h.track_id = f.track_id)
+"""
+
+
+def fold_group_rows(db, groups=None, into_copies: bool = True) -> Dict[str, int]:
+    """One release group, one row of this node's own (B-519): each row
+    _GROUP_FOLDS_SQL names among `groups` (None: every group) folds into the
+    row that stands for its group by the canon's album merge
+    (canon.identity._update_album_uuid: its genres, descriptions, sessions,
+    the owner's rating, cover and year go along; the group is the same, its
+    confidence the keeper's unless the keeper names none — the merge's pair
+    rule, B-436), then the tracks of its
+    slots nothing refers to any more go (ORPHAN_TRACK_SQL: a heard, analysed
+    or queued one stays). Its artist links go along onto a keeper with no
+    copy; an owned album's artists are its files', and MusicBrainz's credit
+    is its album_credits — as the mint links no member to a group owned
+    elsewhere (held_elsewhere), the folded row's links do not land there,
+    where a link no file of the album credits would be the album's artist
+    to every pick by id. Where the keeper holds a tracklist the folded row's
+    slots are dropped, not moved — it may be another release of the group
+    (B-267 (a)) —, a slot of a recording one of the keeper's slots holds
+    first merging its track into that slot's (_SAME_RECORDING_SQL), whose
+    primary credit stays its own (as seed_import._take_places keeps it); else
+    they move, and on a keeper with a copy they go onto the copy's tracks
+    (canon.occurrence.slots_onto_copies) — the state of a rip that landed on
+    its phantom's id. No file's track changes. `into_copies` false leaves
+    the pairs whose keeper has a copy (a node fed by slices: its group is
+    the editions step's to confirm). Idempotent. The derives' lock first
+    (a merge carries credits; the slots and the orphans are theirs too), on
+    `db`'s transaction; the caller commits."""
+    from sqlalchemy import text
+    from canon.identity import ORPHAN_TRACK_SQL, _update_album_uuid, _update_track_uuid
+    from canon.occurrence import _SAME_RECORDING_NOT, slots_onto_copies
+    from credits import lock_credits
+    same = text(_SAME_RECORDING_SQL.format(
+        k_f=_SAME_RECORDING_NOT.format(a="k.recording_mbid", b="f.recording_mbid"),
+        k2_f=_SAME_RECORDING_NOT.format(a="k2.recording_mbid", b="f.recording_mbid"),
+        f2_f=_SAME_RECORDING_NOT.format(a="f2.recording_mbid", b="f.recording_mbid")))
+    st = {"pairs": 0, "slots_dropped": 0, "tracks_merged": 0, "tracks_removed": 0}
+    gs = None if groups is None else sorted({str(g) for g in groups})
+    if gs == []:
+        return st
+    lock_credits(db)
+    pairs = db.execute(text(_GROUP_FOLDS_SQL), {"groups": gs, "into_copies": into_copies}).mappings().all()
+    if not pairs:
+        return st
+    tracks = [r[0] for r in db.execute(text(
+        "SELECT DISTINCT track_id::text FROM album_tracks WHERE album_id = ANY(CAST(:f AS uuid[]))"),
+        {"f": [p["folded"] for p in pairs]})]
+    for p in pairs:
+        pair = {"folded": p["folded"], "keeper": p["keeper"]}
+        merges = db.execute(same, pair).all()
+        st["slots_dropped"] += db.execute(text("""
+            DELETE FROM album_tracks f WHERE f.album_id = CAST(:folded AS uuid)
+               AND EXISTS (SELECT 1 FROM album_tracks k WHERE k.album_id = CAST(:keeper AS uuid))"""),
+            pair).rowcount
+        for old, new in merges:         # their slots gone, each track held by nothing
+            heads = db.execute(text("SELECT array_agg(artist_id::text) FROM track_artists "
+                                    "WHERE track_id = CAST(:t AS uuid) AND role = 'primary'"),
+                               {"t": new}).scalar()
+            _update_track_uuid(db, old, new)
+            if heads:
+                db.execute(text("DELETE FROM track_artists WHERE track_id = CAST(:t AS uuid) "
+                                "AND role = 'primary' AND NOT artist_id = ANY(CAST(:h AS uuid[]))"),
+                           {"t": new, "h": heads})
+        st["tracks_merged"] += len(merges)
+        if p["held"]:
+            db.execute(text("DELETE FROM album_artists WHERE album_id = CAST(:folded AS uuid)"), pair)
+        _update_album_uuid(db, p["folded"], p["keeper"])
+    st["pairs"] = len(pairs)
+    held = sorted({p["keeper"] for p in pairs if p["held"]})
+    if held:
+        slots_onto_copies(db, held)
+    st["tracks_removed"] = db.execute(text(
+        f"DELETE FROM tracks t WHERE t.id = ANY(CAST(:t AS uuid[])) AND {ORPHAN_TRACK_SQL.format(t='t')}"),
+        {"t": tracks}).rowcount
+    logger.info("rows of a release group folded into the row that stands for it: %s", st)
+    return st
+
+
+def wake_group_rows(db) -> int:
+    """On a node fed by slices, the pairs fold_group_rows leaves without
+    `into_copies`: the primary artists of each keeper with a copy due again
+    (`last_mb_sync`), whose pass's editions step confirms the album's group
+    on MusicBrainz's answers and folds the group's rows there. Returns the
+    artists woken."""
+    from sqlalchemy import text
+    return db.execute(text(f"""
+        UPDATE artists ar SET last_mb_sync = NULL
+         WHERE ar.last_mb_sync IS NOT NULL AND ar.id IN (
+               SELECT aa.artist_id FROM ({_GROUP_FOLDS_SQL}) p
+                 JOIN album_artists aa ON aa.album_id = CAST(p.keeper AS uuid) AND aa.role = 'primary'
+                WHERE p.held)"""), {"groups": None, "into_copies": True}).rowcount
+
+
 def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
                           artist_mbid: str, shelf: list) -> tuple[Optional[str], bool]:
     """Persist one missing release-group as a phantom album + artist link.
@@ -286,17 +448,14 @@ def _upsert_phantom_album(artist_id: str, artist_name: str, rg: dict,
     that cannot be given a tracklist never gets there.
     """
     from canon.identity import AUTHORED_ELSEWHERE
-    # The group's row with a copy first, then an imported one (a seed's, a
-    # share's), then by id: with several rows the
-    # same one every time (B-262). Never a row the AI canon grouped: its
-    # group is a judgment of the copy it had, no row of the group's to mint
-    # a tracklist on once the copy is gone.
-    existing = db_query_one("""
+    # The row that stands for the group (GROUP_ROW_ORDER). Never a row the AI
+    # canon grouped: its group is a judgment of the copy it had, no row of
+    # the group's to mint a tracklist on once the copy is gone.
+    existing = db_query_one(f"""
         SELECT al.id::text FROM albums al
          WHERE al.musicbrainz_id = %(rg)s::uuid
            AND al.mb_match_confidence IS DISTINCT FROM 'ai'
-         ORDER BY EXISTS (SELECT 1 FROM album_variants av WHERE av.album_id = al.id) DESC,
-                  al.imported DESC, al.id
+         ORDER BY {GROUP_ROW_ORDER.format(a="al")}
          LIMIT 1""", {"rg": rg["rg_mbid"]})
     if existing:
         db_execute("""
