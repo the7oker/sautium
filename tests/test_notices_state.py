@@ -145,6 +145,8 @@ def test_an_fpcalc_that_fails_the_self_test_is_a_notice_and_a_missing_one_is_too
     notice, missing = served(provenance.Fingerprinter("missing", None, "not on PATH"), ("ffmpeg",))
     assert notice is None and missing["data"] == {"tools": ["fpcalc"]}
     assert served(provenance.Fingerprinter("ok", "/usr/bin/fpcalc"), ("ffmpeg", "fpcalc")) == (None, None)
+    # A launcher's fpcalc is the one it names, off PATH: there is what the fingerprinter says
+    assert served(provenance.Fingerprinter("ok", "/tree/fpcalc/bin/fpcalc"), ("ffmpeg",)) == (None, None)
 
 
 def _dac_away(monkeypatch, *, here: bool, unit: str = "active", device: str = "Standa"):

@@ -223,6 +223,40 @@ def test_a_mac_fetches_its_fingerprinter_at_the_pin_whatever_path_holds(mac, mon
         str(mac.tree / "fpcalc" / "bin"), str(mac.tree / "deno" / "bin"), str(mac.tree / "node" / "bin")]
 
 
+def test_windows_fetches_the_pinned_fingerprinter_whatever_path_holds_and_follows_its_pin(
+        tmp_path, monkeypatch):
+    """An fpcalc found on PATH no longer stands in for the pinned one, and a
+    release that moves the pin reaches a node installed before it."""
+    root, elsewhere = tmp_path / "app", tmp_path / "elsewhere"
+    root.mkdir()
+    elsewhere.mkdir()
+    for tool in ("ffmpeg", "fpcalc", "deno"):      # a person's own, on PATH
+        (elsewhere / tool).write_text("#!/bin/sh\n")
+        (elsewhere / tool).chmod(0o755)
+    monkeypatch.setenv("PATH", str(elsewhere))
+    monkeypatch.setattr(utils, "get_project_root", lambda: root)
+    monkeypatch.setattr(db_init, "IS_WINDOWS", True)
+    monkeypatch.setattr(db_init, "IS_MACOS", False)
+    for build in ("1", "2"):
+        archive = tmp_path / f"fpcalc{build}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("chromaprint-fpcalc-1.5.1-windows-x86_64/fpcalc.exe", f"build {build}")
+        _pin(monkeypatch, "fpcalc", archive)
+        assert db_init.ensure_media_tools() == {"ffmpeg": True, "fpcalc": True, "deno": True}
+        assert db_init.pinned_fpcalc() == root / "fpcalc" / "bin" / "fpcalc.exe"
+        assert db_init.pinned_fpcalc().read_text() == f"build {build}"
+    assert not (root / "ffmpeg").exists() and not (root / "deno").exists()
+
+
+def test_backend_env_names_the_pinned_fingerprinter(mac, monkeypatch):
+    env = mac.tmp / "backend.env"
+    config_manager.generate_env_file(config_manager.DEFAULT_CONFIG, env)
+    assert config_manager.load_env_file(env)["FPCALC"] == str(mac.tree / "fpcalc" / "bin" / "fpcalc")
+    monkeypatch.setattr(db_init, "IS_MACOS", False)          # no pinned build: the one on PATH
+    config_manager.generate_env_file(config_manager.DEFAULT_CONFIG, env)
+    assert config_manager.load_env_file(env)["FPCALC"] == ""
+
+
 def test_a_gui_launch_puts_sautiums_tools_first_then_homebrews(mac, monkeypatch):
     monkeypatch.setattr(utils.sys, "platform", "darwin")
     monkeypatch.setattr(utils, "_MACOS_TOOL_DIRS", (str(mac.tmp),))
@@ -281,4 +315,4 @@ def test_nothing_runs_the_flac_command_line_tool():
                       if _runs(n, "flac") or _runs(n, "metaflac")]
     assert found == []
     assert "flac" not in downloads.ARTIFACTS
-    assert "flac" not in [tool for tool, *_ in db_init._MEDIA_TOOLS]
+    assert "flac" not in db_init._MEDIA_TOOLS

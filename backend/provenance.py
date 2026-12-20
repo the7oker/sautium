@@ -45,7 +45,7 @@ import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 from sqlalchemy import text as sa_text
 from sqlalchemy.orm import Session
@@ -390,9 +390,9 @@ PROBE_REFERENCE = PROBE.with_name("reference.txt")
 
 @dataclass(frozen=True)
 class Fingerprinter:
-    """The self-test's verdict on the fpcalc at `path`: `ok`, `missing` (not
-    on PATH), `failed` (fpcalc gave no fingerprint of the probe) or
-    `mismatch` (another fingerprint than the reference); `detail` says why."""
+    """The self-test's verdict on the fpcalc at `path`: `ok`, `missing` (none
+    there), `failed` (fpcalc gave no fingerprint of the probe) or `mismatch`
+    (another fingerprint than the reference); `detail` says why."""
     state: str
     path: Optional[str]
     detail: str = ""
@@ -406,9 +406,23 @@ _verdicts: dict = {}
 _verdicts_lock = threading.Lock()
 
 
-def _probe_verdict(path: Optional[str]) -> Fingerprinter:
+def _named() -> Tuple[Optional[str], str]:
+    """The fpcalc this process runs, and what to say when there is none. A
+    launcher names the release's pinned build (backend.env's FPCALC,
+    desktop/db_init.pinned_fpcalc) and it alone runs: another on PATH may
+    print otherwise (Homebrew's 1.6 printed most 16-bit files otherwise,
+    MAC-TOOLS-1). A node whose runtime names none — the Docker image, whose
+    own is on its PATH — runs the one on PATH."""
+    named = os.environ.get("FPCALC")
+    if named:
+        return (named if os.path.isfile(named) else None,
+                f"the launcher's fpcalc ({named}) is not there yet: its next start downloads it")
+    return shutil.which("fpcalc"), "fpcalc (Chromaprint) is not on PATH"
+
+
+def _probe_verdict(path: Optional[str], absent: str) -> Fingerprinter:
     if path is None:
-        return Fingerprinter("missing", None, "fpcalc (Chromaprint) is not on PATH")
+        return Fingerprinter("missing", None, absent)
     try:
         reference = PROBE_REFERENCE.read_text(encoding="ascii").strip()
         fingerprint = _run_fpcalc(path, str(PROBE))
@@ -444,15 +458,18 @@ def fingerprinter() -> Fingerprinter:
     installed, upgraded or replaced later is another file, tested anew; a
     decoder library upgraded under an unchanged fpcalc is tested at the
     next start."""
-    path = shutil.which("fpcalc")
+    path, absent = _named()
     key = _binary(path)
     with _verdicts_lock:
         verdict = _verdicts.get(key)
         if verdict is None:
-            verdict = _verdicts[key] = _probe_verdict(path)
+            verdict = _verdicts[key] = _probe_verdict(path, absent)
             if verdict.ok:
                 logger.info("fpcalc %s fingerprints the probe as the release does", path)
-            elif verdict.state != "missing":
+            elif verdict.state == "missing":
+                logger.error("no fingerprinter: %s — audio analysis refuses until there is one",
+                             verdict.detail)
+            else:
                 logger.error("fpcalc %s failed the fingerprint self-test (%s): %s — audio "
                              "analysis refuses until it passes", path, verdict.state, verdict.detail)
     return verdict
@@ -485,6 +502,14 @@ def _fpcalc(fpcalc: str, path: str) -> Optional[str]:
         return None
 
 
+# fpcalc reads the first FPCALC_SECONDS of its input alone, so the WAV it is
+# handed stops a little after them: a longer one prints the same, and the
+# whole of a long DSD or multichannel file (a 20-minute 5.1 DSD64 track:
+# about 5 GB of WAV) is never written for 120 s of it. The margin feeds the
+# resampler's look-ahead past the window's end as the whole file would.
+DECODE_MARGIN_SECONDS = 5
+
+
 def chromaprint_file(local_path: str, cue_start=None,
                      cue_end=None) -> Optional[str]:
     """AcoustID fingerprint (fpcalc, its default 120 s window) of a file or of
@@ -512,9 +537,10 @@ def chromaprint_file(local_path: str, cue_start=None,
         if cue_start is not None:
             cmd += ["-ss", f"{cue_start:.6f}"]
         cmd += ["-i", local_path]
+        seconds = material.FPCALC_SECONDS + DECODE_MARGIN_SECONDS
         if cue_end is not None:
-            cmd += ["-t", f"{cue_end - (cue_start or 0.0):.6f}"]
-        cmd += [tmp.name]
+            seconds = min(seconds, cue_end - (cue_start or 0.0))
+        cmd += ["-t", f"{seconds:.6f}", tmp.name]
         try:
             subprocess.run(cmd, capture_output=True, timeout=300, check=True)
         except (subprocess.SubprocessError, OSError) as e:

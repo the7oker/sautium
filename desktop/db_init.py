@@ -629,17 +629,13 @@ def ensure_pgvector_windows(progress_cb: Optional[Callable] = None) -> Optional[
 # into the node's cache, checked against its release key, and keeps it
 # current itself (streaming/ytdlp_release.py).
 
-# (binary, macOS artifact, Windows artifact) — by their name in
-# desktop/downloads.ARTIFACTS, which pins each one's version and digest —
-# unpacked into <project root>/<binary>/bin. {arch} is the interpreter's, as
-# the runtime under Rosetta is x86_64. The Windows ffmpeg zip also carries
-# ffprobe; the extractor copies every .exe beside it. A Mac's ffmpeg and
-# ffprobe are Sautium's own build, with its git (desktop/macos_tools).
-_MEDIA_TOOLS = [
-    ("ffmpeg", None, "ffmpeg"),
-    ("fpcalc", "fpcalc-macos", "fpcalc"),
-    ("deno", "deno-macos-{arch}", "deno-windows"),
-]
+# What a launcher downloads beside the tree, each the artifact of that name in
+# desktop/downloads.ARTIFACTS (which pins its version and digest), unpacked
+# into <project root>/<binary>/bin (ensure_media_tools names them per OS).
+# The Windows ffmpeg zip also carries ffprobe; the extractor copies every
+# .exe beside it. A Mac's ffmpeg and ffprobe are Sautium's own build, with
+# its git (desktop/macos_tools).
+_MEDIA_TOOLS = ("ffmpeg", "fpcalc", "deno")
 
 
 def _macos_arch() -> str:
@@ -658,10 +654,9 @@ def media_tool_dirs() -> list:
         from desktop import macos_tools
         from desktop.config_manager import get_data_dir
         return (macos_tools.path_dirs(get_data_dir())
-                + [str(root / b / "bin") for b, mac, _ in _MEDIA_TOOLS if mac]
-                + [str(root / "node" / "bin")])
+                + [str(root / b / "bin") for b in ("fpcalc", "deno", "node")])
     if IS_WINDOWS:
-        return [str(root / b / "bin") for b, *_ in _MEDIA_TOOLS if (root / b / "bin").exists()]
+        return [str(root / b / "bin") for b in _MEDIA_TOOLS if (root / b / "bin").exists()]
     return []
 
 
@@ -678,16 +673,28 @@ def _which_tool(binary: str) -> Optional[str]:
     return None
 
 
+def pinned_fpcalc() -> Optional[Path]:
+    """The fpcalc a launcher runs, there yet or not: the release's pinned
+    build, beside the tree. Its path is named to the backend (backend.env's
+    FPCALC), whose fingerprinter runs it alone, never another found on PATH:
+    the fingerprint is the content address, and Homebrew's fpcalc 1.6
+    printed most 16-bit files otherwise (MAC-TOOLS-1). None where no build
+    is pinned (a launcher on Linux runs the package manager's)."""
+    if not (IS_MACOS or IS_WINDOWS):
+        return None
+    from desktop.utils import get_project_root
+    return get_project_root() / "fpcalc" / "bin" / ("fpcalc.exe" if IS_WINDOWS else "fpcalc")
+
+
 def ensure_media_tools(progress_cb: Optional[Callable] = None) -> dict:
     """Ensure every media CLI binary (ffmpeg, fpcalc, deno) is present.
     Idempotent per tool. Non-fatal — a failure leaves that one step degraded,
     never blocks setup. Returns {binary: present?}.
 
-    A Mac fetches its ffmpeg and fpcalc from these pins whatever else PATH
-    holds, and media_tool_dirs puts them ahead of it: the fingerprint is the
-    content address, and Homebrew's fpcalc 1.6 printed most 16-bit files
-    otherwise (MAC-TOOLS-1). Until the pinned build is there, an fpcalc
-    elsewhere on PATH runs."""
+    fpcalc is the pinned build (pinned_fpcalc) whatever PATH holds, and a
+    release that moves its pin brings the new one (_download_tool's stamp);
+    a Mac's ffmpeg is Sautium's own (macos_tools). Of ffmpeg and deno, one
+    the person installed serves as well."""
     if IS_MACOS:
         from desktop import macos_tools
         from desktop.config_manager import get_data_dir
@@ -697,15 +704,15 @@ def ensure_media_tools(progress_cb: Optional[Callable] = None) -> dict:
             "deno": bool(_which_tool("deno"))
                     or _download_tool("deno", f"deno-macos-{_macos_arch()}", progress_cb),
         }
-    result = {}
-    for binary, _, win_artifact in _MEDIA_TOOLS:
-        if _which_tool(binary):
-            result[binary] = True
-        elif IS_WINDOWS:
-            result[binary] = _download_tool(binary, win_artifact, progress_cb)
-        else:
-            logger.warning("%s not found on PATH — install it via your package manager", binary)
-            result[binary] = False
+    if IS_WINDOWS:
+        return {
+            "ffmpeg": bool(_which_tool("ffmpeg")) or _download_tool("ffmpeg", "ffmpeg", progress_cb),
+            "fpcalc": _download_tool("fpcalc", "fpcalc", progress_cb),
+            "deno": bool(_which_tool("deno")) or _download_tool("deno", "deno-windows", progress_cb),
+        }
+    result = {binary: bool(_which_tool(binary)) for binary in _MEDIA_TOOLS}
+    for binary in (b for b, there in result.items() if not there):
+        logger.warning("%s not found on PATH — install it via your package manager", binary)
     return result
 
 

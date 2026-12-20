@@ -1403,16 +1403,34 @@ The short version of the hard-learned lessons:
   float of FFmpeg's mp3 decoder, also the Pi's). Chromaprint 1.6
   (Homebrew's 1.6.0, the official 1.6.2) printed 75 of them otherwise: 49
   of the 78 16-bit FLACs, none of the 150 24-bit ones, 26 of the 110
-  others. A Mac fetches the pinned fpcalc whatever PATH holds and puts it
-  ahead; until it is there an fpcalc elsewhere on PATH runs (Homebrew's
-  1.6.0 on a Mac that had it), and Windows takes one it finds on PATH
-  first. The prints a Mac stored with 1.6.0 stay: the content address
+  others. A launcher on either OS fetches the pinned fpcalc whatever PATH
+  holds and names it to the backend (`FPCALC` in backend.env), whose
+  fingerprinter runs it alone: while it is not there the analysis refuses,
+  as with no fpcalc at all, and a release that moves the pin reaches a node
+  through the folder's `.pinned` stamp (before this a Mac ran Homebrew's
+  1.6.0 where it had one, and Windows any fpcalc it found on PATH). The
+  prints a Mac stored with 1.6.0 stay: the content address
   compares by `material.same_material` (BER at most 0.05, durations within
   2 s; equal digests are only the fast path), 1.6.0's worst non-exact print
   in the sample was 0.0083 off and two different recordings are never
   closer than 0.347 — no match is missed and none is wrong; a file
   registered again makes at most one more declaration row in the same
   material group, and no row is rewritten (a seal binds it).
+- **The fingerprint's fallback decode stops 5 s past fpcalc's window**
+  (2026-12-20, MAC-TOOLS-1): fpcalc reads its first 120 s alone, so the WAV
+  `provenance.chromaprint_file` hands it — a CUE slice, or a file fpcalc
+  cannot open — is cut at 125 s (a shorter slice stays whole). Chromaprint's
+  own builds, on both OSes, open no `.dff`: each went through a WAV of the
+  whole file (a 20-minute 5.1 DSD64 track writes some 5 GB for 120 s of
+  print). Measured on the release image and on a Mac (both arches): every
+  print the same with the cut as without, over three DSDIFF files (library
+  DSF rewrapped, the same DSD bits), long FLAC, wv and dsf files, three
+  slices of a 16-bit APE image and three of a 24-bit FLAC image. Durations
+  never came from the WAV (`-plain`; the scan's). Every ffmpeg the
+  fallback runs — the image's 4.4.2, Windows' pinned 9.0.2, the macOS tools'
+  9.1 — has DSDIFF's `iff` demuxer and the `dst` decoder, so a
+  DST-compressed `.dff` decodes; one that does not gives no address (a
+  warning, the analysis not saved), never another print.
 - **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
   ffmpeg's own encoder and decoder everywhere, and nothing ran either
   program (`tests/test_media_tools.py` holds it).

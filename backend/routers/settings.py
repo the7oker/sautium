@@ -2240,8 +2240,6 @@ def _email_unverified() -> bool:
 # until they are not — process memory, which is enough: after a restart the
 # condition is either gone or freshly observed.
 _derived_since: Dict[str, str] = {}
-# The binaries THIS process shells out to (analysis + provenance)
-_MEDIA_TOOLS = ("ffmpeg", "fpcalc")
 
 
 def _derived(key: str, active: bool) -> Optional[str]:
@@ -2510,15 +2508,19 @@ def _notice_items() -> List[Dict[str, Any]]:
         items.append({"key": f"disk.unread.{volume['device']}", "kind": "warning", "domain": "library",
                       "since": volume["since"], "until": None,
                       "data": {k: volume[k] for k in ("label", "format", "mounts", "driver", "unclear")}})
-    missing = [t for t in _MEDIA_TOOLS if not shutil.which(t)]
+    # The binaries THIS process shells out to (analysis + provenance): ffmpeg
+    # on PATH, and the fpcalc the fingerprinter runs (a launcher's is the one
+    # it names, whatever PATH holds)
+    import provenance
+    verdict = provenance.fingerprinter()
+    missing = [t for t, there in (("ffmpeg", bool(shutil.which("ffmpeg"))),
+                                  ("fpcalc", verdict.state != "missing")) if not there]
     since = _derived("tools.missing", bool(missing))
     if since:
         items.append({"key": "tools.missing", "kind": "warning", "domain": "library",
                       "since": since, "until": None, "data": {"tools": missing}})
     # An fpcalc that is there and fails the fingerprint self-test (a missing
     # one is tools.missing): analysis refuses while it lasts
-    import provenance
-    verdict = provenance.fingerprinter()
     since = _derived("tools.fingerprint", verdict.state in ("failed", "mismatch"))
     if since:
         items.append({"key": "tools.fingerprint", "kind": "warning", "domain": "library",
