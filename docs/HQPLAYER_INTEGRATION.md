@@ -143,7 +143,11 @@ no internet access ("not authenticated and no internet access").
     since 2026-12-05, for the HQPlayer screen's filter slot in use.
     `active_rate`, `active_bits` and
     `active_channels` are the OUTPUT — 11 289 600 Hz, 1 bit, 2 channels at
-    DSD256 (read 2026-10-02)
+    DSD256 (read 2026-10-02); `active_rate` is 0 while stopped (Desktop
+    6.1.1, the probe of 2026-10-11). It rides the player status since
+    2026-12-20 while HQPlayer gives one (B-522): the HQPlayer screen names
+    it as plain text before the Rate picker while the picker's Auto is set
+    and a track plays or is paused, kept current in place by each status
   - `process_speed` - processing speed over playback speed (since 5.17.0;
     `None` when HQPlayer does not report it)
   - `input_fill` / `output_fill` - the engine's input and output buffer fill

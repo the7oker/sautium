@@ -1570,6 +1570,26 @@ def test_hqplayers_limiter_count_reaches_the_status(fake, listens):
         b.shutdown()
 
 
+def test_the_rate_hqplayers_output_runs_at_reaches_the_status(fake, output):
+    """B-522: the player status carries the rate HQPlayer's output runs at
+    (its Status's `active_rate`) while HQPlayer says one, for the HQPlayer
+    screen's Rate row: the next track, whose 48 kHz source takes Auto's
+    output from 705.6 to 768 kHz, moves it, and a stop — where HQPlayer says
+    0 (Desktop 6.1.1's Status, the probe of 2026-10-11) — takes it off."""
+    mgr, b = output
+    fake.sources.update({"A/01.flac": (44100, False), "A/02.flac": (48000, False)})
+    said = lambda: (mgr._latest_status.get("src_rate"), mgr._latest_status.get("active_rate"))  # noqa: E731
+    assert _wait(lambda: said() == (44100, 705600))
+    with fake._lock:
+        fake.track, fake.position = 2, 0.0
+        fake.active.update(rate=768000)
+    assert _wait(lambda: said() == (48000, 768000))
+    assert b.stop()
+    with fake._lock:
+        fake.active.update(rate=0)
+    assert _wait(lambda: mgr._latest_status.get("state") == "stopped" and "active_rate" not in mgr._latest_status)
+
+
 def _configuration_asks(fake) -> list:
     with fake._lock:
         return [c for c, _ in fake.commands if c.startswith("Configuration")]

@@ -4697,6 +4697,22 @@ a.am-kind { text-decoration: none; }
   font-family: var(--font-mono);
   color: var(--color-blue);
 }
+/* The Rate row while HQPlayer lists rates to pick: on Auto, the rate its
+   output runs at stands as plain text in the room between the label and the
+   control (B-522, the owner's place, 2026-12-20). The label and the control
+   keep their columns, so the text comes and goes and nothing moves; a text
+   too long for the room is cut, never the control. */
+.hqp-row.hqp-rate-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+.hqp-rate-now {
+  justify-self: end;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: calc(12 * var(--px));
+  color: var(--color-text-muted);
+}
 /* Dim hint line under a row (e.g. the active filter's description).
    Right edge aligns with the filter name, not the section edge: the
    row's name column ends 44px in (14 row padding + 18 chevron + 12

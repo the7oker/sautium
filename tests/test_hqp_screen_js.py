@@ -467,3 +467,119 @@ def test_the_benchmark_block_says_how_a_48k_track_is_judged_and_that_a_run_resum
     assert twins in out["ready"] and resume in out["ready"]
     assert twins in out["running"] and resume in out["running"]
     assert twins in out["none"] and resume not in out["none"]
+
+
+RATE_DRIVER = r"""
+'use strict';
+%(escape)s
+%(fmt)s
+%(range)s
+%(mark)s
+%(row)s
+%(paint)s
+// The Rate row's three places, as the screen draws them; `writes` counts what
+// each paint changed
+const writes = { beside: 0, readout: 0, mark: 0 };
+const place = (key, prop) => {
+  const box = { dataset: {} };
+  let value = '';
+  Object.defineProperty(box, prop, { get: () => value, set: (v) => { value = v; writes[key]++; } });
+  return box;
+};
+const beside = place('beside', 'textContent'), readout = place('readout', 'textContent');
+const mark = place('mark', 'innerHTML');
+const picker = { querySelector: (sel) => ({ '[data-hqp-rate-now]': beside, '[data-hqp-rate-mark]': mark })[sel] || null };
+const reading = { querySelector: (sel) => ({ '[data-hqp-rate-readout]': readout, '[data-hqp-rate-mark]': mark })[sel] || null };
+const rates = (...hz) => [0, ...hz].map((rate, index) => ({ index, rate }));
+const headroom = { rates: { 705600: { class: 'tight', speed: 1.28, n: 1, settled: true },
+                            768000: { class: 'no', speed: 0.91, n: 1, settled: true } } };
+const pcm = { state: { rate: 0 }, rates: rates(44100, 88200, 705600, 768000), headroom };
+const sdm = { state: { rate: 0 }, rates: rates(2822400, 5644800, 11289600) };
+const explicit = { ...pcm, state: { rate: 3 } };
+const plays = (hz, src) => ({ state: 'playing', active_rate: hz, src_rate: src, output: { type: 'hqplayer' } });
+const row = (s, st) => { const r = hqpRateRow(s, st); return { beside: r.beside, readout: r.readout, hz: r.hz, mark: r.mark }; };
+const out = {
+  pcm: row(pcm, plays(705600, 44100)),
+  sdm: row(sdm, plays(11289600, 2822400)),
+  sdm48: row(sdm, plays(12288000, 48000)),
+  paused: row(pcm, { ...plays(705600, 44100), state: 'paused' }),
+  explicit: row(explicit, plays(705600, 44100)),
+  stopped: row(pcm, { state: 'stopped', output: { type: 'hqplayer' } }),
+  stoppedSaying: row(pcm, { state: 'stopped', active_rate: 705600 }),
+  elsewhere: row(pcm, { state: 'playing', src_rate: 44100, output: { type: 'dlna' } }),
+  down: row(pcm, { state: 'disconnected' }),
+  before: row(pcm, undefined),
+  listless: row({ state: { rate: 0 }, rates: null }, plays(705600, 44100)),
+};
+// Live: the screen drawn stopped, then each status painted in place
+const drawn = hqpRateRow(pcm, { state: 'stopped' });
+beside.textContent = drawn.beside; mark.dataset.hqpRateMark = String(drawn.hz); mark.innerHTML = drawn.mark;
+writes.beside = writes.mark = 0;
+const look = () => ({ beside: beside.textContent, hz: mark.dataset.hqpRateMark, mark: mark.innerHTML,
+                      writes: { ...writes } });
+out.live = [];
+for (const st of [plays(705600, 44100), plays(705600, 44100), plays(768000, 48000), { state: 'stopped' }]) {
+  paintHqpRateRow(picker, hqpRateRow(pcm, st));
+  out.live.push(look());
+}
+// Where HQPlayer lists no rates to pick: the row's value is the rate
+const alone = { state: { rate: 0 }, rates: rates() };
+out.readout = [];
+for (const st of [plays(705600, 44100), { state: 'stopped' }]) {
+  paintHqpRateRow(reading, hqpRateRow(alone, st));
+  out.readout.push(readout.textContent);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_the_rate_row_names_the_rate_hqplayer_plays_at_beside_auto_and_follows_each_status():
+    """B-522, the owner's words and place (2026-12-20): while the Rate
+    picker's auto entry is the one set and a track plays (or is paused), the
+    rate HQPlayer's output runs at — the player status's `active_rate` — is
+    plain text before the control, named by fmtRateLabel: "705.6 kHz" in
+    PCM, "DSD256" in SDM. Nothing beside an explicit rate, while stopped
+    (whatever a stopped Status says), while another output plays, or before
+    the first status. Each status paints it in place, only where it changed;
+    the row's headroom mark is read at the same rate, and where HQPlayer
+    lists no rates to pick the row's value is that rate."""
+    out = _run(RATE_DRIVER % {"escape": _function("escapeHtml(s)"), "fmt": _function("fmtRateLabel(hz)"),
+                              "range": _function("hqpSpeedRange(lo, hi)"),
+                              "mark": _function("hqpHeadroomMark(entry, { onlyShort = false } = {})"),
+                              "row": _function("hqpRateRow(s, status)"),
+                              "paint": _function("paintHqpRateRow(root, row)")})
+    assert out["pcm"]["beside"] == "705.6 kHz" and out["pcm"]["hz"] == 705600
+    assert out["pcm"]["mark"].endswith("1.3×</span>")               # the mark at the rate that plays
+    assert out["sdm"]["beside"] == "DSD256" and out["sdm48"]["beside"] == "DSD256 (48k)"
+    assert out["paused"]["beside"] == "705.6 kHz"
+    assert out["explicit"]["beside"] == "" and out["explicit"]["hz"] == 705600
+    assert out["explicit"]["mark"] == out["pcm"]["mark"]           # an explicit rate's mark is its own
+    for nothing in ("stopped", "stoppedSaying", "elsewhere", "down", "before"):
+        assert out[nothing] == {"beside": "", "readout": "—", "hz": 0, "mark": ""}, nothing
+    assert out["listless"]["beside"] == ""                         # no list: Auto is not known to be set
+    assert [(s["beside"], s["hz"]) for s in out["live"]] == [
+        ("705.6 kHz", "705600"), ("705.6 kHz", "705600"), ("768 kHz", "768000"), ("", "0")]
+    assert out["live"][2]["mark"].endswith("0.9×</span>") and out["live"][3]["mark"] == ""
+    # the same status twice writes nothing
+    assert out["live"][0]["writes"] == out["live"][1]["writes"] == {"beside": 1, "readout": 0, "mark": 1}
+    assert out["live"][3]["writes"] == {"beside": 3, "readout": 0, "mark": 3}
+    assert out["readout"] == ["705.6 kHz", "—"]
+
+
+def test_the_rate_text_stands_before_the_control_which_keeps_saying_auto():
+    """B-522: the control is unchanged — its trigger and its Auto option say
+    "Auto" — and the text sits in the room between the row's label and the
+    control, in a column of its own: the label and the control keep theirs,
+    so nothing moves as the text comes and goes. The screen's own status
+    listener paints it; no read, no redraw."""
+    body = _renderer_part("\n      hereShown = hqpHereHtml(here, hereRefused);\n      body.innerHTML = `",
+                          "\n      `;\n")
+    rate = body[body.index('<span class="hqp-row-label">Rate '):]
+    rate = rate[:rate.index("</div>")]
+    assert ('? `<span class="hqp-rate-now" data-hqp-rate-now>${escapeHtml(rateRow.beside)}</span>'
+            "${knobTrigger('rate', 'hqpRate')}`") in rate
+    assert "options: (s.rates || []).map(r => ({ id: r.index, label: r.rate ? fmtRateLabel(r.rate) : 'Auto'," in SOURCE
+    listener = _renderer_part("\n    const onDiagnosis = (e) => {\n", "\n    };\n")
+    assert "if (lastState) paintHqpRateRow(screen, hqpRateRow(lastState, e.detail));" in listener
+    css = (REPO_ROOT / "backend" / "static" / "style.css").read_text(encoding="utf-8")
+    assert ".hqp-row.hqp-rate-row { grid-template-columns: auto minmax(0, 1fr) auto; }" in css
