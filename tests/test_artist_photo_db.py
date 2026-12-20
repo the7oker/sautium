@@ -707,3 +707,43 @@ def test_a_face_a_search_chose_with_no_evidence_is_marked_once_its_row_holds_nam
     assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == (0,)
     assert artist_photo.recheck() == 0
     assert _view(lib.id).status_code == 404 and node.deezer.calls() == []
+
+
+def test_on_a_row_of_namesakes_a_face_the_evidence_does_not_name_goes_though_the_page_it_names_has_no_picture(node):
+    """eRa's face, chosen by the name alone, is marked once the row holds
+    namesakes; at the re-pick his album matches the Japanese band's Deezer
+    page, which has no picture. The face worn is not that artist's: the
+    initials, the page bound, no picture fetched — and the re-check marks
+    nothing again."""
+    lib = _era(node, ERA_JP)
+    _view(lib.id)
+    face = _photo(node, lib.id)
+    node.deezer.add(ERA_JP_PAGE, "Era", 900, albums=("Kasumi",), picture=False)
+    node.execute("INSERT INTO artist_mbids (mbid, artist_id, confidence) VALUES (%s, %s, 'name_exact')",
+                 (ERA_FR, lib.id))
+    assert artist_photo.recheck() == 1
+    node.deezer.calls()
+    assert _view(lib.id).status_code == 404
+    assert node.deezer.calls() == ["search:Era", f"artist/{ERA_PAGE}/albums", f"artist/{ERA_JP_PAGE}/albums"]
+    assert _photo(node, lib.id) == artist_photo.SENTINEL
+    assert _bindings(node) == [(ERA_JP, ERA_JP_PAGE, "catalogue_overlap")]
+    assert _one(node, "SELECT count(*) FROM covers WHERE id = %s", face) == (0,)
+    assert artist_photo.recheck() == 0
+
+
+def test_on_a_row_of_namesakes_a_face_goes_when_no_evidence_names_its_artist_now(node):
+    """A face MusicBrainz's link proved is worn while evidence names its
+    artist. MusicBrainz adds a page (the pick is marked), Deezer has lost
+    every linked page, and no namesake's catalogue holds his album: the next
+    pick wears the initials — a row of namesakes wears only what the evidence
+    names now — and nothing is bound."""
+    lib = _space(node)
+    _dump(node)
+    _view(lib.id)
+    assert _bindings(node) == [(FR, FR_PAGE, "mb_link")]
+    _link(node, node.fr_mb, "https://www.deezer.com/artist/424242")
+    node.deezer.gone |= {FR_PAGE, FR_SILHOUETTE_PAGE}
+    assert artist_photo.recheck() == 1
+    assert _view(lib.id).status_code == 404
+    assert _photo(node, lib.id) == artist_photo.SENTINEL and _bindings(node) == []
+    assert artist_photo.recheck() == 0

@@ -1530,18 +1530,21 @@ bound — on a row of several, decided or not, since 2026-12-20 none is worn
 and the row shows initials, PHOTO-NAMESAKE-1, B-507); the pick keeps
 what decided it (`artist_photo_picks`: the row's MBIDs his owned tracks
 credit, the Deezer pages MusicBrainz linked its MBID to, for a search his
-owned albums). A scan's end, files removed, a canon run's end and a dump
-load compare them in one statement and mark a pick whose input moved
-(`artist_photo.recheck`, skipped while a load holds `MB_LOAD_LOCK_KEY`); a
+owned albums). A scan's end, files removed, each start's connect sweep, a
+canon run's end and a dump load compare them in one statement and mark a
+pick whose input moved (`artist_photo.recheck`, skipped while a load holds
+`MB_LOAD_LOCK_KEY`); a
 marked pick, and every photo
 pinned before 2026-12-18, is picked again at its next showing
 (`GET /api/covers/photo/{artist_id}`, `no-cache` with the bytes' hash as its
 ETag, a settled photo's showing one indexed lookup and never Deezer's; a
 row that wears a photo never waits for the throttle). A photo is replaced,
 never removed — but Deezer's silhouette, which is none, and a face not
-known to be that MBID's (another namesake's, one pinned before on a row
-of namesakes, or one a search with no evidence put there — the re-check
-marks those).
+known to be that MBID's: on a row of namesakes, since 2026-12-20 (B-507),
+any but the picture of the artist the pick's evidence names now (another
+namesake's, one pinned before, one a search with no evidence chose, one an
+earlier match left where the evidence names another page now — the
+re-check marks a face no binding names).
 Both tables are node-local: no sync, seal, carry, share or seed. The links
 come from the dump's `mb_url` on a dump node — its url filter keeps Deezer's
 artist pages beside Bandcamp's since revision 2

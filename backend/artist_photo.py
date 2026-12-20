@@ -25,15 +25,16 @@ Which picture an artist row wears is decided in three steps:
 3. **The picture** (`plan`, then `pick` — the database's reads, then
    Deezer's): that artist's, replacing the photo the row wore; where the
    provider has none, the photo stays — a photo is replaced, never removed —
-   but for the silhouette, which is none, and another namesake's face.
+   but for the silhouette, which is none, and another namesake's face: on a
+   row of namesakes only the picture of the artist the evidence names now.
 
 What decided a pick is stored with it (`artist_photo_picks`): the row's MBIDs
 his owned tracks credit, the Deezer pages MusicBrainz linked its MBID to and,
 for a search, his owned albums. The library's
 word that it changed — a scan's end, files removed, a canon run's end, a dump
 load — compares them for every settled pick and marks those whose input moved
-(`recheck`), and a face a search wore with no evidence on what is a row of
-namesakes now; a marked pick, and every photo pinned before this slice (no pick
+(`recheck`), and on what is a row of namesakes now a face no binding names;
+a marked pick, and every photo pinned before this slice (no pick
 row), is picked again lazily at its next request (routers/covers, through the
 one throttle and cooldown). Nothing walks the photos.
 
@@ -413,7 +414,6 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
             matcher = "catalogue_overlap" if by_overlap else None
             if p.several and not by_overlap:
                 chosen = None
-        unproven = searched and matcher is None and p.several
         picture = deezer_photos.picture(chosen) if chosen else None
         same = (chosen is not None and p.picked and p.worn_id == int(chosen["id"])
                 and not _none_worn(db, p.photo))
@@ -434,10 +434,13 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
         # the master's copy one linked page of 53 read): no picture
         _let_go(db, cover)
         cover = None
-    # The photo worn is this MBID's: picked for it, or pinned before on a row
-    # of one MBID — no namesake's face to mistake it for — and on a row of
-    # namesakes only while evidence still chooses
-    its_own = (p.prev_mbid == d.mbid if p.picked else not p.several) and not unproven
+    # The photo worn is this MBID's on a row of one MBID: picked for it, or
+    # pinned before — no namesake's face to mistake it for. On a row of
+    # namesakes only the picture of the artist the evidence names now is
+    # (`same`, or a new one): a face a search chose with no evidence, or one
+    # an earlier pick matched where the evidence names another page now,
+    # gives way (B-507)
+    its_own = not p.several and (not p.picked or p.prev_mbid == d.mbid)
     if same:
         wears, worn = p.photo, p.worn_id
     elif cover is not None:
@@ -478,8 +481,7 @@ def pick(db: Session, artist_id: str, p: Plan) -> bool:
                    {"c": wears, "id": artist_id})
         _let_go(db, p.photo)
         logger.info("artist photo of %r: %s%s", p.name,
-                    "none, no evidence among namesakes" if unproven
-                    else f"Deezer artist {worn} by {matcher or 'name'}",
+                    f"Deezer artist {worn} by {matcher or 'name'}" if worn is not None else "none",
                     f" for MBID {d.mbid}" if d.mbid else "")
     return True
 
@@ -491,8 +493,8 @@ def recheck() -> int:
     another, the row's MBIDs his owned tracks credit are others, the Deezer
     pages MusicBrainz links its MBID to are others than it read (where this
     node knows them now), or — a pick the search made — his owned albums are
-    others, or it wears a face the search found with no evidence on a row of
-    namesakes (B-507). One statement over the settled picks; a marked pick is
+    others, or on a row of namesakes it wears a face no binding names
+    (B-507). One statement over the settled picks; a marked pick is
     picked again at its next showing. Called at the library's word (a scan's
     end, files removed, the listener's connect — library_counts), a canon
     run's end and a MusicBrainz load's; while a load holds MusicBrainz's
@@ -519,14 +521,15 @@ def recheck() -> int:
                             -- links unknown when picked count once some are known
                             OR (l.ids IS NOT NULL AND (p.linked_ids IS NULL AND cardinality(l.ids) > 0
                                                        OR p.linked_ids <> l.ids))
-                            -- a face worn where a search found no evidence (it
-                            -- bound nothing), on a row of namesakes: picked before
-                            -- B-507, or the row has gained a namesake since
-                            OR (p.owned_albums IS NOT NULL
-                                AND EXISTS (SELECT 1 FROM row_mbids rm
-                                             WHERE rm.artist_id = p.artist_id AND rm.n > 1)
+                            -- on a row of namesakes, a face no binding names: a
+                            -- search's with no evidence, or one kept where the
+                            -- evidence named another page (picked before B-507,
+                            -- or the row has gained a namesake since)
+                            OR (EXISTS (SELECT 1 FROM row_mbids rm
+                                         WHERE rm.artist_id = p.artist_id AND rm.n > 1)
                                 AND NOT EXISTS (SELECT 1 FROM artist_photo_bindings b
-                                                 WHERE b.mbid = p.mbid OR b.artist_id = p.artist_id)
+                                                 WHERE (b.mbid = p.mbid OR b.artist_id = p.artist_id)
+                                                   AND b.provider_artist_id = p.provider_artist_id)
                                 AND EXISTS (SELECT 1 FROM artists ar
                                              WHERE ar.id = p.artist_id AND ar.photo_cover_id <> :sentinel)))"""),
                     {**_link_params(db), "sentinel": SENTINEL}).rowcount

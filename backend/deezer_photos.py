@@ -26,7 +26,8 @@ several exact-name candidates come back we ask for evidence instead of
 trusting the ranking: the caller passes album titles it already knows,
 and the candidate whose Deezer catalogue actually contains one of them
 wins. Popularity only breaks a tie nothing else could — a prior, never
-the argument. (Deezer's own advanced query `artist:"X" album:"Y"` is not
+the argument; on a row of namesakes the caller wears no one it chose
+(artist_photo, B-507). (Deezer's own advanced query `artist:"X" album:"Y"` is not
 a shortcut here: it answers with other artists' COVERS of the album, so
 it would trade a wrong namesake for an outright wrong artist.)
 
