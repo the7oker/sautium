@@ -198,9 +198,10 @@ def test_the_architecture_is_the_interpreters(monkeypatch):
             "node-macos-arm64", "node-macos-x86_64"} <= set(downloads.ARTIFACTS)
 
 
-def test_a_mac_takes_its_fingerprinter_from_the_pin_never_from_path(mac, monkeypatch):
+def test_a_mac_fetches_its_fingerprinter_at_the_pin_whatever_path_holds(mac, monkeypatch):
     """The fingerprint is the content address: an fpcalc on PATH (Homebrew's
-    1.6, which prints a fifth of a library otherwise) is never taken."""
+    1.6, which printed 49 of 78 16-bit FLACs otherwise) does not keep the
+    pinned build from being fetched and put ahead of it."""
     elsewhere = mac.tmp / "homebrew" / "bin"
     elsewhere.mkdir(parents=True)
     for tool in ("fpcalc", "ffmpeg", "deno"):

@@ -987,13 +987,14 @@ launcher's media step keeps it at its own tree's pin from then on.
 
 fpcalc is not ours: the content address takes Chromaprint's own 1.5.1
 builds on both OSes, the release image's version. Over 338 files (228 FLAC,
-110 mp3/m4a/ape/dsf/wv/wav) its macOS build printed every file as the
-release image does on x86_64, and on arm64 every file but one mp3 — which
-Ubuntu's own arm64 packages, the arm64 node image's, print as the Mac does.
-Chromaprint 1.6 (Homebrew's, the official 1.6.2, or over FFmpeg 9.1) printed
-a quarter of them otherwise, every one still the same material
-(MAC-TOOLS-1-PROPOSAL.md in the private docs). A launcher keeps the
-pinned build: one that moves the pin reaches every node at its next start.
+110 mp3/m4a/ape/dsf/wv/wav), on one Mac, its macOS build printed every file
+as the release image does on x86_64, and on arm64 every file but one mp3 —
+which Ubuntu's own arm64 packages, the arm64 node image's, print as the Mac
+does (eight files checked there). Chromaprint 1.6 (Homebrew's, the official
+1.6.2, or over FFmpeg 9.1) printed 75 of them otherwise — 49 of the 78
+16-bit FLACs and none of the 24-bit ones — every one still the same material
+(MAC-TOOLS-1-PROPOSAL.md in the private docs). A Mac keeps the pinned
+build: a release that moves the pin reaches it at its next start.
 
 ### Testing installs
 

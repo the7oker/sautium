@@ -735,8 +735,9 @@ def ensure_media_tools(progress_cb: Optional[Callable] = None) -> dict:
 
     A Mac fetches its ffmpeg and fpcalc from these pins whatever else PATH
     holds, and media_tool_dirs puts them ahead of it: the fingerprint is the
-    content address, and Homebrew's fpcalc prints a fifth of a library
-    otherwise (MAC-TOOLS-1)."""
+    content address, and Homebrew's fpcalc 1.6 printed most 16-bit files
+    otherwise (MAC-TOOLS-1). Until the pinned build is there, an fpcalc
+    elsewhere on PATH runs."""
     if IS_MACOS:
         from desktop import macos_tools
         from desktop.config_manager import get_data_dir
@@ -874,7 +875,7 @@ def _download_tool(binary: str, artifact: str, progress_cb: Optional[Callable] =
         logger.error("Failed to download %s: %s", binary, e)
         if progress_cb:
             progress_cb(f"{binary} download failed: {e}")
-        return False
+        return (bin_dir / exe).exists()     # an earlier pin's build stays and runs
     finally:
         archive.unlink(missing_ok=True)
 

@@ -59,8 +59,10 @@ ARTIFACTS = {
         "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/"
         "ffmpeg-9.0.2-essentials_build.zip",
         "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"),
-    # The content address: Chromaprint's own 1.5.1 builds, whose prints are
-    # the release image's to the bit (MAC-TOOLS-1: 338 files, both Mac arches)
+    # The content address: Chromaprint's own 1.5.1 builds, the release
+    # image's version (MAC-TOOLS-1, on one Mac: x86_64 printed 338 files of
+    # 338 as the amd64 image does, arm64 337 and the one mp3 as the arm64
+    # packages print it)
     "fpcalc": Artifact(
         "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/"
         "chromaprint-fpcalc-1.5.1-windows-x86_64.zip",

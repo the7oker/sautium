@@ -1391,14 +1391,18 @@ The short version of the hard-learned lessons:
   another name), not dulwich (the updater's every git call rewritten while
   Windows keeps MinGit, for no gain: the release signature is checked in
   Python whatever git fetched the tag).
-- **The fingerprinter is Chromaprint's own 1.5.1 build on every launcher**
-  (2026-12-20, MAC-TOOLS-1): the release image's version, compared over
-  338 files of the owner's library — x86_64 printed all of them as the
-  amd64 image does, arm64 all but one mp3, which Ubuntu 22.04's arm64
-  packages print as the Mac does (the per-arch float of FFmpeg's mp3
-  decoder, also the Pi's). Homebrew's 1.6.0 printed 22 % of them otherwise
-  (44.1 kHz above all). A Mac fetches the pinned fpcalc whatever PATH holds
-  and puts it ahead of everything else there. The prints a Mac stored with 1.6.0 stay: the content address
+- **The fingerprinter a launcher fetches is Chromaprint's own 1.5.1 build**
+  (2026-12-20, MAC-TOOLS-1): the release image's version, compared on one
+  Mac over 338 files of the owner's library — x86_64 printed all of them as
+  the amd64 image does, arm64 all but one mp3, which Ubuntu 22.04's arm64
+  packages print as the Mac does (eight files checked there; the per-arch
+  float of FFmpeg's mp3 decoder, also the Pi's). Chromaprint 1.6
+  (Homebrew's 1.6.0, the official 1.6.2) printed 75 of them otherwise: 49
+  of the 78 16-bit FLACs, none of the 150 24-bit ones, 26 of the 110
+  others. A Mac fetches the pinned fpcalc whatever PATH holds and puts it
+  ahead; until it is there an fpcalc elsewhere on PATH runs (Homebrew's
+  1.6.0 on a Mac that had it), and Windows takes one it finds on PATH
+  first. The prints a Mac stored with 1.6.0 stay: the content address
   compares by `material.same_material` (BER at most 0.05, durations within
   2 s; equal digests are only the fast path), 1.6.0's worst non-exact print
   in the sample was 0.0083 off and two different recordings are never
