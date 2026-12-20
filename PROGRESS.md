@@ -2933,7 +2933,11 @@ device on the network; none of them may hold for it more than a bound.
   ffmpeg that ends in an error before fpcalc has its window (a read error
   on a share, a kill) is no print, never the print of the part fpcalc got
   (the process holds the pipe's writing end until it has asked whether
-  fpcalc still reads, `provenance._still_read`). The pipe is the point: FFmpeg 6 and later resample otherwise than fpcalc's 4.4, so
+  fpcalc still holds it, `provenance._still_read`). Not closed: an input
+  that ends early (a share's read error, a dropped connection) is an end of
+  input to FFmpeg 9.1 — exit 0, measured — so its print is of the part
+  read, as fpcalc's own read of a file always was; `-xerror` would close it
+  and also refuse a file with one bad frame, which prints today. The pipe is the point: FFmpeg 6 and later resample otherwise than fpcalc's 4.4, so
   fpcalc reading files through FFmpeg 9.1 printed 74 of the 338 reference
   files otherwise (by at most 0.0083: the same material, another address),
   and MAC-TOOLS-1's 11 025 Hz WAV would have done the same; given the

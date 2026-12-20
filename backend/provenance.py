@@ -36,6 +36,7 @@ returned file is re-linked to its analysis by the rule rather than by the
 equal digest.
 """
 
+import errno
 import json
 import logging
 import os
@@ -586,9 +587,9 @@ def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
         seconds = min(seconds, cue_end - (cue_start or 0.0))
     decode += ["-i", path, "-map", "0:a:0", "-t", f"{seconds:.6f}", "-c:a", _PCM[sample_format],
                "-f", "wav", "-"]
-    pcm_in, pcm_out = os.pipe()
     # fpcalc's words go to a file: a pipe nobody reads while ffmpeg runs would stop fpcalc at 64 KB of them
     with tempfile.TemporaryFile() as fpcalc_said:
+        pcm_in, pcm_out = os.pipe()
         try:
             reader = subprocess.Popen([fpcalc, "-plain", "-length", str(material.FPCALC_SECONDS), "-"],
                                       stdin=pcm_in, stdout=subprocess.PIPE, stderr=fpcalc_said)
@@ -614,28 +615,35 @@ def _run_piped(fpcalc: str, path: str, cue_start=None, cue_end=None) -> str:
         fpcalc_said.seek(0)
         said = fpcalc_said.read().decode("utf-8", "replace").strip()
     told = decoded.stderr.decode("utf-8", "replace").strip().splitlines()
-    ffmpeg_said = f"ffmpeg exit {decoded.returncode}" + (f": {told[-1]}" if told else "")
     if cut_short:
-        raise subprocess.CalledProcessError(decoded.returncode, decode, out, ffmpeg_said)
+        raise subprocess.CalledProcessError(decoded.returncode, decode, out, told[-1] if told else "")
     if reader.returncode:
         if decoded.returncode:
-            said += "\n" + ffmpeg_said
+            said += f"\nffmpeg exit {decoded.returncode}" + (f": {told[-1]}" if told else "")
         raise subprocess.CalledProcessError(reader.returncode, [fpcalc, "-"], out, said)
     return out.decode("utf-8", "replace").strip()
 
 
 def _still_read(pcm_out: int) -> bool:
-    """Whether fpcalc still reads the pipe — so an ffmpeg that ended in an
+    """Whether fpcalc still holds the pipe — so an ffmpeg that ended in an
     error left it short of its window. This process holds the pipe's writing
     end until it has asked, so fpcalc has seen no end of its input: it has
     let go of the pipe only if it stopped on its own (its window read, or
     its own failure, which its exit says). A write to a pipe nobody reads
-    fails (EPIPE; EINVAL on Windows); one byte to a pipe still read is
-    taken, and that fpcalc is killed unheard."""
+    fails (EPIPE; EINVAL on Windows); one byte to a pipe still held is taken,
+    or finds it full, and that fpcalc is killed unheard. Never waited on:
+    ffmpeg, the pipe's only other writer, has ended."""
+    os.set_blocking(pcm_out, False)
     try:
         os.write(pcm_out, b"\0")
-    except OSError:
+    except BlockingIOError:
+        return True
+    except BrokenPipeError:
         return False
+    except OSError as e:
+        if os.name == "nt" and e.errno == errno.EINVAL:
+            return False
+        raise
     return True
 
 

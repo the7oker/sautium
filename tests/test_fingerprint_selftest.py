@@ -361,6 +361,30 @@ def test_a_decode_that_ends_in_an_error_short_of_fpcalcs_window_is_no_print(monk
     else:
         with pytest.raises(subprocess.CalledProcessError) as refused:
             provenance._run_piped(fpcalc, str(long))
-        assert refused.value.cmd[0] == "ffmpeg" and refused.value.stderr == "ffmpeg exit 1: read error"
+        assert refused.value.cmd[0] == "ffmpeg" and refused.value.stderr == "read error"
         assert provenance._piped_print(fpcalc, str(long), None, None) is None
-        assert "no fingerprint for" in caplog.text and "ffmpeg exit 1: read error" in caplog.text
+        assert "no fingerprint for" in caplog.text and ": ffmpeg exit 1: read error" in caplog.text
+        assert "ffmpeg exit 1: ffmpeg" not in caplog.text
+
+
+def test_whether_fpcalc_still_holds_the_pipe_is_asked_without_waiting():
+    """A pipe still held takes the byte, or is full — never a wait, even on a
+    reader that has stopped reading; a pipe nobody holds refuses it."""
+    held_in, held_out = os.pipe()
+    try:
+        assert provenance._still_read(held_out)
+        while True:                                       # filled to the brim, its reader reading nothing
+            try:
+                os.write(held_out, b"\0" * 65536)
+            except BlockingIOError:
+                break
+        assert provenance._still_read(held_out)
+    finally:
+        os.close(held_in)
+        os.close(held_out)
+    gone_in, gone_out = os.pipe()
+    os.close(gone_in)
+    try:
+        assert not provenance._still_read(gone_out)
+    finally:
+        os.close(gone_out)
