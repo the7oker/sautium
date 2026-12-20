@@ -6,7 +6,10 @@ node/npm on the host, so it only works when the backend runs as a native
 process (launcher mode — the launcher exports `P2P_IDENTITY_DIR`, the
 marker for native mode). The sign-in does not: it is the CLI's own
 headless login driven over pipes (`desktop/agent_login.py`), so Docker,
-where the CLI is baked into the image, signs in from the Web UI too.
+where the CLI is baked into the image, signs in from the Web UI too. Node
+and npm are desktop/utils' own lookup, here as in the wizard: the
+launcher's bundled Node first, which no PATH of the backend's names on
+Windows.
 
 Whether the CLI is signed in is the one verdict this module owns for the
 whole process (§ Sign-in state): the assistant, the gear research worker,
@@ -60,59 +63,6 @@ def is_launcher_mode() -> bool:
         return Path(settings.p2p_identity_dir).exists()
     except OSError:
         return False
-
-
-# --- Node / npm -------------------------------------------------------------
-
-def get_node_executable() -> Optional[Path]:
-    """Locate `node` on PATH. The launcher's installer drops Node next
-    to Sautium on Windows; on macOS/Linux it lives wherever the user's
-    package manager put it."""
-    node = shutil.which("node")
-    return Path(node) if node else None
-
-
-def get_npm_executable() -> Optional[Path]:
-    """`npm.cmd` on Windows, `npm` elsewhere — always next to `node`."""
-    npm = shutil.which("npm.cmd") or shutil.which("npm")
-    if npm:
-        return Path(npm)
-    node = get_node_executable()
-    if node is None:
-        return None
-    for name in ("npm.cmd", "npm"):
-        cand = node.parent / name
-        if cand.is_file():
-            return cand
-    return None
-
-
-def detect_node_version() -> Optional[Tuple[int, int, int]]:
-    """`node --version` parsed to (major, minor, patch), or None."""
-    node = get_node_executable()
-    if node is None:
-        return None
-    try:
-        kwargs = {
-            "capture_output": True, "text": True, "timeout": 10,
-            "encoding": "utf-8", "errors": "replace",
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        result = subprocess.run([str(node), "--version"], **kwargs)
-    except Exception as e:
-        logger.debug(f"node --version failed: {e}")
-        return None
-    if result.returncode != 0:
-        return None
-    raw = result.stdout.strip().lstrip("v")
-    parts = raw.split(".")
-    if len(parts) < 3:
-        return None
-    try:
-        return (int(parts[0]), int(parts[1]), int(parts[2]))
-    except ValueError:
-        return None
 
 
 # --- Claude binary location -------------------------------------------------
@@ -495,6 +445,7 @@ def get_state(fresh: bool = False) -> str:
             return "ready"
     if not is_launcher_mode():
         return "not_authed" if claude is not None else "host_unsupported"
+    from desktop.utils import detect_node_version
     node_ver = detect_node_version()
     if node_ver is None or node_ver[0] < 18:
         return "node_missing"
@@ -514,6 +465,7 @@ def install_claude_runtime() -> Tuple[bool, str]:
     thread / background task. Caller is responsible for verifying Node
     is present (use `detect_node_version` first)."""
     from desktop.agent_login import install_pinned
+    from desktop.utils import get_npm_executable
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."

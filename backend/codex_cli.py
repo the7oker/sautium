@@ -35,8 +35,6 @@ from typing import Callable, Optional, Tuple
 from claude_code import (
     STATUS_TIMEOUT_SECONDS,
     AgentAuth,
-    detect_node_version,
-    get_npm_executable,
     is_launcher_mode,
     would_not_start,
 )
@@ -229,6 +227,7 @@ def get_state(fresh: bool = False) -> str:
             return "ready"
     if not is_launcher_mode():
         return "not_authed" if codex is not None else "host_unsupported"
+    from desktop.utils import detect_node_version
     node_ver = detect_node_version()
     if node_ver is None or node_ver[0] < 18:
         return "node_missing"
@@ -245,6 +244,7 @@ def install_codex_runtime() -> Tuple[bool, str]:
     Claude Code. Long-running and network-bound — caller must run from a
     worker thread."""
     from desktop.agent_login import install_pinned
+    from desktop.utils import get_npm_executable
     npm = get_npm_executable()
     if npm is None:
         return False, "Node.js not found. Install Node 18+ first."

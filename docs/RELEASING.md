@@ -1077,7 +1077,9 @@ the pinned build alone, named to the backend as `FPCALC` in backend.env: no
 fpcalc found on PATH stands in for it, and a release that moves the pin
 reaches a node at its next start. Neither OS's build opens a `.dff`; the
 backend decodes one through ffmpeg (each OS's has DSDIFF's `iff` demuxer and
-the `dst` decoder), as it does a CUE slice.
+the `dst` decoder), as it does a CUE slice. Its FFmpeg is 4.4.1, which no one
+updates, so it reads no provider's bytes: a stream reaches it only as the
+node's own decode (`provenance.chromaprint_stream`).
 
 ### Testing installs
 

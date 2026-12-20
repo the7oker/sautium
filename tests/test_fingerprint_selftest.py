@@ -205,6 +205,37 @@ def test_the_fallback_decodes_only_the_window_fpcalc_reads(fake_fpcalc, tmp_path
         (None, window), ("1500.000000", window), ("600.000000", window), ("0.000000", "90.500000")]
 
 
+@shell
+def test_a_launchers_fpcalc_reads_a_stream_only_as_the_nodes_own_decode(fake_fpcalc, tmp_path,
+                                                                     monkeypatch):
+    """A provider's bytes never reach the decoders inside a launcher's
+    fpcalc (a static FFmpeg 4.4.1): the node's ffmpeg decodes fpcalc's
+    window to one channel at 11 025 Hz, as fpcalc would. The image's fpcalc,
+    on PATH, reads the spool's file where it lies (B-236 O2)."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    calls, read = tmp_path / "calls", tmp_path / "read"
+    ffmpeg = tmp_path / "bin" / "ffmpeg"
+    ffmpeg.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    ffmpeg.chmod(0o755)
+    fpcalc = fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                         f'echo "$4" >> {read}\necho AQAA_whatever_it_reads')
+    spooled = tmp_path / "spool" / "track.audio"
+
+    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
+    assert read.read_text().splitlines() == [str(spooled)] and not calls.exists()
+
+    read.unlink()
+    monkeypatch.setenv("FPCALC", str(fpcalc))
+    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
+    (args,) = [line.split() for line in calls.read_text().splitlines()]
+    window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
+    assert args[args.index("-i") + 1] == str(spooled) and "-ss" not in args
+    assert args[args.index("-t"):] == ["-t", window, *provenance._CHROMAPRINT_INPUT, args[-1]]
+    (printed,) = read.read_text().splitlines()
+    assert printed == args[-1] and printed.endswith(".wav")      # never the spooled file
+    assert not Path(printed).exists()
+
+
 def test_the_probe_is_twelve_seconds_of_cd_audio_and_one_reference_line():
     soundfile = pytest.importorskip("soundfile")
     info = soundfile.info(str(provenance.PROBE))

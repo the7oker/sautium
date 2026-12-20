@@ -1431,6 +1431,32 @@ The short version of the hard-learned lessons:
   9.1 — has DSDIFF's `iff` demuxer and the `dst` decoder, so a
   DST-compressed `.dff` decodes; one that does not gives no address (a
   warning, the analysis not saved), never another print.
+- **A launcher's fpcalc never reads a provider's bytes** (2026-12-20,
+  MAC-TOOLS-1): the decoders inside it are Chromaprint's static FFmpeg 4.4.1,
+  which nobody keeps current, so `provenance.chromaprint_stream` has the
+  node's own ffmpeg decode a spooled stream's window to what fpcalc would
+  make of it itself — one channel at 11 025 Hz through Chromaprint's own
+  resampler settings — in a 2.8 MB WAV whatever the rate. Measured over 8
+  library tracks (16-bit, 24/96 to 24/352.8, one 5.1), each taken as a
+  lossless stream: the print equals fpcalc's on the file in all 8 in the
+  release image and in 7 on a Mac, both arches (the eighth 0.00003 off);
+  kept stereo at the source rate it was up to 176 MB and 0.0002 off. A
+  demo stream (Opus 128k, then FLAC, as the demo channel lands it) is
+  0.004–0.011 from its owned file either way and joins it in all 8. The
+  scope is the binary: where fpcalc is the one on PATH (the image's, whose
+  FFmpeg its ffmpeg shares, so a WAV passes the bytes through the same
+  decoders) it reads the spool's file where it lies (B-236 O2). The image's
+  FFmpeg is Ubuntu 22.04's 4.4.2-0ubuntu0.22.04.1 (May 2022): a universe
+  package, with no update since.
+- **The backend finds Node by the launcher's own lookup** (2026-12-20,
+  MAC-TOOLS-1): `desktop.utils.get_node_executable`, the bundled
+  `<root>/node` first, for the AI screens' state and installs
+  (`claude_code`, `codex_cli`, the settings routes). The backend's own
+  `which("node")` found none on a Windows launcher whose owner had no Node
+  of his own — nodejs.org's zip puts `node.exe` at the folder's top, on no
+  PATH the backend has — so the Claude Code and Codex screens said
+  `node_missing` and refused to install after the wizard had installed
+  Node. A Docker node has no bundled Node and keeps its image's, on PATH.
 - **The flac and metaflac programs are gone** (2026-12-20, B-514): FLAC is
   ffmpeg's own encoder and decoder everywhere, and nothing ran either
   program (`tests/test_media_tools.py` holds it).

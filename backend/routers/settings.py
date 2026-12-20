@@ -3494,9 +3494,9 @@ def get_claude_state(look: bool = False) -> Dict[str, Any]:
     the held verdict. `auth` carries the verdict's facts — a refused
     call's own words among them — for the Sign in panel."""
     from claude_code import (
-        auth, get_state, get_claude_executable, detect_node_version,
-        is_launcher_mode, signin_snapshot,
+        auth, get_state, get_claude_executable, is_launcher_mode, signin_snapshot,
     )
+    from desktop.utils import detect_node_version
     state = get_state(fresh=look)
     _diag_observe_agent("claude", state)
     if state == "ready":
@@ -3531,9 +3531,8 @@ def post_claude_install() -> Dict[str, Any]:
     reads /state again. Idempotent — calling while a job is already running
     returns the in-flight state."""
     import threading
-    from claude_code import (
-        is_launcher_mode, detect_node_version, install_claude_runtime,
-    )
+    from claude_code import is_launcher_mode, install_claude_runtime
+    from desktop.utils import detect_node_version
     if agent_install.on_demand():
         # The image's own fetch at the release's pin, checked (agent_install):
         # its progress and end are the Library's word `claude`
@@ -3708,7 +3707,8 @@ def get_codex_state(look: bool = False) -> Dict[str, Any]:
     `state` exactly like the Claude Code screen. Transition to 'ready'
     busts the providers cache so chat picks the CLI up without a
     restart. `look` and `auth` as on the Claude Code screen."""
-    from claude_code import detect_node_version, is_launcher_mode
+    from claude_code import is_launcher_mode
+    from desktop.utils import detect_node_version
     state = codex_cli.get_state(fresh=look)
     _diag_observe_agent("codex", state)
     if state == "ready":
@@ -3737,7 +3737,8 @@ def post_codex_install() -> Dict[str, Any]:
     mirror of /ai/claude/install."""
     import threading
     import codex_cli
-    from claude_code import detect_node_version, is_launcher_mode
+    from claude_code import is_launcher_mode
+    from desktop.utils import detect_node_version
     if not is_launcher_mode():
         raise HTTPException(
             status_code=400,

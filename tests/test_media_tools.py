@@ -287,6 +287,74 @@ def test_node_comes_from_nodejs_orgs_tarball_on_a_mac(mac, monkeypatch):
     assert utils.get_npm_executable() == node / "bin" / "npm"
 
 
+def test_the_backend_finds_the_node_the_launcher_unpacked_on_no_path_of_its_own(tmp_path, monkeypatch):
+    """nodejs.org's Windows zip puts node.exe at <root>/node's top, on no PATH
+    the backend has: its AI screens ask desktop/utils as the wizard does, so a
+    launcher with that Node is never `node_missing`, and an install runs its
+    npm.cmd. A Docker node, with no bundled Node, keeps its image's."""
+    import sys
+    import threading
+    from desktop import agent_login
+    monkeypatch.syspath_prepend(str(REPO / "backend"))
+    import agent_install
+    import claude_code
+    import codex_cli
+    settings_router = pytest.importorskip("routers.settings")
+    root, node = tmp_path / "app", tmp_path / "app" / "node"
+    node.mkdir(parents=True)
+    for name, body in (("node.exe", "echo v22.23.2"), ("npm.cmd", "exit 0")):
+        (node / name).write_text(f"#!/bin/sh\n{body}\n")
+        (node / name).chmod(0o755)
+    monkeypatch.setattr(utils, "get_project_root", lambda: root)
+    # Windows' layout, the names in nodejs.org's zip, on the OS the test runs on
+    monkeypatch.setitem(utils._BUNDLED_NODE, sys.platform, ("node.exe", "npm.cmd"))
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    monkeypatch.setattr(agent_install, "on_demand", lambda: False)
+    for module in (claude_code, codex_cli):
+        monkeypatch.setattr(module, "is_launcher_mode", lambda: True)
+        monkeypatch.setattr(module.auth, "signed_in", lambda fresh=False: False)
+    monkeypatch.setattr(claude_code, "get_claude_executable", lambda: None)
+    monkeypatch.setattr(codex_cli, "get_codex_executable", lambda: None)
+    assert (claude_code.get_state(), codex_cli.get_state()) == ("claude_missing", "codex_missing")
+
+    handed = []
+    monkeypatch.setattr(agent_login, "install_pinned",
+                        lambda npm, prefix, cli: handed.append((npm, cli)) or (True, "installed"))
+    monkeypatch.setattr(settings_router, "_claude_install_state", {})
+    monkeypatch.setattr(settings_router, "_codex_install_state", {})
+    for post, worker in ((settings_router.post_claude_install, "claude-install"),
+                         (settings_router.post_codex_install, "codex-install")):
+        post()                                  # a refusal is an HTTPException
+        for thread in [t for t in threading.enumerate() if t.name == worker]:
+            thread.join(10)
+    assert handed == [(node / "npm.cmd", "claude-code"), (node / "npm.cmd", "codex")]
+    assert settings_router._claude_install_state["error"] is None
+    assert settings_router._codex_install_state["error"] is None
+
+    monkeypatch.setitem(utils._BUNDLED_NODE, sys.platform, None)   # Linux: the Docker node's own, on PATH
+    assert utils.get_node_executable() is None
+    image = tmp_path / "image"
+    image.mkdir()
+    (image / "node").write_text("#!/bin/sh\necho v22.23.2\n")
+    (image / "node").chmod(0o755)
+    monkeypatch.setenv("PATH", str(image))
+    assert utils.get_node_executable() == image / "node"
+    assert codex_cli.get_state() == "codex_missing"
+
+
+def test_the_backend_has_no_node_lookup_of_its_own():
+    """One lookup, desktop/utils', the bundled Node first: a second one in the
+    backend found no Node on a Windows launcher whose owner had none on PATH."""
+    for path in (REPO / "backend").rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        assert not names & {"get_node_executable", "get_npm_executable", "detect_node_version"}, path
+        for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and n.args):
+            if getattr(call.func, "attr", getattr(call.func, "id", "")) == "which":
+                assert not (isinstance(call.args[0], ast.Constant)
+                            and call.args[0].value in ("node", "npm", "npm.cmd")), path
+
+
 def _runs(node: ast.AST, program: str) -> bool:
     """A literal command line whose program is `program` — a list or tuple
     that starts with it and carries an option, as an argv does (a tuple of

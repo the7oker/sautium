@@ -406,14 +406,19 @@ _verdicts: dict = {}
 _verdicts_lock = threading.Lock()
 
 
+def _launcher_fpcalc() -> Optional[str]:
+    """The fpcalc a launcher names: the release's pinned build (backend.env's
+    FPCALC, desktop/db_init.pinned_fpcalc). None where the node runs the one
+    on PATH — the Docker image's, or a Linux launcher's package."""
+    return os.environ.get("FPCALC") or None
+
+
 def _named() -> Tuple[Optional[str], str]:
     """The fpcalc this process runs, and what to say when there is none. A
-    launcher names the release's pinned build (backend.env's FPCALC,
-    desktop/db_init.pinned_fpcalc) and it alone runs: another on PATH may
-    print otherwise (Homebrew's 1.6 printed most 16-bit files otherwise,
-    MAC-TOOLS-1). A node whose runtime names none — the Docker image, whose
-    own is on its PATH — runs the one on PATH."""
-    named = os.environ.get("FPCALC")
+    launcher's named build alone runs: another on PATH may print otherwise
+    (Homebrew's 1.6 printed most 16-bit files otherwise, MAC-TOOLS-1). A
+    node whose runtime names none runs the one on PATH."""
+    named = _launcher_fpcalc()
     if named:
         return (named if os.path.isfile(named) else None,
                 f"the launcher's fpcalc ({named}) is not there yet: its next start downloads it")
@@ -530,6 +535,39 @@ def chromaprint_file(local_path: str, cue_start=None,
             return fp
         logger.info("fpcalc could not read %s directly — decoding through ffmpeg",
                     local_path)
+    return _decoded_print(verdict.path, local_path, cue_start, cue_end)
+
+
+# What fpcalc makes of its input before it prints — one channel at
+# Chromaprint's 11 025 Hz, through the resampler settings of its own
+# (SetCompatibleMode) — made by the node's ffmpeg instead: the WAV of a
+# stream's window is 2.8 MB at any rate, and prints as fpcalc on the file
+# itself does (MAC-TOOLS-1: 8 of 8 tracks equal in the image, 7 of 8 on a
+# Mac and the eighth 0.00003 off).
+_CHROMAPRINT_INPUT = ("-af", "aresample=11025:filter_size=16:phase_shift=8:linear_interp=1:cutoff=0.8",
+                      "-ac", "1")
+
+
+def chromaprint_stream(path: str) -> Optional[str]:
+    """AcoustID fingerprint of streamed audio, the spool's file as fetched.
+    A launcher's fpcalc (the one it names: Chromaprint's own build, over a
+    static FFmpeg 4.4.1 nobody keeps current) reads only a WAV the node's
+    ffmpeg made of fpcalc's window, so a provider's bytes never reach its
+    decoders. Where fpcalc is the one on PATH (the image's: its FFmpeg is
+    the image's ffmpeg's own, and a WAV would pass the bytes through the same
+    decoders), it reads the spool's file where it lies, as an owned file
+    (B-236 O2: no copy of it written). None as chromaprint_file."""
+    if _launcher_fpcalc() is None:
+        return chromaprint_file(path)
+    verdict = fingerprinter()
+    if not verdict.ok:
+        logger.debug("no fingerprint for %s: fpcalc %s (%s)", path, verdict.state, verdict.detail)
+        return None
+    return _decoded_print(verdict.path, path, None, None, _CHROMAPRINT_INPUT)
+
+
+def _decoded_print(fpcalc: str, local_path: str, cue_start, cue_end,
+                   output: tuple = ()) -> Optional[str]:
     tmp = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp.close()
     try:
@@ -540,14 +578,14 @@ def chromaprint_file(local_path: str, cue_start=None,
         seconds = material.FPCALC_SECONDS + DECODE_MARGIN_SECONDS
         if cue_end is not None:
             seconds = min(seconds, cue_end - (cue_start or 0.0))
-        cmd += ["-t", f"{seconds:.6f}", tmp.name]
+        cmd += ["-t", f"{seconds:.6f}", *output, tmp.name]
         try:
             subprocess.run(cmd, capture_output=True, timeout=300, check=True)
         except (subprocess.SubprocessError, OSError) as e:
             logger.warning("ffmpeg decode for the fingerprint failed for %s: %s",
                            local_path, e)
             return None
-        fp = _fpcalc(verdict.path, tmp.name)
+        fp = _fpcalc(fpcalc, tmp.name)
         if fp is None:
             logger.warning("no fingerprint for %s: fpcalc produced nothing", local_path)
         return fp
@@ -760,8 +798,8 @@ def _relink_one(db: Session, f, fp: str) -> bool:
 def create_stream_source(db: Session, track_id, audio_path,
                          provider_id: str, is_lossless: bool, kinds) -> Optional[int]:
     """analysis_sources.id for streamed provider audio in a file the caller
-    keeps (the stream spool's: fingerprinted and probed where it lies, the
-    bytes as fetched — never written again to be read). None when they
+    keeps (the stream spool's, the bytes as fetched: probed where it lies,
+    fingerprinted by chromaprint_stream). None when they
     yield no fingerprint, or when every kind of record the
     stream would make (`kinds`: embeddings, audio_features,
     track_instruments) is already held here at a higher rank (the node's
@@ -771,7 +809,7 @@ def create_stream_source(db: Session, track_id, audio_path,
     serving provider's manifest id — registered in stream_providers at
     start, which is what the row's FK holds it to."""
     path = str(audio_path)
-    fp = chromaprint_file(path)
+    fp = chromaprint_stream(path)
     if fp is None:
         return None
     try:
