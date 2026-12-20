@@ -2,8 +2,9 @@ Sautium node image
 ==================
 
 This image is the runtime of a Sautium node (https://github.com/the7oker/sautium):
-Ubuntu 22.04 packages, CPython, the Python packages a node imports and, by
-variant, Node.js, the OpenAI Codex CLI and Deno. It holds none of Sautium's
+Ubuntu 22.04 packages, ffmpeg, ffprobe and fpcalc built from their sources,
+CPython, the Python packages a node imports and, by variant, Node.js, the
+OpenAI Codex CLI and Deno. It holds none of Sautium's
 own code: a node mounts its checkout. A published image holds no Claude
 Code; one built on the machine that runs it may.
 
@@ -12,6 +13,13 @@ Every component keeps its own licence. Where each lies in this image:
   /usr/share/doc/<package>/copyright
       the Ubuntu packages (the GNU licences' texts they refer to are in
       /usr/share/common-licenses/)
+  /usr/local/share/doc/ffmpeg/
+      ffmpeg and ffprobe: FFmpeg's licence, and that of Opus, linked in
+  /usr/local/share/doc/fpcalc/
+      fpcalc: Chromaprint's licence, and that of the FFmpeg linked in
+  /usr/local/share/doc/sautium/built/
+      what those three were built from: each part's version, licence and
+      source tarball, by its SHA-256
   /usr/local/lib/python3.11/LICENSE.txt
       CPython
   /usr/local/lib/python3.11/site-packages/<package>-<version>.dist-info/
@@ -32,8 +40,9 @@ Sources
 -------
 
 Some of these components are under the GNU General Public License or the GNU
-Lesser General Public License: FFmpeg and other Ubuntu packages, some Python
-packages, libraries carried inside Python wheels (GCC's runtime libraries;
+Lesser General Public License: Ubuntu packages, FFmpeg (in ffmpeg, ffprobe
+and fpcalc) and Chromaprint, some Python packages, libraries carried inside
+Python wheels (GCC's runtime libraries;
 libsndfile, with mpg123 and LAME linked into it; libxcrypt; keyutils; the
 GNU C Library's dynamic loader) and, in the variants with the Codex CLI,
 bubblewrap, a program its npm package carries (its licence, the GNU LGPL
@@ -48,7 +57,8 @@ It is an image of files alone: pull it and copy them out, or read it with
 any OCI tool. /packages.json is the list; /ubuntu/ and /pypi/ hold the
 packages' sources, /bundled/ those of the libraries inside the wheels and
 the npm packages (bubblewrap's is the Codex CLI's source tree at its
-release tag, which vendors it).
+release tag, which vendors it) and FFmpeg's and Chromaprint's release
+tarballs.
 
 The name above is a tag, and a later build of this variant may take it. The
 Sautium release that names this image by its digest names the artifact that

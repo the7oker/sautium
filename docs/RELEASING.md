@@ -454,6 +454,18 @@ from the tree, and the setup and the host agent say so.
   image holds it. The images published before (0.3.5–0.3.7) carried
   bubblewrap and the voice runtime without naming them in their sources (B-322; the owner's word on what
   is owed for them is pending, 2026-12-09).
+- **What the image's own stages build** (since 2026-12-20,
+  IMAGE-FFMPEG-1). ffmpeg and ffprobe (FFmpeg 9.1 with libopus 1.6.1) and
+  fpcalc (Chromaprint 1.5.1 over FFmpeg 4.4.9) are built in stages from
+  upstream tarballs pinned by SHA-256, and each stage writes down what it
+  built: a JSON list in `/usr/local/share/doc/sautium/built/`, each part
+  with its version, licence, copyleft or not, what holds it, and its source
+  by the URL and SHA-256 the stage checked. The list reads it as it is
+  written (`built`), and the copyleft parts' tarballs go into `/bundled/`
+  by that digest — FFmpeg 9.1, FFmpeg 4.4.9 and Chromaprint 1.5.1; Opus is
+  BSD and its text is in the image. `tag` refuses sources whose `/bundled/`
+  lacks one. A stage's pin moves with its list: the ARG that pins the
+  tarball fills the list, so the two cannot differ.
 - **The image says where its sources are** (since 2026-12-04,
   IMAGES-PREP-1). `/usr/local/share/doc/sautium/NOTICE` in every CPU image
   (`backend/image_notice.txt`) says what the image is, where each
@@ -623,7 +635,9 @@ IMAGES-PREP-1, the libraries linked statically into one — mpg123, LAME and
 the Xiph codecs in soundfile's libsndfile — named by the build, the file's
 own digest; since 2026-12-09, LGPL-NPM-1, the native files the npm packages
 carry — bubblewrap in the Codex CLI's, its source the Codex release's tag
-tarball) into `/bundled/`, one
+tarball; since 2026-12-20, IMAGE-FFMPEG-1, the copyleft parts the image's
+own stages build — FFmpeg twice and Chromaprint, by the digests the stages
+checked) into `/bundled/`, one
 artifact `<variant>-<key12>-sources` in the image's repository, its digest
 the entry's `sources` — still format 1: a box's reader passes over the key
 and never pulls it; `tag` refuses an image without it, one whose
@@ -1064,12 +1078,14 @@ pin into `~/.local/share/Sautium/tools` before its first clone
 (`desktop/macos_tools.py`, outside the tree a reinstall replaces); the
 launcher's media step keeps it at its own tree's pin from then on.
 
-fpcalc is not ours: the content address takes Chromaprint's own 1.5.1
-builds on both OSes, the release image's version. Over 338 files (228 FLAC,
-110 mp3/m4a/ape/dsf/wv/wav), on one Mac, its macOS build printed every file
-as the release image does on x86_64, and on arm64 every file but one mp3 —
-which Ubuntu's own arm64 packages, the arm64 node image's, print as the Mac
-does (eight files checked there). Chromaprint 1.6 (Homebrew's, the official
+A launcher's fpcalc is not ours: the content address takes Chromaprint's
+own 1.5.1 builds on both OSes, the release image's version (the image builds
+the same 1.5.1 itself since 2026-12-20, IMAGE-FFMPEG-1). Over 338 files (228
+FLAC, 110 mp3/m4a/ape/dsf/wv/wav), on one Mac, its macOS build printed every
+file as the release image does on x86_64, and on arm64 every file but one
+mp3 — which Ubuntu's own arm64 packages, the arm64 node image's until
+2026-12-20, print as the Mac does (eight files checked there), and so does
+the arm64 image's own build since. Chromaprint 1.6 (Homebrew's, the official
 1.6.2, or over FFmpeg 9.1) printed 75 of them otherwise — 49 of the 78
 16-bit FLACs and none of the 24-bit ones — every one still the same material
 (MAC-TOOLS-1-PROPOSAL.md in the private docs). A launcher on either OS runs
@@ -1079,7 +1095,12 @@ reaches a node at its next start. Neither OS's build opens a `.dff`; the
 backend decodes one through ffmpeg (each OS's has DSDIFF's `iff` demuxer and
 the `dst` decoder), as it does a CUE slice. Its FFmpeg is 4.4.1, which no one
 updates, so it reads no provider's bytes: a stream reaches it only as the
-node's own decode (`provenance.chromaprint_stream`).
+node's own decode (`provenance.chromaprint_stream`). That decode is the
+source's own samples on fpcalc's stdin, no file between (since 2026-12-20,
+IMAGE-FFMPEG-1, `provenance._run_piped`), so fpcalc resamples them with its
+own FFmpeg 4.4 as it does a file it opens; Windows' build was measured
+reading it (14 files, each as it prints the file, and a `.dff` as the
+release image prints it); the macOS build is the same source.
 
 ### Testing installs
 

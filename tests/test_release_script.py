@@ -707,6 +707,25 @@ LIBCAP_TEXT = {"url": "https://sources.debian.org/data/main/libc/libcap2/1:2.75-
                "sha256": "68" * 32, "file": "libcap-2.75-License"}
 MUSL_TEXT = {"url": "https://sources.debian.org/data/main/m/musl/1.2.5-3/COPYRIGHT",
              "sha256": "f9" * 32, "file": "musl-1.2.5-COPYRIGHT"}
+FFMPEG = {"url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz", "sha256": "1a" * 32}
+FPCALC_FFMPEG = {"url": "https://ffmpeg.org/releases/ffmpeg-4.4.9.tar.xz", "sha256": "c8" * 32}
+CHROMAPRINT = {"url": "https://github.com/acoustid/chromaprint/releases/download/v1.5.1/chromaprint-1.5.1.tar.gz",
+               "sha256": "a1" * 32}
+
+
+def _built() -> list:
+    """What the image's own stages built from source, as image_sources.py
+    inventory lists it (each stage's own list): copyleft parts with their
+    sources, a permissive one too."""
+    return [{"name": "FFmpeg", "version": "9.1", "licence": "LGPL-2.1-or-later", "copyleft": True,
+             "in": "ffmpeg, ffprobe", "source": FFMPEG},
+            {"name": "Opus", "version": "1.6.1", "licence": "BSD-3-Clause", "copyleft": False,
+             "in": "ffmpeg, ffprobe", "source": {"url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+                                                 "sha256": "6f" * 32}},
+            {"name": "Chromaprint", "version": "1.5.1", "licence": "LGPL-2.1-or-later", "copyleft": True,
+             "in": "fpcalc", "source": CHROMAPRINT},
+            {"name": "FFmpeg", "version": "4.4.9", "licence": "LGPL-2.1-or-later", "copyleft": True,
+             "in": "fpcalc", "source": FPCALC_FFMPEG}]
 
 
 def _codex_libraries(arch) -> list:
@@ -766,8 +785,9 @@ def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tu
     names copyleft libraries its wheels and npm packages carry and /bundled/
     holds their sources; "short" — it lacks one; "static-short" — it lacks
     the one of a library linked into another; "npm-short" — it lacks the one
-    of a library an npm package carries; "absent" — an artifact with no
-    /bundled/ layer; "unidentified" — the libraries listed by name alone."""
+    of a library an npm package carries; "built-short" — the one of a part
+    the image's stages built; "absent" — an artifact with no /bundled/ layer;
+    "unidentified" — the libraries listed by name alone."""
     config, raw = _blob({"architecture": "amd64", "os": "linux", "config": {"Labels": labels or {
         "org.sautium.sources-of": image, release_images.LABEL_RUNTIME: runtime,
         release_images.LABEL_VARIANT: variant}}})
@@ -777,12 +797,15 @@ def _publish_sources(image, runtime, variant, labels=None, bundled="held") -> tu
         "python": [{"name": "scikit-learn", "version": "1.9.1", "licence": "BSD-3-Clause", "gpl": False,
                     "bundled": libraries}],
         "npm": [{"name": "@openai/codex", "version": "0.173.0-linux-x64", "licence": "Apache-2.0", "gpl": False,
-                 "bundled": _codex_libraries("amd64")}]}}}
+                 "bundled": _codex_libraries("amd64")}],
+        "built": _built()}}}
     fetched = [{"file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm", **GOMP},
                {"file": "libsndfile-1.2.2.tar.xz", **SNDFILE},
                {"file": "mpg123-1.32.3.tar.bz2", **MPG123}][:{"short": 1, "static-short": 2}.get(bundled, 3)]
     if bundled != "npm-short":
         fetched.append({"file": "rust-v0.173.0.tar.gz", **CODEX_SOURCE})
+    fetched += [{"file": "ffmpeg-9.1.tar.xz", **FFMPEG}, {"file": "ffmpeg-4.4.9.tar.xz", **FPCALC_FFMPEG},
+                *([] if bundled == "built-short" else [{"file": "chromaprint-1.5.1.tar.gz", **CHROMAPRINT}])]
     big = [{"digest": "sha256:" + f"5{k}" * 32, "size": 700_000_000 + k} for k in range(1, 4)]
     layers = [*big[:2 if bundled == "absent" else 3],
               *([] if bundled == "absent" else [_layer({"bundled/fetched.json": json.dumps(fetched).encode()})]),
@@ -879,7 +902,7 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
     its sources beside it (`sources`: "published", "absent" from the list,
     "unserved" by the registry, "misnamed" — labelled for another image —,
     or one of _publish_sources' `bundled` cases: "short", "static-short",
-    "npm-short", "unbundled" (its "absent"), "unidentified")."""
+    "npm-short", "built-short", "unbundled" (its "absent"), "unidentified")."""
     backend = stand.repo / "backend"
     (backend / "agents" / "claude-code").mkdir(parents=True, exist_ok=True)
     for path in INPUTS:
@@ -903,7 +926,7 @@ def _name_images(stand, registry, version, *, move=None, entries=None, publish=T
             images[variant]["sources"] = "sha256:" + "8" * 64
         elif sources == "misnamed":
             images[variant]["sources"] = _publish_sources("sha256:" + "7" * 64, key, variant)[0]
-        elif sources in ("short", "static-short", "npm-short", "unbundled", "unidentified"):
+        elif sources in ("short", "static-short", "npm-short", "built-short", "unbundled", "unidentified"):
             images[variant]["sources"] = _publish_sources(
                 index, key, variant, bundled={"unbundled": "absent"}.get(sources, sources))[0]
     listed = {"format": 1, "context": "backend", "dockerfile": "Dockerfile.mac", "inputs": INPUTS, "runtime": key,
@@ -940,7 +963,8 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
      "/bundled/ layer lacks the sources of: amd64 scikit-learn 1.9.1: mpg123 (libmpg123) 1.32.3"),
     (dict(sources="npm-short"),
      "/bundled/ layer lacks the sources of: amd64 @openai/codex 0.173.0-linux-x64: bwrap rust-v0.173.0"),
-    (dict(sources="unbundled"), "name copyleft libraries the image's packages carry, and hold no /bundled/ layer"),
+    (dict(sources="built-short"), "/bundled/ layer lacks the sources of: amd64 fpcalc: Chromaprint 1.5.1"),
+    (dict(sources="unbundled"), "name copyleft libraries the image carries, and hold no /bundled/ layer"),
     (dict(sources="unidentified"), "list scikit-learn's libraries by name alone"),
     (dict(move="node_user.py"), "built for other inputs"),
     (dict(move="agents/claude-code/package-lock.json"), "built for other inputs"),
@@ -950,7 +974,8 @@ def test_a_release_whose_images_are_its_own_and_served_to_anyone_is_signed(stand
 ], ids=["Claude Code in the image", "an image that does not say", "no sources named", "sources nobody serves",
         "sources of another image", "a bundled library's source missing",
         "the source of a library linked into a bundled one missing",
-        "the source of a library an npm package carries missing", "sources with no /bundled/ layer",
+        "the source of a library an npm package carries missing",
+        "the source of a part the image's stages built missing", "sources with no /bundled/ layer",
         "sources made before the bundled libraries were identified", "an input moved", "a file added under an input", "no image named",
         "a digest nobody serves", "other sizes than the file's"])
 def test_a_release_that_names_images_not_its_own_is_refused_before_it_is_signed(stand, registry, how, why):
@@ -1051,8 +1076,8 @@ pathlib.Path(value("--metadata-file")).write_text(json.dumps({"containerimage.di
 
 def _held(arch, npm_gpl=False, unknown=None) -> dict:
     """What a published image of `arch` holds, as image_sources.py inventory lists it."""
-    ubuntu = [{"package": "ffmpeg", "version": "7:4.4.2-0ubuntu0.22.04.1", "source": "ffmpeg",
-               "source_version": "7:4.4.2-0ubuntu0.22.04.1", "architecture": arch, "gpl": True},
+    ubuntu = [{"package": "lbzip2", "version": "2.5-2.3", "source": "lbzip2",
+               "source_version": "2.5-2.3", "architecture": arch, "gpl": True},
               {"package": "libssl3", "version": "3.0.2-0ubuntu1.20", "source": "openssl",
                "source_version": "3.0.2-0ubuntu1.20", "architecture": arch, "gpl": False}]
     if arch == "arm64":
@@ -1071,7 +1096,8 @@ def _held(arch, npm_gpl=False, unknown=None) -> dict:
                     {"name": "@openai/codex", "version": f"0.173.0-linux-{'x64' if arch == 'amd64' else 'arm64'}",
                      "licence": "Apache-2.0", "gpl": False, "bundled": _codex_libraries(arch)},
                     *([{"name": "left-pad-gpl", "version": "1.0.0", "licence": "GPL-3.0", "gpl": True}]
-                      if npm_gpl else [])]}
+                      if npm_gpl else [])],
+            "built": _built()}
 
 
 def _build_stand(stand, registry, tmp_path, monkeypatch, npm_gpl=False, unknown=None):
@@ -1132,13 +1158,16 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     assert (made / "apt" / "sources.list.d" / "pgdg.list").exists()
     # the GPL and LGPL packages of every architecture, at each version met; the rest listed and not fetched
     assert json.loads((made / "ubuntu.json").read_text()) == [
-        {"source": "ffmpeg", "source_version": "7:4.4.2-0ubuntu0.22.04.1"},
         {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.1"},
-        {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.2"}]
+        {"source": "gcc-12", "source_version": "12.3.0-1ubuntu1~22.04.2"},
+        {"source": "lbzip2", "source_version": "2.5-2.3"}]
     assert json.loads((made / "pypi.json").read_text()) == [{"name": "mutagen", "version": "1.47.0"}]
     # the copyleft libraries' sources of both architectures, once each, and the licence texts no wheel carries
-    # — and of what is linked statically into one of them: mpg123's source, libogg's text
+    # — and of what is linked statically into one of them: mpg123's source, libogg's text — and the sources of
+    # the copyleft parts the image's stages built (FFmpeg twice, Chromaprint; Opus is BSD and its text is in it)
     assert json.loads((made / "bundled.json").read_text()) == [
+        {**CHROMAPRINT, "file": "chromaprint-1.5.1.tar.gz"}, {**FPCALC_FFMPEG, "file": "ffmpeg-4.4.9.tar.xz"},
+        {**FFMPEG, "file": "ffmpeg-9.1.tar.xz"},
         {**GOMP, "file": "gcc-8.5.0-28.el8_10.alma.1.src.rpm"}, {**SNDFILE, "file": "libsndfile-1.2.2.tar.xz"},
         {"url": LIBCAP_TEXT["url"], "sha256": LIBCAP_TEXT["sha256"], "file": "licences/libcap-2.75-License"},
         {"url": OGG_TEXT["url"], "sha256": OGG_TEXT["sha256"], "file": "licences/libogg-1.3.5-COPYING"},
@@ -1153,8 +1182,8 @@ def test_images_build_publishes_each_image_without_claude_code_and_its_sources_b
     assert all(line.endswith(" /cache") for line in steps[1:])
     assert (made / "Dockerfile").read_text().count(
         "RUN --mount=type=cache,id=sautium-sources-sha256,target=/cache \\\n    python3 -I ") == 3
-    assert ("10 libraries their wheels and npm packages carry (4 copyleft sources, 4 licence texts)"
-            in result.stdout)
+    assert ("10 libraries their wheels and npm packages carry and 8 parts its stages built (7 copyleft sources, "
+            "4 licence texts)" in result.stdout)
     held = json.loads((made / "packages.json").read_text())
     assert (held["image"], held["variant"], held["runtime"]) == (images["m1-a1-s1"], "m1-a1-s1", key)
     assert sorted(held["platforms"]) == ["amd64", "arm64"] and len(held["platforms"]["arm64"]["ubuntu"]) == 3
@@ -1267,6 +1296,22 @@ def test_every_npm_package_is_listed_nested_ones_too(tmp_path):
     found = sources.npm_packages([tmp_path / "node_modules"], [])
     assert [(p["name"], p["version"], p["gpl"]) for p in found] == [
         ("@openai/codex", "0.166.0", False), ("a", "1.0.0", False), ("b", "2.0.0", True)]
+
+
+def test_what_the_images_stages_built_is_listed_as_each_stage_wrote_it(tmp_path):
+    """ffmpeg's and fpcalc's stages write down what they built from source —
+    each part with its licence and its source by the digest the stage
+    checked — and the inventory lists every part of every stage's list; an
+    image whose stages wrote none lists none."""
+    sources = _sources_module()
+    assert sources.built_parts(tmp_path / "none") == []
+    (tmp_path / "fpcalc.json").write_text(json.dumps(_built()[2:]))
+    (tmp_path / "ffmpeg.json").write_text(json.dumps(_built()[:2]))
+    assert sources.built_parts(tmp_path) == _built()
+    assert sources.BUILT == Path("/usr/local/share/doc/sautium/built")
+    dockerfile = (SCRIPT.parent.parent / "backend" / "Dockerfile.mac").read_text(encoding="utf-8")
+    assert dockerfile.count('built=/ffmpeg/usr/local/share/doc/sautium/built') == 1
+    assert dockerfile.count('built=/fpcalc/usr/local/share/doc/sautium/built') == 1
 
 
 def test_a_dsc_names_its_files_and_their_digests(tmp_path):

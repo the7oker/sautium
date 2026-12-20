@@ -13,6 +13,7 @@ here by ffmpeg.
 import http.client
 import logging
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -46,13 +47,14 @@ def _pcm(audio: bytes, fmt: str = "flac") -> bytes:
 
 @pytest.fixture(scope="module")
 def music(tmp_path_factory):
-    """Three files of 12 s of stereo noise — a FLAC, an MP3 and a WAV of the same audio."""
+    """Three files of 12 s of stereo noise — a FLAC, an MP3 and a WAV of the same audio; the MP3, which the
+    node's ffmpeg cannot write, from the tree (tests/fixtures/audio, made of this FLAC)."""
     folder = tmp_path_factory.mktemp("music")
     _ffmpeg("-y", "-f", "lavfi", "-i", "anoisesrc=d=12:c=pink:a=0.3:r=44100:seed=1",
             "-f", "lavfi", "-i", "anoisesrc=d=12:c=white:a=0.2:r=44100:seed=2",
             "-filter_complex", "[0:a][1:a]amerge=inputs=2", "-sample_fmt", "s16", "-c:a", "flac",
             str(folder / "a.flac"))
-    _ffmpeg("-y", "-i", str(folder / "a.flac"), "-c:a", "libmp3lame", "-b:a", "192k", str(folder / "a.mp3"))
+    shutil.copy(BACKEND.parent / "tests" / "fixtures" / "audio" / "noise.mp3", folder / "a.mp3")
     _ffmpeg("-y", "-i", str(folder / "a.flac"), "-c:a", "pcm_s16le", str(folder / "a.wav"))
     return folder
 

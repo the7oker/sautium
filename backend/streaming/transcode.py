@@ -226,7 +226,8 @@ def flac_slice_file(source_path: str, start: float, end: Optional[float]) -> Pat
 # HQPlayer opens as a stream) for the rest — 32-bit float samples for a lossy or
 # a float source (the decoder's own float: nothing clipped above full scale,
 # nothing truncated), 32-bit integer samples for a 32-bit integer source (no
-# FLAC of 32 bits: Ubuntu 22.04's ffmpeg 4.4 and flac 1.3.3 write none). The
+# FLAC of 32 bits: FFmpeg 9 writes one only as an experimental format, and the
+# 4.4 the image had until 2026-12-20 and Ubuntu's flac 1.3.3 none). The
 # WAV cut is kept nowhere: it is served as ffmpeg decodes it (wav_stream) —
 # 21 MB a minute of float would pass the cache's budget in an hour. A DSD
 # WavPack is no PCM to make: it goes as it is. A CUE slice — a cut with

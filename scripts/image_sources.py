@@ -41,6 +41,13 @@ build — the file's own digest: each one's version, a copyleft one's source,
 a permissive one's licence text. What the table does not know is listed as
 unknown, and images build stops on it by name.
 
+The image's own stages build some of what it runs from source (ffmpeg and
+ffprobe, fpcalc: backend/Dockerfile.mac), and each writes down what it built
+— every part's name, version and licence, whether it is copyleft, and the
+source tarball by the URL and SHA-256 the stage checked — as a JSON list in
+/usr/local/share/doc/sautium/built/; `inventory` lists those parts as they
+are written (`built`).
+
 An npm package's declared licence says as little of the native files it
 carries: the Codex CLI's platform package holds its own programs beside
 bubblewrap (LGPL) and ripgrep. So every ELF file under a package's folder
@@ -49,8 +56,8 @@ rows named `of` the package; an npm package has no extension modules, so
 every one of them needs a row. A package's own `licenses/` folder and
 NOTICE are licence files its rows' texts are searched in.
 
-`bundled` downloads the copyleft libraries' sources and the pinned licence
-texts, each checked against its digest.
+`bundled` downloads the copyleft libraries' sources, the copyleft built
+parts' and the pinned licence texts, each checked against its digest.
 
 Every file fetched by a digest known before it is asked for — `bundled`'s,
 `pypi`'s, a superseded version's from Launchpad — is kept in `<cache>` under
@@ -431,6 +438,18 @@ def apt_lists(out: Path) -> None:
             shutil.copyfile(key, target)
 
 
+# Where the image's own stages write what they built from source
+BUILT = Path("/usr/local/share/doc/sautium/built")
+
+
+def built_parts(folder: Path) -> List[dict]:
+    """The parts the image's stages built from source, as they wrote them
+    down (BUILT): each one's name, version, licence, copyleft, what holds it
+    (`in`) and its source by URL and SHA-256."""
+    return [part for listed in sorted(folder.glob("*.json"))
+            for part in json.loads(listed.read_text(encoding="utf-8"))]
+
+
 def inventory(table: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     listed = subprocess.run(
@@ -450,6 +469,7 @@ def inventory(table: Path, out: Path) -> None:
         "ubuntu": ubuntu_packages(listed, Path("/usr/share/doc")),
         "python": python_packages(site, rows),
         "npm": npm_packages(roots, rows),
+        "built": built_parts(BUILT),
     }
     (out / "packages.json").write_text(json.dumps(found, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     apt_lists(out / "apt")
@@ -742,10 +762,11 @@ def pypi_sources(wanted: List[dict], dest: Path, cache: Path) -> None:
 
 
 def bundled_sources(wanted: List[dict], dest: Path, listing: Path, cache: Path) -> None:
-    """The sources of the copyleft libraries the wheels carry, and the
-    licence texts of permissive ones the wheels do not, each fetched once
-    and checked against the digest the table pins; the list of what was
-    fetched into `listing`."""
+    """The sources of the copyleft libraries the wheels carry and of the
+    copyleft parts the image's stages built, and the licence texts of
+    permissive libraries the wheels do not carry, each fetched once and
+    checked against the digest the table pins, or the stage checked; the
+    list of what was fetched into `listing`."""
     dest.mkdir(parents=True, exist_ok=True)
     fetched = []
     for item in sorted(wanted, key=lambda w: w["file"]):

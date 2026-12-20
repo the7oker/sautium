@@ -35,13 +35,12 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def tone(tmp_path_factory):
-    out = {}
-    for ext in ("flac", "mp3"):
-        path = tmp_path_factory.mktemp(ext) / f"tone.{ext}"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-                        "-ar", "44100", str(path)], check=True)
-        out[ext] = path
-    return out
+    """Two seconds of a 440 Hz tone: the FLAC made here, the MP3 the node's
+    ffmpeg cannot write taken from the tree (tests/fixtures/audio)."""
+    path = tmp_path_factory.mktemp("flac") / "tone.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-ar", "44100", str(path)], check=True)
+    return {"flac": path, "mp3": BACKEND.parent / "tests" / "fixtures" / "audio" / "tone.mp3"}
 
 
 def _flac(tone, path: Path, **tags):

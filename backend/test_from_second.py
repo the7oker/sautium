@@ -29,7 +29,8 @@ def _pcm(flac: bytes) -> bytes:
 @pytest.fixture(scope="module")
 def noise(tmp_path_factory) -> bytes:
     """12 s of stereo noise — the two channels apart, so frames are large and 0xFFF8 turns up inside the audio —
-    as ffmpeg writes a FLAC: no SEEKTABLE, 8 KB of padding, blocks of 4608 samples, a short last frame."""
+    as ffmpeg writes a FLAC: no SEEKTABLE, 8 KB of padding, blocks of one size (4608 samples by FFmpeg 4.4, the
+    source's 1024 by 9.1), a short last frame."""
     path = tmp_path_factory.mktemp("flac") / "noise.flac"
     _ffmpeg("-y", "-f", "lavfi", "-i", "anoisesrc=d=12:c=pink:a=0.3:r=44100:seed=1",
             "-f", "lavfi", "-i", "anoisesrc=d=12:c=white:a=0.2:r=44100:seed=2",
@@ -65,7 +66,8 @@ def test_a_flac_from_a_second_decodes_to_the_files_own_samples_from_that_frame(n
     at, pieces = from_second.flac_from(source, second)
     out = b"".join(pieces)
     # the frame that holds the second: its start, at most a block before it
-    assert at <= second < at + 4608 / RATE and round(at * RATE) % 4608 == 0
+    block = from_second._flac(noise).blocksize
+    assert at <= second < at + block / RATE and round(at * RATE) % block == 0
     assert _pcm(out) == whole[round(at * RATE) * 4:]
 
 

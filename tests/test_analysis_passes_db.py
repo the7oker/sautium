@@ -1012,10 +1012,9 @@ def test_a_spooled_streams_address_is_printed_from_its_spooled_file_where_it_lie
         cur, prints, models, stream, playing, monkeypatch):
     """B-236 O2: the chromaprint and the probe read the spool's own file —
     the bytes as fetched, so the same address — never a copy of them written
-    again (25-60 MB of I/O a stream). The image's fpcalc reads that file
-    itself; a launcher's pinned one reads only the node's own decode of it,
-    fpcalc's window in one channel at 11 025 Hz, 2.8 MB
-    (provenance.chromaprint_stream, MAC-TOOLS-1)."""
+    again (25-60 MB of I/O a stream). fpcalc reads it only as the node's
+    ffmpeg decodes it, piped (provenance.chromaprint_stream,
+    IMAGE-FFMPEG-1)."""
     track = _track(cur)
     data = bytes(range(256)) * 400
     _spooled(stream, track, data)

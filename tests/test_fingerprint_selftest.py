@@ -4,8 +4,10 @@ print with the release image's before it analyses anything. A failed fpcalc
 or another print stops the analysis passes and the stream enrichment, and
 the notices say so beside tools.missing.
 
-Fake fpcalcs are shell scripts on a PATH of the test's own; the release
-fpcalc's own run is the one test that needs the image."""
+Fake fpcalcs are shell scripts on a PATH of the test's own, beside a fake
+ffprobe and ffmpeg: what the node's ffmpeg pipes to fpcalc is, here, the path
+it was asked to decode. The release fpcalc's and ffmpeg's own runs are the
+tests that need the image."""
 
 import os
 import shutil
@@ -25,22 +27,36 @@ import provenance  # noqa: E402
 shell = pytest.mark.skipif(sys.platform == "win32", reason="fake fpcalcs are shell scripts")
 
 
+def _tool(path: Path, body: str) -> Path:
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+    return path
+
+
 @pytest.fixture
 def fake_fpcalc(tmp_path, monkeypatch):
-    """A PATH with only a fake fpcalc on it, whose body the test writes;
-    no verdict kept from another test."""
+    """A PATH with only a fake fpcalc on it, whose body the test writes —
+    `$in` is what it read: the path it was named, or the one the fake ffmpeg
+    beside it was asked to decode and piped to it — and no verdict kept from
+    another test. The fake ffprobe says 16-bit samples; every ffmpeg run's
+    arguments are a line of `decodes`."""
     monkeypatch.setattr(provenance, "_verdicts", {})
     monkeypatch.delenv("FPCALC", raising=False)
     tools = tmp_path / "bin"
     tools.mkdir()
     monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    _tool(tools / "ffprobe", "echo s16")
+    _tool(tools / "ffmpeg", f'echo "$@" >> {tmp_path / "decodes"}\n'
+                            'while [ "$1" != -i ]; do shift; done\necho "$2"')
 
     def write(body: str) -> Path:
-        fpcalc = tools / "fpcalc"
-        fpcalc.write_text("#!/bin/sh\n" + body + "\n")
-        fpcalc.chmod(0o755)
-        return fpcalc
+        return _tool(tools / "fpcalc", 'if [ "$4" = - ]; then read -r in; else in="$4"; fi\n' + body)
     return write
+
+
+def _decodes(tmp_path) -> list:
+    log = tmp_path / "decodes"
+    return [line.split() for line in log.read_text().splitlines()] if log.exists() else []
 
 
 @shell
@@ -76,7 +92,7 @@ def test_the_reference_passes_and_the_verdict_is_kept_per_fpcalc_found(fake_fpca
                                                                       monkeypatch):
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
     runs = tmp_path / "runs"
-    fake_fpcalc(f'[ "$1 $2 $3 $4" = "-plain -length 120 {provenance.PROBE}" ] || exit 9\n'
+    fake_fpcalc(f'[ "$1 $2 $3 $4 $in" = "-plain -length 120 - {provenance.PROBE}" ] || exit 9\n'
                 f"echo run >> {runs}\necho {reference}")
     assert provenance.fingerprinter().ok
     provenance.require_fingerprinter()
@@ -172,71 +188,104 @@ def test_an_fpcalc_replaced_in_place_is_tested_anew(fake_fpcalc):
 @shell
 def test_a_file_is_refused_before_any_decode_while_the_fpcalc_fails(fake_fpcalc, tmp_path):
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
-    decodes = tmp_path / "decodes"
-    ffmpeg = tmp_path / "bin" / "ffmpeg"
-    ffmpeg.write_text(f"#!/bin/sh\necho decode >> {decodes}\nexit 1\n")
-    ffmpeg.chmod(0o755)
-    fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} || echo AQAA_the_file')
+    fake_fpcalc(f'[ "$in" = "{provenance.PROBE}" ] && echo {reference} || echo AQAA_the_file')
     assert provenance.chromaprint_file("/music/a.flac") == "AQAA_the_file"
     fake_fpcalc("exit 3")
     assert provenance.chromaprint_file("/music/a.flac") is None
-    assert not decodes.exists()             # refused before any decode, not after one
+    decoded = [c[c.index("-i") + 1] for c in _decodes(tmp_path)]
+    # the new fpcalc's probe, and never the file again: refused before any decode, not after one
+    assert decoded == [str(provenance.PROBE), "/music/a.flac", str(provenance.PROBE)]
 
 
 @shell
-def test_the_fallback_decodes_only_the_window_fpcalc_reads(fake_fpcalc, tmp_path):
-    """fpcalc reads its first FPCALC_SECONDS alone, so the WAV it is handed
-    stops a margin past them: a whole file fpcalc cannot open (a .dff), the
-    last track of a CUE image (no end) and a long one, while a short slice
-    stays whole — one channel at 11 025 Hz, 2.8 MB at most. Measured: the
-    same print as the whole WAV's (MAC-TOOLS-1)."""
+@pytest.mark.parametrize("sample_format, codec", [
+    ("s16", "pcm_s16le"), ("s16p", "pcm_s16le"), ("s32", "pcm_s32le"), ("fltp", "pcm_f32le"),
+    ("flt", "pcm_f32le"), ("dblp", "pcm_f64le"), ("u8", "pcm_u8")])
+def test_fpcalc_reads_the_decoders_own_samples_and_only_its_window(fake_fpcalc, tmp_path, sample_format,
+                                                                   codec):
+    """The node's ffmpeg hands fpcalc the decoder's own samples, at the
+    source's rate and channels, in a WAV on a pipe — fpcalc's own resampler
+    makes of them what it makes of the file (IMAGE-FFMPEG-1: 338 of 338 files
+    exact). fpcalc reads its first FPCALC_SECONDS alone, so the decode stops
+    a margin past them: a whole file, the last track of a CUE image (no end)
+    and a long one, while a short slice stays whole."""
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
-    calls = tmp_path / "calls"
-    ffmpeg = tmp_path / "bin" / "ffmpeg"
-    ffmpeg.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
-    ffmpeg.chmod(0o755)
-    fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
-                'case "$4" in *.wav) echo AQAA_the_window ;; *) exit 2 ;; esac')
+    _tool(tmp_path / "bin" / "ffprobe", f"echo {sample_format}")
+    fake_fpcalc(f'[ "$in" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                '[ "$4" = - ] && echo "AQAA_$in"')
     for args in (("/music/a.dff",), ("/music/image.flac", 1500.0, None),
                  ("/music/image.flac", 600.0, 1000.0), ("/music/image.flac", 0.0, 90.5)):
-        assert provenance.chromaprint_file(*args) == "AQAA_the_window"
-    ran = [line.split() for line in calls.read_text().splitlines()]
+        assert provenance.chromaprint_file(*args) == f"AQAA_{args[0]}"
+    ran = _decodes(tmp_path)[1:]                                          # after the probe's
     window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
-    # Each in the form fpcalc makes of its input itself: one channel at 11 025 Hz
-    assert all(c[c.index("-t") + 2:-1] == list(provenance._CHROMAPRINT_INPUT) for c in ran)
+    assert all(c[:3] == ["-nostdin", "-v", "error"] for c in ran)
+    assert all(c[c.index("-i") + 2:] == ["-map", "0:a:0", "-t", c[c.index("-t") + 1], "-c:a", codec, "-f",
+                                         "wav", "-"] for c in ran)
     assert [(c[c.index("-ss") + 1] if "-ss" in c else None, c[c.index("-t") + 1]) for c in ran] == [
         (None, window), ("1500.000000", window), ("600.000000", window), ("0.000000", "90.500000")]
 
 
 @shell
-def test_a_launchers_fpcalc_reads_a_stream_only_as_the_nodes_own_decode(fake_fpcalc, tmp_path,
-                                                                     monkeypatch):
-    """A provider's bytes never reach the decoders inside a launcher's
-    fpcalc (a static FFmpeg 4.4.1): the node's ffmpeg decodes fpcalc's
-    window to one channel at 11 025 Hz, as fpcalc would. The image's fpcalc,
-    on PATH, reads the spool's file where it lies (B-236 O2)."""
+def test_audio_fpcalc_cannot_be_handed_is_no_print_and_no_decode(fake_fpcalc, tmp_path):
     reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
-    calls, read = tmp_path / "calls", tmp_path / "read"
-    ffmpeg = tmp_path / "bin" / "ffmpeg"
-    ffmpeg.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
-    ffmpeg.chmod(0o755)
-    fpcalc = fake_fpcalc(f'[ "$4" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
-                         f'echo "$4" >> {read}\necho AQAA_whatever_it_reads')
-    spooled = tmp_path / "spool" / "track.audio"
+    fake_fpcalc(f"echo {reference}")
+    assert provenance.fingerprinter().ok
+    _tool(tmp_path / "bin" / "ffprobe", "echo")                          # no audio stream
+    assert provenance.chromaprint_file("/music/cover.flac") is None
+    _tool(tmp_path / "bin" / "ffprobe", "echo 'No such file' >&2\nexit 1")
+    assert provenance.chromaprint_file("/music/gone.flac") is None
+    assert len(_decodes(tmp_path)) == 1                                  # the probe's alone
 
-    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
-    assert read.read_text().splitlines() == [str(spooled)] and not calls.exists()
 
-    read.unlink()
+@shell
+def test_a_launchers_fpcalc_reads_a_whole_file_itself_and_the_rest_as_the_nodes_decode(
+        fake_fpcalc, tmp_path, monkeypatch):
+    """A launcher's fpcalc (Chromaprint's own build, the one it names) reads
+    an owned file where it lies, as the release image's did. A file it cannot
+    open (a .dff), a CUE slice and a stream reach it only as the node's
+    ffmpeg decodes them, so a provider's bytes never reach its decoders (a
+    static FFmpeg 4.4.1 nobody keeps current, B-236 O2)."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    read = tmp_path / "read"
+    fpcalc = fake_fpcalc(f'[ "$in" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                         f'echo "$4 $in" >> {read}\n'
+                         'case "$in" in *.dff) [ "$4" = - ] || exit 2 ;; esac\necho AQAA_whatever_it_reads')
     monkeypatch.setenv("FPCALC", str(fpcalc))
-    assert provenance.chromaprint_stream(str(spooled)) == "AQAA_whatever_it_reads"
-    (args,) = [line.split() for line in calls.read_text().splitlines()]
-    window = f"{provenance.material.FPCALC_SECONDS + provenance.DECODE_MARGIN_SECONDS:.6f}"
-    assert args[args.index("-i") + 1] == str(spooled) and "-ss" not in args
-    assert args[args.index("-t"):] == ["-t", window, *provenance._CHROMAPRINT_INPUT, args[-1]]
-    (printed,) = read.read_text().splitlines()
-    assert printed == args[-1] and printed.endswith(".wav")      # never the spooled file
-    assert not Path(printed).exists()
+    spooled = str(tmp_path / "spool" / "track.audio")
+    assert provenance.chromaprint_file("/music/a.flac") == "AQAA_whatever_it_reads"
+    assert provenance.chromaprint_file("/music/a.dff") == "AQAA_whatever_it_reads"
+    assert provenance.chromaprint_file("/music/image.flac", 60.0, 300.0) == "AQAA_whatever_it_reads"
+    assert provenance.chromaprint_stream(spooled) == "AQAA_whatever_it_reads"
+    assert [line.split() for line in read.read_text().splitlines()] == [
+        ["/music/a.flac", "/music/a.flac"], ["/music/a.dff", "/music/a.dff"], ["-", "/music/a.dff"],
+        ["-", "/music/image.flac"], ["-", spooled]]
+    assert [c[c.index("-i") + 1] for c in _decodes(tmp_path)] == ["/music/a.dff", "/music/image.flac", spooled]
+
+
+@shell
+def test_the_images_fpcalc_reads_every_input_as_the_nodes_decode(fake_fpcalc, tmp_path):
+    """The image's fpcalc holds no decoder of a file's bytes: its probe, an
+    owned file, a slice and a stream all reach it through the node's ffmpeg,
+    on its stdin — no file is written for any of them."""
+    reference = provenance.PROBE_REFERENCE.read_text(encoding="ascii").strip()
+    fake_fpcalc(f'[ "$4" = - ] || exit 2\n[ "$in" = "{provenance.PROBE}" ] && echo {reference} && exit 0\n'
+                'echo "AQAA_$in"')
+    spooled = str(tmp_path / "spool" / "track.audio")
+    assert provenance.chromaprint_file("/music/a.flac") == "AQAA_/music/a.flac"
+    assert provenance.chromaprint_file("/music/image.flac", 60.0, 300.0) == "AQAA_/music/image.flac"
+    assert provenance.chromaprint_stream(spooled) == f"AQAA_{spooled}"
+    assert [c[c.index("-i") + 1] for c in _decodes(tmp_path)] == [
+        str(provenance.PROBE), "/music/a.flac", "/music/image.flac", spooled]
+
+
+def test_the_images_fpcalc_decodes_each_pcm_the_node_hands_it_and_no_more():
+    """fpcalc's FFmpeg in the image holds the PCM decoders of the WAV the node
+    pipes to it (_PCM), and no other: a sample format the node could hand it
+    and it could not read would be a file with no address."""
+    import re
+    stage = (BACKEND / "Dockerfile.mac").read_text(encoding="utf-8").split("FROM os AS fpcalc", 1)[1]
+    decoders = re.search(r"--enable-decoder=(\S+)", stage).group(1).split(",")
+    assert sorted(decoders) == sorted(set(provenance._PCM.values()))
 
 
 def test_the_probe_is_twelve_seconds_of_cd_audio_and_one_reference_line():
@@ -249,9 +298,34 @@ def test_the_probe_is_twelve_seconds_of_cd_audio_and_one_reference_line():
     assert len(lines) == 1 and lines[0].startswith("AQAA")
 
 
-@pytest.mark.skipif(shutil.which("fpcalc") is None, reason="no fpcalc here (the image has it)")
+needs_the_tools = pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in ("fpcalc", "ffmpeg", "ffprobe")),
+    reason="no fpcalc and ffmpeg here (the image has them)")
+
+
+@needs_the_tools
 def test_this_fpcalc_fingerprints_the_probe_as_the_release(monkeypatch):
     """Run in the release image (lab_suite) and in the arm64 image: the same
-    print, which is what the reference was made from."""
+    print through the node's ffmpeg, which is what the reference was made
+    from."""
     monkeypatch.setattr(provenance, "_verdicts", {})
+    monkeypatch.delenv("FPCALC", raising=False)
     assert provenance.fingerprinter().state == "ok"
+
+
+@needs_the_tools
+def test_a_long_file_prints_though_its_decode_ends_on_the_broken_pipe(monkeypatch, tmp_path, caplog):
+    """fpcalc stops reading at its window's end; the ffmpeg still writing then
+    fails on the pipe (exit 224 here), and the print is fpcalc's. A file
+    ffmpeg cannot open is no print, said."""
+    import subprocess
+    monkeypatch.setattr(provenance, "_verdicts", {})
+    monkeypatch.delenv("FPCALC", raising=False)
+    long = tmp_path / "long.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=200:c=pink:r=44100:a=0.3",
+                    "-ac", "2", "-sample_fmt", "s16", "-c:a", "flac", str(long)], check=True, timeout=120)
+    printed = provenance.chromaprint_file(str(long))
+    assert printed and printed == provenance.chromaprint_file(str(long), 0.0, 125.0)
+    assert len(provenance.material.decode(printed)) > 900         # 120 s of items, not a cut-short read
+    assert provenance.chromaprint_file(str(tmp_path / "gone.flac")) is None
+    assert "no fingerprint for" in caplog.text and "gone.flac" in caplog.text

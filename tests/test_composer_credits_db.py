@@ -46,15 +46,14 @@ AKAMUS = "Akademie für Alte Musik Berlin"
 
 @pytest.fixture(scope="module")
 def templates(tmp_path_factory):
-    d = tmp_path_factory.mktemp("tone")
-    out = {}
-    for ext, args in (("flac", ["-sample_fmt", "s16"]), ("mp3", []), ("m4a", ["-c:a", "aac"]),
-                      ("wv", ["-c:a", "wavpack"])):
-        path = d / f"tone.{ext}"
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
-                        "sine=frequency=440:duration=2", "-ar", "44100", *args, str(path)], check=True)
-        out[ext] = path
-    return out
+    """Two seconds of a 440 Hz tone in each format: the FLAC made here, the
+    MP3, AAC and WavPack the node's ffmpeg cannot write taken from the tree
+    (tests/fixtures/audio)."""
+    path = tmp_path_factory.mktemp("tone") / "tone.flac"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                    "-ar", "44100", "-sample_fmt", "s16", str(path)], check=True)
+    fixtures = REPO / "tests" / "fixtures" / "audio"
+    return {"flac": path, **{ext: fixtures / f"tone.{ext}" for ext in ("mp3", "m4a", "wv")}}
 
 
 def _copy(templates, path: Path, ext="flac") -> Path:
