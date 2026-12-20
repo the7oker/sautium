@@ -22,8 +22,14 @@ meets a 409 with the same body for REFUSAL_TTL):
   voucher counts — the senders' own test (`voucher_holder`): an announce
   proves nothing, a dead relay's entry outlives it, and a third party can
   announce anyone's invite from any number of ports but cannot sign the
-  victim's voucher, so a flood can only hide relays (fails open), never refuse
-  a victim. Past MAX_OTHERS others the slot ends. Counted again whenever a new
+  victim's voucher, so a flood can only hide relays (fails open). A relay
+  given a voucher keeps proving it until it lapses, carrying the client or
+  not; the honest client's voucher book (chat_client._vouch, since
+  2026-12-20, B-460) lets at most MAX_OTHERS peer relays hold a live one
+  beside the master, so relays a stranger announces and the client dialled
+  cannot make this count refuse it either — but for a client older than the
+  book, and an account on two machines, each with a book of its own. Past
+  MAX_OTHERS others the slot ends. Counted again whenever a new
   announcer appears for the key (the 15-minute re-announce's replies), so a
   client that dialled many relays at once is caught at the next cycle.
 
@@ -53,7 +59,8 @@ PEER_RELAY_K = 2
 # Other relays proven to carry a key past which a slot ends: the master and
 # K peer relays are the honest set, so the newest of them sees K others; one
 # place more is a second machine of the same account (one key, its own K) or
-# a relay whose stream to the client died unnoticed. Four relays a key.
+# a relay whose stream to the client died unnoticed. Four relays a key. The
+# honest client's voucher book holds as many peer relays (chat_client._vouch).
 MAX_OTHERS = PEER_RELAY_K + 1
 PASS_TTL = VOUCHER_TTL
 REFUSAL_TTL = 3600

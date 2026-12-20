@@ -721,10 +721,18 @@ probe's verdict is the verdict at the port it asked the master to dial back;
 the passive proof's, at the port its request's Host names
 (`addrs.host_port`), and that proof counts only at the port the node names
 now: a request naming another port, or none, moves nothing and never takes
-a verdict away. A Host is its sender's to write, so the rule narrows the
-proof and does not close it: a stranger who reaches the node at any port can
-name the announced one, and the proof stands there until the next probe, as
-any inbound request's did at any port before (B-459). Every consumer asks
+a verdict away. A Host is its sender's to write: a stranger who reaches the
+node at any port can name the announced one. So since 2026-12-20
+(RELAY-VOUCHER-1, B-459) the proof never overturns the probe's "no" at that
+port: there it wakes the probe loop instead, once until a verdict is said,
+and the probe's answer is the verdict. A probe that finds no vantage there
+afterwards (the master away) leaves that "no" standing: the last probe that
+could see the port decides. A relay's knock on a port the probe last found
+closed settles through that probe, a minute late at most (the master's
+cooldown per key). Narrowed, not closed: at a port no probe has said "no"
+about (none could see it yet), the proof is the only evidence there is and
+still counts, so a forged Host turns the verdict there until the next probe.
+Every consumer asks
 "reachable at the port I name" (`ChatClient.reachable_at`): the DHT's own
 announces, the relay role (`_relays`), the directory's listing and the
 client's own relay need. A mapping lost or moved (a renewal refused, a port
@@ -1572,8 +1580,10 @@ hands to senders at `GET /api/relay/voucher` — a black-hole impostor announcin
 someone else's invite has nothing to answer with. The relay_pubkey inside the
 payload means a voucher issued to one relay cannot be presented by another;
 `verify_invite_code` binds the invite's hash to the client's key (the name
-before `#` is the client's own); `until` (24 h,
-re-issued on every reconnect) bounds the authority's lifetime. The voucher
+before `#` is the client's own); `until` bounds the authority's lifetime
+(24 h, re-issued on every reconnect until 2026-12-20; since, a peer relay's
+is handed out by the client's voucher book: 2 h at first, the same `until`
+on a reconnect, 24 h at a renewal — "The voucher book" below). The voucher
 registry is in-memory: a relay restart simply has clients re-issue. Since
 2026-11-03 a voucher is not all a stranger needs: its slot is taken only
 while the relay switch (`p2p.relay_enabled`) is on and for an identity the
@@ -1604,9 +1614,10 @@ to give up (the friend holds live streams to K relays in parallel).
 relay's death leaves senders a live candidate instead of a decaying announce.
 `_master_wake_loop` shrank to a descriptor over the shared
 `_relay_subscription_loop` (master = friend path + history catch-up; peer =
-voucher in the query, no history, unknown frame = no-op). Previously used
-relays (`p2p.relay_pubkeys`) are tried first, so announces stay stable across
-restarts. Once the node becomes reachable it closes the subscriptions: being
+voucher in the query, no history, unknown frame = no-op). The relays holding
+a live voucher of the node's (its voucher book, below; `p2p.relay_pubkeys`
+until 2026-12-20) are tried first, so announces stay stable across restarts.
+Once the node becomes reachable it closes the subscriptions: being
 found directly beats being found through anyone.
 
 **The role turns itself on**: reachable at the port the node names +
@@ -1677,17 +1688,63 @@ client has no bare dial to fall back on:
   no traversal of its own); `GET /api/relay/voucher?pubkey=` answers by key. Only a relay that PROVES the client's voucher — the
   senders' own test — counts: a dead relay's entry outlives it, and anyone can
   announce anyone's invite from many ports but cannot sign its voucher, so a
-  flood hides relays (the count fails open) and never refuses a victim; one
+  flood hides relays (the count fails open); one
   endpoint per address is tried before a second, eight at most. Past **K+1 = 3
   other** relays the slot ends (`reason: "too_many_relays"`): the master and K
-  peer relays are the honest set, and the one place more is a second machine of
-  the same account (one key, its own K — it keeps one peer relay beside the
-  master's slot) or a relay whose stream to the client died unnoticed. A key
+  peer relays are the honest set, and the one place more is a relay whose
+  stream to the client died unnoticed, or the spare place of the client's
+  voucher book (below; a second machine of the same account, one key with its
+  own K and book, can exceed it). A key
   is counted again whenever a new announcer appears, so a client that dialled
   many relays at once is let go by them at the next re-announce. A relay older
   than this answers no question by key and is not counted (the count fails
   open). A key has one spelling at a relay (64 lowercase hex, else 400), and
   one invite while its slot is held (another is refused, 403).
+
+**The voucher book** (since 2026-12-20, RELAY-VOUCHER-1, B-460;
+`ChatClient._vouch`, the table `relay_vouchers`). The count takes a proven
+voucher for carriage, and a relay keeps proving a voucher it was given until
+`until`, carrying the client or not. Before the book, a stranger's relay keys
+in the capability set each took the voucher of the dial the client made and
+answered it with a refusal; after four of them every honest relay carrying
+the client, the master included, counted more than three others and let it
+go. Now the client signs a peer relay's voucher only with a place in its
+book: at most `MAX_OTHERS` (3) peer relays hold a live voucher of its key at
+once, the master's place apart, so no relay's count can find more than three
+others, whatever any relay does with the voucher it holds. A relay new to
+the book takes a free place at recruitment with a voucher of 2 h
+(`FIRST_VOUCHER_S`). A re-dial is handed the `until` its relay already holds
+and writes nothing. Only a renewal moves a place: a stream that has been
+open an hour at least (`MIN_CARRY_S`) is dialled again an hour before its
+voucher lapses (`RENEW_BEFORE_S`) with a full 24 h one, on the same instance
+and before the old stream closes, so the relay's new stream supersedes it
+and the slot and its announce never end in between. A stream that cannot
+renew by then ends as its voucher lapses, and a task whose relay holds no
+place ends. A place is kept an hour past its voucher's `until`: a relay that
+took the subscription keeps a clock within 60 s of the client's. The book
+keeps where each relay was last dialled, and the recruiter asks those
+addresses first, so a restart finds the relays whose places it holds
+whether or not the DHT's sample names them. The book is in the database: a
+restart keeps it, a backup carries it, the life-data merge and the share
+export leave it out; each key the node signs with has its own (a rotation
+starts empty, an account switched back finds its places). No wire change:
+a relay took any `until` ahead of its clock already, and none of its code
+changed. What it costs: a relay that refuses the client holds a place for
+its first voucher and an hour (3 h), however often it is dialled, or for
+its last renewal's day and an hour (25 h) if it carried the client before;
+while strangers hold all three places, the client is relayed by the master
+alone. Where the master's probe and the relays' knocks disagree (a node
+reachable over one address family and not the other, B-226), each relay
+whose knock reaches the node lets it go and keeps a place for 3 h. The
+renewal also ends an older fault: a stream that lived past its voucher's
+24 h proved nothing to the senders any more, though its relay still carried
+the client. Narrowed, not closed: a relay that keeps a stream open to the
+client an hour a day keeps its place, as a black-hole relay holding one of
+the K slots always could; the book forgets the vouchers signed outside it —
+an older client's in the day after the update, those signed after the
+backup a restore went back to — for up to a day; and an account on two
+machines keeps a book on each for its one key, and a client older than the
+book keeps none, so either can still be let go by honest relays.
 
 **Every key announce is on the traversal lane** (since 2026-12-01): the node's
 own keys (the node, the user, the capabilities) and its clients' invites and
@@ -1710,8 +1767,9 @@ key's voucher slot ends every stream of the key at that relay, and a friend's
 comes back bare. The client lets a
 refusing peer relay go for its `retry_after`; the master's refusal keeps its
 stream as the bare wake channel. Left open: a released relay keeps its
-voucher until `until` and can still prove it (a voucher the client can revoke
-is BACKLOG B-225); the knock dials the family the client came in on (a
+voucher until `until` and can still prove it, within its place in the
+client's voucher book (a voucher the client can revoke is BACKLOG B-225);
+the knock dials the family the client came in on (a
 dual-stack verdict is B-226). A relay is no anonymity layer: it hides a node's
 address from the senders of chat alone.
 

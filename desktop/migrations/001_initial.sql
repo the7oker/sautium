@@ -3842,6 +3842,29 @@ CREATE TABLE IF NOT EXISTS mail_vouchers (
     signature BYTEA NOT NULL
 );
 
+-- The relay vouchers this node signed (RELAY-VOUCHER-1, B-460; chat_client
+-- ._vouch): which peer relays hold a live voucher of the key it signs with,
+-- until when — the voucher's `until` and an hour, which a counting relay's
+-- clock (within the subscription's 60 s of ours) never outlives. A re-dial
+-- is handed the `until` its relay holds and writes nothing; only a renewal,
+-- after its stream carried the node an hour, moves it. At most
+-- relay_admit.MAX_OTHERS peer relays a key at once, the master's place
+-- apart: no relay's count can find the key carried past its bound, whatever
+-- another relay does with the voucher it was given. `host`/`port`: where the
+-- relay was last dialled, so a restart dials it again whether or not the
+-- DHT's sample names it. A row lapses with its place, another key's too (an
+-- account switched back finds its book). Node-local: out of the life-data
+-- merge and the share export; a backup carries it (a voucher signed before
+-- a restore still lives at its relay).
+CREATE TABLE IF NOT EXISTS relay_vouchers (
+    client_key BYTEA NOT NULL CHECK (octet_length(client_key) = 32),
+    relay_key BYTEA NOT NULL CHECK (octet_length(relay_key) = 32),
+    until TIMESTAMPTZ NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+    PRIMARY KEY (client_key, relay_key)
+);
+
 ALTER TABLE friends ADD COLUMN IF NOT EXISTS source friend_source NOT NULL DEFAULT 'manual';
 ALTER TABLE friends ADD COLUMN IF NOT EXISTS source_token_id UUID
     REFERENCES invite_tokens(id) ON DELETE SET NULL;
